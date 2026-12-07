@@ -4,7 +4,7 @@ sidebar:
   order: 1
 ---
 
-`AONT`-prefixed diagnostics are the ontology layer's compile-time and runtime identifiers. Compile-time codes are emitted by the Roslyn analyzer in `Strategos.Ontology.Generators` against `DomainOntology` definitions; runtime codes are emitted by `OntologyGraphBuilder` during composition and graph-freeze. Every code listed below is sourced from a `DiagnosticDescriptor` or an `OntologyDiagnostic` literal in the codebase — see the linked pages for the canonical message, severity, and fix.
+`AONT`-prefixed diagnostics are the ontology layer's compile-time and runtime identifiers. Compile-time codes are emitted by the Roslyn analyzer in `Bifrost.Ontology.Generators` against `DomainOntology` definitions; runtime codes are emitted by `OntologyGraphBuilder` during composition and graph-freeze. Every code listed below is sourced from a `DiagnosticDescriptor` or an `OntologyDiagnostic` literal in the codebase — see the linked pages for the canonical message, severity, and fix.
 
 ## Range overview
 

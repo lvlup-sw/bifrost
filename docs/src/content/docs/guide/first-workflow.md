@@ -4,7 +4,7 @@ title: "Your First Workflow"
 
 # Your First Workflow
 
-In this tutorial, you will build a complete order processing workflow that validates orders, processes payments, fulfills shipments, and sends confirmations. This example demonstrates the core patterns you will use in every Strategos application.
+In this tutorial, you will build a complete order processing workflow that validates orders, processes payments, fulfills shipments, and sends confirmations. This example demonstrates the core patterns you will use in every Bifrost application.
 
 ## What You Will Build
 
@@ -22,7 +22,8 @@ Each step receives the current state, performs work, and returns an updated stat
 Every workflow needs a state object that holds all data as the workflow progresses. State is immutable - steps create new state instances rather than modifying the original.
 
 ```csharp
-using Strategos;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
 
 [WorkflowState]
 public record OrderState : IWorkflowState
@@ -53,22 +54,31 @@ The `[WorkflowState]` attribute triggers source generation, creating reducer log
 
 ## Step 2: Define the Workflow
 
-The workflow definition describes the sequence of steps. This is the "what" of your workflow - the actual implementation comes in the steps.
+Put the steps in execution order in a static plan property. The generator adds the `Definition` property to the partial class.
 
 ```csharp
-var workflow = Workflow<OrderState>
-    .Create("process-order")
-    .StartWith<ValidateOrder>()
-    .Then<ProcessPayment>()
-    .Then<FulfillOrder>()
-    .Finally<SendConfirmation>();
-```
+using Bifrost.Attributes;
+using Bifrost.Steps.Declarations;
 
-This reads naturally: "Create a process-order workflow. Start with validating the order, then process payment, then fulfill the order, and finally send confirmation."
+[Workflow("process-order")]
+public static partial class ProcessOrderWorkflowDefinition
+{
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<OrderState, ValidateOrder>(),
+            new RunStep<OrderState, ProcessPayment>(),
+            new RunStep<OrderState, FulfillOrder>(),
+            new RunStep<OrderState, SendConfirmation>(),
+        ],
+    };
+}
+```
 
 ## Step 3: Implement the Steps
 
-Each step implements `IWorkflowStep<TState>` and contains the business logic.
+Each step implements `Bifrost.Abstractions.IWorkflowStep<TState>` and returns a `Bifrost.Steps.StepResult<TState>`. The application supplies the validator, payment service, fulfillment service and notification service used here.
 
 ### ValidateOrder
 
@@ -91,14 +101,11 @@ public class ValidateOrder : IWorkflowStep<OrderState>
 
         if (!validationResult.IsValid)
         {
-            return StepResult.Fail<OrderState>(
-                Error.Create("ORDER_INVALID", validationResult.ErrorMessage));
+            throw new InvalidOperationException(validationResult.ErrorMessage);
         }
 
-        return state
-            .With(s => s.IsValid, true)
-            .With(s => s.Status, OrderStatus.Validated)
-            .AsResult();
+        return StepResult<OrderState>.FromState(
+            state with { IsValid = true, Status = OrderStatus.Validated });
     }
 }
 ```
@@ -106,8 +113,8 @@ public class ValidateOrder : IWorkflowStep<OrderState>
 Notice several patterns:
 
 - **Dependency injection** - Services are injected via constructor
-- **Immutable state updates** - Use `With()` to create new state with updated values
-- **Explicit failures** - Return `StepResult.Fail()` with error details
+- **Immutable state updates** - Use a record `with` expression to return updated state
+- **Failed work** - The handler throws when it cannot complete the step
 - **Cancellation support** - Always pass the `CancellationToken` to async operations
 
 ### ProcessPayment
@@ -135,14 +142,11 @@ public class ProcessPayment : IWorkflowStep<OrderState>
 
         if (!payment.Success)
         {
-            return StepResult.Fail<OrderState>(
-                Error.Create("PAYMENT_FAILED", "Payment processing failed"));
+            throw new InvalidOperationException("Payment processing failed.");
         }
 
-        return state
-            .With(s => s.Payment, payment)
-            .With(s => s.Status, OrderStatus.Paid)
-            .AsResult();
+        return StepResult<OrderState>.FromState(
+            state with { Payment = payment, Status = OrderStatus.Paid });
     }
 }
 ```
@@ -169,10 +173,8 @@ public class FulfillOrder : IWorkflowStep<OrderState>
             state.Order.ShippingAddress,
             ct);
 
-        return state
-            .With(s => s.Shipment, shipment)
-            .With(s => s.Status, OrderStatus.Shipped)
-            .AsResult();
+        return StepResult<OrderState>.FromState(
+            state with { Shipment = shipment, Status = OrderStatus.Shipped });
     }
 }
 ```
@@ -199,22 +201,17 @@ public class SendConfirmation : IWorkflowStep<OrderState>
             state.Shipment!.TrackingNumber,
             ct);
 
-        return state
-            .With(s => s.Status, OrderStatus.Completed)
-            .AsResult();
+        return StepResult<OrderState>.FromState(state with { Status = OrderStatus.Completed });
     }
 }
 ```
 
 ## Step 4: Register Services
 
-Register the workflow and its dependencies in your DI container:
+Register the generated workflow and the application services it uses with the Wolverine host:
 
 ```csharp
-services.AddStrategos()
-    .AddWorkflow<ProcessOrderWorkflow>();
-
-// Register step dependencies
+services.AddProcessOrderWorkflow();
 services.AddScoped<IOrderValidator, OrderValidator>();
 services.AddScoped<IPaymentService, StripePaymentService>();
 services.AddScoped<IFulfillmentService, WarehouseFulfillmentService>();
@@ -223,104 +220,19 @@ services.AddScoped<INotificationService, EmailNotificationService>();
 
 ## Step 5: Start the Workflow
 
-Trigger the workflow from an API controller or service:
+In a configured Wolverine host, publish the generated start command through the message bus. Use the same workflow ID in the command and the initial state.
 
 ```csharp
-public class OrderController : ControllerBase
-{
-    private readonly IWorkflowStarter _workflowStarter;
-
-    public OrderController(IWorkflowStarter workflowStarter)
-    {
-        _workflowStarter = workflowStarter;
-    }
-
-    [HttpPost]
-    public async Task<IActionResult> CreateOrder(CreateOrderRequest request)
-    {
-        var workflowId = Guid.NewGuid();
-        var initialState = new OrderState
-        {
-            WorkflowId = workflowId,
-            Order = new Order(
-                request.CustomerId,
-                request.Items,
-                request.ShippingAddress)
-        };
-
-        await _workflowStarter.StartAsync("process-order", initialState);
-
-        return Accepted(new { WorkflowId = workflowId });
-    }
-}
+var workflowId = Guid.NewGuid();
+var state = new OrderState { WorkflowId = workflowId, Order = order };
+await bus.PublishAsync(new StartProcessOrderCommand(workflowId, state));
 ```
 
-The workflow executes asynchronously. Return immediately with the workflow ID so clients can track progress.
-
-## Understanding Generated Artifacts
-
-The source generator creates several artifacts from your workflow definition:
-
-### Phase Enum
-
-```csharp
-public enum ProcessOrderPhase
-{
-    NotStarted,
-    ValidateOrder,
-    ProcessPayment,
-    FulfillOrder,
-    SendConfirmation,
-    Completed,
-    Failed
-}
-```
-
-Use this enum to track workflow progress and query workflows by phase.
-
-### Wolverine Saga
-
-```csharp
-public class ProcessOrderSaga : Saga
-{
-    public OrderState State { get; set; }
-
-    public async Task Handle(ExecuteValidateOrderCommand command, ...)
-    {
-        // Generated handler code
-    }
-}
-```
-
-The saga manages durability - if your process restarts, workflows resume from the last completed step.
-
-### Commands and Events
-
-```csharp
-// Commands
-public record StartProcessOrderCommand(Guid WorkflowId, OrderState InitialState);
-public record ExecuteValidateOrderCommand(Guid WorkflowId);
-public record ExecuteProcessPaymentCommand(Guid WorkflowId);
-
-// Events
-public record ProcessOrderStarted(Guid WorkflowId, DateTimeOffset StartedAt);
-public record ProcessOrderPhaseChanged(Guid WorkflowId, ProcessOrderPhase Phase);
-public record ProcessOrderCompleted(Guid WorkflowId, OrderState FinalState);
-```
-
-These enable event sourcing, audit trails, and integration with other systems.
-
-## Key Points
-
-- **State is immutable** - Use `With()` to create updated copies
-- **Steps are DI-friendly** - Inject services via constructor
-- **Explicit error handling** - Return `StepResult.Fail()` for business failures
-- **Durable by default** - Workflows survive process restarts via Wolverine
-- **Generated code** - Phase enums, sagas, commands, and events are created automatically
+The generated `ProcessOrderSaga` handles the command and dispatches the first step. The generated completion handlers fold each returned state into the saga and advance its phase. Configure Wolverine and Marten persistence in the host to resume work across restarts.
 
 ## Next Steps
 
-You have built a linear workflow where steps execute in sequence. Real workflows often need more complex control flow:
+For property examples of branching, parallel paths, loops and approvals, see [typed step plans](../typed-step-plans/). These tutorials show each control-flow pattern in context.
 
 - [Branching](./branching) - Route to different paths based on conditions
 - [Parallel Execution](./parallel) - Run independent steps concurrently

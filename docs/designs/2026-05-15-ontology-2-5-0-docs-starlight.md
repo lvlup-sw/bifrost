@@ -9,7 +9,7 @@
 
 Ontology 2.5.0 has shipped ten of twelve issues across the four planned slices (A — MCP surface; B — read-only dispatch; C — validation primitive; D — source/provenance). The remaining two open issues are #23 (docs update for the Ontology subsystem) and #32 (multi-registered CLR types in structural links).
 
-#23 was filed against the PR-22 ontology merge and observed that the VitePress site has no Ontology section, the README does not list `Strategos.Ontology` or `Strategos.Ontology.Npgsql`, and the architecture spec where ontology primitives live (`docs/reference/platform-architecture.md` §4.14) is buried. Since #23 was filed the surface area has grown further: 2.5.0 added polyglot descriptors (#48), `IOntologySource` (#37), AONT200-series drift diagnostics (#43), `DispatchReadOnlyAsync` (#39), structured constraint feedback (#38), `ontology_validate` and blast-radius primitives (#41, #42), MCP `_meta` envelope (#40), and graph versioning (#44). None of it is yet reflected on the docs site.
+#23 was filed against the PR-22 ontology merge and observed that the VitePress site has no Ontology section, the README does not list `Bifrost.Ontology` or `Bifrost.Ontology.Npgsql`, and the architecture spec where ontology primitives live (`docs/reference/platform-architecture.md` §4.14) is buried. Since #23 was filed the surface area has grown further: 2.5.0 added polyglot descriptors (#48), `IOntologySource` (#37), AONT200-series drift diagnostics (#43), `DispatchReadOnlyAsync` (#39), structured constraint feedback (#38), `ontology_validate` and blast-radius primitives (#41, #42), MCP `_meta` envelope (#40), and graph versioning (#44). None of it is yet reflected on the docs site.
 
 We are bundling a VitePress → Starlight migration into the same PR. Starlight gives us Pagefind search out of the box, a content collection model that derives URLs from filesystem layout (which makes `git mv` a no-op for external links), `autogenerate` sidebars, and an actively maintained Astro substrate. The migration is mostly mechanical: `git mv` the four content directories into `docs/src/content/docs/`, swap the framework, and add the Ontology section.
 
@@ -25,7 +25,7 @@ We are bundling a VitePress → Starlight migration into the same PR. Starlight 
 
 - **Cross-cutting 2.5.0 surface updates outside the Ontology section.** Existing pages (`learn/`, `guide/installation`, `examples/*`) keep their current content. Adding ontology callouts elsewhere is a follow-up cleanup PR.
 - **IA reorganization.** Top-level grouping (Learn / Guide / Reference / Examples) stays as-is. The Ontology section nests under Guide and Reference.
-- **README package overview update.** Item 1 of #23 (adding `Strategos.Ontology*` packages to README.md) is a one-line change but technically outside this PR's scope; it ships in the same follow-up cleanup PR.
+- **README package overview update.** Item 1 of #23 (adding `Bifrost.Ontology*` packages to README.md) is a one-line change but technically outside this PR's scope; it ships in the same follow-up cleanup PR.
 - **#32 multi-registered CLR types in links.** Deferred to backlog. The original #32 body sets "a concrete downstream use case drives the work" as an explicit acceptance criterion, and no such consumer exists today. `AONT041 MultiRegisteredTypeInLink` continues to gate the case and will surface the first real driver. #32 is moved off the 2.5.0 milestone (target: 2.6.0 or unmilestoned).
 - **Versioned docs.** Starlight supports versioning later; nothing in 2.5.0 needs it.
 - **Theme customization.** Default Starlight theme with the existing logo. Custom CSS is out of scope.
@@ -61,7 +61,7 @@ docs/
 
 VitePress files removed: `docs/.vitepress/`, the `vitepress` devDependency, the `docs:dev` / `docs:build` / `docs:preview` scripts (replaced with Astro equivalents).
 
-**URL preservation by construction.** Starlight derives each page's slug from its path relative to `src/content/docs/`. After the move, `docs/src/content/docs/guide/installation.md` resolves to `/strategos/guide/installation/` — identical to today modulo the trailing slash. No redirect table required; no URL drift risk from config typos.
+**URL preservation by construction.** Starlight derives each page's slug from its path relative to `src/content/docs/`. After the move, `docs/src/content/docs/guide/installation.md` resolves to `/bifrost/guide/installation/` — identical to today modulo the trailing slash. No redirect table required; no URL drift risk from config typos.
 
 ## 5. Astro & Starlight configuration
 
@@ -76,12 +76,12 @@ export default defineConfig({
   trailingSlash: 'always',  // see decision below
   integrations: [
     starlight({
-      title: 'Strategos',
+      title: 'Bifrost',
       description: 'Deterministic, auditable AI agent workflows for .NET',
       logo: { src: './public/logo.svg' },
       favicon: '/logo.svg',
       social: [
-        { icon: 'github', label: 'GitHub', href: 'https://github.com/lvlup-sw/strategos' },
+        { icon: 'github', label: 'GitHub', href: 'https://github.com/lvlup-sw/bifrost' },
       ],
       editLink: {
         // Starlight 0.39 appends the project-relative source path (the
@@ -129,7 +129,7 @@ export const collections = {
 }
 ```
 
-**Trailing-slash decision.** VitePress 1.x generates clean URLs (`/strategos/guide/installation`, no trailing slash, no `.html`). Astro defaults to `trailingSlash: 'ignore'` which leaves it to the deploy target; GitHub Pages will canonicalize to `/index.html` lookup. Setting `trailingSlash: 'always'` produces `/strategos/guide/installation/` and matches Starlight's link generation. External links to the old form will receive a 301 from GitHub Pages' default trailing-slash redirect. Verifying this in the preview deploy is on the implementation checklist (§9).
+**Trailing-slash decision.** VitePress 1.x generates clean URLs (`/bifrost/guide/installation`, no trailing slash, no `.html`). Astro defaults to `trailingSlash: 'ignore'` which leaves it to the deploy target; GitHub Pages will canonicalize to `/index.html` lookup. Setting `trailingSlash: 'always'` produces `/bifrost/guide/installation/` and matches Starlight's link generation. External links to the old form will receive a 301 from GitHub Pages' default trailing-slash redirect. Verifying this in the preview deploy is on the implementation checklist (§9).
 
 ## 6. Sidebar design
 
@@ -146,10 +146,10 @@ The Ontology section appears twice — once under Guide (task-oriented walkthrou
 | File | Coverage | Sources |
 |---|---|---|
 | `index.md` | Getting started: define types, register via `services.AddOntology(opts => opts.AddDomain<T>())`, query through `IOntologyQuery` (requires `IObjectSetProvider`, `IActionDispatcher`, `IEventStreamProvider` registered) | `src/Bifrost.Ontology/README.md`, `platform-architecture.md` §4.14 |
-| `similarity-search.md` | `ISearchable`, `ObjectSet<T>.SimilarTo` (default `topK: 5, minRelevance: 0.7`), `IEmbeddingProvider` (`Dimensions` + `EmbedAsync` + `EmbedBatchAsync`, `float[]` vector), pgvector setup | Existing `Strategos.Ontology.Npgsql` README + §4.14.7 |
+| `similarity-search.md` | `ISearchable`, `ObjectSet<T>.SimilarTo` (default `topK: 5, minRelevance: 0.7`), `IEmbeddingProvider` (`Dimensions` + `EmbedAsync` + `EmbedBatchAsync`, `float[]` vector), pgvector setup | Existing `Bifrost.Ontology.Npgsql` README + §4.14.7 |
 | `text-chunking.md` | `ITextChunker`, `SentenceBoundaryChunker`, `ChunkOptions`, `IngestionPipelineBuilder.Chunk` overloads | `src/Bifrost.Ontology/Chunking/` source + spec §4.14.8 |
 | `polyglot-descriptors.md` | 2.5.0 (#48): optional `ClrType`, `SymbolKey`, `LanguageId`, AONT037 | Design doc `2026-05-10-ontology-2-5-0-polyglot-ingestion.md` |
-| `ontology-sources.md` | 2.5.0 (#37): `IOntologySource` extension (in `namespace Strategos.Ontology`), DI via `OntologyOptions.AddSource<T>` or direct `OntologyGraphBuilder.AddSources(...)`, provenance via `DescriptorSource` enum + `SourceId` | Design doc, source under `src/Bifrost.Ontology/Sources/` |
+| `ontology-sources.md` | 2.5.0 (#37): `IOntologySource` extension (in `namespace Bifrost.Ontology`), DI via `OntologyOptions.AddSource<T>` or direct `OntologyGraphBuilder.AddSources(...)`, provenance via `DescriptorSource` enum + `SourceId` | Design doc, source under `src/Bifrost.Ontology/Sources/` |
 | `validation.md` | 2.5.0 (#41, #42): `ontology_validate`, `ValidationVerdict`, blast-radius primitives, pattern violations | Design doc `2026-05-08-ontology-2-5-0-dispatch-validation.md` |
 | `read-only-dispatch.md` | 2.5.0 (#39, #38): `DispatchReadOnlyAsync`, `.ReadOnly()` DSL, structured constraint feedback via `ConstraintReportingActionDispatcher` decorator (opt-in `OntologyOptions.AddConstraintReporting()`) carrying `ConstraintViolationReport`, `IActionDispatchObserver` | Same design doc |
 | `mcp-integration.md` | 2.5.0 (#40): `OntologyToolDescriptor` MCP 2025-11-25 upgrade, `_meta` envelope (v1 carries `OntologyVersion`; `Title` lives on the descriptor itself) | Design doc `2026-04-19-mcp-surface-conformance.md` |
@@ -164,7 +164,7 @@ The Ontology section appears twice — once under Guide (task-oriented walkthrou
 | `api/embedding-provider.md` | `IEmbeddingProvider` (`Dimensions`, `EmbedAsync`, `EmbedBatchAsync`); registration via `OntologyOptions.UseEmbeddingProvider<T>` |
 | `api/dispatcher.md` | `IActionDispatcher`, `DispatchReadOnlyAsync`, `ActionResult`, `ConstraintReportingActionDispatcher` decorator + `ConstraintViolationReport`, `IActionDispatchObserver` |
 | `api/source.md` | `IOntologySource`, public builder surface (`IOntologyBuilder`, `OntologyGraphBuilder.AddSources`, `OntologyOptions.AddSource<T>`), provenance via `DescriptorSource` enum + `OntologyDelta.SourceId` |
-| `npgsql.md` | `Strategos.Ontology.Npgsql`: `PgVectorOptions`, `EnsureSchemaAsync<T>(string? descriptorName, CancellationToken)`, distance metrics, partitioning |
+| `npgsql.md` | `Bifrost.Ontology.Npgsql`: `PgVectorOptions`, `EnsureSchemaAsync<T>(string? descriptorName, CancellationToken)`, distance metrics, partitioning |
 | `graph-versioning.md` | 2.5.0 (#44): `OntologyGraph.Version` hash semantics, when it changes |
 
 **Diagnostics tier — `docs/src/content/docs/reference/diagnostics/`:**
@@ -180,7 +180,7 @@ Diagnostics pages are tabular rather than narrative — `code | severity | descr
 
 ## 8. GitHub Pages workflow change
 
-`/home/reedsalus/Documents/code/lvlup-sw/strategos/.github/workflows/docs.yml` changes are minimal:
+`/home/reedsalus/Documents/code/lvlup-sw/bifrost/.github/workflows/docs.yml` changes are minimal:
 
 - `cache-dependency-path: docs/package-lock.json` — unchanged (still `docs/`).
 - `Build docs` step: `npm run docs:build` is replaced with `npm run build` (Astro's default), still running with `working-directory: docs`.
@@ -194,7 +194,7 @@ No changes to triggers, permissions, concurrency, or deploy job.
 - [ ] Add Astro + `@astrojs/starlight` to `docs/package.json`; remove `vitepress`
 - [ ] Add `docs/astro.config.mjs` and `docs/src/content.config.ts` per §5
 - [ ] Move `docs/public/logo.svg` if path needs adjustment
-- [ ] Verify each existing URL resolves after migration (sample: `/strategos/`, `/strategos/learn/`, `/strategos/guide/installation/`, `/strategos/reference/diagnostics/`)
+- [ ] Verify each existing URL resolves after migration (sample: `/bifrost/`, `/bifrost/learn/`, `/bifrost/guide/installation/`, `/bifrost/reference/diagnostics/`)
 - [ ] Write Ontology guide pages per §7 (8 pages, derive content from cited sources — do not invent)
 - [ ] Write Ontology reference pages per §7 (8 pages, mostly API skeletons sourced from XML doc comments + spec)
 - [ ] Write diagnostics index pages per §7 (4 files; codes sourced from `src/Bifrost.Ontology/Diagnostics/`)
@@ -211,7 +211,7 @@ No changes to triggers, permissions, concurrency, or deploy job.
 
 **AONT code coverage completeness.** The diagnostics pages need the current code list. The source of truth is the diagnostic analyzers under `src/Bifrost.Ontology/Diagnostics/`. The implementation step should grep for `Diagnostic.Create` / `DiagnosticDescriptor` to enumerate codes rather than copying from memory.
 
-**README package overview update.** Item 1 of #23 calls for adding `Strategos.Ontology*` to the README package table. It's a three-line change and arguably belongs in this PR, but the user has explicitly scoped this bundle to "Ontology section only." Default: defer to follow-up. Open to revisiting in plan review.
+**README package overview update.** Item 1 of #23 calls for adding `Bifrost.Ontology*` to the README package table. It's a three-line change and arguably belongs in this PR, but the user has explicitly scoped this bundle to "Ontology section only." Default: defer to follow-up. Open to revisiting in plan review.
 
 **MDX vs MD.** Some guide pages may benefit from MDX (e.g., `mcp-integration.md` could embed an Astro component showing a request/response side-by-side). Default: ship as plain `.md`; convert to `.mdx` only where a component is added.
 

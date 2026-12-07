@@ -4,7 +4,7 @@ sidebar:
   order: 2
 ---
 
-The AONT001–099 range covers compile-time analyzer diagnostics emitted by `Strategos.Ontology.Generators` against `DomainOntology` definitions, plus the polyglot identity invariant enforced at descriptor-construction time. Codes 001–036 fire during Roslyn analysis of the fluent DSL (`Key()`, `Property()`, `Action()`, `Lifecycle()`, interface mappings, derivation, extension points, `ReadOnly`). Code 037 enforces the DR-1 polyglot identity invariant on `ObjectType` descriptors regardless of contribution path. The link-composition slice (AONT040–042) is documented on the [AONT100–199 page](/reference/diagnostics/aont-100-aont-199/).
+The AONT001–099 range covers compile-time analyzer diagnostics emitted by `Bifrost.Ontology.Generators` against `DomainOntology` definitions, plus the polyglot identity invariant enforced at descriptor-construction time. Codes 001–036 fire during Roslyn analysis of the fluent DSL (`Key()`, `Property()`, `Action()`, `Lifecycle()`, interface mappings, derivation, extension points, `ReadOnly`). Code 037 enforces the DR-1 polyglot identity invariant on `ObjectType` descriptors regardless of contribution path. The link-composition slice (AONT040–042) is documented on the [AONT100–199 page](/reference/diagnostics/aont-100-aont-199/).
 
 ## Diagnostic table
 

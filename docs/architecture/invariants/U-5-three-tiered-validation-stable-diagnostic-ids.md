@@ -65,7 +65,7 @@ public IWorkflowBuilder<TState> Then(string name, Func<TState, Task<TState>> ste
        id: "AGWF011",
        title: "Workflow step name must be non-empty",
        messageFormat: "The 'Then' step name is empty or whitespace",
-       category: "Strategos.Workflow",
+       category: "Bifrost.Workflow",
        defaultSeverity: DiagnosticSeverity.Error,
        isEnabledByDefault: true);
    ```

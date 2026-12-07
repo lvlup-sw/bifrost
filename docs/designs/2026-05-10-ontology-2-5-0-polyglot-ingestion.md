@@ -1,13 +1,13 @@
-# Design: Strategos 2.5.0 — Polyglot Descriptors + IOntologySource + Drift Diagnostics
+# Design: Bifrost 2.5.0 — Polyglot Descriptors + IOntologySource + Drift Diagnostics
 
 **Date:** 2026-05-10
 **Status:** Draft (ideate output)
 **Workflow:** `ontology-2-5-0-polyglot-ingestion` (feature, ideate phase)
-**Scope:** Strategos-only carve-out of the cross-repo ingestion design
-**Parent ADR:** `../../../basileus/docs/adrs/ontological-data-fabric.md` §8.2 (Strategos additions), §9 (merge semantics), §15.7 (polyglot descriptor contract)
+**Scope:** Bifrost-only carve-out of the cross-repo ingestion design
+**Parent ADR:** `../../../basileus/docs/adrs/ontological-data-fabric.md` §8.2 (Bifrost additions), §9 (merge semantics), §15.7 (polyglot descriptor contract)
 **Prior design (cross-repo):** `docs/reference/2026-04-19-ingest-ontology-from-source.md`
 **Prior design (already-shipped 2.5.0):** `docs/designs/2026-05-08-ontology-2-5-0-dispatch-validation.md`
-**Closes:** strategos#37, strategos#48, strategos#43
+**Closes:** bifrost#37, bifrost#48, bifrost#43
 **Milestone:** Ontology 2.5.0 — Coordination Floor
 
 ---
@@ -18,11 +18,11 @@ PR #59 (slices B+C) shipped the dispatch + validation halves of v2.5.0 on 2026-0
 
 The load-bearing constraint shaping every decision: **`Actions`, `Events`, `Lifecycle`, `InterfaceActionMappings`, `ExternalLinkExtensionPoints` are hand-authored only** (basileus ADR §9.2). The mechanical ingester is forbidden to contribute to these fields. AONT205 enforces this at graph-merge time. This invariant guarantees that the polyglot work does not need to thread `SymbolKey?` through the merged 2.5.0 dispatch and validation surfaces — those paths only operate on descriptors that carry hand-authored actions, which by invariant carry a non-null `ClrType`.
 
-The Strategos-side surface is therefore three concrete things: (1) the descriptor schema becomes polyglot-capable, (2) ingestion arrives via a new extension point with field-level provenance, and (3) drift between hand-authored intent and ingested mechanical schema surfaces as named diagnostics at merge time.
+The Bifrost-side surface is therefore three concrete things: (1) the descriptor schema becomes polyglot-capable, (2) ingestion arrives via a new extension point with field-level provenance, and (3) drift between hand-authored intent and ingested mechanical schema surfaces as named diagnostics at merge time.
 
 ## 2. Scope and non-goals
 
-### In scope (Strategos 2.5.0)
+### In scope (Bifrost 2.5.0)
 
 - Polyglot descriptor schema on `ObjectTypeDescriptor`, `LinkDescriptor`, `PropertyDescriptor` (#48)
 - `AONT037` source-generator diagnostic for `ClrType != null OR SymbolKey != null` invariant (#48)
@@ -39,9 +39,9 @@ The Strategos-side surface is therefore three concrete things: (1) the descripto
 - `RoslynSourceAnalyzer`, `TypescriptLanguageFrontend`, SCIP wiring (basileus §7)
 - Marten event-stream replay, ingestion service orchestration (basileus §8.3–§8.13)
 - `ChunkContentHashCache`, embedding pipeline (basileus §8.5–§8.6)
-- Branch-hand stream and four-input fold (`MergeFour`) — Strategos 2.5.0 ships the two-input fold (`MergeTwo`: hand + ingested); four-input arrives with branch-stream support in a later release
-- Coverage gate / `IOntologyCoverageProvider` extensions (Strategos.Ontology.Query already has this; no work)
-- `Strategos.Contracts` TypeSpec emit for the new types (separate concern, tracked alongside `2026-04-18-typespec-contracts-pipeline.md`)
+- Branch-hand stream and four-input fold (`MergeFour`) — Bifrost 2.5.0 ships the two-input fold (`MergeTwo`: hand + ingested); four-input arrives with branch-stream support in a later release
+- Coverage gate / `IOntologyCoverageProvider` extensions (Bifrost.Ontology.Query already has this; no work)
+- `Bifrost.Contracts` TypeSpec emit for the new types (separate concern, tracked alongside `2026-04-18-typespec-contracts-pipeline.md`)
 - Multi-registered CLR types in structural links (#32) — explicitly deferred awaiting concrete use case
 - README + VitePress documentation updates (#23) — synthesizes after this slice merges
 
@@ -120,8 +120,8 @@ public enum DescriptorSource { HandAuthored, Ingested }
 - `ObjectTypeDescriptor.ClrType` is nullable; default constructor of new field set throws `InvalidOperationException` if `ClrType` and `SymbolKey` are both null at construction.
 - `LinkDescriptor.TargetTypeName` already exists (PR #59); `LinkDescriptor.TargetSymbolKey` is added as a parallel optional field.
 - `PropertyDescriptor` reference-property fields accept `string? SymbolKey` alongside existing `Type? ReferenceType`.
-- Existing `DomainOntology` subclasses across `Strategos.Ontology.Tests`, `Strategos.Ontology.MCP.Tests`, and the trading sample compile and run unchanged with `LanguageId = "dotnet"` default.
-- All existing tests in `Strategos.Ontology.Tests` and `Strategos.Ontology.MCP.Tests` continue to pass.
+- Existing `DomainOntology` subclasses across `Bifrost.Ontology.Tests`, `Bifrost.Ontology.MCP.Tests`, and the trading sample compile and run unchanged with `LanguageId = "dotnet"` default.
+- All existing tests in `Bifrost.Ontology.Tests` and `Bifrost.Ontology.MCP.Tests` continue to pass.
 
 ### DR-2: AONT037 source-generator diagnostic
 
@@ -137,12 +137,12 @@ public enum DescriptorSource { HandAuthored, Ingested }
 
 ### DR-3: `IOntologySource` extension point
 
-**Statement:** `Strategos.Ontology.IOntologySource` is a new public interface enabling ontology graph contributions from sources beyond hand-authored `DomainOntology.Define()`. Registered through the `OntologyOptions.AddSource<T>()` instance-method factory, which constructs the source via `new T()` (no DI activation) so the same registration path is AOT-safe and DI-free; callers requiring constructor injection should instantiate the source themselves and register via the descriptor overload.
+**Statement:** `Bifrost.Ontology.IOntologySource` is a new public interface enabling ontology graph contributions from sources beyond hand-authored `DomainOntology.Define()`. Registered through the `OntologyOptions.AddSource<T>()` instance-method factory, which constructs the source via `new T()` (no DI activation) so the same registration path is AOT-safe and DI-free; callers requiring constructor injection should instantiate the source themselves and register via the descriptor overload.
 
 **Shape:**
 
 ```csharp
-namespace Strategos.Ontology;
+namespace Bifrost.Ontology;
 
 public interface IOntologySource
 {
@@ -157,13 +157,13 @@ public interface IOntologySource
 }
 ```
 
-`OntologyGraphBuilder.Build()` drains `LoadAsync` from each registered source as part of graph composition — before validation runs but after the hand-authored `DomainOntology.Define()` pass has populated the per-domain builders, so ingested deltas can reference hand descriptors that already exist. `SubscribeAsync` is a v2.5.0 surface — Strategos ships the consumer but does not wire live invalidation in this slice; consumers may complete the async enumerable immediately. Live invalidation lands when basileus exercises the surface.
+`OntologyGraphBuilder.Build()` drains `LoadAsync` from each registered source as part of graph composition — before validation runs but after the hand-authored `DomainOntology.Define()` pass has populated the per-domain builders, so ingested deltas can reference hand descriptors that already exist. `SubscribeAsync` is a v2.5.0 surface — Bifrost ships the consumer but does not wire live invalidation in this slice; consumers may complete the async enumerable immediately. Live invalidation lands when basileus exercises the surface.
 
 **Acceptance criteria:**
-- `IOntologySource` defined in `Strategos.Ontology` namespace, public.
+- `IOntologySource` defined in `Bifrost.Ontology` namespace, public.
 - `OntologyOptions.AddSource<T>()` is an instance-method factory on `OntologyOptions` that constructs `T : IOntologySource, new()` via `new T()` (no DI activation; AOT-safe). Callers needing constructor injection should instantiate the source themselves and register the instance.
 - `OntologyGraphBuilder.Build()` drains all registered sources' `LoadAsync` before returning the graph.
-- A `TestOntologySource` test fixture exists in `Strategos.Ontology.Tests.TestInfrastructure`.
+- A `TestOntologySource` test fixture exists in `Bifrost.Ontology.Tests.TestInfrastructure`.
 - An integration test exercises two sources contributing to the same `ObjectType` with non-overlapping fields; both contributions appear in the composed graph with correct `DescriptorSource`.
 
 ### DR-4: `OntologyDelta` event vocabulary
@@ -193,7 +193,7 @@ Mechanical ingester is forbidden from constructing `Add`/`Update` deltas whose d
 
 **Acceptance criteria:**
 - All eight variants defined as sealed records under `OntologyDelta`.
-- `Strategos.Ontology.Tests.OntologyDeltaTests` exercises each variant's construction + round-trip equality.
+- `Bifrost.Ontology.Tests.OntologyDeltaTests` exercises each variant's construction + round-trip equality.
 - `RenameProperty` is a single delta, not `RemoveProperty + AddProperty` — preserves rename identity through the matcher.
 
 ### DR-5: Runtime `IOntologyBuilder` API
@@ -297,12 +297,12 @@ AONT207 is named here for vocabulary alignment with basileus ADR but is not impl
 
 ### DR-9: Test fixture infrastructure
 
-**Statement:** `Strategos.Ontology.Tests` gains a `TestOntologySource` for fast synthetic deltas and one Roslyn-based integration test verifying real `SymbolKey.ToString()` round-trip.
+**Statement:** `Bifrost.Ontology.Tests` gains a `TestOntologySource` for fast synthetic deltas and one Roslyn-based integration test verifying real `SymbolKey.ToString()` round-trip.
 
 **Test infrastructure:**
 
 ```csharp
-namespace Strategos.Ontology.Tests.TestInfrastructure;
+namespace Bifrost.Ontology.Tests.TestInfrastructure;
 
 public sealed class TestOntologySource : IOntologySource
 {
@@ -325,7 +325,7 @@ public sealed class TestOntologySource : IOntologySource
 
 **Acceptance criteria:**
 - `TestOntologySource` exists in test infrastructure; unit/merge/diagnostic tests use it.
-- `Strategos.Ontology.Tests.csproj` adds `Microsoft.CodeAnalysis.CSharp` as a test-only dependency (PrivateAssets="all").
+- `Bifrost.Ontology.Tests.csproj` adds `Microsoft.CodeAnalysis.CSharp` as a test-only dependency (PrivateAssets="all").
 - One Roslyn integration test passes; it does not run when `SkipRoslynIntegrationTests` MSBuild property is set (CI escape hatch).
 - Test count delta: ~80 new tests across PR-A + PR-B (synthetic) + 1 Roslyn integration test.
 
@@ -367,13 +367,13 @@ public sealed class TestOntologySource : IOntologySource
 
 ## 7. Cross-references
 
-- **basileus ADR:** `../../../basileus/docs/adrs/ontological-data-fabric.md` — §8.2 (Strategos additions), §9 (merge semantics), §15.7 (polyglot descriptor contract in Strategos.Contracts)
+- **basileus ADR:** `../../../basileus/docs/adrs/ontological-data-fabric.md` — §8.2 (Bifrost additions), §9 (merge semantics), §15.7 (polyglot descriptor contract in Bifrost.Contracts)
 - **Prior cross-repo design:** `docs/reference/2026-04-19-ingest-ontology-from-source.md`
 - **Prior 2.5.0 dispatch+validation design:** `docs/designs/2026-05-08-ontology-2-5-0-dispatch-validation.md`
 - **PR #59 deferred follow-ups (this slice closes):** `OntologyValidateTool.FindObjectType` cross-domain resolution
 - **#31 multi-registration design:** `docs/designs/2026-04-08-ontology-descriptor-name-dispatch.md` (AONT041 origins)
-- **GitHub issues:** strategos#37, strategos#48, strategos#43
-- **Deferred to follow-up:** strategos#32 (multi-registered link participants, awaits use case), strategos#23 (docs)
+- **GitHub issues:** bifrost#37, bifrost#48, bifrost#43
+- **Deferred to follow-up:** bifrost#32 (multi-registered link participants, awaits use case), bifrost#23 (docs)
 
 ## 8. axiom:design dimensional summary
 
@@ -382,7 +382,7 @@ This design was constrained by `axiom:design` DIM-1..DIM-8 during ideation. Nota
 - **DIM-1 Topology:** Every shared resource has a single source-of-truth path. `OntologyGraphBuilder` is the single composition root for source merging. No silent fallbacks: missing `IOntologySource` is not an error; failing `IOntologySource.LoadAsync` is a startup error.
 - **DIM-2 Observability:** All diagnostics carry structured identifiers (AONT201–AONT208, AONT037). Non-fatal diagnostics surface via `ILogger` + `OntologyGraph.NonFatalDiagnostics`. No silent catches.
 - **DIM-3 Contracts:** Changes to PR #59's already-shipped surface (`IOntologyQuery.*`, `IActionDispatcher.*`) are zero. The descriptor schema evolution is opt-in via nullable fields with documented defaults; existing hand-authored ontologies compile unchanged.
-- **DIM-4 Test Fidelity:** `TestOntologySource` matches production source wiring (same `IOntologySource` interface); the one Roslyn integration test guards against `SymbolKey.ToString()` divergence between Strategos test fixtures and basileus production ingester.
+- **DIM-4 Test Fidelity:** `TestOntologySource` matches production source wiring (same `IOntologySource` interface); the one Roslyn integration test guards against `SymbolKey.ToString()` divergence between Bifrost test fixtures and basileus production ingester.
 - **DIM-5 Hygiene:** Two-PR cadence avoids dead code in PR-A (no diagnostic-shape placeholders). AONT207 is named for vocabulary alignment but explicitly unreachable until four-input fold ships.
 - **DIM-6 Architecture:** Polyglot composition does not ripple through merged 2.5.0 surfaces; dispatch + validation paths remain descriptor-name-keyed. Single responsibility per module preserved.
 - **DIM-7 Resilience:** Graph-freeze is bounded by `MaxExpansionDegree` (existing from PR #59). `LoadAsync` exceptions are loud, not silent. No new caches in this slice.

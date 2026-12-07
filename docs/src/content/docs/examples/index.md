@@ -125,11 +125,11 @@ Before running examples, ensure you have:
 
 1. **.NET 9.0 or later** installed
 2. **PostgreSQL** running (for Marten event store)
-3. **Strategos packages** installed:
+3. **Bifrost packages** installed:
 
 ```bash
-dotnet add package LevelUp.Strategos
-dotnet add package LevelUp.Strategos.Generators
+dotnet add package LevelUp.Bifrost
+dotnet add package LevelUp.Bifrost.Generators
 ```
 
 ---
@@ -154,7 +154,7 @@ builder.Services.AddMarten(opts =>
 .IntegrateWithWolverine();
 
 // Add workflow services
-builder.Services.AddStrategos()
+builder.Services.AddBifrost()
     .AddWorkflow<YourWorkflow>();
 
 // Register step dependencies

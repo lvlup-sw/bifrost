@@ -4,11 +4,11 @@
 **Status:** Draft (ideate output)
 **Workflow:** `ontology-2-5-0-dispatch-validation` (feature, ideate phase)
 **Milestone:** Ontology 2.5.0 — Coordination Floor (Slices B + C)
-**Closes:** strategos#39, strategos#38, strategos#42, strategos#41
-**Partially closes:** strategos#33 (Findings 1, 2, 4 — Finding 3 deferred to #32)
+**Closes:** bifrost#39, bifrost#38, bifrost#42, bifrost#41
+**Partially closes:** bifrost#33 (Findings 1, 2, 4 — Finding 3 deferred to #32)
 **Predecessor:** Slice A (#40 + #44, merged 2026-05-07 via #49 + #55)
 **Parent ADR:** `lvlup-sw/basileus:docs/adrs/ontological-data-fabric.md` §§12.1–12.4
-**Related:** strategos#37 (Slice D — follows this unit); strategos#48 (polyglot descriptor — Slice D prereq)
+**Related:** bifrost#37 (Slice D — follows this unit); bifrost#48 (polyglot descriptor — Slice D prereq)
 
 ---
 
@@ -30,9 +30,9 @@ The unit also folds three of the four MEDIUM findings from #33 (the 2.4.1 qualit
 - `ActionDescriptor.IsReadOnly` — new flag, populated by source generator when `.ReadOnly()` is declared.
 - `ObjectBuilder.Action(...).ReadOnly()` — DSL marker.
 - `AONT036` — source-generator diagnostic: `.ReadOnly()` action must not declare `.Modifies()` / `.CreatesLinked()` / `.EmitsEvent()`.
-- `ConstraintEvaluation` — promoted from `Strategos.Ontology.Query` to `Strategos.Ontology.Actions`; type-forwarder re-export at the old location for source compat.
+- `ConstraintEvaluation` — promoted from `Bifrost.Ontology.Query` to `Bifrost.Ontology.Actions`; type-forwarder re-export at the old location for source compat.
 - `ActionResult.Violations : ConstraintViolationReport?` — new optional field; non-breaking.
-- `ConstraintViolationReport(ActionName, Hard, Soft, SuggestedCorrection)` — new record in `Strategos.Ontology.Actions`.
+- `ConstraintViolationReport(ActionName, Hard, Soft, SuggestedCorrection)` — new record in `Bifrost.Ontology.Actions`.
 - `IActionDispatchObserver` — fan-out hook called inline after every dispatch (read-only and mutating); try/catch isolation.
 - `IOntologyQuery.EstimateBlastRadius` + `BlastRadius` + `BlastRadiusOptions` + `BlastRadiusScope` — graph expansion primitive on existing query types.
 - `IOntologyQuery.DetectPatternViolations` + `PatternViolation` + `ViolationSeverity` — 4-pattern v1 set (see §4.7).
@@ -57,7 +57,7 @@ The unit also folds three of the four MEDIUM findings from #33 (the 2.4.1 qualit
 
 ```text
 ┌────────────────────────────────────────────────────────────────────┐
-│  Strategos.Ontology (existing)                                     │
+│  Bifrost.Ontology (existing)                                     │
 │    Actions/                                                        │
 │      ActionResult              (UPGRADED — gains Violations?)      │
 │      ConstraintEvaluation      (PROMOTED here from Query/)         │
@@ -78,11 +78,11 @@ The unit also folds three of the four MEDIUM findings from #33 (the 2.4.1 qualit
 │                                                                    │
 │    OntologyGraphBuilder        (UPGRADED — F1, F4 fixes)           │
 │                                                                    │
-│  Strategos.Ontology.Generators                                     │
+│  Bifrost.Ontology.Generators                                     │
 │    ObjectBuilder.Action(...).ReadOnly()  (NEW — DSL marker)        │
 │    AONT036                              (NEW — diagnostic)         │
 │                                                                    │
-│  Strategos.Ontology.MCP (existing)                                 │
+│  Bifrost.Ontology.MCP (existing)                                 │
 │    OntologyValidateTool        (NEW)                               │
 │    ValidationVerdict           (NEW)                               │
 │    DesignIntent                (NEW)                               │
@@ -90,7 +90,7 @@ The unit also folds three of the four MEDIUM findings from #33 (the 2.4.1 qualit
 │    CoverageReport              (NEW)                               │
 │    OntologyToolDiscovery.Discover()  (UPGRADED — registers tool)   │
 │                                                                    │
-│  Strategos.Ontology.Npgsql (existing)                              │
+│  Bifrost.Ontology.Npgsql (existing)                              │
 │    PgVectorObjectSetProvider   (UPGRADED — F2 strict graph check)  │
 └────────────────────────────────────────────────────────────────────┘
 
@@ -119,7 +119,7 @@ The two consumer flows share `ConstraintEvaluation` (the unit of constraint judg
 
 ### 4.1 `ConstraintEvaluation` promotion (#38 §2)
 
-Move the record from `Strategos.Ontology.Query` to `Strategos.Ontology.Actions`. The Actions namespace is the canonical home because both `ActionResult.Violations` and `IOntologyQuery.GetActionConstraintReport` consume it, and the Query namespace was an accident of original implementation order. Re-export via `[assembly: TypeForwardedTo(typeof(ConstraintEvaluation))]` from the Query namespace so existing referenced consumers compile unchanged. No public API removed.
+Move the record from `Bifrost.Ontology.Query` to `Bifrost.Ontology.Actions`. The Actions namespace is the canonical home because both `ActionResult.Violations` and `IOntologyQuery.GetActionConstraintReport` consume it, and the Query namespace was an accident of original implementation order. Re-export via `[assembly: TypeForwardedTo(typeof(ConstraintEvaluation))]` from the Query namespace so existing referenced consumers compile unchanged. No public API removed.
 
 ### 4.2 `ActionResult.Violations` + `ConstraintViolationReport` (#38 §1)
 
@@ -178,7 +178,7 @@ obj.Action("GetPosition")
 
 `.ReadOnly()` returns the same `ActionBuilder` to keep call-chain ergonomics. The builder records a `bool _isReadOnly` flag that flows into the generated `ActionDescriptor.IsReadOnly = true` initializer.
 
-`AONT036` (source-generator diagnostic): fires when `.ReadOnly()` is followed in the chain by any of `.Modifies(...)`, `.CreatesLinked(...)`, or `.EmitsEvent<T>(...)`. The diagnostic message names the conflicting call so authors can resolve quickly. Implementation: extend the existing chain-walk in `Strategos.Ontology.Generators.OntologyDslAnalyzer` to track a per-action `seenReadOnly` flag and emit at the conflict site.
+`AONT036` (source-generator diagnostic): fires when `.ReadOnly()` is followed in the chain by any of `.Modifies(...)`, `.CreatesLinked(...)`, or `.EmitsEvent<T>(...)`. The diagnostic message names the conflicting call so authors can resolve quickly. Implementation: extend the existing chain-walk in `Bifrost.Ontology.Generators.OntologyDslAnalyzer` to track a per-action `seenReadOnly` flag and emit at the conflict site.
 
 `ActionDescriptor.IsReadOnly` is surfaced through the existing ontology-query API (it is part of the descriptor that `IOntologyQuery.GetActionDescriptor` already returns).
 
@@ -301,26 +301,26 @@ In `ResolveTableNameForDefaultOverload<T>`, when `graph is not null` and `TryGet
 ## 5. Migration & compatibility
 
 - **`ActionResult` shape change:** record-with-init init means callers that construct `ActionResult` positionally with the four-arg shape compile with a fifth-arg `null`. Most callers use `new ActionResult(IsSuccess: true, Result: x)` named-arg style and are unaffected.
-- **`ConstraintEvaluation` namespace move:** `[TypeForwardedTo]` re-export from `Strategos.Ontology.Query` namespace ensures binary-compatible reads from existing assemblies. Source-level `using Strategos.Ontology.Query;` remains valid.
+- **`ConstraintEvaluation` namespace move:** `[TypeForwardedTo]` re-export from `Bifrost.Ontology.Query` namespace ensures binary-compatible reads from existing assemblies. Source-level `using Bifrost.Ontology.Query;` remains valid.
 - **`IActionDispatcher` interface change:** DIM means existing implementers compile and work. New implementers can override.
 - **`IOntologyQuery` interface change:** the two new methods (`EstimateBlastRadius`, `DetectPatternViolations`) are added with default interface implementations that throw `NotSupportedException` if the concrete query type does not provide them. The reference impl (`OntologyQueryService`) provides both. Test doubles will need to implement them or inherit from a `OntologyQueryBase` (added if needed).
 - **#33 Finding 1 diagnostic:** AONT041 extension fires at composition time on graphs that violate the new check. Existing user code that registered a link-participating type with an explicit non-default name now fails the build. Migration: rename to default or remove the explicit name. We accept this as an intentional tightening — silent cross-table drift is a worse failure mode than a compile error.
 
 ## 6. Test plan
 
-- **Unit (Strategos.Ontology.Tests):** `ActionResult` construction, `ConstraintViolationReport` shape, `EstimateBlastRadius` deterministic output across known seed graphs (Local/Domain/CrossDomain/Global classification), `DetectPatternViolations` per-pattern positive/negative, AONT041 extension fires on the #33-1 reproduction.
-- **Unit (Strategos.Ontology.MCP.Tests):** `OntologyValidateTool.Validate` happy path, hard-fail path, soft-warning path, empty-`AffectedNodes` path; output schema generation matches `ValidationVerdict` shape; `_meta.ontologyVersion` stamping.
-- **Unit (Strategos.Ontology.Generators.Tests):** AONT036 fires on `.ReadOnly().Modifies()`, `.ReadOnly().CreatesLinked()`, `.ReadOnly().EmitsEvent()`; does not fire on `.ReadOnly()` alone.
-- **Integration (Strategos.Ontology.Tests):** `IActionDispatcher.DispatchReadOnlyAsync` rejects non-readonly action; succeeds on read-only action; `IActionDispatchObserver` invoked after success and after failure; observer exceptions do not fail dispatch.
-- **Regression (Strategos.Ontology.Npgsql.Tests):** F2 — `PgVectorObjectSetProvider` throws on graph-present + unregistered type; preserves test-mode graph-null fallback.
-- **Regression (Strategos.Ontology.Tests):** F4 — `DiscoverWorkflowChains` resolves workflow metadata to the correct domain when the same simple name exists in multiple domains.
+- **Unit (Bifrost.Ontology.Tests):** `ActionResult` construction, `ConstraintViolationReport` shape, `EstimateBlastRadius` deterministic output across known seed graphs (Local/Domain/CrossDomain/Global classification), `DetectPatternViolations` per-pattern positive/negative, AONT041 extension fires on the #33-1 reproduction.
+- **Unit (Bifrost.Ontology.MCP.Tests):** `OntologyValidateTool.Validate` happy path, hard-fail path, soft-warning path, empty-`AffectedNodes` path; output schema generation matches `ValidationVerdict` shape; `_meta.ontologyVersion` stamping.
+- **Unit (Bifrost.Ontology.Generators.Tests):** AONT036 fires on `.ReadOnly().Modifies()`, `.ReadOnly().CreatesLinked()`, `.ReadOnly().EmitsEvent()`; does not fire on `.ReadOnly()` alone.
+- **Integration (Bifrost.Ontology.Tests):** `IActionDispatcher.DispatchReadOnlyAsync` rejects non-readonly action; succeeds on read-only action; `IActionDispatchObserver` invoked after success and after failure; observer exceptions do not fail dispatch.
+- **Regression (Bifrost.Ontology.Npgsql.Tests):** F2 — `PgVectorObjectSetProvider` throws on graph-present + unregistered type; preserves test-mode graph-null fallback.
+- **Regression (Bifrost.Ontology.Tests):** F4 — `DiscoverWorkflowChains` resolves workflow metadata to the correct domain when the same simple name exists in multiple domains.
 
 ## 7. Composite acceptance criteria
 
 - All seven deliverables (§2 in-scope) compile, ship, and have ≥1 test per acceptance criterion called out in their parent issue.
 - `outputSchema` for `ontology_validate` matches `ValidationVerdict` exactly (round-trip JSON deserialize).
 - Existing dispatchers and `IOntologyQuery` consumers compile without changes.
-- `ConstraintEvaluation` references via `Strategos.Ontology.Query` continue to resolve at source-level.
+- `ConstraintEvaluation` references via `Bifrost.Ontology.Query` continue to resolve at source-level.
 - `_meta.ontologyVersion` present on every `OntologyValidateTool` response.
 - Build succeeds with zero new analyzer warnings introduced by this unit (AONT036 must not fire on existing samples).
 - Slice A's existing tests still pass (no regression in MCP descriptor / version / `_meta` envelope).
@@ -338,8 +338,8 @@ In `ResolveTableNameForDefaultOverload<T>`, when `graph is not null` and `TryGet
 
 - ADR — `lvlup-sw/basileus:docs/adrs/ontological-data-fabric.md` §§12.1 (DispatchReadOnlyAsync), 12.2 (structured constraint feedback), 12.3 (ontology_validate), 12.4 (blast radius + patterns).
 - Predecessor design — `docs/designs/2026-04-19-mcp-surface-conformance.md` (Slice A).
-- Issues — strategos#39, #38, #42, #41, #33.
-- Gap analysis — `lvlup-sw/basileus:docs/research/2026-04-18-strategos-ontology-gap-analysis.md` Gaps 2, 3, 4, 11.
+- Issues — bifrost#39, #38, #42, #41, #33.
+- Gap analysis — `lvlup-sw/basileus:docs/research/2026-04-18-bifrost-ontology-gap-analysis.md` Gaps 2, 3, 4, 11.
 - Slice A merge commits — bdd0fa0 (#55, closes #40), eab19c2 (#49, closes #44).
 
 ---
@@ -348,19 +348,19 @@ In `ResolveTableNameForDefaultOverload<T>`, when `graph is not null` and `TryGet
 
 The following deviations from §§3, 4.1, 4.2, 4.5, 4.7, 4.8 were applied during implementation. The originating sections above are kept as written for design-review history; this section is the binding record of what shipped.
 
-### 10.1 `DesignIntent` and friends live in `Strategos.Ontology.Query`, not `MCP`
+### 10.1 `DesignIntent` and friends live in `Bifrost.Ontology.Query`, not `MCP`
 
-Original §3 architecture box and §4.8 placed `DesignIntent`, `ProposedAction`, `CoverageReport`, and `IOntologyCoverageProvider` in `Strategos.Ontology.MCP`. Implementation moved them to `Strategos.Ontology.Query` because `IOntologyQuery.DetectPatternViolations(IReadOnlyList<OntologyNodeRef>, DesignIntent)` (§4.7) takes `DesignIntent` as a parameter — and `IOntologyQuery` lives in `Strategos.Ontology` core, which does not (and must not) reference `Strategos.Ontology.MCP`. Co-locating the records with `IOntologyQuery` avoids a cycle.
+Original §3 architecture box and §4.8 placed `DesignIntent`, `ProposedAction`, `CoverageReport`, and `IOntologyCoverageProvider` in `Bifrost.Ontology.MCP`. Implementation moved them to `Bifrost.Ontology.Query` because `IOntologyQuery.DetectPatternViolations(IReadOnlyList<OntologyNodeRef>, DesignIntent)` (§4.7) takes `DesignIntent` as a parameter — and `IOntologyQuery` lives in `Bifrost.Ontology` core, which does not (and must not) reference `Bifrost.Ontology.MCP`. Co-locating the records with `IOntologyQuery` avoids a cycle.
 
-`ValidationVerdict` and `OntologyValidateTool` remain in `Strategos.Ontology.MCP` since they are MCP-tool surface.
+`ValidationVerdict` and `OntologyValidateTool` remain in `Bifrost.Ontology.MCP` since they are MCP-tool surface.
 
 ### 10.2 `ConstraintEvaluation` source compat uses `using` directives, not `[TypeForwardedTo]`
 
-§4.1 specified `[assembly: TypeForwardedTo(typeof(ConstraintEvaluation))]` from the old `Strategos.Ontology.Query` namespace. That attribute only forwards across assemblies; intra-assembly namespace moves rely on standard C# resolution. Implementation moved the type to `Strategos.Ontology.Actions` and updated touched consumers (`ActionConstraintReport.cs`, `OntologyQueryService.cs`) to add `using Strategos.Ontology.Actions;`. `Query/ConstraintEvaluation.cs` is retained as a comment-only stub explaining the substitution.
+§4.1 specified `[assembly: TypeForwardedTo(typeof(ConstraintEvaluation))]` from the old `Bifrost.Ontology.Query` namespace. That attribute only forwards across assemblies; intra-assembly namespace moves rely on standard C# resolution. Implementation moved the type to `Bifrost.Ontology.Actions` and updated touched consumers (`ActionConstraintReport.cs`, `OntologyQueryService.cs`) to add `using Bifrost.Ontology.Actions;`. `Query/ConstraintEvaluation.cs` is retained as a comment-only stub explaining the substitution.
 
 ### 10.3 No "OntologyActionDispatcher"; cross-cutting concerns ship as opt-in decorators
 
-§4.2 and §4.5 referred to a "reference dispatcher implementation (`OntologyActionDispatcher`)" that would populate `ActionResult.Violations` and fan out to `IActionDispatchObserver`. Strategos does not ship a concrete dispatcher (each consumer registers their own via `OntologyOptions.UseActionDispatcher<T>()`). The cross-cutting behavior was instead delivered as two per-concern decorators in `Strategos.Ontology.Actions`:
+§4.2 and §4.5 referred to a "reference dispatcher implementation (`OntologyActionDispatcher`)" that would populate `ActionResult.Violations` and fan out to `IActionDispatchObserver`. Bifrost does not ship a concrete dispatcher (each consumer registers their own via `OntologyOptions.UseActionDispatcher<T>()`). The cross-cutting behavior was instead delivered as two per-concern decorators in `Bifrost.Ontology.Actions`:
 
 - `ConstraintReportingActionDispatcher` — wraps any `IActionDispatcher`; reads `IOntologyQuery.GetActionConstraintReport` after dispatch and attaches `ConstraintViolationReport` to `ActionResult.Violations`.
 - `ObservableActionDispatcher` — wraps any `IActionDispatcher`; fans out to `IEnumerable<IActionDispatchObserver>` with try/catch isolation per observer.

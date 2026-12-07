@@ -1,6 +1,6 @@
-# Strategos.Benchmarks
+# Bifrost.Benchmarks
 
-Performance benchmarking suite for Strategos, built on [BenchmarkDotNet](https://benchmarkdotnet.org/).
+Performance benchmarking suite for Bifrost, built on [BenchmarkDotNet](https://benchmarkdotnet.org/).
 
 ## Running Benchmarks
 
@@ -131,7 +131,7 @@ CI uses a 20% threshold for regression detection:
 ```csharp
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Subsystems.YourSubsystem;
+namespace Bifrost.Benchmarks.Subsystems.YourSubsystem;
 
 [MemoryDiagnoser]
 [Config(typeof(BenchmarkConfig))]

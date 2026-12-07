@@ -12,7 +12,7 @@ The host maps the private HTTPS endpoints used by `HttpIsolatedWorkerLauncher`. 
 
 Provision the runner database with `TrustedWorkerRunner.MigrateAsync` before starting listeners. Register the runner using the application's actual provider and deployment adapters. The source host does not select a container service.
 
-The manifest uses `contract` (`strategos-worker-deployments/v1`) and a `bindings` array. Each row contains `tenant`, `activation_id`, `executable`, `image`, and `worker_identity`. The executable carries the versioned `job`, `handler`, `artifact_digest`, `handler_digest`, `input_reader_digest`, and `result_reader_digest` from the activation. The file carries identity references only. Keep credentials in the provider's configured secret store.
+The manifest uses `contract` (`bifrost-worker-deployments/v1`) and a `bindings` array. Each row contains `tenant`, `activation_id`, `executable`, `image`, and `worker_identity`. The executable carries the versioned `job`, `handler`, `artifact_digest`, `handler_digest`, `input_reader_digest`, and `result_reader_digest` from the activation. The file carries identity references only. Keep credentials in the provider's configured secret store.
 
 The independent ledger keeps the originally reserved image and identity. If a refreshed manifest removes or changes that binding, the runner can read or stop an existing external launch. It cannot create that launch when the provider reports it missing.
 
@@ -31,5 +31,5 @@ builder.Services.AddScoped(services => new TrustedWorkerRunner(
 var app = builder.Build();
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapStrategosTrustedWorkerRunner("trusted-worker-dispatcher");
+app.MapBifrostTrustedWorkerRunner("trusted-worker-dispatcher");
 ```

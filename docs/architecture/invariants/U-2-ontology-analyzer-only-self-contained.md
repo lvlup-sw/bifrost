@@ -1,24 +1,24 @@
 # U-2: Ontology uses Roslyn analyzers (not generators) and is self-contained
 
-The ontology subsystem (`Strategos.Ontology*`) is two things, and exactly two:
+The ontology subsystem (`Bifrost.Ontology*`) is two things, and exactly two:
 
 1. A runtime descriptor model — records like `ObjectTypeDescriptor`, `PropertyDescriptor`, `LinkDescriptor`.
 2. Compile-time validation via a Roslyn **analyzer** (`OntologyDefinitionAnalyzer` reporting the AONT series — AONT001..037 and the AONT200..221 action-calculus block as of 3.0), *not* a source generator.
 
 It does not lower into Wolverine, Marten, or any other downstream library. It does not emit code via `IIncrementalGenerator` / `ISourceGenerator`. Adding either capability changes the contract consumers depend on (descriptor changes trigger source regeneration; a Wolverine/Marten dependency follows users who only want ontology validation).
 
-> Note: `OntologyStubGenerator.cs` in `Strategos.Ontology.MCP` is a *runtime* stub emitter that writes `.pyi` files — not a Roslyn SG. The name "Generator" alone is not a violation; what matters is the role.
+> Note: `OntologyStubGenerator.cs` in `Bifrost.Ontology.MCP` is a *runtime* stub emitter that writes `.pyi` files — not a Roslyn SG. The name "Generator" alone is not a violation; what matters is the role.
 
 ## Acceptance questions
 
-- Does the proposal add a `PackageReference` to `Wolverine.*` or `Marten.*` in any `Strategos.Ontology*` project?
-- Does it introduce a class implementing `IIncrementalGenerator` or `ISourceGenerator` under `Strategos.Ontology.Generators`?
-- Does any `using` directive in `Strategos.Ontology*` import a Wolverine or Marten namespace?
+- Does the proposal add a `PackageReference` to `Wolverine.*` or `Marten.*` in any `Bifrost.Ontology*` project?
+- Does it introduce a class implementing `IIncrementalGenerator` or `ISourceGenerator` under `Bifrost.Ontology.Generators`?
+- Does any `using` directive in `Bifrost.Ontology*` import a Wolverine or Marten namespace?
 - If the ontology needs to participate in a workflow, is the integration expressed at the workflow surface (one-way edge), not via ontology→workflow reverse coupling?
 
 ## Repo-grounded checks
 
-- `src/Bifrost.Ontology.Generators/Strategos.Ontology.Generators.csproj:8,13` — `IsRoslynComponent` with analyzer-only role; description: "Roslyn diagnostic analyzers... Validates... at compile time"
+- `src/Bifrost.Ontology.Generators/Bifrost.Ontology.Generators.csproj:8,13` — `IsRoslynComponent` with analyzer-only role; description: "Roslyn diagnostic analyzers... Validates... at compile time"
 - `src/Bifrost.Ontology.Generators/Analyzers/OntologyDefinitionAnalyzer.cs` — single analyzer driving all AONT reporting
 - `src/Bifrost.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs:5-49` — stable, monotonic IDs
 - `grep -rn 'Wolverine\|Marten' src/Bifrost.Ontology*/` returns zero matches (current state)
@@ -35,7 +35,7 @@ It does not lower into Wolverine, Marten, or any other downstream library. It do
 
 ## Severity guide
 
-- **HIGH:** A Wolverine/Marten reference is introduced in any `Strategos.Ontology*` project; an `IIncrementalGenerator` or `ISourceGenerator` is added under `Strategos.Ontology.Generators`.
+- **HIGH:** A Wolverine/Marten reference is introduced in any `Bifrost.Ontology*` project; an `IIncrementalGenerator` or `ISourceGenerator` is added under `Bifrost.Ontology.Generators`.
 - **MEDIUM:** A new ontology project takes a transitive Wolverine/Marten dependency via a third package; an analyzer is renamed or its ID range shifts in a way that breaks consumer suppression configs.
 - **LOW:** Documentation calls the analyzer a "generator" colloquially. Reword.
 
@@ -44,7 +44,7 @@ It does not lower into Wolverine, Marten, or any other downstream library. It do
 **Violation A — coupling:**
 
 ```xml
-<!-- src/Bifrost.Ontology/Strategos.Ontology.csproj -->
+<!-- src/Bifrost.Ontology/Bifrost.Ontology.csproj -->
 <ItemGroup>
   <PackageReference Include="Marten" Version="*" />  <!-- couples ontology to event store -->
 </ItemGroup>

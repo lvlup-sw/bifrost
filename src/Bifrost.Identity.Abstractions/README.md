@@ -1,13 +1,13 @@
-# Strategos.Identity.Abstractions
+# Bifrost.Identity.Abstractions
 
-The identity seam for Strategos. It holds the identity types and the ports, and no implementation.
+The identity seam for Bifrost. It holds the identity types and the ports, and no implementation.
 
-An application references this package to supply or to read an identity. It does not take the runtime packages to do so. That is the purpose of the seam: a host chooses its own identity source, and Strategos depends only on the port.
+An application references this package to supply or to read an identity. It does not take the runtime packages to do so. That is the purpose of the seam: a host chooses its own identity source, and Bifrost depends only on the port.
 
 ## Installation
 
 ```bash
-dotnet add package LevelUp.Strategos.Identity.Abstractions
+dotnet add package LevelUp.Bifrost.Identity.Abstractions
 ```
 
 ## What the package holds
@@ -19,7 +19,7 @@ dotnet add package LevelUp.Strategos.Identity.Abstractions
 | `IAgentIdentityProvider` | The port a host implements to supply an agent identity |
 | `IAgentIdentityAccessor` | The port that reads the identity of the current request |
 | `IPhaseAwareSaga` | The port a saga implements to expose its phase |
-| `StrategosHeaders` | The message-header names that carry identity |
+| `BifrostHeaders` | The message-header names that carry identity |
 | `IdentityValueValidator` | The check both identity records apply to their values |
 
 ## How identity travels
@@ -27,11 +27,11 @@ dotnet add package LevelUp.Strategos.Identity.Abstractions
 Wolverine carries the identity in two envelope headers:
 
 ```text
-x-strategos-workflow-identity
-x-strategos-agent-identity
+x-bifrost-workflow-identity
+x-bifrost-agent-identity
 ```
 
-Use the constants in `StrategosHeaders`. Do not write the header names as literals.
+Use the constants in `BifrostHeaders`. Do not write the header names as literals.
 
 ## Supply an identity
 

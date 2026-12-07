@@ -9,17 +9,17 @@ title: "ADR: Exarchos ↔ Basileus Coordination Architecture"
 **Supersedes:**
 - `docs/designs/2026-02-19-remote-notification-bridge.md` (notification surface)
 - the three-layer notification model in basileus#122
-- the prior v1 of this ADR (2026-04-18), which specified a reinvented Basileus-hosted ontology tool surface; v2 reorients around the existing `Strategos.Ontology.MCP` tools
+- the prior v1 of this ADR (2026-04-18), which specified a reinvented Basileus-hosted ontology tool surface; v2 reorients around the existing `Bifrost.Ontology.MCP` tools
 
 **Synthesis of:**
 - `docs/designs/2026-04-18-exarchos-basileus-coordination.md` (design)
 - `docs/research/2026-04-18-platform-agnostic-coordination.md` (research — notification surface)
-- `docs/research/2026-04-18-strategos-ontology-gap-analysis.md` (research — ontology gaps)
+- `docs/research/2026-04-18-bifrost-ontology-gap-analysis.md` (research — ontology gaps)
 - `docs/decisions/2026-04-18-strategic-framing-exarchos-basileus.md` (product boundaries)
 
 **Issues (source of truth):**
 basileus #112, #119, #120, #121, #122, #123, #124, #145, #147, #152, #156, **#167** (hybrid retrieval composition epic) ·
-exarchos #1109, #1125 · strategos #16, #23, #37, #38, #39, #40, #41, #43, #44, **#47** (hybrid retrieval seams, 2.6.0)
+exarchos #1109, #1125 · bifrost #16, #23, #37, #38, #39, #40, #41, #43, #44, **#47** (hybrid retrieval seams, 2.6.0)
 
 ---
 
@@ -47,11 +47,11 @@ An ontology-anchored flow flips all four:
 - **Refactor-stable surface.** Agent queries use declared ontology names rather than source strings, so the churn that breaks grep-pattern agents (moves, reformatting) doesn't silently invalidate the interface, and renames surface as build errors or rename deltas rather than quiet drift. Keeping the data behind that interface in sync with source truth at the latency the inversion requires is load-bearing work, not a sidebar — §1.3 (completeness) and §2.14 (ingestion cost/freshness SLOs) are how the ADR pays that bill.
 - **Durable.** The `OntologicalRecord` (§2.5) is the cached top-down mental model — layered, event-sourced, persisted. The next session skips the discovery cost the previous one paid.
 
-**This is the thesis the coordination architecture serves.** Two-channel MCP transport, the Ontology MCP endpoint, the OntologicalRecord lifecycle, cross-tier delegation, and the Strategos prerequisite refinements are all moves toward making top-down planning economically viable in production. Every decision below is evaluated against whether it advances or obstructs that inversion.
+**This is the thesis the coordination architecture serves.** Two-channel MCP transport, the Ontology MCP endpoint, the OntologicalRecord lifecycle, cross-tier delegation, and the Bifrost prerequisite refinements are all moves toward making top-down planning economically viable in production. Every decision below is evaluated against whether it advances or obstructs that inversion.
 
 ### 1.3 The load-bearing dependency: ontology completeness
 
-Top-down planning is only as trustworthy as the ontology is complete. If Trading has 50 meaningful types and only 12 are registered in `Strategos.Ontology`, agents receive a confident-looking map with 38 blind spots — worse than the bottom-up alternative, because agents stop greping once the map claims to cover the territory.
+Top-down planning is only as trustworthy as the ontology is complete. If Trading has 50 meaningful types and only 12 are registered in `Bifrost.Ontology`, agents receive a confident-looking map with 38 blind spots — worse than the bottom-up alternative, because agents stop greping once the map claims to cover the territory.
 
 Completeness is a governance problem, not a technology problem: ontology registration must become part of definition-of-done for new domain code. This ADR assumes completeness; the **source-repository ingestion pipeline** that makes it tractable is scoped to a separate ideation (`ingest-ontology-from-source`) and tracked as open question §9.1. This ADR ships the *rails*; that ideation ships the *guardrails*.
 
@@ -63,12 +63,12 @@ The following non-negotiables shape every decision below:
 |---|---|---|
 | Convergence, not overlap | Strategic framing | Exarchos owns process; Basileus owns execution; same contracts, different scope |
 | Graceful degradation | Strategic framing | Exarchos is fully functional with no Basileus connection at all |
-| Same contracts, different scope | Strategic framing | Both products consume `Strategos.Contracts`; neither depends on the other |
+| Same contracts, different scope | Strategic framing | Both products consume `Bifrost.Contracts`; neither depends on the other |
 | Two-hop MCP chain | platform-architecture §11.7 | Claude Code → Exarchos MCP Server → Basileus (MCP client role) |
 | Local-first | distributed-sdlc-pipeline §12 | Operational mode `local` requires no Basileus; `remote` and `dual` enrich, never replace |
 | Runtime-agnosticity | Exarchos `2026-03-09-platform-agnosticity.md` | No design may depend on Claude Code-specific features for correctness |
 | Event-sourcing integrity | exarchos #1109 | Every coordination output reconstructible from the event stream |
-| **Single ontology tool surface** | Gap analysis §1 | Basileus hosts Strategos's existing tools; it does not reinvent them |
+| **Single ontology tool surface** | Gap analysis §1 | Basileus hosts Bifrost's existing tools; it does not reinvent them |
 | **Ontology completeness before reliance** | §1.3 | No `/ideate` phase may treat the ontology as authoritative for a domain until that domain's registration coverage gate passes |
 
 ---
@@ -95,26 +95,26 @@ Independence enables the **Fabric-only integration tier** (Ontology connected, W
 
 ### 2.2 Basileus Ontology MCP **Endpoint** (revised)
 
-The v1 of this ADR proposed a new "Basileus Ontology MCP Server" hosting four hand-written tools. The research (gap analysis §2, §3) established that `Strategos.Ontology.MCP` already ships three production tools (`ontology_explore`, `ontology_query`, `ontology_action`) with deeper capability than v1 specified, and that Basileus already pulls the package (unwired). Reinventing would create tool-name collisions and duplicate contract surfaces.
+The v1 of this ADR proposed a new "Basileus Ontology MCP Server" hosting four hand-written tools. The research (gap analysis §2, §3) established that `Bifrost.Ontology.MCP` already ships three production tools (`ontology_explore`, `ontology_query`, `ontology_action`) with deeper capability than v1 specified, and that Basileus already pulls the package (unwired). Reinventing would create tool-name collisions and duplicate contract surfaces.
 
-**Revised design:** Basileus hosts a **mount point** (`/mcp/ontology`) that exposes Strategos's canonical tools plus three Basileus-specific additions. The mount is co-located in the AgentHost process and registered in the Aspire AppHost.
+**Revised design:** Basileus hosts a **mount point** (`/mcp/ontology`) that exposes Bifrost's canonical tools plus three Basileus-specific additions. The mount is co-located in the AgentHost process and registered in the Aspire AppHost.
 
 | Tool | Owner | Backed by | Read/Write | Purpose |
 |---|---|---|:-:|---|
-| `ontology_explore` | Strategos (reused) | `OntologyGraph` | R | Browse domains, object types, actions, links, interfaces, events, workflow chains, vector properties; BFS link traversal |
-| `ontology_query` | Strategos (reused) | `IObjectSetProvider` + `IEventStreamProvider` | R | Object-set queries with filter, link traversal, interface narrowing, and **built-in semantic search** (semanticQuery, topK, minRelevance, distanceMetric) |
-| `ontology_action` | Strategos (reused) — **not mounted on `/mcp/ontology`** | `IActionDispatcher` | W | Single-object or batch dispatch. Deliberately excluded from the Basileus-facing endpoint (§9.2 open question); writes go through Phronesis `ThinkStep → ActStep` |
-| `ontology_validate` | **Strategos (new — §2.10.3)** | `IOntologyQuery.GetActionConstraintReport` + `EstimateBlastRadius` + `DetectPatternViolations` | R | Evaluate a `DesignIntent` against the ontology; return `ValidationVerdict` with hard/soft constraint evaluations, blast radius, and pattern violations |
+| `ontology_explore` | Bifrost (reused) | `OntologyGraph` | R | Browse domains, object types, actions, links, interfaces, events, workflow chains, vector properties; BFS link traversal |
+| `ontology_query` | Bifrost (reused) | `IObjectSetProvider` + `IEventStreamProvider` | R | Object-set queries with filter, link traversal, interface narrowing, and **built-in semantic search** (semanticQuery, topK, minRelevance, distanceMetric) |
+| `ontology_action` | Bifrost (reused) — **not mounted on `/mcp/ontology`** | `IActionDispatcher` | W | Single-object or batch dispatch. Deliberately excluded from the Basileus-facing endpoint (§9.2 open question); writes go through Phronesis `ThinkStep → ActStep` |
+| `ontology_validate` | **Bifrost (new — §2.10.3)** | `IOntologyQuery.GetActionConstraintReport` + `EstimateBlastRadius` + `DetectPatternViolations` | R | Evaluate a `DesignIntent` against the ontology; return `ValidationVerdict` with hard/soft constraint evaluations, blast radius, and pattern violations |
 | `fabric_resolve` | **Basileus (new)** | `IActionDispatcher.DispatchReadOnlyAsync()` — **§2.10.1** | R | Live domain state via the same path `ThinkStep` uses, guaranteed read-only at the interface level |
 | `intent_register` | **Basileus (new)** | `IOntologicalRecordService` (new — §2.5) | W | Accept `ProcessLayer`, enrich with `DomainLayer`, persist the composite record to its Marten event stream |
 
-**`Strategos.Ontology.MCP` activation.** Basileus will instantiate `OntologyExploreTool`, `OntologyQueryTool`, and (conditionally) `OntologyActionTool` via DI, upgraded to emit MCP 2025-11-25 `outputSchema` and `ToolAnnotations` per §2.11.
+**`Bifrost.Ontology.MCP` activation.** Basileus will instantiate `OntologyExploreTool`, `OntologyQueryTool`, and (conditionally) `OntologyActionTool` via DI, upgraded to emit MCP 2025-11-25 `outputSchema` and `ToolAnnotations` per §2.11.
 
 No parallel `OntologyMcpTools` class. The "thin facade" is wiring, not reimplementation.
 
 ### 2.3 Composite NotificationPipeline (unchanged — orthogonal)
 
-[Retained verbatim from v1 §2.3 — tiers T0–T5, sink segregation `InlineSink` / `AsyncSink`, observable `degradedSinks`, piggyback envelope schema in Exarchos-side Zod (not in `Strategos.Contracts`), and elicitation lift. The notification architecture is independent of the ontology work and its design review in the agnostic-coordination research remains authoritative.]
+[Retained verbatim from v1 §2.3 — tiers T0–T5, sink segregation `InlineSink` / `AsyncSink`, observable `degradedSinks`, piggyback envelope schema in Exarchos-side Zod (not in `Bifrost.Contracts`), and elicitation lift. The notification architecture is independent of the ontology work and its design review in the agnostic-coordination research remains authoritative.]
 
 ### 2.4 Sideband daemon (`exarchos watch`) (unchanged — orthogonal)
 
@@ -164,7 +164,7 @@ interface DomainLayer {
 
 **PR lifecycle correlation** (from source-ingestion design §4.9). When a GitHub PR webhook fires on a branch that has an active record: `pull_request.opened` → backfills `PrNumber` if null; `pull_request.closed (merged=true)` → transitions status to `completed`; `pull_request.closed (merged=false)` → transitions to `failed`. Direct `intent.executing → intent.completed` transitions from Exarchos (task completion) still drive the record independently — the webhook and Exarchos paths both write to the same saga with deterministic merge on timestamps.
 
-TypeSpec models for the record, layers, and lifecycle events live in `Strategos.Contracts` (basileus#152 + exarchos#1125). C# records are consumed by Basileus; Zod schemas are derived for Exarchos.
+TypeSpec models for the record, layers, and lifecycle events live in `Bifrost.Contracts` (basileus#152 + exarchos#1125). C# records are consumed by Basileus; Zod schemas are derived for Exarchos.
 
 ### 2.6 Hybrid delegation + cross-tier dependency resolution (unchanged)
 
@@ -186,9 +186,9 @@ TypeSpec models for the record, layers, and lifecycle events live in `Strategos.
 
 [Retained verbatim from v1 §2.9.]
 
-### 2.10 Strategos prerequisite refinements (NEW)
+### 2.10 Bifrost prerequisite refinements (NEW)
 
-The ADR's `/mcp/ontology` surface depends on three Strategos extensions that must ship before Basileus can implement §2.2. These are tracked in the strategos repo as **must-land** blockers.
+The ADR's `/mcp/ontology` surface depends on three Bifrost extensions that must ship before Basileus can implement §2.2. These are tracked in the bifrost repo as **must-land** blockers.
 
 #### 2.10.1 `IActionDispatcher.DispatchReadOnlyAsync` (Gap 2)
 
@@ -226,7 +226,7 @@ Non-breaking. Old callers inspecting only `IsSuccess`/`Error` keep working. The 
 
 #### 2.10.3 `ontology_validate` tool and `ValidationVerdict` record (Gap 3, 4)
 
-New Strategos tool in `Strategos.Ontology.MCP`:
+New Bifrost tool in `Bifrost.Ontology.MCP`:
 
 ```csharp
 public sealed class OntologyValidateTool
@@ -320,7 +320,7 @@ Surfaced in:
 - Every `ontology_explore` / `ontology_query` / `ontology_validate` / `fabric_resolve` response `_meta.ontologyVersion`
 - `OntologicalRecord.ontologyVersion` at record creation
 
-Exarchos compares cached version against fresh responses; mismatch invalidates its schema cache. On hot reload of a domain (future work), Strategos emits `notifications/resources/updated` for `ontology://{domain}/*` (Gap 8 — deferred to a follow-up issue).
+Exarchos compares cached version against fresh responses; mismatch invalidates its schema cache. On hot reload of a domain (future work), Bifrost emits `notifications/resources/updated` for `ontology://{domain}/*` (Gap 8 — deferred to a follow-up issue).
 
 ### 2.13 Deferred refinements (captured, not scheduled)
 
@@ -360,7 +360,7 @@ The ADR adopts these SLOs as a coordination-architecture invariant — any inges
 
 1. **Content-hash chunk cache** — `sha256(normalized_content, model_id, model_version)` keyed dedup. Without it, embedding cost is 4 orders of magnitude higher.
 2. **Wolverine+Marten keyed debouncer** on `{install}:{repo}:{branch}`. Without it, a 10-push burst becomes 10 ingest jobs.
-3. **Ephemeral Firecracker-hosted Roslyn worker with snapshot resume** — the Roslyn workspace is **not resident** in the Basileus service process. Per registered tenant, a Firecracker microVM holds a paused compilation snapshot. The debouncer resumes the worker (200–500 ms), the worker diff-applies the push and emits `OntologyDelta` events to Marten via the existing `IOntologySource` contract (strategos#37), and the worker returns to paused after a quiet period (default 5 min). This collapses per-tenant always-on RAM from 16 GB to ~0 while preserving semantic-binding features (`SymbolKey` correlation, IS-A, cross-project refs). Without it, SaaS gross margin falls below 20% at competitive price points; with it, gross margin at $99/mo Team tier is ~85% (research §6.1).
+3. **Ephemeral Firecracker-hosted Roslyn worker with snapshot resume** — the Roslyn workspace is **not resident** in the Basileus service process. Per registered tenant, a Firecracker microVM holds a paused compilation snapshot. The debouncer resumes the worker (200–500 ms), the worker diff-applies the push and emits `OntologyDelta` events to Marten via the existing `IOntologySource` contract (bifrost#37), and the worker returns to paused after a quiet period (default 5 min). This collapses per-tenant always-on RAM from 16 GB to ~0 while preserving semantic-binding features (`SymbolKey` correlation, IS-A, cross-project refs). Without it, SaaS gross margin falls below 20% at competitive price points; with it, gross margin at $99/mo Team tier is ~85% (research §6.1).
 
 The mechanism and implementation details live in the ingestion design and workspace-efficiency research documents; the ADR records the ephemeral-worker architecture and the SLOs as commitments. A 2-sprint implementation spike (tracked on basileus#156) validates Firecracker snapshot resume latency, workspace-snapshot correctness across incremental applies, and vsock delta-streaming throughput before the final task breakdown is frozen.
 
@@ -372,7 +372,7 @@ The mechanism and implementation details live in the ingestion design and worksp
 
 ---
 
-## 4. `Strategos.Contracts` additions (expanded)
+## 4. `Bifrost.Contracts` additions (expanded)
 
 New TypeSpec models added to the canonical schema (basileus#152 / exarchos#1125). This is the full list after synthesis.
 
@@ -423,7 +423,7 @@ enum  ViolationSeverity        { Warning, Error }
 model ValidationVerdict        { passed, hardViolations, softWarnings, blastRadius, patternViolations }
 ```
 
-**Notification envelopes are still NOT added to `Strategos.Contracts`** (§2.3.4 from v1). They remain Exarchos-internal Zod types.
+**Notification envelopes are still NOT added to `Bifrost.Contracts`** (§2.3.4 from v1). They remain Exarchos-internal Zod types.
 
 ---
 
@@ -437,7 +437,7 @@ model ValidationVerdict        { passed, hardViolations, softWarnings, blastRadi
 | `bridge-config.json` (design §3.5) | Rejected | Consolidated into `.exarchos.yml` under `basileus:` |
 | `hasRealtimeNotifications: bool` (design §3.3) | Refactored | Expanded to capability taxonomy + handshake-authoritative resolver |
 | Watcher teammate / `exarchos_notify_wait` (#122 Layer 3) | Replaced | Sideband daemon serves the same goal at universal scope |
-| **v1 §2.2 "Basileus Ontology MCP Server" with hand-written tools** | **Superseded** | v2 §2.2 mounts Strategos's existing tools at `/mcp/ontology`; no parallel reinvention |
+| **v1 §2.2 "Basileus Ontology MCP Server" with hand-written tools** | **Superseded** | v2 §2.2 mounts Bifrost's existing tools at `/mcp/ontology`; no parallel reinvention |
 | **v1 §2.5 "persisted as a `SemanticDocument`"** | **Superseded** | v2 §2.5 persists as a Marten event-sourced aggregate with summary-only fabric indexing |
 | **v1 §4 event list (six models)** | **Expanded** | v2 §4 adds `IntentValidated`, validation contracts (`BlastRadius`, `PatternViolation`, `ValidationVerdict`, `ConstraintViolationReport`, `OntologyNodeRef`), and `ontologyVersion` threading |
 | **v1's single `hasRealtimeNotifications` → capability taxonomy refactor** | Still valid, extended | §2.8 now also carries ontology graph version for cache invalidation |
@@ -450,7 +450,7 @@ The watcher teammate concept is dropped because (a) it was Claude-specific, (b) 
 
 The issues below become the source of truth for execution. Each existing issue cites this ADR; new issues are filed where work has no current home.
 
-### 6.1 Strategos (NEW — prerequisite work)
+### 6.1 Bifrost (NEW — prerequisite work)
 
 | # | Action | Scope |
 |---|---|---|
@@ -460,18 +460,18 @@ The issues below become the source of truth for execution. Each existing issue c
 | **NEW** Blast radius + pattern violation primitives | **create** | §2.10.4 — `IOntologyQuery.EstimateBlastRadius`, `DetectPatternViolations`, `BlastRadius`, `PatternViolation`. |
 | **NEW** MCP 2025-11-25 conformance | **create** | §2.11 — `OntologyToolDescriptor` upgrade (`outputSchema`, `ToolAnnotations`, title), annotation matrix. |
 | **NEW** Ontology graph versioning | **create** | §2.12 — `OntologyGraph.Version` hash, `_meta.ontologyVersion` threading. |
-| strategos#16 (Ontology) | **link** | Parent epic; track all six new issues under it. |
-| strategos#23 | **leave** | Tangential; no changes required. |
+| bifrost#16 (Ontology) | **link** | Parent epic; track all six new issues under it. |
+| bifrost#23 | **leave** | Tangential; no changes required. |
 
-**Release target:** Strategos 2.5.0 as the coordination floor. Basileus §6.2 "Basileus Ontology MCP Endpoint" work starts only after 2.5.0 ships.
+**Release target:** Bifrost 2.5.0 as the coordination floor. Basileus §6.2 "Basileus Ontology MCP Endpoint" work starts only after 2.5.0 ships.
 
-**Strategos 2.6.0 (hybrid retrieval seams — [strategos#47](https://github.com/lvlup-sw/bifrost/issues/47); scope from `docs/designs/2026-04-19-retrieval-composition-for-ontology-mcp.md` §4):**
+**Bifrost 2.6.0 (hybrid retrieval seams — [bifrost#47](https://github.com/lvlup-sw/bifrost/issues/47); scope from `docs/designs/2026-04-19-retrieval-composition-for-ontology-mcp.md` §4):**
 
 | # | Action | Scope |
 |---|---|---|
-| strategos#47 `IKeywordSearchProvider` + `RankFusion.Reciprocal` + `HybridQueryOptions` | **create** | Design §4 (DR-1/2/3) — parent issue covering all three seams; TypeSpec ships via basileus#152 + exarchos#1125 pipeline |
+| bifrost#47 `IKeywordSearchProvider` + `RankFusion.Reciprocal` + `HybridQueryOptions` | **create** | Design §4 (DR-1/2/3) — parent issue covering all three seams; TypeSpec ships via basileus#152 + exarchos#1125 pipeline |
 
-**Release target:** Strategos 2.6.0 cut post-2.5.0. Basileus hybrid-composition epic (basileus#167) blocks on 2.6.0.
+**Release target:** Bifrost 2.6.0 cut post-2.5.0. Basileus hybrid-composition epic (basileus#167) blocks on 2.6.0.
 
 ### 6.2 Basileus
 
@@ -485,12 +485,12 @@ The issues below become the source of truth for execution. Each existing issue c
 | #124 Agentic Coder Dispatch | **update** | Cite §2.6 hybrid delegation + §2.5 ontological record handoff |
 | #145 Data fabric ingestion | **link** | Fabric ingestion of the *record summary* (not full record) — see §2.5 |
 | #147 Phronesis Code Review | **update** | Cite §2.2 — Ontology MCP endpoint gives the agent its enrichment surface; "trigger surface" resolves via `intent_register` + `task.completed` events |
-| #152 Strategos.Contracts companion package | **update** | Cite §4 full list (record lifecycle + fabric query + remote delegation + validation contracts) |
-| **NEW** Epic: Basileus Ontology MCP **Endpoint** | **create** | §2.2 — wire `OntologyExploreTool` / `OntologyQueryTool` / `OntologyValidateTool` (from Strategos 2.5) + `fabric_resolve` + `intent_register` (Basileus-new). Blocked by §6.1. |
+| #152 Bifrost.Contracts companion package | **update** | Cite §4 full list (record lifecycle + fabric query + remote delegation + validation contracts) |
+| **NEW** Epic: Basileus Ontology MCP **Endpoint** | **create** | §2.2 — wire `OntologyExploreTool` / `OntologyQueryTool` / `OntologyValidateTool` (from Bifrost 2.5) + `fabric_resolve` + `intent_register` (Basileus-new). Blocked by §6.1. |
 | **NEW** Ontological Record aggregate + lifecycle | **create** | §2.5 — Marten event stream, Wolverine saga, status state machine, `SemanticDocument` summary indexer, `IOntologicalRecordService`. Depends on #152. |
 | **NEW** `IntentProposedHandler` + validation gate | **create** | §2.5 — Wolverine handler; calls `ontology_validate`, emits `intent.validated`, routes to `intent.enriched` or rejection. |
 | **NEW** Ontology completeness CI gate | **create** | §1.3 — build-time check: public domain types in `Basileus.{Trading,StyleEngine,Knowledge}` must appear in `OntologyGraph.ObjectTypes`. Failure blocks merge. *Design in separate ideation `ingest-ontology-from-source`.* |
-| #167 Epic: Hybrid retrieval composition | **create** | `docs/designs/2026-04-19-retrieval-composition-for-ontology-mcp.md` §11 — `PostgresTsVectorKeywordSearchProvider`, `CohereReranker` (Azure AI Foundry MaaS), `BoundedGraphExpander` (1-hop), `IOntologyVersionedCache<TKey, TValue>` + `MemoryOntologyVersionedCache`, `AzureAiSearchKeywordSearchProvider` (fallback, feature-gated), pipeline orchestration with BM25-saturation early-exit, MCP tool parameter + `_meta` envelope enrichment, qrel-set measurement harness, OTel metrics + burn alerts. **Blocked by Strategos 2.6.0 (strategos#47).** Resolves ADR §9.8 + §9.9. |
+| #167 Epic: Hybrid retrieval composition | **create** | `docs/designs/2026-04-19-retrieval-composition-for-ontology-mcp.md` §11 — `PostgresTsVectorKeywordSearchProvider`, `CohereReranker` (Azure AI Foundry MaaS), `BoundedGraphExpander` (1-hop), `IOntologyVersionedCache<TKey, TValue>` + `MemoryOntologyVersionedCache`, `AzureAiSearchKeywordSearchProvider` (fallback, feature-gated), pipeline orchestration with BM25-saturation early-exit, MCP tool parameter + `_meta` envelope enrichment, qrel-set measurement harness, OTel metrics + burn alerts. **Blocked by Bifrost 2.6.0 (bifrost#47).** Resolves ADR §9.8 + §9.9. |
 | #112 Cross-Tier Event Bridge | **leave** | Orthogonal — ControlPlane↔AgentHost SSE durability, not Exarchos↔Basileus |
 
 ### 6.3 Exarchos
@@ -498,7 +498,7 @@ The issues below become the source of truth for execution. Each existing issue c
 | # | Action | Scope after this ADR |
 |---|---|---|
 | #1109 v2.8–v3.0 cross-cutting | **update** | Cite §2.8 — basileus-forward constraint means MCP handshake-authoritative capability resolution AND ontology-version-aware cache invalidation |
-| #1125 Strategos.Contracts pipeline | **update** | Cite §4 full model list for contract pipeline emission |
+| #1125 Bifrost.Contracts pipeline | **update** | Cite §4 full model list for contract pipeline emission |
 | **NEW** Epic: NotificationPipeline composite refactor | **create** | §2.3 |
 | **NEW** Epic: `exarchos watch` sideband daemon | **create** | §2.4 |
 | **NEW** ElicitationSink + escalation lift | **create** | §2.3.5 |
@@ -510,9 +510,9 @@ The issues below become the source of truth for execution. Each existing issue c
 | **NEW** Ontology cache + version invalidation | **create** | §2.12 — Exarchos-side cache of `ontology_explore` results, invalidated on `_meta.ontologyVersion` mismatch. |
 | **NEW** Hybrid retrieval parameter pass-through in `exarchos_sync` | **update** | Retrieval design §11 — extend `query_fabric` proxy wiring to pass through `precision`, `followLinks`, `linkDepth`, `chunkLevel`, `provenance` parameters when Basileus reports `ontology_query` hybrid capability in the MCP `initialize` response. Graceful degradation: if the upstream response lacks `_meta.hybrid`, call stays semantic-only. |
 
-### 6.4 Strategos.Contracts
+### 6.4 Bifrost.Contracts
 
-No new issues needed. The package itself is owned by basileus#152 / exarchos#1125; the new TypeSpec models in §4 ship through that pipeline. `ontology-to-tools` and `ontological-semantics` reference docs in the strategos repo are updated to reflect the new `ValidationVerdict` / `BlastRadius` contracts.
+No new issues needed. The package itself is owned by basileus#152 / exarchos#1125; the new TypeSpec models in §4 ship through that pipeline. `ontology-to-tools` and `ontological-semantics` reference docs in the bifrost repo are updated to reflect the new `ValidationVerdict` / `BlastRadius` contracts.
 
 ---
 
@@ -525,14 +525,14 @@ No new issues needed. The package itself is owned by basileus#152 / exarchos#112
 - **Validation shifts left.** `intent.validated` gate rejects designs before `/delegate` — blast radius, constraint violations, and pattern violations surface pre-commit, not post-merge.
 - **Refactor-stable agent memory.** The agent's map is phrased against declared ontology names, not source strings — so the churn that wrecks grep-based recall surfaces as build errors, rename deltas, or a version-hash mismatch rather than silent drift.
 - **Generic-runtime parity.** (Unchanged from v1.) OpenCode / generic MCP clients get the same proactive-awareness floor as Claude Code.
-- **Single source of truth for MCP tool surfaces.** Strategos owns ontology tools; Basileus owns record management; no duplicate `ontology_query`.
+- **Single source of truth for MCP tool surfaces.** Bifrost owns ontology tools; Basileus owns record management; no duplicate `ontology_query`.
 - **Observable degradation.** (Unchanged from v1.) `degradedSinks` visible in next tool response.
 - **Fabric-only tier is real.** Independent Ontology channel works without Workflow channel.
 - **Cost-optimized for SaaS by design.** Three composed mechanisms carry the unit economics: (1) content-hash chunk cache turns embedding from ~$1,625/yr naive into ~$1–$11/yr; (2) paused-Firecracker snapshot resume turns per-ingest latency from 2–5 minutes cold-open into ~500 ms resume + diff-apply; (3) ephemeral-worker lifecycle turns per-tenant always-on RAM from 16 GB into ~200 CPU-seconds/day active-only. Steady-state per-tenant COGS at the Team tier lands at ~$15/mo against a $99/mo price point (≈85% gross margin). See §2.14 and the SaaS-efficiency research for the full model.
 
 ### Negative / costs
 
-- **Strategos release coupling.** Basileus cannot ship its §2.2 endpoint until Strategos 2.5.0 lands §2.10/§2.11/§2.12. This is a coordination-floor dependency — six new strategos issues gate the Basileus epic.
+- **Bifrost release coupling.** Basileus cannot ship its §2.2 endpoint until Bifrost 2.5.0 lands §2.10/§2.11/§2.12. This is a coordination-floor dependency — six new bifrost issues gate the Basileus epic.
 - **Completeness risk.** Top-down confidence is as good as the ontology is complete. Incomplete registration yields silent blind spots — worse than bottom-up archaeology. The `ingest-ontology-from-source` ideation (§9.1) is the load-bearing mitigation; until it lands, the ontology-completeness CI gate (§6.2 new) enforces coverage by build failure.
 - **Lifecycle complexity.** (Unchanged from v1.) Pipeline lifecycle bound to MCP handshake; now also bound to ontology graph version.
 - **New process to install** (`exarchos watch`). (Unchanged from v1.)
@@ -549,16 +549,16 @@ No new issues needed. The package itself is owned by basileus#152 / exarchos#112
 | Area | v1 decision | v2 decision | Why |
 |---|---|---|---|
 | §1 framing | "Runtime coordination surface" | **Top-down inversion thesis** | Research surfaced the underlying thesis; naming it explicitly aligns every decision |
-| §2.2 tool surface | 4 new hand-written tools on a new server | 6 tools on a mount; 3 reuse Strategos; 1 deliberately excluded; 2 new | Gap 1 — reinvention would collide with shipped Strategos tools |
+| §2.2 tool surface | 4 new hand-written tools on a new server | 6 tools on a mount; 3 reuse Bifrost; 1 deliberately excluded; 2 new | Gap 1 — reinvention would collide with shipped Bifrost tools |
 | §2.2 read-only semantics | Implicit | `DispatchReadOnlyAsync` with interface guarantee | Gap 2 — ADR referenced a method that doesn't exist |
 | §2.2 validation feedback | Implicit | `ConstraintViolationReport` on `ActionResult` + `ValidationVerdict` on `ontology_validate` | Gap 3 — OTC paper's empirical F1 gain |
-| §2.2 blast radius | "Pattern violations" mentioned; no primitive | `EstimateBlastRadius` + `DetectPatternViolations` as first-class Strategos queries | Gap 4 — shift-left validation needs the primitive |
+| §2.2 blast radius | "Pattern violations" mentioned; no primitive | `EstimateBlastRadius` + `DetectPatternViolations` as first-class Bifrost queries | Gap 4 — shift-left validation needs the primitive |
 | §2.5 persistence | "Persisted as a `SemanticDocument`" | Marten event stream; summary indexed in `SemanticDocument` | Gap 6 — `SemanticDocument` shape doesn't fit |
 | §2.5 lifecycle | `proposed → enriched → completed` | `proposed → **validated** → enriched → executing → completed/failed` | New validation gate is the shift-left mechanism |
 | §2.8 capability resolver | Handshake-authoritative for MCP capabilities | Also captures `ontologyVersion` | Gap 7 — cache invalidation requires version signal |
 | §2.11 MCP conformance | Silent | Explicit `outputSchema` + `ToolAnnotations` + annotation matrix | Gap 5 — Cursor/Copilot/Codex auto-approval gating |
 | §1.3 ontology completeness | Not mentioned | Explicit constraint; CI gate; separate ideation to design ingestion | Research surfaced this as the load-bearing unnamed risk |
-| §6 implementation map | Basileus + Exarchos sections | Strategos (new) + Basileus + Exarchos; Strategos 2.5.0 as coordination floor | Basileus work blocked on Strategos refinements |
+| §6 implementation map | Basileus + Exarchos sections | Bifrost (new) + Basileus + Exarchos; Bifrost 2.5.0 as coordination floor | Basileus work blocked on Bifrost refinements |
 
 ---
 
@@ -566,7 +566,7 @@ No new issues needed. The package itself is owned by basileus#152 / exarchos#112
 
 These remain open and tracked on the relevant issues:
 
-1. **Ontology completeness: how do we populate the ontology from source repositories?** This ADR assumes domain types are registered in `Strategos.Ontology` but offers no mechanism beyond "write the DSL by hand." For the top-down inversion (§1.2) to be trustworthy, coverage must scale as codebases grow. Tracked in a **separate ideation workflow** (`ingest-ontology-from-source`) that will design:
+1. **Ontology completeness: how do we populate the ontology from source repositories?** This ADR assumes domain types are registered in `Bifrost.Ontology` but offers no mechanism beyond "write the DSL by hand." For the top-down inversion (§1.2) to be trustworthy, coverage must scale as codebases grow. Tracked in a **separate ideation workflow** (`ingest-ontology-from-source`) that will design:
    - Static analysis to identify domain types lacking ontology registration
    - Scaffolding generation for DSL entries from existing C# types
    - Incremental ingestion as a CI step
@@ -578,27 +578,27 @@ These remain open and tracked on the relevant issues:
 5. **Cryptographic signing of ontological records.** (Unchanged from v1.) Does the piggyback envelope need a verifiable digest? Now additionally: does the `OntologicalRecord.id` → ontology-version binding need a signature so Exarchos can verify it was validated against a known-good schema?
 6. **Runtime detection for sideband daemon.** (Unchanged from v1.)
 7. **Ontology-version skew during active workflow.** If `OntologicalRecord` is created at `ontologyVersion = A` and the graph updates to `B` mid-workflow, does `/delegate` reject the record, re-validate, or proceed? Recommendation: re-validate on transition from `enriched → executing`; re-validation failure routes to `failed` with reason = `ontology-drift`.
-8. **~~Hybrid retrieval composition for `ontology_query(semanticQuery=...)`~~ — RESOLVED by `docs/designs/2026-04-19-retrieval-composition-for-ontology-mcp.md`.** The design commits to Framing A (external-agent MCP parity), Layering C (Strategos 2.6.0 thin seams: `IKeywordSearchProvider` + `RankFusion.Reciprocal` + `HybridQueryOptions`; Basileus supplies Azure-specific implementations), Shape 2/3 optimization, and Approach 3 (fixed parameter-driven pipeline with one BM25-saturation early-exit). Composition: (a) Postgres `tsvector` inline with pgvector, Azure AI Search as feature-gated fallback; (b) RRF `k=60` with `sparseTopK`/`denseTopK=50` by default; (c) Cohere Rerank v3.5 via Azure AI Foundry serverless MaaS, opt-in via `precision` parameter (default `true`); (d) 1-hop `BoundedGraphExpander` via `OntologyGraph.TraverseLinks`, context-only (not re-ranked). Gated ship by measurement harness on a 75-query qrel set (Shape 2 nDCG@10 ≥ 0.80 goal 0.86; Shape 3 Recall@10 ≥ 0.85; p95 < 400 ms; Cohere cost ≤ $7/workspace/month).
+8. **~~Hybrid retrieval composition for `ontology_query(semanticQuery=...)`~~ — RESOLVED by `docs/designs/2026-04-19-retrieval-composition-for-ontology-mcp.md`.** The design commits to Framing A (external-agent MCP parity), Layering C (Bifrost 2.6.0 thin seams: `IKeywordSearchProvider` + `RankFusion.Reciprocal` + `HybridQueryOptions`; Basileus supplies Azure-specific implementations), Shape 2/3 optimization, and Approach 3 (fixed parameter-driven pipeline with one BM25-saturation early-exit). Composition: (a) Postgres `tsvector` inline with pgvector, Azure AI Search as feature-gated fallback; (b) RRF `k=60` with `sparseTopK`/`denseTopK=50` by default; (c) Cohere Rerank v3.5 via Azure AI Foundry serverless MaaS, opt-in via `precision` parameter (default `true`); (d) 1-hop `BoundedGraphExpander` via `OntologyGraph.TraverseLinks`, context-only (not re-ranked). Gated ship by measurement harness on a 75-query qrel set (Shape 2 nDCG@10 ≥ 0.80 goal 0.86; Shape 3 Recall@10 ≥ 0.85; p95 < 400 ms; Cohere cost ≤ $7/workspace/month).
 9. **~~Ontology-versioned retrieval cache abstraction~~ — RESOLVED by the same design.** `IOntologyVersionedCache<TKey, TValue>` lives in `Basileus.AgentHost.Abstractions/DataFabric/Retrieval/`; default `MemoryOntologyVersionedCache<TKey, TValue>` backed by `MemoryCache` with bounded LRU in `Basileus.Infrastructure`. Caches both composed-graph and RRF fused-result surfaces keyed on `(workspace, branch, ontologyVersion, queryHash, paramHash)`. Stale-guard on version mismatch (miss even if key present) is the invariant. Invalidation signal: `_meta.ontologyVersion` mismatch at the MCP boundary drives `InvalidateStale(currentOntologyVersion)`; `notifications/resources/updated` (Gap 8) remains deferred as a subscription-model future enhancement.
 
 ---
 
 ## 10. Related
 
-- Strategic Framing: Exarchos × Basileus × Strategos
+- Strategic Framing: Exarchos × Basileus × Bifrost
 - Coordination design (input)
 - Platform-agnostic coordination research (input)
-- Strategos ontology gap analysis (input, this rev)
+- Bifrost ontology gap analysis (input, this rev)
 - Source ingestion design — §1.3 completeness mechanism; §2.14 cost model implementation
 - Ontology ingestion cost analysis — grounding for §2.14 SLOs
 - Data shape → query performance and relevance — grounding for ingest-design §4.4 chunking/metadata/index choices; surfaces the compositional work (hybrid retrieval) resolved by the follow-on design
-- Retrieval composition for the Ontology MCP Endpoint — resolves ADR open questions §9.8 and §9.9; commits Strategos 2.6.0 seams + Basileus Azure-native implementations of hybrid BM25+vector+RRF+rerank+bounded-graph-expansion pipeline
+- Retrieval composition for the Ontology MCP Endpoint — resolves ADR open questions §9.8 and §9.9; commits Bifrost 2.6.0 seams + Basileus Azure-native implementations of hybrid BM25+vector+RRF+rerank+bounded-graph-expansion pipeline
 - [Platform Architecture §11.7 Channel integration](/bifrost/reference/platform-architecture/#117-claude-code-channel-integration)
 - Distributed SDLC Pipeline §12 Basileus integration
 - Data Fabric & Ontology Context
 - Ingestion Concept
-- Strategos ontology theoretical grounding (N&R)
-- Strategos ontology-to-tools grounding (Zhou et al.)
+- Bifrost ontology theoretical grounding (N&R)
+- Bifrost ontology-to-tools grounding (Zhou et al.)
 - MCP spec: [schema](https://modelcontextprotocol.io/specification/2025-11-25/schema), [tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools), [tool annotations](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/), [logging](https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging), [elicitation](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation), [progress](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress)
 - [MCP client capability matrix](https://mcp-availability.com/)
 - [Claude Code Channels documentation](https://code.claude.com/docs/en/channels)

@@ -1,13 +1,13 @@
 # The workflow-definition kernel, v1
 
-**Status:** frozen in `LevelUp.Strategos.Contracts` **0.13.0**.
+**Status:** frozen in `LevelUp.Bifrost.Contracts` **0.13.0**.
 **Issues:** [#193](https://github.com/lvlup-sw/bifrost/issues/193) (the kernel),
 [#209](https://github.com/lvlup-sw/bifrost/issues/209) (stage a, this document),
 [#204](https://github.com/lvlup-sw/bifrost/issues/204) (the first machine-checked consumer).
 
 The kernel is the language-neutral surface every consumer of the Exarchos semantic workflow
 plane shares. This document records the two things the schema itself cannot say: which
-reserved names map onto which existing construct, and which slots Strategos carries without
+reserved names map onto which existing construct, and which slots Bifrost carries without
 proving.
 
 ## The governing rule
@@ -32,7 +32,7 @@ Two consequences follow, and both are load-bearing:
 The composition-combinator names are reserved **structurally**. They add **no enum tokens** to
 any wire schema, and a test pins that: `KernelSlotSchemaTests.ReservedCombinatorKinds_AddNoInertEnumTokens`.
 
-An enum token with no implementation is not a harmless placeholder. Strategos emits strict
+An enum token with no implementation is not a harmless placeholder. Bifrost emits strict
 converters, so a producer that emits a reserved token produces a document every consumer
 rejects. The name is reserved by being written down here and by the construct below already
 carrying the meaning.
@@ -64,7 +64,7 @@ authority vocabulary now, and the plane converges them later across four reposit
 shared vocabulary carried from birth costs a slot. Four private ones cost a migration.
 
 The same status applies to the per-step `completion` and `authority` slots, and to the
-`inputs` / `outputs` typed-contract references. Strategos carries all four and proves none of
+`inputs` / `outputs` typed-contract references. Bifrost carries all four and proves none of
 them in 3.0.
 
 ### Why a coordinate is an ordered array, not a map
@@ -96,7 +96,7 @@ model wrapper is the cheaper freeze.
   exists. An Exarchos-owned schema can reference the kernel's `$id`. Contract-first cuts both
   ways: a contract nobody consumes is churn, not discipline.
 - **A type system for `inputs` / `outputs`.** `TypedContractRefV1` carries the `$id` of a
-  schema that already has an identity. Strategos never resolves the reference. Whether it
+  schema that already has an identity. Bifrost never resolves the reference. Whether it
   resolves, and to what, is the resolving consumer's concern. The slot is frozen; the type
   system is not.
 - **CLR type handles, under any name.** `AcceptsType` and `ReturnsType` stay unprojected

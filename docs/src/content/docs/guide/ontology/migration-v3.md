@@ -1,14 +1,14 @@
 ---
-title: Migrate to Strategos 3.0
+title: Migrate to Bifrost 3.0
 description: Upgrade from 2.10.0 (or 2.9.1) to 3.0.0-rc.1 — Contracts 0.12.0 first, then the correctness-core, principal and authority, and typed action-contract changes, in upgrade order.
 sidebar:
   order: 7
 ---
 
-Strategos 3.0.0-rc.1 is the first release since 2.10.0 (2026-08-07). It folds
+Bifrost 3.0.0-rc.1 is the first release since 2.10.0 (2026-08-07). It folds
 three programs that were planned as 2.11, 2.12, and 2.13 minor releases — and
 never shipped under those labels — into one major pre-release, alongside
-`LevelUp.Strategos.Contracts` 0.12.0. A consumer that restores 3.0.0-rc.1
+`LevelUp.Bifrost.Contracts` 0.12.0. A consumer that restores 3.0.0-rc.1
 absorbs all three programs in one restore, so this page covers all of them,
 ordered the way an upgrade should proceed.
 
@@ -32,14 +32,14 @@ The headline breaking changes are:
 **From 2.10.0.** Read this page top to bottom. Every section applies.
 
 **From 2.9.1** (where basileus is pinned). You also absorb 2.10.0, the
-strategy-compiler contract layer: `LevelUp.Strategos.Contracts` 0.4.0,
+strategy-compiler contract layer: `LevelUp.Bifrost.Contracts` 0.4.0,
 `GateClass` / `GateDeclaration`, execution-profile metadata, JSON workflow
 import through `AdditionalFiles`, and the export-only workflow wire contract.
 That release is not re-documented here. Read the
 [2.10.0 section of the CHANGELOG](https://github.com/lvlup-sw/bifrost/blob/main/CHANGELOG.md#2100---2026-08-07)
 first, then continue with this page.
 
-**Ontology-only consumers** (`LevelUp.Strategos.Ontology*` without the
+**Ontology-only consumers** (`LevelUp.Bifrost.Ontology*` without the
 workflow package). Sections 5 to 21 apply; sections 2 to 4 describe the
 workflow generator and can be skipped, except for
 `DescriptorSource.HandAuthoredContract` in section 4.
@@ -81,7 +81,7 @@ schema root.
 
 ## 1. Upgrade Contracts consumers to 0.12.0 first
 
-`LevelUp.Strategos.Contracts` moves from the published 0.4.0 to 0.12.0. The
+`LevelUp.Bifrost.Contracts` moves from the published 0.4.0 to 0.12.0. The
 generated `AgwfCode` enum is decorated with
 `JsonStringEnumConverter<AgwfCode>` and per-member `JsonStringEnumMemberName`,
 so it round-trips by *name* and **throws on a member it does not know**. A
@@ -101,8 +101,8 @@ What each intermediate version added:
 | 0.6.0 | `AGWF036` path-end type collision. Retired in the same release window — kept as history, no longer emitted. | Additive. |
 | 0.7.0 | `AGWF037` duplicate permitted fork trigger. | Additive. |
 | 0.8.0 | `AGWF038` duplicate diagnostic-fork compensation seed. | Additive. |
-| 0.9.0 | Ontology action contract decorators (`@objectKind`, `@authority`, `@relation`, `@clients`, `@confirm`, `@readOnly`, `@idempotent`) emitting `x-strategos-*` JSON Schema metadata; generated `HandAuthoredContract` descriptors. | Additive. |
-| 0.10.0 | Versioned tagged `ActionPredicateV1` / `ActionLiteralV1`; typed `@requires` and `@ensures`; `@relation` lowers to a `relation-holds` predicate; `x-strategos-relation` and `x-strategos-link-path` no longer emitted; generated required properties fail deserialization when absent. | **Narrowing.** Unknown predicate discriminators are rejected. |
+| 0.9.0 | Ontology action contract decorators (`@objectKind`, `@authority`, `@relation`, `@clients`, `@confirm`, `@readOnly`, `@idempotent`) emitting `x-bifrost-*` JSON Schema metadata; generated `HandAuthoredContract` descriptors. | Additive. |
+| 0.10.0 | Versioned tagged `ActionPredicateV1` / `ActionLiteralV1`; typed `@requires` and `@ensures`; `@relation` lowers to a `relation-holds` predicate; `x-bifrost-relation` and `x-bifrost-link-path` no longer emitted; generated required properties fail deserialization when absent. | **Narrowing.** Unknown predicate discriminators are rejected. |
 | 0.11.0 | Optional `action: ActionReferenceV1` on every workflow step kind; `AGWF039`–`AGWF043`; `WorkflowDefinitionV1.name` must be non-blank. | Additive field; narrowing on `name`. |
 | 0.12.0 | Optional `compensation.inverseAction: ActionReferenceV1`; `AGWF044`–`AGWF045`; `requiredOnFailure` carries `default: true` and an `if`/`then` rule that a typed inverse requires it; empty or whitespace `compensationStepType` rejected. | Additive fields; narrowing on `compensationStepType`. |
 
@@ -195,7 +195,7 @@ enum for every fork and branch workflow. Under a System.Text.Json-serializing
 Marten store the phase persists by *name*, so the reorder is not a migration.
 Under a Newtonsoft-serializing store it persists by *ordinal* by default, and a
 reorder silently loads the wrong phase for every saga document written before
-the upgrade. Strategos never sees your `StoreOptions` and cannot detect this.
+the upgrade. Bifrost never sees your `StoreOptions` and cannot detect this.
 
 Inspect the raw document before you deploy:
 
@@ -228,7 +228,7 @@ authoring path — it translates a restricted expression subset into an
 builder is marked obsolete in 3.0.0-rc.1. What *is* gone is the string-shaped
 precondition surface; see section 12.
 
-**MCP protocol revision 2026-07-28.** `Strategos.Ontology.MCP.Hosting` pins the
+**MCP protocol revision 2026-07-28.** `Bifrost.Ontology.MCP.Hosting` pins the
 `ModelContextProtocol` SDK at 2.2.0 (`VersionOverride`) so every constructed
 `CallToolResult` sets the `resultType` discriminator; the other packages stay
 on 1.3.0. `OntologyToolDescriptor.Icons` is optional and stays null when
@@ -248,7 +248,7 @@ identity type.
 and rejects `null`:
 
 ```csharp
-using Strategos.Ontology.Actions;
+using Bifrost.Ontology.Actions;
 
 // 2.10.0
 var context = new ActionContext("Trading", "Position", positionId, "Activate");
@@ -302,9 +302,9 @@ The hosting package resolves the principal per call from the MCP transport's
 runs. The default `ClaimsActionPrincipalResolver` reads:
 
 - `PrincipalId` from `ClaimTypes.NameIdentifier`, falling back to `sub`;
-- `PrincipalType` from the `strategos:principal_type` claim
+- `PrincipalType` from the `bifrost:principal_type` claim
   (`ActionPrincipalClaimTypes.PrincipalType`);
-- `GrantedAuthorities` from every `strategos:authority` claim
+- `GrantedAuthorities` from every `bifrost:authority` claim
   (`ActionPrincipalClaimTypes.Authority`), de-duplicated ordinally.
 
 A missing type or id yields `null`, and `null` refuses dispatch. Register your
@@ -312,8 +312,8 @@ own resolver when the host's claims are shaped differently:
 
 ```csharp
 using System.Security.Claims;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.MCP.Hosting;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.MCP.Hosting;
 
 public sealed class TenantActionPrincipalResolver : IActionPrincipalResolver
 {
@@ -438,7 +438,7 @@ ontology cannot infer, such as an external system. Descriptor-first actions
 set `TouchedResources` directly:
 
 ```csharp
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
 obj.Action("Settle")
     .Requires(p => p.Status == PositionStatus.Active)
@@ -489,7 +489,7 @@ agents so they can plan against effects before invoking.
 
 ## 10. Author contracts in TypeSpec with the action decorators
 
-`Strategos.Contracts` 0.9.0 adds `extern dec` decorators for ontology
+`Bifrost.Contracts` 0.9.0 adds `extern dec` decorators for ontology
 operations, and 0.10.0 makes the requirement decorators typed:
 
 | Decorator | Emits |
@@ -503,10 +503,10 @@ operations, and 0.10.0 makes the requirement decorators typed:
 | `@confirm(required)` | `RequiresConfirmation`. |
 | `@readOnly` / `@idempotent` | `IsReadOnly` / `Idempotent`. |
 
-The decorators emit language-neutral `x-strategos-*` JSON Schema metadata
-(`x-strategos-requires-v1`, `x-strategos-ensures-v1`, and so on). The C#
+The decorators emit language-neutral `x-bifrost-*` JSON Schema metadata
+(`x-bifrost-requires-v1`, `x-bifrost-ensures-v1`, and so on). The C#
 codegen extension — an internal `ISchemaEmissionExtension` seam in
-`Strategos.Contracts.Codegen`, not a consumer surface — emits immutable
+`Bifrost.Contracts.Codegen`, not a consumer surface — emits immutable
 descriptors with `DescriptorSource.HandAuthoredContract`. Unknown predicate
 discriminators are rejected rather than read as `Custom` or `True`.
 
@@ -796,13 +796,28 @@ domain, object type, and action names; `.Performs(...)` attaches it to one use
 of a step, not to the CLR step type:
 
 ```csharp
-Workflow<PublishState>.Create("publish-position")
-    .StartWith<ValidatePositionStep>(step => step.Performs(
-        new WorkflowActionReference("Trading", "Position", "Validate")))
-    .Then<WritePositionStep>(step => step.Performs(
-        new WorkflowActionReference("Trading", "Position", "Write")))
-    .Finally<NotifyPublicationStep>(step => step.Performs(
-        new WorkflowActionReference("Trading", "Position", "Notify")));
+[Workflow("publish-position")]
+public static partial class PublishPositionWorkflow
+{
+    public static StepPlan<PublishState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<PublishState, ValidatePositionStep>
+            {
+                Options = new() { Action = new WorkflowActionReference("Trading", "Position", "Validate") },
+            },
+            new RunStep<PublishState, WritePositionStep>
+            {
+                Options = new() { Action = new WorkflowActionReference("Trading", "Position", "Write") },
+            },
+            new RunStep<PublishState, NotifyPublicationStep>
+            {
+                Options = new() { Action = new WorkflowActionReference("Trading", "Position", "Notify") },
+            },
+        ],
+    };
+}
 ```
 
 The same CLR step type may therefore name different actions at different
@@ -858,7 +873,7 @@ A catalog carries action contracts and never workflow models, so the **workflow*
 must be lowered in the compilation being built. A binding whose workflow is absent
 here is deferred to the compilation that lowers it, and a leaf application declares
 itself the last compilation with
-`<StrategosProofRequireLocalBindings>true</StrategosProofRequireLocalBindings>`,
+`<BifrostProofRequireLocalBindings>true</BifrostProofRequireLocalBindings>`,
 which turns a deferral into an error.
 
 Set that property in host and entry-point projects only. **Do not set it in a
@@ -866,8 +881,8 @@ library**: a library cannot know whether some consumer will supply the workflow 
 action binds, so there the property would refuse every legitimate cross-assembly
 layout — including the one this release exists to prove.
 
-The proof runs inside the `LevelUp.Strategos.Generators` source generator, and so
-does the export. A project that references `LevelUp.Strategos.Ontology` but not the
+The proof runs inside the `LevelUp.Bifrost.Generators` source generator, and so
+does the export. A project that references `LevelUp.Bifrost.Ontology` but not the
 generator package has nothing to export its contracts, so its `BoundToWorkflow(...)`
 binding can never be discharged by anyone; that is refused with `AONT222`. Add the
 generator package to every project that declares a workflow-bound action. The
@@ -879,11 +894,7 @@ The generator catalogs a binding only when the whole fluent chain from
 `DomainOntology.Define`. A `Define` body factored into helper methods, a
 binding applied to a builder held in a local, or a chain routed through an
 extension method fails closed as `AGWF042`. Inline the chain before upgrading.
-The same closure rule applies to the workflow side: a bound workflow's
-`Definition` must be one direct `Workflow<TState>.Create(...)...Finally<TStep>()`
-chain. A `Definition` that delegates to a helper method still generates the
-same saga it did before the binding proof existed, but it cannot be proved and
-reports `AGWF042` while bound.
+For a 4.0 workflow, declare the `StepPlan<TState>` on the attributed class and assign explicit action identities to its step occurrences. The generator must resolve the plan and the bound identities at compile time.
 
 Every proof diagnostic carries the `NotConfigurable` tag — `AGWF039` (bound
 workflow not found), `AGWF040` (action reference invalid), `AGWF041` (refuted),
@@ -928,13 +939,13 @@ for the complete proof rules.
 
 ## 19. Replace authored rollback lists with typed inverse actions
 
-The no-argument compensation overload remains available for legacy,
-runtime-only workflows — that is, for a workflow no `BoundToWorkflow` action
-names:
+An unbound workflow can attach runtime compensation to a step occurrence.
 
 ```csharp
-.Then<CapturePaymentStep>(step => step
-    .Compensate<RefundPaymentStep>())
+new RunStep<OrderState, CapturePaymentStep>
+{
+    Options = new() { Compensation = new StepCompensation<OrderState, RefundPaymentStep>() },
+}
 ```
 
 It names executable code but says nothing about the ontology contract that code
@@ -950,19 +961,22 @@ For a proved workflow, give the forward occurrence a typed action and give the
 compensation step its typed inverse action:
 
 ```csharp
-.Then<CapturePaymentStep>(step => step
-    .Performs(new WorkflowActionReference(
-        "Orders", "Order", "CapturePayment"))
-    .Compensate<RefundPaymentStep>(new WorkflowActionReference(
-        "Orders", "Order", "RefundPayment")))
+new RunStep<OrderState, CapturePaymentStep>
+{
+    Options = new()
+    {
+        Action = new WorkflowActionReference("Orders", "Order", "CapturePayment"),
+        Compensation = new StepCompensation<OrderState, RefundPaymentStep>
+        {
+            InverseAction = new WorkflowActionReference("Orders", "Order", "RefundPayment"),
+        },
+    },
+}
 ```
 
-`IStepConfiguration<TState>` therefore has a new abstract typed overload;
-external implementations and API mirrors must add it. Each occurrence accepts
-exactly one compensation declaration. A second call to either overload now
-throws `InvalidOperationException` instead of replacing the first declaration.
+Each step occurrence has a single compensation descriptor.
 
-Strategos mechanically derives the inverse of forward action `A`:
+Bifrost mechanically derives the inverse of forward action `A`:
 
 - it requires `A`'s effective guarantee, including requirements preserved
   outside `A`'s frame;
@@ -1031,7 +1045,7 @@ compatibility. Do not parse it for idempotency. Ordinary forward contexts keep
 
 In 3.0, typed derived compensation requires `SagaDocument` persistence.
 `EventSourced` workflows own their `ApplyEvent` implementation, and that method
-may legally ignore an unfamiliar generated rollback-completed event. Strategos
+may legally ignore an unfamiliar generated rollback-completed event. Bifrost
 cannot use method presence as proof that the inverse `UpdatedState` will be
 folded identically in the live saga and during Marten replay, so the source
 generator reports `AGWF045` instead of emitting a rollback-safety claim.
@@ -1120,14 +1134,14 @@ for the runtime and proof contract.
 This section is for a consumer that *authors* TypeSpec or workflow JSON. A
 consumer that only deserializes it needs section 1.
 
-Upgrade `LevelUp.Strategos.Contracts` to 0.12.0. It includes the 0.10.0 change
+Upgrade `LevelUp.Bifrost.Contracts` to 0.12.0. It includes the 0.10.0 change
 from relation-only or consumer-parsed metadata to `ActionPredicateV1`:
 
 - `@requires(predicate, strength?, description?)` emits a typed requirement;
 - `@ensures(predicate, description?)` emits a typed guarantee;
 - `@relation(name, ...path)` remains sugar for a hard `relation-holds`
   requirement;
-- `x-strategos-relation` and `x-strategos-link-path` are no longer emitted;
+- `x-bifrost-relation` and `x-bifrost-link-path` are no longer emitted;
 - unknown predicate discriminators must be rejected.
 
 Integers and decimals are canonical strings on the wire. Do not round-trip them
@@ -1158,7 +1172,7 @@ additive and occurrence-scoped; legacy or unconfigured workflow JSON continues
 to omit it byte-for-byte. Consumers that need the new identity should upgrade
 to the generated 0.11.0 models before producers begin populating it. The same
 release adds `AGWF039`–`AGWF043`; consumers of the generated closed `AgwfCode`
-enum must upgrade before Strategos can emit those tokens.
+enum must upgrade before Bifrost can emit those tokens.
 
 Version 0.12.0 reuses `ActionReferenceV1` for the optional inverse action inside
 compensation metadata:
@@ -1207,7 +1221,7 @@ account for nearly every case:
 The accepted set is emitted from the same TypeSpec as the enum itself, so it is
 always the vocabulary your pinned Contracts version defines. `AGWF049` is a new
 member of the generated closed `AgwfCode` enum; consumers of that enum upgrade
-before Strategos can emit the token.
+before Bifrost can emit the token.
 
 ## 21. Invalidate graph-version caches once
 
@@ -1242,7 +1256,7 @@ Contracts and packages:
   commit.
 - Restore the 3.0.0-rc.1 package set together. Coming from 2.9.1, read the
   2.10.0 CHANGELOG section first.
-- Note that `Strategos.Ontology.MCP.Hosting` carries the `ModelContextProtocol`
+- Note that `Bifrost.Ontology.MCP.Hosting` carries the `ModelContextProtocol`
   2.2.0 SDK.
 
 Workflows (correctness core):
@@ -1268,8 +1282,8 @@ Principals, authority, and frames:
   async `IOntologyQuery` discovery overloads.
 - Pass `ActionContext.ActionDescriptor` from the frozen graph, never a copy.
 - MCP hosts: confirm the transport authenticates callers and supplies
-  `strategos:principal_type` (plus `NameIdentifier`/`sub` and any
-  `strategos:authority` claims), or register an `IActionPrincipalResolver`.
+  `bifrost:principal_type` (plus `NameIdentifier`/`sub` and any
+  `bifrost:authority` claims), or register an `IActionPrincipalResolver`.
 - Register `IActionRelationResolver` / `IActionFactResolver` as needed; every
   `RequiresRelation` declaration is now enforced at dispatch and evaluated
   during principal-aware discovery.
@@ -1303,7 +1317,7 @@ Typed action contracts, bindings, and compensation:
   reader of `descriptor.BoundWorkflowName` with `descriptor.BoundWorkflow?.WorkflowId`;
   the string property no longer exists. Existing `.BoundToWorkflow(string)`
   calls compile unchanged; they are proved (or rejected) once the project also
-  references `LevelUp.Strategos.Generators`.
+  references `LevelUp.Bifrost.Generators`.
 - Note that `.BoundToWorkflow(...)` and `.BoundToTool(...)` are now mutually
   exclusive on a builder: the later call clears the other carrier, so a
   descriptor can no longer report `BindingType.Tool` while still holding a

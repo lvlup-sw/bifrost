@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-Embedding models accept inputs up to a fixed token limit, and retrieval quality drops when chunks are too large or split mid-thought. The chunking primitives in `Strategos.Ontology.Chunking` give you three built-in strategies plus an `ITextChunker` seam to plug in your own. Pair a chunker with `IngestionPipeline<T>` and the chunks flow straight into embeddings and storage.
+Embedding models accept inputs up to a fixed token limit, and retrieval quality drops when chunks are too large or split mid-thought. The chunking primitives in `Bifrost.Ontology.Chunking` give you three built-in strategies plus an `ITextChunker` seam to plug in your own. Pair a chunker with `IngestionPipeline<T>` and the chunks flow straight into embeddings and storage.
 
 ## The contract
 
@@ -47,9 +47,9 @@ All three return chunks with stable offsets. Empty input returns an empty list.
 `IngestionPipeline<T>.Create()` chains a chunker, an embedding provider, a mapper, and a writer:
 
 ```csharp
-using Strategos.Ontology.Chunking;
-using Strategos.Ontology.Ingestion;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Chunking;
+using Bifrost.Ontology.Ingestion;
+using Bifrost.Ontology.ObjectSets;
 
 public sealed record DocumentChunk : ISearchable
 {

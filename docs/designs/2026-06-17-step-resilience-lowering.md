@@ -1,7 +1,7 @@
 # Step Resilience Lowering — retry / timeout / compensation / confidence
 
-**Date:** 2026-06-17 · **Epic:** [#135](https://github.com/lvlup-sw/bifrost/issues/135) · **Type:** bug (non-functional shipped feature) · **Scope:** core engine (`Strategos.Generators`), not edge-layer
-**Workflow:** `step-resilience-lowering` · **Invariant catalog:** `/strategos-design-invariants` (INV-1…INV-8) · **Research:** [`../research/2026-06-16-dsl-step-resilience-lowering-gap.md`](../research/2026-06-16-dsl-step-resilience-lowering-gap.md)
+**Date:** 2026-06-17 · **Epic:** [#135](https://github.com/lvlup-sw/bifrost/issues/135) · **Type:** bug (non-functional shipped feature) · **Scope:** core engine (`Bifrost.Generators`), not edge-layer
+**Workflow:** `step-resilience-lowering` · **Invariant catalog:** `/bifrost-design-invariants` (INV-1…INV-8) · **Research:** [`../research/2026-06-16-dsl-step-resilience-lowering-gap.md`](../research/2026-06-16-dsl-step-resilience-lowering-gap.md)
 **Wolverine/Marten claims are grounded in primary docs — every emit mechanism is cited inline (see [Sources](#sources)).**
 
 > **Post-implementation reconciliation (2026-06-18, after review).** Two design statements
@@ -43,11 +43,11 @@ DR-6  WithContext wire-in (independent track — ontology emitter already exists
 
 **Keystone:** DR-1 is foundational — every emitter reads the IR. **Acceptance unlock:** DR-9 — retry/timeout are *Wolverine runtime behaviours*; they cannot be proven by source-text assertions, so the behavioral harness gates the acceptance of every emit DR.
 
-## Invariant constraints (from `/strategos-design-invariants`, verdict: **conditional**)
+## Invariant constraints (from `/bifrost-design-invariants`, verdict: **conditional**)
 
 | Invariant | Constraint this design adopts |
 |---|---|
-| **INV-1** (HIGH) | All resilience lowers **through `Strategos.Generators` onto Wolverine primitives** — never a parallel runtime, custom retry loop service, or hand-rolled saga store. Retry/compensation emit as a per-handler `Configure(HandlerChain)` on the **already-emitted** `{Step}Handler`; timeout emits as a saga `TimeoutMessage`; confidence as a saga-routing branch. No new `: Saga` class outside `SagaEmitter`; no Wolverine/Marten `PackageReference` added to a runtime project (only the **test** project, DR-9). |
+| **INV-1** (HIGH) | All resilience lowers **through `Bifrost.Generators` onto Wolverine primitives** — never a parallel runtime, custom retry loop service, or hand-rolled saga store. Retry/compensation emit as a per-handler `Configure(HandlerChain)` on the **already-emitted** `{Step}Handler`; timeout emits as a saga `TimeoutMessage`; confidence as a saga-routing branch. No new `: Saga` class outside `SagaEmitter`; no Wolverine/Marten `PackageReference` added to a runtime project (only the **test** project, DR-9). |
 | **INV-7** (HIGH) | Retry **re-delivers the same envelope** → the worker re-runs `_step.ExecuteAsync(command.State,…)` against the **same immutable state**; no mutation-across-attempts. Compensation/timeout handlers return `state with {…}`, never write through input. New saga audit fields (DR-3) are `init`-only. |
 | **INV-5** (HIGH) | New validation takes the **next free monotonic `AGWF` id verified against the live ceiling `AGWF016`** (`Bifrost.Platform.Contracts/Generated/AgwfCodes.g.cs`; the INV-5 reference's "AGWF001..010" is **stale**) → new ids start at **AGWF017**. No id reused/renumbered. The "declared-but-inert" silent no-op is converted into a real signal (DR-8). |
 | **INV-6** (HIGH) | New `StepModel` fields, parser helpers, models (`RetryModel`, `TimeoutModel`, `CompensationModel`, `ConfidenceModel`), and any new emitter types are `sealed` records with `init`-only members; extend the sealed-guard test. |
@@ -68,7 +68,7 @@ The load-bearing fork is **where resilience lowering lives** — Wolverine's per
 - INV-1 textbook — Wolverine primitives, zero parallel mechanism
 
 **Cons:**
-- Retry attempt count/timing live in Wolverine envelope internals, **not** the Marten audit log — erodes Strategos's time-travel/audit value-prop
+- Retry attempt count/timing live in Wolverine envelope internals, **not** the Marten audit log — erodes Bifrost's time-travel/audit value-prop
 - Behavior observable only by running a real host
 
 **Best when:** the team trusts Wolverine's policy engine fully and does not need per-attempt history in the event log.
@@ -100,11 +100,11 @@ The load-bearing fork is **where resilience lowering lives** — Wolverine's per
 - Two lowering styles (handler-policy + saga-message) to learn
 - The audit-event emission from `CompensatingAction` is a small extra bridge
 
-**Best when:** you want INV-1 conformance *and* audit fidelity — the Strategos default. **Recommended and selected.**
+**Best when:** you want INV-1 conformance *and* audit fidelity — the Bifrost default. **Recommended and selected.**
 
 ## Chosen Approach
 
-Settled in Phase 2: **Approach C / Option 3 — right-tool-per-capability (hybrid)**, full-epic scope, full integration-host behavioral harness, and **wire** `WithContext` in. Each capability lowers onto the cheapest *correct* Wolverine primitive the primary docs point to, while preserving Strategos's audit-trail value-prop where attempt/failure history matters.
+Settled in Phase 2: **Approach C / Option 3 — right-tool-per-capability (hybrid)**, full-epic scope, full integration-host behavioral harness, and **wire** `WithContext` in. Each capability lowers onto the cheapest *correct* Wolverine primitive the primary docs point to, while preserving Bifrost's audit-trail value-prop where attempt/failure history matters.
 
 - **Retry + compensation** → a generated static `Configure(HandlerChain)` companion on the `{Step}Handler`. Wolverine scopes error policy **per handler** via this method or method/class attributes — no global `WolverineOptions.Policies` needed (refuting the first archaeology pass). [E1] After retries exhaust, `.Then.CompensatingAction<TWorkerCmd>((cmd,ex,bus)=>bus.PublishAsync(new Trigger{Name}FailureHandlerCommand(…)))` **publishes** the existing-but-orphaned trigger command — closing the dead path with a real, Wolverine-native publish site. [E2]
 - **Timeout** → the saga `TimeoutMessage` base class: the saga cascades `record {Step}Timeout(Guid WorkflowId) : TimeoutMessage(t)` on step-start and handles it later as a **deadline race** (did the `CompletedEvent` arrive before the timeout fired?). This mirrors the repo's existing approval-timeout `ScheduleAsync` precedent. [S1]
@@ -160,12 +160,12 @@ When `Confidence` is present, after the step executes compare `result.Confidence
 
 ### DR-6: WithContext wire-in (ontology-backed)
 
-Invoke the existing `ContextAssemblerEmitter` (+ `ContextModelExtractor`) from `WorkflowIncrementalGenerator` so a `.WithContext(…)` step emits its `{Step}ContextAssembler` (an `IObjectSetProvider` consumer whose `FromRetrieval<TCollection>` lowers to `ExecuteSimilarityAsync`). This is the ontology-aligned path (no `Strategos.Rag` reference), advancing that library's retirement.
+Invoke the existing `ContextAssemblerEmitter` (+ `ContextModelExtractor`) from `WorkflowIncrementalGenerator` so a `.WithContext(…)` step emits its `{Step}ContextAssembler` (an `IObjectSetProvider` consumer whose `FromRetrieval<TCollection>` lowers to `ExecuteSimilarityAsync`). This is the ontology-aligned path (no `Bifrost.Rag` reference), advancing that library's retirement.
 
 **Acceptance criteria:**
 - Given a step with `.WithContext(ctx => ctx.FromState(…).FromRetrieval<Lib>(…).FromLiteral(…))`, When the generator runs, Then `WorkflowIncrementalGenerator` emits the `{Step}ContextAssembler` and wires it into the worker handler's execution.
 - Given the saga runs (DR-9) with a stub `IObjectSetProvider`, Then the step receives assembled context (state + retrieval + literal) and the provider's `ExecuteSimilarityAsync` is invoked with the declared `TopK`/`MinRelevance`.
-- No `Strategos.Rag` reference is introduced anywhere in the context path.
+- No `Bifrost.Rag` reference is introduced anywhere in the context path.
 
 ### DR-7: Expressibility on branch + failure-handler contexts
 
@@ -186,7 +186,7 @@ Assign new `AGWF` ids (next-free from live ceiling **AGWF016** → start **AGWF0
 
 ### DR-9: Behavioral-test harness (acceptance unlock)
 
-New integration test project (`Strategos.Generators.Behavioral.Tests`) that compiles fixture workflows (SG runs at build), stands up a **real Wolverine `IHost` + Marten + Testcontainers Postgres** (`UseWolverine`, `AddMarten(...).IntegrateWithWolverine()`), sends the start command, and asserts runtime behavior via instrumented steps (attempt counters, timers). Adds `Wolverine`, `Marten`, `Npgsql`, `Testcontainers.PostgreSql` to `Directory.Packages.props` — currently **none** are referenced. Shared Postgres container via TUnit `[ClassDataSource]`/`IAsyncLifetime`; `[NotInParallel]` where a shared host is asserted (per `project_tunit_static_state_parallelism`).
+New integration test project (`Bifrost.Generators.Behavioral.Tests`) that compiles fixture workflows (SG runs at build), stands up a **real Wolverine `IHost` + Marten + Testcontainers Postgres** (`UseWolverine`, `AddMarten(...).IntegrateWithWolverine()`), sends the start command, and asserts runtime behavior via instrumented steps (attempt counters, timers). Adds `Wolverine`, `Marten`, `Npgsql`, `Testcontainers.PostgreSql` to `Directory.Packages.props` — currently **none** are referenced. Shared Postgres container via TUnit `[ClassDataSource]`/`IAsyncLifetime`; `[NotInParallel]` where a shared host is asserted (per `project_tunit_static_state_parallelism`).
 
 **Acceptance criteria:**
 - The harness can compile an emitted saga, run it against a real host, and observe: a step retried N times, a `TimeoutMessage` delivered, a compensation step executed, a low-confidence branch taken.
@@ -206,7 +206,7 @@ Resilience features compose on a single step and across the saga; specify the in
 
 ## Technical Design
 
-**Where each capability emits (all inside `Strategos.Generators`, INV-1):**
+**Where each capability emits (all inside `Bifrost.Generators`, INV-1):**
 
 | Capability | Emit site | Wolverine primitive |
 |---|---|---|
@@ -226,7 +226,7 @@ Resilience features compose on a single step and across the saga; specify the in
 - `Generators/Emitters/Saga/*`, `SagaEmitter.cs` — timeout message + handler; failure-handler trigger now actually published (DR-3/4).
 - `Generators/WorkflowIncrementalGenerator.cs` — invoke `ContextAssemblerEmitter` (DR-6).
 - `Diagnostics/WorkflowDiagnostics.cs` + `Contracts/Generated/AgwfCodes.g.cs` — AGWF017+ (DR-8).
-- `Directory.Packages.props` + new `Strategos.Generators.Behavioral.Tests` (DR-9).
+- `Directory.Packages.props` + new `Bifrost.Generators.Behavioral.Tests` (DR-9).
 - Docs to reconcile once lowering ships: `docs/theory/agentic-workflow-theory.md`, `docs/deferred-features.md`, `docs/workflow-library-roadmap-v2.md`, `Abstractions/IStepConfiguration.cs` XML docs.
 
 ## Testing Strategy

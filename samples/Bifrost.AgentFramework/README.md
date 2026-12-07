@@ -1,6 +1,6 @@
 # Session-keyed Agent Framework turns
 
-This sample runs real Agent Framework sessions through the Strategos local dispatcher. A scripted `IChatClient` provides all model responses.
+This sample runs real Agent Framework sessions through the Bifrost local dispatcher. A scripted `IChatClient` provides all model responses.
 
 ```sh
 dotnet run -c Release --project samples/Bifrost.AgentFramework

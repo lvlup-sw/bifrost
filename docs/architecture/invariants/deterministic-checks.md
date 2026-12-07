@@ -14,25 +14,25 @@ A class declaring `: Saga` (Wolverine's saga base) anywhere except `Bifrost.Gene
 
 ```bash
 grep -rnE ':\s*Saga\b' src/ tests/ --include='*.cs' \
-  | grep -vE '^(src|tests)/Strategos.Generators|^tests/Bifrost.Architecture.Tests'
+  | grep -vE '^(src|tests)/Bifrost.Generators|^tests/Bifrost.Architecture.Tests'
 ```
 
 Expected: empty.
 
 The scan covers every project under `src/` and `tests/`. Three are exempt, because each one
 necessarily contains the pattern: `src/Bifrost.Generators` authors the emitted base list,
-`tests/Strategos.Generators*` assert on that list as string literals, and
+`tests/Bifrost.Generators*` assert on that list as string literals, and
 `tests/Bifrost.Architecture.Tests` quotes every pattern it scans for. The exemptions are
 written as a skip list, not as the scan's scope. Naming a handful of projects to scan is how
 this gate goes blind — a saga added to any project outside that list returns zero hits.
 
 ### Check 1.2: Core authoring project leaks a runtime dependency
 
-`Strategos.csproj` (core authoring) should not directly reference Wolverine or Marten. Consumers receive those via emitted DI extensions.
+`Bifrost.csproj` (core authoring) should not directly reference Wolverine or Marten. Consumers receive those via emitted DI extensions.
 
 ```bash
 grep -nE '<PackageReference\s+Include="(Wolverine|Marten)' \
-  src/Bifrost/Strategos.csproj
+  src/Bifrost/Bifrost.csproj
 ```
 
 Expected: empty.
@@ -72,7 +72,7 @@ Expected: zero matches.
 
 ```bash
 grep -nE '<IsRoslynComponent>|<OutputItemType>|<ReferenceOutputAssembly>' \
-  src/Bifrost.Ontology.Generators/Strategos.Ontology.Generators.csproj
+  src/Bifrost.Ontology.Generators/Bifrost.Ontology.Generators.csproj
 ```
 
 Expected: `IsRoslynComponent=true` with analyzer-style metadata. The presence of generator-specific MSBuild items (`<OutputItemType>Analyzer</OutputItemType>` combined with `[Generator]` attribute classes) flags drift.
@@ -81,7 +81,7 @@ Expected: `IsRoslynComponent=true` with analyzer-style metadata. The presence of
 
 ### Check 3.1: Response records missing `_meta` envelope
 
-Every public response record under `Strategos.Ontology.MCP` should expose `[JsonPropertyName("_meta")] ResponseMeta Meta`.
+Every public response record under `Bifrost.Ontology.MCP` should expose `[JsonPropertyName("_meta")] ResponseMeta Meta`.
 
 ```bash
 # Find response/result records that don't mention _meta:

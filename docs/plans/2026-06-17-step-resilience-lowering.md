@@ -1,7 +1,7 @@
 # Implementation Plan — Step Resilience Lowering
 
 **Design:** [`docs/designs/2026-06-17-step-resilience-lowering.md`](../designs/2026-06-17-step-resilience-lowering.md)
-**Epic:** [#135](https://github.com/lvlup-sw/strategos/issues/135) · **Scope:** core engine (`Strategos.Generators`) · **Workflow:** `step-resilience-lowering`
+**Epic:** [#135](https://github.com/lvlup-sw/bifrost/issues/135) · **Scope:** core engine (`Bifrost.Generators`) · **Workflow:** `step-resilience-lowering`
 
 ## Iron Law
 
@@ -56,7 +56,7 @@ Group 4 (after Track C + D):
 Final: T24 (docs reconciliation)
 ```
 
-Worktree isolation: Track A (`StepModel.cs`/`StepExtractor.cs` + new IR models) and Track B (`Strategos.Generators.Behavioral.Tests` new project) touch disjoint files — worktree-parallel-safe. Within Track C, T7→T8 share `WorkerHandlerEmitter.cs` (sequential); T9/T10 touch `SagaEmitter`/`Saga/*` emitters. Track D test files are one-per-capability (disjoint) once the harness (T6) exists.
+Worktree isolation: Track A (`StepModel.cs`/`StepExtractor.cs` + new IR models) and Track B (`Bifrost.Generators.Behavioral.Tests` new project) touch disjoint files — worktree-parallel-safe. Within Track C, T7→T8 share `WorkerHandlerEmitter.cs` (sequential); T9/T10 touch `SagaEmitter`/`Saga/*` emitters. Track D test files are one-per-capability (disjoint) once the harness (T6) exists.
 
 ---
 
@@ -115,7 +115,7 @@ Worktree isolation: Track A (`StepModel.cs`/`StepExtractor.cs` + new IR models) 
 1. [RED] `PostgresFixture_StartsContainer_ConnectionOpens`
    - File: `src/Bifrost.Generators.Behavioral.Tests/Infrastructure/PostgresFixtureSmokeTests.cs`
    - Expected failure: project, packages, and `PostgresFixture` don't exist (no `Wolverine`/`Marten`/`Npgsql`/`Testcontainers.PostgreSql` in `Directory.Packages.props`).
-2. [GREEN] Create `Strategos.Generators.Behavioral.Tests.csproj`; add the four packages to `src/Directory.Packages.props`; implement a `PostgresFixture : IAsyncLifetime` (Testcontainers) shared via TUnit `[ClassDataSource]`. Add to `Strategos.sln`. Mark `[NotInParallel]` where a shared host is asserted (per `project_tunit_static_state_parallelism`).
+2. [GREEN] Create `Bifrost.Generators.Behavioral.Tests.csproj`; add the four packages to `src/Directory.Packages.props`; implement a `PostgresFixture : IAsyncLifetime` (Testcontainers) shared via TUnit `[ClassDataSource]`. Add to `Bifrost.sln`. Mark `[NotInParallel]` where a shared host is asserted (per `project_tunit_static_state_parallelism`).
 3. [REFACTOR] Centralize the connection-string accessor.
 
 **Dependencies:** None · **Parallelizable:** Yes (with Track A — disjoint files)
@@ -233,8 +233,8 @@ Worktree isolation: Track A (`StepModel.cs`/`StepExtractor.cs` + new IR models) 
 1. [RED] `Generate_StepWithWithContext_EmitsContextAssembler`
    - File: `src/Bifrost.Generators.Tests/Emitters/ContextWireInTests.cs`
    - Expected failure: `WorkflowIncrementalGenerator` never invokes `ContextAssemblerEmitter`; no `{Step}ContextAssembler` in generated output.
-2. [GREEN] Invoke `ContextAssemblerEmitter` (+ `ContextModelExtractor`) from `WorkflowIncrementalGenerator` for `.WithContext` steps; wire the assembler into the worker handler. No `Strategos.Rag` reference.
-3. [REFACTOR] Assert `using Strategos.Ontology.ObjectSets` only; confirm `IObjectSetProvider` dependency.
+2. [GREEN] Invoke `ContextAssemblerEmitter` (+ `ContextModelExtractor`) from `WorkflowIncrementalGenerator` for `.WithContext` steps; wire the assembler into the worker handler. No `Bifrost.Rag` reference.
+3. [REFACTOR] Assert `using Bifrost.Ontology.ObjectSets` only; confirm `IObjectSetProvider` dependency.
 
 **Dependencies:** T4 · **Parallelizable:** Yes (with Track C — generator-entry file, disjoint from emitters)
 

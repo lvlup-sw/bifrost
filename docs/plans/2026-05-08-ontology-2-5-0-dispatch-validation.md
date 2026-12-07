@@ -4,8 +4,8 @@
 **Date:** 2026-05-08
 **Tasks:** 23
 **Tracks:** 6 (A: Foundational types; B: Interface seams; C: Reference impls; D: DSL + generators; E: MCP tool; F: #33 fold-ins)
-**Closes:** strategos#39, #38, #42, #41
-**Partially closes:** strategos#33 (Findings 1, 2, 4)
+**Closes:** bifrost#39, #38, #42, #41
+**Partially closes:** bifrost#33 (Findings 1, 2, 4)
 
 **Parallelization summary.**
 - Track A is six independent small tasks — runnable concurrently.
@@ -22,10 +22,10 @@
 This repo uses TUnit on Microsoft Testing Platform — `dotnet test --filter` will fail. All test runs in this plan use:
 
 ```bash
-dotnet test --project src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj
-dotnet test --project src/Bifrost.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
-dotnet test --project src/Bifrost.Ontology.Generators.Tests/Strategos.Ontology.Generators.Tests.csproj
-dotnet test --project src/Bifrost.Ontology.Npgsql.Tests/Strategos.Ontology.Npgsql.Tests.csproj
+dotnet test --project src/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj
+dotnet test --project src/Bifrost.Ontology.MCP.Tests/Bifrost.Ontology.MCP.Tests.csproj
+dotnet test --project src/Bifrost.Ontology.Generators.Tests/Bifrost.Ontology.Generators.Tests.csproj
+dotnet test --project src/Bifrost.Ontology.Npgsql.Tests/Bifrost.Ontology.Npgsql.Tests.csproj
 ```
 
 To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*"`.
@@ -34,22 +34,22 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 
 ## Track A: Foundational types
 
-### Task A1: Promote `ConstraintEvaluation` to `Strategos.Ontology.Actions`
+### Task A1: Promote `ConstraintEvaluation` to `Bifrost.Ontology.Actions`
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `ConstraintEvaluation_ResolvedFromActionsNamespace_IsSameType`
    - File: `src/Bifrost.Ontology.Tests/Actions/ConstraintEvaluationLocationTests.cs` (new)
-   - Assert `typeof(Strategos.Ontology.Actions.ConstraintEvaluation) == typeof(Strategos.Ontology.Query.ConstraintEvaluation)` via reflection (will fail until the type-forwarder is in place).
-   - Expected failure: type does not yet exist in `Strategos.Ontology.Actions`.
+   - Assert `typeof(Bifrost.Ontology.Actions.ConstraintEvaluation) == typeof(Bifrost.Ontology.Query.ConstraintEvaluation)` via reflection (will fail until the type-forwarder is in place).
+   - Expected failure: type does not yet exist in `Bifrost.Ontology.Actions`.
 
 2. **[GREEN]** Move record to new namespace + add type-forwarder.
-   - Move file: `src/Bifrost.Ontology/Query/ConstraintEvaluation.cs` → `src/Bifrost.Ontology/Actions/ConstraintEvaluation.cs`; change namespace to `Strategos.Ontology.Actions`.
+   - Move file: `src/Bifrost.Ontology/Query/ConstraintEvaluation.cs` → `src/Bifrost.Ontology/Actions/ConstraintEvaluation.cs`; change namespace to `Bifrost.Ontology.Actions`.
    - Add `src/Bifrost.Ontology/Query/ConstraintEvaluation.cs` (new) containing only:
      ```csharp
      [assembly: System.Runtime.CompilerServices.TypeForwardedTo(
-         typeof(Strategos.Ontology.Actions.ConstraintEvaluation))]
+         typeof(Bifrost.Ontology.Actions.ConstraintEvaluation))]
      ```
-   - Add `using Strategos.Ontology.Actions;` to `IOntologyQuery.cs`, `OntologyQueryService.cs`, `ActionConstraintReport.cs` if `ConstraintEvaluation` is referenced unqualified.
+   - Add `using Bifrost.Ontology.Actions;` to `IOntologyQuery.cs`, `OntologyQueryService.cs`, `ActionConstraintReport.cs` if `ConstraintEvaluation` is referenced unqualified.
 
 3. **[REFACTOR]** None.
 
@@ -508,7 +508,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 ### Task X1: Composite acceptance check
 **Phase:** RED → GREEN
 
-1. **[RED]** Write integration test: `Strategos_OntologyDispatchAndValidation_FullFlow_E2E`
+1. **[RED]** Write integration test: `Bifrost_OntologyDispatchAndValidation_FullFlow_E2E`
    - File: `src/Bifrost.Ontology.MCP.Tests/EndToEndDispatchValidationTests.cs` (new)
    - Steps: build a small graph; declare an `ontology_validate` request via `DesignIntent`; assert verdict shape; dispatch the same proposed action via `IActionDispatcher.DispatchReadOnlyAsync`; assert read-only path returns success and an observer was invoked; dispatch a mutating action with a precondition failure; assert `result.Violations` populated.
 
@@ -554,7 +554,7 @@ Solo execution (no worktrees): follow alphabetical order within each track, fini
 
 - All tests in this plan pass.
 - Existing dispatchers and `IOntologyQuery` consumers compile without changes (DIM safety).
-- `[TypeForwardedTo]` for `ConstraintEvaluation` keeps `Strategos.Ontology.Query.ConstraintEvaluation` resolvable.
+- `[TypeForwardedTo]` for `ConstraintEvaluation` keeps `Bifrost.Ontology.Query.ConstraintEvaluation` resolvable.
 - Slice A regression suite still passes (no `_meta`/version drift).
 - `OntologyValidateTool.outputSchema` round-trips a sample `ValidationVerdict` JSON.
 - AONT036 fires on the three conflict patterns; does not fire on `.ReadOnly()` alone or on `.Modifies()` alone.
@@ -563,6 +563,6 @@ Solo execution (no worktrees): follow alphabetical order within each track, fini
 ## References
 
 - Design — `docs/designs/2026-05-08-ontology-2-5-0-dispatch-validation.md`
-- Issues — strategos#39, #38, #42, #41, #33
+- Issues — bifrost#39, #38, #42, #41, #33
 - Predecessor plan — `docs/plans/2026-04-19-mcp-surface-conformance.md` (Slice A)
-- TUnit invocation memo — internal team note (non-repo artifact). Authoritative test-invocation examples live in this plan and in `CONTRIBUTING.md`; `dotnet test --filter` does not work in Strategos — use `dotnet test --project <test-project>.csproj -- --treenode-filter "/*/*/*/Name"`.
+- TUnit invocation memo — internal team note (non-repo artifact). Authoritative test-invocation examples live in this plan and in `CONTRIBUTING.md`; `dotnet test --filter` does not work in Bifrost — use `dotnet test --project <test-project>.csproj -- --treenode-filter "/*/*/*/Name"`.

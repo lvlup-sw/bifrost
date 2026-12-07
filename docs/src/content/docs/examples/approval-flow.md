@@ -245,18 +245,26 @@ public enum DocumentType { Contract, Policy, Procedure, Marketing }
 ### The Workflow Definition
 
 ```csharp
-var workflow = Workflow<DocumentState>
-    .Create("document-approval")
-    .StartWith<DraftDocument>()
-    .Then<LegalReview>()
-    .AwaitApproval<LegalTeam>(options => options
-        .WithTimeout(TimeSpan.FromDays(2))
-        .OnTimeout(flow => flow.Then<EscalateToManager>())
-        .OnRejection(flow => flow
-            .Then<AddressLegalConcerns>()
-            .Then<LegalReview>()))
-    .Then<PublishDocument>()
-    .Finally<NotifyStakeholders>();
+[Workflow("document-approval")]
+public static partial class DocumentApprovalWorkflow
+{
+    public static StepPlan<DocumentState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<DocumentState, DraftDocument>(),
+            new RunStep<DocumentState, LegalReview>(),
+            new StepReview<DocumentState, LegalTeam>
+            {
+                Timeout = TimeSpan.FromDays(2),
+                OnTimeout = [new RunStep<DocumentState, EscalateToManager>()],
+                OnRejection = [new RunStep<DocumentState, AddressLegalConcerns>(), new RunStep<DocumentState, LegalReview>()],
+            },
+            new RunStep<DocumentState, PublishDocument>(),
+            new RunStep<DocumentState, NotifyStakeholders>(),
+        ],
+    };
+}
 ```
 
 **Reading this definition**:
@@ -273,36 +281,36 @@ var workflow = Workflow<DocumentState>
 
 **Basic approval** (wait indefinitely):
 ```csharp
-.AwaitApproval<LegalTeam>()
+new StepReview<DocumentState, LegalTeam>()
 ```
 
 **With timeout** (fail if no response):
 ```csharp
-.AwaitApproval<LegalTeam>(options => options
-    .WithTimeout(TimeSpan.FromDays(2)))
+new StepReview<DocumentState, LegalTeam>
+{
+    Timeout = TimeSpan.FromDays(2),
+}
 ```
 
 **Timeout with escalation**:
 ```csharp
-.AwaitApproval<LegalTeam>(options => options
-    .WithTimeout(TimeSpan.FromDays(2))
-    .OnTimeout(flow => flow.Then<EscalateToManager>()))
+new StepReview<DocumentState, LegalTeam>
+{
+    Timeout = TimeSpan.FromDays(2),
+    OnTimeout = [new RunStep<DocumentState, EscalateToManager>()],
+}
 ```
 
 **With rejection handling**:
 ```csharp
-.AwaitApproval<LegalTeam>(options => options
-    .OnRejection(flow => flow
-        .Then<AddressLegalConcerns>()
-        .Then<LegalReview>()))
+new StepReview<DocumentState, LegalTeam>
+{
+    OnRejection = [new RunStep<DocumentState, AddressLegalConcerns>(), new RunStep<DocumentState, LegalReview>()],
+}
 ```
 
 **Multiple approvers**:
-```csharp
-.AwaitApproval<LegalTeam>(options => options
-    .RequireAll()   // All team members must approve
-    .WithQuorum(2)) // OR: at least 2 must approve
-```
+The approval handler can collect individual votes and submit the gate decision once its quorum is reached.
 
 ### The Approver Interface
 
@@ -494,7 +502,7 @@ Send reminders before timeout:
 
 Require multiple approvals in sequence:
 
-1. Add `AwaitApproval<LegalTeam>()` followed by `AwaitApproval<Finance>()`
+1. Add two `StepReview` nodes for the legal and finance approvers
 2. Each approval captures different perspective
 3. Handle rejection at any level
 

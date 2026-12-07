@@ -1,6 +1,6 @@
-# Strategos.Ontology.Generators
+# Bifrost.Ontology.Generators
 
-Roslyn diagnostic analyzers for Strategos ontology declarations. They check a domain ontology at compile time.
+Roslyn diagnostic analyzers for Bifrost ontology declarations. They check a domain ontology at compile time.
 
 The package contains analyzers only. It contains no source generator, and the ontology layer never generates source. A descriptor model at run time and analyzers at compile time do the whole job.
 
@@ -8,14 +8,14 @@ The package is a build-time dependency. It adds no assembly to the output of an 
 
 ## Installation
 
-Add the package beside `LevelUp.Strategos.Ontology`. Set `PrivateAssets` so it does not flow to consumers.
+Add the package beside `LevelUp.Bifrost.Ontology`. Set `PrivateAssets` so it does not flow to consumers.
 
 ```bash
-dotnet add package LevelUp.Strategos.Ontology.Generators
+dotnet add package LevelUp.Bifrost.Ontology.Generators
 ```
 
 ```xml
-<PackageReference Include="LevelUp.Strategos.Ontology.Generators" Version="3.0.0"
+<PackageReference Include="LevelUp.Bifrost.Ontology.Generators" Version="3.0.0"
                   PrivateAssets="all" />
 ```
 
@@ -37,5 +37,5 @@ Read [the AONT 200-series reference](https://lvlup-sw.github.io/bifrost/referenc
 
 ## Related packages
 
-- `LevelUp.Strategos.Ontology` — the descriptor model these analyzers check.
-- `LevelUp.Strategos.Generators` — the source generators for the workflow DSL.
+- `LevelUp.Bifrost.Ontology` — the descriptor model these analyzers check.
+- `LevelUp.Bifrost.Generators` — the source generators for the workflow DSL.

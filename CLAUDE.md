@@ -6,29 +6,29 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Strategos is a compiled, durable-execution runtime for agentic workflows, shipped as NuGet packages under `LevelUp.Strategos*`. Three layers:
+Bifrost is a compiled, durable-execution runtime for agentic workflows, shipped as NuGet packages under `LevelUp.Bifrost*`. Three layers:
 
-- **Workflow DSL + generators.** `Workflow<TState>.Create(...)` with `StartWith / Then / Branch / Fork / Join / RepeatUntil / AwaitApproval / OnFailure`. `Strategos.Generators` lowers the definition into a Wolverine saga, Marten persistence and DI registrations at build time; a `.workflow.json` file can enter the same lowering path. Invalid workflows fail compilation with stable `AGWF*` diagnostics.
-- **Ontology.** A descriptor model (`Strategos.Ontology`) validated by Roslyn analyzers (`AONT*`), queried through object sets (in-memory and Postgres/pgvector providers), and exposed over MCP (`Strategos.Ontology.MCP`, `.MCP.Hosting`). Since 3.0 the action calculus gives every action a declared contract (subject, requires, ensures, touches, authority, inverse) that the compiler checks.
-- **Contracts.** `LevelUp.Strategos.Contracts` is the TypeSpec-authored, language-neutral IR shared with the other runtimes: workflow definitions, gate classes, fork/compensation edges, abstention, action metadata and the AGWF catalog, generated to C# records, JSON Schema and Zod. basileus consumes the .NET packages; exarchos consumes the schemas; valkyrie and dynatoi consume the Ontology line.
+- **Workflow DSL + generators.** `Workflow<TState>.Create(...)` with `StartWith / Then / Branch / Fork / Join / RepeatUntil / AwaitApproval / OnFailure`. `Bifrost.Generators` lowers the definition into a Wolverine saga, Marten persistence and DI registrations at build time; a `.workflow.json` file can enter the same lowering path. Invalid workflows fail compilation with stable `AGWF*` diagnostics.
+- **Ontology.** A descriptor model (`Bifrost.Ontology`) validated by Roslyn analyzers (`AONT*`), queried through object sets (in-memory and Postgres/pgvector providers), and exposed over MCP (`Bifrost.Ontology.MCP`, `.MCP.Hosting`). Since 3.0 the action calculus gives every action a declared contract (subject, requires, ensures, touches, authority, inverse) that the compiler checks.
+- **Contracts.** `LevelUp.Bifrost.Contracts` is the TypeSpec-authored, language-neutral IR shared with the other runtimes: workflow definitions, gate classes, fork/compensation edges, abstention, action metadata and the AGWF catalog, generated to C# records, JSON Schema and Zod. basileus consumes the .NET packages; exarchos consumes the schemas; valkyrie and dynatoi consume the Ontology line.
 
 The shop's .NET conventions (net10.0/.slnx, central package management, TUnit + NSubstitute with awaited assertions, guard clauses, `Result<T>`) apply — see the global USER-CONTEXT. **basileus is the reference implementation** and this repository follows its layout.
 
 ## Project Structure
 
 ```text
-strategos/
+bifrost/
 ├── bifrost.slnx, Directory.Build.props, Directory.Build.targets, Directory.Packages.props, global.json
 ├── src/                          # 16 product projects, no test projects
 │   ├── Bifrost/                     core DSL, abstractions, steps, orchestration
 │   ├── Bifrost.Generators/          Roslyn source generator: saga / extensions / state-reducer emitters, JSON import
 │   ├── Bifrost.Platform.Contracts/           TypeSpec sources, generated records + JSON Schema, fixture corpus
 │   ├── Bifrost.Contracts.Codegen/   the TypeSpec -> C# / schema / docs emitter
-│   ├── Strategos.Ontology*/           descriptor model + analyzers, MCP, MCP.Hosting, Npgsql, Embeddings
-│   ├── Strategos.Agents*, .Infrastructure, .Rag, .Identity.Abstractions, .Benchmarks
+│   ├── Bifrost.Ontology*/           descriptor model + analyzers, MCP, MCP.Hosting, Npgsql, Embeddings
+│   ├── Bifrost.Agents*, .Infrastructure, .Rag, .Identity.Abstractions, .Benchmarks
 │   └── Shared/                        source-shared helpers
 ├── tests/                        # every test project; one per product project, plus the cross-cutting ones
-│   ├── Strategos.*.Tests/             17 unit and integration projects, named for the project under test
+│   ├── Bifrost.*.Tests/             17 unit and integration projects, named for the project under test
 │   ├── Bifrost.Architecture.Tests/  cross-cutting: invariants catalog + its deterministic checks
 │   └── basileus-smoke/                PackageReference consumer probe (own .slnx, kept outside the props tree)
 ├── samples/                      # runnable examples building against src/ by ProjectReference
@@ -50,14 +50,14 @@ dotnet test --solution bifrost.slnx        # --solution is required on the .NET 
 Tests are **TUnit on Microsoft.Testing.Platform** (pinned in `global.json`). Assertions must be awaited — `await Assert.That(x).IsEqualTo(y);` — an un-awaited assertion silently passes. The build treats warnings as errors through `TreatWarningsAsErrors`. Follow the async continuation policy in [CONTRIBUTING.md](CONTRIBUTING.md). `dotnet test --filter` does **not** select tests in this repo; run one project or one class with the tree-node filter:
 
 ```bash
-dotnet run --project tests/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj -- --treenode-filter "/*/*/InMemoryTraversalIdentityTests/*"
+dotnet run --project tests/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj -- --treenode-filter "/*/*/InMemoryTraversalIdentityTests/*"
 ```
 
 Project-specific notes:
 
-- `Strategos.Generators.Behavioral.Tests` runs real Wolverine + Marten hosts in Postgres containers (Podman). Run `podman container prune -f` before a full run; a few hundred stale containers make the whole suite fail with `ContainerRuntimeUnavailableException`.
-- `Strategos.Ontology.Npgsql.Tests` DB-backed tests skip unless `STRATEGOS_PG_TEST_CONN` is set; everything else in that project is a generated-SQL comparison.
-- `Strategos.Contracts.Tests` needs Node 22+ (`npx tsp compile`); CI runs it in its own Node-provisioned job.
+- `Bifrost.Generators.Behavioral.Tests` runs real Wolverine + Marten hosts in Postgres containers (Podman). Run `podman container prune -f` before a full run; a few hundred stale containers make the whole suite fail with `ContainerRuntimeUnavailableException`.
+- `Bifrost.Ontology.Npgsql.Tests` DB-backed tests skip unless `BIFROST_PG_TEST_CONN` is set; everything else in that project is a generated-SQL comparison.
+- `Bifrost.Contracts.Tests` needs Node 22+ (`npx tsp compile`); CI runs it in its own Node-provisioned job.
 
 ### Contracts
 
@@ -68,7 +68,7 @@ node scripts/contracts-schema-diff.mjs <previous-dir> <current-dir> <previous-ve
 
 `scripts/contracts-codegen.sh` emits three targets from the one TypeSpec source: JSON Schema (`schemas/`), C# records (`Generated/*.g.cs`) and the Zod/TypeScript projection Exarchos pins (`Generated/zod/`, #219). Referential rules JSON Schema cannot express are declared with `@references` in the TypeSpec and lowered by the Zod emitter; the emitter fails closed on any JSON Schema keyword it does not lower.
 
-Every change under `src/Bifrost.Platform.Contracts/` bumps `<ContractsVersion>` in `Strategos.Contracts.csproj` (pre-1.0: a breaking change advances the minor and needs an allowlist entry; an additive change passes after any increment). Hand-edits to `Generated/` or `schemas/` are rejected by CI. `AGWF` ids are single-sourced from `AgwfCatalog.tsp`; never quote one as a literal in production code.
+Every change under `src/Bifrost.Platform.Contracts/` bumps `<ContractsVersion>` in `Bifrost.Contracts.csproj` (pre-1.0: a breaking change advances the minor and needs an allowlist entry; an additive change passes after any increment). Hand-edits to `Generated/` or `schemas/` are rejected by CI. `AGWF` ids are single-sourced from `AgwfCatalog.tsp`; never quote one as a literal in production code.
 
 ### Public API and packed-artifact probes
 
@@ -96,7 +96,7 @@ Read these; do not duplicate their content here:
 - **The action calculus** (contracts on actions, the proof kernel, compensation, the static-proof boundary) — `docs/src/content/docs/reference/action-calculus.md`.
 - **System design page** (diagrams) — `docs/system-design.html`.
 
-Quick orientation only: the DSL produces *definitions*; only `Strategos.Generators` knows how Wolverine and Marten compose; the ontology is analyzers plus a runtime descriptor model and never a source generator; Contracts is the only place a shape both runtimes must agree on may live.
+Quick orientation only: the DSL produces *definitions*; only `Bifrost.Generators` knows how Wolverine and Marten compose; the ontology is analyzers plus a runtime descriptor model and never a source generator; Contracts is the only place a shape both runtimes must agree on may live.
 
 ## Architectural Constraints (enforced)
 
@@ -113,7 +113,7 @@ The invariants catalog is `docs/architecture/invariants/` (U-1..U-8, one file ea
 
 ## Releases
 
-Two tag trains, contracts first: `contracts-vX.Y.Z` publishes `LevelUp.Strategos.Contracts` (must equal the pinned `<ContractsVersion>`); `vX.Y.Z` publishes the thirteen product packages (MinVer, `MinVerTagPrefix=v`, pre-release when the tag has a hyphen). Both publish through nuget.org Trusted Publishing behind the `nuget-publish` environment approval — see the Security section of `AGENTS.md`. `CHANGELOG.md` is hand-rolled; the consumer notice goes in `docs/handoffs/`.
+Two tag trains, contracts first: `contracts-vX.Y.Z` publishes `LevelUp.Bifrost.Contracts` (must equal the pinned `<ContractsVersion>`); `vX.Y.Z` publishes the thirteen product packages (MinVer, `MinVerTagPrefix=v`, pre-release when the tag has a hyphen). Both publish through nuget.org Trusted Publishing behind the `nuget-publish` environment approval — see the Security section of `AGENTS.md`. `CHANGELOG.md` is hand-rolled; the consumer notice goes in `docs/handoffs/`.
 
 ## Documentation Index
 
@@ -133,4 +133,4 @@ Two tag trains, contracts first: `contracts-vX.Y.Z` publishes `LevelUp.Strategos
 | Generated AGWF catalog and failure-mode enumeration | `docs/diagnostics/` |
 | Published documentation source | `docs/src/content/docs/` (learn, guide, reference, examples) |
 | Contracts package README | `src/Bifrost.Platform.Contracts/README.md` |
-| Roadmap tracker | lvlup-sw/strategos#153 |
+| Roadmap tracker | lvlup-sw/bifrost#153 |

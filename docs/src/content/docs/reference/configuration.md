@@ -4,7 +4,7 @@ title: "Configuration"
 
 # Configuration
 
-Strategos integrates with proven .NET infrastructure. This reference covers setup and configuration for each integration.
+Bifrost integrates with proven .NET infrastructure. This reference covers setup and configuration for each integration.
 
 ## Overview
 
@@ -156,7 +156,7 @@ services.AddWolverineWithMarten(opts =>
 
 ### Serializer and the generated Phase enum
 
-Marten's default System.Text.Json serializer persists the generated `Phase` enum by **name**. A Newtonsoft-serializing store (`UseNewtonsoftJson()`) persists it by **ordinal**, so a member reorder silently remaps every existing saga. Strategos does not configure `StoreOptions`. If your store uses Newtonsoft, read [Phase Enum Persistence](/reference/phase-persistence) before upgrading.
+Marten's default System.Text.Json serializer persists the generated `Phase` enum by **name**. A Newtonsoft-serializing store (`UseNewtonsoftJson()`) persists it by **ordinal**, so a member reorder silently remaps every existing saga. Bifrost does not configure `StoreOptions`. If your store uses Newtonsoft, read [Phase Enum Persistence](/reference/phase-persistence) before upgrading.
 
 ---
 
@@ -247,8 +247,8 @@ builder.Services.AddWolverineWithMarten(opts =>
 builder.Services.AddSingleton<IChatClient>(
     new OpenAIChatClient("gpt-4o", apiKey));
 
-// Strategos
-builder.Services.AddStrategos()
+// Bifrost
+builder.Services.AddBifrost()
     .AddWorkflow<ProcessOrderWorkflow>()
     .AddThompsonSampling()
     .AddLoopDetection()
@@ -261,13 +261,13 @@ builder.Services.AddStrategos()
 
 ### pgvector
 
-Status: Planned for `Strategos.Rag`
+Status: Planned for `Bifrost.Rag`
 
 Will provide `PgVectorAdapter` implementing `IVectorSearchAdapter` for vector similarity search using the same PostgreSQL database.
 
 ### Azure AI Search
 
-Status: Planned for `Strategos.Rag`
+Status: Planned for `Bifrost.Rag`
 
 Will provide `AzureAISearchAdapter` for enterprise-scale vector and hybrid search.
 

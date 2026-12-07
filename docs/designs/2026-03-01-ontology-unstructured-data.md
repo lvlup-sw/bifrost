@@ -1,8 +1,8 @@
-# Design: First-Class Unstructured Data Support for Strategos.Ontology
+# Design: First-Class Unstructured Data Support for Bifrost.Ontology
 
 ## Problem Statement
 
-Strategos.Ontology provides a solid vector search **abstraction** (`IObjectSetProvider.ExecuteSimilarityAsync`, `SimilarityExpression`, `ScoredObjectSetResult<T>`) but ships zero production implementations. The only `IObjectSetProvider` is `InMemoryObjectSetProvider` — a keyword-matching mock for testing. Three system-level gaps prevent production use:
+Bifrost.Ontology provides a solid vector search **abstraction** (`IObjectSetProvider.ExecuteSimilarityAsync`, `SimilarityExpression`, `ScoredObjectSetResult<T>`) but ships zero production implementations. The only `IObjectSetProvider` is `InMemoryObjectSetProvider` — a keyword-matching mock for testing. Three system-level gaps prevent production use:
 
 1. **Embedding generation** — No `IEmbeddingProvider` abstraction. `SimilarityExpression` carries raw query text with a comment: "provider is responsible for embedding." But there's no contract defining what an embedding provider looks like.
 2. **Document ingestion** — No pipeline from raw text to embedded, searchable domain objects. Users must manually chunk text, generate embeddings, and seed objects.
@@ -12,16 +12,16 @@ The platform architecture (§12.2-12.3) defers these as "consumer responsibiliti
 
 ## Chosen Approach
 
-**Layered Packages** — Abstractions in the existing `Strategos.Ontology` package; implementations in two new packages that users add progressively.
+**Layered Packages** — Abstractions in the existing `Bifrost.Ontology` package; implementations in two new packages that users add progressively.
 
 ```text
-Strategos.Ontology              ← IEmbeddingProvider, ITextChunker, IObjectSetWriter,
+Bifrost.Ontology              ← IEmbeddingProvider, ITextChunker, IObjectSetWriter,
                                    IngestionPipeline<T>, built-in chunkers
-Strategos.Ontology.Embeddings   ← OpenAiCompatibleEmbeddingProvider (new package)
-Strategos.Ontology.Npgsql       ← PgVectorObjectSetProvider (new package)
+Bifrost.Ontology.Embeddings   ← OpenAiCompatibleEmbeddingProvider (new package)
+Bifrost.Ontology.Npgsql       ← PgVectorObjectSetProvider (new package)
 ```
 
-**Rationale:** Matches the existing packaging pattern (`Strategos.Ontology` / `.Generators` / `.MCP`). Users compose what they need. pgvector is the opinionated default backend (consistent with the Marten/PostgreSQL infrastructure stack). OpenAI-compatible HTTP client is the opinionated default embedder (works with OpenAI, Azure OpenAI, Ollama, vLLM, LiteLLM — any server exposing `/v1/embeddings`).
+**Rationale:** Matches the existing packaging pattern (`Bifrost.Ontology` / `.Generators` / `.MCP`). Users compose what they need. pgvector is the opinionated default backend (consistent with the Marten/PostgreSQL infrastructure stack). OpenAI-compatible HTTP client is the opinionated default embedder (works with OpenAI, Azure OpenAI, Ollama, vLLM, LiteLLM — any server exposing `/v1/embeddings`).
 
 ---
 
@@ -29,10 +29,10 @@ Strategos.Ontology.Npgsql       ← PgVectorObjectSetProvider (new package)
 
 ### DR-1: IEmbeddingProvider Abstraction
 
-Add an embedding provider contract to `Strategos.Ontology` enabling pluggable text-to-vector conversion.
+Add an embedding provider contract to `Bifrost.Ontology` enabling pluggable text-to-vector conversion.
 
 **Acceptance criteria:**
-- `IEmbeddingProvider` interface in `Strategos.Ontology.Embeddings` namespace
+- `IEmbeddingProvider` interface in `Bifrost.Ontology.Embeddings` namespace
 - Exposes `Dimensions` property (int) for compile-time validation against `.Vector(dimensions)` declarations
 - Supports single-text and batch embedding methods (both async, cancellation-aware)
 - Registered via `OntologyOptions.UseEmbeddingProvider<T>()` following the existing provider registration pattern
@@ -40,7 +40,7 @@ Add an embedding provider contract to `Strategos.Ontology` enabling pluggable te
 
 ### DR-2: OpenAI-Compatible Embedding Provider
 
-Ship a default `IEmbeddingProvider` implementation in `Strategos.Ontology.Embeddings` that calls any OpenAI-compatible `/v1/embeddings` endpoint.
+Ship a default `IEmbeddingProvider` implementation in `Bifrost.Ontology.Embeddings` that calls any OpenAI-compatible `/v1/embeddings` endpoint.
 
 **Acceptance criteria:**
 - Works out of the box with: OpenAI, Azure OpenAI, Ollama (OpenAI-compatible mode), vLLM, LiteLLM
@@ -53,10 +53,10 @@ Ship a default `IEmbeddingProvider` implementation in `Strategos.Ontology.Embedd
 
 ### DR-3: ITextChunker Abstraction and Built-in Chunkers
 
-Add text chunking contracts and implementations to `Strategos.Ontology` for splitting text into embeddable segments.
+Add text chunking contracts and implementations to `Bifrost.Ontology` for splitting text into embeddable segments.
 
 **Acceptance criteria:**
-- `ITextChunker` interface in `Strategos.Ontology.Chunking` namespace
+- `ITextChunker` interface in `Bifrost.Ontology.Chunking` namespace
 - `TextChunk` record containing: `Content`, `Index` (position in sequence), `StartOffset`, `EndOffset` (character offsets in source text)
 - `ChunkOptions` record with: `MaxTokens` (default 512), `OverlapTokens` (default 64)
 - Three built-in implementations:
@@ -71,7 +71,7 @@ Add text chunking contracts and implementations to `Strategos.Ontology` for spli
 Add a write contract to complement the read-only `IObjectSetProvider`, enabling ingestion pipelines.
 
 **Acceptance criteria:**
-- `IObjectSetWriter` interface in `Strategos.Ontology.ObjectSets` namespace
+- `IObjectSetWriter` interface in `Bifrost.Ontology.ObjectSets` namespace
 - Methods: `StoreAsync<T>(T item, ct)` and `StoreBatchAsync<T>(IReadOnlyList<T> items, ct)`
 - `InMemoryObjectSetProvider` implements `IObjectSetWriter` (delegates to existing `Seed<T>()` logic)
 - `PgVectorObjectSetProvider` implements both `IObjectSetProvider` and `IObjectSetWriter`
@@ -83,7 +83,7 @@ Add a write contract to complement the read-only `IObjectSetProvider`, enabling 
 Add a fluent ingestion pipeline that composes chunking, embedding, and storage into a single declarative operation.
 
 **Acceptance criteria:**
-- `IngestionPipeline<T>` builder in `Strategos.Ontology.Ingestion` namespace
+- `IngestionPipeline<T>` builder in `Bifrost.Ontology.Ingestion` namespace
 - Fluent API: `.Chunk(chunker)` → `.Map((chunk, embedding) => T)` → `.WriteTo(writer)` → `.ExecuteAsync(texts, ct)`
 - The pipeline calls `IEmbeddingProvider.EmbedBatchAsync` for efficiency (batches chunks)
 - Mapper function receives `TextChunk` + `float[]` embedding, returns domain object `T`
@@ -93,7 +93,7 @@ Add a fluent ingestion pipeline that composes chunking, embedding, and storage i
 
 ### DR-6: PgVector Object Set Provider
 
-Ship a production `IObjectSetProvider` + `IObjectSetWriter` backed by PostgreSQL with pgvector in `Strategos.Ontology.Npgsql`.
+Ship a production `IObjectSetProvider` + `IObjectSetWriter` backed by PostgreSQL with pgvector in `Bifrost.Ontology.Npgsql`.
 
 **Acceptance criteria:**
 - Implements `IObjectSetProvider` (all three query methods) and `IObjectSetWriter`
@@ -118,8 +118,8 @@ Add ergonomic DI registration methods consistent with the existing `OntologyOpti
 - `OntologyOptions.UseEmbeddingProvider<T>()` — registers `IEmbeddingProvider` as singleton (mirrors `UseObjectSetProvider<T>()`)
 - `OntologyOptions.UseObjectSetWriter<T>()` — registers `IObjectSetWriter` as singleton
 - Auto-detection: when `UseObjectSetProvider<T>()` is called and `T` also implements `IObjectSetWriter`, automatically register both interfaces
-- `Strategos.Ontology.Embeddings` ships `AddOpenAiEmbeddings(Action<OpenAiEmbeddingOptions>)` extension on `IServiceCollection`
-- `Strategos.Ontology.Npgsql` ships `AddPgVectorObjectSets(Action<PgVectorOptions>)` extension on `IServiceCollection`
+- `Bifrost.Ontology.Embeddings` ships `AddOpenAiEmbeddings(Action<OpenAiEmbeddingOptions>)` extension on `IServiceCollection`
+- `Bifrost.Ontology.Npgsql` ships `AddPgVectorObjectSets(Action<PgVectorOptions>)` extension on `IServiceCollection`
 - Shorthand registration in Npgsql package:
   ```csharp
   services.AddOntology(opts => opts
@@ -158,19 +158,19 @@ Extend the existing in-memory provider to support the writer interface and optio
 ### Package Dependency Graph
 
 ```text
-Strategos.Ontology (existing)
+Bifrost.Ontology (existing)
 ├── IEmbeddingProvider, ITextChunker, IObjectSetWriter    (new abstractions)
 ├── IngestionPipeline<T>                                   (new DSL)
 ├── FixedSizeChunker, SentenceBoundaryChunker, ParagraphChunker
 └── InMemoryObjectSetProvider (updated: +IObjectSetWriter)
 
-Strategos.Ontology.Embeddings (new)
-├── depends on: Strategos.Ontology
+Bifrost.Ontology.Embeddings (new)
+├── depends on: Bifrost.Ontology
 ├── depends on: Microsoft.Extensions.Http
 └── OpenAiCompatibleEmbeddingProvider
 
-Strategos.Ontology.Npgsql (new)
-├── depends on: Strategos.Ontology
+Bifrost.Ontology.Npgsql (new)
+├── depends on: Bifrost.Ontology
 ├── depends on: Npgsql (>= 9.0)
 ├── depends on: Pgvector (for vector type support)
 └── PgVectorObjectSetProvider
@@ -178,10 +178,10 @@ Strategos.Ontology.Npgsql (new)
 
 ### API Surface
 
-#### Core Abstractions (Strategos.Ontology)
+#### Core Abstractions (Bifrost.Ontology)
 
 ```csharp
-namespace Strategos.Ontology.Embeddings;
+namespace Bifrost.Ontology.Embeddings;
 
 public interface IEmbeddingProvider
 {
@@ -193,7 +193,7 @@ public interface IEmbeddingProvider
 ```
 
 ```csharp
-namespace Strategos.Ontology.Chunking;
+namespace Bifrost.Ontology.Chunking;
 
 public readonly record struct TextChunk(
     string Content, int Index, int StartOffset, int EndOffset);
@@ -211,7 +211,7 @@ public interface ITextChunker
 ```
 
 ```csharp
-namespace Strategos.Ontology.ObjectSets;
+namespace Bifrost.Ontology.ObjectSets;
 
 public interface IObjectSetWriter
 {
@@ -220,10 +220,10 @@ public interface IObjectSetWriter
 }
 ```
 
-#### Ingestion Pipeline (Strategos.Ontology)
+#### Ingestion Pipeline (Bifrost.Ontology)
 
 ```csharp
-namespace Strategos.Ontology.Ingestion;
+namespace Bifrost.Ontology.Ingestion;
 
 public sealed class IngestionPipeline<T> where T : class
 {
@@ -270,10 +270,10 @@ var result = await IngestionPipeline<DocumentChunk>.Create()
     .ExecuteAsync(rawTexts, ct);
 ```
 
-#### OpenAI-Compatible Provider (Strategos.Ontology.Embeddings)
+#### OpenAI-Compatible Provider (Bifrost.Ontology.Embeddings)
 
 ```csharp
-namespace Strategos.Ontology.Embeddings;
+namespace Bifrost.Ontology.Embeddings;
 
 public sealed record OpenAiEmbeddingOptions
 {
@@ -304,10 +304,10 @@ public static class EmbeddingServiceCollectionExtensions
 }
 ```
 
-#### PgVector Provider (Strategos.Ontology.Npgsql)
+#### PgVector Provider (Bifrost.Ontology.Npgsql)
 
 ```csharp
-namespace Strategos.Ontology.Npgsql;
+namespace Bifrost.Ontology.Npgsql;
 
 public sealed record PgVectorOptions
 {
@@ -407,7 +407,7 @@ var results = await objectSet.Of<KnowledgeChunk>()
     .ExecuteAsync(ct);
 ```
 
-### Migration from Strategos.Rag
+### Migration from Bifrost.Rag
 
 | Before (Obsolete) | After |
 |---|---|

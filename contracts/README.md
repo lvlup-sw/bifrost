@@ -1,6 +1,6 @@
 # Bifrost wire contracts
 
-`main.tsp` defines the version 1 job key, request, result, receipt, job status, scoped and physical pool work search, artifact and role binding. Both packages use the same source and package version. From the Strategos repository root, run `npm --prefix src/Bifrost.Platform.Contracts ci && npm --prefix contracts ci` to restore the pinned tools (including the sibling package's `tsc` dependency). Run `npm --prefix contracts run generate` to update the C# records, JSON Schema documents, and TypeScript types. Run `npm --prefix contracts test` and `dotnet run --project tests/Bifrost.Bifrost.Contracts.Tests` to check the shared fixtures.
+`main.tsp` defines the version 1 job key, request, result, receipt, job status, scoped and physical pool work search, artifact and role binding. Both packages use the same source and package version. From the repository root, run `npm --prefix src/Bifrost.Platform.Contracts ci` to install the platform generator. Then run `npm --prefix contracts ci` to restore the pinned tools. Run `npm --prefix contracts run generate` to update the C# records, JSON Schema documents, and TypeScript types. Run `npm --prefix contracts test` and `dotnet run --project tests/Bifrost.Contracts.Tests` to check the shared fixtures.
 
 ## Read and write contracts
 
@@ -29,7 +29,7 @@ Each packaged JSON Schema is self-contained. Configure your Draft 2020-12 valida
 
 ## Workflow contracts
 
-Import workflow schemas, types, and the design-unit lifecycle from `@lvlup-sw/bifrost-contracts/workflow`. This entry point exposes the exports of Strategos Contracts 0.19.1. Read the design-unit corpus at `@lvlup-sw/bifrost-contracts/design-units/index.json`. Each path in the index is relative to that directory.
+Import workflow schemas, types, and the design-unit lifecycle from `@lvlup-sw/bifrost-contracts/workflow`. Both the workflow and platform entry points expose the bundled workflow contracts. Read the design-unit corpus at `@lvlup-sw/bifrost-contracts/design-units/index.json`. Each path in the index is relative to that directory.
 
 ## Wire rules
 
@@ -42,13 +42,13 @@ Import workflow schemas, types, and the design-unit lifecycle from `@lvlup-sw/bi
 
 ## Supervisor launch history
 
-A dispatcher host can register `AddStrategosDurableWorkerLaunchHistory()` before mapping the Bifrost job routes. `BifrostClient.FindWorkerLaunchHistoryByWorkIdAsync` reads separately numbered supervisor launches for an authorized retained work receipt. Use `NextAfter` as the exclusive launch number for the same work ID.
+A dispatcher host can register `AddBifrostDurableWorkerLaunchHistory()` before mapping the Bifrost job routes. `BifrostClient.FindWorkerLaunchHistoryByWorkIdAsync` reads separately numbered supervisor launches for an authorized retained work receipt. Use `NextAfter` as the exclusive launch number for the same work ID.
 
 The state describes the durable supervisor record. A reserved launch can be running at the provider. A closed launch with a retry time records when the next launch becomes eligible. Older rows can omit the reservation and closure times. Allocator lease history remains available through the separate attempt endpoints.
 
 ## Replacement work
 
-The opt-in lineage and effect-free rerun endpoints use `JobRerunLineageWireV1`, `JobEffectFreeRerunRequestWireV1`, and `JobEffectFreeRerunReceiptWireV1`. The typed .NET clients expose the existing `Strategos.Execution` records and convert their GUIDs to hyphenated strings in these payloads. Route paths and ordinary admission receipts retain their existing identifier formats.
+The opt-in lineage and effect-free rerun endpoints use `JobRerunLineageWireV1`, `JobEffectFreeRerunRequestWireV1`, and `JobEffectFreeRerunReceiptWireV1`. The typed .NET clients expose the existing `Bifrost.Execution` records and convert their GUIDs to hyphenated strings in these payloads. Route paths and ordinary admission receipts retain their existing identifier formats.
 
 An effect-free rerun request must leave room for the committed revision within JavaScript's safe integer range. The maximum expected revision is 9,007,199,254,740,990. The operator's reason must also contain non-whitespace text, contain no NUL characters, and fit within 1,024 UTF-8 bytes.
 
@@ -81,6 +81,11 @@ A rejected standalone start returns 400 for invalid input, 409 for a conflicting
 A public static partial service declaration generates a companion class named after the declaration with a `Contract` suffix. Its `Jobs` and `Workflows` properties use only the Contracts package and the application's request and result types. Build the declaration project with `EmitCompilerGeneratedFiles=true`. Include its emitted `BifrostProducerContract_*.g.cs` and the application's DTOs in a shared contract library. Remote clients and workers can reference that library independently of the declaration project. The one-job consumer exercises this layout against a fresh local feed.
 
 A local host retains receipts for the lifetime configured in `LocalReceiptOptions`. While the host is running, an expired delivery key returns an expired result and cannot execute again. The host counts expired keys toward its configured capacity. Restarting the host clears this volatile history. A job that requires a longer retention period fails startup.
+
+
+## Workflow and platform contracts
+
+The NuGet package includes the workflow IR, SDLC events, diagnostics, and domain contracts alongside the job API. Existing C# namespaces and assembly names are preserved. In JavaScript or TypeScript, import the job validators from `@lvlup-sw/bifrost-contracts` and the workflow and platform validators from `@lvlup-sw/bifrost-contracts/platform`. The design-unit corpus is available under `@lvlup-sw/bifrost-contracts/design-units/`.
 
 ### TypeScript convention checks
 

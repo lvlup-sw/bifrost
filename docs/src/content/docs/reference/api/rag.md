@@ -4,7 +4,7 @@ title: "RAG Types"
 
 # RAG Types
 
-The `Strategos.Rag` package provides vector store adapters for Retrieval-Augmented Generation (RAG) patterns.
+The `Bifrost.Rag` package provides vector store adapters for Retrieval-Augmented Generation (RAG) patterns.
 
 ## IVectorSearchAdapter
 
@@ -205,35 +205,65 @@ services.AddVectorSearch(options => options
 ### Basic Retrieval
 
 ```csharp
-Workflow<QueryState>.Create("simple-rag")
-    .StartWith<RetrieveContextStep>()
-    .Then<GenerateResponseStep>()
-    .Finally<FormatOutputStep>();
+[Workflow("simple-rag")]
+public static partial class SimpleRagWorkflow
+{
+    public static StepPlan<QueryState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<QueryState, RetrieveContextStep>(),
+            new RunStep<QueryState, GenerateResponseStep>(),
+            new RunStep<QueryState, FormatOutputStep>(),
+        ],
+    };
+}
 ```
 
 ### Retrieval with Reranking
 
 ```csharp
-Workflow<QueryState>.Create("reranked-rag")
-    .StartWith<RetrieveContextStep>()
-    .Then<RerankResultsStep>()
-    .Then<GenerateResponseStep>()
-    .Finally<FormatOutputStep>();
+[Workflow("reranked-rag")]
+public static partial class RerankedRagWorkflow
+{
+    public static StepPlan<QueryState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<QueryState, RetrieveContextStep>(),
+            new RunStep<QueryState, RerankResultsStep>(),
+            new RunStep<QueryState, GenerateResponseStep>(),
+            new RunStep<QueryState, FormatOutputStep>(),
+        ],
+    };
+}
 ```
 
 ### Multi-Query Retrieval
 
 ```csharp
-Workflow<QueryState>.Create("multi-query-rag")
-    .StartWith<GenerateQueriesStep>()
-    .Fork(
-        path => path.Then<RetrieveForQuery1Step>(),
-        path => path.Then<RetrieveForQuery2Step>(),
-        path => path.Then<RetrieveForQuery3Step>())
-    .Join<MergeResultsStep>()
-    .Then<DeduplicateStep>()
-    .Then<GenerateResponseStep>()
-    .Finally<FormatOutputStep>();
+[Workflow("multi-query-rag")]
+public static partial class MultiQueryRagWorkflow
+{
+    public static StepPlan<QueryState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<QueryState, GenerateQueriesStep>(),
+            new ParallelPaths<QueryState, MergeResultsStep>
+            {
+                Paths = [
+                    [new RunStep<QueryState, RetrieveForQuery1Step>()],
+                    [new RunStep<QueryState, RetrieveForQuery2Step>()],
+                    [new RunStep<QueryState, RetrieveForQuery3Step>()],
+                ],
+            },
+            new RunStep<QueryState, DeduplicateStep>(),
+            new RunStep<QueryState, GenerateResponseStep>(),
+            new RunStep<QueryState, FormatOutputStep>(),
+        ],
+    };
+}
 ```
 
 ---

@@ -5,11 +5,11 @@ outline: deep
 
 # Framework Comparison
 
-How does Strategos compare to other solutions? This page provides an accurate, detailed comparison to help you choose the right tool.
+How does Bifrost compare to other solutions? This page provides an accurate, detailed comparison to help you choose the right tool.
 
 ## Quick Comparison
 
-| Capability | Strategos | LangGraph | MAF Workflows | Temporal |
+| Capability | Bifrost | LangGraph | MAF Workflows | Temporal |
 |------------|:----------------:|:---------:|:-------------:|:--------:|
 | .NET native | :white_check_mark: | | :white_check_mark: | :white_check_mark: |
 | Python native | | :white_check_mark: | :white_check_mark: | :white_check_mark: |
@@ -71,7 +71,7 @@ graph = builder.compile(checkpointer=PostgresSaver(...))
 - You need deep LangChain ecosystem integration
 - Rapid prototyping is more important than audit compliance
 
-**Choose Strategos when:**
+**Choose Bifrost when:**
 - You're building in .NET
 - You need complete audit trails (what did the agent see?)
 - Compile-time safety is a priority
@@ -124,7 +124,7 @@ var workflow = builder.Build();
 - Visual debugging dashboard is important
 - Human approvals may take hours/days
 
-**Choose Strategos when:**
+**Choose Bifrost when:**
 - You need cloud portability (any .NET host)
 - Complete audit trails are required ("what did the agent see?")
 - You want learning-based agent selection (Thompson Sampling)
@@ -195,7 +195,7 @@ public class OrderWorkflow : IOrderWorkflow
 - You need Temporal's specific scale characteristics
 - Saga compensation is critical and you want battle-tested maturity
 
-**Choose Strategos when:**
+**Choose Bifrost when:**
 - Your workflows center around AI agent decisions
 - You want confidence routing out of the box
 - Thompson Sampling for agent selection is valuable
@@ -210,22 +210,28 @@ One area that deserves special attention is how each framework handles compensat
 
 | Framework | Compensation Support | How It Works |
 |-----------|---------------------|--------------|
-| **Strategos** | `.Compensate<T>()` DSL | Automatic reverse-order execution, compile-time wiring |
+| **Bifrost** | `.Compensate<T>()` DSL | Automatic reverse-order execution, compile-time wiring |
 | **Temporal** | `saga.addCompensation()` | Runtime registration, LIFO execution |
 | **LangGraph** | None | Manual rollback in exception handlers |
 | **MAF Workflows** | None | Manual rollback via conditional edges |
 
-**Strategos compensation:**
+**Bifrost compensation:**
 ```csharp
-Workflow<OrderState>
-    .Create("process-order")
-    .StartWith<ValidateOrder>()
-    .Then<ChargePayment>()
-        .Compensate<RefundPayment>()     // Automatic rollback
-    .Then<ReserveInventory>()
-        .Compensate<ReleaseInventory>()  // Runs in reverse order
-    .Then<ShipOrder>()
-    .Finally<Confirm>();
+[Workflow("process-order")]
+public static partial class ProcessOrderWorkflow
+{
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<OrderState, ValidateOrder>(),
+            new RunStep<OrderState, ChargePayment> { Options = new() { Compensation = new StepCompensation<OrderState, RefundPayment>() } },
+            new RunStep<OrderState, ReserveInventory> { Options = new() { Compensation = new StepCompensation<OrderState, ReleaseInventory>() } },
+            new RunStep<OrderState, ShipOrder>(),
+            new RunStep<OrderState, Confirm>(),
+        ],
+    };
+}
 ```
 
 On failure, compensations run automatically in reverse order: `ReleaseInventory` → `RefundPayment`.
@@ -236,7 +242,7 @@ On failure, compensations run automatically in reverse order: `ReleaseInventory`
 
 ### Event-Sourced Audit Trail
 
-Unlike checkpoint-based systems, Strategos captures every decision as an immutable event:
+Unlike checkpoint-based systems, Bifrost captures every decision as an immutable event:
 
 ```csharp
 // What gets captured for every agent decision:
@@ -305,11 +311,14 @@ If your workflow has structural problems, you see them as build errors—not run
 AI agents don't always produce high-confidence outputs. Route decisions based on confidence:
 
 ```csharp
-.Then<ClassifyDocument>()
-    .OnConfidence(c => c
-        .When(conf => conf >= 0.9m, b => b.Then<AutoProcess>())
-        .When(conf => conf >= 0.5m, b => b.Then<HumanReview>())
-        .Otherwise(b => b.Then<ManualClassification>()))
+new RunStep<DocumentState, ClassifyDocument>
+{
+    Options = new()
+    {
+        RequiredConfidence = 0.9,
+        OnLowConfidence = [new RunStep<DocumentState, RequestManualClassification>()],
+    },
+}
 ```
 
 Low-confidence decisions automatically route to human review without custom conditional logic.
@@ -318,7 +327,7 @@ Low-confidence decisions automatically route to human review without custom cond
 
 ## Decision Guide
 
-**You need Strategos if:**
+**You need Bifrost if:**
 - :white_check_mark: Building AI agent workflows in .NET
 - :white_check_mark: Audit compliance requires full decision history
 - :white_check_mark: You want compile-time safety for workflow definitions
@@ -337,4 +346,4 @@ Low-confidence decisions automatically route to human review without custom cond
 
 ## What's Next
 
-Ready to get started? Head to the [installation guide](/guide/installation) to add Strategos to your project, or see [complete examples](/examples/) of workflows in action.
+Ready to get started? Head to the [installation guide](/guide/installation) to add Bifrost to your project, or see [complete examples](/examples/) of workflows in action.

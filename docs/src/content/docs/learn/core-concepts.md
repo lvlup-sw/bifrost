@@ -5,18 +5,26 @@ outline: deep
 
 # Core Concepts
 
-Understanding these fundamental concepts will help you design effective workflows with Strategos.
+Understanding these fundamental concepts will help you design effective workflows with Bifrost.
 
 ## Workflow
 
 A **workflow** is the top-level container for a process. It defines the complete sequence of steps required to accomplish a goal, from start to finish.
 
 ```csharp
-var workflow = Workflow<OrderState>
-    .Create("process-order")
-    .StartWith<ValidateOrder>()
-    .Then<ProcessPayment>()
-    .Finally<SendConfirmation>();
+[Workflow("process-order")]
+public static partial class ProcessOrderWorkflow
+{
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<OrderState, ValidateOrder>(),
+            new RunStep<OrderState, ProcessPayment>(),
+            new RunStep<OrderState, SendConfirmation>(),
+        ],
+    };
+}
 ```
 
 Workflows have:
@@ -115,7 +123,7 @@ Events are append-only. Once recorded, they're never modified or deleted. This g
 
 ## Event Sourcing
 
-**Event sourcing** is the architectural pattern at the heart of Strategos. Instead of storing only the current state, we store the complete sequence of events that produced that state.
+**Event sourcing** is the architectural pattern at the heart of Bifrost. Instead of storing only the current state, we store the complete sequence of events that produced that state.
 
 ### How It Works
 
@@ -173,4 +181,4 @@ This architecture gives you the flexibility of agent frameworks with the durabil
 
 ## What's Next
 
-Now that you understand the core concepts, see how Strategos [compares to alternatives](/learn/comparison) or jump into the [Getting Started guide](/guide/).
+Now that you understand the core concepts, see how Bifrost [compares to alternatives](/learn/comparison) or jump into the [Getting Started guide](/guide/).

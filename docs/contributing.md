@@ -1,6 +1,6 @@
 # Contributing to Documentation
 
-Thank you for your interest in improving the Strategos documentation! This guide will help you get started with local development and submitting changes.
+Thank you for your interest in improving the Bifrost documentation! This guide will help you get started with local development and submitting changes.
 
 ## Prerequisites
 
@@ -14,7 +14,7 @@ Thank you for your interest in improving the Strategos documentation! This guide
 
 ```bash
 git clone https://github.com/lvlup-sw/bifrost.git
-cd strategos
+cd bifrost
 ```
 
 ### 2. Install Dependencies
@@ -93,7 +93,7 @@ For shell commands:
 
 ~~~markdown
 ```bash
-dotnet add package LevelUp.Strategos
+dotnet add package LevelUp.Bifrost
 ```
 ~~~
 

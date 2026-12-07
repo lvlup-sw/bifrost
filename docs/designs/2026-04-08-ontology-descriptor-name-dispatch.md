@@ -1,9 +1,9 @@
-# Strategos 2.4.1 — Ontology Descriptor-Name Dispatch
+# Bifrost 2.4.1 — Ontology Descriptor-Name Dispatch
 
 **Date:** 2026-04-08
 **Issues:** #31 (descriptor name discarded in `GetObjectSet<T>`), #32 (future Option Y follow-up)
 **Closes:** #28 and #29 (delivered in 2.4.0 via #30 — housekeeping)
-**Target package version:** LevelUp.Strategos.Ontology 2.4.1, LevelUp.Strategos.Ontology.Npgsql 2.4.1
+**Target package version:** LevelUp.Bifrost.Ontology 2.4.1, LevelUp.Bifrost.Ontology.Npgsql 2.4.1
 **Downstream consumer:** Basileus `OntologyContextAssembler` (per-collection `SemanticDocument` isolation)
 **Status:** Proposed (Approach 1 + Option X — name threads through expression tree, multi-registration is leaf-only)
 
@@ -11,7 +11,7 @@
 
 ## 1. Problem Statement
 
-Strategos 2.4.0 shipped `IOntologyQuery.GetObjectSet<T>(string objectType)` as the typed entry point to the fluent similarity chain. The canonical Basileus call site in the 2.4.0 design (`docs/designs/2026-04-06-ontology-2-4-0.md` §3.2) iterates over a list of `RagCollection` entries with distinct `ObjectType` strings, expecting each to dispatch to its own physical pgvector table:
+Bifrost 2.4.0 shipped `IOntologyQuery.GetObjectSet<T>(string objectType)` as the typed entry point to the fluent similarity chain. The canonical Basileus call site in the 2.4.0 design (`docs/designs/2026-04-06-ontology-2-4-0.md` §3.2) iterates over a list of `RagCollection` entries with distinct `ObjectType` strings, expecting each to dispatch to its own physical pgvector table:
 
 ```csharp
 foreach (var collection in profile.RagCollections)
@@ -311,9 +311,9 @@ All tests use TUnit with NSubstitute (existing convention). Descriptor-name disp
 
 ## 6. Migration & Compatibility
 
-**Strategos internal.** The `ObjectSet<T>(IObjectSetProvider, IActionDispatcher, IEventStreamProvider)` constructor signature changes — it gains a required `descriptorName: string` parameter. Only `OntologyQueryService.GetObjectSet<T>` constructs `ObjectSet<T>` directly today, so the surface is contained. Internal tests that construct `ObjectSet<T>` directly (there are a few in `ObjectSetTests.cs`) will be updated to pass an explicit name — the diff is small and mechanical. `TypeMapper.GetTableName<T>()` is removed; one internal provider call site is updated.
+**Bifrost internal.** The `ObjectSet<T>(IObjectSetProvider, IActionDispatcher, IEventStreamProvider)` constructor signature changes — it gains a required `descriptorName: string` parameter. Only `OntologyQueryService.GetObjectSet<T>` constructs `ObjectSet<T>` directly today, so the surface is contained. Internal tests that construct `ObjectSet<T>` directly (there are a few in `ObjectSetTests.cs`) will be updated to pass an explicit name — the diff is small and mechanical. `TypeMapper.GetTableName<T>()` is removed; one internal provider call site is updated.
 
-**Strategos published consumers.** None other than Basileus (unshipped). No NuGet migration required.
+**Bifrost published consumers.** None other than Basileus (unshipped). No NuGet migration required.
 
 **Basileus integration (separate PR, post-2.4.1 NuGet bump).** Basileus will:
 1. Split `SemanticDocument` out of `BasileusDataFabricOntology` and register it per-collection via `Object<SemanticDocument>("trading_documents", ...)` and `Object<SemanticDocument>("knowledge_documents", ...)` in the respective domain ontologies.

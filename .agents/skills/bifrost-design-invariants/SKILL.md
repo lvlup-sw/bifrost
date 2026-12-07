@@ -1,16 +1,16 @@
 ---
 name: design-invariants
-description: "Audit a design proposal or diff against Strategos's architectural invariants — workflows lower to Wolverine+Marten via Roslyn SG, ontology is analyzer-validated and self-contained, MCP tracks the latest protocol spec (2026-07-28), the workflow DSL uses concrete domain nomenclature, state is immutable, types are sealed-by-default, and descriptor identity is polyglot. Pairs with /axiom:design — this skill is project-specific (axiom is generic). Triggers: 'check invariants', 'design conformance', or /design-invariants."
+description: "Audit a design proposal or diff against Bifrost's architectural invariants — workflows lower to Wolverine+Marten via Roslyn SG, ontology is analyzer-validated and self-contained, MCP tracks the latest protocol spec (2026-07-28), the workflow DSL uses concrete domain nomenclature, state is immutable, types are sealed-by-default, and descriptor identity is polyglot. Pairs with /axiom:design — this skill is project-specific (axiom is generic). Triggers: 'check invariants', 'design conformance', or /design-invariants."
 metadata:
-  author: strategos
+  author: bifrost
   version: 0.1.0
   category: review
   pairs-with: axiom:design
 ---
 
-# Strategos Design Invariants
+# Bifrost Design Invariants
 
-Audits a design proposal or diff against Strategos-specific architectural invariants. Project-scoped — these invariants govern Strategos itself, not consumers of it.
+Audits a design proposal or diff against Bifrost-specific architectural invariants. Project-scoped — these invariants govern Bifrost itself, not consumers of it.
 
 ## Project framing
 
@@ -65,7 +65,7 @@ Match axiom's vocabulary (HIGH / MEDIUM / LOW) so reviewers don't context-switch
 
 ## Pairing with axiom
 
-The seam: axiom asks *"is this code well-engineered?"*; this skill asks *"does this design respect Strategos's load-bearing invariants?"* A design can be axiom-clean and still violate a project invariant.
+The seam: axiom asks *"is this code well-engineered?"*; this skill asks *"does this design respect Bifrost's load-bearing invariants?"* A design can be axiom-clean and still violate a project invariant.
 
 For the full pairing protocol, see the axiom plugin's pairing contract at [`@skills/backend-quality/references/pairing-contract.md`](https://github.com/lvlup-sw/axiom/blob/main/skills/backend-quality/references/pairing-contract.md) (GitHub link; resolves regardless of where this generated skill is installed).
 

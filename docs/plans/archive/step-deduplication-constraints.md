@@ -6,7 +6,7 @@
 
 ## Executive Summary
 
-The Strategos source generators implement step deduplication during DSL parsing to support branch constructs where the same step type legitimately appears in multiple exclusive paths. However, this deduplication masks a class of developer errors where the same step type is incorrectly used multiple times in contexts where Wolverine's message-based routing cannot distinguish between occurrences.
+The Bifrost source generators implement step deduplication during DSL parsing to support branch constructs where the same step type legitimately appears in multiple exclusive paths. However, this deduplication masks a class of developer errors where the same step type is incorrectly used multiple times in contexts where Wolverine's message-based routing cannot distinguish between occurrences.
 
 This document describes the architectural constraint, its implications, and potential remediation strategies.
 

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Cross-product breaking changes
+
+- **4.0 workflow authoring.** Replace `Workflow<TState>.Create(...)` with a `StepPlan<TState>` and `Service.Create(...)` with a property catalog. The public workflow builders and their interfaces are retired.
+- Runtime composition uses `StepPlan<TState>.Compile(name)` for typed workflows and `ServiceCompiler.Compile(ServiceDefinition)` for portable services. Keep the original keys, versions, schemas, and ordered routes when migrating persisted runs.
+
 ### Bifrost 0.7.3 migration
 
 The unified producer APIs use a versioned job, tenant and work ID for operations.
@@ -113,7 +118,7 @@ core and paved road** (planned as 2.11.0), the action calculus as **the object**
 and as **the operators** (2.13.0), and the **cross-assembly proof, definition kernel and
 TypeScript projection** finished after rc.1 — because their sum is source-breaking in ways
 a minor cannot honestly carry. Each program keeps its own block below, newest first, so the
-history reads as it was built. `Strategos.Contracts` ships **0.13.0** alongside (0.12.0 at
+history reads as it was built. `Bifrost.Contracts` ships **0.13.0** alongside (0.12.0 at
 rc.1), published independently from its own tag. Consumers on 2.9.1 also read the
 [2.10.0](#2100---2026-08-07) section.
 
@@ -145,8 +150,8 @@ Everything a consumer must act on, with the block that documents it.
 - **Emitted `ValidTransitions` content changes for fork, branch, loop and `OnFailure` workflows,
   and `AGWF003` now rejects duplicate names on `BranchPath` (#155).** → *correctness core*
 - **A project that declares a workflow-bound action must reference the generator (#204).** The
-  export runs inside `LevelUp.Strategos.Generators`, so a project that references only
-  `LevelUp.Strategos.Ontology` has nothing to export its contracts and its `BoundToWorkflow(...)`
+  export runs inside `LevelUp.Bifrost.Generators`, so a project that references only
+  `LevelUp.Bifrost.Ontology` has nothing to export its contracts and its `BoundToWorkflow(...)`
   can never be discharged by anyone. That is refused with `AONT222`. Add the generator package;
   it emits nothing else for a project with no workflows. → *cross-assembly proof*
 - **A closed-enum wire slot with an unknown value fails the build (#221).** `gates[].class`,
@@ -155,7 +160,7 @@ Everything a consumer must act on, with the block that documents it.
   TypeScript arm always rejected them. Both arms now agree, as `AGWF049`. A document that built
   clean for four minors can fail — usually a member name written where its wire value belongs, or
   a gate class retired by an earlier contract major. → *cross-assembly proof*
-- **`Strategos.Contracts` 0.4.0 → 0.13.0, consumer-first.** The strict enum converters throw on
+- **`Bifrost.Contracts` 0.4.0 → 0.13.0, consumer-first.** The strict enum converters throw on
   an unknown member, so consumers restore 0.13.0 before producers emit `AGWF035`–`AGWF049`. The
   narrowings (0.6.0, 0.11.0, 0.12.0) are allowlisted and listed in the package changelog.
 
@@ -179,7 +184,7 @@ and the import front-end read four closed enums as free strings.
   never skipped — skipping drops every obligation it carries), and `AGWF048` when two catalogs
   claim one ordinal action identity, which has no tie-break by design. A leaf application
   declares itself the last compilation with
-  `<StrategosProofRequireLocalBindings>true</StrategosProofRequireLocalBindings>`, which turns a
+  `<BifrostProofRequireLocalBindings>true</BifrostProofRequireLocalBindings>`, which turns a
   deferral into an error. Set it in hosts and entry points only — in a library it would refuse
   every legitimate cross-assembly layout, including the one this release exists to prove.
 - **The workflow-definition kernel is frozen as additive slots (#193, #209).** `contentHash`,
@@ -189,7 +194,7 @@ and the import front-end read four closed enums as free strings.
   proved**: nothing in the lowering path reads them in 3.0, and the import front-end neither
   recomputes nor compares `contentHash`. Freezing the names now makes the later behavior an
   additive minor rather than a breaking kernel change.
-- **Strategos emits the Zod/TypeScript projection (#219).** `scripts/contracts-codegen.sh` now
+- **Bifrost emits the Zod/TypeScript projection (#219).** `scripts/contracts-codegen.sh` now
   emits a third target from the one TypeSpec source: Zod modules under `Generated/zod/`, which
   Exarchos consumes and pins rather than deriving. Referential rules JSON Schema cannot express
   are declared with `@references` in the TypeSpec and lowered by the emitter, and the emitter
@@ -251,7 +256,7 @@ and the import front-end read four closed enums as free strings.
 - **`ActionDescriptor.BoundWorkflowName` is removed (#167).** Readers of the
   string property must switch to `BoundWorkflow?.WorkflowId`. The fluent
   `.BoundToWorkflow(string)` overload is unchanged, but a project that
-  references `LevelUp.Strategos.Generators` now compiles a binding only when
+  references `LevelUp.Bifrost.Generators` now compiles a binding only when
   the whole `obj.Action(...)...BoundToWorkflow(...)` chain is one inline
   expression inside `DomainOntology.Define` and the named workflow exists in
   the same compilation (`AGWF042` / `AGWF039` otherwise). A project without
@@ -495,9 +500,9 @@ close (#161, #162, #164, #165, #170, #171), and the vocabulary is documented in
   principal as its first parameter, and `OntologyActionTool.ExecuteAsync` refuses a missing or
   incomplete principal before `IActionDispatcher` is reached; the overloads without a principal
   are removed. MCP hosts bind an authenticated caller through
-  `IActionPrincipalResolver` in `Strategos.Ontology.MCP.Hosting`
+  `IActionPrincipalResolver` in `Bifrost.Ontology.MCP.Hosting`
   (`ClaimsActionPrincipalResolver` over `ActionPrincipalClaimTypes` by default). The principal
-  deliberately lives in `Strategos.Ontology` rather than `Bifrost.Identity.Abstractions`, so
+  deliberately lives in `Bifrost.Ontology` rather than `Bifrost.Identity.Abstractions`, so
   the authorization contract stays in ontology terms and the ontology kernel takes no dependency
   on a CLR identity implementation.
 - **Relation preconditions are enforced at the dispatcher chokepoint (#162).** A
@@ -543,9 +548,9 @@ close (#161, #162, #164, #165, #170, #171), and the vocabulary is documented in
   surfaced through MCP tool metadata (`ActionAuthorizationRequirement`, `ActionSemanticSummary`).
 - **Contract-authored actions (#170; Contracts 0.9.0).** TypeSpec `extern dec` decorators for
   object ownership, authority, relation paths, clients, confirmation, read-only and idempotent
-  semantics emit language-neutral `x-strategos-*` JSON Schema metadata, and the C# side emits
+  semantics emit language-neutral `x-bifrost-*` JSON Schema metadata, and the C# side emits
   immutable `HandAuthoredContract` descriptors (`ContractOntologyCatalog`) through the acyclic
-  `ISchemaEmissionExtension` seam in `Strategos.Contracts.Codegen`. Together with #163's
+  `ISchemaEmissionExtension` seam in `Bifrost.Contracts.Codegen`. Together with #163's
   `DescriptorSource.HandAuthoredContract` (below) this is the pair that makes contract-authored
   actions both legal and writable.
 - `docs/src/content/docs/reference/action-calculus.md` documents the object: identity, the
@@ -554,7 +559,7 @@ close (#161, #162, #164, #165, #170, #171), and the vocabulary is documented in
 #### Changed
 
 - Diagnostics `AONT213`–`AONT216` are appended after `AONT212`; ids are never reused.
-- `Strategos.Contracts` moves 0.8.0 → 0.9.0 (additive).
+- `Bifrost.Contracts` moves 0.8.0 → 0.9.0 (additive).
 
 ### Correctness core and paved road (planned as 2.11.0; PRs #160, #187, #188, #194, #195, #196, #198)
 
@@ -565,7 +570,7 @@ model's step list that are not on the main flow, and of the three scans that res
 successor, two skipped only confidence handlers and the third had no filter at all. The fix
 classifies off-main-flow steps once, routes every scan through that classification, restores
 document order to the step list, and adds a build-time diagnostic so the class cannot silently
-reopen. `Strategos.Contracts` bumps **0.4.0 → 0.7.0** (additive minors — `AGWF035`, then `AGWF036`,
+reopen. `Bifrost.Contracts` bumps **0.4.0 → 0.7.0** (additive minors — `AGWF035`, then `AGWF036`,
 then `AGWF037`).
 
 > **Upgrading:** this release changes emitted public API and the order of a generated enum's
@@ -653,7 +658,7 @@ was untested.
 **`AGWF036` — path-end type collision (error).** Instance-named exclusive-path steps — fork interiors
 and last steps, and branch cases — that share a step type fail closed before `CS0111`. Routing maps
 key by type, so instance names do not disambiguate. The same gate runs on JSON import, not only on
-C# `[Workflow]` types. `Strategos.Contracts` bumps **0.5.0 → 0.6.0** for the new catalog member.
+C# `[Workflow]` types. `Bifrost.Contracts` bumps **0.5.0 → 0.6.0** for the new catalog member.
 
 **Design-invariant catalog is tracked under `.agents/` (#178).** `.claude/` is gitignored, so the
 catalog every design audit cites was untracked.
@@ -688,7 +693,7 @@ generator crash rather than a wrong picture.
 from restoring document order to the step list. Under a System.Text.Json-serializing Marten store
 the phase persists by *name*, so a reorder is not a migration — proven here against raw `mt_doc_*`
 JSONB. **Under a Newtonsoft-serializing store it persists by ordinal, and a reorder silently loads
-the wrong phase for every saga written before the upgrade** (#183). Strategos does not configure a
+the wrong phase for every saga written before the upgrade** (#183). Bifrost does not configure a
 consumer's `StoreOptions` and cannot detect this. If your store uses Newtonsoft, treat this release
 as a data migration.
 
@@ -734,7 +739,7 @@ instead of the over-reach-only “chains to / runs past” sentence.
 **`AGWF037` — duplicate permitted fork trigger (error).** Two `PermitTrigger` declarations on one
 diagnostic-fork edge that name the same closed trigger fail closed before `CS0152`. First-wins
 dedup would silently drop one evidence schema. The same gate runs on C# `AllowDiagnosticFork` and
-on JSON import. `Strategos.Contracts` bumps **0.6.0 → 0.7.0**.
+on JSON import. `Bifrost.Contracts` bumps **0.6.0 → 0.7.0**.
 
 **Renovate resolves the organisation's dotnet preset (#181).** The second `extends` entry 404'd
 because the preset lives under `tools/`, not at the repo-root path Renovate was resolving.
@@ -774,7 +779,7 @@ so a seed such as `"rollback seed"` cannot emit a saga that fails to compile. Th
 positional `DiagnosticForkCount_{i}` property is retained alongside as a read-only migration
 shim: the `maxForks` guard folds it forward (`max` of the two) and writes only the seed-keyed
 property, so a saga persisted before the rename keeps the forks it already admitted counted
-against its bound. `Strategos.Contracts` bumps **0.7.0 → 0.8.0**.
+against its bound. `Bifrost.Contracts` bumps **0.7.0 → 0.8.0**.
 
 **`sampleSize: 0` stays legal (`docs/156-samplesize-keep-0`).** Tightening `@minValue(0)` to
 `1` would be a constraint-narrow on just-shipped 0.7.0. A present `reliability` block with
@@ -803,8 +808,8 @@ both: OIDC `NuGet/login` + `steps.login.outputs.NUGET_API_KEY`, and
 - **Public API baselines rolled.** Every `PublicAPI.Unshipped.txt` (core, Ontology, Ontology.MCP,
   Ontology.MCP.Hosting, Identity.Abstractions) is folded into its `PublicAPI.Shipped.txt`; an rc
   is an API freeze, and anything that changes during the candidate re-enters Unshipped. The
-  exarchos `strategos-api-mirror` re-baselines against the new core Shipped file.
-- **`publish.yml` no longer pushes `LevelUp.Strategos.Contracts`.** Packing the solution emits the
+  exarchos `bifrost-api-mirror` re-baselines against the new core Shipped file.
+- **`publish.yml` no longer pushes `LevelUp.Bifrost.Contracts`.** Packing the solution emits the
   Contracts nupkg, and the v2.10.0 run pushed it (as a duplicate). The workflow now drops it
   before push so the package is published only by `publish-contracts.yml`, behind the gates
   that workflow runs. Because the core package's nuspec depends on the pinned Contracts version,
@@ -823,7 +828,7 @@ both: OIDC `NuGet/login` + `steps.login.outputs.NUGET_API_KEY`, and
 
 ## [2.10.0] - 2026-08-07
 
-The **strategy-compiler contract layer** (roadmap #153): the shared `Strategos.Contracts`
+The **strategy-compiler contract layer** (roadmap #153): the shared `Bifrost.Contracts`
 IR spine gains gate, fork, and abstention shapes, and the workflow generator gains a
 compiler-first JSON import front-end — so an exarchos-authored `WorkflowDefinitionV1` can
 lower through the identical saga emitters a C#-authored `[Workflow]` does. The Contracts
@@ -865,7 +870,7 @@ fixtures) into importable-equivalent vs specifically-rejected with no silent thi
 
 **Licensed abstention (#152).** A closed `AbstentionResponse` union
 (`Answer { content, citations[] (non-empty) } | NoAnswerRecorded { nearestRecords[] }`) in
-`Strategos.Ontology.MCP` with internal constructors and a sole `OntologyAnswerComposer`
+`Bifrost.Ontology.MCP` with internal constructors and a sole `OntologyAnswerComposer`
 producer — a free-text uncited answer is unrepresentable, and the abstention null is decided
 by the retrieval layer. Every `NoAnswerRecorded` emits an `ontology.abstained` audit record
 (counts, not contents) through an `IOntologyAuditSink` chokepoint. The union and event have
@@ -893,18 +898,18 @@ remaining intermediate cases made AGWF022-diagnosable rather than structurally i
 type, centrally (#148).** Every type the workflow and state-reducer generators emit
 into a consumer assembly (sagas, events, commands, phase enums, transitions, worker
 handlers, DI extensions, context assemblers, state reducers, mermaid diagrams) now
-carries `[global::System.CodeDom.Compiler.GeneratedCode("LevelUp.Strategos", <version>)]`,
+carries `[global::System.CodeDom.Compiler.GeneratedCode("LevelUp.Bifrost", <version>)]`,
 and every generated class/struct/record additionally carries
 `[global::System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]` (the compiler rejects
 that attribute on enum/interface, which carry no executable code to cover). Because
-Microsoft.CodeCoverage honours `[ExcludeFromCodeCoverage]` by default, **every Strategos
+Microsoft.CodeCoverage honours `[ExcludeFromCodeCoverage]` by default, **every Bifrost
 consumer gets clean coverage with zero per-repo `.runsettings`** — this de-pollutes the
 ~22k+ generated lines that previously counted against consumers' coverage denominators
 (consumed by lvlup-sw/basileus#325 Wave 0 via a `Directory.Packages.props` bump).
 
 Stamping is enforced *structurally*: a single `GeneratedCodeStamper` rewrites every
 generated source at the one `AddSource` chokepoint, the ~30 hand-rolled per-emitter
-`[GeneratedCode("Strategos.Generators", "1.0.0")]` literals are removed (fixing the wrong
+`[GeneratedCode("Bifrost.Generators", "1.0.0")]` literals are removed (fixing the wrong
 tool name and the stale hard-coded version, now resolved from generator assembly
 metadata), and an architecture-guard test fails the build if any emit path bypasses the
 stamper. No change to generated runtime behaviour.
@@ -938,10 +943,10 @@ cross-provider parity, in `InMemoryObjectSetProvider` (a no-op — partitions ar
 materialized lazily, so there is no physical schema to provision). The
 multi-registration `InvalidOperationException` thrown by the write/default path now
 points callers at the new safe bootstrap API. The new members are **interface**
-additions; `Strategos.Ontology` / `Strategos.Ontology.Npgsql` carry **no** PublicAPI
+additions; `Bifrost.Ontology` / `Bifrost.Ontology.Npgsql` carry **no** PublicAPI
 baseline (no `Microsoft.CodeAnalysis.PublicApiAnalyzers` reference, no
 `PublicAPI.*.txt`), so no re-baseline is required. The DB-gated parity tests
-(`EnsureSchemaBootstrapTests`) skip without `STRATEGOS_PG_TEST_CONN` and assert clean
+(`EnsureSchemaBootstrapTests`) skip without `BIFROST_PG_TEST_CONN` and assert clean
 bootstrap of a multi-registered carrier under both entry points when a Postgres lane
 is provisioned.
 
@@ -970,7 +975,7 @@ a `WITH RECURSIVE` walk. Hop targets resolve from the ontology graph (DR-10),
 never `typeof` (INV-8); every join is inner so a zero-relation source yields an
 empty result at any depth (#114 / DR-8 preserved). All new types
 (`TraversalPlan`, `TraversalStep`, `TraversalLowering`) are `internal` —
-`Strategos.Ontology.Npgsql` carries no PublicAPI baseline — so no `PublicAPI.*.txt`
+`Bifrost.Ontology.Npgsql` carries no PublicAPI baseline — so no `PublicAPI.*.txt`
 re-baseline is required. See the provider reference's *Link traversal
 (depth-tiered lowering)* section.
 
@@ -978,11 +983,11 @@ re-baseline is required. See the provider reference's *Link traversal
 
 This section is **present on every release that touches the builder public
 surface, even when empty** — it forces deliberate author intent. The 7
-`Strategos.Builders` interfaces (`IWorkflowBuilder<TState>`,
+`Bifrost.Builders` interfaces (`IWorkflowBuilder<TState>`,
 `IBranchBuilder<TState>`, `ILoopBuilder<TState>`, `IForkJoinBuilder<TState>`,
 `IApprovalBuilder<TState, TApprover>`, `IFailureBuilder<TState>`,
 `IStepConfiguration<TState>`) are a cross-product contract mirrored by
-exarchos's `strategos-api-mirror.test.ts`. They are baselined in
+exarchos's `bifrost-api-mirror.test.ts`. They are baselined in
 `src/Bifrost/PublicAPI/PublicAPI.Shipped.txt` and enforced by
 `Microsoft.CodeAnalysis.PublicApiAnalyzers` (RS0016/RS0017). When a builder
 signature changes, the CI gate fails closed with the message:
@@ -1001,13 +1006,13 @@ members were added to the `IWorkflowBuilder<TState>` cross-product interface
 - `Finally<TStep>(System.Action<IStepConfiguration<TState>> configure)`
 
 The matching lines are staged in `PublicAPI.Unshipped.txt`. The exarchos
-`strategos-api-mirror.test.ts` mirror should re-baseline to pick up the new
+`bifrost-api-mirror.test.ts` mirror should re-baseline to pick up the new
 entry/terminal step-config overloads.
 
 **Ontology edge-properties surface removed (DR-5, #120, closes #114).** The
 schema-only edge-properties footgun — attaching ad-hoc properties to a *link*
 rather than modeling the relationship as a first-class object — has been removed
-outright. The following public `Strategos.Ontology` members are gone:
+outright. The following public `Bifrost.Ontology` members are gone:
 
 - `IEdgeBuilder` and its internal `EdgeBuilder` implementation.
 - The `IObjectTypeBuilder<T>.ManyToMany<TLinked>(string, Action<IEdgeBuilder>)`
@@ -1026,7 +1031,7 @@ properties. A new analyzer diagnostic **`AONT209`** (error) fires on any residua
 edge-property authoring attempt and points to `Association<T>`.
 
 These types are not part of the `src/Bifrost` builder PublicAPI baseline (which
-is scoped to the 7 `Strategos.Builders` interfaces), so no `PublicAPI.*.txt`
+is scoped to the 7 `Bifrost.Builders` interfaces), so no `PublicAPI.*.txt`
 re-baseline is required. The ontology graph version hash changed: the `|EDGE|`
 framing was removed from `OntologyGraphHasher`, so cached graph versions will
 differ. The two now-unreachable diagnostics that validated the deleted surface,
@@ -1073,11 +1078,11 @@ remain registered but dormant (INV-5: ids are never reused).
   bulk edge ingestion (#115). The in-memory provider fulfils it with a per-request
   loop carrying the same eager-validation/self-loop/idempotency contract; the
   Npgsql provider throws `NotSupportedException` until #115 lands the batched DML.
-  These `Strategos.Ontology` types are not part of the `src/Bifrost` builder
-  PublicAPI baseline (scoped to the 7 `Strategos.Builders` interfaces), so no
+  These `Bifrost.Ontology` types are not part of the `src/Bifrost` builder
+  PublicAPI baseline (scoped to the 7 `Bifrost.Builders` interfaces), so no
   `PublicAPI.*.txt` re-baseline is required.
 - **R8 — pgvector iterative-scan knobs.** New `IterativeScanOptions` /
-  `IterativeScanMode` on `Strategos.Ontology.Npgsql`, wired into
+  `IterativeScanMode` on `Bifrost.Ontology.Npgsql`, wired into
   `PgVectorOptions.IterativeScan`. When set, a similarity query is shaped as an
   index-ordered ANN CTE and run inside a transaction with transaction-scoped
   `SET LOCAL hnsw.iterative_scan` / `hnsw.max_scan_tuples` / `hnsw.ef_search`, so a
@@ -1102,7 +1107,7 @@ stream — no new mutation surface (INV-7).
   INSERT stays valid additively; `system_to IS NULL` is the open
   (not-yet-retracted) row. A new `SqlGenerator.BuildAsOfTransactionTimeSql`
   reconstructs the relationship set as known at a bound `@asOfTx`. New sealed
-  `init`-only `Strategos.Ontology.Npgsql.Temporal.TemporalAssociationRow` record
+  `init`-only `Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow` record
   (INV-6/INV-7), guarded by `EdgeProviderTypesSealedTests`.
 - **T21 — temporal EXCLUDE constraint + as-of-now index.** The association DDL
   emits `CREATE EXTENSION btree_gist` and a partial GiST exclusion
@@ -1120,7 +1125,7 @@ stream — no new mutation surface (INV-7).
   `[SkipIfNoPostgres]`) drives real INSERTs to confirm the constraint fires and
   that retraction releases it.
 - **T22 — soft-delete = close interval, replay-deterministic (INV-7).** A new
-  provider-agnostic core temporal model under `Strategos.Ontology.Temporal`: an
+  provider-agnostic core temporal model under `Bifrost.Ontology.Temporal`: an
   append-only `AssociationTemporalEvent` stream (`Assert` opens a system
   interval, `Retract` CLOSES it) folded by `TemporalAssociationProjection.Replay`
   into a deterministic, totally-ordered terminal state of sealed `TemporalRow`s.
@@ -1130,7 +1135,7 @@ stream — no new mutation surface (INV-7).
   the output is sorted on a stable key — so two replays of the same log are
   structurally identical (the INV-7 replay-determinism keystone). Sealed
   `init`-only records, guarded by `InvariantGuardTests.TemporalTypes_AreSealed`.
-- **T23 — PROV-DM core provenance.** A new `Strategos.Ontology.Provenance` model:
+- **T23 — PROV-DM core provenance.** A new `Bifrost.Ontology.Provenance` model:
   the three PROV-DM core types (`ProvEntity` / `ProvActivity` / `ProvAgent`), the
   seven core relations (`ProvRelation`: `WasGeneratedBy`, `Used`,
   `WasInformedBy`, `WasDerivedFrom`, `WasAttributedTo`, `WasAssociatedWith`,
@@ -1147,7 +1152,7 @@ stream — no new mutation surface (INV-7).
 
 - **Provider-bound MCP dispatch (DR-14, #113).** A new
   `IMcpServerBuilder.AddOntologyTools()` overload (in
-  `LevelUp.Strategos.Ontology.MCP.Hosting`) discovers the four ontology tools from
+  `LevelUp.Bifrost.Ontology.MCP.Hosting`) discovers the four ontology tools from
   the `OntologyGraph` already registered in the host's service collection (e.g. via
   `services.AddOntology(...)`) and registers them as MCP server tools. The existing
   explicit-graph overload `AddOntologyTools(OntologyGraph)` is retained.
@@ -1166,7 +1171,7 @@ stream — no new mutation surface (INV-7).
     inputs (link from the graph, integer depth ≤ `OntologyTraversalLimits.MaxDepth` = 3,
     a `TraversalDirection` enum). Malformed args → `isError: true` (SEP-1303, not a
     thrown protocol error); a budget-truncated subgraph → a `resource_link` + opaque
-    cursor; provenance `_meta` under the `sw.lvlup.strategos/` vendor prefix. Every
+    cursor; provenance `_meta` under the `sw.lvlup.bifrost/` vendor prefix. Every
     result carries `_meta` + `OutputSchema` (INV-3).
   - relate/unrelate stays gated through `OntologyActionTool` → `IActionDispatcher`; the
     read/traverse tools take no `IObjectSetWriter`. These ontology-MCP types are not part
@@ -1303,26 +1308,26 @@ records (basileus consumes the DLL).
 
 ### Cross-product breaking changes
 
-_(none this release)_ — the 7 `Strategos.Builders` interfaces are now baselined
+_(none this release)_ — the 7 `Bifrost.Builders` interfaces are now baselined
 in `PublicAPI.Shipped.txt` and frozen by `PublicApiAnalyzers` (#51); this
 release establishes the baseline without changing any signature.
 
 ### Added
 
 - **Ontology MCP registration bridge** (#104) — new
-  `LevelUp.Strategos.Ontology.MCP.Hosting` package adapts ontology tool
+  `LevelUp.Bifrost.Ontology.MCP.Hosting` package adapts ontology tool
   descriptors into `ModelContextProtocol` server tools and registers them on an
   MCP server builder, preserving `OutputSchema` + `ToolAnnotations`.
 - **Builder API-stability gate** (#51) — `Microsoft.CodeAnalysis.PublicApiAnalyzers`
   wired from zero with a populated baseline; a CI gate fails closed on builder
   signature drift and opens a re-baseline issue against exarchos's
-  `strategos-api-mirror.test.ts`.
+  `bifrost-api-mirror.test.ts`.
 - **AGWF single-source catalog** (#52) — the 10 `AGWF*` diagnostic codes are
   now generated from a single TypeSpec-sourced catalog (`agwf-catalog.json` +
   `AgwfCode` enum), giving exarchos (#1256) a 1:1 mapping target. Drift
   hardening across the #51/#52 follow-ups (#105, #106, #107).
 
-### Cross-product schemas (`LevelUp.Strategos.Contracts` 0.3.0, published separately)
+### Cross-product schemas (`LevelUp.Bifrost.Contracts` 0.3.0, published separately)
 
 - **Semantic-merge-queue surface** (#63–#66) — `MergeGateDecision`,
   `JourneyResult`, the `WorkflowRef` discriminated union, and `WorkflowCatalog`,
@@ -1368,7 +1373,7 @@ var step = new AgentStepBuilder<DocumentState, DocumentAnalysis>()
 ```
 
 See `src/Bifrost.Agents/README.md` for the canonical example and
-`docs/designs/2026-05-17-strategos-agents-meai-10-5.md` for the
+`docs/designs/2026-05-17-bifrost-agents-meai-10-5.md` for the
 design rationale.
 
 ### Added — Tool sources and streaming (DR-9, DR-1)
@@ -1381,7 +1386,7 @@ design rationale.
   wrapping explicit delegates (`AgentToolSource.FromDelegates`) — with
   no `ModelContextProtocol` dependency. The MCP tool-source port was
   generalized to `IToolSource` during 2.7.0 development; the
-  MCP-specific `McpToolSource` (in `Strategos.Agents.Mcp`) now
+  MCP-specific `McpToolSource` (in `Bifrost.Agents.Mcp`) now
   implements `IToolSource`. Sources merge after `WithTool` tools in
   registration order, each resolved at most once and cached for the
   middleware lifetime. Resolution failures surface as
@@ -1389,7 +1394,7 @@ design rationale.
   `AgentMcpException` (`AGAG004`) for the MCP adapter.
 - **`McpToolSource` pins `ModelContextProtocol` 1.3.0** (2025-11-25 MCP spec revision; see
   `src/Directory.Packages.props`). The MCP adapter is isolated in the
-  `Strategos.Agents.Mcp` package so the core `Strategos.Agents` surface
+  `Bifrost.Agents.Mcp` package so the core `Bifrost.Agents` surface
   carries no MCP dependency.
 - **Streaming observability via `WithStreaming(IStreamingHandler)`.**
   When a handler is configured, the step drives the streaming chat path
@@ -1431,7 +1436,7 @@ design rationale.
     printable-ASCII-validated string values that ride on Wolverine
     envelope headers without additional encoding.
   - `IAgentIdentityProvider` — port for deriving per-step agent
-    identities from `(workflow, phaseName)`. Strategos owns the
+    identities from `(workflow, phaseName)`. Bifrost owns the
     contract; basileus is the SPIFFE-shaped adapter.
   - `IAgentIdentityAccessor` — read-only port that exposes the active
     envelope's identity to in-handler code. Returns `null` outside a
@@ -1439,12 +1444,12 @@ design rationale.
   - `IPhaseAwareSaga` — marker interface emitted on every generated
     saga so middleware can read `saga.CurrentPhaseName` without
     binding to the workflow's phase enum.
-  - `StrategosHeaders` constants — `x-strategos-workflow-identity`
-    and `x-strategos-agent-identity` wire-protocol header keys.
+  - `BifrostHeaders` constants — `x-bifrost-workflow-identity`
+    and `x-bifrost-agent-identity` wire-protocol header keys.
 
 #### Changed
 
-- **`Strategos.Generators`** emits a computed `CurrentPhaseName`
+- **`Bifrost.Generators`** emits a computed `CurrentPhaseName`
   property (`=> Phase.ToString()`) and adds `IPhaseAwareSaga` to the
   generated saga's base list. Both additions are additive — no
   breaking changes to the existing 2.6.0 generator surface. The
@@ -1455,10 +1460,10 @@ design rationale.
 #### Migration
 
 - **Package consumption.** `LevelUp.Bifrost.Identity.Abstractions`
-  flows transitively from the `LevelUp.Strategos` core metapackage —
-  consumers that already reference `LevelUp.Strategos` need no
+  flows transitively from the `LevelUp.Bifrost` core metapackage —
+  consumers that already reference `LevelUp.Bifrost` need no
   additional `PackageReference`. The dependency is routed through the
-  core (not through `LevelUp.Strategos.Generators`) because the
+  core (not through `LevelUp.Bifrost.Generators`) because the
   generator package is marked `<DevelopmentDependency>true</DevelopmentDependency>`,
   which causes NuGet to suppress transitive flow from that package. A
   CI consumer-build probe (`scripts/verify-generator-consumer-build.sh`,
@@ -1469,9 +1474,9 @@ design rationale.
   propagation:
   ```csharp
   opts.Policies.PropagateIncomingHeaderToOutgoing(
-      StrategosHeaders.WorkflowIdentity);
+      BifrostHeaders.WorkflowIdentity);
   ```
-  `StrategosHeaders.AgentIdentity` is per-message-derived and is NOT
+  `BifrostHeaders.AgentIdentity` is per-message-derived and is NOT
   propagated — each handler stamps its own.
 - The basileus SPIFFE adapter (lvlup-sw/basileus PR #184) is the
   reference `IAgentIdentityProvider` implementation. See
@@ -1486,7 +1491,7 @@ design rationale.
 
 - **`IKeywordSearchProvider`** seam (PR-A) — extension point for sparse / BM25
   keyword search. Includes `KeywordSearchRequest`, `KeywordSearchResult`,
-  `KeywordSearchException`. Strategos defines the contract and provides no
+  `KeywordSearchException`. Bifrost defines the contract and provides no
   default DI registration; consumers register an implementation in their
   composition root.
 - **`RankFusion`** static utilities (PR-B) — `RankFusion.Reciprocal` (weighted
@@ -1494,7 +1499,7 @@ design rationale.
   and `RankFusion.DistributionBased` (Qdrant 2024 DBSF). DBSF matches
   `qdrant_client.hybrid.fusion.distribution_based_score_fusion`
   (qdrant-client 1.12.1) within `1e-9` on non-degenerate inputs; single-element
-  and zero-variance lists use the documented Strategos 0.5-convention
+  and zero-variance lists use the documented Bifrost 0.5-convention
   extension because qdrant raises `ZeroDivisionError` in those cases. A
   `dbsf-parity-guard` CI job (`.github/workflows/ci.yml`) mechanically rejects
   oracle drift on every PR. See issue #79 for the 2026-05-16 reconciliation
@@ -1554,7 +1559,7 @@ design rationale.
 
 ### Added
 
-- **Benchmark Infrastructure** — New `Strategos.Benchmarks` project with BenchmarkDotNet, 53 benchmark classes covering all subsystems, and CI workflow for regression detection (#10)
+- **Benchmark Infrastructure** — New `Bifrost.Benchmarks` project with BenchmarkDotNet, 53 benchmark classes covering all subsystems, and CI workflow for regression detection (#10)
 - **BitFaster Cache Option** — Optional ConcurrentLru backend for StepExecutionLedger via configuration (#11)
 - **Large-Scale Benchmarks** — 10K document and 500 candidate benchmark scenarios (#11)
 
@@ -1576,15 +1581,15 @@ design rationale.
 
 ### Initial Public Release
 
-First stable release of the Strategos library for building production-grade agentic workflows.
+First stable release of the Bifrost library for building production-grade agentic workflows.
 
 ### Packages
 
-- **Strategos** - Core DSL, abstractions, and Thompson Sampling types
-- **Strategos.Generators** - Roslyn source generators for saga/event generation
-- **Strategos.Infrastructure** - Infrastructure implementations (belief stores, selectors)
-- **Strategos.Agents** - Agent-specific integrations (MAF, Semantic Kernel)
-- **Strategos.Rag** - RAG integration with vector search adapters
+- **Bifrost** - Core DSL, abstractions, and Thompson Sampling types
+- **Bifrost.Generators** - Roslyn source generators for saga/event generation
+- **Bifrost.Infrastructure** - Infrastructure implementations (belief stores, selectors)
+- **Bifrost.Agents** - Agent-specific integrations (MAF, Semantic Kernel)
+- **Bifrost.Rag** - RAG integration with vector search adapters
 
 ### Features
 
@@ -1646,11 +1651,11 @@ First stable release of the Strategos library for building production-grade agen
 - Transactional outbox pattern
 - Time-travel debugging via event replay
 
-[2.9.0]: https://github.com/lvlup-sw/strategos/releases/tag/v2.9.0
-[2.8.0]: https://github.com/lvlup-sw/strategos/releases/tag/v2.8.0
-[2.7.0]: https://github.com/lvlup-sw/strategos/releases/tag/v2.7.0
-[2.7.0-preview.1]: https://github.com/lvlup-sw/strategos/releases/tag/v2.7.0-preview.1
-[2.6.0]: https://github.com/lvlup-sw/strategos/releases/tag/v2.6.0
-[1.1.1]: https://github.com/lvlup-sw/strategos/releases/tag/v1.1.1
-[1.1.0]: https://github.com/lvlup-sw/strategos/releases/tag/v1.1.0
-[1.0.0]: https://github.com/lvlup-sw/strategos/releases/tag/v1.0.0
+[2.9.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v2.9.0
+[2.8.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v2.8.0
+[2.7.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v2.7.0
+[2.7.0-preview.1]: https://github.com/lvlup-sw/bifrost/releases/tag/v2.7.0-preview.1
+[2.6.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v2.6.0
+[1.1.1]: https://github.com/lvlup-sw/bifrost/releases/tag/v1.1.1
+[1.1.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v1.1.0
+[1.0.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v1.0.0

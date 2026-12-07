@@ -3,13 +3,13 @@
 **Feature ID:** agent-context-integration
 **Date:** 2025-01-07
 **Status:** Draft
-**Packages Affected:** `Strategos`, `Strategos.Generators`, `Strategos.Agents`, `Strategos.Rag`
+**Packages Affected:** `Bifrost`, `Bifrost.Generators`, `Bifrost.Agents`, `Bifrost.Rag`
 
 ---
 
 ## Problem Statement
 
-The Strategos library has fluent DSL infrastructure for context assembly and RAG integration, but the generator doesn't carry this metadata through to code generation, and there's no runtime bridge connecting assembled context to agent step execution.
+The Bifrost library has fluent DSL infrastructure for context assembly and RAG integration, but the generator doesn't carry this metadata through to code generation, and there's no runtime bridge connecting assembled context to agent step execution.
 
 **Current State:**
 - `.WithContext()` and `.FromRetrieval()` builders exist but produce definitions that go unused
@@ -137,7 +137,7 @@ internal sealed class AnalyzeDocumentContextAssembler
 
 ```csharp
 // In Bifrost.Agents/Abstractions/IContextAssembler.cs
-namespace Strategos.Agents;
+namespace Bifrost.Agents;
 
 public interface IContextAssembler<TState>
     where TState : class, IWorkflowState
@@ -153,7 +153,7 @@ public interface IContextAssembler<TState>
 
 ```csharp
 // In Bifrost.Agents/Models/AssembledContext.cs
-namespace Strategos.Agents;
+namespace Bifrost.Agents;
 
 public sealed class AssembledContext
 {
@@ -202,7 +202,7 @@ public record RetrievalResult(
 
 ```csharp
 // In Bifrost.Agents/AgentStepBase.cs
-namespace Strategos.Agents;
+namespace Bifrost.Agents;
 
 public abstract class AgentStepBase<TState> : IAgentStep<TState>
     where TState : class, IWorkflowState
@@ -276,7 +276,7 @@ public abstract class AgentStepBase<TState> : IAgentStep<TState>
 
 ```csharp
 // In Bifrost.Rag/Abstractions/IVectorSearchAdapter.cs
-namespace Strategos.Rag;
+namespace Bifrost.Rag;
 
 // Marker interface for collection registration
 public interface IRagCollection { }

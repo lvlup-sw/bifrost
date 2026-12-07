@@ -4,7 +4,7 @@ title: "Iterative Refinement"
 
 # Iterative Refinement
 
-AI-generated content rarely achieves production quality on the first attempt. Code needs debugging. Articles need editing. Designs need revision. This tutorial shows you how to use `RepeatUntil` for quality-driven iteration, where workflows repeat until a threshold is met or a maximum iteration count is reached.
+AI-generated content rarely achieves production quality on the first attempt. Code needs debugging. Articles need editing. Designs need revision. This tutorial shows you how to use `Repeat<TState>` for quality-driven iteration, where workflows repeat until a threshold is met or a maximum iteration count is reached.
 
 ## What You Will Build
 
@@ -54,21 +54,30 @@ public record RefinementAttempt(
 
 The `[Append]` attribute on the history collections ensures each iteration's results accumulate rather than overwrite.
 
-## Step 2: Define the Workflow with RepeatUntil
+## Step 2: Define the Workflow with a bounded loop
 
-The `RepeatUntil` method takes a condition, maximum iterations, and a loop body:
+The `Repeat<TState>` descriptor declares a condition, maximum iterations, and a loop body:
 
 ```csharp
-var workflow = Workflow<RefinementState>
-    .Create("iterative-refinement")
-    .StartWith<GenerateDraft>()
-    .RepeatUntil(
-        condition: state => state.QualityScore >= 0.9m,
-        maxIterations: 5,
-        body: flow => flow
-            .Then<Critique>()
-            .Then<Refine>())
-    .Finally<Publish>();
+[Workflow("iterative-refinement")]
+public static partial class IterativeRefinementWorkflow
+{
+    public static StepPlan<RefinementState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<RefinementState, GenerateDraft>(),
+            new Repeat<RefinementState>
+            {
+                Name = "CritiqueLoop",
+                Until = state => state.QualityScore >= 0.9m,
+                MaxIterations = 5,
+                Body = [new RunStep<RefinementState, Critique>(), new RunStep<RefinementState, Refine>()],
+            },
+            new RunStep<RefinementState, Publish>(),
+        ],
+    };
+}
 ```
 
 The loop continues until either:
@@ -84,12 +93,13 @@ After exiting the loop, execution continues to `Publish`.
 Stop when output quality is sufficient:
 
 ```csharp
-.RepeatUntil(
-    condition: state => state.QualityScore >= 0.9m,
-    maxIterations: 10,
-    body: flow => flow
-        .Then<Evaluate>()
-        .Then<Improve>())
+new Repeat<RefinementState>
+{
+    Name = "EvaluateLoop",
+    Until = state => state.QualityScore >= 0.9m,
+    MaxIterations = 10,
+    Body = [new RunStep<RefinementState, Evaluate>(), new RunStep<RefinementState, Improve>()],
+}
 ```
 
 ### Convergence Detection
@@ -97,12 +107,13 @@ Stop when output quality is sufficient:
 Stop when improvement plateaus:
 
 ```csharp
-.RepeatUntil(
-    condition: state => state.ImprovementDelta < 0.01m,
-    maxIterations: 20,
-    body: flow => flow
-        .Then<Iterate>()
-        .Then<MeasureDelta>())
+new Repeat<RefinementState>
+{
+    Name = "IterateLoop",
+    Until = state => state.ImprovementDelta < 0.01m,
+    MaxIterations = 20,
+    Body = [new RunStep<RefinementState, Iterate>(), new RunStep<RefinementState, MeasureDelta>()],
+}
 ```
 
 ### Error Correction
@@ -110,12 +121,13 @@ Stop when improvement plateaus:
 Stop when all errors are fixed:
 
 ```csharp
-.RepeatUntil(
-    condition: state => state.Errors.Count == 0,
-    maxIterations: 3,
-    body: flow => flow
-        .Then<Validate>()
-        .Then<FixErrors>())
+new Repeat<RefinementState>
+{
+    Name = "ValidateLoop",
+    Until = state => state.Errors.Count == 0,
+    MaxIterations = 3,
+    Body = [new RunStep<RefinementState, Validate>(), new RunStep<RefinementState, FixErrors>()],
+}
 ```
 
 ### Test-Driven Development
@@ -123,14 +135,18 @@ Stop when all errors are fixed:
 Stop when tests pass:
 
 ```csharp
-.RepeatUntil(
-    condition: state => state.AllTestsPassing,
-    maxIterations: 5,
-    body: flow => flow
-        .Then<GenerateCode>()
-        .Then<RunTests>()
-        .Then<AnalyzeFailures>()
-        .Then<RefineCode>())
+new Repeat<RefinementState>
+{
+    Name = "GenerateCodeLoop",
+    Until = state => state.AllTestsPassing,
+    MaxIterations = 5,
+    Body = [
+        new RunStep<RefinementState, GenerateCode>(),
+        new RunStep<RefinementState, RunTests>(),
+        new RunStep<RefinementState, AnalyzeFailures>(),
+        new RunStep<RefinementState, RefineCode>(),
+    ],
+}
 ```
 
 ## Step 3: Implement the Steps
@@ -332,17 +348,25 @@ This provides a complete audit trail of how content evolved through refinement.
 Loops can be nested for complex refinement patterns:
 
 ```csharp
-.RepeatUntil(
-    condition: state => state.ChapterCount >= 5,
-    maxIterations: 10,
-    body: flow => flow
-        .Then<GenerateChapter>()
-        .RepeatUntil(
-            condition: state => state.ChapterQuality >= 0.8m,
-            maxIterations: 3,
-            body: inner => inner
-                .Then<CritiqueChapter>()
-                .Then<RefineChapter>()))
+new Repeat<RefinementState>
+{
+    Name = "GenerateChapterLoop",
+    Until = state => state.ChapterCount >= 5,
+    MaxIterations = 10,
+    Body = [
+        new RunStep<RefinementState, GenerateChapter>(),
+        new Repeat<RefinementState>
+        {
+            Name = "CritiqueChapterLoop",
+            Until = state => state.ChapterQuality >= 0.8m,
+            MaxIterations = 3,
+            Body = [
+                new RunStep<RefinementState, CritiqueChapter>(),
+                new RunStep<RefinementState, RefineChapter>(),
+            ],
+        },
+    ],
+}
 ```
 
 Phase names preserve the hierarchy:
@@ -369,7 +393,7 @@ No work is lost, and the iteration counter accurately reflects progress.
 
 ## Key Points
 
-- **`RepeatUntil` continues** until the condition is true OR maximum iterations are reached
+- **`Repeat<TState>` continues** until the condition is true OR maximum iterations are reached
 - **Loop body can contain multiple steps** executed sequentially each iteration
 - **Use `[Append]` reducers** to accumulate history across iterations
 - **Phase names include loop prefix** to ensure uniqueness

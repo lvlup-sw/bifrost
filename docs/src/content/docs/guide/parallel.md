@@ -71,15 +71,26 @@ public record SynthesizedReport(
 Use `Fork` to start parallel paths and `Join` to synchronize them:
 
 ```csharp
-var workflow = Workflow<AnalysisState>
-    .Create("comprehensive-analysis")
-    .StartWith<GatherData>()
-    .Fork(
-        flow => flow.Then<FinancialAnalysisStep>(),
-        flow => flow.Then<TechnicalAnalysisStep>(),
-        flow => flow.Then<MarketAnalysisStep>())
-    .Join<SynthesizeResults>()
-    .Finally<GenerateReport>();
+[Workflow("comprehensive-analysis")]
+public static partial class ComprehensiveAnalysisWorkflow
+{
+    public static StepPlan<AnalysisState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<AnalysisState, GatherData>(),
+            new ParallelPaths<AnalysisState, SynthesizeResults>
+            {
+                Paths = [
+                    [new RunStep<AnalysisState, FinancialAnalysisStep>()],
+                    [new RunStep<AnalysisState, TechnicalAnalysisStep>()],
+                    [new RunStep<AnalysisState, MarketAnalysisStep>()],
+                ],
+            },
+            new RunStep<AnalysisState, GenerateReport>(),
+        ],
+    };
+}
 ```
 
 All three analysis steps execute concurrently. The `Join<SynthesizeResults>` step waits for all paths to complete, then executes with the merged state containing all analysis results.
@@ -306,10 +317,23 @@ Each fork path can add warnings, and all warnings appear in the merged state.
 If you need the same step type in multiple fork paths, use instance names:
 
 ```csharp
-.Fork(
-    flow => flow.Then<AnalyzeStep>("Technical"),
-    flow => flow.Then<AnalyzeStep>("Fundamental"))
-.Join<SynthesizeStep>()
+new ParallelPaths<AnalysisState, SynthesizeStep>
+{
+    Paths = [
+        [
+            new RunStep<AnalysisState, AnalyzeStep>
+            {
+                InstanceName = "Technical",
+            },
+        ],
+        [
+            new RunStep<AnalysisState, AnalyzeStep>
+            {
+                InstanceName = "Fundamental",
+            },
+        ],
+    ],
+}
 ```
 
 This generates distinct phases (`Technical`, `Fundamental`) but shares the step implementation.
@@ -319,14 +343,19 @@ This generates distinct phases (`Technical`, `Fundamental`) but shares the step 
 Each fork path can contain multiple sequential steps:
 
 ```csharp
-.Fork(
-    flow => flow
-        .Then<FetchFinancials>()
-        .Then<AnalyzeFinancials>(),
-    flow => flow
-        .Then<FetchTechnicals>()
-        .Then<AnalyzeTechnicals>())
-.Join<Synthesize>()
+new ParallelPaths<AnalysisState, Synthesize>
+{
+    Paths = [
+        [
+            new RunStep<AnalysisState, FetchFinancials>(),
+            new RunStep<AnalysisState, AnalyzeFinancials>(),
+        ],
+        [
+            new RunStep<AnalysisState, FetchTechnicals>(),
+            new RunStep<AnalysisState, AnalyzeTechnicals>(),
+        ],
+    ],
+}
 ```
 
 ### Error Handling in Fork Paths
@@ -334,25 +363,19 @@ Each fork path can contain multiple sequential steps:
 By default, fork paths continue independently even if one fails:
 
 ```csharp
-// Default: continue-on-error
-.Fork(
-    flow => flow.Then<Analysis1>(),
-    flow => flow.Then<Analysis2>(),
-    flow => flow.Then<Analysis3>())
-.Join<Synthesize>()
+new ParallelPaths<AnalysisState, Synthesize>
+{
+    Paths = [
+        [new RunStep<AnalysisState, Analysis1>()],
+        [new RunStep<AnalysisState, Analysis2>()],
+        [new RunStep<AnalysisState, Analysis3>()],
+    ],
+}
 ```
 
-Enable fail-fast to stop all paths when one fails:
+Sibling cancellation is a host policy.
 
-```csharp
-// Fail-fast: cancel other paths on first failure
-.Fork(
-    options => options.FailFast(),
-    flow => flow.Then<Analysis1>(),
-    flow => flow.Then<Analysis2>(),
-    flow => flow.Then<Analysis3>())
-.Join<Synthesize>()
-```
+Place an `OnFailure<TState>` node inside an arm to declare its failure path. Applications that cancel sibling work must implement cancellation in the host.
 
 ## Generated Artifacts
 

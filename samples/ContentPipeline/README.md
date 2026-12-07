@@ -223,25 +223,9 @@ public sealed record AuditEntry(
 
 **Every step adds an audit entry**. This is non-negotiable for accountability.
 
-### The Legacy Workflow Definition
+### The runnable catalog
 
-The tests still check this fluent definition. The console runs the same four steps as typed jobs through the shared local dispatcher. It waits for the approval job to return before handing its decision to the publish job. A separate typed job removes the published content when the sample simulates a post-publication issue.
-
-```csharp
-public static WorkflowDefinition<ContentState> Create() =>
-    Workflow<ContentState>
-        .Create("content-pipeline")
-        .StartWith<GenerateDraft>()      // AI generates initial draft
-        .Then<AiReviewContent>()         // AI scores quality
-        .Then<AwaitHumanApproval>()      // Human approves or rejects
-        .Finally<PublishContent>();       // System publishes
-```
-
-**Reading this definition**:
-1. AI generates draft from title
-2. AI reviews and scores the draft
-3. Human reviews AI's work and approves
-4. System publishes approved content
+The editorial pool runs five versioned jobs. The host dispatches draft generation, AI review, human approval, and publication in order. On rejection, the publish handler observes the recorded decision and skips the external write. After a successful publication, the sample dispatches the fifth job to unpublish the article and records the outcome in the audit trail. [Content catalog](ContentCatalog.cs) · [Runnable sequence](Program.cs)
 
 ### The Human Approval Step
 

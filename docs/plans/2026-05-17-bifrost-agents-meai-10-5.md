@@ -1,7 +1,7 @@
-# Implementation Plan: Strategos.Agents — MEAI 10.5 adoption
+# Implementation Plan: Bifrost.Agents — MEAI 10.5 adoption
 
 ## Source Design
-Link: [`docs/designs/2026-05-17-strategos-agents-meai-10-5.md`](../designs/2026-05-17-strategos-agents-meai-10-5.md)
+Link: [`docs/designs/2026-05-17-bifrost-agents-meai-10-5.md`](../designs/2026-05-17-bifrost-agents-meai-10-5.md)
 
 ## Scope
 **Target:** Full design (all 11 DRs).
@@ -13,7 +13,7 @@ Link: [`docs/designs/2026-05-17-strategos-agents-meai-10-5.md`](../designs/2026-
 - **Estimated test count:** 28+ (one acceptance + ~22 unit/integration + cross-product smoke)
 - **Design coverage:** 12 of 12 sections (Problem Statement, Chosen Approach, Technical Design, Requirements (DR-1..DR-11), Integration Points, Out of scope, Risks, Testing Strategy, Open Questions, Alternatives, Implementation handoff, References)
 
-**Toolchain reminders (per Strategos conventions):**
+**Toolchain reminders (per Bifrost conventions):**
 - Test runner: TUnit. Test invocation MUST use `dotnet test --project <proj> -- --treenode-filter "/*/*/*/Name"` (NOT `dotnet test --filter`). See [[feedback_tunit_test_invocation]].
 - Mocking allowed only at the `IChatClient` boundary (NSubstitute). Internal collaborators are constructed real. See [[feedback_implementer_no_exarchos_mcp]] for the past-incident pattern this guards against.
 - All new public types sealed by default ([[INV-6]]); records-by-default for value types ([[INV-7]]).
@@ -26,7 +26,7 @@ Link: [`docs/designs/2026-05-17-strategos-agents-meai-10-5.md`](../designs/2026-
 | DR-2 `AgentStepBuilder<TState, TResult>` fluent API | Builder sealed; required-hook AGAG001; option-redundancy throws; `Build()` returns interface | T-006, T-012, T-014, T-016 |
 | DR-3 Structured output via `GetResponseAsync<TResult>` | Happy-path typed delivery; AGAG002 on `TryGetResult` false; string-TResult works; no silent fallback | T-008, T-009 |
 | DR-4 `AIFunction` + `UseFunctionInvocation` | `WithTool` accumulation; duplicate-name AGAG003; integration round-trip | T-013, T-019 |
-| DR-5 MCP-client-as-tools | `IMcpToolSource` port; `Strategos.Agents.Mcp` sub-package; AGAG004 handshake failure; `IAsyncDisposable` adapter; INV-3 spec pin | T-005, T-017, T-018, T-020 |
+| DR-5 MCP-client-as-tools | `IMcpToolSource` port; `Bifrost.Agents.Mcp` sub-package; AGAG004 handshake failure; `IAsyncDisposable` adapter; INV-3 spec pin | T-005, T-017, T-018, T-020 |
 | DR-6 `ConfigureChatClient` escape hatch | Middleware order verified by integration test; cached responses test | T-015, T-020 |
 | DR-7 Diagnostic ID family AGAG001–006 | Const declarations; reflection over `AgentException` subclasses; grep gate | T-002, T-023 |
 | DR-8 Bounded tool-iteration | Default 8; AGAG005 on overflow; mechanical enforcement; rejection of 0 | T-011, T-014 |
@@ -76,7 +76,7 @@ Every DR → ≥1 task. Provenance chain complete.
    - Behavior: reflection finds 6 `public const string` fields named `AGAG001`..`AGAG006`; each value matches regex `^AGAG\d{3}$`.
    - Expected failure: `AgentDiagnostics` type does not exist.
 2. [GREEN] Implement minimum code.
-   - File: `src/Strategos.Agents.Abstractions/Diagnostics/AgentDiagnostics.cs` (if Abstractions project exists) OR `src/Bifrost.Agents/Abstractions/Diagnostics/AgentDiagnostics.cs`.
+   - File: `src/Bifrost.Agents.Abstractions/Diagnostics/AgentDiagnostics.cs` (if Abstractions project exists) OR `src/Bifrost.Agents/Abstractions/Diagnostics/AgentDiagnostics.cs`.
    - Declare `public static class AgentDiagnostics` with six `const string` fields.
 3. [REFACTOR] Add XML doc per code (one line, domain voice — no AI clichés; will be grep-gated in T-023).
 
@@ -146,23 +146,23 @@ Every DR → ≥1 task. Provenance chain complete.
 
 ### Task 5: `IMcpToolSource` port in Abstractions
 
-**Description:** Declare the DR-5 hexagonal port — `IMcpToolSource` — in `Strategos.Agents.Abstractions`, returning `IReadOnlyList<AIFunction>`. The port has zero `ModelContextProtocol.*` dependencies; that concrete adapter lives in the separate `Strategos.Agents.Mcp` sub-package (T-017). Assembly-reference reflection enforces the dependency direction.
+**Description:** Declare the DR-5 hexagonal port — `IMcpToolSource` — in `Bifrost.Agents.Abstractions`, returning `IReadOnlyList<AIFunction>`. The port has zero `ModelContextProtocol.*` dependencies; that concrete adapter lives in the separate `Bifrost.Agents.Mcp` sub-package (T-017). Assembly-reference reflection enforces the dependency direction.
 
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-5
 
 **TDD Steps:**
 1. [RED] Write test: `IMcpToolSource_PortShape_NoModelContextProtocolDependency`
    - File: `src/Bifrost.Agents.Tests/Unit/Abstractions/IMcpToolSourceContractTests.cs`
-   - Behavior: reflection asserts `IMcpToolSource` exists in `Strategos.Agents.Abstractions` namespace, declares `Task<IReadOnlyList<AIFunction>> GetToolsAsync(CancellationToken)`, and the **assembly** containing it has no reference to `ModelContextProtocol.*` packages (asserted via `Assembly.GetReferencedAssemblies()`).
+   - Behavior: reflection asserts `IMcpToolSource` exists in `Bifrost.Agents.Abstractions` namespace, declares `Task<IReadOnlyList<AIFunction>> GetToolsAsync(CancellationToken)`, and the **assembly** containing it has no reference to `ModelContextProtocol.*` packages (asserted via `Assembly.GetReferencedAssemblies()`).
    - Expected failure: type does not exist.
 2. [GREEN] Declare port.
    - File: `src/Bifrost.Agents/Abstractions/IMcpToolSource.cs`.
-   - Single method; uses `Microsoft.Extensions.AI.AIFunction` (already in `Strategos.Agents` deps).
+   - Single method; uses `Microsoft.Extensions.AI.AIFunction` (already in `Bifrost.Agents` deps).
 3. [REFACTOR] Add XML doc anchored to design DR-5.
 
 **Verification:**
 - [ ] Port shape matches design exactly.
-- [ ] Strategos.Agents assembly has zero `ModelContextProtocol.*` references after this task.
+- [ ] Bifrost.Agents assembly has zero `ModelContextProtocol.*` references after this task.
 
 **Dependencies:** None.
 **Parallelizable:** Yes.
@@ -190,7 +190,7 @@ Every DR → ≥1 task. Provenance chain complete.
 - [ ] `sealed record` confirmed by reflection.
 - [ ] Constructor accessibility is `internal`.
 
-**Dependencies:** None (uses `Strategos.Steps.StepResult<TState>` already in `Strategos.csproj`).
+**Dependencies:** None (uses `Bifrost.Steps.StepResult<TState>` already in `Bifrost.csproj`).
 **Parallelizable:** Yes.
 **testingStrategy:** `{ layer: "unit", propertyTests: false, benchmarks: false, characterizationRequired: false }`
 
@@ -405,16 +405,16 @@ Every DR → ≥1 task. Provenance chain complete.
 
 ### Task 15: Builder — `ConfigureChatClient` escape hatch + middleware ordering
 
-**Description:** DR-6 host-composition escape hatch. `ConfigureChatClient(Action<ChatClientBuilder>)` lets the host wire `UseLogging`, `UseOpenTelemetry`, `UseDistributedCache`. The builder applies the configurator in fixed order: `[host configurator] → UseStrategosFunctions(tools) → UseFunctionInvocation(opts)`. Order is mechanically asserted by inspecting handler call sequence with a real `LoggerFactory`.
+**Description:** DR-6 host-composition escape hatch. `ConfigureChatClient(Action<ChatClientBuilder>)` lets the host wire `UseLogging`, `UseOpenTelemetry`, `UseDistributedCache`. The builder applies the configurator in fixed order: `[host configurator] → UseBifrostFunctions(tools) → UseFunctionInvocation(opts)`. Order is mechanically asserted by inspecting handler call sequence with a real `LoggerFactory`.
 
 **Phase:** RED → GREEN · **Test Layer:** integration · **Acceptance Test Ref:** T-001 · **Implements:** DR-6
 
 **TDD Steps:**
-1. [RED] Write test: `Build_ConfigureChatClientHook_AppliesHostConfiguratorBeforeStrategosFunctionsAndFunctionInvocation`
+1. [RED] Write test: `Build_ConfigureChatClientHook_AppliesHostConfiguratorBeforeBifrostFunctionsAndFunctionInvocation`
    - File: `src/Bifrost.Agents.Tests/Integration/AgentStepBuilderConfiguratorTests.cs`.
    - Behavior: pass a host configurator that calls `.UseLogging(loggerFactory)`. Call `.WithTool(...)` once. Build. Inspect the resulting `IChatClient` chain (via a custom probing delegating handler at each layer) — assert logging-middleware sits *before* function-invocation in the call order. Use a real `LoggerFactory.Create(b => b.AddProvider(testProvider))` where `testProvider` records calls; assert it received logs *before* the function-invocation tool call.
    - Expected failure: `ConfigureChatClient` does not exist.
-2. [GREEN] Implement `ConfigureChatClient(Action<ChatClientBuilder>)`. In `Build()`, instantiate `ChatClientBuilder(baseChatClient)`, apply host configurator first, then `UseStrategosFunctions(tools)`, then `UseFunctionInvocation(opts => opts.MaximumIterationsPerRequest = maxIterations)`.
+2. [GREEN] Implement `ConfigureChatClient(Action<ChatClientBuilder>)`. In `Build()`, instantiate `ChatClientBuilder(baseChatClient)`, apply host configurator first, then `UseBifrostFunctions(tools)`, then `UseFunctionInvocation(opts => opts.MaximumIterationsPerRequest = maxIterations)`.
 
 **Verification:**
 - [ ] Real logger (not NSubstitute) captures pre-function-invocation events.
@@ -450,23 +450,23 @@ Every DR → ≥1 task. Provenance chain complete.
 
 ---
 
-### Task 17: `Strategos.Agents.Mcp` csproj scaffold
+### Task 17: `Bifrost.Agents.Mcp` csproj scaffold
 
-**Description:** Scaffold the new DR-5 sub-package `LevelUp.Strategos.Agents.Mcp`. Carries the concrete `McpToolSource` adapter so the dependency on `ModelContextProtocol.Client` stays out of the core `Strategos.Agents` assembly. Pin to the latest 2025-11-25-spec-conformant `ModelContextProtocol` release at PR time per [[INV-3]].
+**Description:** Scaffold the new DR-5 sub-package `LevelUp.Bifrost.Agents.Mcp`. Carries the concrete `McpToolSource` adapter so the dependency on `ModelContextProtocol.Client` stays out of the core `Bifrost.Agents` assembly. Pin to the latest 2025-11-25-spec-conformant `ModelContextProtocol` release at PR time per [[INV-3]].
 
 **Phase:** GREEN-only (scaffolding) · **Test Layer:** unit (smoke) · **Implements:** DR-5
 
 **TDD Steps:**
-1. [RED] Write test: `StrategosAgentsMcp_Package_HasCorrectPackageMetadataAndDependsOnModelContextProtocolClient`
+1. [RED] Write test: `BifrostAgentsMcp_Package_HasCorrectPackageMetadataAndDependsOnModelContextProtocolClient`
    - File: `src/Bifrost.Agents.Mcp.Tests/PackageMetadataTests.cs` (new test project).
-   - Behavior: assembly-level reflection: `LevelUp.Strategos.Agents.Mcp` package metadata present (read from MSBuild props); `ModelContextProtocol.Client` is a direct PackageReference; pinned version is the latest 2025-11-25-spec-conformant release at PR time.
+   - Behavior: assembly-level reflection: `LevelUp.Bifrost.Agents.Mcp` package metadata present (read from MSBuild props); `ModelContextProtocol.Client` is a direct PackageReference; pinned version is the latest 2025-11-25-spec-conformant release at PR time.
    - Expected failure: project does not exist.
-2. [GREEN] Create `src/Bifrost.Agents.Mcp/Strategos.Agents.Mcp.csproj` with `PackageId = LevelUp.Strategos.Agents.Mcp`, version stub `2.7.0-preview.2`, `<PackageReference Include="ModelContextProtocol.Client" />`. Create matching test project `src/Bifrost.Agents.Mcp.Tests/`. Add to `src/strategos.sln`. Wire `Directory.Packages.props` for centralized version management.
+2. [GREEN] Create `src/Bifrost.Agents.Mcp/Bifrost.Agents.Mcp.csproj` with `PackageId = LevelUp.Bifrost.Agents.Mcp`, version stub `2.7.0-preview.2`, `<PackageReference Include="ModelContextProtocol.Client" />`. Create matching test project `src/Bifrost.Agents.Mcp.Tests/`. Add to `src/bifrost.sln`. Wire `Directory.Packages.props` for centralized version management.
 
 **Verification:**
 - [ ] `dotnet restore` succeeds.
-- [ ] Test project depends only on `Strategos.Agents.Mcp` + `TUnit` + `NSubstitute`.
-- [ ] `Strategos.Agents.csproj` does NOT gain a `ModelContextProtocol` reference.
+- [ ] Test project depends only on `Bifrost.Agents.Mcp` + `TUnit` + `NSubstitute`.
+- [ ] `Bifrost.Agents.csproj` does NOT gain a `ModelContextProtocol` reference.
 
 **Dependencies:** T-005.
 **Parallelizable:** Yes — pure scaffolding.
@@ -494,7 +494,7 @@ Every DR → ≥1 task. Provenance chain complete.
 - [ ] Happy path returns ≥1 tool.
 - [ ] Handshake failure carries AGAG004; endpoint property has no credentials.
 - [ ] `IAsyncDisposable` disposes the underlying MCP client.
-- [ ] Strategos.Agents has zero `ModelContextProtocol.*` references (re-verified).
+- [ ] Bifrost.Agents has zero `ModelContextProtocol.*` references (re-verified).
 
 **Dependencies:** T-005, T-017.
 **Parallelizable:** No.
@@ -557,7 +557,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-1, DR-11
 
 **TDD Steps:**
-1. [RED] Write test: `Strategos_Agents_Assembly_HasNoSingleAritIAgentStepOrAgentStepBase`
+1. [RED] Write test: `Bifrost_Agents_Assembly_HasNoSingleAritIAgentStepOrAgentStepBase`
    - File: `src/Bifrost.Agents.Tests/Unit/MigrationInvariantTests.cs`.
    - Behavior: reflection over the assembly: `typeof(IAgentStep<>).IsAssignableFrom(*)` returns no types; `typeof(AgentStepBase<>)` does not exist; `AgentStepBaseTests.TestAgentStep` does not exist.
    - Expected failure: those types still exist.
@@ -570,7 +570,7 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **Verification:**
 - [ ] Reflection-based migration invariant test green.
-- [ ] `dotnet build src/strategos.sln` clean (0 warnings, 0 errors).
+- [ ] `dotnet build src/bifrost.sln` clean (0 warnings, 0 errors).
 - [ ] grep: `grep -rn 'IAgentStep<[A-Z][^,]*>$\|class AgentStepBase<[A-Z][^,]*>$' src/Bifrost.Agents/ --include='*.cs' | grep -v IAgentStep.cs` returns zero hits.
 
 **Dependencies:** T-007, T-019, T-020.
@@ -581,16 +581,16 @@ Every DR → ≥1 task. Provenance chain complete.
 
 ### Task 22: DR-11 Migration sweep — cross-product basileus-smoke csproj
 
-**Description:** Validation step for the DR-11 migration. A smoke csproj pulls `LevelUp.Strategos.Agents` at `2.7.0-preview.2` from a local feed and asserts the basileus-consumed surface (`IConversationThreadManager`, `IWorkflowAgentFactory`, `IStreamingHandler`) still compiles. Reflection invariant also asserts old `IAgentStep<>` / `AgentStepBase<>` (single-arity) are absent. CI runs this in the release-readiness job.
+**Description:** Validation step for the DR-11 migration. A smoke csproj pulls `LevelUp.Bifrost.Agents` at `2.7.0-preview.2` from a local feed and asserts the basileus-consumed surface (`IConversationThreadManager`, `IWorkflowAgentFactory`, `IStreamingHandler`) still compiles. Reflection invariant also asserts old `IAgentStep<>` / `AgentStepBase<>` (single-arity) are absent. CI runs this in the release-readiness job.
 
 **Phase:** RED → GREEN · **Test Layer:** integration · **Implements:** DR-11 (testing strategy)
 
 **TDD Steps:**
 1. [RED] Write test: `BasileusConsumedSurface_AfterMeai105Adoption_StillCompiles`
    - File: `tests/basileus-smoke/Basileus.Smoke.Tests/BasileusConsumedSurfaceTests.cs`.
-   - Behavior: a smoke csproj that references `LevelUp.Strategos.Agents` via local feed at `2.7.0-preview.2` and pulls only the types basileus consumes today: `IConversationThreadManager`, `IWorkflowAgentFactory`, `IStreamingHandler`. Compile-time assertion via mock-instantiation in test bodies. Reflection assertion that `IAgentStep<>` and `AgentStepBase<>` (single-arity) are absent.
+   - Behavior: a smoke csproj that references `LevelUp.Bifrost.Agents` via local feed at `2.7.0-preview.2` and pulls only the types basileus consumes today: `IConversationThreadManager`, `IWorkflowAgentFactory`, `IStreamingHandler`. Compile-time assertion via mock-instantiation in test bodies. Reflection assertion that `IAgentStep<>` and `AgentStepBase<>` (single-arity) are absent.
    - Expected failure: package not yet bumped to preview.2.
-2. [GREEN] Bump `Strategos.Agents.csproj` version to `2.7.0-preview.2`. Local-feed packaging script in `scripts/`.
+2. [GREEN] Bump `Bifrost.Agents.csproj` version to `2.7.0-preview.2`. Local-feed packaging script in `scripts/`.
 
 **Verification:**
 - [ ] Smoke project compiles against the new package.
@@ -613,8 +613,8 @@ Every DR → ≥1 task. Provenance chain complete.
    - `Readme_TrivialExample_FitsInFifteenLinesIncludingUsings`
    - `Changelog_270Section_HasBreakingAgentStepContractEntry`
    - `Source_AgentDiagnosticsLiterals_OnlyAppearInDiagnosticsAndExceptionFiles`
-   - `Source_NoParameterlessCatch_ExistsInStrategosAgents`
-   - `Prose_NoAIVocabularyClusters_InStrategosAgentsSourceAndDocs`
+   - `Source_NoParameterlessCatch_ExistsInBifrostAgents`
+   - `Prose_NoAIVocabularyClusters_InBifrostAgentsSourceAndDocs`
    - File: `src/Bifrost.Agents.Tests/Unit/DocumentationAndProseGateTests.cs`.
    - Each test runs the corresponding shell gate as a subprocess (`scripts/check-prose.sh`, `scripts/check-agag-hygiene.sh`, etc.) and asserts exit code 0.
    - Expected failure: scripts don't exist; README is stale; CHANGELOG missing.
@@ -687,11 +687,11 @@ P2, P3, P4 can all execute concurrently (different files).
 
 From the design's `Out of scope` and `Open Questions` sections, intentionally not addressed in this plan:
 
-1. **Streaming responses** — `Strategos.Agents` already exposes `IStreamingHandler`. Adopting `GetStreamingResponseAsync<T>` is additive on top of DR-3 but deferred to v2.8.0+. No task allocated.
+1. **Streaming responses** — `Bifrost.Agents` already exposes `IStreamingHandler`. Adopting `GetStreamingResponseAsync<T>` is additive on top of DR-3 but deferred to v2.8.0+. No task allocated.
 2. **Workflow primitives auto-reflected as `AIFunction`** — DR-4 provides the seam via `WithTool(AIFunction)`; the catalog of which workflow primitives become `AIFunctions` is a separate design exercise. Deferred.
-3. **`Strategos.Agents.Mcp` versioning cadence** — Open Question #1. Plan defaults to "version with parent package" (`2.7.0-preview.2` for the cohesive cut) but does not commit to long-term cadence; revisit at v2.7.0 GA.
+3. **`Bifrost.Agents.Mcp` versioning cadence** — Open Question #1. Plan defaults to "version with parent package" (`2.7.0-preview.2` for the cohesive cut) but does not commit to long-term cadence; revisit at v2.7.0 GA.
 4. **Default `maximumIterationsPerRequest` value** — Open Question #2. Plan pins to 8 in T-011 / T-014 per design. If MEAI 10.6+ documents a recommendation, raise as a follow-up issue.
-5. **`IAgentStep<TState, TResult>` placement** — Open Question #3. Plan keeps it in `Strategos.Agents.Abstractions` (current location); a future split into `Strategos.Agents.Contracts` is not in scope.
+5. **`IAgentStep<TState, TResult>` placement** — Open Question #3. Plan keeps it in `Bifrost.Agents.Abstractions` (current location); a future split into `Bifrost.Agents.Contracts` is not in scope.
 6. **Convenience builder overloads** — Open Question #4. Plan adds the minimum API surface needed for the design's DRs. Convenience overloads (`WithStaticSystemPrompt(string)`, etc.) deferred to a follow-up issue if the README example exceeds 15 lines in T-023.
 7. **`AgentToolLoopException.PartialTrace` payload shape** — Open Question #5. Plan stores it as `IReadOnlyList<ChatMessage>` in T-011 as the prior; the OTel-semantic-conventions review is a follow-up.
 
@@ -701,7 +701,7 @@ From the design's `Out of scope` and `Open Questions` sections, intentionally no
 - [ ] All test names follow `MethodName_Scenario_ExpectedOutcome`
 - [ ] Acceptance test T-001 stays RED until T-019/T-020 land
 - [ ] Sequential tail (T-019..T-023) cannot start until parallel groups complete
-- [ ] `dotnet build src/strategos.sln` returns 0 warnings, 0 errors after T-021
+- [ ] `dotnet build src/bifrost.sln` returns 0 warnings, 0 errors after T-021
 - [ ] Cross-product smoke (T-022) compiles against `2.7.0-preview.2`
 - [ ] Grep gates (T-023) green in CI
 - [ ] Ready for plan-review delta analysis

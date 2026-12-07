@@ -6,7 +6,7 @@ sidebar:
 
 `IEmbeddingProvider` is the abstraction over text-embedding services consumed by the similarity-search path. A registered provider is injected into every backend that runs a `SimilarityExpression` (e.g. `PgVectorObjectSetProvider`), where it converts a `queryText` into a dense float vector at query time and converts stored documents into embeddings at write time.
 
-Namespace: `Strategos.Ontology.Embeddings`. Source: `src/Bifrost.Ontology/Embeddings/IEmbeddingProvider.cs`.
+Namespace: `Bifrost.Ontology.Embeddings`. Source: `src/Bifrost.Ontology/Embeddings/IEmbeddingProvider.cs`.
 
 ## Members
 
@@ -40,11 +40,11 @@ services.AddOpenAiEmbeddings(opts =>
 });
 ```
 
-`UseEmbeddingProvider<T>` adds `T` as a singleton against the `IEmbeddingProvider` contract. `AddOpenAiEmbeddings` (from `Strategos.Ontology.Embeddings`) is the typical entry point because it also configures the `HttpClient` and `OpenAiEmbeddingOptions`. Downstream registrations (`UsePgVector`, custom providers) resolve `IEmbeddingProvider` through the same container. Pre-built implementations:
+`UseEmbeddingProvider<T>` adds `T` as a singleton against the `IEmbeddingProvider` contract. `AddOpenAiEmbeddings` (from `Bifrost.Ontology.Embeddings`) is the typical entry point because it also configures the `HttpClient` and `OpenAiEmbeddingOptions`. Downstream registrations (`UsePgVector`, custom providers) resolve `IEmbeddingProvider` through the same container. Pre-built implementations:
 
 | Implementation | Package | Notes |
 |---|---|---|
-| `OpenAiCompatibleEmbeddingProvider` | `Strategos.Ontology.Embeddings` | Targets the OpenAI HTTP embedding endpoint or any OpenAI-compatible API. Use `AddOpenAiEmbeddings(...)` to register. |
+| `OpenAiCompatibleEmbeddingProvider` | `Bifrost.Ontology.Embeddings` | Targets the OpenAI HTTP embedding endpoint or any OpenAI-compatible API. Use `AddOpenAiEmbeddings(...)` to register. |
 | Custom | (your own assembly) | Any class implementing `IEmbeddingProvider` is accepted. Test wiring typically registers a stub that returns a deterministic vector for assertion. |
 
 ## Interaction with `SimilarityExpression`

@@ -12,7 +12,7 @@
 > below is now resolved:** `needs` shipped as `ActionDescriptor.RequiredAuthority` with the authority
 > lattice (#165); `touches` as `ActionDescriptor.TouchedResources` and `ActionFrame` with `AONT215`
 > frame soundness (#164); `PreconditionKind` and the permissive wildcard were removed outright in favour
-> of the typed `ActionPredicate` with explicit `IsOpaque` (#168); `Strategos.Contracts` carries nine
+> of the typed `ActionPredicate` with explicit `IsOpaque` (#168); `Bifrost.Contracts` carries nine
 > `extern dec` declarations (#170); retry safety is `ActionDescriptor.Idempotent` (#171). Read this for
 > *why* the program was scoped the way it was, not for the state of the code. The current reference is
 > `docs/src/content/docs/reference/action-calculus.md`.
@@ -24,7 +24,7 @@ The live plan, sequencing and issue map live in #172 — this file does not rest
 > **A note on the source canvas.** It spans four pages and three repositories. Pages 1, 2 and 4 are the
 > calculus, the consumption model and the exarchos reading. **Page 3 is a separate design review for
 > `lvlup-sw/timedat`** (a Convex/MCP closed-surface design) that shares the canvas. Read pages 1, 2 and 4
-> for anything Strategos.
+> for anything Bifrost.
 
 ---
 
@@ -51,21 +51,21 @@ for meta-level work, a declared "consumer kind" field, and a separate version-co
 
 ---
 
-## Grounding audit — Strategos as of 2026-08-22
+## Grounding audit — Bifrost as of 2026-08-22
 
 Everything below was read from source at `4e95874`, the tip of `main` on 2026-08-22 (the same read the
 same-day `docs/specs/2026-08-22-correctness-core.md` cites). It decays; re-verify before estimating from it.
 
 ### What already exists
 
-| Calculus element | In Strategos today | Where |
+| Calculus element | In Bifrost today | Where |
 |---|---|---|
 | `requires` | `ActionDescriptor.Preconditions` | `src/Bifrost.Ontology/Descriptors/ActionDescriptor.cs` |
 | `ensures` | `ActionDescriptor.Postconditions` | same |
 | `⊓` (choice) | abstention contract, released v2.10.0 | #152 |
 | `⁻¹` (edge) | fork/compensation DSL edge, released v2.10.0; lowered in #135 | #151 |
 | the workflow join | `ActionBindingType.Workflow` + `BoundWorkflowName` | `Descriptors/ActionBindingType.cs` |
-| contract substrate | TypeSpec, emitting JSON Schema + C# records | `src/Bifrost.Platform.Contracts/main.tsp`, `Strategos.Contracts.Codegen` |
+| contract substrate | TypeSpec, emitting JSON Schema + C# records | `src/Bifrost.Platform.Contracts/main.tsp`, `Bifrost.Contracts.Codegen` |
 | retry safety, first cut | `ActionDescriptor.IsReadOnly` | `Descriptors/ActionDescriptor.cs` |
 | the MCP projection's slot | `ToolAnnotations.IdempotentHint` | `src/Bifrost.Ontology.MCP/ToolAnnotations.cs` |
 
@@ -121,21 +121,21 @@ And `PreconditionKind` (`PropertyPredicate | LinkExists | Custom`) and `Postcond
 (`ModifiesProperty | CreatesLink | EmitsEvent`) are different vocabularies, so any implication check must
 first write down the correspondence between them. All of this is #168.
 
-**4. `Strategos.Contracts` has no decorators.**
+**4. `Bifrost.Contracts` has no decorators.**
 The package is already TypeSpec, but there is not one `extern dec` in it. It carries structure only, so
 every deontic fact — capability, relation, client exposure, confirm — has no way to be written in the
-contract. This is why the operation map itself cannot land in `Strategos.Contracts` today, and a polyglot
+contract. This is why the operation map itself cannot land in `Bifrost.Contracts` today, and a polyglot
 domain can share its terms and not its verbs. #170, paired with #163.
 
 ---
 
 ## The register
 
-Ten questions were raised across the review. The three that carry live Strategos work are marked.
+Ten questions were raised across the review. The three that carry live Bifrost work are marked.
 
 | # | Question | Standing | Prior art | What remains |
 |---|---|---|---|---|
-| 1 | Relation composition and transitivity | settled · audit | Zanzibar `tuple_to_userset` · OpenFGA · Cedar `in` | Consumer-side audit; not Strategos work |
+| 1 | Relation composition and transitivity | settled · audit | Zanzibar `tuple_to_userset` · OpenFGA · Cedar `in` | Consumer-side audit; not Bifrost work |
 | 2 | Capability lattice as a product of two orders | **open · bites now** | Denning's lattice · Granule's coeffect products | The second axis. See finding 1 above → #165 |
 | 3 | What a region is | settled | protobuf package · Cedar namespace · CODEOWNERS | Nothing. A region is a TypeSpec namespace |
 | 4 | Version compatibility relation | settled | Buf breaking rules · Confluent compat modes | Nothing new. It is `author`'s postcondition plus the authority-matrix diff |
@@ -187,7 +187,7 @@ coordination rule 6 asks that the shared IR be born speaking gate classes, fork 
 abstention unions. Those are `requires`, `∥`, `⁻¹` and `⊓`: three of four operators, already named.
 
 Its authority is an append-only log, so the inverse of any action is a fold that stops one event earlier.
-**`A⁻¹` is the cheapest operator there and the most expensive one here**, because Strategos's authority is
+**`A⁻¹` is the cheapest operator there and the most expensive one here**, because Bifrost's authority is
 state and its inverses must be authored where they cannot be derived. A shared IR that assumes derived
 inverses are cheap is assuming exarchos's substrate. #169 says so explicitly.
 

@@ -1,6 +1,6 @@
-# Strategos.Ontology.Npgsql
+# Bifrost.Ontology.Npgsql
 
-A PostgreSQL object-set provider for Strategos.Ontology, backed by pgvector. It runs ontology queries and traversals as SQL.
+A PostgreSQL object-set provider for Bifrost.Ontology, backed by pgvector. It runs ontology queries and traversals as SQL.
 
 The in-memory provider and this provider answer the same queries. Move from one to the other without a change to the query code.
 
@@ -12,7 +12,7 @@ The in-memory provider and this provider answer the same queries. Move from one 
 ## Installation
 
 ```bash
-dotnet add package LevelUp.Strategos.Ontology.Npgsql
+dotnet add package LevelUp.Bifrost.Ontology.Npgsql
 ```
 
 ## Register the provider
@@ -49,8 +49,8 @@ This provider sends every table name, endpoint column and index name through one
 
 ## Related packages
 
-- `LevelUp.Strategos.Ontology` — the descriptor model and the query surface.
-- `LevelUp.Strategos.Ontology.Embeddings` — an embedding provider for similarity search.
+- `LevelUp.Bifrost.Ontology` — the descriptor model and the query surface.
+- `LevelUp.Bifrost.Ontology.Embeddings` — an embedding provider for similarity search.
 
 
 ## Scoped ontology actions

@@ -42,9 +42,9 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
 1. **[RED]** Replace `_normalize_list` + `dbsf` with a thin wrapper that:
    - `from qdrant_client.hybrid.fusion import distribution_based_score_fusion`
    - `from qdrant_client.http.models import ScoredPoint`
-   - For each query: construct `list[list[ScoredPoint]]` (one ScoredPoint per `(doc_id, score)` — set required fields: `id`, `score`, `version=0`, `payload={}`); call the real fn; catch `ZeroDivisionError` per-list and emit the 0.5-convention fallback with inline comment citing the Strategos extension.
+   - For each query: construct `list[list[ScoredPoint]]` (one ScoredPoint per `(doc_id, score)` — set required fields: `id`, `score`, `version=0`, `payload={}`); call the real fn; catch `ZeroDivisionError` per-list and emit the 0.5-convention fallback with inline comment citing the Bifrost extension.
    - Add `--check` flag: when present, regenerate in-memory and `diff` against the committed `qdrant-dbsf-oracle.json` byte-for-byte; exit non-zero on mismatch.
-   - Remove the incorrect "we mirror np.std ddof=0" docstring; replace with "calls qdrant_client.hybrid.fusion.distribution_based_score_fusion directly; degenerate inputs get the documented Strategos 0.5-extension".
+   - Remove the incorrect "we mirror np.std ddof=0" docstring; replace with "calls qdrant_client.hybrid.fusion.distribution_based_score_fusion directly; degenerate inputs get the documented Bifrost 0.5-extension".
 
    Run `python3 -m pip install -r scripts/requirements.txt && python3 scripts/regenerate-dbsf-oracle.py --check`.
    **Expected failure:** "oracle mismatch: q1-2list-balanced, q4-outlier-heavy, q5-mixed-pos-neg, q6-large-skew differ from real-qdrant output" (proves the gap).
@@ -69,8 +69,8 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
 2. **[GREEN]** In `src/Bifrost.Ontology/Retrieval/RankFusion.DistributionBased.cs`:
    - Change `double sigma = Math.Sqrt(varSum / list.Count);` → `double sigma = Math.Sqrt(varSum / (list.Count - 1));` (Bessel correction; safe because `list.Count >= 2` at this point — the single-element branch returned earlier).
    - Remove the clamping: `double clamped = Math.Min(high, Math.Max(low, c.Score));` → `double normalized = (c.Score - low) / span;` (drop `clamped` local).
-   - **Keep** single-element 0.5-convention (line 99-104) — documented Strategos robustness extension.
-   - **Keep** zero-variance 0.5-convention (line 124-141) — documented Strategos robustness extension.
+   - **Keep** single-element 0.5-convention (line 99-104) — documented Bifrost robustness extension.
+   - **Keep** zero-variance 0.5-convention (line 124-141) — documented Bifrost robustness extension.
    - **Keep** `DocumentId` ordinal tie-break (line 171).
    - **Keep** `ZeroVarianceEpsilon = 1e-9` threshold and topK / weights validation unchanged (no behavior change for those).
 
@@ -78,7 +78,7 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
 
 3. **[REFACTOR]** Update XML doc-comments on the public `DistributionBased` method to reflect new behavior:
    - `<summary>`: "Per-list compute μ, σ (sample stdev, Bessel-corrected); normalize via `(score − (μ−3σ)) / 6σ`; multiply by per-list weight; sum across lists. Matches `qdrant_client.hybrid.fusion.distribution_based_score_fusion` (1.12.1) within 1e-9 on non-degenerate inputs."
-   - `<remarks>` list-items: rewrite the σ definition bullet to cite Bessel; **drop** the "outlier handling" / clamping bullet; **add** an "Output range" bullet noting normalized scores are not bounded to [0,1] (no clamping); **mark** the single-element and zero-variance bullets as "Strategos robustness extensions — qdrant raises `ZeroDivisionError` here".
+   - `<remarks>` list-items: rewrite the σ definition bullet to cite Bessel; **drop** the "outlier handling" / clamping bullet; **add** an "Output range" bullet noting normalized scores are not bounded to [0,1] (no clamping); **mark** the single-element and zero-variance bullets as "Bifrost robustness extensions — qdrant raises `ZeroDivisionError` here".
 
 **Files:**
 - `src/Bifrost.Ontology/Retrieval/RankFusion.DistributionBased.cs` (behavior + XML docs)
@@ -184,7 +184,7 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
    - Replace the "absorbs the minor float-ordering differences" sentence — the new oracle is qdrant's *literal output*; the 1e-9 tolerance now absorbs only C#↔Python floating-point reordering on identical algorithm.
 
 2. **[GREEN]** Update `docs/designs/2026-05-15-ontology-2-6-0-hybrid-retrieval.md`:
-   - Search for "parity", "DBSF", "Qdrant" in §6 and the success-criteria sections. Replace any unqualified "parity" claim with "parity ≤ 1e-9 on non-degenerate inputs; documented Strategos robustness extension (0.5-convention) for single-element and zero-variance lists where qdrant raises `ZeroDivisionError`".
+   - Search for "parity", "DBSF", "Qdrant" in §6 and the success-criteria sections. Replace any unqualified "parity" claim with "parity ≤ 1e-9 on non-degenerate inputs; documented Bifrost robustness extension (0.5-convention) for single-element and zero-variance lists where qdrant raises `ZeroDivisionError`".
    - Add a brief "2026-05-16 reconciliation" note pointing at issue #79 and this plan.
 
 3. **[GREEN]** Update `CHANGELOG.md`:

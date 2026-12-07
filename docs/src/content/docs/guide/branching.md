@@ -62,18 +62,30 @@ public enum ClaimType { Auto, Property, Health, Other }
 The `Branch` method accepts a selector function and multiple `when` clauses:
 
 ```csharp
-var workflow = Workflow<ClaimState>
-    .Create("process-claim")
-    .StartWith<AssessClaim>()
-    .Branch(state => state.ClaimType,
-        when: ClaimType.Auto, then: flow => flow
-            .Then<AutoClaimProcessor>(),
-        when: ClaimType.Property, then: flow => flow
-            .Then<PropertyInspection>()
-            .Then<PropertyClaimProcessor>(),
-        otherwise: flow => flow
-            .Then<ManualReview>())
-    .Finally<NotifyClaimant>();
+[Workflow("process-claim")]
+public static partial class ProcessClaimWorkflow
+{
+    public static StepPlan<ClaimState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<ClaimState, AssessClaim>(),
+            new Choose<ClaimState, ClaimType>
+            {
+                Select = state => state.ClaimType,
+                Cases = [
+                    new() { Value = ClaimType.Auto, Steps = [new RunStep<ClaimState, AutoClaimProcessor>()] },
+                    new() { Value = ClaimType.Property, Steps = [
+                        new RunStep<ClaimState, PropertyInspection>(),
+                        new RunStep<ClaimState, PropertyClaimProcessor>(),
+                    ] },
+                    new() { Steps = [new RunStep<ClaimState, ManualReview>()] },
+                ],
+            },
+            new RunStep<ClaimState, NotifyClaimant>(),
+        ],
+    };
+}
 ```
 
 The branch selector (`state => state.ClaimType`) extracts a value from state. Each `when` clause handles a specific case. The `otherwise` clause catches any unmatched values.
@@ -87,10 +99,15 @@ After the branch completes, execution automatically continues to `NotifyClaimant
 Match against discrete values like enums:
 
 ```csharp
-.Branch(state => state.ClaimType,
-    when: ClaimType.Auto, then: flow => flow.Then<AutoProcessor>(),
-    when: ClaimType.Property, then: flow => flow.Then<PropertyProcessor>(),
-    otherwise: flow => flow.Then<DefaultProcessor>())
+new Choose<ClaimState, ClaimType>
+{
+    Select = state => state.ClaimType,
+    Cases = [
+        new() { Value = ClaimType.Auto, Steps = [new RunStep<ClaimState, AutoProcessor>()] },
+        new() { Value = ClaimType.Property, Steps = [new RunStep<ClaimState, PropertyProcessor>()] },
+        new() { Steps = [new RunStep<ClaimState, DefaultProcessor>()] },
+    ],
+}
 ```
 
 ### Boolean Branching
@@ -98,12 +115,14 @@ Match against discrete values like enums:
 For simple true/false decisions, use the boolean form:
 
 ```csharp
-.Branch(state => state.Amount > 10000m,
-    whenTrue: flow => flow
-        .AwaitApproval<SeniorAdjuster>()
-        .Then<HighValueProcessor>(),
-    whenFalse: flow => flow
-        .Then<StandardProcessor>())
+new Choose<ClaimState, bool>
+{
+    Select = state => state.Amount > 10000m,
+    Cases = [
+        new() { Value = true, Steps = [new StepReview<ClaimState, SeniorAdjuster>(), new RunStep<ClaimState, HighValueProcessor>()] },
+        new() { Value = false, Steps = [new RunStep<ClaimState, StandardProcessor>()] },
+    ],
+}
 ```
 
 ### Multi-Condition Branching
@@ -111,13 +130,16 @@ For simple true/false decisions, use the boolean form:
 For complex routing, extract a category from state:
 
 ```csharp
-.Branch(state => ClassifyRisk(state),
-    when: RiskLevel.Low, then: flow => flow.Then<AutoApprove>(),
-    when: RiskLevel.Medium, then: flow => flow.Then<StandardReview>(),
-    when: RiskLevel.High, then: flow => flow
-        .Then<DetailedAnalysis>()
-        .AwaitApproval<RiskCommittee>(),
-    otherwise: flow => flow.Then<EscalateToManagement>())
+new Choose<ClaimState, RiskLevel>
+{
+    Select = state => ClassifyRisk(state),
+    Cases = [
+        new() { Value = RiskLevel.Low, Steps = [new RunStep<ClaimState, AutoApprove>()] },
+        new() { Value = RiskLevel.Medium, Steps = [new RunStep<ClaimState, StandardReview>()] },
+        new() { Value = RiskLevel.High, Steps = [new RunStep<ClaimState, DetailedAnalysis>(), new StepReview<ClaimState, RiskCommittee>()] },
+        new() { Steps = [new RunStep<ClaimState, EscalateToManagement>()] },
+    ],
+}
 
 private static RiskLevel ClassifyRisk(ClaimState state)
 {
@@ -132,11 +154,15 @@ private static RiskLevel ClassifyRisk(ClaimState state)
 Each branch can contain multiple steps:
 
 ```csharp
-.Branch(state => state.ClaimType,
-    when: ClaimType.Property, then: flow => flow
-        .Then<PropertyInspection>()
-        .Then<PropertyClaimProcessor>(),
-    // ...
+new Choice<ClaimState, ClaimType>
+{
+    Value = ClaimType.Property,
+    Steps =
+    [
+        new RunStep<ClaimState, PropertyInspection>(),
+        new RunStep<ClaimState, PropertyClaimProcessor>(),
+    ],
+}
 ```
 
 ## Step 3: Implement the Steps
