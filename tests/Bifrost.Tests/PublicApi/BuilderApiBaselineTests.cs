@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 
 using Bifrost.Builders;
 using Bifrost.Definitions;
+using Bifrost.Services;
 using Bifrost.Steps;
 using Bifrost.Tests.FixtureExport;
 
@@ -69,6 +70,33 @@ public sealed class BuilderApiBaselineTests
         typeof(ILoopForkJoinBuilder<>),
         typeof(IApprovalRejectionBuilder<>),
         typeof(IApprovalEscalationBuilder<>),
+    ];
+
+    private static readonly Type[] TrackedServiceWorkflowTypes =
+    [
+        typeof(IServiceWorkflow),
+        typeof(IServiceWorkflow<>),
+        typeof(IncludesWorkflowAttribute<>),
+        typeof(ServiceApprovalItem<>),
+        typeof(ServiceCallItem<,,>),
+        typeof(ServiceCallItem<>),
+        typeof(ServiceDispatchItem<,,>),
+        typeof(ServiceDispatchItem<>),
+        typeof(ServiceFlowArm<>),
+        typeof(ServiceFlowBranch<>),
+        typeof(ServiceFlowItem<>),
+        typeof(ServiceOutcomeTarget<>),
+        typeof(ServiceParallelItem<>),
+        typeof(ServicePlan<>),
+        typeof(ServicePlanCollection),
+        typeof(ServiceRepeatItem<>),
+        typeof(ServiceStepItem<>),
+        typeof(ServiceSwitchCase<>),
+        typeof(ServiceSwitchItem<>),
+        typeof(ServiceTerminalTarget<>),
+        typeof(ServiceWorkflow<>),
+        typeof(ServiceWorkflowAttribute),
+        typeof(VisitPolicy<>),
     ];
 
     /// <summary>All builder interfaces covered by the local analyzer gate.</summary>
@@ -383,6 +411,7 @@ public sealed class BuilderApiBaselineTests
             .ToArray();
 
         var expected = TrackedBuilderInterfaces
+            .Concat(TrackedServiceWorkflowTypes)
             .Select(static type => $"{type.Namespace}.{FormatUnboundGenericName(type)}")
             .Concat(
             [
