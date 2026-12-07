@@ -18,10 +18,10 @@ public abstract class StepPlanNode<TState> where TState : class, IWorkflowState
 {
     private protected StepPlanNode() { }
 
-    internal abstract void Apply(object builder, StepPlanCompiler<TState> compiler);
+    internal abstract void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler);
 
-    internal InvalidOperationException UnsupportedScope(object builder) =>
-        new($"{GetType().Name} is unavailable in the {builder.GetType().Name} path.");
+    internal InvalidOperationException UnsupportedScope(StepPlanPath<TState> path) =>
+        new($"{GetType().Name} is unavailable in the {path.Kind} path.");
 }
 
 /// <summary>Runs a registered workflow step.</summary>

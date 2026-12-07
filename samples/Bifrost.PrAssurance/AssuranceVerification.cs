@@ -25,6 +25,8 @@ internal static partial class AssuranceVerification
 
     internal static async Task RunAsync(CompiledService compiled, string adminConnection)
     {
+        Require(compiled.Digest == "3110317db2b72ba21fe6a403293fa39c158c3b12425bd93b4b3e8309ce9573aa",
+            "Changing host bindings or observability must preserve the published PR Assurance graph digest.");
         var name = $"strategos_assurance_{Guid.NewGuid():N}";
         var scratch = Path.Combine(Path.GetTempPath(), name);
         await using var admin = new NpgsqlConnection(adminConnection);
@@ -65,6 +67,8 @@ internal static partial class AssuranceVerification
         await using var host = await AssuranceHost.StartAsync(database, compiled, AssuranceRole.Coordinator | AssuranceRole.Dispatcher,
             controls, poolCapacity: 1, runner, evidence, limits, migrate: true,
             publication: AdvisoryPublisher.Protection(publisher, Repository), cancellationToken: ct).ConfigureAwait(false);
+        VerifyOntology(host.Services);
+        await AssuranceHostParity.VerifyAsync(compiled, database, runner, evidence, limits, ct).ConfigureAwait(false);
         var supervisor = host.Services.GetRequiredService<AttemptSupervisor>();
         runner.Supervisor = supervisor;
         var ingress = host.Services.GetRequiredService<AssuranceIngress>();
@@ -78,6 +82,7 @@ internal static partial class AssuranceVerification
         Require(first.Receipt?.FirstInvocation is not null && first.Receipt == identical.Receipt, "Ingress redelivery created another invocation.");
 
         var reads = host.StateReader();
+        await using var reviewViewer = await ViewerProof.OpenAsync(database, first.Snapshot, ct, AssuranceDefinition.Flow);
         var olderClaim = await ClaimAsync(first.Receipt!.FirstInvocation!.Value, "first admission").ConfigureAwait(false);
         var ambiguous = await supervisor.AdvanceAsync(olderClaim, ct).ConfigureAwait(false);
         Require(ambiguous.Disposition == SupervisorDisposition.Waiting && ambiguous.LaunchId.HasValue,
@@ -86,6 +91,8 @@ internal static partial class AssuranceVerification
         Require(recovered.Disposition == SupervisorDisposition.Committed && recovered.LaunchId == ambiguous.LaunchId && runner.Starts == 1,
             "Replaying an uncertain launch did not recover one isolated worker.");
         await WaitForAsync(() => EvidenceAsync(reads, first.Snapshot, ct), "first committed evidence", ct).ConfigureAwait(false);
+
+        await reviewViewer.VerifyReviewAsync(ambiguous.LaunchId!.Value, ct);
 
         var other = new AssuranceAuthority("other-team", Installation, [Repository], [AssuranceIngress.Grant]);
         var blocker = await ingress.AcceptAsync(other, firstEvent with { Pull = 43 }, ct).ConfigureAwait(false);

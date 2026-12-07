@@ -57,11 +57,12 @@ internal sealed partial class DeclarationInterpreter
                 definition = this.LowerRouteDispatch(definition, settings, state);
                 break;
             case NodeKind.End when this.HasType(node.Property.Type, "End`2"):
-                var schema = this.ConstructorArg<string>(node.Creation, 0);
+                var contract = this.TerminalContract(node.Creation);
+                var schema = this.ConstructorArg<string>(contract, 0);
                 definition = definition with
                 {
                     Emit = new(this.RouteFunction(settings["Emit"], schema, state, TerminalEmission.ReceiptSchema),
-                        this.ConstructorArg<int>(node.Creation, 1)),
+                        this.ConstructorArg<int>(contract, 1)),
                 };
                 break;
         }
@@ -74,6 +75,32 @@ internal sealed partial class DeclarationInterpreter
             Diagnostic = Optional("Diagnostic") is { } diagnostic ? this.Value<string>(diagnostic) : null,
             Compensation = Optional("Compensation") is { } compensation ? this.RouteCompensation(compensation, state) : null,
         };
+    }
+
+    private IObjectCreationOperation TerminalContract(IObjectCreationOperation end)
+    {
+        if (end.Arguments.Length == 2)
+        {
+            return end;
+        }
+
+        var value = end.Arguments.Single().Value;
+        if (value is IObjectCreationOperation literal)
+        {
+            return literal;
+        }
+
+        if (value is IPropertyReferenceOperation { Instance: null } reference)
+        {
+            if (reference.Property.ContainingType.StaticConstructors.Any(ctor => !ctor.IsImplicitlyDeclared))
+            {
+                throw Invalid(reference.Property, "Declare the message contract in its initializer; a static constructor may replace it.");
+            }
+
+            return this.Initializer(reference.Property, isStatic: true);
+        }
+
+        throw Unsupported(value, "Supply a message contract literal or a static get-only contract property.");
     }
 
     private NodeDefinition LowerRouteDispatch(NodeDefinition definition, Dictionary<string, IOperation> settings, string state)

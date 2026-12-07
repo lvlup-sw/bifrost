@@ -2,187 +2,245 @@ namespace Strategos.Steps.Declarations;
 
 public sealed partial class InlineStep<TState>
 {
-    internal override void Apply(object builder, StepPlanCompiler<TState> compiler)
+    internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
     {
-        if (builder is not IWorkflowBuilder<TState> main)
+        if (path.Kind != StepPathKind.Workflow)
         {
-            throw UnsupportedScope(builder);
+            throw UnsupportedScope(path);
         }
 
-        main.Then(Name, Run);
+        compiler.Graph.Append(StepDefinition.CreateFromLambda(Name, Run));
     }
 }
 
 public sealed partial class Repeat<TState>
 {
-    internal override void Apply(object builder, StepPlanCompiler<TState> compiler)
+    internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
     {
+        if (path.Kind is not (StepPathKind.Workflow or StepPathKind.Loop))
+        {
+            throw UnsupportedScope(path);
+        }
+
         if (Body.IsDefault)
         {
             throw new InvalidOperationException("Supply a loop body.");
         }
 
-        void BuildBody(ILoopBuilder<TState> path) => compiler.Path(Body, path);
-
-        switch (builder)
+        ArgumentNullException.ThrowIfNull(Until);
+        ArgumentNullException.ThrowIfNull(Name);
+        ArgumentOutOfRangeException.ThrowIfLessThan(MaxIterations, 1);
+        var main = path.Kind == StepPathKind.Workflow;
+        if (main)
         {
-            case IWorkflowBuilder<TState> main:
-                main.RepeatUntil(Until, Name, BuildBody, MaxIterations);
-                break;
-            case ILoopBuilder<TState> loop:
-                loop.RepeatUntil(Until, Name, BuildBody, MaxIterations);
-                break;
-            default:
-                throw UnsupportedScope(builder);
+            WorkflowConditionRegistry.Register($"{compiler.WorkflowName}-{Name}", Until);
+        }
+
+        var body = compiler.Path(Body, StepPathKind.Loop);
+        var from = main ? compiler.Graph.Last!.StepId : path.Steps.LastOrDefault()?.StepId ?? path.LoopId!;
+        var loop = LoopDefinition.CreateWithBoundBody(Name, from, MaxIterations, body.Steps);
+        if (main)
+        {
+            compiler.Graph.Loop(loop, body.Loops, body.Forks);
+        }
+        else
+        {
+            path.Steps.AddRange(loop.BodySteps);
+            path.Loops.Add(loop);
+            path.Loops.AddRange(body.Loops);
+            path.Forks.AddRange(body.Forks);
         }
     }
 }
 
 public sealed partial class Choose<TState, TValue>
 {
-    internal override void Apply(object builder, StepPlanCompiler<TState> compiler)
+    internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
     {
+        if (path.Kind is not (StepPathKind.Workflow or StepPathKind.Loop))
+        {
+            throw UnsupportedScope(path);
+        }
+
         if (Cases.IsDefault)
         {
             throw new InvalidOperationException("Supply the ordered branch cases.");
         }
 
-        var cases = Cases.Select(choice =>
+        ArgumentNullException.ThrowIfNull(Select);
+        if (Cases.Length == 0)
+        {
+            throw new ArgumentException("At least one branch case is required.");
+        }
+
+        var paths = new List<BranchPathDefinition>();
+        foreach (var choice in Cases)
         {
             if (choice is null || choice.Steps.IsDefault)
             {
                 throw new InvalidOperationException("Supply a path for every branch case.");
             }
 
-            void BuildCase(IBranchBuilder<TState> path) => compiler.Path(choice.Steps, path);
-            return choice.HasValue ? BranchCase<TState, TValue>.When(choice.Value!, BuildCase)
-                : BranchCase<TState, TValue>.Otherwise(BuildCase);
-        }).ToArray();
+            var branch = compiler.Path(choice.Steps, StepPathKind.Branch);
+            if (path.Kind == StepPathKind.Loop)
+            {
+                foreach (var step in branch.Steps)
+                {
+                    path.AddStep(step);
+                }
+            }
+            else
+            {
+                var description = choice.HasValue ? $"When {choice.Value}" : "Otherwise";
+                paths.Add(BranchPathDefinition.Create(description, branch.Steps, branch.IsTerminal, branch.Reviews.LastOrDefault()));
+            }
+        }
 
-        switch (builder)
+        if (path.Kind == StepPathKind.Workflow)
         {
-            case IWorkflowBuilder<TState> main:
-                main.Branch(Select, cases);
-                break;
-            case ILoopBuilder<TState> loop:
-                loop.Branch(Select, cases);
-                break;
-            default:
-                throw UnsupportedScope(builder);
+            compiler.Graph.Branch(paths);
         }
     }
 }
 
 public sealed partial class ParallelPaths<TState, TJoin>
 {
-    internal override void Apply(object builder, StepPlanCompiler<TState> compiler)
+    // The loop graph anchors a fork to the last occurrence collected from its arms.
+    internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
     {
+        if (path.Kind is not (StepPathKind.Workflow or StepPathKind.Loop))
+        {
+            throw UnsupportedScope(path);
+        }
+
         if (Paths.IsDefault || Paths.Any(arm => arm.IsDefault))
         {
             throw new InvalidOperationException("Supply each fork arm as an ordered path.");
         }
 
-        var paths = Paths.Select(steps => new Action<IForkPathBuilder<TState>>(path => compiler.Path(steps, path))).ToArray();
-        switch (builder)
+        if (Paths.Length < 2)
         {
-            case IWorkflowBuilder<TState> main:
-                var fork = main.Fork(paths);
-                if (Options is null)
+            throw new ArgumentException("Fork must have at least two paths.");
+        }
+
+        var arms = new List<ForkPathDefinition>();
+        foreach (var nodes in Paths)
+        {
+            var arm = compiler.Path(nodes, StepPathKind.ForkArm);
+            var definition = ForkPathDefinition.Create(arms.Count, arm.Steps, arm.Failure);
+            arms.Add(definition);
+            if (path.Kind == StepPathKind.Workflow)
+            {
+                compiler.Graph.ForkArm(definition);
+            }
+            else
+            {
+                foreach (var step in arm.Steps)
                 {
-                    fork.Join<TJoin>();
-                }
-                else
-                {
-                    fork.Join<TJoin>(options => Options.Apply(options, compiler));
+                    path.AddStep(step);
                 }
 
-                break;
-            case ILoopBuilder<TState> loop:
-                var loopFork = loop.Fork(paths);
-                if (Options is null)
+                if (arm.Failure is { } handler)
                 {
-                    loopFork.Join<TJoin>();
+                    foreach (var step in handler.Steps)
+                    {
+                        path.AddStep(step);
+                    }
                 }
-                else
-                {
-                    loopFork.Join<TJoin>(options => Options.Apply(options, compiler));
-                }
+            }
+        }
 
-                break;
-            default:
-                throw UnsupportedScope(builder);
+        var join = StepDefinition.Create(typeof(TJoin));
+        join = Options?.Apply(join, compiler) ?? join;
+        if (path.Kind == StepPathKind.Workflow)
+        {
+            compiler.Graph.Join(ForkPointDefinition.Create(compiler.Graph.Last!.StepId, arms, join.StepId), join);
+        }
+        else
+        {
+            path.Forks.Add(ForkPointDefinition.Create(path.Steps[^1].StepId, arms, join.StepId));
+            path.AddStep(join);
         }
     }
 }
 
 public sealed partial class OnFailure<TState>
 {
-    internal override void Apply(object builder, StepPlanCompiler<TState> compiler)
+    internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
     {
+        if (path.Kind is not (StepPathKind.Workflow or StepPathKind.ForkArm))
+        {
+            throw UnsupportedScope(path);
+        }
+
         if (Steps.IsDefault)
         {
             throw new InvalidOperationException("Supply the failure handler path.");
         }
 
-        void BuildFailure(IFailureBuilder<TState> path) => compiler.Path(Steps, path);
-        switch (builder)
+        var main = path.Kind == StepPathKind.Workflow;
+        if (main && compiler.Graph.HasFailure)
         {
-            case IWorkflowBuilder<TState> main:
-                main.OnFailure(BuildFailure);
-                break;
-            case IForkPathBuilder<TState> arm:
-                arm.OnFailure(BuildFailure);
-                break;
-            default:
-                throw UnsupportedScope(builder);
+            throw new InvalidOperationException("OnFailure has already been called for this workflow.");
+        }
+
+        var handler = compiler.Path(Steps, StepPathKind.Failure);
+        var scope = main ? FailureHandlerScope.Workflow : FailureHandlerScope.ForkPath;
+        var definition = FailureHandlerDefinition.Create(scope, handler.Steps, handler.IsTerminal);
+        if (main)
+        {
+            compiler.Graph.Failure(definition);
+        }
+        else
+        {
+            path.Failure = definition;
         }
     }
 }
 
 public sealed partial class Complete<TState>
 {
-    internal override void Apply(object builder, StepPlanCompiler<TState> compiler)
+    internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
     {
-        switch (builder)
+        if (path.Kind is not (StepPathKind.Branch or StepPathKind.Failure or StepPathKind.Rejection or StepPathKind.Escalation))
         {
-            case IBranchBuilder<TState> branch:
-                branch.Complete();
-                break;
-            case IFailureBuilder<TState> failure:
-                failure.Complete();
-                break;
-            case IApprovalRejectionBuilder<TState> rejection:
-                rejection.Complete();
-                break;
-            case IApprovalEscalationBuilder<TState> timeout:
-                timeout.Complete();
-                break;
-            default:
-                throw UnsupportedScope(builder);
+            throw UnsupportedScope(path);
         }
+
+        if (path.Rejoins)
+        {
+            throw new InvalidOperationException("A branch path cannot both complete and rejoin.");
+        }
+
+        path.IsTerminal = true;
     }
 }
 
 public sealed partial class Rejoin<TState>
 {
-    internal override void Apply(object builder, StepPlanCompiler<TState> compiler)
+    internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
     {
-        if (builder is not IBranchBuilder<TState> branch)
+        if (path.Kind != StepPathKind.Branch)
         {
-            throw UnsupportedScope(builder);
+            throw UnsupportedScope(path);
         }
 
-        branch.RejoinMainFlow();
+        if (path.IsTerminal)
+        {
+            throw new InvalidOperationException("A branch path cannot both complete and rejoin.");
+        }
+
+        path.Rejoins = true;
     }
 }
 
 public sealed partial class DiagnosticFork<TState>
 {
-    internal override void Apply(object builder, StepPlanCompiler<TState> compiler)
+    internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
     {
-        if (builder is not IWorkflowBuilder<TState> main)
+        if (path.Kind != StepPathKind.Workflow)
         {
-            throw UnsupportedScope(builder);
+            throw UnsupportedScope(path);
         }
 
         if (Anchors.IsDefaultOrEmpty || Triggers.IsDefaultOrEmpty || Triggers.Any(trigger => trigger is null || trigger.Evidence.IsDefaultOrEmpty))
@@ -190,17 +248,12 @@ public sealed partial class DiagnosticFork<TState>
             throw new InvalidOperationException("A diagnostic fork requires an anchor and a permitted trigger with evidence.");
         }
 
-        main.AllowDiagnosticFork(fork =>
+        if (Triggers.DistinctBy(trigger => trigger.Trigger).Count() != Triggers.Length)
         {
-            var triggers = fork.Anchor(Anchors[0], Anchors[1..].ToArray());
-            var first = Triggers[0];
-            var closure = triggers.PermitTrigger(first.Trigger, first.Evidence[0], first.Evidence[1..].ToArray());
-            foreach (var trigger in Triggers.Skip(1))
-            {
-                closure.PermitTrigger(trigger.Trigger, trigger.Evidence[0], trigger.Evidence[1..].ToArray());
-            }
+            throw new InvalidOperationException("Declare each diagnostic fork trigger at most once.");
+        }
 
-            return closure.WithCompensationSeed(CompensationSeed).MaxForks(MaxForks);
-        });
+        var permitted = Triggers.Select(trigger => PermittedForkTriggerDefinition.Create(trigger.Trigger, trigger.Evidence)).ToArray();
+        compiler.Graph.Diagnostic(DiagnosticForkDefinition.Create(Anchors, permitted, CompensationSeed, MaxForks));
     }
 }

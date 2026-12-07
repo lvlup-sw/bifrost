@@ -218,10 +218,12 @@ internal sealed class OntologyActionCatalog
                         continue;
                     }
 
+                    var objectModel = configureLambda.SyntaxTree == semanticModel.SyntaxTree
+                        ? semanticModel : compilation.GetSemanticModel(configureLambda.SyntaxTree);
                     var objectClosureFailure = GetLambdaBuilderClosureFailure(
                         configureLambda,
                         objectParameter,
-                        semanticModel,
+                        objectModel,
                         "object configuration",
                         cancellationToken);
 
@@ -231,13 +233,13 @@ internal sealed class OntologyActionCatalog
                         if (!IsActionRoot(
                             actionInvocation,
                             objectParameter,
-                            semanticModel,
+                            objectModel,
                             cancellationToken)
                             || !ActionCompositionAnalyzer.TryParseWorkflowFluentAction(
                                 actionInvocation,
                                 domainName,
                                 objectTypeName,
-                                semanticModel,
+                                objectModel,
                                 cancellationToken,
                                 out var parsed))
                         {
@@ -254,7 +256,7 @@ internal sealed class OntologyActionCatalog
                                 : null)));
                         InventoryFluentBindings(
                             actionInvocation,
-                            semanticModel,
+                            objectModel,
                             cancellationToken,
                             inventoriedBindings);
                     }
@@ -1158,7 +1160,12 @@ internal sealed class OntologyActionCatalog
             ?.Syntax is ArgumentSyntax configureArgument
                 ? configureArgument.Expression
                 : null;
-        configureLambda = (Unwrap(lambdaExpression) as LambdaExpressionSyntax)!;
+        configureLambda = (Unwrap(lambdaExpression) as LambdaExpressionSyntax
+            ?? ResolveObjectProperty(lambdaExpression, semanticModel, cancellationToken))!;
+        if (configureLambda is not null && configureLambda.SyntaxTree != semanticModel.SyntaxTree)
+        {
+            semanticModel = semanticModel.Compilation.GetSemanticModel(configureLambda.SyntaxTree);
+        }
         var parameterSyntax = configureLambda switch
         {
             SimpleLambdaExpressionSyntax simple => simple.Parameter,
@@ -1171,6 +1178,31 @@ internal sealed class OntologyActionCatalog
             ? null!
             : (semanticModel.GetDeclaredSymbol(parameterSyntax, cancellationToken) as IParameterSymbol)!;
         return configureLambda is not null && objectParameter is not null;
+    }
+
+    // Only a get-only property initialized once with the native builder lambda is
+    // evidence of a statically known contract. Runtime-composed declarations can
+    // still build the graph but cannot establish a compile-time action proof.
+    internal static LambdaExpressionSyntax? ResolveObjectProperty(
+        ExpressionSyntax? expression, SemanticModel model, CancellationToken cancellationToken)
+    {
+        if (expression is not MemberAccessExpressionSyntax member
+            || model.GetSymbolInfo(member, cancellationToken).Symbol is not IPropertySymbol { Name: "Configure" } configure
+            || configure.ContainingType.OriginalDefinition.ToDisplayString() != "Strategos.Ontology.Builder.ObjectType<T>"
+            || configure.ContainingAssembly.Name != "Strategos.Ontology"
+            || model.GetSymbolInfo(member.Expression, cancellationToken).Symbol is not IPropertySymbol
+                { IsStatic: true, SetMethod: null } declaration
+            || declaration.ContainingType.StaticConstructors.Any(ctor => !ctor.IsImplicitlyDeclared)
+            || declaration.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken)
+                is not PropertyDeclarationSyntax property)
+        {
+            return null;
+        }
+
+        var value = property.Initializer?.Value ?? property.ExpressionBody?.Expression;
+        return value is BaseObjectCreationExpressionSyntax { ArgumentList.Arguments.Count: 1 } creation
+            ? creation.ArgumentList.Arguments[0].Expression as LambdaExpressionSyntax
+            : null;
     }
 
     private static bool IsActionRoot(

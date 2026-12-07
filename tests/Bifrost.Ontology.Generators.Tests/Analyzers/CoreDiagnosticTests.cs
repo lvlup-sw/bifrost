@@ -5,6 +5,31 @@ namespace Strategos.Ontology.Generators.Tests.Analyzers;
 public class CoreDiagnosticTests
 {
     [Test]
+    [Arguments(true, 0)]
+    [Arguments(false, 1)]
+    public async Task NamedObjectDeclarationChecksTheDeclaredKey(bool hasKey, int expectedErrors)
+    {
+        var source = $$"""
+            using Strategos.Ontology;
+            using Strategos.Ontology.Builder;
+
+            public record CaseUpdate(System.Guid Id, string Digest);
+            public class Sample : DomainOntology
+            {
+                public override string DomainName => "assurance";
+                public static ObjectType<CaseUpdate> Update { get; } = new(type =>
+                {
+                    {{(hasKey ? "type.Key(x => x.Id);" : "")}}
+                    type.Property(x => x.Digest);
+                });
+                protected override void Define(IOntologyBuilder builder) => builder.Object(Update.Configure);
+            }
+            """;
+        var errors = await AnalyzerTestHelper.GetDiagnosticsWithIdAsync(source, OntologyDiagnosticIds.MissingKey);
+        await Assert.That(errors.Length).IsEqualTo(expectedErrors);
+    }
+
+    [Test]
     public async Task AONT001_MissingKey_ReportsError()
     {
         var source = @"

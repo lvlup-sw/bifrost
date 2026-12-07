@@ -33,6 +33,23 @@ if (args is ["--check-definition"])
     return 0;
 }
 
+if (args is ["--viewer-demo"])
+{
+    await AssuranceVerification.DemoAsync(AssuranceDefinition.CheckDefinition(), Required("STRATEGOS_ASSURANCE_POSTGRES"),
+        Authority(AssuranceIngress.Grant), Required("STRATEGOS_ASSURANCE_REPOSITORY"));
+    return 0;
+}
+
+if (args is ["--viewer"])
+{
+    var viewer = new AssuranceViewer(Required("STRATEGOS_ASSURANCE_TENANT"),
+        long.Parse(Required("STRATEGOS_ASSURANCE_INSTALLATION"), CultureInfo.InvariantCulture),
+        Required("STRATEGOS_ASSURANCE_REPOSITORY"), Required("STRATEGOS_ASSURANCE_VIEWER_PASSWORD"));
+    await viewer.RunAsync(Required("STRATEGOS_ASSURANCE_POSTGRES"), AssuranceDefinition.CheckDefinition(),
+        int.Parse(Environment.GetEnvironmentVariable("STRATEGOS_ASSURANCE_VIEWER_PORT") ?? "5088", CultureInfo.InvariantCulture));
+    return 0;
+}
+
 if (args is ["--verify"])
 {
     await AssuranceVerification.RunAsync(AssuranceDefinition.CheckDefinition(), Required("STRATEGOS_ALLOCATION_TEST_CONN"));
@@ -43,7 +60,7 @@ if (args is not (["--migrate" or "--coordinator" or "--dispatcher" or "--ingress
     ["--ingest" or "--publish" or "--repair" or "--repair-status", _] or
     ["--decide-repair", _, _, _, "approve" or "reject"]))
 {
-    Console.Error.WriteLine("Usage: --check-definition | --verify | --migrate | --coordinator | --ingress | --ingest EVENT.json | --dispatcher | --publish SNAPSHOT.json | --worker ASSIGNMENT.json | --repair SNAPSHOT.json | --repair-status SNAPSHOT.json | --decide-repair SNAPSHOT.json CURSOR_ID DECISION_ID approve|reject");
+    Console.Error.WriteLine("Usage: --check-definition | --verify | --viewer | --viewer-demo | --migrate | --coordinator | --ingress | --ingest EVENT.json | --dispatcher | --publish SNAPSHOT.json | --worker ASSIGNMENT.json | --repair SNAPSHOT.json | --repair-status SNAPSHOT.json | --decide-repair SNAPSHOT.json CURSOR_ID DECISION_ID approve|reject");
     return 2;
 }
 

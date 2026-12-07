@@ -141,20 +141,9 @@ internal sealed class LoopBuilder<TState> : ILoopBuilder<TState>
 
         var fromStepId = _steps.Count > 0 ? _steps[^1].StepId : _loopId;
 
-        var nestedLoop = LoopDefinition.Create(loopName, fromStepId, maxIterations, nestedBuilder.Steps);
-
-        var actualNestedLoopId = nestedLoop.LoopId;
-        var updatedNestedSteps = nestedBuilder.Steps
-            .Select(step => step with { ParentLoopId = actualNestedLoopId })
-            .ToList();
-
-        foreach (var step in updatedNestedSteps)
-        {
-            _steps.Add(step);
-        }
-
-        var correctedNestedLoop = nestedLoop with { BodySteps = updatedNestedSteps };
-        _nestedLoops.Add(correctedNestedLoop);
+        var nestedLoop = LoopDefinition.CreateWithBoundBody(loopName, fromStepId, maxIterations, nestedBuilder.Steps);
+        _steps.AddRange(nestedLoop.BodySteps);
+        _nestedLoops.Add(nestedLoop);
 
         foreach (var deepNestedLoop in nestedBuilder.NestedLoops)
         {

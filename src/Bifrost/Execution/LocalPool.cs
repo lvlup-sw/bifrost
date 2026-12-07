@@ -37,6 +37,10 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     internal bool HasHistory => this.history is not null;
 
+    internal bool HasTerminalTransitions => this.history is not null || this.Observer is not null;
+
+    internal TimeProvider Clock => clock;
+
     internal RelaxedDispatchTopology? Topology => topology;
 
     // Long deadlines may exceed a single platform timer's range.
@@ -177,11 +181,29 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             }
 
             var timestamp = clock.GetTimestamp();
-            var elapsed = ((Int128)timestamp - this.clockOrigin) * 1_000_000 / clock.TimestampFrequency;
-            long admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
+            long admittedAt = 0;
+            if (ordering != PoolOrdering.FirstInFirstOut)
+            {
+                long frequency = clock.TimestampFrequency;
+                long delta = timestamp - this.clockOrigin;
+                if (frequency == 1_000_000_000L && delta >= 0)
+                {
+                    admittedAt = delta / 1_000L;
+                }
+                else if (frequency == 10_000_000L && delta >= 0)
+                {
+                    admittedAt = delta / 10L;
+                }
+                else
+                {
+                    var elapsed = ((Int128)timestamp - this.clockOrigin) * 1_000_000 / frequency;
+                    admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
+                }
+            }
+
             long sequence = checked(++this.admissionSequence);
             var rank = ordering == PoolOrdering.FirstInFirstOut ? new DispatchRank(0, sequence) : DispatchRank.Create(admittedAt, sequence, request.Class, limits.InteractiveBoost, limits.BatchPenalty);
-            var attempt = new TypedAttempt<TRequest, TResult>(this, tenant, key, rank, request, handler, clock, timestamp, cancellationToken)
+            var attempt = new TypedAttempt<TRequest, TResult>(this, tenant, key, rank, request, handler, timestamp, cancellationToken)
             {
                 Dependency = dependencies.GetValueOrDefault(job),
             };
@@ -192,12 +214,13 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
             if (this.Observer is { } observer)
             {
-                attempt.Notice = new(now, request.Tenant, job, request.InvocationId, attempt.WorkId,
+                var notice = new LocalWorkNotification(now, request.Tenant, job, request.InvocationId, attempt.WorkId,
                     LocalAdmissionOutcome.Accepted, LocalWorkState.Pending, payload.Value)
                 {
                     PayloadCaptureFailed = payload.Failed,
                 };
-                observer.Record(attempt.Notice);
+                attempt.Observed = new(notice);
+                observer.Record(notice);
             }
 
             this.history?.Admit(attempt.WorkId, job, request, rank.AdmissionSequence, now, lineage);
@@ -207,9 +230,15 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             ExecutionTelemetry.ChangePending(1);
             this.UpdateTurn(tenant, key);
             this.queuedStops?.Add(attempt.WorkId, attempt.CancelIfQueued);
-            attempt.CallerRelay = this.RentCallerRelay(cancellationToken, sequence);
+            var relay = this.RentCallerRelay(cancellationToken, sequence);
+            attempt.CallerRelay = relay;
             attempt.Watch(cancellationToken);
             this.SelectWork();
+            if (relay is not null && relay.IsCallerCancelled)
+            {
+                this.CancelQueued(tenant, key, attempt);
+            }
+
             return new(LocalAdmissionOutcome.Accepted, attempt.Ticket);
         }
 
@@ -581,6 +610,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         None,
         Ordered,
         Concurrent,
+        Any,
     }
 
     private readonly record struct OrderedTurn(TenantQueue Tenant, KeyQueue Key, QueuedAttempt Attempt);
@@ -623,13 +653,14 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             ++key.Active;
             ExecutionTelemetry.ChangeActive(1);
 
+            key.PromoteForDispatch();
             if (key.Concurrent is { } concurrent)
             {
                 var lane = concurrent.Reserve();
                 var queue = lane.Queue;
                 this.UpdateTurn(tenant, key);
                 lane.Dependency?.Acquire();
-                if (handoff == Handoff.Concurrent && next is null)
+                if (handoff is Handoff.Concurrent or Handoff.Any && next is null && ordered is null)
                 {
                     next = new(tenant, key, lane, queue);
                 }
@@ -646,7 +677,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             this.CommitStart(tenant, key, attempt);
             attempt.Dependency?.Acquire();
             this.Transition(attempt, LocalWorkState.Running);
-            if (handoff == Handoff.Ordered && ordered is null)
+            if (handoff is Handoff.Ordered or Handoff.Any && ordered is null && next is null)
                 ordered = new(tenant, key, attempt);
             else
                 _ = Task.Run(() => this.RunAsync(tenant, key, attempt));
@@ -668,20 +699,21 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     private async Task RunAsync(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt)
     {
+        var abort = this.abortSignal.Token;
         int handoffs = 0;
         while (true)
         {
-            OrderedTurn? next;
+            OrderedTurn? nextOrdered;
+            DequeueTurn? nextConcurrent;
             bool completed = false;
             try
             {
-                await attempt.RunAsync(this.abortSignal.Token, this.history is null && this.Observer is null ? null : state =>
+                var run = attempt.RunAsync(abort);
+                if (!run.IsCompletedSuccessfully)
                 {
-                    using (this.EnterPool())
-                    {
-                        this.Transition(attempt, state);
-                    }
-                }).ConfigureAwait(false);
+                    await run.ConfigureAwait(false);
+                }
+
                 completed = true;
             }
             finally
@@ -689,12 +721,20 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 using (this.EnterPool())
                 {
                     bool canHandoff = completed && handoffs < MaximumOrderedHandoffs &&
-                        ordering == PoolOrdering.TenantRotation && limits.FairnessKey is not null;
-                    this.ReleaseSlot(tenant, key, attempt.Dependency, canHandoff ? Handoff.Ordered : Handoff.None, out next);
+                        ordering is PoolOrdering.TenantRotation or PoolOrdering.TenantRotationRelaxedPriority &&
+                        (limits.FairnessKey is not null || ordering == PoolOrdering.TenantRotationRelaxedPriority);
+                    var mode = !canHandoff ? Handoff.None : this.workerReuse is not null ? Handoff.Any : Handoff.Ordered;
+                    nextConcurrent = this.ReleaseSlot(tenant, key, attempt.Dependency, mode, out nextOrdered);
                 }
             }
 
-            if (next is not { } turn) return;
+            if (nextConcurrent is { } concurrentTurn)
+            {
+                await this.DequeueAndRunAsync(concurrentTurn.Tenant, concurrentTurn.Key, concurrentTurn.Lane, concurrentTurn.Queue).ConfigureAwait(false);
+                return;
+            }
+
+            if (nextOrdered is not { } turn) return;
             (tenant, key, attempt) = turn;
             ++handoffs;
         }
@@ -770,17 +810,32 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     private void Transition(QueuedAttempt attempt, LocalWorkState state)
     {
-        if (this.history is null && attempt.Notice is null)
+        var observed = attempt.Observed;
+        if (this.history is null && observed is null)
         {
             return;
         }
 
         var now = clock.GetUtcNow();
         this.history?.Transition(attempt.WorkId, state, now);
-        if (attempt.Notice is { } notice)
+        if (observed is not null)
         {
-            this.Observer!.Record(notice with { At = now, State = state, AttemptCount = attempt.AttemptCount,
-                Duration = attempt.Duration, FailureType = attempt.FailureType });
+            this.Observer!.Record(observed.Notice with
+            {
+                At = now,
+                State = state,
+                AttemptCount = attempt.AttemptCount,
+                Duration = observed.Duration,
+                FailureType = observed.FailureType,
+            });
+        }
+    }
+
+    private void RecordTerminalTransition(QueuedAttempt attempt, LocalWorkState state)
+    {
+        using (this.EnterPool())
+        {
+            this.Transition(attempt, state);
         }
     }
 
@@ -870,6 +925,31 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         internal int Count => this.Concurrent?.Count ?? this.Ordered!.Count;
 
+        internal void PromoteForDispatch()
+        {
+            if (this.growing is null) return;
+            var ordered = this.Ordered!;
+            int stripeCount = this.shallowTopology!.StripeCount;
+            if (ordered.Count <= stripeCount)
+            {
+                this.growing = null;
+                this.copiedStripes = 0;
+                return;
+            }
+
+            if (this.copiedStripes >= stripeCount / 2)
+            {
+                while (this.copiedStripes < stripeCount)
+                {
+                    ordered.CopyStripeTo(this.copiedStripes++, this.growing);
+                }
+
+                this.Concurrent = this.growing;
+                this.Ordered = null;
+                this.growing = null;
+            }
+        }
+
         internal void Add(QueuedAttempt attempt)
         {
             if (this.Concurrent is { } queue)
@@ -920,6 +1000,18 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
 
         internal QueuedAttempt Any() => this.Concurrent?.Any() ?? this.Ordered!.Select();
+
+        internal void CollectRelayAttempts(CallerRelay relay, TenantQueue tenant,
+            ref List<(TenantQueue Tenant, KeyQueue Key, QueuedAttempt Attempt)>? matches)
+        {
+            if (this.Concurrent is { } concurrent)
+            {
+                concurrent.CollectRelayAttempts(relay, tenant, this, ref matches);
+                return;
+            }
+
+            this.Ordered!.CollectRelayAttempts(relay, tenant, this, ref matches);
+        }
     }
 
     private sealed class PendingAttempts
@@ -929,10 +1021,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         private readonly SortedSet<QueuedAttempt>? exact;
         private readonly RelaxedDispatchTopology? topology;
-        private readonly Dictionary<int, SortedSet<QueuedAttempt>>? stripes;
+        private readonly Dictionary<int, object>? stripes;
         private readonly ulong[]? occupied;
-        private readonly Func<int, QueuedAttempt?>? head;
-        private readonly Func<int, QueuedAttempt?>? firstFrom;
 
         internal PendingAttempts(RelaxedDispatchTopology? topology)
         {
@@ -945,19 +1035,21 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
             this.stripes = [];
             this.occupied = new ulong[(topology.StripeCount + 63) / 64];
-            this.head = this.Head;
-            this.firstFrom = this.FirstOccupiedFrom;
         }
 
         internal int Count { get; private set; }
 
         internal void CopyStripeTo(int index, ConcurrentKeyQueue target)
         {
-            if (!this.stripes!.TryGetValue(index, out var bucket)) return;
-            if (bucket.Count == 1)
-                target.Add(bucket.Min!);
+            if (!this.stripes!.TryGetValue(index, out var existing)) return;
+            if (existing is QueuedAttempt single)
+            {
+                target.Add(single);
+            }
             else
-                foreach (var item in bucket) target.Add(item);
+            {
+                foreach (var item in (SortedSet<QueuedAttempt>)existing) target.Add(item);
+            }
         }
 
         internal void Add(QueuedAttempt attempt)
@@ -968,15 +1060,21 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             }
             else
             {
-                int stripe = topology!.GetStripe(attempt.Rank.AdmissionSequence);
-                if (!this.stripes!.TryGetValue(stripe, out var bucket))
+                int stripe = this.topology!.GetStripe(attempt.Rank.AdmissionSequence);
+                var map = this.stripes!;
+                if (!map.TryGetValue(stripe, out var existing))
                 {
-                    bucket = new(Order);
-                    this.stripes.Add(stripe, bucket);
+                    map.Add(stripe, attempt);
                     this.occupied![stripe >> 6] |= 1UL << (stripe & 63);
                 }
-
-                bucket.Add(attempt);
+                else if (existing is QueuedAttempt single)
+                {
+                    map[stripe] = new SortedSet<QueuedAttempt>(Order) { single, attempt };
+                }
+                else
+                {
+                    ((SortedSet<QueuedAttempt>)existing).Add(attempt);
+                }
             }
 
             ++this.Count;
@@ -993,16 +1091,40 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             }
             else
             {
-                int stripe = topology!.GetStripe(attempt.Rank.AdmissionSequence);
-                if (!this.stripes!.TryGetValue(stripe, out var bucket) || !bucket.Remove(attempt))
+                int stripe = this.topology!.GetStripe(attempt.Rank.AdmissionSequence);
+                var map = this.stripes!;
+                if (!map.TryGetValue(stripe, out var existing))
                 {
                     return false;
                 }
 
-                if (bucket.Count == 0)
+                if (existing is QueuedAttempt single)
                 {
-                    this.stripes.Remove(stripe);
+                    if (!ReferenceEquals(single, attempt))
+                    {
+                        return false;
+                    }
+
+                    map.Remove(stripe);
                     this.occupied![stripe >> 6] &= ~(1UL << (stripe & 63));
+                }
+                else
+                {
+                    var bucket = (SortedSet<QueuedAttempt>)existing;
+                    if (!bucket.Remove(attempt))
+                    {
+                        return false;
+                    }
+
+                    if (bucket.Count == 1)
+                    {
+                        map[stripe] = bucket.Min!;
+                    }
+                    else if (bucket.Count == 0)
+                    {
+                        map.Remove(stripe);
+                        this.occupied![stripe >> 6] &= ~(1UL << (stripe & 63));
+                    }
                 }
             }
 
@@ -1011,19 +1133,99 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
 
         // Pool and tenant authority have already selected an eligible queue.
-        internal QueuedAttempt Select() =>
-            (this.exact is { } queue ? queue.Min : topology!.SelectEligible(this.head!, static attempt => attempt.Rank, Random.Shared, this.firstFrom))
-            ?? throw new InvalidOperationException("An eligible local queue was empty.");
+        internal QueuedAttempt Select()
+        {
+            if (this.exact is { } queue)
+            {
+                return queue.Min ?? throw new InvalidOperationException("An eligible local queue was empty.");
+            }
 
-        internal int CountEligible() => this.exact is { } queue
-            ? queue.Count(static item => item.Eligible)
-            : this.stripes!.Values.Sum(static stripe => stripe.Count(static item => item.Eligible));
+            int stripeCount = this.topology!.StripeCount;
+            if (stripeCount == 1)
+            {
+                return this.Head(0) ?? throw new InvalidOperationException("An eligible local queue was empty.");
+            }
+
+            var rng = Random.Shared;
+            int firstStripe = rng.Next(stripeCount);
+            int secondStripe = rng.Next(stripeCount);
+            var first = this.Head(firstStripe);
+            var second = firstStripe == secondStripe ? first : this.Head(secondStripe);
+            if (first is not null)
+            {
+                return second is not null && second.Rank < first.Rank ? second : first;
+            }
+
+            if (second is not null)
+            {
+                return second;
+            }
+
+            return this.FirstOccupiedFrom(rng.Next(stripeCount))
+                ?? throw new InvalidOperationException("An eligible local queue was empty.");
+        }
+
+        internal int CountEligible()
+        {
+            if (this.exact is { } queue)
+            {
+                return queue.Count(static item => item.Eligible);
+            }
+
+            int eligible = 0;
+            foreach (var entry in this.stripes!.Values)
+            {
+                if (entry is QueuedAttempt single)
+                {
+                    if (single.Eligible) ++eligible;
+                }
+                else
+                {
+                    eligible += ((SortedSet<QueuedAttempt>)entry).Count(static item => item.Eligible);
+                }
+            }
+
+            return eligible;
+        }
 
         internal QueuedAttempt SelectEligible() =>
             (this.exact is { } queue ? queue.FirstOrDefault(static item => item.Eligible)
-                : topology!.SelectEligible(stripe => this.stripes!.GetValueOrDefault(stripe)?.FirstOrDefault(static item => item.Eligible),
-                    static item => item.Rank, Random.Shared))
+                : this.topology!.SelectEligible(
+                    stripe => !this.stripes!.TryGetValue(stripe, out var entry) ? null :
+                        entry is QueuedAttempt single ? (single.Eligible ? single : null) :
+                        ((SortedSet<QueuedAttempt>)entry).FirstOrDefault(static item => item.Eligible),
+                    static item => item.Rank,
+                    Random.Shared))
             ?? throw new InvalidOperationException("A ready key had no eligible attempt.");
+
+        internal void CollectRelayAttempts(CallerRelay relay, TenantQueue tenant, KeyQueue key,
+            ref List<(TenantQueue Tenant, KeyQueue Key, QueuedAttempt Attempt)>? matches)
+        {
+            if (this.exact is { } queue)
+            {
+                foreach (var item in queue)
+                {
+                    if (item.CallerRelay == relay) (matches ??= []).Add((tenant, key, item));
+                }
+
+                return;
+            }
+
+            foreach (var entry in this.stripes!.Values)
+            {
+                if (entry is QueuedAttempt single)
+                {
+                    if (single.CallerRelay == relay) (matches ??= []).Add((tenant, key, single));
+                }
+                else
+                {
+                    foreach (var item in (SortedSet<QueuedAttempt>)entry)
+                    {
+                        if (item.CallerRelay == relay) (matches ??= []).Add((tenant, key, item));
+                    }
+                }
+            }
+        }
 
         // Selection and removal share the pool gate. Occupancy is authoritative for the
         // dependency-free path, so a miss can jump to exactly the same cyclic successor.
@@ -1049,7 +1251,18 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             return null;
         }
 
-        private QueuedAttempt? Head(int stripe) => this.stripes!.GetValueOrDefault(stripe)?.Min;
+        private QueuedAttempt? Head(int stripe) =>
+            !this.stripes!.TryGetValue(stripe, out var existing) ? null :
+            existing as QueuedAttempt ?? ((SortedSet<QueuedAttempt>)existing).Min;
+    }
+
+    private sealed class ObservedAttemptState(LocalWorkNotification notice)
+    {
+        internal LocalWorkNotification Notice { get; } = notice;
+
+        internal TimeSpan? Duration { get; set; }
+
+        internal string? FailureType { get; set; }
     }
 
     private abstract class QueuedAttempt(LocalPool pool, TenantQueue tenant, KeyQueue key, DispatchRank rank)
@@ -1057,9 +1270,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         private CancellationTokenRegistration cancellation;
         private bool queued = true;
 
-        internal QueuedAttempt? PreviousCallerTicket { get; set; }
-
-        internal QueuedAttempt? NextCallerTicket { get; set; }
+        private protected LocalPool Pool => pool;
 
         internal void CancelIfQueued() => pool.CancelQueued(tenant, key, this);
 
@@ -1067,7 +1278,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         internal CallerRelay? CallerRelay { get; set; }
 
-        internal LocalWorkNotification? Notice { get; set; }
+        internal ObservedAttemptState? Observed { get; set; }
 
         internal LocalDependency? Dependency { get; init; }
 
@@ -1079,11 +1290,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         internal void Watch(CancellationToken cancellationToken)
         {
-            if (this.CallerRelay is { } relay)
-            {
-                relay.Watch(this);
-            }
-            else if (cancellationToken.CanBeCanceled)
+            if (this.CallerRelay is null && cancellationToken.CanBeCanceled)
             {
                 this.cancellation = cancellationToken.UnsafeRegister(static state => ((QueuedAttempt)state!).CancelIfQueued(), this);
                 if (!this.queued)
@@ -1096,23 +1303,31 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         internal void LeaveQueue()
         {
             this.queued = false;
-            if (this.CallerRelay is { } relay) relay.Unwatch(this);
-            else this.cancellation.Unregister();
+            if (this.CallerRelay is null)
+            {
+                this.cancellation.Unregister();
+            }
         }
 
-        internal TimeSpan? Duration { get; private protected set; }
+        private protected void SetDuration(TimeSpan? duration)
+        {
+            if (this.Observed is { } observed) observed.Duration = duration;
+        }
 
-        internal string? FailureType { get; private protected set; }
+        private protected void SetFailureType(string? failureType)
+        {
+            if (this.Observed is { } observed) observed.FailureType = failureType;
+        }
 
         internal int AttemptCount { get; private protected set; }
 
         internal abstract void Cancel();
 
-        internal abstract ValueTask RunAsync(CancellationToken abort, Action<LocalWorkState>? finish, CancellationToken workerShutdown = default);
+        internal abstract ValueTask RunAsync(CancellationToken abort, CancellationToken workerShutdown = default);
     }
 
     private sealed class TypedAttempt<TRequest, TResult>(LocalPool pool, TenantQueue tenant, KeyQueue key, DispatchRank rank, LocalDispatchRequest<TRequest> request,
-        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, TimeProvider clock, long queuedAt,
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, long queuedAt,
         CancellationToken cancellationToken)
         : QueuedAttempt(pool, tenant, key, rank)
     {
@@ -1122,8 +1337,185 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         internal override void Cancel() => this.completion.TrySetCanceled(cancellationToken);
 
-        internal override async ValueTask RunAsync(CancellationToken abort, Action<LocalWorkState>? finish, CancellationToken workerShutdown = default)
+        internal override ValueTask RunAsync(CancellationToken abort, CancellationToken workerShutdown = default)
         {
+            if (request.AttemptTimeout is not null || request.HandlerRetry is not null ||
+                abort.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+            {
+                return this.RunSlowAsync(abort, workerShutdown);
+            }
+
+            var context = new JobAttemptContext(
+                request.Tenant, request.InvocationId, Guid.NewGuid(), request.EffectId ?? request.InvocationId, request.Operation)
+            {
+                WorkId = this.WorkId,
+                ActivationId = request.ActivationId,
+                Executable = request.Executable,
+                ResultSnapshot = request.ResultSnapshot,
+            };
+            bool trackTransitions = this.Pool.HasTerminalTransitions;
+            bool measureTime = trackTransitions || this.Observed is not null ||
+                ExecutionTelemetry.QueueWaitEnabled || ExecutionTelemetry.HandlerDurationEnabled;
+            long started = measureTime ? this.Pool.Clock.GetTimestamp() : 0;
+            if (measureTime)
+            {
+                ExecutionTelemetry.StartHandler(request.Class, this.Pool.Clock.GetElapsedTime(queuedAt, started));
+            }
+            else
+            {
+                ExecutionTelemetry.StartAttemptFast();
+            }
+
+            this.AttemptCount = 1;
+            CancellationTokenSource? linkedSignal = null;
+            CancellationToken handlerToken;
+            if (this.CallerRelay is { } relay)
+            {
+                handlerToken = relay.Token;
+            }
+            else if (!cancellationToken.CanBeCanceled)
+            {
+                handlerToken = abort;
+            }
+            else
+            {
+                var shutdownSignal = workerShutdown.CanBeCanceled ? workerShutdown : abort;
+                linkedSignal = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdownSignal);
+                handlerToken = linkedSignal.Token;
+            }
+
+            try
+            {
+                var pendingTask = handler(context, request.Input, handlerToken);
+                if (!pendingTask.IsCompletedSuccessfully)
+                {
+                    return this.AwaitFastHandlerAsync(pendingTask, started, measureTime, linkedSignal, abort);
+                }
+
+#pragma warning disable VSTHRD103
+                TResult result = pendingTask.Result;
+#pragma warning restore VSTHRD103
+                linkedSignal?.Dispose();
+                linkedSignal = null;
+                if (abort.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+                {
+                    this.CompleteFastCancelled(started, measureTime);
+                    return ValueTask.CompletedTask;
+                }
+
+                if (measureTime)
+                {
+                    var duration = this.Pool.Clock.GetElapsedTime(started);
+                    this.SetDuration(duration);
+                    ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, duration);
+                    if (trackTransitions) this.Pool.RecordTerminalTransition(this, LocalWorkState.Succeeded);
+                }
+                else
+                {
+                    ExecutionTelemetry.FinishSucceededFast();
+                }
+
+                this.completion.TrySetResult(result);
+                this.CallerRelay?.Release();
+                return ValueTask.CompletedTask;
+            }
+            catch (Exception failure)
+            {
+                linkedSignal?.Dispose();
+                this.CompleteFastFailure(failure, started, measureTime, abort);
+                return ValueTask.CompletedTask;
+            }
+        }
+
+        private async ValueTask AwaitFastHandlerAsync(ValueTask<TResult> pendingTask, long started, bool measureTime,
+            CancellationTokenSource? linkedSignal, CancellationToken abort)
+        {
+            try
+            {
+                var result = await pendingTask.ConfigureAwait(false);
+                if (abort.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+                {
+                    this.CompleteFastCancelledCore(started, measureTime);
+                    return;
+                }
+
+                if (measureTime)
+                {
+                    var duration = this.Pool.Clock.GetElapsedTime(started);
+                    this.SetDuration(duration);
+                    ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, duration);
+                    if (this.Pool.HasTerminalTransitions) this.Pool.RecordTerminalTransition(this, LocalWorkState.Succeeded);
+                }
+                else
+                {
+                    ExecutionTelemetry.FinishSucceededFast();
+                }
+
+                this.completion.TrySetResult(result);
+            }
+            catch (Exception failure)
+            {
+                this.CompleteFastFailureCore(failure, started, measureTime, abort);
+            }
+            finally
+            {
+                linkedSignal?.Dispose();
+                this.CallerRelay?.Release();
+            }
+        }
+
+        private void CompleteFastCancelled(long started, bool measureTime)
+        {
+            try
+            {
+                this.CompleteFastCancelledCore(started, measureTime);
+            }
+            finally
+            {
+                this.CallerRelay?.Release();
+            }
+        }
+
+        private void CompleteFastCancelledCore(long started, bool measureTime)
+        {
+            TimeSpan? duration = measureTime ? this.Pool.Clock.GetElapsedTime(started) : null;
+            this.SetDuration(duration);
+            ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled, duration);
+            if (this.Pool.HasTerminalTransitions) this.Pool.RecordTerminalTransition(this, LocalWorkState.Cancelled);
+            this.Cancel();
+        }
+
+        private void CompleteFastFailure(Exception failure, long started, bool measureTime, CancellationToken abort)
+        {
+            try
+            {
+                this.CompleteFastFailureCore(failure, started, measureTime, abort);
+            }
+            finally
+            {
+                this.CallerRelay?.Release();
+            }
+        }
+
+        private void CompleteFastFailureCore(Exception failure, long started, bool measureTime, CancellationToken abort)
+        {
+            if (cancellationToken.IsCancellationRequested || abort.IsCancellationRequested)
+            {
+                this.CompleteFastCancelledCore(started, measureTime);
+                return;
+            }
+
+            TimeSpan? duration = measureTime ? this.Pool.Clock.GetElapsedTime(started) : null;
+            this.SetDuration(duration);
+            this.SetFailureType(failure.GetType().FullName);
+            ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Failed, duration);
+            if (this.Pool.HasTerminalTransitions) this.Pool.RecordTerminalTransition(this, LocalWorkState.Failed);
+            this.completion.TrySetException(failure);
+        }
+
+        private async ValueTask RunSlowAsync(CancellationToken abort, CancellationToken workerShutdown)
+        {
+            var clock = this.Pool.Clock;
             long? started = null;
             CancellationTokenSource? timeout = null;
             try
@@ -1145,30 +1537,40 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 var shutdownSignal = workerShutdown.CanBeCanceled ? workerShutdown : abort;
                 using var signal = timeout is not null
                     ? CancellationTokenSource.CreateLinkedTokenSource(callerSignal, shutdownSignal, timeout.Token)
-                    : cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(callerSignal, shutdownSignal) : null;
-                var result = await this.ExecuteAsync(context, signal?.Token ?? abort, abort, timeout?.Token ?? default).ConfigureAwait(false);
+                    : this.CallerRelay is null && cancellationToken.CanBeCanceled
+                        ? CancellationTokenSource.CreateLinkedTokenSource(callerSignal, shutdownSignal)
+                        : null;
+                var handlerToken = signal?.Token ?? (this.CallerRelay is { } relay ? relay.Token : abort);
+                var result = await this.ExecuteAsync(context, handlerToken, abort, timeout?.Token ?? default).ConfigureAwait(false);
                 abort.ThrowIfCancellationRequested();
                 cancellationToken.ThrowIfCancellationRequested();
                 timeout?.Token.ThrowIfCancellationRequested();
-                this.Duration = clock.GetElapsedTime(started.Value);
-                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, this.Duration);
-                finish?.Invoke(LocalWorkState.Succeeded);
+                var elapsed = clock.GetElapsedTime(started.Value);
+                this.SetDuration(elapsed);
+                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, elapsed);
+                if (this.Pool.HasTerminalTransitions) this.Pool.RecordTerminalTransition(this, LocalWorkState.Succeeded);
                 this.completion.TrySetResult(result);
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested || abort.IsCancellationRequested)
             {
                 bool abandoned = abort.IsCancellationRequested && !started.HasValue;
-                this.Duration = started.HasValue ? clock.GetElapsedTime(started.Value) : null;
-                ExecutionTelemetry.Finish(abandoned ? ExecutionTelemetry.Terminal.Abandoned : ExecutionTelemetry.Terminal.Canceled, this.Duration);
-                finish?.Invoke(abandoned ? LocalWorkState.Abandoned : LocalWorkState.Cancelled);
+                TimeSpan? elapsed = started.HasValue ? clock.GetElapsedTime(started.Value) : null;
+                this.SetDuration(elapsed);
+                ExecutionTelemetry.Finish(abandoned ? ExecutionTelemetry.Terminal.Abandoned : ExecutionTelemetry.Terminal.Canceled, elapsed);
+                if (this.Pool.HasTerminalTransitions)
+                {
+                    this.Pool.RecordTerminalTransition(this, abandoned ? LocalWorkState.Abandoned : LocalWorkState.Cancelled);
+                }
+
                 this.Cancel();
             }
             catch (Exception failure)
             {
-                this.Duration = started.HasValue ? clock.GetElapsedTime(started.Value) : null;
-                this.FailureType = timeout?.IsCancellationRequested == true ? typeof(TimeoutException).FullName : failure.GetType().FullName;
-                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Failed, this.Duration);
-                finish?.Invoke(LocalWorkState.Failed);
+                TimeSpan? elapsed = started.HasValue ? clock.GetElapsedTime(started.Value) : null;
+                this.SetDuration(elapsed);
+                this.SetFailureType(timeout?.IsCancellationRequested == true ? typeof(TimeoutException).FullName : failure.GetType().FullName);
+                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Failed, elapsed);
+                if (this.Pool.HasTerminalTransitions) this.Pool.RecordTerminalTransition(this, LocalWorkState.Failed);
                 this.completion.TrySetException(timeout?.IsCancellationRequested == true
                     ? new TimeoutException("The local handler reached its attempt timeout.", failure) : failure);
             }
@@ -1183,6 +1585,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         private async ValueTask<TResult> ExecuteAsync(JobAttemptContext context, CancellationToken signal,
             CancellationToken abort, CancellationToken budget)
         {
+            var clock = this.Pool.Clock;
             var retry = request.HandlerRetry;
             var delay = retry?.Delay ?? TimeSpan.Zero;
             while (true)

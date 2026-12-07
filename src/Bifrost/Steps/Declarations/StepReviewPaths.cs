@@ -11,9 +11,7 @@ public sealed class StepRejectionPath<TState> where TState : class, IWorkflowSta
     /// <summary>Builds the rejection definition for inspection or composition.</summary>
     public ApprovalRejectionDefinition Compile()
     {
-        var builder = new ApprovalRejectionBuilder<TState>();
-        new StepPlanCompiler<TState>().Path(Steps, builder);
-        return builder.Build();
+        return new StepPlanCompiler<TState>().Rejection(Steps);
     }
 }
 
@@ -26,8 +24,6 @@ public sealed class StepEscalationPath<TState> where TState : class, IWorkflowSt
     /// <summary>Builds the escalation definition for inspection or composition.</summary>
     public ApprovalEscalationDefinition Compile()
     {
-        var builder = new ApprovalEscalationBuilder<TState>();
-        new StepPlanCompiler<TState>().Path(Steps, builder);
-        return builder.Build();
+        return new StepPlanCompiler<TState>().Escalation(Steps);
     }
 }

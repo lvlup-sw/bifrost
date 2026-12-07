@@ -31,6 +31,9 @@ internal static partial class AssuranceVerification
         Require(started == replayedStart && started.FirstInvocation is null && spend.NextNode == "authorize-repair" &&
             spend.CursorId.HasValue && runner.Starts == previousStarts, "The repair must park before launching a worker.");
 
+        await using var viewer = await ViewerProof.OpenAsync(host.DataSource.ConnectionString, snapshot, ct);
+        await viewer.ObserveAsync("ApprovalOpened", "authorize-repair", ct);
+
         var spendCursor = spend.CursorId!.Value;
         await UnauthorizedAsync(() => repair.DecideAsync(snapshot, approver, RepairFinding.ApplyGrant, "approver",
             spendCursor, Guid.NewGuid(), true, ct));
@@ -46,6 +49,7 @@ internal static partial class AssuranceVerification
                 closed.NextNode is null && AssuranceJson.Read<RepairState>(closed.State).Candidate is null &&
                 runner.Starts == previousStarts, "Rejected spend launched work or produced a candidate.");
             await VerifyClosureAsync(closed.Run, spendId, spendCursor, RepairFinding.SpendGrant, "budget-owner");
+            await viewer.VerifyTerminalAsync(AssuranceCaseHandler.Closed, hasWorker: false, ct);
             Console.WriteLine("Repair spend rejected. Worker launches=0.");
             return;
         }
@@ -57,6 +61,7 @@ internal static partial class AssuranceVerification
             var row = await repair.StatusAsync(snapshot, reader, ct);
             return row.NextNode == "approve-patch" ? row : null;
         }, "repair candidate awaiting approval", ct);
+        await viewer.ObserveAsync("ApprovalOpened", "approve-patch", ct);
         using (var session = host.Services.GetRequiredService<IDocumentStore>().QuerySession())
         {
             var key = WorkflowRunDocument.Key(patch.Run);
@@ -97,6 +102,7 @@ internal static partial class AssuranceVerification
             await VerifyClosureAsync(terminal.Run, applyId, applyCursor, RepairFinding.ApplyGrant, "patch-owner");
         }
 
+        await viewer.VerifyTerminalAsync(authorizePatch ? AssuranceCaseHandler.Authorized : AssuranceCaseHandler.Closed, hasWorker: true, ct);
         Console.WriteLine($"Repair spend approved. Worker launches=1. Candidate={artifact.Sha256}. Patch {outcome}.");
         async Task VerifyClosureAsync(WorkflowRunIdentity run, Guid decision, Guid cursor, string grant, string actor)
         {

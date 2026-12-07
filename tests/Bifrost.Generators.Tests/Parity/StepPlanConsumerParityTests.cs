@@ -10,11 +10,16 @@ public sealed class StepPlanConsumerParityTests
     [Test]
     public async Task BothFormsEmitIdenticalSagaHandlersBindingsAndDiagrams()
     {
-        var property = Generated(Source);
+        var property = Generated(Source.Replace("using Strategos.Builders;", "", StringComparison.Ordinal));
         var fluent = Generated("#define FLUENT\n" + Source);
         var definitions = property.Keys.Where(name => name.EndsWith(".StepPlan.g.cs", StringComparison.Ordinal)).ToArray();
         await Assert.That(definitions.Length).IsEqualTo(2);
-        foreach (var definition in definitions) property.Remove(definition);
+        foreach (var definition in definitions)
+        {
+            await Assert.That(property[definition].Contains("Strategos.Builders", StringComparison.Ordinal)).IsFalse();
+            await Assert.That(property[definition].Contains("BifrostStepAnalysis", StringComparison.Ordinal)).IsFalse();
+            property.Remove(definition);
+        }
 
         await Assert.That(property.Count).IsEqualTo(fluent.Count);
         await Assert.That(property.ContainsKey("ClaimReviewSaga.g.cs")).IsTrue();

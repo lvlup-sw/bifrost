@@ -137,6 +137,7 @@ public sealed partial class DurableCoordinator
             ? timeout < DateTimeOffset.MaxValue - now ? now + timeout : DateTimeOffset.MaxValue
             : null;
         Guid? token = deadline.HasValue ? Guid.NewGuid() : null;
+        context.Record(run, "ApprovalOpened", node.Key, now, cursorId);
         context.Documents.Insert(new WorkflowApprovalDocument(cursorId, run, node.Key, now, deadline, token));
         if (deadline is { } due && token is { } wake)
         {
@@ -232,6 +233,7 @@ public sealed partial class DurableCoordinator
                 return new(null);
             }
 
+            context.Record(run, "ApprovalDecided", ticket.Node, now, cursorId, detail: outcome.ToString());
             var edge = execution.Table.FindEdge(ticket.Node,
                 outcome == DurableApprovalOutcome.Approved ? EdgeKind.Approved : EdgeKind.Rejected);
             var cursor = ResolveCursor(execution, edge?.Target, document.State, document.LoopIterations);

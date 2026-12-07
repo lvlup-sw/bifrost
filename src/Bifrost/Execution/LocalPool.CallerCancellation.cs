@@ -1,10 +1,12 @@
+using System.Runtime.InteropServices;
+
 namespace Strategos.Execution;
 
 internal sealed partial class LocalPool
 {
     // Only admission and idle cleanup touch the array, under the pool gate. A caller
-    // with many pending jobs gets several independent callback lists. Unique tokens
-    // continue to use their own sources directly.
+    // with many pending jobs shares sharded relays without per-ticket unwatch locks.
+    // Unique tokens continue to use their own sources directly.
     private const int CallerShardCount = 16;
     private CallerShard[]? callerShards;
 
@@ -22,7 +24,7 @@ internal sealed partial class LocalPool
         }
 
         if (!caller.CanBeCanceled) return null;
-        shard.Relay ??= new CallerRelay(caller);
+        shard.Relay ??= new CallerRelay(this, caller);
         shard.Relay.Retain();
         return shard.Relay;
     }
@@ -34,118 +36,122 @@ internal sealed partial class LocalPool
         foreach (var shard in shards) shard.Relay?.Release();
     }
 
+    private void CancelRelayQueued(CallerRelay relay)
+    {
+        using (this.EnterPool())
+        {
+            if (this.pending == 0) return;
+            List<(TenantQueue Tenant, KeyQueue Key, QueuedAttempt Attempt)>? matches = null;
+            foreach (var tenant in this.tenants.Values)
+            {
+                foreach (var key in tenant.Keys.Values)
+                {
+                    key.CollectRelayAttempts(relay, tenant, ref matches);
+                }
+            }
+
+            if (matches is null) return;
+            foreach (var (tenant, key, attempt) in matches)
+            {
+                this.CancelQueued(tenant, key, attempt);
+            }
+        }
+    }
+
     private struct CallerShard
     {
         internal CancellationToken Caller;
         internal CallerRelay? Relay;
     }
 
+    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    private struct PaddedRelayState
+    {
+        [FieldOffset(0)]
+        internal int References;
+
+        [FieldOffset(4)]
+        internal int CallerCancelled;
+    }
+
     private sealed class CallerRelay
     {
+        private readonly LocalPool pool;
         private readonly CancellationTokenSource signal = new();
+        private readonly CancellationTokenRegistration abortUpstream;
         private readonly CancellationTokenRegistration upstream;
-        // This relay owns one pending list. Active handler callbacks use signal.
-        private readonly Lock pendingGate = new();
-        private QueuedAttempt? head;
-        private bool cancelling;
-        private int references = 1; // Owned by the shard until eviction or drain.
+        private PaddedRelayState state;
 
-        internal CallerRelay(CancellationToken caller) =>
-            this.upstream = caller.UnsafeRegister(static state => ((CallerRelay)state!).Cancel(), this);
+        internal CallerRelay(LocalPool pool, CancellationToken caller)
+        {
+            this.pool = pool;
+            this.state.References = 1;
+            this.abortUpstream = pool.abortSignal.Token.UnsafeRegister(static s => ((CallerRelay)s!).CancelFromAbort(), this);
+            this.upstream = caller.UnsafeRegister(static s => ((CallerRelay)s!).CancelFromCaller(), this);
+        }
 
         internal CancellationToken Token => this.signal.Token;
 
-        internal void Retain() => Interlocked.Increment(ref this.references);
+        internal bool IsCallerCancelled => Volatile.Read(ref this.state.CallerCancelled) != 0;
 
-        internal void Watch(QueuedAttempt attempt)
-        {
-            using (this.pendingGate.EnterScope())
-            {
-                if (!this.cancelling)
-                {
-                    attempt.NextCallerTicket = this.head;
-                    if (this.head is not null) this.head.PreviousCallerTicket = attempt;
-                    this.head = attempt;
-                    return;
-                }
-            }
+        internal void Retain() => Interlocked.Increment(ref this.state.References);
 
-            attempt.CancelIfQueued();
-        }
-
-        internal void Unwatch(QueuedAttempt attempt)
-        {
-            using var scope = this.pendingGate.EnterScope();
-            this.Unlink(attempt);
-        }
-
-        private void Unlink(QueuedAttempt attempt)
-        {
-            if (attempt.PreviousCallerTicket is { } previous) previous.NextCallerTicket = attempt.NextCallerTicket;
-            else if (this.head == attempt) this.head = attempt.NextCallerTicket;
-            if (attempt.NextCallerTicket is { } next) next.PreviousCallerTicket = attempt.PreviousCallerTicket;
-            attempt.PreviousCallerTicket = null;
-            attempt.NextCallerTicket = null;
-        }
-
-        // Admission can hold the pool gate while joining this shard. Snapshot the queued tickets and
-        // release the shard gate before cancelling them.
-        private void CancelQueued()
-        {
-            while (true)
-            {
-                QueuedAttempt attempt;
-                using (this.pendingGate.EnterScope())
-                {
-                    if (this.head is null) return;
-                    attempt = this.head;
-                    this.Unlink(attempt);
-                }
-
-                attempt.CancelIfQueued();
-            }
-        }
-
-        // Unregister releases the upstream registration without waiting for a callback that may need the
+        // Unregister releases the upstream registrations without waiting for a callback that may need the
         // pool gate.
         internal void Release()
         {
-            if (Interlocked.Decrement(ref this.references) != 0) return;
+            if (Interlocked.Decrement(ref this.state.References) != 0) return;
             this.upstream.Unregister();
+            this.abortUpstream.Unregister();
             this.signal.Dispose();
+        }
+
+        private bool TryRetainForCallback()
+        {
+            int count = Volatile.Read(ref this.state.References);
+            while (count != 0)
+            {
+                int previous = Interlocked.CompareExchange(ref this.state.References, count + 1, count);
+                if (previous == count) return true;
+                count = previous;
+            }
+
+            return false;
         }
 
         // Keep the source alive during synchronous propagation. A callback that has lost its last
         // consumer can return immediately.
-        private void Cancel()
+        private void CancelFromCaller()
         {
-            int count = Volatile.Read(ref this.references);
-            while (count != 0)
+            if (!this.TryRetainForCallback()) return;
+            try
             {
-                int previous = Interlocked.CompareExchange(ref this.references, count + 1, count);
-                if (previous == count)
+                Volatile.Write(ref this.state.CallerCancelled, 1);
+                try
                 {
-                    try
-                    {
-                        using (this.pendingGate.EnterScope()) this.cancelling = true;
-                        try
-                        {
-                            this.CancelQueued();
-                        }
-                        finally
-                        {
-                            this.signal.Cancel();
-                        }
-                    }
-                    finally
-                    {
-                        this.Release();
-                    }
-
-                    return;
+                    this.pool.CancelRelayQueued(this);
                 }
+                finally
+                {
+                    this.signal.Cancel();
+                }
+            }
+            finally
+            {
+                this.Release();
+            }
+        }
 
-                count = previous;
+        private void CancelFromAbort()
+        {
+            if (!this.TryRetainForCallback()) return;
+            try
+            {
+                this.signal.Cancel();
+            }
+            finally
+            {
+                this.Release();
             }
         }
     }

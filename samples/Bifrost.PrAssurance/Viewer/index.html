@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workflow history · PR Assurance</title><link rel="stylesheet" href="/viewer.css"></head>
+<body><main><header><span>PR Assurance</span><h1>Workflow history</h1></header>
+<form action="/workflows/open">
+<label>Pull request<input name="pull" type="number" min="1" required autofocus></label>
+<label>Generation<input name="generation" type="number" min="1" required value="1"></label>
+<label><span>Workflow</span><select aria-label="Workflow" name="workflow"><option value="review-generation">Review generation</option><option value="repair-finding">Repair finding</option></select></label>
+<button>Open run</button></form></main></body></html>

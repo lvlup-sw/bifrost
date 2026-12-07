@@ -1,0 +1,22 @@
+:root { color-scheme:light dark; font:1rem/1.5 system-ui,sans-serif; --rule:#9aa7ae; --accent:#188272 }
+body { margin:0; background:Canvas; color:CanvasText }
+main { max-width:64rem; margin:auto; padding:2.5rem clamp(1rem,5vw,4rem) }
+header { border-bottom:1px solid var(--rule); padding-bottom:1rem }
+h1 { font-size:clamp(2rem,5vw,3.25rem); line-height:1.1; margin:.55em 0 }
+h2 { font-size:1.35rem; margin:2rem 0 .8rem }
+header span, small { font-weight:650; letter-spacing:.04em }
+a { color:inherit }
+form { display:flex; flex-wrap:wrap; align-items:end; gap:1rem; padding-block:2rem }
+label { display:grid; gap:.3rem }
+input,select,button { font:inherit; padding:.45rem .65rem }
+input { width:8rem }
+button { cursor:pointer }
+.graph { display:flex; flex-wrap:wrap; gap:.65rem }
+article { padding:.65rem .9rem; border:1px solid var(--rule); border-radius:.4rem; font-size:.85rem }
+article strong, article small { display:block }
+.visited { border-color:var(--accent) }
+.current { outline:2px solid var(--accent) }
+ol { padding-left:1.8rem }
+li { padding:.65rem 0; border-bottom:1px solid var(--rule) }
+li strong, li span, li code { display:block; overflow-wrap:anywhere }
+li time, li code { font-size:.83rem }

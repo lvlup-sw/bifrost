@@ -21,7 +21,7 @@ using Strategos.Services;
 using Strategos.Services.Compilation;
 
 using Wolverine;
-using Wolverine.Postgresql;
+using Strategos.Ontology.Configuration;
 
 namespace Strategos.PrAssurance;
 
@@ -49,7 +49,8 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
         AssuranceControls controls, int poolCapacity, IIsolatedWorkerLauncher? runner = null, PrivateEvidence? evidence = null,
         SupervisorLimits? limits = null, bool migrate = false, bool start = true, bool automaticPolling = false,
         WorkflowEffectProtection? publication = null,
-        CancellationToken cancellationToken = default, AssuranceIngressTls? ingressTls = null)
+        CancellationToken cancellationToken = default, AssuranceIngressTls? ingressTls = null,
+        Action<WolverineOptions, string, AssuranceRole>? configureHost = null)
     {
         if (ingressTls is not null && (role != AssuranceRole.Coordinator || !start || migrate))
         {
@@ -63,22 +64,14 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
             .ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Warning))
             .UseWolverine(options =>
             {
-                options.UseStrategosWorkflowPostgresql(database, "assurance_docs", "assurance_messages", "assurance_queue",
-                    store =>
-                    {
-                        DurableWorkflowDocuments.Configure(store);
-                        store.Schema.For<AssuranceCaseUpdate>();
-                        store.Schema.For<PatchPublicationIntent>();
-                    });
                 options.UseSystemTextJsonForSerialization(json =>
                 {
                     json.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
                     json.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.Never;
                 });
                 options.Discovery.DisableConventionalDiscovery();
-                options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue).UseDurableOutbox();
-                options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();
-                options.PublishMessage<DurableApprovalTimeout>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();
+                (configureHost ?? AssuranceHostDefinition.Apply)(options, database, role);
+                options.Services.AddWorkflowHistory();
 
                 var bindings = new AssuranceDefinition.RuntimeBindings();
                 var catalog = AssuranceDefinition.Activation(service, bindings);
@@ -99,14 +92,11 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
 
                 if (role.HasFlag(AssuranceRole.Coordinator))
                 {
-                    AssuranceCaseHandler.Register(options);
+                    options.Services.AddOntology(ontology => ontology.AddDomain<AssuranceOntology>());
                     AssuranceProducer.Register(options.Services);
                     options.AddStrategosDurableRole(Check(RoleArtifacts.Requirements(service.Coordinator), catalog.Current.Manifest.Identity));
                     options.Services.AddScoped<DurableCoordinator>();
                     options.CodeGeneration.AlwaysUseServiceLocationFor<DurableCoordinator>();
-                    options.Discovery.IncludeType(typeof(DurableOutcomeHandler));
-                    options.Discovery.IncludeType(typeof(DurableApprovalTimeoutHandler));
-                    options.ListenToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableInbox();
                 }
 
                 if (role.HasFlag(AssuranceRole.Dispatcher))
@@ -116,8 +106,6 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                     options.Services.AddScoped(services => new AssuranceAdmissions(
                         services.GetRequiredService<DurableDispatcher>(), controls));
                     options.CodeGeneration.AlwaysUseServiceLocationFor<AssuranceAdmissions>();
-                    options.Discovery.IncludeType(typeof(AssuranceAdmissionHandler));
-                    options.ListenToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue).UseDurableInbox();
                     if (start)
                     {
                         options.Services.AddSingleton(runner ?? throw new ArgumentNullException(nameof(runner)));

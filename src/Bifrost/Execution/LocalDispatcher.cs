@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
@@ -16,9 +17,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
 {
     private static readonly TimeSpan MaximumAttemptTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
     private readonly BoundWorker worker;
-    private readonly ImmutableDictionary<VersionedKey, DispatchJobContract> jobs;
-    private readonly ImmutableDictionary<string, LocalPool> pools;
-    private readonly ImmutableDictionary<string, LocalFairnessBinding> fairness;
+    private readonly FrozenDictionary<VersionedKey, DispatchJobContract> jobs;
+    private readonly FrozenDictionary<string, LocalPool> pools;
+    private readonly FrozenDictionary<string, LocalFairnessBinding> fairness;
 
     /// <summary>Checks the compiled role, worker bindings, and supported deployment policy.</summary>
     /// <param name="manifest">The compiled dispatcher manifest.</param>
@@ -71,9 +72,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
             throw new NotSupportedException("Local schedule delivery requires explicit bindings for this dispatcher graph.");
         }
 
-        this.jobs = manifest.Jobs.ToImmutableDictionary(job => job.Key);
+        this.jobs = manifest.Jobs.ToFrozenDictionary(job => job.Key);
         ArgumentNullException.ThrowIfNull(fairness);
-        this.fairness = fairness.ToImmutableDictionary(binding => binding.Pool, StringComparer.Ordinal);
+        this.fairness = fairness.ToFrozenDictionary(binding => binding.Pool, StringComparer.Ordinal);
         var workerJobs = worker.Manifest.Jobs.ToImmutableDictionary(job => job.Key);
         var availablePools = manifest.Pools.Select(pool => pool.Key).ToImmutableHashSet(StringComparer.Ordinal);
         if (limits.Count != availablePools.Count || this.jobs.Count != workerJobs.Count)
@@ -99,7 +100,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
         var actualClock = clock ?? TimeProvider.System;
         var dependencyGate = new Lock();
         var dependencies = new Dictionary<string, (int Limit, LocalDependency Permit)>(StringComparer.Ordinal);
-        this.pools = manifest.Pools.ToImmutableDictionary(pool => pool.Key, pool =>
+        this.pools = manifest.Pools.ToFrozenDictionary(pool => pool.Key, pool =>
         {
             var configured = this.CheckLimits(pool, limits);
             var topology = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority
@@ -218,8 +219,8 @@ public sealed class LocalDispatcher : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(request.Operation);
         if (request.InvocationId == Guid.Empty || request.EffectId == Guid.Empty ||
             request.Class is not (PoolWorkClass.Batch or PoolWorkClass.Interactive or PoolWorkClass.Default) || request.Generation is < 1 or > 9007199254740991 ||
-            request.Tenant.Contains('\0') || Encoding.UTF8.GetByteCount(request.Tenant) > 512 ||
-            (request.Scope is { } scope && (string.IsNullOrWhiteSpace(scope) || scope.Contains('\0') || Encoding.UTF8.GetByteCount(scope) > 512)))
+            request.Tenant.Contains('\0') || (request.Tenant.Length > 170 && Encoding.UTF8.GetByteCount(request.Tenant) > 512) ||
+            (request.Scope is { } scope && (string.IsNullOrWhiteSpace(scope) || scope.Contains('\0') || (scope.Length > 170 && Encoding.UTF8.GetByteCount(scope) > 512))))
         {
             throw new ArgumentException("Dispatch requires a valid tenant, optional workflow scope, generation, invocation, effect identity and supported class.", nameof(request));
         }

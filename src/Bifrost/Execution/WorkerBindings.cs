@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -180,17 +181,17 @@ public sealed class WorkerBindings
             throw new InvalidOperationException($"Missing worker handler(s): {string.Join(", ", missing.Select(key => $"{key.Name}@{key.Version}"))}.");
         }
 
-        return new BoundWorker(manifest, handlers.ToImmutableDictionary(), activation);
+        return new BoundWorker(manifest, handlers.ToFrozenDictionary(), activation);
     }
 }
 
 /// <summary>An immutable worker role with typed attempt invocation.</summary>
 public sealed class BoundWorker
 {
-    private readonly ImmutableDictionary<VersionedKey, HandlerBinding> handlers;
+    private readonly FrozenDictionary<VersionedKey, HandlerBinding> handlers;
     private readonly ActivationManifest? activation;
 
-    internal BoundWorker(WorkerManifest manifest, ImmutableDictionary<VersionedKey, HandlerBinding> handlers, ActivationManifest? activation)
+    internal BoundWorker(WorkerManifest manifest, FrozenDictionary<VersionedKey, HandlerBinding> handlers, ActivationManifest? activation)
     {
         Manifest = manifest;
         this.handlers = handlers;

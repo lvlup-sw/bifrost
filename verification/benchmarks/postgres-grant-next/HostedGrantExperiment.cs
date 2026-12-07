@@ -18,29 +18,57 @@ public sealed partial class WorkflowCoordinatorTests
     {
         int jobs = int.Parse(Environment.GetEnvironmentVariable("BENCH_JOBS")!);
         string output = Environment.GetEnvironmentVariable("BIFROST_PG_DISPATCH_CSV")!;
+        string? stage = Environment.GetEnvironmentVariable("BENCH_HOST_STAGE");
+        if (stage is not (null or "seed" or "drain")) throw new InvalidOperationException("Unknown hosted benchmark stage");
         using var timeout = new CancellationTokenSource(TimeSpan.FromHours(2));
-        await MeasureAsync(200, output + ".warm");
-        await MeasureAsync(jobs, output);
+        if (stage != "seed") await MeasureAsync(200, output + ".warm");
+        await MeasureAsync(jobs, output, stage);
 
-        async Task MeasureAsync(int count, string path)
+        async Task MeasureAsync(int count, string path, string? phase = null)
         {
             var trace = count <= 2048 ? new HostedTrace() : null;
-            string schema = "h" + Guid.NewGuid().ToString("N");
+            string schema = phase == "drain" ? await File.ReadAllTextAsync(path + ".schema", timeout.Token) : "h" + Guid.NewGuid().ToString("N");
+            if (schema.Length != 33 || schema[0] != 'h' || !Guid.TryParseExact(schema[1..], "N", out _))
+                throw new InvalidOperationException("Invalid staged workflow schema");
             string pool = "pool" + schema;
             var limits = new AllocationLimits(4, 4) { FairnessKey = new(count, 1), RelaxedPriority = new(4, 4) };
-            var visits = new Dictionary<Guid, DispatchIntent>();
-            var inputs = Inputs(DateTimeOffset.UtcNow.AddHours(3));
-            await using (var producer = await Start(false))
+            var visits = new Dictionary<Guid, DispatchAddress>();
+            if (phase != "drain")
             {
+                var inputs = Inputs(DateTimeOffset.UtcNow.AddHours(3));
+                await using var producer = await Start(false);
                 for (int i = 0; i < count; i++)
                 {
                     var intent = (await producer.Coordinator.StartAsync(producer.NewRun("tenant"), Json(i), inputs))!;
-                    visits.Add(intent.InvocationId, intent);
+                    visits.Add(intent.InvocationId, intent.Address);
                 }
+            }
+
+            if (phase == "seed")
+            {
+                await File.WriteAllTextAsync(path + ".schema", schema, timeout.Token);
+                return;
             }
 
             await using var connection = new NpgsqlConnection(Environment.GetEnvironmentVariable(ConnectionVariable));
             await connection.OpenAsync(timeout.Token);
+            if (phase == "drain")
+            {
+                await using var load = new NpgsqlCommand("""
+                    SELECT tenant,scope,generation,invocation_id FROM strategos_allocation.intent
+                    WHERE pool=$1 AND work_id IS NULL
+                    """, connection);
+                load.Parameters.AddWithValue(pool);
+                await using var rows = await load.ExecuteReaderAsync(timeout.Token);
+                while (await rows.ReadAsync(timeout.Token))
+                {
+                    var id = rows.GetGuid(3);
+                    visits.Add(id, new(rows.GetString(0), rows.GetString(1), rows.GetInt64(2), id));
+                }
+
+                if (visits.Count != count) throw new InvalidOperationException("The staged pool must contain the entire unclaimed backlog");
+            }
+
             long start = Stopwatch.GetTimestamp();
             await using var consumer = await Start(true);
             var settled = new HashSet<Guid>();
@@ -62,7 +90,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await Task.WhenAll(ready.Select(async item =>
                 {
                     var lease = await consumer.ClaimAsync("tenant", item.Work) ?? throw new InvalidOperationException("Missing lease");
-                    var done = await consumer.Writer.CompleteAsync(visits[item.Invocation].Address, item.Work, lease.LeaseId,
+                    var done = await consumer.Writer.CompleteAsync(visits[item.Invocation], item.Work, lease.LeaseId,
                         new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)));
                     if (done.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Missing terminal result");
                 }));
