@@ -16,7 +16,15 @@ if [[ ${2:-} == --pilots ]]; then
   pilot_commit=$(git -C "$repository" rev-parse HEAD)
 fi
 probe=$(mktemp -d)
-trap 'rm -rf -- "$probe"' EXIT
+native_pid=
+cleanup() {
+  if [[ -n "$native_pid" ]]; then
+    kill "$native_pid" 2>/dev/null || true
+    wait "$native_pid" 2>/dev/null || true
+  fi
+  rm -rf -- "$probe"
+}
+trap cleanup EXIT
 
 if [[ -n $pilot_commit ]]; then
   git -C "$repository" archive "$pilot_commit" samples/OrderExport samples/Bifrost.PrAssurance | tar -x -C "$probe"
@@ -27,12 +35,16 @@ verifier=(dotnet "$repository/eng/Bifrost.PackageConsumers/bin/Release/net10.0/B
 "${verifier[@]}" prepare "$archives" "$probe" "$repository" "$pilot_commit"
 
 if [[ -n ${BIFROST_NATIVE_RID:-} ]]; then
-  project="$probe/Bifrost/Consumer.csproj"
-  dotnet restore "$project" --configfile "$probe/NuGet.Config" --packages "$probe/packages" \
-    --runtime "$BIFROST_NATIVE_RID" -p:PublishAot=true
-  dotnet publish "$project" -c Release --runtime "$BIFROST_NATIVE_RID" --no-restore \
-    -p:PublishAot=true -o "$probe/native"
-  "$probe/native/Consumer"
+  cp -a "$probe/Bifrost" "$probe/native-project"
+  project="$probe/native-project/Consumer.csproj"
+  (
+    dotnet restore "$project" --configfile "$probe/NuGet.Config" --packages "$probe/native-packages" \
+      --runtime "$BIFROST_NATIVE_RID" -p:PublishAot=true
+    dotnet publish "$project" -c Release --runtime "$BIFROST_NATIVE_RID" --no-restore \
+      -p:PublishAot=true -o "$probe/native"
+    "$probe/native/Consumer"
+  ) >"$probe/native.log" 2>&1 &
+  native_pid=$!
 fi
 
 for role in Bifrost Bifrost.Client Bifrost.Durable Bifrost.Agents Bifrost.Knowledge Bifrost.Mcp Bifrost.Testing Bifrost.AspNetCore Bifrost.Quartz; do
@@ -62,6 +74,7 @@ fi
 
 "${verifier[@]}" check "$archives" "$probe" "$repository" "$pilot_commit"
 
+status=0
 if [[ -n $pilot_commit ]]; then
   # The pilots use separate databases and project directories. Keep both failure statuses.
   STRATEGOS_SAMPLE_POSTGRES="$BIFROST_PACKAGED_ORDER_EXPORT_CONN" \
@@ -71,9 +84,13 @@ if [[ -n $pilot_commit ]]; then
     dotnet run --project "$probe/samples/Bifrost.PrAssurance/Strategos.PrAssurance.csproj" -c Release --no-restore -- --verify >"$probe/pr-assurance.log" 2>&1 &
   assurance_pid=$!
 
-  status=0
   wait "$export_pid" || status=$?
   wait "$assurance_pid" || status=$?
   cat "$probe/order-export.log" "$probe/pr-assurance.log"
-  exit "$status"
 fi
+if [[ -n "$native_pid" ]]; then
+  wait "$native_pid" || status=$?
+  native_pid=
+  cat "$probe/native.log"
+fi
+exit "$status"
