@@ -43,7 +43,7 @@ internal static class ParserTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "TestAssembly",
+            assemblyName: "Strategos.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -86,7 +86,7 @@ internal static class ParserTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "TestAssembly",
+            assemblyName: "Strategos.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -125,7 +125,7 @@ internal static class ParserTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "TestAssembly",
+            assemblyName: "Strategos.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -182,7 +182,7 @@ internal static class ParserTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "TestAssembly",
+            assemblyName: "Strategos.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -236,7 +236,7 @@ internal static class ParserTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "TestAssembly",
+            assemblyName: "Strategos.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -277,7 +277,7 @@ internal static class ParserTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "TestAssembly",
+            assemblyName: "Strategos.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));

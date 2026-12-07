@@ -50,7 +50,7 @@ public sealed class GateFailClosedTests
 
     /// <summary>A tracked member line guaranteed present in the baseline; dropping it is the synthetic drift.</summary>
     private const string DriftLineToRemove =
-        "Strategos.Builders.IBranchBuilder<TState>.Complete() -> void";
+        "Strategos.Steps.StepContext.WorkflowId.get -> System.Guid";
 
     /// <summary>
     /// An Ontology member line guaranteed present in that package's shipped baseline

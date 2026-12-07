@@ -5,14 +5,14 @@ using Strategos.Generators.Tests.Fixtures;
 namespace Strategos.Generators.Tests.Parity;
 
 /// <summary>
-/// Discover public step continuation overloads from the referenced assembly and require migrated
+/// Discover historical step continuation overloads from the referenced assembly and require migrated
 /// declarations to bind each one. Separate runtime and saga tests check their effects and the
 /// three inspectors that build an approval or an approval path independently.
 /// </summary>
 public sealed class StepPlanContinuationCoverageTests
 {
     [Test]
-    public async Task EveryPublicContinuationOverloadIsReachable()
+    public async Task EveryHistoricalContinuationOverloadIsReachable()
     {
         var tree = CSharpSyntaxTree.ParseText(Declarations);
         var compilation = CSharpCompilation.Create("continuations", [tree], GeneratorTestHelper.GetCompileGraphReferences(),
@@ -48,9 +48,33 @@ public sealed class StepPlanContinuationCoverageTests
                 && (method.ContainingType.Name != "BranchCase" || method.IsStatic))
             .Where(method => !(method.Name == "Build" && method.Parameters.Length == 0 &&
                 method.ContainingType.Name is "IApprovalBuilder" or "IApprovalRejectionBuilder" or "IApprovalEscalationBuilder"))
-            .Select(method => method.GetDocumentationCommentId()!);
+            .Select(method => method.GetDocumentationCommentId()!).ToArray();
+        await Assert.That(expected).IsNotEmpty();
         var missing = expected.Except(called).Order().ToArray();
         await Assert.That(missing).IsEmpty().Because(string.Join("\n", missing));
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("public static string Definition => \"custom topology\";")]
+    [Arguments("public static string Create() => \"custom topology\";")]
+    public async Task PublicConsumerDefiningTopologyWithoutAStepPlanGetsAMigrationDiagnostic(string member)
+    {
+        var source = CSharpSyntaxTree.ParseText($$"""
+            using Strategos.Attributes;
+            namespace Consumer;
+            [Workflow("pay")]
+            public static partial class Pay
+            {
+                {{member}}
+            }
+            """);
+        var compilation = CSharpCompilation.Create("PublicConsumer", [source], GeneratorTestHelper.GetCompileGraphReferences(),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var result = CSharpGeneratorDriver.Create(new WorkflowIncrementalGenerator())
+            .RunGenerators(compilation).GetRunResult();
+        await Assert.That(result.Diagnostics.Single().Id).IsEqualTo("BIFPLAN001");
+        await Assert.That(result.GeneratedTrees.Any(tree => tree.FilePath.EndsWith("Saga.g.cs", StringComparison.Ordinal))).IsFalse();
     }
 
     [Test]

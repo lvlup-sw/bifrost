@@ -76,7 +76,10 @@ finish() {
   wait "$pid" || status=$?
   echo "--- $name"
   cat "$work/$name.log"
-  (( status == 0 )) || die "$name failed with exit status $status"
+  if (( status != 0 )); then
+    echo "$name failed with exit status $status" >&2
+    return "$status"
+  fi
 }
 
 workload=
@@ -243,27 +246,53 @@ else
   commit=$(git rev-parse --short=12 HEAD)
   packages="$work/bifrost-native-packages"
   dotnet pack bifrost.slnx -c Release -m:1 -p:MinVerVersionOverride="3.0.0-r3.g$commit" -o "$packages"
-  for database in order_export pr_assurance schedule_roles; do
-    "$engine" exec "$SOURCE_WORKLOAD_CONTAINER" createdb -U postgres "$database"
+  for database in order_export pr_assurance schedule_roles primitive_roles schema_archives durable_worker; do
+    "$engine" exec "$workload" createdb -U postgres "$database"
   done
-  # The consumer probes use no database, so they run while the PostgreSQL
-  # pilots wait on the server.
+  for database in primitive_roles schema_archives; do
+    "$engine" exec "$witness" createdb -U postgres "$database"
+  done
+
+  verify_public_consumers() {
+    bash scripts/verify-bifrost-queue.sh "$packages" || return
+    STRATEGOS_ALLOCATION_TEST_CONN="$workload_conn;Database=primitive_roles" \
+      STRATEGOS_RECOVERY_CONTROL_TEST_CONN="Host=127.0.0.1;Port=$witness_port;Username=postgres;Database=primitive_roles" \
+      bash scripts/verify-bifrost-primitive-roles.sh "$packages" || return
+    bash scripts/verify-bifrost-one-job.sh "$packages"
+  }
+
+  verify_installed_recovery() {
+    STRATEGOS_ALLOCATION_TEST_CONN="$workload_conn;Database=schema_archives" \
+      STRATEGOS_RECOVERY_CONTROL_TEST_CONN="Host=127.0.0.1;Port=$witness_port;Username=postgres;Database=schema_archives" \
+      bash scripts/ci/installed-schema-archives.sh "$packages" "3.0.0-r3.g$commit" || return
+    local role="bifrost_schema_dml_$BASHPID"
+    "$engine" exec "$workload" psql -v ON_ERROR_STOP=1 -U postgres -c "CREATE ROLE $role LOGIN" || return
+    STRATEGOS_ALLOCATION_TEST_CONN="$workload_conn;Database=durable_worker" \
+      STRATEGOS_DEPENDENCY_TEST_DML_CONN="$workload_conn;Database=durable_worker;Username=$role" \
+      bash scripts/ci/installed-durable-worker.sh "$packages" "3.0.0-r3.g$commit"
+  }
+
+  # Roslyn's shared server can retain analyzer paths after a probe deletes its package directory.
+  export UseSharedCompilation=false
+
+  # Each lane reads the same immutable archives and uses its own probe directories and databases.
+  checks=(public-consumers role-pilots installed-recovery)
+  verify_public_consumers >"$work/public-consumers.log" 2>&1 &
+  background+=($!)
+  bash scripts/verify-bifrost-role-packages.sh "$packages" --pilots >"$work/role-pilots.log" 2>&1 &
+  background+=($!)
+  verify_installed_recovery >"$work/installed-recovery.log" 2>&1 &
+  background+=($!)
   if [[ "$mode" == installed-with-consumers ]]; then
     bash scripts/ci/package-consumers.sh "$packages" >"$work/package-consumers.log" 2>&1 &
     background+=($!)
+    checks+=(package-consumers)
   fi
-  bash scripts/verify-bifrost-queue.sh "$packages"
-  bash scripts/verify-bifrost-primitive-roles.sh "$packages"
-  bash scripts/verify-bifrost-one-job.sh "$packages"
-  bash scripts/verify-bifrost-role-packages.sh "$packages" --pilots
-  STRATEGOS_ALLOCATION_TEST_CONN="$BIFROST_PACKAGED_ORDER_EXPORT_CONN" \
-    bash scripts/ci/installed-schema-archives.sh "$packages" "3.0.0-r3.g$commit"
-  role="bifrost_schema_dml_$BASHPID"
-  "$engine" exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -c "CREATE ROLE $role LOGIN"
-  STRATEGOS_DEPENDENCY_TEST_DML_CONN="$STRATEGOS_ALLOCATION_TEST_CONN;Username=$role" \
-    bash scripts/ci/installed-durable-worker.sh "$packages" "3.0.0-r3.g$commit"
-  if [[ "$mode" == installed-with-consumers ]]; then
-    finish package-consumers "${background[0]}"
-    background=()
-  fi
+
+  status=0
+  for index in "${!checks[@]}"; do
+    finish "${checks[$index]}" "${background[$index]}" || status=1
+  done
+  background=()
+  exit "$status"
 fi

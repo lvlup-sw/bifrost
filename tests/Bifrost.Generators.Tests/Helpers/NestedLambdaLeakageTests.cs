@@ -231,7 +231,7 @@ public sealed class NestedLambdaLeakageTests
             .ToList();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "TestAssembly",
+            assemblyName: "Strategos.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));

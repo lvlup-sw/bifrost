@@ -13,7 +13,7 @@ namespace Strategos.Services;
 #endif
 
 /// <summary>Orders named guards and the fallback for a conditional branch.</summary>
-public sealed class BranchBuilder<TState>
+internal sealed class BranchBuilder<TState>
 {
     private readonly List<EdgeDefinition> edges = [];
     private readonly Schema<TState> state;

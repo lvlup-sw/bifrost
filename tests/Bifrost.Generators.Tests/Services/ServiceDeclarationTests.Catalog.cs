@@ -9,7 +9,7 @@ public sealed partial class ServiceDeclarationTests
     [Arguments("Coordinator")]
     [Arguments("Dispatcher")]
     [Arguments("Worker")]
-    public async Task CatalogDeclarationsMatchFluentAndJson(string role)
+    public async Task CatalogDeclarationsMatchJson(string role)
     {
         var moduleJson = Fixture("catalog-module.service.json");
         var module = new ModuleFile("shared.service.json", moduleJson, 7);
@@ -19,17 +19,13 @@ public sealed partial class ServiceDeclarationTests
         };
         var bindings = Fixture("CatalogBindings.cs.txt");
         var routes = RunForRole(role, Fixture("CatalogRoutes.cs.txt") + "\n" + bindings, module);
-        var fluent = RunForRole(role, Fixture("CatalogFluent.cs.txt") + "\n" + bindings, module);
         var golden = Fixture("catalog.service.json");
         var imported = RunForRole(role, string.Empty, module, new TestFile("catalog.service.json", golden));
         var canonical = ServiceCompiler.CompileJson(golden, modules).Service!;
         await Assert.That(routes.Diagnostics).IsEmpty();
-        await Assert.That(fluent.Diagnostics).IsEmpty();
         await Assert.That(imported.Diagnostics).IsEmpty();
         await Assert.That(PortableJson(routes)).IsEqualTo(canonical.PortableJson);
-        await Assert.That(PortableJson(fluent)).IsEqualTo(canonical.PortableJson);
         await Assert.That(RoleArtifact(routes)).IsEqualTo(RoleArtifact(imported));
-        await Assert.That(RoleArtifact(fluent)).IsEqualTo(RoleArtifact(imported));
     }
 
     [Test]
@@ -81,7 +77,7 @@ public sealed partial class ServiceDeclarationTests
     [Arguments("CatalogBindings.Group", "v => v", "BF002")]
     [Arguments("Input = CatalogBindings.Input", "Input = x => x.OccursAt.Day", "BF002")]
     [Arguments("Job = Send", "Job = new Job<int, string>(\"extra\", 1, \"request\", \"result\") { Pool = Work, HandlerKey = \"handler\" }", "BF002")]
-    [Arguments("class Catalog\n{", "class Catalog\n{\n    public static void Define(ServiceBuilder service) { }", "BF002")]
+    [Arguments("class Catalog\n{", "class Catalog\n{\n    public static void Define() { }", "BF002")]
     [Arguments("4e58197c", "ae58197c", "BF110")]
     public async Task InvalidCatalogDeclarationsProduceDiagnostics(string before, string after, string expected)
     {

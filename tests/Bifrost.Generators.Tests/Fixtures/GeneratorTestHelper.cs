@@ -149,7 +149,7 @@ public static class GeneratorTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "TestAssembly",
+            assemblyName: "Strategos.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -195,7 +195,7 @@ public static class GeneratorTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "TestAssembly",
+            assemblyName: "Strategos.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -219,7 +219,7 @@ public static class GeneratorTestHelper
         ArgumentNullException.ThrowIfNull(source, nameof(source));
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "TestAssembly",
+            assemblyName: "Strategos.Generators.Tests",
             syntaxTrees:
             [
                 CSharpSyntaxTree.ParseText(source),
@@ -269,7 +269,7 @@ public static class GeneratorTestHelper
         ArgumentNullException.ThrowIfNull(allowedGeneratorErrorIds, nameof(allowedGeneratorErrorIds));
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "TestAssembly",
+            assemblyName: "Strategos.Generators.Tests",
             syntaxTrees:
             [
                 CSharpSyntaxTree.ParseText(source),
@@ -355,7 +355,7 @@ public static class GeneratorTestHelper
         ArgumentNullException.ThrowIfNull(options, nameof(options));
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "TestAssembly",
+            assemblyName: "Strategos.Generators.Tests",
             syntaxTrees: [CSharpSyntaxTree.ParseText(source)],
             references: GetMetadataReferences(),
             options: options);

@@ -5,7 +5,7 @@ using Strategos.Services;
 
 namespace Strategos.Generators.Tests.Services;
 
-/// <summary>Discovers the portable input contract and checks it against the fixed, three-input generator fixtures.</summary>
+/// <summary>Discovers the portable input contract and checks it against the property and JSON fixtures.</summary>
 public sealed class PortableInputCoverageTests
 {
     [Test]
@@ -23,7 +23,7 @@ public sealed class PortableInputCoverageTests
 
         var missing = expected.Except(witnessed).Order(StringComparer.Ordinal).ToArray();
         await Assert.That(missing).IsEmpty()
-            .Because("Each portable field and enum value must appear with a meaningful value in a golden compared with both C# authoring forms: "
+            .Because("Each portable field and enum value must appear with a meaningful value in a golden compared with property-authored C#: "
                 + string.Join(", ", missing));
     }
 

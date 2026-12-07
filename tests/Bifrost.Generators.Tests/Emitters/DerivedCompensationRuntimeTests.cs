@@ -2669,6 +2669,8 @@ public class DerivedCompensationRuntimeTests
         return saga.Substring(start, end - start);
     }
 
+    // Each rollback fixture has the test assembly identity so its legacy oracle can
+    // use internal builders. Isolate the generated types for each compilation.
     private static Assembly CompileGeneratedAssembly(
         string source,
         params string[] allowedDiagnosticIds)
@@ -2707,7 +2709,7 @@ public class DerivedCompensationRuntimeTests
         }
 
         var compilation = CSharpCompilation.Create(
-            "RuntimeRollback_" + Guid.NewGuid().ToString("N"),
+            "Strategos.Generators.Tests",
             syntaxTrees:
             [
                 CSharpSyntaxTree.ParseText(source),
@@ -2744,7 +2746,7 @@ public class DerivedCompensationRuntimeTests
         }
 
         assemblyStream.Position = 0;
-        return AssemblyLoadContext.Default.LoadFromStream(assemblyStream);
+        return new AssemblyLoadContext(null, isCollectible: true).LoadFromStream(assemblyStream);
     }
 
     private static Type RequiredType(Assembly assembly, string fullName) =>

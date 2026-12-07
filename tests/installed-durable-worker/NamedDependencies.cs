@@ -13,27 +13,73 @@ using Strategos.Durable.Workflow.Scheduling;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
+using R = Strategos.Services.Routes;
 using Strategos.Services.Compilation;
 using Wolverine;
 
 [Service("dependency-proof")]
 public static partial class DependencyJobs
 {
+    [R.Binding("test.schedule")]
     public static int ScheduledInput(ScheduleOccurrence occurrence) => occurrence.Schedule == "scheduled-retry" ? 9100 : 9101;
 
-    public static void Define(ServiceBuilder service)
+    public static R.Pool Work { get; } = new("work");
+
+    public static R.Job<int, int> Retained { get; } = new("retained", 1, "number", "number")
     {
-        var pool = service.Pool("work");
-        var number = new Schema<int>("number");
-        service.Job("retained", 1, number, number).In(pool).Handler("retained.execute").RequiresDependency("renderer");
-        service.Job("claim", 1, number, number).In(pool).Handler("claim.execute").RequiresDependency("lookup");
-        var plain = service.Job("plain", 1, number, number).In(pool).Handler("plain.execute").RetryDurableStandaloneAttempts(3, TimeSpan.Zero);
-        service.Schedule("scheduled-retry", 1, plain, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("test.schedule", ScheduledInput);
-        service.Schedule("scheduled-old", 1, plain, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("test.schedule", ScheduledInput);
-        service.Schedule("scheduled-reject", 1, plain, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("test.schedule", ScheduledInput);
-        service.Job("shared", 1, number, number).In(pool).Handler("shared.execute").RequiresDependency("renderer");
-        service.Job("burst", 1, number, number).In(pool).Handler("burst.execute").RequiresDependency("meter");
-    }
+        Pool = Work,
+        HandlerKey = "retained.execute",
+        Dependency = "renderer",
+    };
+
+    public static R.Job<int, int> Claim { get; } = new("claim", 1, "number", "number")
+    {
+        Pool = Work,
+        HandlerKey = "claim.execute",
+        Dependency = "lookup",
+    };
+
+    public static R.Job<int, int> Plain { get; } = new("plain", 1, "number", "number")
+    {
+        Pool = Work,
+        HandlerKey = "plain.execute",
+        StandaloneRetry = new(3, TimeSpan.Zero),
+    };
+
+    public static R.Job<int, int> Shared { get; } = new("shared", 1, "number", "number")
+    {
+        Pool = Work,
+        HandlerKey = "shared.execute",
+        Dependency = "renderer",
+    };
+
+    public static R.Job<int, int> Burst { get; } = new("burst", 1, "number", "number")
+    {
+        Pool = Work,
+        HandlerKey = "burst.execute",
+        Dependency = "meter",
+    };
+
+    public static R.Schedule<int> ScheduledRetry { get; } = new("scheduled-retry", 1)
+    {
+        Job = Plain,
+        Cadence = CadenceDefinition.Every(TimeSpan.FromHours(24)),
+        Input = ScheduledInput,
+    };
+
+    public static R.Schedule<int> ScheduledOld { get; } = new("scheduled-old", 1)
+    {
+        Job = Plain,
+        Cadence = CadenceDefinition.Every(TimeSpan.FromHours(24)),
+        Input = ScheduledInput,
+    };
+
+    public static R.Schedule<int> ScheduledReject { get; } = new("scheduled-reject", 1)
+    {
+        Job = Plain,
+        Cadence = CadenceDefinition.Every(TimeSpan.FromHours(24)),
+        Input = ScheduledInput,
+    };
 }
 
 internal static class NamedDependencies

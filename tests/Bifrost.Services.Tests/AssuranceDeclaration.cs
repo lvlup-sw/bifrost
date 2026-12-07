@@ -8,7 +8,6 @@ using Bifrost.Contracts;
 
 namespace Strategos.Services.Tests;
 
-[Service("pr-assurance")]
 internal static partial class AssuranceDeclaration
 {
     public static void Define(ServiceBuilder service)

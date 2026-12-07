@@ -14,7 +14,7 @@ namespace Strategos.Generators.Tests.Parity;
 
 /// <summary>
 /// Forcing-function parity guard (#143, G-6 6.1) over the declared step-configuration
-/// surface. Reflects the public surface of <see cref="IStepConfiguration{TState}"/> and
+/// surface. Reflects the historical operations of <see cref="IStepConfiguration{TState}"/> and
 /// the public fields of <see cref="StepConfigurationDefinition"/> and asserts that EVERY
 /// configurable member is explicitly classified in exactly one of two author-maintained
 /// sets:

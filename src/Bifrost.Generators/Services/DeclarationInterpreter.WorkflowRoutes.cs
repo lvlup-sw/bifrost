@@ -55,7 +55,7 @@ internal sealed partial class DeclarationInterpreter
             }
 
             if (property.Type is INamedTypeSymbol { Arity: > 0 } typed &&
-                !SemanticDeclarationBinder.Is(typed.TypeArguments[0], type.BaseType!.TypeArguments[0]))
+                !AuthoringSymbols.Is(typed.TypeArguments[0], type.BaseType!.TypeArguments[0]))
             {
                 throw Invalid(property, "The node's state type must match its workflow.");
             }
@@ -174,7 +174,7 @@ internal sealed partial class DeclarationInterpreter
         }
 
         if (calls.Count == 0 || calls.Peek().TargetMethod.Name is not ("StartWith" or "From") ||
-            receiver is not IParameterReferenceOperation reference || !SemanticDeclarationBinder.Is(reference.Parameter, parameter))
+            receiver is not IParameterReferenceOperation reference || !AuthoringSymbols.Is(reference.Parameter, parameter))
         {
             throw Invalid(parameter, "Start each statement with StartWith or From on the Define parameter.");
         }

@@ -219,12 +219,12 @@ internal static partial class AssuranceVerification
         endpoint.Checks.RemoveAt(1);
         Console.WriteLine($"PR Assurance verified {compiled.Digest}. Generations=3. Launches={runner.Starts}. Advisory checks={endpoint.Checks.Count}. Writes={endpoint.Writes}.");
 
-        await VerifyRepairAsync(host, newest.Snapshot, evidence, runner, authorizeSpend: true, authorizePatch: true, ct);
+        await VerifyRepairAsync(host, database, newest.Snapshot, evidence, runner, authorizeSpend: true, authorizePatch: true, ct);
         foreach (var (pull, spend) in new[] { (142, false), (143, true) })
         {
             var review = await ingress.AcceptAsync(submitter, newestEvent with { Pull = pull }, ct);
             await WaitForAsync(() => EvidenceAsync(reads, review.Snapshot, ct), "committed review before repair", ct);
-            await VerifyRepairAsync(host, review.Snapshot, evidence, runner, authorizeSpend: spend, authorizePatch: false, ct);
+            await VerifyRepairAsync(host, database, review.Snapshot, evidence, runner, authorizeSpend: spend, authorizePatch: false, ct);
         }
 
         Require(endpoint.Writes == 2, "The repair workflow made an external publication.");

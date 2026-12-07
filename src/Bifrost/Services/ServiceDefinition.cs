@@ -13,8 +13,8 @@ namespace Strategos.Generators.ServiceModel;
 namespace Strategos.Services;
 #endif
 
-/// <summary>Marks a static service class or declaration method for compilation.</summary>
-[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = false)]
+/// <summary>Marks a property-authored service catalog for compilation.</summary>
+[AttributeUsage(AttributeTargets.Class, Inherited = false)]
 public sealed class ServiceAttribute : Attribute
 {
     /// <summary>Marks a declaration for the specified service key.</summary>

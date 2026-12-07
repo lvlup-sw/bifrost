@@ -6,7 +6,6 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
-using Strategos.Builders;
 using Strategos.Durable.Workflow;
 using Strategos.Durable.Workflow.Scheduling;
 using Strategos.Execution;
@@ -34,14 +33,15 @@ public sealed partial class QuartzWakeTests
         var scope = new ScheduleScope($"jitter-{Guid.NewGuid():N}", "tenant", "report");
         var anchor = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow.AddMinutes(-2));
         var clock = new ExecutionHarness(anchor).Clock;
-        var builder = Service.Create(scope.Service);
         var schema = new Schema<string>("report.input");
-        var pool = builder.Pool("reports");
-        var job = builder.Job("report", 1, schema, schema).In(pool).Handler("report.run");
+        var typedJob = new TypedJob<string, string>(new("report", 1), schema, schema);
+        var pool = new PoolDefinition("reports", PoolOrdering.TenantRotation, 1, 1, 1, 1);
+        var job = new JobDefinition(typedJob.Key, pool.Key, schema.Id, schema.Id, JobRecovery.Reconcile,
+            null, null, new("report.run", [schema.Id], schema.Id));
         var interval = TimeSpan.FromSeconds(30);
-        builder.Schedule(scope.Key, 1, job, CadenceDefinition.Every(interval, 0.2, TimeSpan.FromSeconds(15)))
-            .Input("report.request", ProjectJitteredOccurrence);
-        var graph = ServiceCompiler.Compile(builder.Build()).Service!;
+        var scheduleDefinition = new ScheduleDefinition(scope.Key, 1, job.Key, CadenceDefinition.Every(interval, 0.2, TimeSpan.FromSeconds(15)),
+            "UTC", MissedOccurrencePolicy.Coalesce, null, new("report.request", [PlatformSchemas.Occurrence], schema.Id));
+        var graph = ServiceCompiler.Compile(new ServiceDefinition(scope.Service, 1, [pool], [job], [], [scheduleDefinition], [], [], [])).Service!;
         var spec = new WorkflowSchedule(scope, graph.Dispatcher.Schedules.Single(), graph.Digest, anchor,
             TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
         await journal.RegisterAsync(spec, ct);
@@ -57,7 +57,6 @@ public sealed partial class QuartzWakeTests
         local.Logging.ClearProviders();
         local.Services.AddSingleton<TimeProvider>(clock);
         local.Services.AddStrategosHostProfile(HostProfile.Development);
-        var typedJob = TypedJob<string, string>.From(job);
         var executed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var localWorker = new WorkerBindings(graph.Worker, graph.Digest).Bind(typedJob, "report.run", (context, input, _) =>
         {

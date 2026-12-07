@@ -140,11 +140,11 @@ internal sealed partial class DeclarationInterpreter
                     var binding = this.RouteBinding(Argument(selector, 1), ServiceRole.Dispatcher);
                     if (setting.Key == "Tenant")
                     {
-                        pool.Tenant(binding, input, UnusedString);
+                        pool.TenantSelector = ServiceBuilder.DeclareBinding(binding, PlatformSchemas.Tenant, input.Id);
                     }
                     else
                     {
-                        pool.FairnessKey(binding, input, UnusedString);
+                        pool.FairnessSelector = ServiceBuilder.DeclareBinding(binding, PlatformSchemas.FairnessKey, input.Id);
                     }
 
                     break;
@@ -236,8 +236,9 @@ internal sealed partial class DeclarationInterpreter
             cadence = this.Value<CadenceDefinition>(authoredCadence);
         }
 
-        var schedule = service.Schedule(key, generation, Reference(Unwrap(target), this.routeJobs), cadence);
-        schedule.Input(this.RouteBinding(input, ServiceRole.Dispatcher), UnusedOccurrence);
+        var job = Reference(Unwrap(target), this.routeJobs);
+        var schedule = service.Schedule(key, generation, job, cadence);
+        schedule.InputProjection = ServiceBuilder.DeclareBinding(this.RouteBinding(input, ServiceRole.Dispatcher), job.Input.Id, PlatformSchemas.Occurrence);
         if (settings.TryGetValue("TimeZone", out var zone) && !IsAbsent(zone))
         {
             schedule.InTimeZone(this.Value<string>(zone));

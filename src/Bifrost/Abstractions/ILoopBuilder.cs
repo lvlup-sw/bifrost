@@ -45,7 +45,7 @@ namespace Strategos.Builders;
 /// This produces phase names: Outer_OuterStep, Outer_Inner_InnerStep.
 /// </para>
 /// </remarks>
-public interface ILoopBuilder<TState>
+internal interface ILoopBuilder<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>

@@ -13,7 +13,7 @@ namespace Strategos.Services;
 #endif
 
 /// <summary>Collects a service declaration into a portable immutable graph.</summary>
-public sealed class ServiceBuilder
+internal sealed class ServiceBuilder
 {
     private readonly List<PoolBuilder> pools = [];
     private readonly List<Func<JobDefinition>> jobs = [];

@@ -510,7 +510,7 @@ public sealed class CrossAssemblyBindingHarnessTests
         using System.Threading.Tasks;
         using Strategos.Abstractions;
         using Strategos.Attributes;
-        using Strategos.Builders;
+        using Strategos.Steps.Declarations;
         using Strategos.Definitions;
         using Strategos.Steps;
 
@@ -537,12 +537,14 @@ public sealed class CrossAssemblyBindingHarnessTests
         [Workflow("fulfill-order")]
         public static partial class FulfillOrderWorkflowDefinition
         {
-            public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                .Create("fulfill-order")
-                .StartWith<ReceiveStep>(step =>
-                    step.Performs(new WorkflowActionReference("orders", "Order", "receive")))
-                .Finally<CompleteStep>(step =>
-                    step.Performs(new WorkflowActionReference("orders", "Order", "complete")));
+            public static StepPlan<FlowState> Plan => new()
+            {
+                Steps =
+                [
+                    new RunStep<FlowState, ReceiveStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "receive") } },
+                    new RunStep<FlowState, CompleteStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "complete") } },
+                ],
+            };
         }
         """;
 

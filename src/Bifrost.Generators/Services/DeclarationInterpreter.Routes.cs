@@ -22,10 +22,9 @@ internal sealed partial class DeclarationInterpreter
         var service = new ServiceBuilder((string)key.Value!);
         if (!catalog.IsStatic || catalog.Arity != 0 || catalog.ContainingType is not null ||
             !catalog.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is ClassDeclarationSyntax c && c.Modifiers.Any(SyntaxKind.PartialKeyword)) ||
-            catalog.GetMembers("Define").Length != 0 || catalog.GetMembers().OfType<IMethodSymbol>().Any(m =>
-                m.GetAttributes().Any(a => a.AttributeClass is { } attr && this.IsType(attr, "Strategos.Services.ServiceAttribute"))))
+            catalog.GetMembers("Define").Length != 0)
         {
-            throw Invalid(catalog, "Use a top-level static partial catalog and choose one service declaration syntax.");
+            throw Invalid(catalog, "Use a top-level static partial catalog with descriptor properties.");
         }
 
         RequireInitializerOnly(catalog);
@@ -35,7 +34,7 @@ internal sealed partial class DeclarationInterpreter
         foreach (var include in inclusions)
         {
             if (include.ConstructorArguments.FirstOrDefault().Value is not INamedTypeSymbol type ||
-                !SemanticDeclarationBinder.Is(type.ContainingAssembly, catalog.ContainingAssembly))
+                !AuthoringSymbols.Is(type.ContainingAssembly, catalog.ContainingAssembly))
             {
                 throw Invalid(catalog, "Include a workflow declared in this compilation.");
             }
@@ -93,7 +92,7 @@ internal sealed partial class DeclarationInterpreter
                 { Initializer.Value: { } value, AccessorList: { } accessors } ||
             accessors.Accessors.Count != 1 || accessors.Accessors[0] is not { Body: null, ExpressionBody: null } ||
             this.Operation(value) is not IObjectCreationOperation creation ||
-            !SemanticDeclarationBinder.Is(creation.Type, property.Type))
+            !AuthoringSymbols.Is(creation.Type, property.Type))
         {
             throw Invalid(property, "Use a get-only auto-property with an object initializer of the declared type.");
         }

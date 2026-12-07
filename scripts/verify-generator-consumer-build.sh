@@ -19,7 +19,7 @@
 #                         not the derived inverse; must fail with AONT216 only.
 #   3. ILLEGAL_CONTRACT - a workflow seam whose upstream guarantee does not imply
 #                         the downstream requirement; must fail with AGWF041 only.
-#   4. INVALID_COMPENSATION - a typed Compensate() naming a contradictory inverse
+#   4. INVALID_COMPENSATION - a typed compensation naming a contradictory inverse
 #                         action; must fail with AGWF044 only.
 #   5. MISSING_INVERSE  - a rollback-reachable, state-changing occurrence with no
 #                         inverse at all while a sibling occurrence has a typed
@@ -30,7 +30,7 @@
 #                         All three descriptors carry NotConfigurable, so each
 #                         refutation must still be the sole build error. Both
 #                         channels are first shown to REMOVE a configurable
-#                         diagnostic (AGWF010 for the generator path via the
+#                         diagnostic (AGWF019 for the generator path via the
 #                         CONFIGURABLE_CONTROL variant, AONT004 for the analyzer
 #                         path), so no arm can pass on an inert build flag.
 #   7. fork frames      - ordinary workflows with disjoint lane actions build.
@@ -42,8 +42,8 @@
 #                         binding, that an illegal seam across the boundary is
 #                         refuted with AGWF041, and that a producer built without
 #                         the generator is refused with AONT222.
-#   9. portable service - both Order Export C# forms build for all three roles
-#                         and emit contracts equal to the independent JSON fixture.
+#   9. portable service - the property-authored Order Export catalog builds for all three roles
+#                         and emits contracts equal to the independent JSON fixture.
 #                         The generator ships only the expected analyzer support
 #                         assets and declares no consumer package dependencies.
 #
@@ -160,7 +160,7 @@ cat > "$PROBE_DIR/NuGet.Config" <<EOF
   <packageSources>
     <clear />
     <add key="strategos-local" value="$PACKAGES_DIR" />
-    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+    <add key="nuget.org" value="${BIFROST_EXTERNAL_PACKAGE_SOURCE:-https://api.nuget.org/v3/index.json}" />
   </packageSources>
   <packageSourceMapping>
     <packageSource key="strategos-local">
@@ -211,7 +211,7 @@ using System.Threading.Tasks;
 
 using Strategos.Abstractions;
 using Strategos.Attributes;
-using Strategos.Builders;
+using Strategos.Steps.Declarations;
 using Strategos.Definitions;
 using Strategos.Identity.Abstractions;
 using Strategos.Ontology;
@@ -318,29 +318,40 @@ public sealed class UndoCompleteStep : ProbeStep { }
 [Workflow("consumer-probe")]
 public static partial class ConsumerProbeWorkflowDefinition
 {
-    public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-        .Create("consumer-probe")
-        .StartWith<ReceiveStep>(step => step
-            .Performs(new WorkflowActionReference("orders", "Order", "receive"))
+    public static StepPlan<FlowState> Plan { get; } = new()
+    {
+        Steps =
+        [
+            new RunStep<FlowState, ReceiveStep>
+            {
+                Options = new()
+                {
+                    Action = new WorkflowActionReference("orders", "Order", "receive"),
+                    Compensation = new StepCompensation<FlowState, UndoReceiveStep>
+                    {
 #if INVALID_COMPENSATION
-            .Compensate<UndoReceiveStep>(new WorkflowActionReference(
-                "orders", "Order", "undo-complete")))
+                        InverseAction = new WorkflowActionReference("orders", "Order", "undo-complete"),
 #else
-            .Compensate<UndoReceiveStep>(new WorkflowActionReference(
-                "orders", "Order", "undo-receive")))
+                        InverseAction = new WorkflowActionReference("orders", "Order", "undo-receive"),
 #endif
-#if MISSING_INVERSE
-        // 'receive' keeps its typed inverse, so the workflow claims rollback; the
-        // rollback-reachable 'complete' occurrence has a non-empty frame and no
-        // compensation at all, so the scope is not mechanically derivable (AGWF045).
-        .Finally<CompleteStep>(step => step
-            .Performs(new WorkflowActionReference("orders", "Order", "complete")));
-#else
-        .Finally<CompleteStep>(step => step
-            .Performs(new WorkflowActionReference("orders", "Order", "complete"))
-            .Compensate<UndoCompleteStep>(new WorkflowActionReference(
-                "orders", "Order", "undo-complete")));
+                    },
+                },
+            },
+            new RunStep<FlowState, CompleteStep>
+            {
+                Options = new()
+                {
+                    Action = new WorkflowActionReference("orders", "Order", "complete"),
+#if !MISSING_INVERSE
+                    Compensation = new StepCompensation<FlowState, UndoCompleteStep>
+                    {
+                        InverseAction = new WorkflowActionReference("orders", "Order", "undo-complete"),
+                    },
 #endif
+                },
+            },
+        ],
+    };
 }
 
 #if FORK_FRAME_PROBE || CONFLICTING_FORK
@@ -353,35 +364,42 @@ public sealed class ForkDoneStep : ProbeStep { }
 [Workflow("consumer-fork")]
 public static partial class ConsumerForkWorkflowDefinition
 {
-    public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-        .Create("consumer-fork")
-        .StartWith<ForkEntryStep>()
-        .Fork(
-            path => path.Then<ForkLeftStep>(step => step
-                .Performs(new WorkflowActionReference("orders", "Order", "receive"))),
-            path => path.Then<ForkRightStep>(step => step
+    public static StepPlan<FlowState> Plan { get; } = new()
+    {
+        Steps =
+        [
+            new RunStep<FlowState, ForkEntryStep>(),
+            new ParallelPaths<FlowState, ForkJoinStep>
+            {
+                Paths =
+                [
+                    [new RunStep<FlowState, ForkLeftStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "receive") } }],
 #if CONFLICTING_FORK
-                .Performs(new WorkflowActionReference("orders", "Order", "complete"))))
+                    [new RunStep<FlowState, ForkRightStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "complete") } }],
 #else
-                .Performs(new WorkflowActionReference("orders", "Order", "audit"))))
+                    [new RunStep<FlowState, ForkRightStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "audit") } }],
 #endif
-        .Join<ForkJoinStep>()
-        .Finally<ForkDoneStep>();
+                ],
+            },
+            new RunStep<FlowState, ForkDoneStep>(),
+        ],
+    };
 }
 #endif
 
 #if CONFIGURABLE_CONTROL
-// The suppression matrix's channel control. A workflow with steps and no
-// Finally<> produces AGWF010, a configurable Warning from the same generator the
+// The suppression matrix's channel control. A confidence threshold without a fallback
+// produces AGWF019, a configurable Warning from the same generator the
 // AGWF044/AGWF045 arms come from, promoted to an error by -warnaserror. If a
-// suppression channel cannot remove AGWF010, that channel never reached the
+// suppression channel cannot remove AGWF019, that channel never reached the
 // packaged generator and those arms would prove nothing.
 [Workflow("consumer-probe-control")]
 public static partial class ControlWorkflowDefinition
 {
-    public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-        .Create("consumer-probe-control")
-        .StartWith<ReceiveStep>();
+    public static StepPlan<FlowState> Plan { get; } = new()
+    {
+        Steps = [new RunStep<FlowState, ReceiveStep> { Options = new() { RequiredConfidence = 0.9 } }, new RunStep<FlowState, CompleteStep>()],
+    };
 }
 #endif
 
@@ -657,7 +675,7 @@ echo "OK: non-derivable packed consumer rollback scope failed closed with AGWF04
 #     AONT004 warning from the same analyzer is the control.
 #   * AGWF044/AGWF045 are SOURCE GENERATOR diagnostics. csc reports generator
 #     errors and then skips analyzer execution entirely, so no analyzer warning
-#     can serve as their control. AGWF010 -- a configurable Warning from the same
+#     can serve as their control. AGWF019 -- a configurable Warning from the same
 #     generator, promoted to an error here by -warnaserror -- is used instead, and
 #     each channel must be shown to remove it before the AGWF044/AGWF045 arms
 #     count.
@@ -666,7 +684,7 @@ echo "OK: non-derivable packed consumer rollback scope failed closed with AGWF04
 #     layout it existed to let a consumer silence now has a real exit -- the
 #     declaring assembly exports its contract -- so AGWF039 carries
 #     NotConfigurable and neither channel removes it. A control has to be
-#     configurable AND generator-produced, and AGWF010 is both.
+#     configurable AND generator-produced, and AGWF019 is both.
 #
 # Out of reach of any descriptor tag: -p:RunAnalyzers=false and
 # -p:RunAnalyzersDuringBuild=false unload EVERY analyzer and generator, so no
@@ -746,37 +764,37 @@ require_error_removed() {
 # --- Channel control: a configurable generator diagnostic must be silenceable ----
 # The control variant carries other diagnostics too (its workflow declares no
 # terminal step). That is harmless: the control asks only whether each channel can
-# remove AGWF010, not whether the probe builds.
+# remove AGWF019, not whether the probe builds.
 #
 # EVERY arm here passes -warnaserror, and the baseline demands the subject as an
-# ERROR. AGWF010 is a warning by default, and require_error_removed looks for
-# "error AGWF010:" -- so without the promotion the removal checks would find
+# ERROR. AGWF019 is a warning by default, and require_error_removed looks for
+# "error AGWF019:" -- so without the promotion the removal checks would find
 # nothing to remove and pass on an arm where the channel did nothing at all.
-run_probe_arm "$PROBE_DIR/control-agwf010.log" CONFIGURABLE_CONTROL \
+run_probe_arm "$PROBE_DIR/control-agwf019.log" CONFIGURABLE_CONTROL \
   -warnaserror /p:ProbeNoWarn=AONT004
-if ! grep -Eq "error AGWF010:" "$PROBE_DIR/control-agwf010.log"; then
-  echo "FAIL: the control variant did not produce AGWF010 as an error; the suppression matrix has no control subject." >&2
-  cat "$PROBE_DIR/control-agwf010.log" >&2
+if ! grep -Eq "error AGWF019:" "$PROBE_DIR/control-agwf019.log"; then
+  echo "FAIL: the control variant did not produce AGWF019 as an error; the suppression matrix has no control subject." >&2
+  cat "$PROBE_DIR/control-agwf019.log" >&2
   exit 2
 fi
 
-run_probe_arm "$PROBE_DIR/control-agwf010-nowarn.log" CONFIGURABLE_CONTROL \
-  -warnaserror '/p:ProbeNoWarn=AONT004%3BAGWF010'
+run_probe_arm "$PROBE_DIR/control-agwf019-nowarn.log" CONFIGURABLE_CONTROL \
+  -warnaserror '/p:ProbeNoWarn=AONT004%3BAGWF019'
 require_error_removed \
-  "$PROBE_DIR/control-agwf010-nowarn.log" \
-  AGWF010 \
-  "<NoWarn>AGWF010"
+  "$PROBE_DIR/control-agwf019-nowarn.log" \
+  AGWF019 \
+  "<NoWarn>AGWF019"
 
-write_severity_none_editorconfig AGWF010
-run_probe_arm "$PROBE_DIR/control-agwf010-editorconfig.log" CONFIGURABLE_CONTROL \
+write_severity_none_editorconfig AGWF019
+run_probe_arm "$PROBE_DIR/control-agwf019-editorconfig.log" CONFIGURABLE_CONTROL \
   -warnaserror /p:ProbeNoWarn=AONT004
 rm -f "$PROBE_EDITORCONFIG"
 require_error_removed \
-  "$PROBE_DIR/control-agwf010-editorconfig.log" \
-  AGWF010 \
-  ".editorconfig severity=none for AGWF010"
+  "$PROBE_DIR/control-agwf019-editorconfig.log" \
+  AGWF019 \
+  ".editorconfig severity=none for AGWF019"
 
-echo "OK: control -- both suppression channels do remove a configurable generator diagnostic (AGWF010)."
+echo "OK: control -- both suppression channels do remove a configurable generator diagnostic (AGWF019)."
 
 # --- AONT216: the ontology analyzer path ----------------------------------
 # NoWarn is pointed at AONT216 instead of AONT004; AONT004 must therefore
@@ -999,7 +1017,7 @@ using System.Threading.Tasks;
 
 using Strategos.Abstractions;
 using Strategos.Attributes;
-using Strategos.Builders;
+using Strategos.Steps.Declarations;
 using Strategos.Definitions;
 using Strategos.Steps;
 
@@ -1028,12 +1046,14 @@ public sealed class CompleteStep : ProbeStep { }
 [Workflow("xasm-probe")]
 public static partial class XasmProbeWorkflowDefinition
 {
-    public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-        .Create("xasm-probe")
-        .StartWith<ReceiveStep>(step => step
-            .Performs(new WorkflowActionReference("orders", "Order", "receive")))
-        .Finally<CompleteStep>(step => step
-            .Performs(new WorkflowActionReference("orders", "Order", "complete")));
+    public static StepPlan<FlowState> Plan { get; } = new()
+    {
+        Steps =
+        [
+            new RunStep<FlowState, ReceiveStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "receive") } },
+            new RunStep<FlowState, CompleteStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "complete") } },
+        ],
+    };
 }
 EOF
 
@@ -1155,15 +1175,6 @@ var role = Enum.Parse<ServiceRole>(args[0]);
 var json = File.ReadAllText(args[1]);
 var expected = ServiceCompiler.CompileJson(json).Service
     ?? throw new InvalidOperationException("The reference graph failed to compile.");
-#if FLUENT_CATALOG
-var builder = Strategos.Builders.Service.Create("order-export");
-ExportCatalog.Define(builder);
-var runtime = ServiceCompiler.Compile(builder.Build()).Service;
-if (runtime?.PortableJson != expected.PortableJson || runtime.Digest != expected.Digest)
-{
-    throw new InvalidOperationException("Runtime fluent composition differs from the reference graph.");
-}
-#endif
 var authored = ExportCatalog.CompiledService;
 var generated = ServiceCatalog.For("order-export");
 var (manifest, requirements) = role switch
@@ -1202,30 +1213,20 @@ if ! dotnet restore "$SERVICE_DIR/ServiceProbe.csproj" --nologo -v:m --no-cache 
 fi
 
 fixtures="$SCRIPT_DIR/../tests/Bifrost.Generators.Tests/Services/RouteFixtures"
-for form in fluent property; do
-  build_options=()
-  if [[ "$form" == fluent ]]; then
-    build_options+=(/p:DefineConstants=FLUENT_CATALOG)
-    cp "$SCRIPT_DIR/../tests/Bifrost.Services.Tests/OrderExportDeclaration.cs" "$SERVICE_DIR/Orders.cs"
-    echo 'global using ExportCatalog = Strategos.Services.Tests.OrderExportDeclaration;' > "$SERVICE_DIR/CatalogAlias.cs"
-  else
-    cp "$fixtures/OrderExportRoutes.cs.txt" "$SERVICE_DIR/Orders.cs"
-    echo 'global using ExportCatalog = OrderExport.Design.Orders;' > "$SERVICE_DIR/CatalogAlias.cs"
+cp "$fixtures/OrderExportRoutes.cs.txt" "$SERVICE_DIR/Orders.cs"
+echo 'global using ExportCatalog = OrderExport.Design.Orders;' > "$SERVICE_DIR/CatalogAlias.cs"
+for role in Coordinator Dispatcher Worker; do
+  if ! dotnet build "$SERVICE_DIR/ServiceProbe.csproj" --nologo -v:m -warnaserror --no-restore --no-incremental \
+       /p:StrategosServiceRole="$role" /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
+       /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" > "$PROBE_DIR/service-build.log" 2>&1; then
+    echo "FAIL: the packed property consumer failed to compile for $role." >&2
+    cat "$PROBE_DIR/service-build.log" >&2
+    exit 2
   fi
 
-  for role in Coordinator Dispatcher Worker; do
-    if ! dotnet build "$SERVICE_DIR/ServiceProbe.csproj" --nologo -v:m -warnaserror --no-restore --no-incremental \
-         "${build_options[@]}" /p:StrategosServiceRole="$role" /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
-         /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" > "$PROBE_DIR/service-build.log" 2>&1; then
-      echo "FAIL: the packed $form consumer failed to compile for $role." >&2
-      cat "$PROBE_DIR/service-build.log" >&2
-      exit 2
-    fi
-
-    if ! dotnet run --project "$SERVICE_DIR/ServiceProbe.csproj" --no-build --no-restore -- "$role" "$fixtures/order-export.service.json"; then
-      echo "FAIL: the packed $form consumer produced different $role artifacts." >&2
-      exit 2
-    fi
-    echo "OK: packed $form Order Export matches its graph and $role contracts."
-  done
+  if ! dotnet run --project "$SERVICE_DIR/ServiceProbe.csproj" --no-build --no-restore -- "$role" "$fixtures/order-export.service.json"; then
+    echo "FAIL: the packed property consumer produced different $role artifacts." >&2
+    exit 2
+  fi
+  echo "OK: packed property Order Export matches its graph and $role contracts."
 done

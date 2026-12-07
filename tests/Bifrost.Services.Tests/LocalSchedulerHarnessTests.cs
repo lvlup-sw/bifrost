@@ -1,8 +1,8 @@
 using Microsoft.Extensions.Time.Testing;
 
-using Strategos.Builders;
 using Strategos.Execution;
 using Strategos.Execution.Scheduling;
+using Strategos.Services;
 using Strategos.Services.Compilation;
 using Strategos.Services.Scheduling;
 using Strategos.Testing;
@@ -17,14 +17,14 @@ public sealed class LocalSchedulerHarnessTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var ct = timeout.Token;
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var service = Service.Create("harness-test");
         var schema = new Schema<string>("harness.input");
-        var pool = service.Pool("reports").PendingCapacity(128, 1, 128);
-        var job = service.Job("report", 1, schema, schema).In(pool).Handler("report.worker");
-        service.Schedule("schedule", 1, job, CadenceDefinition.Every(TimeSpan.FromMinutes(1)))
-            .Input("project.request", Project);
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
-        var handle = TypedJob<string, string>.From(job);
+        var handle = new TypedJob<string, string>(new("report", 1), schema, schema);
+        var pool = new PoolDefinition("reports", PoolOrdering.TenantRotation, 128, 1, 1, 128);
+        var job = new JobDefinition(handle.Key, pool.Key, schema.Id, schema.Id, JobRecovery.Reconcile,
+            null, null, new("report.worker", [schema.Id], schema.Id));
+        var scheduleDefinition = new ScheduleDefinition("schedule", 1, job.Key, CadenceDefinition.Every(TimeSpan.FromMinutes(1)),
+            "UTC", MissedOccurrencePolicy.Coalesce, null, new("project.request", [PlatformSchemas.Occurrence], schema.Id));
+        var compiled = ServiceCompiler.Compile(new ServiceDefinition("harness-test", 1, [pool], [job], [], [scheduleDefinition], [], [], [])).Service!;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int completed = 0;
