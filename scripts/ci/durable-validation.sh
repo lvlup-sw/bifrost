@@ -68,7 +68,7 @@ wait_postgres() {
 touches() {
   local base
   base=$(base_sha 2>/dev/null) || return 0
-  git diff --name-only "$base" HEAD | grep -Eq "$1"
+  git diff --name-only "$base" HEAD | grep -E "$1" >/dev/null
 }
 
 finish() {
