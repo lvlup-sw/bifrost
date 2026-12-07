@@ -811,12 +811,14 @@ internal sealed class OntologyQueryService : IOntologyQuery
 
         var count = items.Length;
         var rented = ArrayPool<(T Item, int Index)>.Shared.Rent(count);
+        var populated = 0;
         try
         {
             var span = rented.AsSpan(0, count);
             for (var i = 0; i < count; i++)
             {
                 span[i] = (items[i], i);
+                populated = i + 1;
             }
 
             span.Sort(new IndexedOrderComparer<T, TComparer>(comparer));
@@ -824,11 +826,14 @@ internal sealed class OntologyQueryService : IOntologyQuery
             {
                 items[i] = span[i].Item;
             }
-
-            span.Clear();
         }
         finally
         {
+            if (populated > 0)
+            {
+                rented.AsSpan(0, populated).Clear();
+            }
+
             ArrayPool<(T Item, int Index)>.Shared.Return(rented);
         }
     }

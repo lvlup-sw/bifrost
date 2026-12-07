@@ -54,6 +54,27 @@ public sealed class Plane4CachingAndPolyglotTests
         await Assert.That(union1.GetRawText()).IsEqualTo(union2.GetRawText());
         await Assert.That(() => JsonSchemaHelper.JsonSchemaForUnion<ExploreResult>())
             .Throws<InvalidOperationException>();
+
+        var tasks = new Task<System.Text.Json.JsonElement>[16];
+        using var startGate = new ManualResetEventSlim(false);
+        for (var i = 0; i < tasks.Length; i++)
+        {
+            tasks[i] = Task.Run(() =>
+            {
+                startGate.Wait();
+                return JsonSchemaHelper.JsonSchemaForAnswerUnion();
+            });
+        }
+
+        startGate.Set();
+        var answerSchemas = await Task.WhenAll(tasks);
+        var baselineRaw = answerSchemas[0].GetRawText();
+        for (var i = 0; i < answerSchemas.Length; i++)
+        {
+            await Assert.That(answerSchemas[i].ValueKind).IsEqualTo(System.Text.Json.JsonValueKind.Object);
+            await Assert.That(answerSchemas[i].TryGetProperty("oneOf", out _)).IsTrue();
+            await Assert.That(answerSchemas[i].GetRawText()).IsEqualTo(baselineRaw);
+        }
     }
 
     [Test]

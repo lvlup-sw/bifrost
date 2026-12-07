@@ -16,7 +16,7 @@ internal static class JsonSchemaHelper
 {
     private static readonly ConcurrentDictionary<Type, JsonElement> SchemaCache = new();
     private static readonly ConcurrentDictionary<Type, JsonElement> UnionSchemaCache = new();
-    private static JsonElement? s_answerUnionSchema;
+    private static CachedSchema? s_answerUnionSchema;
 
     /// <summary>
     /// Returns a JSON Schema describing the wire shape of <typeparamref name="T"/>.
@@ -114,14 +114,20 @@ internal static class JsonSchemaHelper
     [RequiresDynamicCode("Schema generation may require runtime code generation.")]
     public static JsonElement JsonSchemaForAnswerUnion()
     {
-        if (s_answerUnionSchema is { } cached)
+        var cached = Volatile.Read(ref s_answerUnionSchema);
+        if (cached is not null)
         {
-            return cached;
+            return cached.Element;
         }
 
-        var built = BuildAnswerUnionSchema();
-        s_answerUnionSchema = built;
-        return built;
+        var built = new CachedSchema(BuildAnswerUnionSchema());
+        var existing = Interlocked.CompareExchange(ref s_answerUnionSchema, built, null);
+        return (existing ?? built).Element;
+    }
+
+    private sealed class CachedSchema(JsonElement element)
+    {
+        public JsonElement Element { get; } = element;
     }
 
     [RequiresUnreferencedCode("Schema generation reflects over the union types; not safe under trimming.")]

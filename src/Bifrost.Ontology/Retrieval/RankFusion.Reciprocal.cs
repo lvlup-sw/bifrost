@@ -197,10 +197,10 @@ public static partial class RankFusion
         }
 
         var rented = ArrayPool<(string DocId, double Score)>.Shared.Rent(count);
+        var idx = 0;
         try
         {
             var span = rented.AsSpan(0, count);
-            var idx = 0;
             foreach (var kv in scores)
             {
                 span[idx++] = (kv.Key, kv.Value);
@@ -216,11 +216,15 @@ public static partial class RankFusion
                 results[i] = new FusedResult(entry.DocId, entry.Score, i + 1);
             }
 
-            span.Clear();
             return results;
         }
         finally
         {
+            if (idx > 0)
+            {
+                rented.AsSpan(0, idx).Clear();
+            }
+
             ArrayPool<(string DocId, double Score)>.Shared.Return(rented);
         }
     }
@@ -228,10 +232,10 @@ public static partial class RankFusion
     private static FusedResult[] SelectTopKSmall(Dictionary<string, double> scores, int topK)
     {
         var rented = ArrayPool<(string DocId, double Score)>.Shared.Rent(topK);
+        var filled = 0;
         try
         {
             var buf = rented.AsSpan(0, topK);
-            var filled = 0;
             var comparer = default(FusedCandidateComparer);
 
             foreach (var kv in scores)
@@ -264,11 +268,11 @@ public static partial class RankFusion
                 results[i] = new FusedResult(entry.DocId, entry.Score, i + 1);
             }
 
-            buf.Slice(0, filled).Clear();
             return results;
         }
         finally
         {
+            rented.AsSpan(0, topK).Clear();
             ArrayPool<(string DocId, double Score)>.Shared.Return(rented);
         }
     }

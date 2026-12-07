@@ -464,23 +464,29 @@ public static class OntologyServerToolFactory
         return McpServerTool.Create(TraverseHandler(graph), options);
     }
 
-    private static JsonElement? s_traversalOutputSchema;
+    private static CachedSchema? s_traversalOutputSchema;
 
     [RequiresUnreferencedCode("Traversal OutputSchema reflects over TraversalResult.")]
     [RequiresDynamicCode("Traversal schema generation may require runtime code generation.")]
     private static JsonElement TraversalOutputSchema()
     {
-        if (s_traversalOutputSchema is { } cached)
+        var cached = Volatile.Read(ref s_traversalOutputSchema);
+        if (cached is not null)
         {
-            return cached;
+            return cached.Element;
         }
 
         var node = System.Text.Json.Schema.JsonSchemaExporter.GetJsonSchemaAsNode(
             JsonSerializerOptions.Default,
             typeof(TraversalResult));
-        var schema = JsonSerializer.SerializeToElement(node);
-        s_traversalOutputSchema = schema;
-        return schema;
+        var built = new CachedSchema(JsonSerializer.SerializeToElement(node));
+        var existing = Interlocked.CompareExchange(ref s_traversalOutputSchema, built, null);
+        return (existing ?? built).Element;
+    }
+
+    private sealed class CachedSchema(JsonElement element)
+    {
+        public JsonElement Element { get; } = element;
     }
 
     // In lambda 1:

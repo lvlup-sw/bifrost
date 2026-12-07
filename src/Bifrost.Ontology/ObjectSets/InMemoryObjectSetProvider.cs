@@ -597,9 +597,9 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
             var count = rows.Count;
             var rented = ArrayPool<(RelationRow Row, int Order)>.Shared.Rent(count);
+            var uniqueCount = 0;
             try
             {
-                var uniqueCount = 0;
                 if (count <= 8)
                 {
                     for (var i = 0; i < count; i++)
@@ -645,11 +645,15 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
                     result[i] = span[i].Row;
                 }
 
-                span.Clear();
                 return result;
             }
             finally
             {
+                if (uniqueCount > 0)
+                {
+                    rented.AsSpan(0, uniqueCount).Clear();
+                }
+
                 ArrayPool<(RelationRow Row, int Order)>.Shared.Return(rented);
             }
         }
