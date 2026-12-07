@@ -63,10 +63,14 @@ internal static class ExportPreparation
     internal static OperationKey PreviewOperation(PrepareExportState state) => new($"preview:{state.Export.Batch}:{state.Export.Generation}");
 
     [Binding("orders.prepare.write-operation")]
-    internal static OperationKey WriteOperation(PrepareExportState state) => OrderExportDefinition.Operation(state.Export);
+    internal static OperationKey WriteOperation(PrepareExportState state) => new($"prepare-export:{state.Export.Batch}:{state.Export.Generation}");
 
     [Binding("orders.prepare.deadline")]
     internal static DateTimeOffset Deadline(PrepareExportState state) => state.Export.AdmissionDeadline;
+
+    [Binding("orders.prepare.write-deadline")]
+    internal static DateTimeOffset WriteDeadline(PrepareExportState state) =>
+        state.PreviewRequested ? state.Export.AdmissionDeadline.AddHours(PrepareExport.PreviewTimeoutHours) : state.Export.AdmissionDeadline;
 
     [Binding("orders.prepare.attach-preview")]
     internal static PrepareExportState AttachPreview(PrepareExportState state, ExportResult result) =>

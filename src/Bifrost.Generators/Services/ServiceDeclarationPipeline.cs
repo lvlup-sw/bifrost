@@ -66,6 +66,7 @@ internal static partial class ServiceDeclarationPipeline
             }
         }
         var processed = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var emittedCatalogs = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         var emitted = new SortedDictionary<string, string>(StringComparer.Ordinal);
         foreach (var declaration in declarations)
         {
@@ -78,6 +79,11 @@ internal static partial class ServiceDeclarationPipeline
             var location = declaration.Locations.FirstOrDefault() ?? Location.None;
             var handleTypes = new Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>>();
             var catalog = declaration as INamedTypeSymbol ?? declaration.ContainingType;
+            if (!emittedCatalogs.Add(catalog))
+            {
+                Report(output, location, new("BF002", catalog.Name, "A containing class can declare at most one service."));
+                continue;
+            }
             var includes = catalog.GetAttributes().Where(attribute => SemanticDeclarationBinder.Is(attribute.AttributeClass, includesAttribute)).ToArray();
             CompiledService? service;
             if (includes.Length > 0 || declaration is INamedTypeSymbol && (methods.Length == 0 ||

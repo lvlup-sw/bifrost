@@ -6,7 +6,8 @@ namespace Strategos.Generators.Tests.Services;
 public sealed partial class ServiceDeclarationTests
 {
     private static string Fixture(string name) =>
-        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Services", "RouteFixtures", name));
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Services", "RouteFixtures", name))
+            .Replace("\r\n", "\n", StringComparison.Ordinal);
 
     private static string Source(string name) => Fixture(name + ".cs.txt") + "\n" + Fixture("AssuranceBindings.cs.txt");
 
@@ -53,7 +54,11 @@ public sealed partial class ServiceDeclarationTests
         foreach (var result in new[] { declared, imported })
         {
             await Assert.That(result.Diagnostics.IsEmpty).IsEqualTo(supported);
-            if (!supported)
+            if (supported)
+            {
+                await Assert.That(RoleArtifact(result)).IsNotNull();
+            }
+            else
             {
                 await Assert.That(result.Diagnostics.Single().Id).IsEqualTo("BF102");
                 await Assert.That(result.GeneratedTrees).IsEmpty();

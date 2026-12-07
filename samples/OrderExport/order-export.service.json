@@ -422,6 +422,7 @@
             }
           ],
           "approvalGrant": "orders.export.approve",
+          "timeout": "1.00:00:00",
           "joinSources": []
         },
         {
@@ -502,7 +503,7 @@
               "outputSchema": "bifrost.operation-key.v1"
             },
             "deadline": {
-              "id": "orders.prepare.deadline",
+              "id": "orders.prepare.write-deadline",
               "inputSchemas": [
                 "orders.prepare.state.v2"
               ],

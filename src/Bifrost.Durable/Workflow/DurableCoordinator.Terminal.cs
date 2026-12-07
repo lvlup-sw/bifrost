@@ -8,11 +8,33 @@ internal sealed record WorkflowTerminalArrival(
 
 public sealed partial class DurableCoordinator
 {
-    private Task StageTerminalAsync(WorkflowTransactionContext context, CoordinatorExecution execution, CursorEntry entry, WorkflowRunDocument run,
+    private async Task StageTerminalAsync(WorkflowTransactionContext context, CoordinatorExecution execution, CursorEntry entry, WorkflowRunDocument run,
         CancellationToken cancellationToken, WorkflowApprovalDocument? approval = null, string? grant = null,
         OutcomeNotification? dispatch = null, Guid? childCall = null)
     {
-        if (entry.Cursor.End is not { } end || execution.Table.Nodes[end].Emit is not { } emission)
+        if (!entry.ArmTerminals.IsDefaultOrEmpty)
+        {
+            foreach (var arm in entry.ArmTerminals)
+            {
+                if (arm.End is { } armEnd)
+                {
+                    await this.StageEndAsync(context, execution, run with { State = arm.State }, armEnd, cancellationToken, dispatch: dispatch)
+                        .ConfigureAwait(false);
+                }
+            }
+        }
+
+        if (entry.Cursor.End is { } end)
+        {
+            await this.StageEndAsync(context, execution, run, end, cancellationToken, approval, grant, dispatch, childCall).ConfigureAwait(false);
+        }
+    }
+
+    private Task StageEndAsync(WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunDocument run, string end,
+        CancellationToken cancellationToken, WorkflowApprovalDocument? approval = null, string? grant = null,
+        OutcomeNotification? dispatch = null, Guid? childCall = null)
+    {
+        if (execution.Table.Nodes[end].Emit is not { } emission)
         {
             return Task.CompletedTask;
         }

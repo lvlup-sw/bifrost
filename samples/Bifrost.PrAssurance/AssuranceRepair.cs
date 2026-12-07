@@ -19,7 +19,13 @@ internal sealed class AssuranceRepair(AssuranceHost host)
             throw new InvalidOperationException("Repair requires a current, completed review with the summary-tabs finding.");
         }
 
-        var state = new RepairState(snapshot, review.Summary, received.AddDays(2));
+        var deadline = received.AddDays(2);
+        if (deadline <= DateTimeOffset.UtcNow.AddHours(24))
+        {
+            throw new InvalidOperationException("The repair intake window has insufficient remaining time for the spend gate and patch admission.");
+        }
+
+        var state = new RepairState(snapshot, review.Summary, deadline);
         await using var scope = host.Services.CreateAsyncScope();
         var producer = scope.ServiceProvider.GetRequiredService<AssuranceProducer>();
         producer.AuthorizeRepair(state, actor);

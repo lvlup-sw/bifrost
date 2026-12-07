@@ -7,6 +7,7 @@ internal sealed class PrepareExport : WorkflowDefinition<PrepareExportState>
 {
     internal const string StateSchema = "orders.prepare.state.v2";
     internal const string ApprovalGrant = "orders.export.approve";
+    internal const int PreviewTimeoutHours = 24;
 
     public override void Define(WorkflowRoute<PrepareExportState> flow)
     {
@@ -65,7 +66,7 @@ internal sealed class PrepareExport : WorkflowDefinition<PrepareExportState>
     };
 
     [Node("preview-approval")]
-    public Approval PreviewApproval { get; } = new() { RequiredGrant = ApprovalGrant };
+    public Approval PreviewApproval { get; } = new() { RequiredGrant = ApprovalGrant, Timeout = TimeSpan.FromHours(PreviewTimeoutHours) };
 
     [Node("write")]
     public Dispatch<PrepareExportState, ExportRequest, ExportResult> Write { get; } = new()
@@ -73,7 +74,7 @@ internal sealed class PrepareExport : WorkflowDefinition<PrepareExportState>
         Job = OrderExportDefinition.WriteCsv,
         Request = ExportPreparation.Request,
         OperationKey = ExportPreparation.WriteOperation,
-        AdmissionDeadline = ExportPreparation.Deadline,
+        AdmissionDeadline = ExportPreparation.WriteDeadline,
         OnSuccess = ExportPreparation.AttachFile,
     };
 
