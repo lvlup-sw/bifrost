@@ -396,7 +396,6 @@ function emitApiValidator([name, shape]) {
     throw new Error(`Schema ${name} exceeds 32 properties (${propEntries.length}).`);
   }
 
-  // Validate_{Name}
   let vCode = `    private static void Validate_${name}(${name}? value, scoped WirePath path)\n    {\n`;
   vCode += `        if (value is null)\n        {\n            throw WireJson.Invalid(path, "must be an object");\n        }\n`;
 
@@ -450,7 +449,6 @@ function emitApiValidator([name, shape]) {
 
   vCode += `    }\n\n`;
 
-  // Read_{Name}
   let rCode = `    private static ${name} Read_${name}(ref Utf8JsonReader reader, scoped WirePath path)\n    {\n`;
   rCode += `        if (reader.TokenType != JsonTokenType.StartObject)\n        {\n            throw WireJson.Invalid(path, "must be an object");\n        }\n\n`;
   rCode += `        uint seenMask = 0;\n`;
