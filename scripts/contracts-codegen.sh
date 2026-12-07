@@ -39,7 +39,7 @@ echo "[contracts-codegen] bundling workflow IR schema ..."
 node scripts/bundle-workflow-schema.mjs
 
 echo "[contracts-codegen] emitting C# records ..."
-dotnet run --project "$CODEGEN_PROJ" -- \
+dotnet run --project "$CODEGEN_PROJ" --framework net10.0 -- \
   "$CONTRACTS_DIR/schemas/json-schema" \
   "$CONTRACTS_DIR/Generated" \
   "$ONTOLOGY_GENERATED_DIR"

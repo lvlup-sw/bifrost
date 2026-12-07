@@ -65,10 +65,12 @@ public sealed class LocalPoolP15Tests
         var compiled = ServiceCompiler.Compile(builder.Build()).Service!;
 
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockingHandlerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "p15.work", async (_, input, ct) =>
         {
             if (input < 0)
             {
+                blockingHandlerEntered.TrySetResult();
                 await gate.Task.WaitAsync(ct);
             }
 
@@ -102,17 +104,29 @@ public sealed class LocalPoolP15Tests
         var active = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>("busy-t", Guid.NewGuid(), new("op-hold"), deadline, -1));
         await Assert.That(active.Accepted).IsTrue();
 
-        var p1 = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>("busy-t", Guid.NewGuid(), new("op-p1"), deadline, 1));
-        var p2 = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>("busy-t", Guid.NewGuid(), new("op-p2"), deadline, 2));
-        var full = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>("busy-t", Guid.NewGuid(), new("op-full"), deadline, 3));
+        try
+        {
+            // The blocking handler must hold the tenant's only slot before its pending queue is filled;
+            // otherwise op-hold itself could still be queued and take a pending place.
+            await blockingHandlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
-        await Assert.That(p1.Accepted).IsTrue();
-        await Assert.That(p2.Accepted).IsTrue();
-        await Assert.That(full.Outcome).IsEqualTo(LocalAdmissionOutcome.TenantFull);
+            var p1 = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>("busy-t", Guid.NewGuid(), new("op-p1"), deadline, 1));
+            var p2 = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>("busy-t", Guid.NewGuid(), new("op-p2"), deadline, 2));
+            var full = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>("busy-t", Guid.NewGuid(), new("op-full"), deadline, 3));
 
-        gate.TrySetResult();
-        await Assert.That(await active.Ticket.Completion).IsEqualTo(0);
-        await Assert.That(await p1.Ticket.Completion).IsEqualTo(2);
-        await Assert.That(await p2.Ticket.Completion).IsEqualTo(3);
+            await Assert.That(p1.Accepted).IsTrue();
+            await Assert.That(p2.Accepted).IsTrue();
+            await Assert.That(full.Outcome).IsEqualTo(LocalAdmissionOutcome.TenantFull);
+
+            gate.TrySetResult();
+            await Assert.That(await active.Ticket.Completion).IsEqualTo(0);
+            await Assert.That(await p1.Ticket.Completion).IsEqualTo(2);
+            await Assert.That(await p2.Ticket.Completion).IsEqualTo(3);
+        }
+        finally
+        {
+            // Never leave the blocking handler parked: dispatcher disposal drains without cancelling it.
+            gate.TrySetResult();
+        }
     }
 }
