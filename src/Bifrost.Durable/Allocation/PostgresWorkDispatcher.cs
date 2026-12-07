@@ -43,6 +43,8 @@ public sealed record PostgresWorkDispatcherOptions
 
     /// <summary>Optional explicit <see cref="PostgresWakeNotifier"/> instance; defaults to <see cref="PostgresWakeNotifier.SharedFor"/> when enabled.</summary>
     public PostgresWakeNotifier? WakeNotifier { get; init; }
+}
+
 /// <summary>High-throughput PostgreSQL workflow pool dispatcher using prepared set-based grant, completion and handoff batches.</summary>
 public sealed class PostgresWorkDispatcher : IAsyncDisposable
 {
