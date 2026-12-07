@@ -415,10 +415,9 @@ public sealed class DurableFusionOptimizationTests
 
         long epochBefore = notifier.ReadEpoch(PoolName);
         notifier.PulseLocal(PoolName);
-        long swPrePulse = Stopwatch.GetTimestamp();
-        bool prePulsed = await notifier.WaitForWakeAsync(PoolName, epochBefore, TimeSpan.FromSeconds(5));
-        await Assert.That(prePulsed).IsTrue();
-        await Assert.That(Stopwatch.GetElapsedTime(swPrePulse)).IsLessThan(TimeSpan.FromMilliseconds(100));
+        var prePulsed = notifier.WaitForWakeAsync(PoolName, epochBefore, TimeSpan.FromSeconds(5));
+        await Assert.That(prePulsed.IsCompletedSuccessfully).IsTrue();
+        await Assert.That(await prePulsed).IsTrue();
 
         var notifyTasks = Enumerable.Range(0, 64)
             .Select(_ => notifier.NotifyAsync(PoolName).AsTask())
@@ -440,20 +439,17 @@ public sealed class DurableFusionOptimizationTests
                 MaxGrantBatchSize = 4,
                 CompletionBatchSize = 4,
                 CompletionFlushInterval = TimeSpan.Zero,
-                PollDelay = TimeSpan.FromSeconds(5),
+                PollDelay = TimeSpan.FromSeconds(30),
                 WakeNotifier = notifier,
             }))
         {
-            var runTask = dispatcher.RunUntilCompletedAsync(1);
+            using var wakeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var runTask = dispatcher.RunUntilCompletedAsync(1, wakeTimeout.Token);
             await server.WaitForIdleGrantAsync();
             await server.WaitForListenerRegistrationAsync();
 
-            long wakeStart = Stopwatch.GetTimestamp();
             server.EnqueueGrantsAndSendNotify(1, PoolName);
-            long completed = await runTask;
-            TimeSpan wakeElapsed = Stopwatch.GetElapsedTime(wakeStart);
-            await Assert.That(completed).IsEqualTo(1L);
-            await Assert.That(wakeElapsed).IsLessThan(TimeSpan.FromSeconds(1));
+            await Assert.That(await runTask.WaitAsync(wakeTimeout.Token)).IsEqualTo(1L);
         }
 
         using var noListenServer = new TestWirePgServer { RejectListenCommands = true };

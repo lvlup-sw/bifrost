@@ -1,6 +1,7 @@
 using Bifrost.Client;
 using Bifrost.Contracts;
 
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 using Wolverine.EntityFrameworkCore;
@@ -9,6 +10,29 @@ namespace Strategos.Wolverine;
 
 public static partial class ApprovedInvoiceProducer
 {
+    internal static async Task ResumeAdoptedChecksAsync(IServiceProvider services, CancellationToken ct)
+    {
+        await using var scope = services.CreateAsyncScope();
+        var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<ProducerStore>>();
+        var store = outbox.DbContext;
+        var pending = await store.ApprovedInvoices
+            .Where(invoice => invoice.Phase == ApprovedInvoicePhase.Waiting && invoice.WorkId != null
+                && store.ApprovedInvoiceAdoptions.Any(adoption => adoption.InvocationId == invoice.InvocationId))
+            .Select(invoice => new CheckApprovedInvoice(invoice.InvocationId, invoice.CheckNumber))
+            .ToListAsync(ct).ConfigureAwait(false);
+
+        // The sequential queue fences duplicate checks with the persisted check number.
+        foreach (var check in pending)
+        {
+            await outbox.SendAsync(check).ConfigureAwait(false);
+        }
+
+        if (pending.Count > 0)
+        {
+            await outbox.SaveChangesAndFlushMessagesAsync(ct).ConfigureAwait(false);
+        }
+    }
+
     public static async Task AdoptRerunAsync(IServiceProvider services, Guid invocationId, Guid childWorkId, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(invocationId, Guid.Empty);
