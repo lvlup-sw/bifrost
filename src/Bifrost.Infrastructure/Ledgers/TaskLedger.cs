@@ -11,6 +11,8 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Unicode;
 
+using MemoryPack;
+
 using Strategos.Abstractions;
 using Strategos.Orchestration.Ledgers;
 
@@ -27,7 +29,8 @@ namespace Strategos.Infrastructure.Ledgers;
 /// </para>
 /// <para>
 /// Uses persistent tail-chunked task storage and zero-allocation incremental UTF-8 SHA-256
-/// content hashing with cached integrity verification.
+/// content hashing with cached integrity verification. Restored checkpoints can also use the
+/// earlier MemoryPack content hash.
 /// </para>
 /// </remarks>
 public sealed record TaskLedger : ITaskLedger
@@ -216,7 +219,19 @@ public sealed record TaskLedger : ITaskLedger
         }
 
         var computedHash = ComputeContentHash(OriginalRequest, Tasks);
-        return string.Equals(ContentHash, computedHash, StringComparison.Ordinal);
+        if (string.Equals(ContentHash, computedHash, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var legacyContent = new TaskLedgerHashContent
+        {
+            OriginalRequest = OriginalRequest,
+            TaskIds = Tasks.Select(task => task.TaskId).ToList(),
+            TaskDescriptions = Tasks.Select(task => task.Description).ToList(),
+        };
+        var legacyHash = SHA256.HashData(MemoryPackSerializer.Serialize(legacyContent));
+        return string.Equals(ContentHash, Convert.ToHexStringLower(legacyHash), StringComparison.Ordinal);
     }
 
     /// <inheritdoc />

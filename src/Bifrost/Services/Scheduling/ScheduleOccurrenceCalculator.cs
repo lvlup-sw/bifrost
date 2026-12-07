@@ -270,10 +270,12 @@ public static class ScheduleOccurrenceCalculator
 
         if (period.Ticks == TimeSpan.TicksPerMinute)
         {
-            long steps = ((lateBefore - firstLate).Ticks - 1) / TimeSpan.TicksPerMinute;
-            var last = firstLate.AddTicks(steps * TimeSpan.TicksPerMinute);
+            long elapsed = ((lateBefore - firstLate).Ticks - 1) / TimeSpan.TicksPerMinute + 1;
+            int skipped = (int)Math.Min(elapsed, ScanLimit - scanned);
+            var last = firstLate.AddTicks((skipped - 1L) * TimeSpan.TicksPerMinute);
             latestLate = last;
-            lateCount += steps + 1;
+            lateCount += skipped;
+            scanned += skipped;
             next = CalendarMath.Add(last, TimeSpan.FromMinutes(1));
             return;
         }
@@ -295,11 +297,12 @@ public static class ScheduleOccurrenceCalculator
                 probe = CalendarMath.NextCron(cron, TimeZoneInfo.Utc, candidate, preserveCronosTransitions: schedule.PortableCronTransitions);
             }
 
-            scanned += probeSteps;
-            if (probe is { } reached && reached >= bound)
+            if (probe is { } reached && reached >= bound && perPeriod > 0)
             {
-                long fullPeriods = (lateBefore - firstLate).Ticks / period.Ticks;
-                lateCount += fullPeriods * perPeriod;
+                long fullPeriods = Math.Min((lateBefore - firstLate).Ticks / period.Ticks, budget / perPeriod);
+                long skipped = fullPeriods * perPeriod;
+                lateCount += skipped;
+                scanned += (int)skipped;
                 latestLate = lastInPeriod.AddTicks((fullPeriods - 1) * period.Ticks);
                 next = firstLate.AddTicks(fullPeriods * period.Ticks);
 
@@ -316,6 +319,7 @@ public static class ScheduleOccurrenceCalculator
 
             latestLate = lastInPeriod;
             lateCount += perPeriod;
+            scanned += probeSteps;
             next = probe;
             return;
         }

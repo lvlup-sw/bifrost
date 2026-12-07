@@ -385,5 +385,28 @@ public sealed class TaskLedgerHashingTests
         await Assert.That(ledger.ContentHash.Length).IsEqualTo(64);
         await Assert.That(ledger.VerifyIntegrity()).IsTrue();
     }
+
+    [Test]
+    public async Task VerifyIntegrity_AcceptsLegacyCheckpointAndRejectsChangedContent()
+    {
+        var task = TaskEntry.CreateWithId("task-001", "First task", priority: 1);
+        var content = new TaskLedgerHashContent
+        {
+            OriginalRequest = "Restore a checkpoint",
+            TaskIds = [task.TaskId],
+            TaskDescriptions = [task.Description],
+        };
+        var checkpoint = new TaskLedger
+        {
+            LedgerId = "legacy-checkpoint",
+            OriginalRequest = content.OriginalRequest,
+            Tasks = [task],
+            CreatedAt = DateTimeOffset.UnixEpoch,
+            ContentHash = Convert.ToHexStringLower(SHA256.HashData(MemoryPackSerializer.Serialize(content))),
+        };
+
+        await Assert.That(checkpoint.VerifyIntegrity()).IsTrue();
+        await Assert.That((checkpoint with { OriginalRequest = "Different request" }).VerifyIntegrity()).IsFalse();
+    }
 }
 

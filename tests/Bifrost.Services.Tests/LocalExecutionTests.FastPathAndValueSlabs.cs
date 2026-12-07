@@ -351,6 +351,48 @@ public sealed partial class LocalExecutionTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task FailedClockReadDoesNotHoldTheFastAdmissionSection(bool useValueApi)
+    {
+        var clock = new ThrowingAdmissionClock();
+        var service = Service.Create("throwing-clock");
+        var schema = new Schema<int>("clock.int");
+        var pool = service.Pool("work").OrderBy(PoolOrdering.FirstInFirstOut);
+        var job = TypedJob<int, int>.From(service.Job("compute", 1, schema, schema).In(pool).Handler("clock.compute"));
+        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
+            .Bind(job, "clock.compute", (_, value, _) => ValueTask.FromResult(value))
+            .Build();
+        var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
+            new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal) { ["work"] = new(4, 4, 1, TimeSpan.Zero) }, clock);
+        try
+        {
+            var request = new LocalDispatchRequest<int>("tenant", Guid.NewGuid(), new("job"), Start.AddMinutes(1), 1);
+            clock.ThrowOnRead = true;
+            await Assert.That(() =>
+            {
+                if (useValueApi) _ = dispatcher.TryDispatchValue(job, request);
+                else _ = dispatcher.TryDispatch(job, request);
+            }).Throws<InvalidOperationException>();
+            clock.ThrowOnRead = false;
+            await Task.Run(() => dispatcher.SetPoolConcurrencyTarget("work", 0)).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await Task.Run(async () => await dispatcher.DisposeAsync()).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private sealed class ThrowingAdmissionClock : TimeProvider
+    {
+        public bool ThrowOnRead { get; set; }
+
+        public override DateTimeOffset GetUtcNow() =>
+            this.ThrowOnRead ? throw new InvalidOperationException("Clock read failed.") : Start;
+    }
+
+    [Test]
     [NotInParallel]
     public async Task PooledValueAttemptSlabsAchieveZeroProducerAllocationAndRejectStaleTokenReuseSafely()
     {
@@ -550,6 +592,7 @@ public sealed partial class LocalExecutionTests
             var sharedTicket = dispatcher.TryDispatchValue(job, new("tenant", Guid.NewGuid(), new($"op-race-{round}"), deadline, round)).Ticket;
             while (!sharedTicket.Completion.IsCompleted)
             {
+                ct.ThrowIfCancellationRequested();
                 await Task.Yield();
             }
 
@@ -1180,6 +1223,7 @@ public sealed partial class LocalExecutionTests
                 int payload = (t * opsPerThread) + i;
                 while (true)
                 {
+                    ct.ThrowIfCancellationRequested();
                     if ((i & 1) == 0)
                     {
                         var adm = dispatcher.TryDispatchValue(job, new(tenant, Guid.NewGuid(), new($"v-{t}-{i}"), deadline, payload));
@@ -1317,6 +1361,7 @@ public sealed partial class LocalExecutionTests
             SpinWait spinner = default;
             while (true)
             {
+                ct.ThrowIfCancellationRequested();
                 int next = Volatile.Read(ref currentTurn);
                 if (next >= totalItems)
                 {
@@ -1604,6 +1649,7 @@ public sealed partial class LocalExecutionTests
                     int expected = (payload * 13) + 9;
                     while (true)
                     {
+                        ct.ThrowIfCancellationRequested();
                         var adm = depDispatcher.TryDispatchValue(depJob, new($"t-{payload & 3}", Guid.NewGuid(), new($"dep-{t}-{i}"), deadline, payload));
                         if (adm.Outcome == LocalAdmissionOutcome.Accepted)
                         {
