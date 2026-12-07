@@ -134,7 +134,8 @@ public sealed partial class DurableCoordinator
             }
 
             var input = JsonSerializer.SerializeToElement(
-                new CompensationContext(compensation.Invocation, compensation.Effect), JsonSerializerOptions.Web);
+                new CompensationContext(compensation.Invocation, compensation.Effect),
+                DurableWebJsonContext.Default.CompensationContext);
             var result = execution.Bindings.Invoke(compensation.Function, [state, input]).Clone();
             if (result.ValueKind == JsonValueKind.Undefined)
             {

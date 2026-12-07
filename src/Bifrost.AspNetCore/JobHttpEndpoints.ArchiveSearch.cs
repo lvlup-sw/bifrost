@@ -118,6 +118,12 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The archive returned records outside the allowed query or position.");
         }
 
+        if (AcceptsNdjson(context.Request))
+        {
+            await WriteNdjsonAsync(response, result.Items, WireJsonContext.Default.ArchivedWorkSummaryV1, result.Cursor, ct);
+            return;
+        }
+
         await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(result), ct);
     }
 }

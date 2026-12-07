@@ -108,6 +108,7 @@ public static class DurableWorkflowRegistration
         options.Discovery.DisableConventionalDiscovery();
         options.Services.TryAddSingleton<DurableCapacityWakes>();
         options.Services.TryAddSingleton(services => PostgresWakeNotifier.SharedFor(DataSource(services)));
+        options.Services.TryAddSingleton<IPoolWakeNotifier>(services => services.GetRequiredService<PostgresWakeNotifier>());
         options.Services.TryAddSingleton(services => new DurableEagerCoordinatorBridge(
             services.GetServices<HostActivationCheck>(),
             services.GetRequiredService<IServiceScopeFactory>(),

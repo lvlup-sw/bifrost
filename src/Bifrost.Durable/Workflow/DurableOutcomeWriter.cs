@@ -267,8 +267,11 @@ public sealed class DurableOutcomeWriter(
             string evidenceId = WorkflowResultDocument.Key(workId, receipt.Revision);
             var artifact = inference?.Artifact;
             var launchId = inference?.Admission.IsolatedLaunchId;
-            string proofDigest = Digest(artifact is null ? JsonSerializer.Serialize(provenance) :
-                JsonSerializer.Serialize(new { provenance, artifact, launchId }));
+            string proofDigest = Digest(artifact is null
+                ? JsonSerializer.Serialize(provenance, DurableDefaultJsonContext.Default.WorkerInferenceProvenance)
+                : JsonSerializer.Serialize(
+                    new InferenceProofPayload(provenance, artifact, launchId),
+                    DurableDefaultJsonContext.Default.InferenceProofPayload));
             if (committed.Status == OutcomeStatus.Duplicate)
             {
                 var existing = await context.Documents.LoadAsync<WorkflowInferenceEvidenceDocument>(evidenceId, ct);

@@ -1,3 +1,5 @@
+using Bifrost.Compression;
+using Bifrost.Configuration;
 using Bifrost.Schema;
 
 using System.Collections.Immutable;
@@ -20,10 +22,29 @@ public sealed record SealedRecoveryPoint(RecoveryInventory Inventory, RecoveryPo
 public sealed record RecoveryCatalogResult(SealedRecoveryPoint? Point, ImmutableArray<RecoveryVerificationFailure> Failures);
 
 /// <summary>Stores immutable recovery points on a PostgreSQL cluster independent of the protected workload.</summary>
-public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, RecoveryInventoryVerifier verifier)
+public sealed partial class PostgresRecoveryCatalog
 {
-    private readonly NpgsqlDataSource catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
-    private readonly RecoveryInventoryVerifier verifier = verifier ?? throw new ArgumentNullException(nameof(verifier));
+    private readonly NpgsqlDataSource catalog;
+    private readonly RecoveryInventoryVerifier verifier;
+    private readonly BlobCompressionOptions compression;
+
+    /// <summary>Initializes a new instance of the <see cref="PostgresRecoveryCatalog"/> class.</summary>
+    public PostgresRecoveryCatalog(NpgsqlDataSource catalog, RecoveryInventoryVerifier verifier)
+        : this(catalog, verifier, options: null)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="PostgresRecoveryCatalog"/> class with configuration options.</summary>
+    public PostgresRecoveryCatalog(
+        NpgsqlDataSource catalog,
+        RecoveryInventoryVerifier verifier,
+        PostgresRecoveryCatalogOptions? options)
+    {
+        this.catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+        this.verifier = verifier ?? throw new ArgumentNullException(nameof(verifier));
+        this.compression = options?.Compression ?? new BlobCompressionOptions();
+        VersionedBlobCodec.ValidateOptions(this.compression);
+    }
 
     /// <summary>Creates the catalog tables using operator-authorized database credentials.</summary>
     public async Task InitializeAsync(RecoveryPosition workload, CancellationToken cancellationToken = default)
@@ -89,8 +110,10 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
             .ThenBy(reference => reference.Sha256, StringComparer.Ordinal).ThenBy(reference => reference.KeyVersion, StringComparer.Ordinal);
         var normalized = proposed with { RecordedAt = proposed.RecordedAt.ToUniversalTime(), References = [.. references] };
         var persisted = new CatalogPayload(normalized, isolated.ArchivedThrough, horizon);
-        var payload = JsonSerializer.SerializeToUtf8Bytes(persisted);
-        var digest = Convert.ToHexStringLower(SHA256.HashData(payload));
+        var rawPayload = JsonSerializer.SerializeToUtf8Bytes(
+            persisted, DurableDefaultJsonContext.Default.CatalogPayload);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(rawPayload));
+        var storedPayload = this.EncodeCatalogBlob(rawPayload);
 
         await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
         var system = await ReadCatalogSystemAsync(connection, cancellationToken);
@@ -109,7 +132,7 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
             """, connection))
         {
             AddPosition(command, proposed.Target);
-            command.Parameters.AddWithValue(payload);
+            command.Parameters.AddWithValue(storedPayload);
             command.Parameters.AddWithValue(digest);
             command.Parameters.AddWithValue(persisted.RetainUntil);
             command.Parameters.AddWithValue(normalized.RecordedAt);
@@ -125,7 +148,7 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
             WHERE system_identifier = $1 AND timeline = $2 AND position = $3::pg_lsn AND retain_until > clock_timestamp()
             """, connection);
         AddPosition(existing, proposed.Target);
-        var point = await ReadAsync(existing, cancellationToken);
+        var point = await this.ReadAsync(existing, cancellationToken);
         if (point is null)
         {
             return Failure("invalid-catalog-retention-or-recording-time");
@@ -152,8 +175,21 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
             ORDER BY position DESC LIMIT 1
             """, connection);
         AddPosition(command, cutoff);
-        return await ReadAsync(command, cancellationToken);
+        return await this.ReadAsync(command, cancellationToken);
     }
+
+    internal byte[] EncodeCatalogBlob(byte[] rawPayload) =>
+        this.compression.Enabled
+            ? VersionedBlobCodec.Encode(rawPayload, this.compression)
+            : rawPayload;
+
+    internal byte[] EncodeCatalogBlob(ReadOnlySpan<byte> rawPayload) =>
+        this.compression.Enabled
+            ? VersionedBlobCodec.Encode(rawPayload, this.compression)
+            : rawPayload.ToArray();
+
+    internal byte[] DecodeCatalogBlob(ReadOnlySpan<byte> storedPayload) =>
+        VersionedBlobCodec.DecodeCatalogBlob(storedPayload, this.compression);
 
     private static RecoveryCatalogResult Failure(string code) => new(null, [new(code)]);
 
@@ -173,7 +209,7 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
             ?? throw new InvalidOperationException("The catalog PostgreSQL system identifier is unavailable.");
     }
 
-    private static async Task<SealedRecoveryPoint?> ReadAsync(NpgsqlCommand command, CancellationToken ct)
+    private async Task<SealedRecoveryPoint?> ReadAsync(NpgsqlCommand command, CancellationToken ct)
     {
         await using var row = await command.ExecuteReaderAsync(ct);
         if (!await row.ReadAsync(ct))
@@ -181,14 +217,15 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
             return null;
         }
 
-        var bytes = await row.GetFieldValueAsync<byte[]>(0, ct);
+        var storedBytes = await row.GetFieldValueAsync<byte[]>(0, ct);
+        var bytes = this.DecodeCatalogBlob(storedBytes);
         var digest = row.GetString(1);
         if (digest != Convert.ToHexStringLower(SHA256.HashData(bytes)))
         {
             throw new InvalidDataException("The sealed recovery inventory digest does not match the stored bytes.");
         }
 
-        var payload = JsonSerializer.Deserialize<CatalogPayload>(bytes)
+        var payload = JsonSerializer.Deserialize(bytes, DurableDefaultJsonContext.Default.CatalogPayload)
             ?? throw new InvalidDataException("The sealed recovery inventory is unreadable.");
         var storedTarget = new RecoveryPosition(row.GetString(4), checked((uint)row.GetInt64(5)), row.GetString(6));
         if (payload.Inventory.Target != storedTarget || payload.RetainUntil != row.GetDateTime(2))
@@ -199,5 +236,5 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
         return new(payload.Inventory, payload.ArchivedThrough, payload.RetainUntil, row.GetDateTime(3), digest);
     }
 
-    private sealed record CatalogPayload(RecoveryInventory Inventory, RecoveryPosition ArchivedThrough, DateTimeOffset RetainUntil);
+    internal sealed record CatalogPayload(RecoveryInventory Inventory, RecoveryPosition ArchivedThrough, DateTimeOffset RetainUntil);
 }

@@ -5,8 +5,10 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/Compression/VersionedBlobCodec.cs" Link="Compression/VersionedBlobCodec.cs" />
     <None Include="README.md" Pack="true" PackagePath="\" />
     <ProjectReference Include="../Bifrost.Schema/Bifrost.Schema.csproj" />
+    <PackageReference Include="CommunityToolkit.HighPerformance" />
     <PackageReference Include="Marten" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="WolverineFx.Postgresql" />

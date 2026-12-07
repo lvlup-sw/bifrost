@@ -80,7 +80,8 @@ internal static partial class RecoveryPostgresSnapshot
             WorkflowEmissionReceipt? receipt;
             try
             {
-                receipt = JsonSerializer.Deserialize<WorkflowEmissionReceipt>(rows.GetString(1), JsonSerializerOptions.Web);
+                receipt = JsonSerializer.Deserialize(
+                    rows.GetString(1), DurableWebJsonContext.Default.WorkflowEmissionReceipt);
             }
             catch (Exception error) when (error is JsonException or ArgumentException)
             {

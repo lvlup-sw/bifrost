@@ -91,7 +91,11 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
             return null;
         }
 
-        var events = new List<ArchivedWorkEventV1>();
+#if NET11_0_OR_GREATER
+        List<ArchivedWorkEventV1> events = [with(capacity: Math.Min(limit, 256))];
+#else
+        var events = new List<ArchivedWorkEventV1>(Math.Min(limit, 256));
+#endif
         var revision = reader.GetInt64(0);
         var expired = reader.GetBoolean(1);
         do

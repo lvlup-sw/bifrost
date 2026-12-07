@@ -124,6 +124,127 @@ public sealed class WireConformanceTests
     }
 
     [Test]
+    public void WireJson_Serialize_EnforcesAllStructuralAndDependentRulesWithoutDom()
+    {
+        var now = new DateTimeOffset(2028, 2, 29, 12, 0, 0, TimeSpan.Zero);
+        var validKey = new JobKeyV1("order-export", "send", 1);
+        var validRequest = new JobRequestV1(
+            SchemaVersion: 1,
+            Job: validKey,
+            TenantId: "tenant-1",
+            InvocationId: "visit-0001",
+            OperationKey: "orders:west-01",
+            Generation: 1,
+            InputSchema: "order.export.v1",
+            Input: JsonSerializer.SerializeToElement(new { ok = true }),
+            AdmissionDeadline: now);
+
+        ExpectJsonExceptionMessage(
+            () => WireJson.Serialize(validRequest with { Job = validKey with { Service = " bad" } }),
+            "$.job.service has an invalid representation.");
+        ExpectJsonExceptionMessage(
+            () => WireJson.Serialize(validRequest with { Job = null! }),
+            "$.job is required.");
+        ExpectJsonExceptionMessage(
+            () => WireJson.Serialize(validRequest with { TenantId = null! }),
+            "$.tenantId is required.");
+        ExpectJsonExceptionMessage(
+            () => WireJson.Serialize(validRequest with { Input = default }),
+            "$.input is required.");
+
+        var validResult = new JobResultV1(
+            SchemaVersion: 1,
+            Job: validKey,
+            TenantId: "tenant-1",
+            InvocationId: "visit-0001",
+            WorkId: "work-1",
+            Generation: 1,
+            OutcomeRevision: 2,
+            Outcome: OutcomeKindV1.Succeeded,
+            ResultSchema: "order.export.result.v1",
+            Result: JsonSerializer.SerializeToElement(42));
+
+        ExpectJsonExceptionMessage(
+            () => WireJson.Serialize(validResult with { Outcome = (OutcomeKindV1)999 }),
+            "$.outcome has an unknown wire value.");
+        ExpectJsonExceptionMessage(
+            () => WireJson.Serialize(validResult with { ResultSchema = null }),
+            "$.resultSchema is required with result.");
+        ExpectJsonExceptionMessage(
+            () => WireJson.Serialize(validResult with { Result = default }),
+            "$.result is required with resultSchema.");
+
+        var unicodeWithinLimit = new string('\u00e9', 512);
+        var surrogateAtLimit = string.Concat(Enumerable.Repeat("\U0001F600", 512));
+        var surrogateOverLimit = string.Concat(Enumerable.Repeat("\U0001F600", 513));
+        _ = WireJson.Serialize(new EffectObservationV1(EffectObservationKindV1.Applied, unicodeWithinLimit));
+        _ = WireJson.Serialize(new EffectObservationV1(EffectObservationKindV1.Applied, surrogateAtLimit));
+        ExpectJsonExceptionMessage(
+            () => WireJson.Serialize(new EffectObservationV1(EffectObservationKindV1.Applied, surrogateOverLimit)),
+            "$.evidence has a length outside the declared range.");
+
+        using var dupInputDoc = JsonDocument.Parse("""{"dup":1,"dup":2}""");
+        ExpectJsonException(
+            () => WireJson.Serialize(validRequest with { Input = dupInputDoc.RootElement }),
+            "duplicate JSON property inside opaque input on write");
+        using var escapedDupDoc = JsonDocument.Parse("""{"a":1,"\u0061":2}""");
+        ExpectJsonException(
+            () => WireJson.Serialize(validRequest with { Input = escapedDupDoc.RootElement }),
+            "escaped duplicate JSON property inside opaque input on write");
+    }
+
+    [Test]
+    public void WireJson_Deserialize_RejectsOpaqueDuplicatesTrailingTokensAndUnsupportedContracts()
+    {
+        ExpectJsonException(
+            () => WireJson.Deserialize<JobRequestV1>(
+                """{"schemaVersion":1,"job":{"service":"orders","job":"send","version":1},"tenantId":"t","invocationId":"v","operationKey":"o","generation":1,"inputSchema":"s","input":{"a":1,"a":2}}"""u8.ToArray()),
+            "duplicate JSON property inside opaque input");
+        ExpectJsonException(
+            () => WireJson.Deserialize<JobRequestV1>(
+                """{"schemaVersion":1,"job":{"service":"orders","job":"send","version":1},"tenantId":"t","invocationId":"v","operationKey":"o","generation":1,"inputSchema":"s","input":{"nested":[{"k":1,"k":2}]}}"""u8.ToArray()),
+            "nested duplicate JSON property inside opaque input");
+        ExpectJsonException(
+            () => WireJson.Deserialize<JobKeyV1>(
+                """{"service":"orders","job":"send","version":1} 123"""u8.ToArray()),
+            "trailing JSON tokens");
+        ExpectJsonExceptionMessage(
+            () => WireJson.Deserialize<JobOutcomeHistoryEntryV1>(
+                """{"revision":1,"outcome":"succeeded","recordedAt":"2028-02-30T12:00:00Z"}"""u8.ToArray()),
+            "$.recordedAt must specify a valid calendar instant.");
+
+        bool threwUnsupportedSerialize = false;
+        try
+        {
+            _ = WireJson.Serialize("not-a-contract");
+        }
+        catch (NotSupportedException)
+        {
+            threwUnsupportedSerialize = true;
+        }
+
+        if (!threwUnsupportedSerialize)
+        {
+            throw new InvalidOperationException("Expected NotSupportedException for unsupported Serialize<T> type.");
+        }
+
+        bool threwUnsupportedDeserialize = false;
+        try
+        {
+            _ = WireJson.Deserialize<int>("{}"u8.ToArray());
+        }
+        catch (NotSupportedException)
+        {
+            threwUnsupportedDeserialize = true;
+        }
+
+        if (!threwUnsupportedDeserialize)
+        {
+            throw new InvalidOperationException("Expected NotSupportedException for unsupported Deserialize<T> type.");
+        }
+    }
+
+    [Test]
     public void OutcomeHistoryCannotExceedThePublicPageLimit()
     {
         var now = new DateTimeOffset(2028, 2, 29, 12, 0, 0, TimeSpan.Zero);
@@ -165,5 +286,23 @@ public sealed class WireConformanceTests
         }
 
         throw new InvalidOperationException($"Expected rejection of {description}.");
+    }
+
+    private static void ExpectJsonExceptionMessage(Action action, string expectedMessage)
+    {
+        try
+        {
+            action();
+        }
+        catch (JsonException ex) when (ex.Message == expectedMessage)
+        {
+            return;
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"Expected '{expectedMessage}', got '{ex.Message}'.", ex);
+        }
+
+        throw new InvalidOperationException($"Expected '{expectedMessage}', but no exception was thrown.");
     }
 }

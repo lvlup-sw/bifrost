@@ -166,7 +166,8 @@ public sealed partial class PostgresRecoveryRuntimeGate
             reasons.Add("The evidence does not reach the independent fence cutoff.");
         }
 
-        string report = JsonSerializer.Serialize(evidence);
+        string report = JsonSerializer.Serialize(
+            evidence, DurableDefaultJsonContext.Default.RecoveryScopeEvidence);
         await using (var observe = new NpgsqlCommand("""
             INSERT INTO bifrost_recovery_control.scope_observation (installation, epoch, tenant, scope, evidence_id, report)
                 VALUES ($1, $2, $3, $4, $5, $6)
@@ -207,7 +208,12 @@ public sealed partial class PostgresRecoveryRuntimeGate
                 OR (scope.observed_through = excluded.observed_through AND scope.evidence_id = excluded.evidence_id)
             RETURNING 1
             """, connection, transaction);
-        EvidenceParameters(save, epoch, scope, evidence.EvidenceId, JsonSerializer.Serialize(result));
+        EvidenceParameters(
+            save,
+            epoch,
+            scope,
+            evidence.EvidenceId,
+            JsonSerializer.Serialize(result, DurableDefaultJsonContext.Default.RecoveryScopeReconciliation));
         save.Parameters.AddWithValue(result.Cleared);
         save.Parameters.AddWithValue(evidence.ObservedThrough.ToUniversalTime());
         if (await save.ExecuteScalarAsync(cancellationToken) is not 1)

@@ -224,7 +224,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 Guid id = Guid.NewGuid();
                 var effect = last?.Request.EffectId ?? visit.InheritedEffectId ?? Guid.NewGuid();
-                var input = JsonSerializer.Deserialize<JsonElement>(intent.InputBytes.AsSpan());
+                var input = JsonSerializer.Deserialize(
+                    intent.InputBytes.AsSpan(), DurableDefaultJsonContext.Default.JsonElement);
                 var run = await context.Documents.LoadAsync<WorkflowRunDocument>(
                     WorkflowRunDocument.Key(intent.Run), ct);
                 if (visit.Origin is null && run?.Run != intent.Run)

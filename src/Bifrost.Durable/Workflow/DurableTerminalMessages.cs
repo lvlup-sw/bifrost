@@ -1,7 +1,9 @@
+using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using CommunityToolkit.HighPerformance.Buffers;
 using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -27,7 +29,11 @@ public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completi
         ArgumentException.ThrowIfNullOrWhiteSpace(end);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(revision);
         var identity = FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}");
-        return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(identity)).AsSpan(0, 16));
+        using var utf8 = SpanOwner<byte>.Allocate(Encoding.UTF8.GetByteCount(identity));
+        Encoding.UTF8.GetBytes(identity, utf8.Span);
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(utf8.Span, hash);
+        return new Guid(hash[..16]);
     }
 
     /// <summary>Verifies a received envelope against committed bytes and locks its generation until the handler commits.</summary>
@@ -36,14 +42,28 @@ public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completi
     {
         ArgumentNullException.ThrowIfNull(context);
         var receipt = await context.Documents.LoadAsync<WorkflowEmissionReceipt>(emissionId, cancellationToken);
-        if (receipt is null || receipt.Completion.EmissionId != emissionId ||
-            receipt.PayloadDigest != Convert.ToHexStringLower(SHA256.HashData(body.Span)) ||
-            !body.Span.SequenceEqual(Encoding.UTF8.GetBytes(receipt.Payload)))
+        Span<byte> bodyDigest = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(body.Span, bodyDigest);
+        bool payloadMatches = false;
+        if (receipt is not null &&
+            receipt.Completion.EmissionId == emissionId &&
+            receipt.PayloadDigest == Convert.ToHexStringLower(bodyDigest))
+        {
+            int expectedByteCount = Encoding.UTF8.GetByteCount(receipt.Payload);
+            if (body.Span.Length == expectedByteCount)
+            {
+                using var expectedBytes = SpanOwner<byte>.Allocate(expectedByteCount);
+                Encoding.UTF8.GetBytes(receipt.Payload, expectedBytes.Span);
+                payloadMatches = body.Span.SequenceEqual(expectedBytes.Span);
+            }
+        }
+
+        if (!payloadMatches)
         {
             throw new InvalidDataException("The terminal delivery must match its committed receipt.");
         }
 
-        var run = receipt.Completion;
+        var run = receipt!.Completion;
         var current = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, cancellationToken);
         return current == run.Generation ? receipt : null;
     }
@@ -65,7 +85,7 @@ public static class TerminalMessageRegistration
             throw new ArgumentException("A lowercase SHA-256 reader digest is required.", nameof(readerDigest));
         }
 
-        return services.AddSingleton(new TerminalMessageCodec(schema, version, readerDigest, codec));
+        return services.AddSingleton(new TerminalMessageCodec(StringPool.Shared.GetOrAdd(schema), version, readerDigest, codec));
     }
 }
 
@@ -73,8 +93,8 @@ internal sealed record TerminalMessageCodec(string Schema, int Version, string D
 
 internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> codecs, IWolverineRuntime runtime)
 {
-    private readonly Dictionary<(string, int, string), TerminalMessageCodec> catalog =
-        codecs.ToDictionary(codec => (codec.Schema, codec.Version, codec.Digest));
+    private readonly FrozenDictionary<(string, int, string), TerminalMessageCodec> catalog =
+        codecs.ToFrozenDictionary(codec => (codec.Schema, codec.Version, codec.Digest));
 
     internal void Validate(WorkflowActivation activation)
     {
@@ -97,15 +117,26 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
             run.Run.GraphDigest, activation.Manifest.Identity, arrival.End, run.Revision, approval, arrival.Dispatch?.Address.InvocationId,
             arrival.Dispatch?.WorkId, arrival.Dispatch?.Revision, arrival.ChildCall);
         var projected = bindings.Invoke(emission.Projection,
-            [run.State, JsonSerializer.SerializeToElement(completion, JsonSerializerOptions.Web)]);
+            [run.State, JsonSerializer.SerializeToElement(completion, DurableWebJsonContext.Default.CompletionReceipt)]);
         if (projected.Deserialize(codec.Json) is not IWorkflowTerminalMessage message || message.GetType() != codec.Json.Type || message.EmissionId != id)
         {
             throw new InvalidDataException("A terminal projection must preserve its emission identity.");
         }
 
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(message, codec.Json);
+        using var buffer = new ArrayPoolBufferWriter<byte>();
+        using (var json = new Utf8JsonWriter(buffer, new JsonWriterOptions
+        {
+            Encoder = codec.Json.Options.Encoder,
+            Indented = codec.Json.Options.WriteIndented,
+        }))
+        {
+            JsonSerializer.Serialize(json, message, codec.Json);
+        }
+
+        Span<byte> payloadDigest = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(buffer.WrittenSpan, payloadDigest);
         context.Documents.Insert(new WorkflowEmissionReceipt(id, completion, codec.Schema, codec.Version, codec.Digest,
-            Convert.ToHexStringLower(SHA256.HashData(bytes)), Encoding.UTF8.GetString(bytes)));
+            Convert.ToHexStringLower(payloadDigest), Encoding.UTF8.GetString(buffer.WrittenSpan)));
         if (context.RecordHistory)
         {
             var at = await DurableCoordinator.DatabaseNowAsync(context, ct);
@@ -115,7 +146,7 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
         await context.ObserveWriteAsync("terminal-receipt", ct);
         await context.Outbox.SendAsync(message, new DeliveryOptions());
         var envelope = context.Outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
-        if (envelope.Destination != endpoint.Uri || !bytes.AsSpan().SequenceEqual(envelope.Body.Span))
+        if (envelope.Destination != endpoint.Uri || !buffer.WrittenSpan.SequenceEqual(envelope.Body.Span))
         {
             throw new InvalidDataException("The staged Wolverine envelope differs from the pinned terminal codec or route.");
         }
@@ -125,7 +156,7 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
 
     private (TerminalMessageCodec Codec, Endpoint Endpoint) Resolve(WorkflowActivation activation, TerminalEmission emission)
     {
-        var schema = emission.Projection.OutputSchema;
+        var schema = StringPool.Shared.GetOrAdd(emission.Projection.OutputSchema);
         var digest = activation.Manifest.CoordinatorReaders.Single(reader => reader.Name == schema).Digest;
         if (!this.catalog.TryGetValue((schema, emission.MessageVersion, digest), out var codec))
         {

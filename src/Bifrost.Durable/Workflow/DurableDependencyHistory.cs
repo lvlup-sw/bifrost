@@ -116,7 +116,11 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, IDocum
         command.Parameters.AddWithValue(workId);
         command.Parameters.AddWithValue(after);
         command.Parameters.AddWithValue(limit + 1);
-        var entries = new List<JobWorkHistoryEntryV1>();
+#if NET11_0_OR_GREATER
+        List<JobWorkHistoryEntryV1> entries = [with(capacity: Math.Min(limit + 1, 256))];
+#else
+        var entries = new List<JobWorkHistoryEntryV1>(Math.Min(limit + 1, 256));
+#endif
         bool fromAdmission = false;
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {

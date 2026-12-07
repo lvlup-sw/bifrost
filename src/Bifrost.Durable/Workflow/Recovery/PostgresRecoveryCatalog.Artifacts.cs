@@ -41,7 +41,9 @@ public sealed partial class PostgresRecoveryCatalog
             return new(null, new("catalog-shares-workload-system", reference.Scope, reference.Kind));
         }
 
-        var payload = JsonSerializer.SerializeToUtf8Bytes(reference);
+        var rawPayload = JsonSerializer.SerializeToUtf8Bytes(
+            reference, DurableDefaultJsonContext.Default.RecoveryReference);
+        var storedPayload = this.EncodeCatalogBlob(rawPayload);
         var id = ArtifactRegistrationId(workload, reference);
         await using (var command = new NpgsqlCommand("""
             WITH clock AS MATERIALIZED (SELECT clock_timestamp() AS now)
@@ -52,7 +54,7 @@ public sealed partial class PostgresRecoveryCatalog
             """, connection))
         {
             command.Parameters.AddWithValue(id);
-            command.Parameters.AddWithValue(payload);
+            command.Parameters.AddWithValue(storedPayload);
             command.Parameters.AddWithValue(horizon);
             if (await command.ExecuteScalarAsync(cancellationToken) is DateTime registeredAt)
             {
@@ -72,7 +74,8 @@ public sealed partial class PostgresRecoveryCatalog
         }
 
         var savedReference = await row.GetFieldValueAsync<byte[]>(0, cancellationToken);
-        if (!payload.AsSpan().SequenceEqual(savedReference))
+        var decodedReference = this.DecodeCatalogBlob(savedReference);
+        if (!rawPayload.AsSpan().SequenceEqual(decodedReference))
         {
             return new(null, new("artifact-registration-conflict", reference.Scope, reference.Kind));
         }
@@ -111,8 +114,11 @@ public sealed partial class PostgresRecoveryCatalog
             return false;
         }
 
-        var payload = await row.GetFieldValueAsync<byte[]>(0, ct);
-        return payload.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(expected.Reference))
+        var storedPayload = await row.GetFieldValueAsync<byte[]>(0, ct);
+        var decodedPayload = this.DecodeCatalogBlob(storedPayload);
+        return decodedPayload.AsSpan().SequenceEqual(
+                JsonSerializer.SerializeToUtf8Bytes(
+                    expected.Reference, DurableDefaultJsonContext.Default.RecoveryReference))
             && row.GetDateTime(1) == expected.RetainUntil.UtcDateTime && row.GetDateTime(2) == expected.RegisteredAt.UtcDateTime;
     }
 
@@ -136,14 +142,14 @@ public sealed partial class PostgresRecoveryCatalog
 
     private static string ArtifactRegistrationId(RecoveryPosition workload, RecoveryReference reference)
     {
-        var identity = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            workload.SystemIdentifier,
-            reference.Scope,
-            reference.Kind,
-            reference.Location,
-            reference.Version,
-        });
+        var identity = JsonSerializer.SerializeToUtf8Bytes(
+            new ArtifactRegistrationIdentityPayload(
+                workload.SystemIdentifier,
+                reference.Scope,
+                reference.Kind,
+                reference.Location,
+                reference.Version),
+            DurableDefaultJsonContext.Default.ArtifactRegistrationIdentityPayload);
         return Convert.ToHexStringLower(SHA256.HashData(identity));
     }
 }
