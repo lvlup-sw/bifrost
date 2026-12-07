@@ -497,7 +497,7 @@ close (#161, #162, #164, #165, #170, #171), and the vocabulary is documented in
   are removed. MCP hosts bind an authenticated caller through
   `IActionPrincipalResolver` in `Strategos.Ontology.MCP.Hosting`
   (`ClaimsActionPrincipalResolver` over `ActionPrincipalClaimTypes` by default). The principal
-  deliberately lives in `Strategos.Ontology` rather than `Strategos.Identity.Abstractions`, so
+  deliberately lives in `Strategos.Ontology` rather than `Bifrost.Identity.Abstractions`, so
   the authorization contract stays in ontology terms and the ontology kernel takes no dependency
   on a CLR identity implementation.
 - **Relation preconditions are enforced at the dispatcher chokepoint (#162).** A
@@ -1424,7 +1424,7 @@ design rationale.
 
 #### Added
 
-- **`Strategos.Identity.Abstractions`** package debut. New
+- **`Bifrost.Identity.Abstractions`** package debut. New
   netstandard2.0 package shipping the agent-identity ports consumed by
   the basileus SPIFFE adapter:
   - `WorkflowIdentity` and `AgentIdentity` sealed records — opaque,
@@ -1448,13 +1448,13 @@ design rationale.
   property (`=> Phase.ToString()`) and adds `IPhaseAwareSaga` to the
   generated saga's base list. Both additions are additive — no
   breaking changes to the existing 2.6.0 generator surface. The
-  generator ships `Strategos.Identity.Abstractions.dll` alongside
+  generator ships `Bifrost.Identity.Abstractions.dll` alongside
   itself in `analyzers/dotnet/cs` so the analyzer assembly loads at
   SG time.
 
 #### Migration
 
-- **Package consumption.** `LevelUp.Strategos.Identity.Abstractions`
+- **Package consumption.** `LevelUp.Bifrost.Identity.Abstractions`
   flows transitively from the `LevelUp.Strategos` core metapackage —
   consumers that already reference `LevelUp.Strategos` need no
   additional `PackageReference`. The dependency is routed through the
