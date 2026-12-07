@@ -537,7 +537,7 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
         try
         {
 #pragma warning disable VSTHRD003
-            await DisposeQuietlyAsync(await pending.ConfigureAwait(false));
+            await DisposeQuietlyAsync(await pending);
 #pragma warning restore VSTHRD003
         }
         catch
