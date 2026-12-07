@@ -10,6 +10,8 @@ namespace Strategos.Wolverine;
 
 public static partial class ApprovedInvoiceProducer
 {
+    /// <summary>Restarts checks for adopted work awaiting an outcome.</summary>
+    /// <remarks>The sequential queue uses the persisted check number to discard duplicates.</remarks>
     internal static async Task ResumeAdoptedChecksAsync(IServiceProvider services, CancellationToken ct)
     {
         await using var scope = services.CreateAsyncScope();
@@ -21,7 +23,6 @@ public static partial class ApprovedInvoiceProducer
             .Select(invoice => new CheckApprovedInvoice(invoice.InvocationId, invoice.CheckNumber))
             .ToListAsync(ct).ConfigureAwait(false);
 
-        // The sequential queue fences duplicate checks with the persisted check number.
         foreach (var check in pending)
         {
             await outbox.SendAsync(check).ConfigureAwait(false);
