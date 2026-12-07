@@ -16,12 +16,21 @@
     <Authors>Levelup Software</Authors>
     <Company>Levelup Software</Company>
     <Copyright>Copyright (c) 2025-2026 Levelup Software</Copyright>
-    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
     <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>workflow;agent;llm;ai;durable;event-sourcing;wolverine;marten;saga;thompson-sampling;ontology;mcp;domain-modeling</PackageTags>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(PackageLicenseExpression)' == '' and '$(PackageLicenseFile)' == ''">
+    <PackageLicenseFile>LICENSE.md</PackageLicenseFile>
+    <_BifrostDefaultedPackageLicenseFile>true</_BifrostDefaultedPackageLicenseFile>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseFile)' == 'LICENSE.md'">
+    <None Include="$(MSBuildThisFileDirectory)LICENSE.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseFile)' == 'LICENSE-ENTERPRISE.md'">
+    <None Include="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
   <PropertyGroup>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <Deterministic>true</Deterministic>

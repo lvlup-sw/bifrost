@@ -116,6 +116,13 @@ internal sealed record WorkflowModel(
     public bool HasFluentDefinition { get; init; } = true;
 
     /// <summary>
+    /// Gets the optional declaring CLR class name that exposes the static <c>Definition</c> property
+    /// when it differs from the conventional <c>{PascalName}WorkflowDefinition</c> name (for example,
+    /// a <c>SagaWorkflow&lt;TState&gt;</c> subclass such as <c>ClaimReview</c>).
+    /// </summary>
+    public string? DefinitionTypeName { get; init; }
+
+    /// <summary>
     /// Gets the stable reasons why the authored fluent topology could not be represented in full
     /// by the generator's closed workflow grammar.
     /// </summary>
@@ -493,6 +500,7 @@ internal sealed record WorkflowModel(
             && PersistenceMode == other.PersistenceMode
             && StateHasPhaseProperty == other.StateHasPhaseProperty
             && HasFluentDefinition == other.HasFluentDefinition
+            && string.Equals(DefinitionTypeName, other.DefinitionTypeName, StringComparison.Ordinal)
             && string.Equals(WorkflowName, other.WorkflowName, StringComparison.Ordinal)
             && string.Equals(PascalName, other.PascalName, StringComparison.Ordinal)
             && string.Equals(Namespace, other.Namespace, StringComparison.Ordinal)
@@ -525,6 +533,7 @@ internal sealed record WorkflowModel(
             hash = (hash * 31) + (int)PersistenceMode;
             hash = (hash * 31) + (StateHasPhaseProperty ? 1 : 0);
             hash = (hash * 31) + (HasFluentDefinition ? 1 : 0);
+            hash = (hash * 31) + (DefinitionTypeName is null ? 0 : StringComparer.Ordinal.GetHashCode(DefinitionTypeName));
             hash = (hash * 31) + ModelSequenceEquality.ListHashCode(StepNames);
             hash = (hash * 31) + ModelSequenceEquality.ListHashCode(Steps);
             hash = (hash * 31) + ModelSequenceEquality.ListHashCode(Loops);

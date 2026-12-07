@@ -107,18 +107,16 @@ public sealed class StepReviewOption
 /// <summary>A review metadata entry with either a fixed value or a factory.</summary>
 public sealed class StepReviewMetadata<TState> where TState : class, IWorkflowState
 {
-    private readonly object? value;
-
     /// <summary>Names the metadata entry.</summary>
     public required string Key { get; init; }
 
     /// <summary>Supplies the fixed value, including an explicitly supplied null.</summary>
     public object? Value
     {
-        get => value;
+        get;
         init
         {
-            this.value = value;
+            field = value;
             HasValue = true;
         }
     }

@@ -364,6 +364,12 @@ internal static class ContextModelExtractor
             return defaultValue;
         }
 
+        if (arguments[0].Expression is DefaultExpressionSyntax
+            || arguments[0].Expression.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.DefaultLiteralExpression))
+        {
+            return 0;
+        }
+
         if (arguments[0].Expression is LiteralExpressionSyntax literal
             && literal.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.NumericLiteralExpression))
         {
@@ -382,6 +388,12 @@ internal static class ContextModelExtractor
         if (arguments.Count == 0)
         {
             return defaultValue;
+        }
+
+        if (arguments[0].Expression is DefaultExpressionSyntax
+            || arguments[0].Expression.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.DefaultLiteralExpression))
+        {
+            return 0;
         }
 
         if (arguments[0].Expression is LiteralExpressionSyntax literal

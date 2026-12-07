@@ -33,7 +33,10 @@ internal sealed partial class DeclarationInterpreter
         var workflows = new List<INamedTypeSymbol>();
         foreach (var include in inclusions)
         {
-            if (include.ConstructorArguments.FirstOrDefault().Value is not INamedTypeSymbol type ||
+            var includedSymbol = include.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } genericInclude
+                ? genericInclude.TypeArguments[0] as INamedTypeSymbol
+                : include.ConstructorArguments.FirstOrDefault().Value as INamedTypeSymbol;
+            if (includedSymbol is not { TypeKind: not TypeKind.Error } type ||
                 !AuthoringSymbols.Is(type.ContainingAssembly, catalog.ContainingAssembly))
             {
                 throw Invalid(catalog, "Include a workflow declared in this compilation.");
@@ -138,6 +141,9 @@ internal sealed partial class DeclarationInterpreter
 
     private bool HasType(ITypeSymbol type, string name) =>
         type is INamedTypeSymbol named && this.IsType(named.OriginalDefinition, Routes + name);
+
+    private bool HasServiceType(ITypeSymbol type, string name) =>
+        type is INamedTypeSymbol named && this.IsType(named.OriginalDefinition, "Bifrost.Services." + name);
 
     private T ConstructorArg<T>(IObjectCreationOperation creation, int ordinal) =>
         this.Value<T>(creation.Arguments.Single(a => a.Parameter?.Ordinal == ordinal).Value);

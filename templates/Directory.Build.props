@@ -1,0 +1,5 @@
+<!--
+  Stops the MSBuild directory walk here so template content under templates/
+  does not inherit root library MinVer/StyleCop/CPM properties.
+-->
+<Project />

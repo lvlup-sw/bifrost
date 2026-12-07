@@ -4,7 +4,7 @@ using System.Linq.Expressions;
 namespace Bifrost.Steps.Declarations;
 
 /// <summary>Configuration attached to one occurrence of a typed workflow step.</summary>
-public sealed class StepOptions<TState> where TState : class, IWorkflowState
+public sealed record StepOptions<TState> where TState : class, IWorkflowState
 {
     /// <summary>Identifies the ontology action performed by this occurrence.</summary>
     public WorkflowActionReference? Action { get; init; }

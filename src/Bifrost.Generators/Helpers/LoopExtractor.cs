@@ -532,13 +532,21 @@ internal static class LoopExtractor
             return null;
         }
 
+        var branchIndex = FindBranchIndexInWorkflow(branchInvocation);
         var discriminatorArg = arguments[0];
-        if (!TryExtractDiscriminatorInfo(discriminatorArg, semanticModel, out var propertyPath, out var typeName, out var isEnum, out var isMethod))
+        if (!BranchExtractor.TryExtractDiscriminatorInfo(
+            discriminatorArg,
+            semanticModel,
+            branchIndex,
+            out var propertyPath,
+            out var typeName,
+            out var isEnum,
+            out var isMethod,
+            out var discriminatorExpression))
         {
             return null;
         }
 
-        var branchIndex = FindBranchIndexInWorkflow(branchInvocation);
         var branchId = $"{workflowName}-Branch{branchIndex}-{propertyPath}";
 
         var cases = new List<BranchCaseModel>();
@@ -565,127 +573,8 @@ internal static class LoopExtractor
             RejoinStepName: rejoinStepName)
         {
             HasUnresolvedCases = cases.Count != arguments.Count - 1,
+            DiscriminatorExpression = discriminatorExpression,
         };
-    }
-
-    // Try to extract lambda: state => state.Property
-    //
-    // Try to extract method reference: DetermineOutcome (IdentifierNameSyntax)
-
-    /// <summary>
-    /// Extracts discriminator information from a Branch's first argument.
-    /// </summary>
-    private static bool TryExtractDiscriminatorInfo(
-        ArgumentSyntax discriminatorArg,
-        SemanticModel semanticModel,
-        out string propertyPath,
-        out string typeName,
-        out bool isEnum,
-        out bool isMethod)
-    {
-        propertyPath = string.Empty;
-        typeName = string.Empty;
-        isEnum = false;
-        isMethod = false;
-
-        var lambda = discriminatorArg.Expression switch
-        {
-            SimpleLambdaExpressionSyntax simple => simple,
-            ParenthesizedLambdaExpressionSyntax parens => (LambdaExpressionSyntax)parens,
-            _ => null
-        };
-
-        if (lambda is not null)
-        {
-            return TryExtractLambdaDiscriminator(lambda, semanticModel, out propertyPath, out typeName, out isEnum);
-        }
-
-        if (discriminatorArg.Expression is IdentifierNameSyntax identifier)
-        {
-            return TryExtractMethodReferenceDiscriminator(identifier, semanticModel, out propertyPath, out typeName, out isEnum, out isMethod);
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Extracts discriminator info from a lambda expression (state => state.Property).
-    /// </summary>
-    private static bool TryExtractLambdaDiscriminator(
-        LambdaExpressionSyntax lambda,
-        SemanticModel semanticModel,
-        out string propertyPath,
-        out string typeName,
-        out bool isEnum)
-    {
-        propertyPath = string.Empty;
-        typeName = string.Empty;
-        isEnum = false;
-
-        var body = lambda switch
-        {
-            SimpleLambdaExpressionSyntax simple => simple.Body,
-            ParenthesizedLambdaExpressionSyntax parens => parens.Body,
-            _ => null
-        };
-
-        if (body is not MemberAccessExpressionSyntax memberAccess)
-        {
-            return false;
-        }
-
-        propertyPath = SyntaxHelper.ExtractPropertyPath(memberAccess);
-
-        var typeInfo = semanticModel.GetTypeInfo(memberAccess);
-        if (typeInfo.Type is INamedTypeSymbol namedType)
-        {
-            typeName = namedType.Name;
-            isEnum = namedType.TypeKind == TypeKind.Enum;
-        }
-        else
-        {
-            typeName = "Object";
-        }
-
-        return !string.IsNullOrEmpty(propertyPath);
-    }
-
-    /// <summary>
-    /// Extracts discriminator info from a method reference identifier (e.g., DetermineOutcome).
-    /// </summary>
-    private static bool TryExtractMethodReferenceDiscriminator(
-        IdentifierNameSyntax identifier,
-        SemanticModel semanticModel,
-        out string propertyPath,
-        out string typeName,
-        out bool isEnum,
-        out bool isMethod)
-    {
-        propertyPath = identifier.Identifier.Text;
-        typeName = string.Empty;
-        isEnum = false;
-        isMethod = true;
-
-        var symbolInfo = semanticModel.GetSymbolInfo(identifier);
-        if (symbolInfo.Symbol is IMethodSymbol methodSymbol)
-        {
-            var returnType = methodSymbol.ReturnType;
-            if (returnType is INamedTypeSymbol returnNamedType)
-            {
-                typeName = returnNamedType.Name;
-                isEnum = returnNamedType.TypeKind == TypeKind.Enum;
-            }
-            else
-            {
-                typeName = returnType.Name;
-            }
-        }
-        else
-        {
-            typeName = "Object";
-        }
-
-        return !string.IsNullOrEmpty(propertyPath);
     }
 
     // Extract the case value and path builder argument from When() or Otherwise()

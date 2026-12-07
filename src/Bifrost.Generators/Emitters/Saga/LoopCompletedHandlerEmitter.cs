@@ -395,13 +395,16 @@ internal sealed class LoopCompletedHandlerEmitter
         string indent,
         bool usesIterator)
     {
-        var rawDiscriminator = branch.IsMethodDiscriminator
-            ? $"{model.PascalName}WorkflowDefinition.{branch.DiscriminatorPropertyPath}(State)"
-            : $"State.{branch.DiscriminatorPropertyPath}";
+        var hasEvaluatedDiscriminator = branch.IsMethodDiscriminator || !string.IsNullOrEmpty(branch.DiscriminatorExpression);
+        var rawDiscriminator = !string.IsNullOrEmpty(branch.DiscriminatorExpression)
+            ? branch.DiscriminatorExpression!
+            : (branch.IsMethodDiscriminator
+                ? $"{model.PascalName}WorkflowDefinition.{branch.DiscriminatorPropertyPath}(State)"
+                : $"State.{branch.DiscriminatorPropertyPath}");
         var discriminatorAccess = rawDiscriminator;
 
         sb.AppendLine($"{indent}// Branch routing based on {branch.DiscriminatorPropertyPath}");
-        if (branch.IsMethodDiscriminator)
+        if (hasEvaluatedDiscriminator)
         {
             sb.AppendLine($"{indent}var branchDiscriminator = {rawDiscriminator};");
             discriminatorAccess = "branchDiscriminator";
@@ -429,7 +432,15 @@ internal sealed class LoopCompletedHandlerEmitter
         var hasOtherwise = branch.Cases.Any(c => c.CaseValueLiteral == "_" || c.CaseValueLiteral == "default");
         if (!hasOtherwise && !BoolDiscriminator.IsExhaustive(branch))
         {
-            sb.AppendLine($"{indent}    _ => throw new InvalidOperationException($\"Unhandled branch value: {{{discriminatorAccess}}}\"),");
+            if (branch.HasRejoinPoint)
+            {
+                var rejoinCommand = $"Start{branch.RejoinStepName}Command";
+                sb.AppendLine($"{indent}    _ => {StepDispatchBinding.Dispatch(rejoinCommand)},");
+            }
+            else
+            {
+                sb.AppendLine($"{indent}    _ => throw new InvalidOperationException($\"Unhandled branch value: {{{discriminatorAccess}}}\"),");
+            }
         }
 
         sb.AppendLine($"{indent}}};");

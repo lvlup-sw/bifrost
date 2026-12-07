@@ -51,6 +51,7 @@ PROJECTS=(
   tests/Bifrost.Generators.Behavioral.Tests/Bifrost.Generators.Behavioral.Tests.csproj
   tests/Bifrost.Generators.Tests/Bifrost.Generators.Tests.csproj
   tests/Bifrost.Identity.Abstractions.Tests/Bifrost.Identity.Abstractions.Tests.csproj
+  tests/Bifrost.Inspector.Tests/Bifrost.Inspector.Tests.csproj
   tests/Bifrost.Infrastructure.Tests/Bifrost.Infrastructure.Tests.csproj
   tests/Bifrost.Ontology.Embeddings.Tests/Bifrost.Ontology.Embeddings.Tests.csproj
   tests/Bifrost.Ontology.Generators.Tests/Bifrost.Ontology.Generators.Tests.csproj
@@ -210,7 +211,7 @@ LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Quartz.Tests)
 LANE_ROSLYN=(Bifrost.Generators.Tests)
 LANE_BEHAVIORAL=(Bifrost.Generators.Behavioral.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
   Bifrost.Architecture.Tests Bifrost.EnumJson.SourceGeneration.Tests Bifrost.Identity.Abstractions.Tests
-  Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests Bifrost.Rag.Tests Bifrost.Testing.Tests)
+  Bifrost.Inspector.Tests Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests Bifrost.Rag.Tests Bifrost.Testing.Tests)
 LANE_CORE=(Bifrost.Tests Bifrost.Services.Tests Bifrost.Ontology.Tests Bifrost.Ontology.Generators.Tests
   Bifrost.Ontology.MCP.Hosting.Tests Bifrost.Ontology.MCP.Tests Bifrost.Ontology.Npgsql.Tests Bifrost.SampleCatalogs.Tests)
 

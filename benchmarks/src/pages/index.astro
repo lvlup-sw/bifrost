@@ -1,13 +1,16 @@
 ---
 import Layout from '../layouts/Layout.astro';
+import MigrationReplayChart from '../components/MigrationReplayChart.astro';
 import MicrobenchmarkChart from '../components/MicrobenchmarkChart.astro';
 import SchedulingProbeChart from '../components/SchedulingProbeChart.astro';
 import SoakCampaignChart from '../components/SoakCampaignChart.astro';
 import TrendChart from '../components/TrendChart.astro';
+import migrationReplayData from '../data/migration-replay.json';
 import runsCatalogData from '../data/runs.json';
-import type { RunsCatalog } from '../lib/types';
+import type { MigrationReplayDataset, RunsCatalog } from '../lib/types';
 
 const catalog = runsCatalogData as RunsCatalog;
+const migrationReplay = migrationReplayData as MigrationReplayDataset;
 const latestRun = catalog.runs[catalog.runs.length - 1];
 const soakHeldCount = latestRun.campaigns.soak?.runs.filter((r) => r.starvationBoundHeld).length ?? 0;
 const soakTotalCount = latestRun.campaigns.soak?.runs.length ?? 0;
@@ -51,6 +54,7 @@ const soakTotalCount = latestRun.campaigns.soak?.runs.length ?? 0;
     </div>
   </section>
 
+  <MigrationReplayChart replay={migrationReplay} />
   <MicrobenchmarkChart run={latestRun} />
   <SchedulingProbeChart probe={latestRun.campaigns.schedulingOverhead} />
   <SoakCampaignChart soak={latestRun.campaigns.soak} />

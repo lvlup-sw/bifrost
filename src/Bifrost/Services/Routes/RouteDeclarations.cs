@@ -91,7 +91,7 @@ public sealed class Job<TRequest, TResult>(string key, int version, string input
 }
 
 /// <summary>Defines the entry and edges between the workflow's named properties.</summary>
-public abstract class WorkflowDefinition<TState>
+public abstract class WorkflowDefinition<TState> : IServiceWorkflow<TState>
 {
     /// <summary>Declares the route inspected by the service generator.</summary>
     public abstract void Define(WorkflowRoute<TState> flow);

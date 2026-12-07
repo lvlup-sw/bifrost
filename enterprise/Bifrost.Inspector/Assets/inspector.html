@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bifrost Inspector · Workflows &amp; Pools</title>
+  <link rel="stylesheet" href="{{BASE_PATH}}/assets/inspector.css" />
+</head>
+<body data-base-path="{{BASE_PATH}}">
+  <div class="bf-shell">
+    <header class="bf-topbar">
+      <div class="bf-brand">
+        <div class="bf-brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+            <path d="M4 17L10 7L14 13L20 5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="10" cy="7" r="2" fill="currentColor" />
+            <circle cx="14" cy="13" r="2" fill="currentColor" />
+            <circle cx="20" cy="5" r="2" fill="currentColor" />
+          </svg>
+        </div>
+        <div>
+          <div class="bf-brand-row">
+            <h1 id="bf-title" class="bf-title">Bifrost Inspector</h1>
+            <span id="bf-env-badge" class="bf-pill bf-pill-accent">Development</span>
+          </div>
+          <div class="bf-subtitle">
+            <span id="bf-service-key" class="bf-mono">service</span>
+            <span class="bf-dot">·</span>
+            <span id="bf-digest" class="bf-mono bf-muted">digest</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="bf-topbar-actions">
+        <button id="bf-probe-btn" type="button" class="bf-btn bf-btn-subtle" title="Trigger operator burst probe">
+          Trigger Burst Probe
+        </button>
+        <button id="bf-approvals-toggle" type="button" class="bf-btn bf-btn-accent">
+          <span>Pending Approvals</span>
+          <span id="bf-approvals-badge" class="bf-counter-badge">0</span>
+        </button>
+        <button id="bf-refresh-btn" type="button" class="bf-btn bf-btn-outline" title="Refresh snapshots">
+          Refresh
+        </button>
+        <button id="bf-theme-btn" type="button" class="bf-btn bf-btn-outline" title="Toggle Fluent dark/light theme">
+          Theme
+        </button>
+      </div>
+    </header>
+
+    <div id="bf-toast" class="bf-toast" hidden role="status" aria-live="polite"></div>
+
+    <section class="bf-kpi-strip" aria-label="Service telemetry summary">
+      <article class="bf-card bf-kpi">
+        <span class="bf-kpi-label">Compiled Workflows</span>
+        <strong id="bf-kpi-workflows" class="bf-kpi-value">0</strong>
+      </article>
+      <article class="bf-card bf-kpi">
+        <span class="bf-kpi-label">Managed Pools</span>
+        <strong id="bf-kpi-pools" class="bf-kpi-value">0</strong>
+      </article>
+      <article class="bf-card bf-kpi">
+        <span class="bf-kpi-label">Active / Queued Jobs</span>
+        <strong id="bf-kpi-jobs" class="bf-kpi-value">0 / 0</strong>
+      </article>
+      <article class="bf-card bf-kpi">
+        <span class="bf-kpi-label">Pending Approvals</span>
+        <strong id="bf-kpi-approvals" class="bf-kpi-value bf-kpi-warn">0</strong>
+      </article>
+    </section>
+
+    <main class="bf-main-grid">
+      <section class="bf-card bf-graph-panel" aria-labelledby="bf-flow-heading">
+        <div class="bf-card-header">
+          <div>
+            <h2 id="bf-flow-heading" class="bf-section-title">State Flow Graph</h2>
+            <p id="bf-workflow-meta" class="bf-section-sub">Layered Sugiyama topology from CompiledService.Transitions</p>
+          </div>
+          <div class="bf-toolbar-controls">
+            <label for="bf-workflow-select" class="bf-sr-only">Select Workflow</label>
+            <select id="bf-workflow-select" class="bf-select"></select>
+          </div>
+        </div>
+
+        <div class="bf-legend" aria-label="Node kind legend">
+          <span class="bf-legend-item"><i class="bf-swatch bf-swatch-dispatch"></i>Dispatch</span>
+          <span class="bf-legend-item"><i class="bf-swatch bf-swatch-step"></i>Step</span>
+          <span class="bf-legend-item"><i class="bf-swatch bf-swatch-approval"></i>Approval</span>
+          <span class="bf-legend-item"><i class="bf-swatch bf-swatch-branch"></i>Branch</span>
+          <span class="bf-legend-item"><i class="bf-swatch bf-swatch-fork"></i>Fork / Join</span>
+          <span class="bf-legend-item"><i class="bf-swatch bf-swatch-loop"></i>Loop</span>
+          <span class="bf-legend-item"><i class="bf-swatch bf-swatch-end"></i>End</span>
+        </div>
+
+        <div id="bf-svg-stage" class="bf-svg-stage">
+          <div class="bf-empty">Loading workflow state flow graph…</div>
+        </div>
+      </section>
+
+      <aside class="bf-card bf-inspector-panel" aria-labelledby="bf-node-heading">
+        <div class="bf-card-header">
+          <div>
+            <h2 id="bf-node-heading" class="bf-section-title">Node &amp; Cursor Inspector</h2>
+            <p class="bf-section-sub">Click any graph node to inspect schema, grants, transitions &amp; active runs</p>
+          </div>
+        </div>
+        <div id="bf-node-details" class="bf-node-details">
+          <div class="bf-empty">Select a node in the State Flow Graph to view its compiled contract.</div>
+        </div>
+      </aside>
+    </main>
+
+    <section class="bf-card bf-pools-panel" aria-labelledby="bf-pools-heading">
+      <div class="bf-card-header">
+        <div>
+          <h2 id="bf-pools-heading" class="bf-section-title">Keyed Pool &amp; Fairness Matrix</h2>
+          <p class="bf-section-sub">Live ordering policy, worker slot concurrency, and per-tenant / fairness-key queue turns</p>
+        </div>
+      </div>
+      <div id="bf-pools-container" class="bf-pools-container">
+        <div class="bf-empty">Loading pool fairness matrix…</div>
+      </div>
+    </section>
+  </div>
+
+  <aside id="bf-approvals-drawer" class="bf-drawer" hidden aria-labelledby="bf-drawer-title">
+    <div class="bf-drawer-header">
+      <div>
+        <h2 id="bf-drawer-title" class="bf-section-title">Pending Approvals Console</h2>
+        <p class="bf-section-sub">Authorize or reject parked workflow gates with committed receipts</p>
+      </div>
+      <button id="bf-drawer-close" type="button" class="bf-btn bf-btn-outline">Close</button>
+    </div>
+
+    <div id="bf-receipt-banner" class="bf-receipt-banner" hidden></div>
+
+    <div id="bf-approvals-list" class="bf-approvals-list">
+      <div class="bf-empty">No workflows are currently parked at an approval gate.</div>
+    </div>
+  </aside>
+
+  <script src="{{BASE_PATH}}/assets/inspector.js" defer></script>
+</body>
+</html>

@@ -765,13 +765,17 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         var node = context.TargetNode;
         var semanticModel = context.SemanticModel;
         StepPlanSource? planSource = null;
+        var isSagaWorkflow = StepPlanLowerer.IsSagaWorkflow(symbol);
         var plans = symbol!.GetMembers().OfType<IPropertySymbol>().Where(StepPlanLowerer.IsPlan).ToArray();
         if (plans.Length == 0
-            && authoringCompilation.GetTypeByMetadataName("Bifrost.Abstractions.IWorkflowState")
-                ?.ContainingAssembly.GivesAccessTo(symbol.ContainingAssembly) != true)
+            && (isSagaWorkflow
+                || authoringCompilation.GetTypeByMetadataName("Bifrost.Abstractions.IWorkflowState")
+                    ?.ContainingAssembly.GivesAccessTo(symbol.ContainingAssembly) != true))
         {
             diagnostics.Add(Diagnostic.Create(InvalidStepPlan, GetAttributeLocation(context),
-                "Declare the workflow with a static StepPlan<TState> property."));
+                isSagaWorkflow
+                    ? "Override Flow on the SagaWorkflow<TState> declaration."
+                    : "Declare the workflow with a static StepPlan<TState> property."));
             return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics));
         }
 
@@ -812,6 +816,11 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                     d.Descriptor.HelpLinkUri, declarationLocation, null, d.Descriptor.CustomTags, d.Properties)
                 : d).ToArray();
             var workflow = rawModel;
+            if (workflow is not null && planSource.IsInstancePlan)
+            {
+                workflow = workflow with { DefinitionTypeName = symbol!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) };
+            }
+
             if (workflow?.Forks is { Count: > 0 } forks)
             {
                 var capturedDeclaration = EquatableLocation.FromLocation(declarationLocation);

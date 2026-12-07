@@ -291,8 +291,11 @@ internal static class ExtensionsEmitter
 
         if (model.HasFluentDefinition)
         {
+            var definitionTypeName = string.IsNullOrEmpty(model.DefinitionTypeName)
+                ? $"{model.PascalName}WorkflowDefinition"
+                : model.DefinitionTypeName;
             sb.AppendLine("        // Force evaluation of workflow definition to register loop conditions");
-            sb.AppendLine($"        _ = {model.PascalName}WorkflowDefinition.Definition;");
+            sb.AppendLine($"        _ = {definitionTypeName}.Definition;");
         }
     }
 

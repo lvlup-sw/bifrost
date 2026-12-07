@@ -25,6 +25,14 @@
       "kind": "symbols"
     },
     {
+      "id": "LevelUp.Bifrost.Aspire",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Aspire",
+      "kind": "symbols"
+    },
+    {
       "id": "LevelUp.Bifrost.Client",
       "kind": "nuget"
     },
@@ -38,6 +46,14 @@
     },
     {
       "id": "LevelUp.Bifrost.Durable",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.Inspector",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Inspector",
       "kind": "symbols"
     },
     {

@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <PackageReference Include="LevelUp.Bifrost" />
+    <PackageReference Include="LevelUp.Bifrost.Inspector" />
+    <ProjectReference Include="../BifrostStarter.Catalog/BifrostStarter.Catalog.csproj" />
+    <ProjectReference Include="../BifrostStarter.Worker/BifrostStarter.Worker.csproj" />
+  </ItemGroup>
+</Project>

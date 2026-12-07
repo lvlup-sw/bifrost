@@ -1,4 +1,20 @@
 <Project>
+  <!-- Reconcile multi-ring package licensing after project-level properties (e.g. PackageLicenseExpression,
+       PackageLicenseFile, or IsPackable) are evaluated in the individual .csproj. -->
+  <PropertyGroup Condition="'$(_BifrostDefaultedPackageLicenseFile)' == 'true' and ('$(PackageLicenseExpression)' != '' or '$(IsPackable)' == 'false')">
+    <PackageLicenseFile />
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IsPackable)' == 'false' or '$(PackageLicenseFile)' != 'LICENSE.md'">
+    <None Remove="$(MSBuildThisFileDirectory)LICENSE.md" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IsPackable)' == 'false' or '$(PackageLicenseFile)' != 'LICENSE-ENTERPRISE.md'">
+    <None Remove="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE.md" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseFile)' == 'LICENSE-ENTERPRISE.md'">
+    <None Remove="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE.md" />
+    <None Include="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+
   <!-- Test and benchmark projects: suppress diagnostics not relevant to non-library code -->
   <PropertyGroup Condition="'$(IsTestProject)' == 'true' Or $(MSBuildProjectName.Contains('Benchmarks'))">
     <!-- CS0618: IActionBuilder<T>.Requires is obsolete (#115); tests still exercise its Preconditions lowering. -->

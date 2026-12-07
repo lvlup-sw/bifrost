@@ -287,7 +287,8 @@ internal static class CompilationDeclarationFingerprint
             {
                 var preserveBodies = inAttr
                     || typeDeclaration.AttributeLists.Count > 0
-                    || typeDeclaration.Modifiers.Any(SyntaxKind.PartialKeyword);
+                    || typeDeclaration.Modifiers.Any(SyntaxKind.PartialKeyword)
+                    || HasWorkflowDeclarationBase(typeDeclaration.BaseList);
                 var children = typeDeclaration.ChildNodesAndTokens();
                 for (int i = children.Count - 1; i >= 0; i--)
                 {
@@ -364,6 +365,25 @@ internal static class CompilationDeclarationFingerprint
         }
 
         return true;
+    }
+
+    private static bool HasWorkflowDeclarationBase(BaseListSyntax? baseList)
+    {
+        if (baseList is null)
+        {
+            return false;
+        }
+
+        foreach (var token in baseList.DescendantTokens())
+        {
+            if (token.RawKind == (int)SyntaxKind.IdentifierToken
+                && token.ValueText is "SagaWorkflow" or "ServiceWorkflow" or "WorkflowDefinition")
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool CanElideConstructorBody(ConstructorDeclarationSyntax constructor)

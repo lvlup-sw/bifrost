@@ -1,0 +1,1191 @@
+---
+import type { MigrationReplayDataset } from '../lib/types';
+
+interface Props {
+  replay: MigrationReplayDataset;
+}
+
+const { replay } = Astro.props;
+const payloadJson = JSON.stringify(replay);
+const initialAct = replay.acts[replay.acts.length - 1];
+---
+
+<section id="migration-replay" class="panel replay-panel">
+  <div class="panel-header replay-header">
+    <div>
+      <p class="replay-eyebrow">PostgreSQL 16 Durable Dispatch · Matched 2-vCPU / 4 GiB Container</p>
+      <h2>
+        From 4.55/s to 14,086.5/s: 6-Act Migration Replay
+        <span class="pill pill-ok">fsync=on · full_page_writes=on</span>
+      </h2>
+      <p class="panel-subtitle">
+        Chronological progression across Allocator Migrations 18–22 and symmetric 5-engine shootout against Restate
+        1.8.1, Warp, TickerQ 10.3, and Hangfire 1.8 on <code>{replay.environment.cpu}</code>.
+      </p>
+    </div>
+
+    <div class="controls-row view-switcher" role="tablist" aria-label="Replay chart view">
+      <button
+        id="mr-view-progression"
+        type="button"
+        class="control-btn"
+        aria-pressed="true"
+      >
+        Act 0 → Act 5 Progression
+      </button>
+      <button
+        id="mr-view-shootout"
+        type="button"
+        class="control-btn"
+        aria-pressed="false"
+      >
+        5-Engine Shootout Matrix
+      </button>
+    </div>
+  </div>
+
+  <div class="scrubber-bar" role="region" aria-label="Migration timeline scrubber">
+    <div class="act-pills" id="mr-act-pills">
+      {
+        replay.acts.map((act) => (
+          <button
+            type="button"
+            class="act-pill"
+            data-act={act.act}
+            aria-pressed={act.act === initialAct.act ? 'true' : 'false'}
+          >
+            <span class="act-pill-num">{act.shortLabel}</span>
+            <span class="act-pill-rate">
+              {act.headlineRatePerSec >= 1000
+                ? `${(act.headlineRatePerSec / 1000).toFixed(1)}k/s`
+                : `${act.headlineRatePerSec}/s`}
+            </span>
+          </button>
+        ))
+      }
+    </div>
+    <button id="mr-play-btn" type="button" class="play-btn" aria-pressed="false">
+      ▶ Play Replay
+    </button>
+  </div>
+
+  <div class="narrative-card" id="mr-narrative">
+    <div class="narrative-top">
+      <div class="narrative-title-group">
+        <span class="act-badge" id="mr-act-badge">{initialAct.shortLabel}</span>
+        <h3 id="mr-act-title">{initialAct.title}</h3>
+      </div>
+      <div class="narrative-meta">
+        <span class="meta-chip" id="mr-act-migration">{initialAct.migration}</span>
+        <a
+          id="mr-act-sha"
+          class="meta-chip sha-link"
+          href={`https://github.com/lvlup-sw/bifrost/commit/${initialAct.commitSha}`}
+          target="_blank"
+          rel="noreferrer"
+        >
+          <code>{initialAct.commitSha}</code>
+        </a>
+        <span class="delta-badge" id="mr-act-delta">{initialAct.deltaVsAct0Label}</span>
+      </div>
+    </div>
+
+    <div class="narrative-grid">
+      <article class="narrative-col col-gun">
+        <span class="col-label">Smoking Gun</span>
+        <p id="mr-smoking-gun">{initialAct.smokingGun}</p>
+      </article>
+      <article class="narrative-col col-move">
+        <span class="col-label">Architectural Move</span>
+        <p id="mr-arch-move">{initialAct.architecturalMove}</p>
+      </article>
+      <article class="narrative-col col-physics">
+        <span class="col-label">Key Physics Metric</span>
+        <p class="physics-mono" id="mr-physics-metric">{initialAct.keyPhysicsMetric}</p>
+        <div class="highlight-strip" id="mr-highlights">
+          {
+            initialAct.highlights.map((h) => (
+              <div class="mini-stat">
+                <span class="mini-stat-label">{h.label}</span>
+                <strong class="mini-stat-val">{h.value}</strong>
+                <span class="mini-stat-detail">{h.detail}</span>
+              </div>
+            ))
+          }
+        </div>
+      </article>
+    </div>
+  </div>
+
+  <div class="chart-toolbar">
+    <div id="mr-progression-controls" class="controls-row">
+      <span class="toolbar-hint">Click any Act node or pill to inspect its SQL &amp; disk telemetry</span>
+      <button id="mr-scale-log" type="button" class="control-btn" aria-pressed="true">Log Scale</button>
+      <button id="mr-scale-linear" type="button" class="control-btn" aria-pressed="false">Linear Scale</button>
+    </div>
+
+    <div id="mr-shootout-controls" class="controls-row is-hidden">
+      <div class="segmented-group" role="group" aria-label="Select shootout metric">
+        <button type="button" class="control-btn mr-metric-btn" data-metric="drain" aria-pressed="true">
+          Drain Throughput (/s)
+        </button>
+        <button type="button" class="control-btn mr-metric-btn" data-metric="commits" aria-pressed="false">
+          Fsync Commits (/job)
+        </button>
+        <button type="button" class="control-btn mr-metric-btn" data-metric="wal" aria-pressed="false">
+          Write Amplification (WAL KB/job)
+        </button>
+      </div>
+      <div class="segmented-group" role="group" aria-label="Select backlog depth">
+        <button type="button" class="control-btn mr-depth-btn" data-depth="20000" aria-pressed="true">
+          20,000 Deep Backlog
+        </button>
+        <button type="button" class="control-btn mr-depth-btn" data-depth="2048" aria-pressed="false">
+          2,048 Moderate Burst
+        </button>
+        <button type="button" class="control-btn mr-depth-btn" data-depth="64" aria-pressed="false">
+          64 Short Burst
+        </button>
+      </div>
+      <button id="mr-shootout-log" type="button" class="control-btn" aria-pressed="false">Log Axis</button>
+    </div>
+  </div>
+
+  <div id="mr-regime-callout" class="regime-callout is-hidden" role="status"></div>
+
+  <div id="mr-chart" class="chart-box replay-chart-box"></div>
+
+  <div class="data-table-wrap">
+    <table class="data-table" id="mr-table">
+      <thead id="mr-table-head"></thead>
+      <tbody id="mr-table-body"></tbody>
+    </table>
+  </div>
+</section>
+
+<script id="mr-payload" type="application/json" set:html={payloadJson}></script>
+
+<script>
+  import type { MigrationAct, MigrationReplayDataset, ShootoutArm } from '../lib/types';
+  import { mountChart } from '../lib/echarts';
+  import type { ChartThemePalette } from '../lib/echarts';
+
+  type ViewMode = 'progression' | 'shootout';
+  type ShootoutMetric = 'drain' | 'commits' | 'wal';
+  type BacklogDepth = '20000' | '2048' | '64';
+
+  /** Format throughput numbers with locale separators and /s suffix. */
+  function formatRate(val: number | null | undefined): string {
+    if (val === null || val === undefined || !Number.isFinite(val)) {
+      return '—';
+    }
+    if (val >= 1000) {
+      return `${val.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}/s`;
+    }
+    if (val >= 100) {
+      return `${val.toFixed(1)}/s`;
+    }
+    return `${val.toFixed(2)}/s`;
+  }
+
+  /** Format compact axis values for throughput, commits, or WAL kilobytes. */
+  function formatAxisMetric(val: number, metric: ShootoutMetric): string {
+    if (metric === 'commits') {
+      if (val === 0) {
+        return '0';
+      }
+      if (val < 0.01) {
+        return val.toFixed(4);
+      }
+      if (val < 1) {
+        return val.toFixed(2);
+      }
+      return val.toFixed(1);
+    }
+    if (metric === 'wal') {
+      return `${val.toFixed(1)} KB`;
+    }
+    if (val >= 1000) {
+      return `${(val / 1000).toFixed(val >= 10000 ? 0 : 1)}k/s`;
+    }
+    return `${val}/s`;
+  }
+
+  /** Map engine family to consistent theme palette colors. */
+  function engineColor(family: ShootoutArm['engineFamily'], palette: ChartThemePalette): string {
+    switch (family) {
+      case 'Bifrost':
+        return palette.secondary;
+      case 'Restate':
+        return palette.accent;
+      case 'Warp':
+        return palette.primary;
+      case 'TickerQ':
+        return palette.success;
+      case 'Hangfire':
+        return palette.danger;
+    }
+  }
+
+  /** Build the candid architectural regime banner text for the active shootout depth and metric. */
+  function buildRegimeHtml(depth: BacklogDepth, metric: ShootoutMetric): string {
+    if (depth === '2048') {
+      return (
+        '<strong>Moderate Burst Regime (N = 2,048):</strong> ' +
+        'Restate 1.8.1 <code>default</code> leads raw unthrottled burst drain at <strong>13,415.6/s</strong> ' +
+        '(<strong>0.76 KB/job</strong> RocksDB LSM WAL, zero 8 KB SQL B-tree full-page images), while ' +
+        '<strong>Bifrost <code>KeyedRelaxed</code> (13,149.9/s)</strong> edges Restate <code>keyed-rules</code> ' +
+        '(12,446.6/s) under 8-key fairness caps.'
+      );
+    }
+    if (depth === '64') {
+      return (
+        '<strong>Short Micro-Burst Regime (N = 64):</strong> ' +
+        'Restate 1.8.1 <code>keyed-rules</code> peaks at <strong>6,208.1/s</strong> over lightweight HTTP/2 streams ' +
+        'before PostgreSQL 128-job set batches reach full amortization; Bifrost <code>KeyedExact</code> still delivers ' +
+        '<strong>2,545.0/s</strong> vs TickerQ 4w (187.6/s) and Hangfire 32w (222.1/s).'
+      );
+    }
+    if (metric === 'wal') {
+      return (
+        '<strong>Write Amplification Physics (N = 20,000):</strong> ' +
+        'Restate’s custom Rust Raft + RocksDB append log writes just <strong>0.79 KB/job</strong>. ' +
+        'On PostgreSQL 16 (<code>full_page_writes=on</code>), Migration 22 (<code>UUIDv7</code> right-edge clustering + ' +
+        'lazy <code>fast_claim</code> history) cut Bifrost WAL by <strong>40%–42%</strong> down to <strong>5.68 KB/job</strong>.'
+      );
+    }
+    if (metric === 'commits') {
+      return (
+        '<strong>Commit Amortization (N = 20,000):</strong> ' +
+        'Single-CTE 128-job batch handoff keeps Bifrost at <strong>0.0082–0.0168 commits/job</strong> ' +
+        '(one measured commit per 60–122 jobs). Restate <code>keyed-rules</code> records <strong>0.1524</strong> WAL fsyncs per job, ' +
+        'PostgreSQL records <strong>6.28</strong> commits per job in TickerQ 4w (376× more), and <strong>21.10</strong> in Hangfire 32w (1,256× more).'
+      );
+    }
+    return (
+      '<strong>Deep Backlog &amp; Multi-Tenant Fairness Regime (N = 20,000):</strong> ' +
+      'RocksDB L0 flushes and 24-partition scheduling settle Restate <code>default</code> to <strong>6,693.4/s</strong> ' +
+      'and <code>keyed-rules</code> to <strong>2,452.7/s</strong>. Bifrost sustains <strong>14,086.5/s</strong> ' +
+      '(<code>Relaxed</code>, <strong>2.10×</strong>) and <strong>13,038.2/s</strong> (<code>KeyedRelaxed</code>, ' +
+      '<strong>5.32×</strong>) directly on PostgreSQL 16.'
+    );
+  }
+
+  /** Initialize interactive controls, scrubber playback, narrative cards, ECharts views, and data tables. */
+  function initMigrationReplay(): void {
+    const payloadEl = document.getElementById('mr-payload');
+    const chartEl = document.getElementById('mr-chart');
+    const viewProgBtn = document.getElementById('mr-view-progression') as HTMLButtonElement | null;
+    const viewShootBtn = document.getElementById('mr-view-shootout') as HTMLButtonElement | null;
+    const progControls = document.getElementById('mr-progression-controls');
+    const shootControls = document.getElementById('mr-shootout-controls');
+    const regimeCallout = document.getElementById('mr-regime-callout');
+    const playBtn = document.getElementById('mr-play-btn') as HTMLButtonElement | null;
+    const logBtn = document.getElementById('mr-scale-log') as HTMLButtonElement | null;
+    const linearBtn = document.getElementById('mr-scale-linear') as HTMLButtonElement | null;
+    const shootoutLogBtn = document.getElementById('mr-shootout-log') as HTMLButtonElement | null;
+    const tableHeadEl = document.getElementById('mr-table-head');
+    const tableBodyEl = document.getElementById('mr-table-body');
+
+    if (
+      !payloadEl ||
+      !chartEl ||
+      !viewProgBtn ||
+      !viewShootBtn ||
+      !progControls ||
+      !shootControls ||
+      !regimeCallout ||
+      !playBtn ||
+      !logBtn ||
+      !linearBtn ||
+      !shootoutLogBtn ||
+      !tableHeadEl ||
+      !tableBodyEl
+    ) {
+      return;
+    }
+
+    const dataset = JSON.parse(payloadEl.textContent || '{}') as MigrationReplayDataset;
+    let activeView: ViewMode = 'progression';
+    let activeActIndex = dataset.acts.length - 1;
+    let useProgressionLog = true;
+    let activeMetric: ShootoutMetric = 'drain';
+    let activeDepth: BacklogDepth = '20000';
+    let useShootoutLog = false;
+    let playTimer: number | null = null;
+
+    const actButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.act-pill'));
+    const metricButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.mr-metric-btn'));
+    const depthButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.mr-depth-btn'));
+
+    const badgeEl = document.getElementById('mr-act-badge');
+    const titleEl = document.getElementById('mr-act-title');
+    const migEl = document.getElementById('mr-act-migration');
+    const shaEl = document.getElementById('mr-act-sha') as HTMLAnchorElement | null;
+    const deltaEl = document.getElementById('mr-act-delta');
+    const gunEl = document.getElementById('mr-smoking-gun');
+    const moveEl = document.getElementById('mr-arch-move');
+    const physicsEl = document.getElementById('mr-physics-metric');
+    const highlightsEl = document.getElementById('mr-highlights');
+
+    const stopPlayback = () => {
+      if (playTimer !== null) {
+        window.clearInterval(playTimer);
+        playTimer = null;
+      }
+      playBtn.setAttribute('aria-pressed', 'false');
+      playBtn.textContent = '▶ Play Replay';
+    };
+
+    const syncNarrative = (act: MigrationAct) => {
+      if (badgeEl) badgeEl.textContent = act.shortLabel;
+      if (titleEl) titleEl.textContent = act.title;
+      if (migEl) migEl.textContent = act.migration;
+      if (shaEl) {
+        shaEl.href = `https://github.com/lvlup-sw/bifrost/commit/${act.commitSha}`;
+        shaEl.innerHTML = `<code>${act.commitSha}</code>`;
+      }
+      if (deltaEl) deltaEl.textContent = act.deltaVsAct0Label;
+      if (gunEl) gunEl.textContent = act.smokingGun;
+      if (moveEl) moveEl.textContent = act.architecturalMove;
+      if (physicsEl) physicsEl.textContent = act.keyPhysicsMetric;
+
+      if (highlightsEl) {
+        highlightsEl.innerHTML = '';
+        for (const item of act.highlights) {
+          const card = document.createElement('div');
+          card.className = 'mini-stat';
+          const lbl = document.createElement('span');
+          lbl.className = 'mini-stat-label';
+          lbl.textContent = item.label;
+          const val = document.createElement('strong');
+          val.className = 'mini-stat-val';
+          val.textContent = item.value;
+          const det = document.createElement('span');
+          det.className = 'mini-stat-detail';
+          det.textContent = item.detail;
+          card.append(lbl, val, det);
+          highlightsEl.appendChild(card);
+        }
+      }
+
+      for (const btn of actButtons) {
+        const isCurrent = Number(btn.dataset.act) === act.act;
+        btn.setAttribute('aria-pressed', String(isCurrent));
+      }
+    };
+
+    const renderProgressionTable = () => {
+      tableHeadEl.innerHTML = `
+        <tr>
+          <th>Act</th>
+          <th>Milestone / Schema Migration</th>
+          <th class="num">Headline Rate</th>
+          <th class="num">8-Key Fair Pool</th>
+          <th class="num">Commits / Job</th>
+          <th>WAL / Row Churn</th>
+          <th class="num">vs. Act 0</th>
+        </tr>
+      `;
+      tableBodyEl.innerHTML = '';
+      for (const act of dataset.acts) {
+        const tr = document.createElement('tr');
+        tr.className = act.act === activeActIndex ? 'is-selected-row clickable-row' : 'clickable-row';
+        tr.addEventListener('click', () => {
+          stopPlayback();
+          activeActIndex = act.act;
+          syncNarrative(dataset.acts[activeActIndex]);
+          mounted.refresh();
+        });
+
+        const cols = [
+          { text: act.shortLabel, cls: '' },
+          { text: `${act.title} (${act.commitSha})`, cls: '' },
+          { text: formatRate(act.headlineRatePerSec), cls: 'num' },
+          { text: formatRate(act.keyedRatePerSec), cls: 'num' },
+          { text: act.commitsPerJobLabel, cls: 'num' },
+          { text: act.walLabel, cls: '' },
+          { text: `${(act.headlineRatePerSec / dataset.acts[0].headlineRatePerSec).toFixed(act.act === 0 ? 1 : 0)}×`, cls: 'num' },
+        ];
+        for (const col of cols) {
+          const td = document.createElement('td');
+          td.textContent = col.text;
+          if (col.cls) td.className = col.cls;
+          tr.appendChild(td);
+        }
+        tableBodyEl.appendChild(tr);
+      }
+    };
+
+    const renderShootoutTable = () => {
+      const restateDefault20k =
+        dataset.shootoutArms.find((a) => a.id === 'restate-default')?.depths[activeDepth].drainPerSec ?? 1;
+      tableHeadEl.innerHTML = `
+        <tr>
+          <th>Engine / Policy</th>
+          <th>Configuration Mode</th>
+          <th class="num">Drain (${Number(activeDepth).toLocaleString()} jobs)</th>
+          <th class="num">Commits / Job</th>
+          <th class="num">Stmts (Ops) / Job</th>
+          <th class="num">WAL KB / Job</th>
+          <th class="num">vs. Restate Default</th>
+        </tr>
+      `;
+      tableBodyEl.innerHTML = '';
+      const sorted = [...dataset.shootoutArms]
+        .filter((arm) => arm.depths[activeDepth].drainPerSec !== null)
+        .sort((a, b) => (b.depths[activeDepth].drainPerSec ?? 0) - (a.depths[activeDepth].drainPerSec ?? 0));
+
+      for (const arm of sorted) {
+        const d = arm.depths[activeDepth];
+        const tr = document.createElement('tr');
+        if (arm.engineFamily === 'Bifrost') {
+          tr.className = 'bifrost-row';
+        }
+        const ratio = d.drainPerSec && restateDefault20k ? `${(d.drainPerSec / restateDefault20k).toFixed(2)}×` : '—';
+        const cols = [
+          { text: arm.label, cls: '' },
+          { text: arm.mode, cls: '' },
+          { text: formatRate(d.drainPerSec), cls: 'num' },
+          { text: d.commitsPerJob !== null ? d.commitsPerJob.toFixed(4) : '—', cls: 'num' },
+          { text: d.stmtsPerJob !== null ? d.stmtsPerJob.toFixed(2) : '—', cls: 'num' },
+          { text: d.walKbPerJob !== null ? `${d.walKbPerJob.toFixed(2)} KB` : '—', cls: 'num' },
+          { text: ratio, cls: 'num' },
+        ];
+        for (const col of cols) {
+          const td = document.createElement('td');
+          td.textContent = col.text;
+          if (col.cls) td.className = col.cls;
+          tr.appendChild(td);
+        }
+        tableBodyEl.appendChild(tr);
+      }
+    };
+
+    const mounted = mountChart(chartEl, (palette) => {
+      if (activeView === 'progression') {
+        renderProgressionTable();
+        const categories = dataset.acts.map((a) => a.axisLabel);
+        const headlinePoints = dataset.acts.map((a, idx) => ({
+          value: a.headlineRatePerSec,
+          actIndex: idx,
+          symbolSize: idx === activeActIndex ? 16 : 9,
+          itemStyle: {
+            color: idx === activeActIndex ? palette.secondary : palette.primary,
+            borderColor: palette.surface,
+            borderWidth: idx === activeActIndex ? 3 : 1.5,
+          },
+        }));
+        const keyedPoints = dataset.acts.map((a, idx) => ({
+          value: a.keyedRatePerSec,
+          actIndex: idx,
+          symbolSize: idx === activeActIndex ? 13 : 8,
+        }));
+
+        const markLines = dataset.referenceLines.map((ref) => ({
+          yAxis: ref.ratePerSec,
+          name: ref.label,
+          lineStyle: {
+            color: ref.id.startsWith('restate') ? palette.accent : palette.muted,
+            type: 'dashed',
+            width: 1.3,
+          },
+          label: {
+            formatter: ref.label,
+            position: 'insideEndTop',
+            color: ref.id.startsWith('restate') ? palette.accent : palette.muted,
+            fontSize: 11,
+            fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+          },
+        }));
+
+        return {
+          backgroundColor: 'transparent',
+          textStyle: { color: palette.text },
+          grid: { left: 74, right: 34, top: 48, bottom: 54 },
+          toolbox: {
+            feature: {
+              saveAsImage: { name: 'bifrost-postgres-migration-replay', title: 'Export PNG' },
+            },
+            iconStyle: { borderColor: palette.muted },
+          },
+          tooltip: {
+            trigger: 'axis',
+            backgroundColor: palette.tooltipBg,
+            borderColor: palette.border,
+            textStyle: { color: palette.text },
+            formatter: (paramsList: Array<{ dataIndex: number }>) => {
+              const idx = paramsList[0]?.dataIndex ?? 0;
+              const act = dataset.acts[idx];
+              if (!act) return '';
+              const sampleLines = act.samples
+                .map((s) => `· ${s.label}: <strong>${formatRate(s.ratePerSec)}</strong>`)
+                .join('<br/>');
+              return [
+                `<strong>${act.shortLabel} — ${act.title}</strong>`,
+                `<span style="opacity:0.8">${act.migration} (${act.commitSha})</span>`,
+                `Headline: <strong>${formatRate(act.headlineRatePerSec)}</strong> (${act.deltaVsAct0Label})`,
+                `8-Key Pool: <strong>${formatRate(act.keyedRatePerSec)}</strong> · ${act.commitsPerJobLabel}`,
+                sampleLines,
+              ].join('<br/>');
+            },
+          },
+          legend: {
+            top: 6,
+            textStyle: { color: palette.muted },
+          },
+          xAxis: {
+            type: 'category',
+            data: categories,
+            axisLine: { lineStyle: { color: palette.border } },
+            axisLabel: {
+              color: palette.muted,
+              interval: 0,
+              fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+              fontSize: 11,
+            },
+          },
+          yAxis: {
+            type: useProgressionLog ? 'log' : 'value',
+            min: useProgressionLog ? 2 : 0,
+            max: useProgressionLog ? 25000 : 16000,
+            splitLine: { lineStyle: { color: palette.splitLine } },
+            axisLabel: {
+              color: palette.muted,
+              formatter: (val: number) => formatAxisMetric(val, 'drain'),
+            },
+          },
+          series: [
+            {
+              name: 'Headline Drain (4.55/s → 14,086.5/s)',
+              type: 'line',
+              data: headlinePoints,
+              lineStyle: { width: 3.5, color: palette.secondary },
+              itemStyle: { color: palette.secondary },
+              areaStyle: useProgressionLog
+                ? undefined
+                : {
+                    color: palette.secondary,
+                    opacity: 0.1,
+                  },
+              markLine: {
+                silent: true,
+                symbol: 'none',
+                data: markLines,
+              },
+              z: 4,
+            },
+            {
+              name: '8-Key Fair Pool (18.65/s → 13,038.2/s)',
+              type: 'line',
+              data: keyedPoints,
+              lineStyle: { width: 2.2, type: 'solid', color: palette.primary },
+              itemStyle: { color: palette.primary },
+              z: 3,
+            },
+          ],
+        };
+      }
+
+      renderShootoutTable();
+      regimeCallout.innerHTML = buildRegimeHtml(activeDepth, activeMetric);
+
+      const featured = dataset.shootoutArms.filter(
+        (arm) => arm.featuredInChart && arm.depths[activeDepth].drainPerSec !== null,
+      );
+
+      const metricValue = (arm: ShootoutArm): number => {
+        const d = arm.depths[activeDepth];
+        if (activeMetric === 'commits') return d.commitsPerJob ?? 0;
+        if (activeMetric === 'wal') return d.walKbPerJob ?? 0;
+        return d.drainPerSec ?? 0;
+      };
+
+      const sortedArms = [...featured].sort((a, b) => {
+        if (activeMetric === 'drain') {
+          return metricValue(b) - metricValue(a);
+        }
+        return metricValue(a) - metricValue(b);
+      });
+
+      const categories = sortedArms.map((a) => a.shortLabel);
+      const barData = sortedArms.map((arm) => ({
+        value: metricValue(arm),
+        armId: arm.id,
+        itemStyle: {
+          color: engineColor(arm.engineFamily, palette),
+          borderRadius: [6, 6, 0, 0],
+        },
+      }));
+
+      const metricTitle =
+        activeMetric === 'commits'
+          ? 'PostgreSQL Commits or Restate WAL Fsyncs per Job'
+          : activeMetric === 'wal'
+            ? 'WAL KB per Job (lower is better)'
+            : `Persisted Drain Completions / sec at N = ${Number(activeDepth).toLocaleString()} (higher is better)`;
+
+      return {
+        backgroundColor: 'transparent',
+        textStyle: { color: palette.text },
+        grid: { left: 74, right: 28, top: 48, bottom: 64 },
+        toolbox: {
+          feature: {
+            saveAsImage: {
+              name: `bifrost-5-engine-shootout-${activeMetric}-${activeDepth}`,
+              title: 'Export PNG',
+            },
+          },
+          iconStyle: { borderColor: palette.muted },
+        },
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+          backgroundColor: palette.tooltipBg,
+          borderColor: palette.border,
+          textStyle: { color: palette.text },
+          formatter: (paramsList: Array<{ dataIndex: number }>) => {
+            const idx = paramsList[0]?.dataIndex ?? 0;
+            const arm = sortedArms[idx];
+            if (!arm) return '';
+            const d = arm.depths[activeDepth];
+            return [
+              `<strong>${arm.label}</strong> <span style="opacity:0.75">(${arm.engineFamily})</span>`,
+              `Mode: ${arm.mode}`,
+              `Drain (${Number(activeDepth).toLocaleString()} jobs): <strong>${formatRate(d.drainPerSec)}</strong>`,
+              `Commits (Syncs) / Job: <strong>${d.commitsPerJob !== null ? d.commitsPerJob.toFixed(4) : '—'}</strong>`,
+              `WAL KB / Job: <strong>${d.walKbPerJob !== null ? `${d.walKbPerJob.toFixed(2)} KB` : '—'}</strong>`,
+              `Server CPU ms / Job: <strong>${d.serverMsPerJob !== null ? `${d.serverMsPerJob.toFixed(3)} ms` : '—'}</strong>`,
+            ].join('<br/>');
+          },
+        },
+        title: {
+          text: metricTitle,
+          left: 70,
+          top: 8,
+          textStyle: {
+            color: palette.muted,
+            fontSize: 12,
+            fontWeight: 600,
+            fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+          },
+        },
+        xAxis: {
+          type: 'category',
+          data: categories,
+          axisLine: { lineStyle: { color: palette.border } },
+          axisLabel: {
+            color: palette.muted,
+            interval: 0,
+            fontSize: 11,
+            fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+          },
+        },
+        yAxis: {
+          type: useShootoutLog ? 'log' : 'value',
+          min: useShootoutLog ? (activeMetric === 'commits' ? 0.005 : 0.5) : 0,
+          splitLine: { lineStyle: { color: palette.splitLine } },
+          axisLabel: {
+            color: palette.muted,
+            formatter: (val: number) => formatAxisMetric(val, activeMetric),
+          },
+        },
+        series: [
+          {
+            name: metricTitle,
+            type: 'bar',
+            data: barData,
+            barMaxWidth: 46,
+            label: {
+              show: true,
+              position: 'top',
+              color: palette.text,
+              fontSize: 10.5,
+              fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+              formatter: (p: { value: number }) => {
+                if (activeMetric === 'commits') {
+                  return p.value < 0.1 ? p.value.toFixed(3) : p.value.toFixed(2);
+                }
+                if (activeMetric === 'wal') {
+                  return `${p.value.toFixed(2)}`;
+                }
+                return p.value >= 1000 ? `${(p.value / 1000).toFixed(1)}k` : `${p.value.toFixed(0)}`;
+              },
+            },
+          },
+        ],
+      };
+    });
+
+    const setView = (next: ViewMode) => {
+      activeView = next;
+      const isProg = next === 'progression';
+      viewProgBtn.setAttribute('aria-pressed', String(isProg));
+      viewShootBtn.setAttribute('aria-pressed', String(!isProg));
+      progControls.classList.toggle('is-hidden', !isProg);
+      shootControls.classList.toggle('is-hidden', isProg);
+      regimeCallout.classList.toggle('is-hidden', isProg);
+      mounted.refresh();
+    };
+
+    mounted.chart.on('click', (params: { dataIndex?: number }) => {
+      if (activeView === 'progression' && typeof params.dataIndex === 'number') {
+        const target = dataset.acts[params.dataIndex];
+        if (target) {
+          stopPlayback();
+          activeActIndex = target.act;
+          syncNarrative(target);
+          mounted.refresh();
+        }
+      }
+    });
+
+    for (const btn of actButtons) {
+      btn.addEventListener('click', () => {
+        stopPlayback();
+        const idx = Number(btn.dataset.act ?? 0);
+        if (dataset.acts[idx]) {
+          activeActIndex = idx;
+          syncNarrative(dataset.acts[idx]);
+          if (activeView !== 'progression') {
+            setView('progression');
+          } else {
+            mounted.refresh();
+          }
+        }
+      });
+    }
+
+    playBtn.addEventListener('click', () => {
+      if (playTimer !== null) {
+        stopPlayback();
+        return;
+      }
+      if (activeView !== 'progression') {
+        setView('progression');
+      }
+      if (activeActIndex >= dataset.acts.length - 1) {
+        activeActIndex = 0;
+      }
+      syncNarrative(dataset.acts[activeActIndex]);
+      mounted.refresh();
+      playBtn.setAttribute('aria-pressed', 'true');
+      playBtn.textContent = '⏸ Pause Replay';
+
+      playTimer = window.setInterval(() => {
+        if (activeActIndex < dataset.acts.length - 1) {
+          activeActIndex += 1;
+          syncNarrative(dataset.acts[activeActIndex]);
+          mounted.refresh();
+        } else {
+          stopPlayback();
+        }
+      }, 2200);
+    });
+
+    viewProgBtn.addEventListener('click', () => {
+      stopPlayback();
+      setView('progression');
+    });
+
+    viewShootBtn.addEventListener('click', () => {
+      stopPlayback();
+      activeActIndex = dataset.acts.length - 1;
+      syncNarrative(dataset.acts[activeActIndex]);
+      setView('shootout');
+    });
+
+    logBtn.addEventListener('click', () => {
+      useProgressionLog = true;
+      logBtn.setAttribute('aria-pressed', 'true');
+      linearBtn.setAttribute('aria-pressed', 'false');
+      mounted.refresh();
+    });
+
+    linearBtn.addEventListener('click', () => {
+      useProgressionLog = false;
+      logBtn.setAttribute('aria-pressed', 'false');
+      linearBtn.setAttribute('aria-pressed', 'true');
+      mounted.refresh();
+    });
+
+    for (const btn of metricButtons) {
+      btn.addEventListener('click', () => {
+        const nextMetric = (btn.dataset.metric as ShootoutMetric) || 'drain';
+        activeMetric = nextMetric;
+        if (nextMetric === 'commits') {
+          useShootoutLog = true;
+          shootoutLogBtn.setAttribute('aria-pressed', 'true');
+        } else {
+          useShootoutLog = false;
+          shootoutLogBtn.setAttribute('aria-pressed', 'false');
+        }
+        for (const peer of metricButtons) {
+          peer.setAttribute('aria-pressed', String(peer === btn));
+        }
+        mounted.refresh();
+      });
+    }
+
+    for (const btn of depthButtons) {
+      btn.addEventListener('click', () => {
+        activeDepth = (btn.dataset.depth as BacklogDepth) || '20000';
+        for (const peer of depthButtons) {
+          peer.setAttribute('aria-pressed', String(peer === btn));
+        }
+        mounted.refresh();
+      });
+    }
+
+    shootoutLogBtn.addEventListener('click', () => {
+      useShootoutLog = !useShootoutLog;
+      shootoutLogBtn.setAttribute('aria-pressed', String(useShootoutLog));
+      mounted.refresh();
+    });
+  }
+
+  initMigrationReplay();
+</script>
+
+<style>
+  .replay-panel {
+    border-color: color-mix(in srgb, var(--ember) 34%, var(--border));
+    box-shadow: 0 12px 34px -22px rgba(228, 90, 34, 0.28);
+  }
+
+  .replay-eyebrow {
+    margin: 0 0 0.3rem;
+    font-family: var(--font-mono);
+    font-size: 0.73rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ember);
+  }
+
+  .view-switcher {
+    align-self: center;
+  }
+
+  .scrubber-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.65rem 0.75rem;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    margin-bottom: 1rem;
+  }
+
+  .act-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    flex: 1 1 auto;
+  }
+
+  .act-pill {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.38rem 0.7rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    cursor: pointer;
+    transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
+  }
+
+  .act-pill:hover {
+    border-color: var(--ember);
+  }
+
+  .act-pill[aria-pressed='true'] {
+    background: var(--ember-soft);
+    border-color: var(--ember);
+    color: var(--ember);
+    font-weight: 700;
+  }
+
+  .act-pill-num {
+    font-weight: 700;
+  }
+
+  .act-pill-rate {
+    opacity: 0.84;
+    font-size: 0.72rem;
+  }
+
+  .play-btn {
+    appearance: none;
+    padding: 0.42rem 0.88rem;
+    border-radius: 999px;
+    border: 1px solid var(--ember);
+    background: var(--ember);
+    color: #fff;
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: opacity 120ms ease, transform 120ms ease;
+  }
+
+  .play-btn:hover {
+    opacity: 0.92;
+  }
+
+  .play-btn[aria-pressed='true'] {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .narrative-card {
+    background: color-mix(in srgb, var(--surface-subtle) 58%, var(--surface));
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1rem 1.1rem;
+    margin-bottom: 1rem;
+  }
+
+  .narrative-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding-bottom: 0.8rem;
+    margin-bottom: 0.85rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .narrative-title-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+  }
+
+  .narrative-title-group h3 {
+    margin: 0;
+    font-size: 1.02rem;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+  }
+
+  .act-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.18rem 0.55rem;
+    border-radius: 6px;
+    background: var(--ember);
+    color: #fff;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .narrative-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .meta-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.18rem 0.55rem;
+    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    text-decoration: none;
+  }
+
+  .sha-link:hover {
+    border-color: var(--ember);
+    color: var(--ember);
+  }
+
+  .delta-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.2rem 0.62rem;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: 0.73rem;
+    font-weight: 700;
+  }
+
+  .narrative-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 0.9rem;
+  }
+
+  .narrative-col {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 0.85rem 0.95rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .narrative-col p {
+    margin: 0;
+    font-size: 0.85rem;
+    line-height: 1.48;
+    color: var(--text);
+  }
+
+  .col-label {
+    font-family: var(--font-mono);
+    font-size: 0.69rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--muted);
+  }
+
+  .col-gun .col-label {
+    color: var(--danger);
+  }
+
+  .col-move .col-label {
+    color: var(--accent);
+  }
+
+  .col-physics .col-label {
+    color: var(--ember);
+  }
+
+  .physics-mono {
+    font-family: var(--font-mono);
+    font-size: 0.79rem !important;
+    font-weight: 600;
+  }
+
+  .highlight-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.45rem;
+    margin-top: auto;
+    padding-top: 0.45rem;
+  }
+
+  :global(.mini-stat) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    padding: 0.42rem 0.5rem;
+    border-radius: 8px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+  }
+
+  :global(.mini-stat-label) {
+    font-family: var(--font-mono);
+    font-size: 0.63rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  :global(.mini-stat-val) {
+    font-family: var(--font-mono);
+    font-size: 0.86rem;
+    font-weight: 800;
+    color: var(--text);
+  }
+
+  :global(.mini-stat-detail) {
+    font-size: 0.68rem;
+    color: var(--muted);
+    line-height: 1.25;
+  }
+
+  .chart-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .toolbar-hint {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--muted);
+    margin-right: 0.4rem;
+  }
+
+  .segmented-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .regime-callout {
+    padding: 0.7rem 0.95rem;
+    margin-bottom: 0.75rem;
+    border-radius: 10px;
+    border: 1px solid var(--ember);
+    background: var(--ember-soft);
+    font-size: 0.84rem;
+    line-height: 1.48;
+    color: var(--text);
+  }
+
+  .replay-chart-box {
+    height: 410px;
+  }
+
+  .is-hidden {
+    display: none !important;
+  }
+
+  :global(.clickable-row) {
+    cursor: pointer;
+    transition: background 100ms ease;
+  }
+
+  :global(.clickable-row:hover) {
+    background: var(--surface-subtle);
+  }
+
+  :global(.is-selected-row) {
+    background: var(--ember-soft) !important;
+    font-weight: 700;
+  }
+
+  :global(.bifrost-row td:first-child) {
+    font-weight: 700;
+    color: var(--ember);
+  }
+
+  @media (max-width: 720px) {
+    .highlight-strip {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

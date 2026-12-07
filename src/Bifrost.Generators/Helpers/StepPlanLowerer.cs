@@ -5,6 +5,7 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
 {
     private const string CoreAssembly = "Bifrost";
     private const string Declarations = "Bifrost.Steps.Declarations";
+    private const string WorkflowsNamespace = "Bifrost.Workflows";
     private readonly HashSet<ISymbol> reassigned = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ISymbol> expanding = new(SymbolEqualityComparer.Default);
 
@@ -13,12 +14,32 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
         type.ContainingNamespace.ToDisplayString() == Declarations &&
         type.ContainingAssembly.Identity.Name == CoreAssembly;
 
+    internal static bool IsSagaWorkflow(INamedTypeSymbol? symbol) =>
+        symbol?.BaseType is INamedTypeSymbol { MetadataName: "SagaWorkflow`1" } baseType &&
+        baseType.ContainingNamespace.ToDisplayString() == WorkflowsNamespace &&
+        baseType.ContainingAssembly.Identity.Name == CoreAssembly;
+
+    private static bool IsSagaFactoryContainer(INamedTypeSymbol? type) =>
+        type is { MetadataName: "SagaWorkflow`1" } &&
+        type.ContainingNamespace.ToDisplayString() == WorkflowsNamespace &&
+        type.ContainingAssembly.Identity.Name == CoreAssembly;
+
     internal string Lower(IPropertySymbol property, string workflowName)
     {
         ReadConstructorAssignments(property.ContainingType);
         var state = TypeName(((INamedTypeSymbol)property.Type).TypeArguments[0]);
-        var plan = New(Initializer(property));
-        var nodes = Items(plan.Settings["Steps"]).ToArray();
+        var planExpression = ResolvePlanExpression(Initializer(property));
+        ExpressionSyntax[] nodes;
+        if (planExpression is CollectionExpressionSyntax collection)
+        {
+            nodes = Items(collection).ToArray();
+        }
+        else
+        {
+            var plan = New(planExpression);
+            nodes = Items(plan.Settings["Steps"]).ToArray();
+        }
+
         if (nodes.Length < 2)
         {
             throw new InvalidOperationException("Declare an entry and terminal typed step.");
@@ -35,9 +56,28 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
         return result.ToString();
     }
 
+    private ExpressionSyntax ResolvePlanExpression(ExpressionSyntax value)
+    {
+        var references = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        while (model.GetSymbolInfo(value, cancellation).Symbol is IPropertySymbol reference)
+        {
+            if (!references.Add(reference))
+            {
+                throw new InvalidOperationException("A descriptor recursively references " + reference.Name + ".");
+            }
+
+            value = Initializer(reference);
+        }
+
+        return value;
+    }
+
     private void ReadConstructorAssignments(INamedTypeSymbol type)
     {
-        foreach (var constructor in type.StaticConstructors.Where(ctor => !ctor.IsImplicitlyDeclared))
+        var constructors = IsSagaWorkflow(type)
+            ? type.StaticConstructors.Concat(type.InstanceConstructors).Where(ctor => !ctor.IsImplicitlyDeclared)
+            : type.StaticConstructors.Where(ctor => !ctor.IsImplicitlyDeclared);
+        foreach (var constructor in constructors)
         {
             var syntax = constructor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellation);
             if (syntax is null)
@@ -70,7 +110,8 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
             throw new InvalidOperationException("A static constructor cannot replace a step descriptor used for generation.");
         }
 
-        if (!property.IsStatic || property.SetMethod != null ||
+        var allowInstance = IsSagaWorkflow(property.ContainingType);
+        if ((!allowInstance && !property.IsStatic) || property.SetMethod != null ||
             property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(cancellation) is not PropertyDeclarationSyntax syntax ||
             syntax.SyntaxTree != owner.SyntaxTree || syntax.Parent?.Span != owner.Span)
         {
@@ -87,6 +128,13 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
             && getter.Body is null && getter.ExpressionBody is null)
         {
             return initializer.Value;
+        }
+
+        if (syntax.Initializer is null && syntax.AccessorList?.Accessors.SingleOrDefault() is { } arrowGetter &&
+            arrowGetter.IsKind(SyntaxKind.GetAccessorDeclaration) && arrowGetter.Body is null
+            && arrowGetter.ExpressionBody is { } getterExpression)
+        {
+            return getterExpression.Expression;
         }
 
         throw new InvalidOperationException("Use a get-only auto-property initializer or a direct expression-bodied property.");
@@ -164,6 +212,21 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
         cancellation.ThrowIfCancellationRequested();
         if (model.GetSymbolInfo(value, cancellation).Symbol is IPropertySymbol property)
         {
+            if (IsSagaFactoryContainer(property.ContainingType))
+            {
+                if (position != "Then")
+                {
+                    throw new InvalidOperationException("The entry and terminal must be typed RunStep declarations.");
+                }
+
+                return property.Name switch
+                {
+                    "Complete" => ".Complete()",
+                    "Rejoin" => ".RejoinMainFlow()",
+                    _ => throw new InvalidOperationException("Unsupported step declaration " + property.Name + "."),
+                };
+            }
+
             if (!expanding.Add(property))
             {
                 throw new InvalidOperationException("A path recursively references " + property.Name + ".");
@@ -177,6 +240,11 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
             {
                 expanding.Remove(property);
             }
+        }
+
+        if (TryGetSagaFactoryCall(value, out var invocation, out var method))
+        {
+            return SagaFactoryNode(invocation, method, position, path);
         }
 
         var (type, settings) = New(value);
@@ -209,6 +277,11 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
             case "Repeat":
                 var max = settings.TryGetValue("MaxIterations", out var limit) ? ", " + Text(limit) : "";
                 return ".RepeatUntil(" + Text(settings["Until"]) + ", " + Text(settings["Name"]) + ", " + Path(settings["Body"], "loop") + max + ")";
+            case "GuardSwitch":
+                return LowerGuardSwitch(
+                    type.TypeArguments[0],
+                    settings["Cases"],
+                    settings.TryGetValue("Otherwise", out var guardOtherwise) ? guardOtherwise : null);
             case "Choose":
                 var cases = Items(settings["Cases"]).Select(item =>
                 {
@@ -235,6 +308,163 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
                 return fork.Append(".WithCompensationSeed(").Append(Text(settings["CompensationSeed"]))
                     .Append(").MaxForks(").Append(Text(settings["MaxForks"])).Append("))").ToString();
             default: throw new InvalidOperationException("Unsupported step declaration " + type.Name + ".");
+        }
+    }
+
+    private bool TryGetSagaFactoryCall(
+        ExpressionSyntax value,
+        out InvocationExpressionSyntax invocation,
+        out IMethodSymbol method)
+    {
+        if (value is InvocationExpressionSyntax call &&
+            model.GetSymbolInfo(call, cancellation).Symbol is IMethodSymbol target &&
+            IsSagaFactoryContainer(target.ContainingType))
+        {
+            invocation = call;
+            method = target;
+            return true;
+        }
+
+        invocation = null!;
+        method = null!;
+        return false;
+    }
+
+    private Dictionary<string, ExpressionSyntax> SagaArguments(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        bool preserveNullLiteral = false)
+    {
+        var arguments = new Dictionary<string, ExpressionSyntax>(StringComparer.Ordinal);
+        var list = invocation.ArgumentList.Arguments;
+        for (var i = 0; i < list.Count; i++)
+        {
+            var arg = list[i];
+            string parameterName;
+            if (arg.NameColon is { Name.Identifier.ValueText: { } named })
+            {
+                parameterName = named;
+            }
+            else if (i < method.Parameters.Length)
+            {
+                parameterName = method.Parameters[i].Name;
+            }
+            else
+            {
+                throw new InvalidOperationException("Unresolved argument in saga workflow declaration.");
+            }
+
+            if (!preserveNullLiteral && IsNullOrDefaultArgument(arg.Expression))
+            {
+                continue;
+            }
+
+            arguments[parameterName] = arg.Expression;
+        }
+
+        return arguments;
+    }
+
+    private bool IsNullOrDefaultArgument(ExpressionSyntax expression) =>
+        expression.IsKind(SyntaxKind.NullLiteralExpression)
+        || ((expression is DefaultExpressionSyntax || expression.IsKind(SyntaxKind.DefaultLiteralExpression))
+            && model.Compilation.GetSemanticModel(expression.SyntaxTree).GetTypeInfo(expression, cancellation).Type is not { IsValueType: true, OriginalDefinition.SpecialType: not SpecialType.System_Nullable_T });
+
+    private string SagaFactoryNode(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        string position,
+        string path)
+    {
+        if (position != "Then" && method.Name != "Step")
+        {
+            throw new InvalidOperationException("The entry and terminal must be typed RunStep declarations.");
+        }
+
+        var args = SagaArguments(invocation, method);
+        switch (method.Name)
+        {
+            case "Step":
+            {
+                var callArgs = new List<string>();
+                if (args.TryGetValue("instanceName", out var instanceName))
+                {
+                    callArgs.Add(Text(instanceName));
+                }
+
+                var config = SagaStepConfiguration(args);
+                if (config is not null)
+                {
+                    callArgs.Add(config);
+                }
+
+                return "." + position + "<" + TypeName(method.TypeArguments[0]) + ">(" + string.Join(", ", callArgs) + ")";
+            }
+
+            case "Inline":
+                return ".Then(" + Text(args["key"]) + ", " + Text(args["run"]) + ")";
+
+            case "Approve":
+                return SagaReview(method.TypeArguments[0], args, path == "escalation" ? "EscalateTo" : "AwaitApproval");
+
+            case "Parallel":
+            {
+                var joinConfig = SagaStepConfiguration(args) ?? string.Empty;
+                return ".Fork(" + string.Join(", ", Items(args["paths"]).Select(arm => Path(arm, "arm"))) +
+                    ").Join<" + TypeName(method.TypeArguments[0]) + ">(" + joinConfig + ")";
+            }
+
+            case "RepeatWhile":
+            {
+                var stateType = TypeName(method.ContainingType.TypeArguments[0]);
+                var loopParam = Parameter("loopState");
+                var negated = $"{loopParam} => !((global::System.Func<{stateType}, bool>)({Text(args["condition"])}))({loopParam})";
+                return ".RepeatUntil(" + negated + ", " + Text(args["key"]) + ", " +
+                    Path(args["body"], "loop") + ", " + Text(args["maxIterations"]) + ")";
+            }
+
+            case "RepeatUntil":
+                return ".RepeatUntil(" + Text(args["until"]) + ", " + Text(args["key"]) + ", " +
+                    Path(args["body"], "loop") + ", " + Text(args["maxIterations"]) + ")";
+
+            case "Switch":
+            {
+                var stateType = method.ContainingType.TypeArguments[0];
+                if (method.TypeArguments.Length == 0)
+                {
+                    return LowerGuardSwitch(
+                        stateType,
+                        args["cases"],
+                        args.TryGetValue("otherwise", out var otherwise) ? otherwise : null);
+                }
+
+                var valueType = method.TypeArguments[0];
+                var factoryPrefix = "global::BifrostStepAnalysis.BranchCase<" + TypeName(stateType) + ", " + TypeName(valueType) + ">.";
+                var cases = Items(args["cases"]).Select(item => SagaSwitchCase(item, factoryPrefix));
+                return ".Branch(" + string.Join(", ", new[] { Text(args["select"]) }.Concat(cases)) + ")";
+            }
+
+            case "OnFailure":
+                return ".OnFailure(" + Path(args["steps"], "failure") + ")";
+
+            case "DiagnosticFork":
+            {
+                var forkParameter = Parameter("fork");
+                var fork = new StringBuilder($".AllowDiagnosticFork({forkParameter} => {forkParameter}.Anchor(")
+                    .Append(string.Join(", ", Items(args["anchors"]).Select(Text))).Append(')');
+                foreach (var item in Items(args["triggers"]))
+                {
+                    var (triggerExpr, evidenceExpr) = SagaDiagnosticTrigger(item);
+                    fork.Append(".PermitTrigger(").Append(Text(triggerExpr)).Append(", ")
+                        .Append(string.Join(", ", Items(evidenceExpr).Select(Text))).Append(')');
+                }
+
+                return fork.Append(".WithCompensationSeed(").Append(Text(args["compensationSeed"]))
+                    .Append(").MaxForks(").Append(Text(args["maxForks"])).Append("))").ToString();
+            }
+
+            default:
+                throw new InvalidOperationException("Unsupported step declaration " + method.Name + ".");
         }
     }
 }

@@ -1,16 +1,41 @@
 namespace Bifrost.Generators.Helpers;
 
 /// <summary>Binds the authored expressions for analysis and emits a definition that reads the application's plan.</summary>
-internal sealed record StepPlanSource(string Hint, string Source, SyntaxTree Tree, TypeDeclarationSyntax Declaration, SemanticModel Model)
+internal sealed record StepPlanSource(
+    string Hint,
+    string Source,
+    SyntaxTree Tree,
+    TypeDeclarationSyntax Declaration,
+    SemanticModel Model,
+    bool IsInstancePlan = false)
 {
     internal static StepPlanSource Create(GeneratorAttributeSyntaxContext context, IPropertySymbol plan, string name, CancellationToken ct)
     {
+        var symbol = context.TargetSymbol as INamedTypeSymbol;
+        var isSagaWorkflow = StepPlanLowerer.IsSagaWorkflow(symbol);
         if (plan.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(ct) is not PropertyDeclarationSyntax
             { Parent: ClassDeclarationSyntax owner } property ||
-            context.TargetSymbol is not INamedTypeSymbol { IsStatic: true, Arity: 0, ContainingType: null } symbol ||
-            !owner.Modifiers.Any(SyntaxKind.PartialKeyword) || symbol.GetMembers("Definition").Length > 0)
+            symbol is not { Arity: 0, ContainingType: null } ||
+            (!symbol.IsStatic && (!isSagaWorkflow || symbol.IsAbstract)) ||
+            !owner.Modifiers.Any(SyntaxKind.PartialKeyword) ||
+            symbol.GetMembers("Definition").Length > 0)
         {
-            throw new InvalidOperationException("Declare the step plan on a top-level static partial class with an available Definition member name.");
+            throw new InvalidOperationException(isSagaWorkflow
+                ? "Declare the saga workflow on a top-level concrete partial class with an available Definition member name."
+                : "Declare the step plan on a top-level static partial class with an available Definition member name.");
+        }
+
+        if (isSagaWorkflow)
+        {
+            if (plan.IsStatic || !plan.IsOverride || plan.Name != "Flow")
+            {
+                throw new InvalidOperationException("Override Flow to declare the SagaWorkflow<TState> plan.");
+            }
+
+            if (!symbol.InstanceConstructors.Any(ctor => ctor.Parameters.Length == 0))
+            {
+                throw new InvalidOperationException("SagaWorkflow<TState> declarations require a parameterless constructor.");
+            }
         }
 
         var compilation = context.SemanticModel.Compilation;
@@ -20,8 +45,9 @@ internal sealed record StepPlanSource(string Hint, string Source, SyntaxTree Tre
         var state = ((INamedTypeSymbol)plan.Type).TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var signature = $"public static global::Bifrost.Definitions.WorkflowDefinition<{state}> Definition";
         var analysis = new StepPlanLowerer(authoringModel, owner, ct).Lower(plan, name);
-        var hint = symbol.ToDisplayString() + ".StepPlan.g.cs";
-        var analysisSource = Render(owner, $"{signature} => {analysis};", ct, analysis: true);
+        var hint = symbol.ToDisplayString().Replace("@", string.Empty) + ".StepPlan.g.cs";
+        var analysisSignature = isSagaWorkflow ? signature.Replace("public static ", "private ") : signature;
+        var analysisSource = Render(owner, $"{analysisSignature} => {analysis};", ct, analysis: true, isStatic: symbol.IsStatic);
         var tree = StepAnalysisGrammar.Attach(CSharpSyntaxTree.ParseText(
             analysisSource,
             (CSharpParseOptions)owner.SyntaxTree.Options,
@@ -38,13 +64,16 @@ internal sealed record StepPlanSource(string Hint, string Source, SyntaxTree Tre
 
         var declaringType = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var key = SymbolDisplay.FormatLiteral(name, true);
-        var body = $"{signature} => {declaringType}.{property.Identifier.Text}.Compile({key});";
-        var emittedSource = Render(owner, body, ct, analysis: false);
+        var body = isSagaWorkflow
+            ? $"private static readonly global::System.Lazy<{declaringType}> __bifrostWorkflowInstance = new(static () => new {declaringType}());\n"
+                + $"    {signature} => __bifrostWorkflowInstance.Value.{property.Identifier.Text}.Compile({key});"
+            : $"{signature} => {declaringType}.{property.Identifier.Text}.Compile({key});";
+        var emittedSource = Render(owner, body, ct, analysis: false, isStatic: symbol.IsStatic);
         var declaration = tree.GetRoot(ct).DescendantNodes().OfType<ClassDeclarationSyntax>().First();
-        return new(hint, emittedSource, tree, declaration, model);
+        return new(hint, emittedSource, tree, declaration, model, IsInstancePlan: isSagaWorkflow);
     }
 
-    private static string Render(ClassDeclarationSyntax owner, string member, CancellationToken ct, bool analysis)
+    private static string Render(ClassDeclarationSyntax owner, string member, CancellationToken ct, bool analysis, bool isStatic)
     {
         var original = owner.SyntaxTree.GetCompilationUnitRoot(ct);
         var sb = new StringBuilder(512 + member.Length);
@@ -99,7 +128,7 @@ internal sealed record StepPlanSource(string Hint, string Source, SyntaxTree Tre
             }
         }
 
-        sb.Append(indent).Append("static partial class ").Append(owner.Identifier.Text).Append('\n');
+        sb.Append(indent).Append(isStatic ? "static partial class " : "partial class ").Append(owner.Identifier.Text).Append('\n');
         sb.Append(indent).Append("{\n");
         sb.Append(indent).Append("    ").Append(member).Append('\n');
         sb.Append(indent).Append("}\n");

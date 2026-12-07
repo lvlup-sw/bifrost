@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Sdk Name="Aspire.AppHost.Sdk" Version="13.6.5" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" />
+    <PackageReference Include="LevelUp.Bifrost.Aspire" />
+    <ProjectReference Include="../BifrostStarter.Api/BifrostStarter.Api.csproj" />
+    <ProjectReference Include="../BifrostStarter.Worker/BifrostStarter.Worker.csproj" />
+  </ItemGroup>
+</Project>
