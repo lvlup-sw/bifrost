@@ -1211,8 +1211,8 @@ internal sealed class OntologyActionCatalog
             : model.Compilation.GetSemanticModel(creation.SyntaxTree);
 #pragma warning restore RS1030
         if (propertyModel.GetSymbolInfo(creation, cancellationToken).Symbol is not IMethodSymbol ctor
-            || ctor.ContainingType.OriginalDefinition.ToDisplayString() != "Strategos.Ontology.Builder.ObjectType<T>"
-            || ctor.ContainingAssembly.Name != "Strategos.Ontology")
+            || ctor.ContainingType.OriginalDefinition.ToDisplayString() != "Bifrost.Ontology.Builder.ObjectType<T>"
+            || ctor.ContainingAssembly.Name != "Bifrost.Ontology")
         {
             return null;
         }
