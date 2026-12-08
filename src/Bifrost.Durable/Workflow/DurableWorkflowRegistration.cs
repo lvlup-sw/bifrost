@@ -86,7 +86,115 @@ public static class DurableWorkflowRegistration
         string messageSchema,
         string queueSchema,
         DurableWorkflowOptions? workflowOptions,
-        params HostActivationCheck[] roles)
+        params HostActivationCheck[] roles) =>
+        options.UseBifrostDurableWorkflow(
+            workflowOptions,
+            roles,
+            storage => storage.UseBifrostWorkflowPostgresql(
+                connectionString, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure));
+
+    /// <summary>Registers durable workflow storage on a configured data source, message routes and the selected role listeners.</summary>
+    /// <param name="options">Wolverine options for the durable host.</param>
+    /// <param name="connectionString">The connection string for the shared PostgreSQL database.</param>
+    /// <param name="configureDataSource">Configures the data source builder; see <see cref="UseBifrostWorkflowPostgresql(WolverineOptions, string, Action{IServiceProvider, NpgsqlDataSourceBuilder}, string, string, string, Action{StoreOptions}?)"/>.</param>
+    /// <param name="documentSchema">Marten document schema.</param>
+    /// <param name="messageSchema">Wolverine inbox and outbox schema.</param>
+    /// <param name="queueSchema">Wolverine transport schema.</param>
+    /// <param name="roles">The compiled roles hosted in this process.</param>
+    /// <returns>The same Wolverine options.</returns>
+    public static WolverineOptions UseBifrostDurableWorkflow(
+        this WolverineOptions options,
+        string connectionString,
+        Action<IServiceProvider, NpgsqlDataSourceBuilder> configureDataSource,
+        string documentSchema,
+        string messageSchema,
+        string queueSchema,
+        params HostActivationCheck[] roles) =>
+        options.UseBifrostDurableWorkflow(
+            connectionString,
+            configureDataSource,
+            documentSchema,
+            messageSchema,
+            queueSchema,
+            workflowOptions: null,
+            roles);
+
+    /// <summary>Registers durable workflow storage on a configured data source, message routes, co-located fast-path options and the selected role listeners.</summary>
+    /// <param name="options">Wolverine options for the durable host.</param>
+    /// <param name="connectionString">The connection string for the shared PostgreSQL database.</param>
+    /// <param name="configureDataSource">Configures the data source builder; see <see cref="UseBifrostWorkflowPostgresql(WolverineOptions, string, Action{IServiceProvider, NpgsqlDataSourceBuilder}, string, string, string, Action{StoreOptions}?)"/>.</param>
+    /// <param name="documentSchema">Marten document schema.</param>
+    /// <param name="messageSchema">Wolverine inbox and outbox schema.</param>
+    /// <param name="queueSchema">Wolverine transport schema.</param>
+    /// <param name="workflowOptions">Optional eager co-located fast-path and pool wake configuration.</param>
+    /// <param name="roles">The compiled roles hosted in this process.</param>
+    /// <returns>The same Wolverine options.</returns>
+    public static WolverineOptions UseBifrostDurableWorkflow(
+        this WolverineOptions options,
+        string connectionString,
+        Action<IServiceProvider, NpgsqlDataSourceBuilder> configureDataSource,
+        string documentSchema,
+        string messageSchema,
+        string queueSchema,
+        DurableWorkflowOptions? workflowOptions,
+        params HostActivationCheck[] roles) =>
+        options.UseBifrostDurableWorkflow(
+            workflowOptions,
+            roles,
+            storage => storage.UseBifrostWorkflowPostgresql(
+                connectionString, configureDataSource, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure));
+
+    /// <summary>Registers durable workflow storage on a data source from a factory, message routes and the selected role listeners.</summary>
+    /// <param name="options">Wolverine options for the durable host.</param>
+    /// <param name="dataSourceFactory">Returns the data source for the shared PostgreSQL database; see <see cref="UseBifrostWorkflowPostgresql(WolverineOptions, Func{IServiceProvider, NpgsqlDataSource}, string, string, string, Action{StoreOptions}?)"/>.</param>
+    /// <param name="documentSchema">Marten document schema.</param>
+    /// <param name="messageSchema">Wolverine inbox and outbox schema.</param>
+    /// <param name="queueSchema">Wolverine transport schema.</param>
+    /// <param name="roles">The compiled roles hosted in this process.</param>
+    /// <returns>The same Wolverine options.</returns>
+    public static WolverineOptions UseBifrostDurableWorkflow(
+        this WolverineOptions options,
+        Func<IServiceProvider, NpgsqlDataSource> dataSourceFactory,
+        string documentSchema,
+        string messageSchema,
+        string queueSchema,
+        params HostActivationCheck[] roles) =>
+        options.UseBifrostDurableWorkflow(
+            dataSourceFactory,
+            documentSchema,
+            messageSchema,
+            queueSchema,
+            workflowOptions: null,
+            roles);
+
+    /// <summary>Registers durable workflow storage on a data source from a factory, message routes, co-located fast-path options and the selected role listeners.</summary>
+    /// <param name="options">Wolverine options for the durable host.</param>
+    /// <param name="dataSourceFactory">Returns the data source for the shared PostgreSQL database; see <see cref="UseBifrostWorkflowPostgresql(WolverineOptions, Func{IServiceProvider, NpgsqlDataSource}, string, string, string, Action{StoreOptions}?)"/>.</param>
+    /// <param name="documentSchema">Marten document schema.</param>
+    /// <param name="messageSchema">Wolverine inbox and outbox schema.</param>
+    /// <param name="queueSchema">Wolverine transport schema.</param>
+    /// <param name="workflowOptions">Optional eager co-located fast-path and pool wake configuration.</param>
+    /// <param name="roles">The compiled roles hosted in this process.</param>
+    /// <returns>The same Wolverine options.</returns>
+    public static WolverineOptions UseBifrostDurableWorkflow(
+        this WolverineOptions options,
+        Func<IServiceProvider, NpgsqlDataSource> dataSourceFactory,
+        string documentSchema,
+        string messageSchema,
+        string queueSchema,
+        DurableWorkflowOptions? workflowOptions,
+        params HostActivationCheck[] roles) =>
+        options.UseBifrostDurableWorkflow(
+            workflowOptions,
+            roles,
+            storage => storage.UseBifrostWorkflowPostgresql(
+                dataSourceFactory, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure));
+
+    private static WolverineOptions UseBifrostDurableWorkflow(
+        this WolverineOptions options,
+        DurableWorkflowOptions? workflowOptions,
+        HostActivationCheck[] roles,
+        Action<WolverineOptions> useStorage)
     {
         ArgumentNullException.ThrowIfNull(roles);
         if (roles.Length == 0 || roles.Any(role => role is null || !Enum.IsDefined(role.Role)))
@@ -103,8 +211,7 @@ public static class DurableWorkflowRegistration
             options.Services.TryAddSingleton<DurableWorkflowOptions>();
         }
 
-        options.UseBifrostWorkflowPostgresql(
-            connectionString, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure);
+        useStorage(options);
         options.Discovery.DisableConventionalDiscovery();
         options.Services.TryAddSingleton<DurableCapacityWakes>();
         AddDefaultPoolWakeNotifier(options.Services);
@@ -172,6 +279,120 @@ public static class DurableWorkflowRegistration
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        var normalizedConnectionString = ApplyDefaultDataSourceSettings(connectionString).ConnectionString;
+        return options.UseBifrostWorkflowPostgresql(
+            _ => NpgsqlDataSource.Create(normalizedConnectionString),
+            documentSchema,
+            messageSchema,
+            queueSchema,
+            configureDocuments,
+            wolverine => wolverine.UsePostgresqlPersistenceAndTransport(normalizedConnectionString, messageSchema, queueSchema));
+    }
+
+    /// <summary>Configures the stores used by the durable transaction boundary on a data source that Bifrost builds.</summary>
+    /// <remarks>
+    /// <para>
+    /// This follows Npgsql's <c>AddNpgsqlDataSource(connectionString, dataSourceBuilderAction)</c>. Bifrost applies its
+    /// auto-prepare defaults to the builder, runs <paramref name="configureDataSource"/>, and builds the data source
+    /// once, when the host first needs it. Settings made in the callback win over the defaults.
+    /// </para>
+    /// <para>
+    /// Use it when a connection string cannot hold the credential, such as a Microsoft Entra or managed-identity
+    /// token refreshed with
+    /// <see cref="NpgsqlDataSourceBuilder.UsePeriodicPasswordProvider(Func{NpgsqlConnectionStringBuilder, CancellationToken, ValueTask{string}}?, TimeSpan, TimeSpan)"/>.
+    /// The data source backs the Marten document store, the allocator, step memoization, the inspection and demand
+    /// sources, the health check, and Wolverine's inbox, outbox and PostgreSQL queues. The host disposes it.
+    /// </para>
+    /// </remarks>
+    /// <param name="options">Wolverine options for the durable host.</param>
+    /// <param name="connectionString">The connection string for the shared PostgreSQL database, without the credential the callback supplies.</param>
+    /// <param name="configureDataSource">Configures the data source builder, with the host's services.</param>
+    /// <param name="documentSchema">Marten document schema.</param>
+    /// <param name="messageSchema">Wolverine inbox and outbox schema.</param>
+    /// <param name="queueSchema">Wolverine transport schema.</param>
+    /// <param name="configureDocuments">Document mappings for this host.</param>
+    /// <returns>The same Wolverine options for explicit role routes.</returns>
+    public static WolverineOptions UseBifrostWorkflowPostgresql(
+        this WolverineOptions options,
+        string connectionString,
+        Action<IServiceProvider, NpgsqlDataSourceBuilder> configureDataSource,
+        string documentSchema,
+        string messageSchema,
+        string queueSchema,
+        Action<StoreOptions>? configureDocuments = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        ArgumentNullException.ThrowIfNull(configureDataSource);
+        var normalizedConnectionString = ApplyDefaultDataSourceSettings(connectionString).ConnectionString;
+        return options.UseBifrostWorkflowPostgresql(
+            services =>
+            {
+                var builder = new NpgsqlDataSourceBuilder(normalizedConnectionString);
+                configureDataSource(services, builder);
+                return builder.Build();
+            },
+            documentSchema,
+            messageSchema,
+            queueSchema,
+            configureDocuments,
+            UseContainerDataSourceForMessaging(messageSchema, queueSchema));
+    }
+
+    /// <summary>Configures the stores used by the durable transaction boundary on a data source from a factory.</summary>
+    /// <remarks>
+    /// <para>
+    /// This follows Wolverine's <c>PersistMessagesWithPostgresqlUsingDataSourceFromContainer</c>. Use it to bring a data
+    /// source that is built elsewhere, such as one registered with <c>AddNpgsqlDataSource</c> or by Aspire:
+    /// <c>services =&gt; services.GetRequiredKeyedService&lt;NpgsqlDataSource&gt;("workflows")</c>. The factory runs once,
+    /// when the host first needs the data source, and its result backs the same stores as the other overloads.
+    /// </para>
+    /// <para>
+    /// Bifrost applies no defaults to a data source that is already built. Use
+    /// <see cref="UseBifrostWorkflowPostgresql(WolverineOptions, string, Action{IServiceProvider, NpgsqlDataSourceBuilder}, string, string, string, Action{StoreOptions}?)"/> to get the auto-prepare defaults.
+    /// </para>
+    /// </remarks>
+    /// <param name="options">Wolverine options for the durable host.</param>
+    /// <param name="dataSourceFactory">Returns the data source for the shared PostgreSQL database.</param>
+    /// <param name="documentSchema">Marten document schema.</param>
+    /// <param name="messageSchema">Wolverine inbox and outbox schema.</param>
+    /// <param name="queueSchema">Wolverine transport schema.</param>
+    /// <param name="configureDocuments">Document mappings for this host.</param>
+    /// <returns>The same Wolverine options for explicit role routes.</returns>
+    public static WolverineOptions UseBifrostWorkflowPostgresql(
+        this WolverineOptions options,
+        Func<IServiceProvider, NpgsqlDataSource> dataSourceFactory,
+        string documentSchema,
+        string messageSchema,
+        string queueSchema,
+        Action<StoreOptions>? configureDocuments = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(dataSourceFactory);
+        return options.UseBifrostWorkflowPostgresql(
+            services => dataSourceFactory(services)
+                ?? throw new InvalidOperationException("The durable workflow data source factory returned null."),
+            documentSchema,
+            messageSchema,
+            queueSchema,
+            configureDocuments,
+            UseContainerDataSourceForMessaging(messageSchema, queueSchema));
+    }
+
+    private static Action<WolverineOptions> UseContainerDataSourceForMessaging(string messageSchema, string queueSchema) =>
+        wolverine => wolverine
+            .PersistMessagesWithPostgresqlUsingDataSourceFromContainer(DataSource, messageSchema)
+            .EnableMessageTransport(transport => transport.TransportSchemaName(queueSchema));
+
+    private static WolverineOptions UseBifrostWorkflowPostgresql(
+        this WolverineOptions options,
+        Func<IServiceProvider, NpgsqlDataSource> dataSourceFactory,
+        string documentSchema,
+        string messageSchema,
+        string queueSchema,
+        Action<StoreOptions>? configureDocuments,
+        Action<WolverineOptions> useMessaging)
+    {
         ValidateSchema(documentSchema);
         ValidateSchema(messageSchema);
         ValidateSchema(queueSchema);
@@ -180,10 +401,9 @@ public static class DurableWorkflowRegistration
             throw new InvalidOperationException("Configure durable workflow storage once per host.");
         }
 
-        var normalizedConnectionString = ApplyDefaultDataSourceSettings(connectionString).ConnectionString;
         DurableSchemaPreflight.Register(options.Services, "allocator");
         options.Services.AddKeyedSingleton<NpgsqlDataSource>(
-            WorkflowDataSource, (_, _) => NpgsqlDataSource.Create(normalizedConnectionString));
+            WorkflowDataSource, (services, _) => dataSourceFactory(services));
         options.Services.AddMarten(services =>
         {
             var store = new StoreOptions();
@@ -220,7 +440,7 @@ public static class DurableWorkflowRegistration
         }
 
         options.CodeGeneration.AlwaysUseServiceLocationFor<WorkflowTransactions>();
-        options.UsePostgresqlPersistenceAndTransport(normalizedConnectionString, messageSchema, queueSchema);
+        useMessaging(options);
         return options;
     }
 
@@ -299,13 +519,23 @@ public static class DurableWorkflowRegistration
     internal static NpgsqlConnectionStringBuilder ApplyDefaultDataSourceSettings(string connectionString)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        var raw = new DbConnectionStringBuilder { ConnectionString = connectionString };
         var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        ApplyDefaultDataSourceSettings(builder);
+        return builder;
+    }
+
+    /// <remarks>
+    /// Npgsql's builder answers <c>ContainsKey</c> for every known keyword, so the explicit settings are read
+    /// from a plain <see cref="DbConnectionStringBuilder"/> over the same connection string.
+    /// </remarks>
+    internal static void ApplyDefaultDataSourceSettings(NpgsqlConnectionStringBuilder builder)
+    {
         if (builder.NoResetOnClose)
         {
-            return builder;
+            return;
         }
 
+        var raw = new DbConnectionStringBuilder { ConnectionString = builder.ConnectionString };
         bool explicitMaxAutoPrepare = raw.ContainsKey("Max Auto Prepare") || raw.ContainsKey("MaxAutoPrepare");
         if (!explicitMaxAutoPrepare)
         {
@@ -317,8 +547,6 @@ public static class DurableWorkflowRegistration
         {
             builder.AutoPrepareMinUsages = DefaultAutoPrepareMinUsages;
         }
-
-        return builder;
     }
 
     private static void ValidateSchema(string schema)
