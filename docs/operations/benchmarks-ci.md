@@ -20,26 +20,39 @@ Bifrost tracks microbenchmarks, scheduling probes, and concurrency soak campaign
 - `isolated()` strips Buildkite agent tokens before executing `npm ci`, `dotnet run`, or `node` normalizers.
 - The deploy step runs `npm ci --ignore-scripts` before fetching Cloudflare credentials from `buildkite-agent secret get`.
 
-## Follow-Up Setup in `lvlup-sw/.github`
+## Provisioning in `lvlup-sw/.github`
 
-To enable live publishing from `main`:
+`lvlup-sw/.github` owns everything Buildkite holds for the deploy pipeline. `ci/workloads/benchmarks_deploy_ops.py` provisions it, and `infra/buildkite/bifrost/BENCHMARKS-DEPLOY.md` is the runbook. One command, `python3 -m ci.workloads.benchmarks_deploy_ops activate --apply`, does the whole activation. It checks each credential against its provider before it stores it, registers the Bencher measures, and follows the first deploy. In summary:
 
-1. **Validate the updated PR pipeline policy:**
-   ```bash
-   python3 -m ci.workloads.pipeline_policy --check-enrolled
-   ```
-2. **Provision the trusted `benchmarks-deploy` queue and `bifrost-benchmarks-deploy` pipeline:**
-   - Do not mount PR build queues on this cluster; allow only `main` push webhooks, nightly schedules, and maintainer builds.
-   - Configure the bootstrap step to execute `bash scripts/ci/benchmarks-deploy.sh plan`.
-   - Install a pinned `bencher` CLI binary on the `benchmarks-deploy` worker image.
-3. **Store scoped Buildkite secrets (accessible only to `bifrost-benchmarks-deploy`):**
-   - `BENCHMARKS_CLOUDFLARE_API_TOKEN` — scoped to Account > Workers Scripts > Edit.
-   - `BENCHMARKS_CLOUDFLARE_ACCOUNT_ID` — target Cloudflare account ID.
-   - `BIFROST_BENCHER_API_KEY` — Bencher API key for project `bifrost`.
-4. **Configure Bencher measures and thresholds:**
-   - Built-in measure: `latency` (nanoseconds, submitted with `lower_value` and `upper_value` error bounds).
-   - Custom measures to register in the Bencher project: `p95-latency` (nanoseconds) and `allocated-bytes` (bytes).
-   - Calibrate baseline variance over at least five `main` runs before enabling `--err` / `--error-on-alert`.
+- **Cluster and queue.** The `benchmarks-control` cluster holds one hosted queue, `benchmarks-deploy`. It holds no PR pipeline and no PR queue.
+- **Pipeline.** `bifrost-benchmarks-deploy` builds pushes to `main`, a nightly schedule (`17 6 * * *` UTC, `main` at `HEAD`) and maintainer builds. Its settings bootstrap verifies that the commit is on `main`, then runs `bash scripts/ci/benchmarks-deploy.sh plan`.
+- **Job image.** `.buildkite/benchmarks-deploy.yml` runs on `ghcr.io/lvlup-sw/ci-worker-benchmarks-deploy:stable`. That image is `ci-worker-validation` plus a pinned `bencher` CLI.
+- **Secrets.** Each one is a cluster secret whose policy names only this pipeline, its queue and branch `main`:
+  - `BENCHMARKS_CLOUDFLARE_API_TOKEN`: a Cloudflare API token on the `lvlup-prod` account with **Account > Workers Scripts > Edit**. It also needs **Zone > Workers Routes > Edit** and **Zone > DNS > Edit** on the `lvlup.software` zone, because the Worker serves the `bifrost.lvlup.software` custom domain. Without the zone permissions, `cf deploy` uploads the script but cannot attach the domain.
+  - `BENCHMARKS_CLOUDFLARE_ACCOUNT_ID`: `6047912f8ca09cc1893f689240b21edb`, the `lvlup-prod` account, which owns the `lvlup.software` zone. Give it explicitly. A login that can see more than one account cannot pick one by itself.
+  - `BIFROST_BENCHER_API_KEY`: a Bencher API key for project `bifrost`.
+
+In `lvlup-sw/.github`, `python3 -m ci.workloads.pipeline_policy --check-enrolled` checks only the PR pipeline (`.buildkite/pipeline.yml`), not this one.
+
+### Bencher measures and thresholds
+
+`activate` creates any of these measures that are missing.
+
+- Built-in measure: `latency` (nanoseconds, submitted with `lower_value` and `upper_value` error bounds).
+- Custom measures to register in the Bencher project: `p95-latency` (nanoseconds) and `allocated-bytes` (bytes).
+- Calibrate baseline variance over at least five `main` runs before enabling `--err` / `--error-on-alert`.
+
+### Manual deploy
+
+If the pipeline is unavailable, deploy from a clean checkout of `origin/main` with the `cf` CLI. Name the account explicitly:
+
+```bash
+cd benchmarks
+npm ci
+npm run build
+npm run cf:check
+CLOUDFLARE_ACCOUNT_ID=6047912f8ca09cc1893f689240b21edb npm run deploy
+```
 
 ## Local Developer Commands
 
