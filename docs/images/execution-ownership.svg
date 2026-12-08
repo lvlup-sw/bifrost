@@ -1,57 +1,125 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="424" viewBox="0 0 760 424" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="520" viewBox="0 0 960 520" role="img" aria-labelledby="title desc">
   <title id="title">How Bifrost runs work</title>
-  <desc id="desc">On-demand calls and schedules feed a bounded execution pool. Bifrost selects eligible work and runs a typed handler. Callers can recover receipts and track results. Durable workflows can branch, wait for approval, and resume from saved state.</desc>
+  <desc id="desc">On-demand calls and Quartz schedules enter one bounded pool. Admission runs a fixed number of jobs, queues more, and asks later callers to retry. The pool's dispatch policy picks the next job, and a worker runs your typed handler. Callers recover their receipt with the delivery key and track the result by work ID. Durable workflows dispatch jobs into the same pools, pause for approval, and resume from PostgreSQL. Run state, allocation and outbox messages commit in one PostgreSQL transaction, or the same pools run in memory.</desc>
   <defs>
     <style>
-      text { font-family: system-ui, sans-serif; fill: #212e5e; }
-      .title { font-size: 32px; font-family: Georgia, serif; }
-      .label { font-size: 20px; font-weight: 650; }
-      .detail { font-size: 16px; fill: #514e48; }
-      .paper { fill: #fcf9f4; stroke: #d8d4cd; }
-      .card { fill: #fffdf9; stroke: #b8b1a6; }
-      .accent { fill: #fff1e6; stroke: #b2764a; }
-      .flow { fill: none; stroke: #725542; stroke-width: 2; }
-      .tip { fill: #725542; }
+      text { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #2d3142; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .eyebrow { font-size: 11px; letter-spacing: 1.2px; fill: #4f5d75; }
+      .eyebrow-acc { font-size: 11px; letter-spacing: 1.2px; fill: #eb6c36; }
+      .name { font-size: 17px; font-weight: 600; }
+      .sub { font-size: 12.5px; fill: #4f5d75; }
+      .tag { font-size: 10px; letter-spacing: 0.8px; fill: #4f5d75; }
+      .tag-acc { font-size: 10px; letter-spacing: 0.8px; fill: #eb6c36; }
+      .lbl { font-size: 10.5px; letter-spacing: 0.6px; fill: #4f5d75; }
+      .paper { fill: #f5f5f5; }
+      .zone { fill: rgba(45,49,66,.03); stroke: rgba(45,49,66,.12); }
+      .node { fill: #ffffff; stroke: #2d3142; stroke-width: 1.2; }
+      .input { fill: #ececec; stroke: #4f5d75; stroke-width: 1; }
+      .focal { fill: rgba(235,108,54,.08); stroke: #eb6c36; stroke-width: 1.4; }
+      .store { fill: #ececec; stroke: #4f5d75; stroke-width: 1; }
+      .chip { fill: none; stroke: #4f5d75; stroke-width: 0.8; }
+      .chip-acc { fill: none; stroke: #eb6c36; stroke-width: 0.8; }
+      .pill { fill: #f5f5f5; }
+      .flow { fill: none; stroke: #4f5d75; stroke-width: 1.4; }
+      .flow-acc { fill: none; stroke: #eb6c36; stroke-width: 1.6; }
+      .dash { fill: none; stroke: #4f5d75; stroke-width: 1.2; stroke-dasharray: 4 3; }
+      .tip { fill: #4f5d75; }
+      .tip-acc { fill: #eb6c36; }
       @media (prefers-color-scheme: dark) {
-        text { fill: #fcf9f4; }
-        .detail { fill: #d6cec4; }
-        .paper { fill: #191b22; stroke: #4a4e5a; }
-        .card { fill: #24262f; stroke: #73717a; }
-        .accent { fill: #32251e; stroke: #c5885a; }
-        .flow { stroke: #dbad8c; }
-        .tip { fill: #dbad8c; }
+        text { fill: #f5f5f5; }
+        .eyebrow, .sub, .tag, .lbl { fill: #bfc0c0; }
+        .eyebrow-acc, .tag-acc { fill: #f08a59; }
+        .paper { fill: #2d3142; }
+        .zone { fill: rgba(245,245,245,.03); stroke: rgba(245,245,245,.12); }
+        .node { fill: rgba(245,245,245,.04); stroke: #f5f5f5; }
+        .input, .store { fill: #393e53; stroke: #8e98ac; }
+        .focal { fill: rgba(240,138,89,.10); stroke: #f08a59; }
+        .chip { stroke: #bfc0c0; }
+        .chip-acc { stroke: #f08a59; }
+        .pill { fill: #2d3142; }
+        .flow, .dash { stroke: #bfc0c0; }
+        .flow-acc { stroke: #f08a59; }
+        .tip { fill: #bfc0c0; }
+        .tip-acc { fill: #f08a59; }
       }
     </style>
-    <marker id="arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
-      <path class="tip" d="M0 0L8 4L0 8Z"/>
-    </marker>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="tip" points="0 0, 8 3, 0 6"/></marker>
+    <marker id="arrow-acc" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="tip-acc" points="0 0, 8 3, 0 6"/></marker>
   </defs>
-  <rect class="paper" x="1" y="1" width="758" height="422" rx="12"/>
-  <text class="title" x="28" y="49">How Bifrost runs work</text>
 
-  <g text-anchor="middle">
-    <rect class="card" x="28" y="76" width="335" height="50" rx="7"/>
-    <text class="label" x="195" y="108">On-demand calls</text>
-    <rect class="card" x="397" y="76" width="335" height="50" rx="7"/>
-    <text class="label" x="564" y="108">Schedules</text>
-    <path class="flow" d="M564 126v28" marker-end="url(#arrow)"/>
-    <path class="flow" d="M195 126v28" marker-end="url(#arrow)"/>
+  <rect class="paper" width="960" height="520"/>
+  <text class="eyebrow mono" x="40" y="44">HOW BIFROST RUNS WORK</text>
 
-    <rect class="accent" x="28" y="155" width="704" height="101" rx="7"/>
-    <text class="label" x="380" y="186">Bounded execution pool</text>
-    <text class="detail" x="380" y="213">Admission limits queued work. Dispatch selects the next eligible job.</text>
-    <text class="detail" x="380" y="237">A worker runs your typed handler when capacity is available.</text>
+  <!-- zone: one bounded pool -->
+  <rect class="zone" x="264" y="68" width="432" height="232" rx="8"/>
+  <text class="eyebrow-acc mono" x="280" y="88">ONE BOUNDED POOL · BACKPRESSURE</text>
 
-    <path class="flow" d="M195 256v38" marker-end="url(#arrow)"/>
-    <path class="flow" d="M564 256v38" marker-end="url(#arrow)"/>
-    <rect class="card" x="28" y="295" width="335" height="101" rx="7"/>
-    <text class="label" x="195" y="328">Track a job</text>
-    <text class="detail" x="195" y="355">Recover a receipt with the delivery key.</text>
-    <text class="detail" x="195" y="379">Read the result by work ID.</text>
-    <rect class="accent" x="397" y="295" width="335" height="101" rx="7"/>
-    <text class="label" x="564" y="328">Coordinate a workflow</text>
-    <text class="detail" x="564" y="355">Branch, join steps, or wait for approval.</text>
-    <text class="detail" x="564" y="379">Resume from state stored in PostgreSQL.</text>
+  <!-- arrows (drawn before nodes) -->
+  <path class="flow" d="M 216,132 H 288" marker-end="url(#arrow)"/>
+  <path class="flow" d="M 216,236 H 248 Q 256,236 256,228 V 168 Q 256,160 264,160 H 288" marker-end="url(#arrow)"/>
+  <path class="flow-acc" d="M 472,160 H 504" marker-end="url(#arrow-acc)"/>
+  <path class="flow" d="M 680,160 H 736" marker-end="url(#arrow)"/>
+  <path class="dash" d="M 320,216 V 312 Q 320,320 312,320 H 136 Q 128,320 128,328 V 352" marker-end="url(#arrow)"/>
+  <path class="flow" d="M 416,348 V 224" marker-end="url(#arrow)"/>
+  <path class="dash" d="M 360,412 V 436" marker-end="url(#arrow)"/>
+  <path class="dash" d="M 832,192 V 432 Q 832,440 824,440 H 672" marker-end="url(#arrow)"/>
 
-  </g>
+  <!-- arrow labels -->
+  <rect class="pill" x="222" y="114" width="60" height="12" rx="2"/><text class="lbl mono" x="252" y="123" text-anchor="middle">SUBMIT</text>
+  <rect class="pill" x="688" y="140" width="40" height="12" rx="2"/><text class="lbl mono" x="708" y="149" text-anchor="middle">RUN</text>
+  <rect class="pill" x="164" y="314" width="124" height="12" rx="2"/><text class="lbl mono" x="226" y="323" text-anchor="middle">RECEIPT · WORK ID</text>
+  <rect class="pill" x="424" y="314" width="84" height="12" rx="2"/><text class="lbl mono" x="466" y="323" text-anchor="middle">SAME POOLS</text>
+  <rect class="pill" x="740" y="304" width="84" height="12" rx="2"/><text class="lbl mono" x="782" y="313" text-anchor="middle">OUTCOME</text>
+
+  <!-- inputs -->
+  <rect class="input" x="40" y="100" width="176" height="64" rx="6"/>
+  <rect class="chip" x="48" y="108" width="48" height="14" rx="2"/><text class="tag mono" x="72" y="118" text-anchor="middle">CALLER</text>
+  <text class="name" x="128" y="140" text-anchor="middle">On-demand calls</text>
+  <text class="sub" x="128" y="156" text-anchor="middle">typed handle · HTTP client</text>
+
+  <rect class="input" x="40" y="204" width="176" height="64" rx="6"/>
+  <rect class="chip" x="48" y="212" width="48" height="14" rx="2"/><text class="tag mono" x="72" y="222" text-anchor="middle">QUARTZ</text>
+  <text class="name" x="128" y="244" text-anchor="middle">Schedules</text>
+  <text class="sub" x="128" y="260" text-anchor="middle">cron · interval · one-shot</text>
+
+  <!-- pool: admission + dispatch -->
+  <rect class="node" x="296" y="104" width="176" height="112" rx="6"/>
+  <rect class="chip" x="304" y="112" width="72" height="14" rx="2"/><text class="tag mono" x="340" y="122" text-anchor="middle">ADMISSION</text>
+  <text class="name" x="384" y="150" text-anchor="middle">Run 10 · queue 50</text>
+  <text class="sub" x="384" y="170" text-anchor="middle">later callers retry</text>
+  <text class="sub" x="384" y="188" text-anchor="middle">tenant and key limits</text>
+  <text class="sub" x="384" y="206" text-anchor="middle">deadlines enforced</text>
+
+  <rect class="focal" x="512" y="104" width="168" height="112" rx="6"/>
+  <rect class="chip-acc" x="520" y="112" width="64" height="14" rx="2"/><text class="tag-acc mono" x="552" y="122" text-anchor="middle">DISPATCH</text>
+  <text class="name" x="596" y="150" text-anchor="middle">Pick the next job</text>
+  <text class="sub mono" x="596" y="170" text-anchor="middle">Fifo · Exact</text>
+  <text class="sub mono" x="596" y="188" text-anchor="middle">Relaxed · Keyed</text>
+  <text class="sub" x="596" y="206" text-anchor="middle">tenants take turns</text>
+
+
+  <!-- worker -->
+  <rect class="node" x="744" y="128" width="176" height="64" rx="6"/>
+  <rect class="chip" x="752" y="136" width="64" height="14" rx="2"/><text class="tag mono" x="784" y="146" text-anchor="middle">YOUR CODE</text>
+  <text class="name" x="832" y="168" text-anchor="middle">Typed job handler</text>
+  <text class="sub" x="832" y="184" text-anchor="middle">runs under a lease</text>
+
+  <!-- receipts -->
+  <rect class="input" x="40" y="356" width="176" height="64" rx="6"/>
+  <rect class="chip" x="48" y="364" width="56" height="14" rx="2"/><text class="tag mono" x="76" y="374" text-anchor="middle">RECOVER</text>
+  <text class="name" x="128" y="396" text-anchor="middle">Track a job</text>
+  <text class="sub" x="128" y="412" text-anchor="middle">same key, same receipt</text>
+
+  <!-- workflows -->
+  <rect class="node" x="240" y="348" width="240" height="64" rx="6"/>
+  <rect class="chip" x="248" y="356" width="72" height="14" rx="2"/><text class="tag mono" x="284" y="366" text-anchor="middle">WORKFLOWS</text>
+  <text class="name" x="360" y="386" text-anchor="middle">DurableCoordinator</text>
+  <text class="sub mono" x="360" y="402" text-anchor="middle">Dispatch · Approve · Finish</text>
+
+  <!-- persistence -->
+  <rect class="store" x="240" y="440" width="680" height="48" rx="6"/>
+  <rect class="chip" x="248" y="448" width="80" height="14" rx="2"/><text class="tag mono" x="288" y="458" text-anchor="middle">POSTGRESQL</text>
+  <text class="name" x="580" y="462" text-anchor="middle">One transaction: run state · allocation · outbox</text>
+  <text class="sub" x="580" y="480" text-anchor="middle">resume after a restart, or run the same pools in memory</text>
 </svg>

@@ -3,7 +3,7 @@
   <img src="docs/brand/bifrost-lockup-light.svg" alt="Bifrost" width="300">
 </picture>
 
-# Durable jobs and workflows on the PostgreSQL you already run
+# Durable jobs and workflows on PostgreSQL
 
 [![NuGet](https://badgen.net/nuget/v/LevelUp.Bifrost)](https://www.nuget.org/packages/LevelUp.Bifrost)
 [![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
@@ -48,14 +48,14 @@ Start with `LevelUp.Bifrost` in a single process and add packages as the service
 dotnet add package LevelUp.Bifrost
 ```
 
-| Package | License | Use it when… |
-| --- | --- | --- |
-| `LevelUp.Bifrost` | BSL 1.1 | You define jobs or workflows and run bounded pools in your .NET 10 app. |
-| `LevelUp.Bifrost.Durable` | BSL 1.1 | Accepted work or paused workflows must survive restarts. |
-| `LevelUp.Bifrost.Quartz` | BSL 1.1 | You run scheduled work alongside on-demand pools. |
-| `LevelUp.Bifrost.AspNetCore` | BSL 1.1 | You host a job or workflow service over HTTP. |
-| `LevelUp.Bifrost.Client` | **Apache-2.0** | Your app calls a Bifrost service in another process. |
-| `LevelUp.Bifrost.Agents` | BSL 1.1 | Workflows call LLMs and need reproducible audit trails. |
+| Package | Use it when… |
+| --- | --- |
+| `LevelUp.Bifrost` | You define jobs or workflows and run bounded pools in your .NET 10 app. |
+| `LevelUp.Bifrost.Durable` | Accepted work or paused workflows must survive restarts. |
+| `LevelUp.Bifrost.Quartz` | You run scheduled work alongside on-demand pools. |
+| `LevelUp.Bifrost.AspNetCore` | You host a job or workflow service over HTTP. |
+| `LevelUp.Bifrost.Client` | Your app calls a Bifrost service in another process. |
+| `LevelUp.Bifrost.Agents` | Workflows call LLMs and need reproducible audit trails. |
 
 The [package reference](docs/src/content/docs/reference/packages.md) lists every package, including Aspire, the Inspector, the knowledge ontology, MCP, contracts, and the schema and recovery tools.
 
@@ -78,10 +78,10 @@ Every cell drained **20,000 durable jobs** under matched limits (2-vCPU storage 
 | **Bifrost `Relaxed`** (PostgreSQL 16) | **14,086** | **0.017** |
 | **Bifrost `KeyedRelaxed`**, 8 keys (PostgreSQL 16) | **13,038** | **0.017** |
 | Restate 1.8.1 `default` (Raft + RocksDB) | 6,693 | 0.064 |
-| Warp `prefetch`, 4 workers (PostgreSQL 16) | 5,060 | 0.201 |
 | Hangfire 1.8.25 `w32` (PostgreSQL 16) | 424 | 21.1 |
+| TickerQ 10.3.0 `default`, 32 workers (PostgreSQL 16) | 313 | 6.53 |
 
-Bifrost claims and completes up to 128 jobs per SQL handoff. [Methodology, TickerQ and `Exact`/`Fifo` results, and reproduction](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
+Bifrost claims and completes up to 128 jobs per SQL handoff. [Methodology, Warp and `Exact`/`Fifo` results, and reproduction](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
 
 ## Licensing
 
