@@ -124,6 +124,9 @@ public static class PlatformSchemas
     /// <summary>A UTC instant.</summary>
     public const string Instant = "bifrost.instant.v1";
 
+    /// <summary>A non-negative duration.</summary>
+    public const string Duration = "bifrost.duration.v1";
+
     /// <summary>A Boolean decision.</summary>
     public const string Boolean = "bifrost.boolean.v1";
 

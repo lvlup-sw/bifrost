@@ -329,6 +329,9 @@ Bifrost.Agents.Workers.AgentAttempt.Effect.get -> string!
 Bifrost.Agents.Workers.AgentAttempt.Generation.get -> long
 Bifrost.Agents.Workers.AgentAttempt.Invocation.get -> string!
 Bifrost.Agents.Workers.AgentAttempt.Job.get -> Bifrost.Services.Compilation.CompiledJobIdentity!
+Bifrost.Agents.Workers.AgentAttempt.RunStepAsync<T>(string! stepKey, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>! typeInfo, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<T>>! action, string? schemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T>
+Bifrost.Agents.Workers.AgentAttempt.StepMemoizer.get -> Bifrost.Execution.IAttemptStepMemoizer?
+Bifrost.Agents.Workers.AgentAttempt.StepMemoizer.init -> void
 Bifrost.Agents.Workers.AgentAuthority
 Bifrost.Agents.Workers.AgentAuthority.Actor.get -> string!
 Bifrost.Agents.Workers.AgentAuthority.AgentAuthority(string! tenant, string! actor, System.Collections.Generic.IEnumerable<string!>! grants) -> void
@@ -412,6 +415,7 @@ Bifrost.Agents.Workers.AgentLimits.ToolInputBytes.get -> int
 Bifrost.Agents.Workers.AgentLimits.ToolOutputBytes.get -> int
 Bifrost.Agents.Workers.AgentRegistration
 Bifrost.Agents.Workers.AgentTool
+Bifrost.Agents.Workers.AgentTool.InputSchema.get -> System.Text.Json.JsonElement
 Bifrost.Agents.Workers.AgentTool.Name.get -> string!
 Bifrost.Agents.Workers.AgentTool.RequiredGrant.get -> string!
 Bifrost.Agents.Workers.AgentToolCall
@@ -454,7 +458,7 @@ Bifrost.Agents.Workers.AgentWorkerBinding.Identity.get -> Bifrost.Services.Compi
 Bifrost.Agents.Workers.AgentWorkerBinding.InputSchema.get -> string!
 Bifrost.Agents.Workers.AgentWorkerBinding.ResultSchema.get -> string!
 Bifrost.Agents.Workers.ChatAgentProvider<TRequest, TEvidence, TResult>
-Bifrost.Agents.Workers.ChatAgentProvider<TRequest, TEvidence, TResult>.ChatAgentProvider(Microsoft.Extensions.AI.IChatClient! client, string! modelId, System.Func<Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>!, System.Collections.Generic.IEnumerable<Microsoft.Extensions.AI.ChatMessage!>!>! messages, System.Func<Microsoft.Extensions.AI.ChatResponse!, TResult>! readOutput) -> void
+Bifrost.Agents.Workers.ChatAgentProvider<TRequest, TEvidence, TResult>.ChatAgentProvider(Microsoft.Extensions.AI.IChatClient! client, string! modelId, System.Func<Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>!, System.Collections.Generic.IEnumerable<Microsoft.Extensions.AI.ChatMessage!>!>! messages, System.Func<Microsoft.Extensions.AI.ChatResponse!, TResult>! readOutput, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TResult>? resultTypeInfo = null) -> void
 Bifrost.Agents.Workers.ChatAgentProvider<TRequest, TEvidence, TResult>.InferAsync(Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Agents.Workers.AgentInferenceResult<TResult>!>
 Bifrost.Agents.Workers.ChatAgentProvider<TRequest, TEvidence, TResult>.ModelId.get -> string!
 Bifrost.Agents.Workers.IAgentEvidenceSource<TRequest, TEvidence>

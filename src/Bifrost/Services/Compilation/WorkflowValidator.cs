@@ -437,11 +437,13 @@ internal static partial class GraphValidator
         var shape = node.Kind switch
         {
             NodeKind.Step or NodeKind.Join or NodeKind.Subworkflow => edges.Length == 1 && edges[0].Kind == EdgeKind.Next,
+            NodeKind.Sleep => edges.Length == 1 && edges[0].Kind == EdgeKind.Next && ((node.Timeout is not null) ^ (node.Function is not null)),
             NodeKind.Dispatch => HasDispatchEdges(edges),
             NodeKind.Branch => HasValidBranchEdges(edges),
             NodeKind.Fork => HasValidForkEdges(edges),
             NodeKind.Loop => node.MaxIterations > 0 && HasTwoNonNullTargetEdges(edges, EdgeKind.Iterate, EdgeKind.Exit),
             NodeKind.Approval => HasTwoEdges(edges, EdgeKind.Approved, EdgeKind.Rejected),
+            NodeKind.Signal => HasTwoEdges(edges, EdgeKind.Signaled, EdgeKind.TimedOut),
             NodeKind.End => edges.Length == 0,
             _ => false,
         };
@@ -452,10 +454,11 @@ internal static partial class GraphValidator
 
         if (node.Kind != NodeKind.Dispatch && node.Dispatch is not null ||
             node.Kind != NodeKind.Subworkflow && node.Subworkflow is not null ||
-            node.Kind is not (NodeKind.Step or NodeKind.Join) && node.Function is not null ||
+            node.Kind is not (NodeKind.Step or NodeKind.Join or NodeKind.Sleep) && node.Function is not null ||
             node.Kind != NodeKind.Join && node.JoinSources.Length != 0 ||
             node.Kind != NodeKind.Loop && node.MaxIterations is not null ||
-            node.Kind != NodeKind.Approval && node.ApprovalGrant is not null)
+            node.Kind != NodeKind.Approval && node.ApprovalGrant is not null ||
+            node.Kind != NodeKind.Signal && node.Signal is not null)
         {
             Add(errors, "BF108", $"{wfPrefix}/nodes/{DisplayId(node.Key)}", "The node contains properties that do not apply to its kind.");
         }
@@ -498,6 +501,16 @@ internal static partial class GraphValidator
                     Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/approvalGrant", "A stable portable identifier is required.");
                 }
 
+                break;
+            case NodeKind.Sleep when node.Function is not null:
+                if (!IsValidBinding1(node.Function, PlatformSchemas.Duration, state))
+                {
+                    BindingSlow(node.Function, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/function", PlatformSchemas.Duration, errors, state);
+                }
+
+                break;
+            case NodeKind.Signal:
+                ValidateSignal(node, edges, state, wfPrefix, errors);
                 break;
             case NodeKind.Subworkflow:
                 if (node.Subworkflow is not { Workflow: { } key } link || !workflows.TryGetValue(key, out var child))
@@ -663,6 +676,46 @@ internal static partial class GraphValidator
         }
     }
 
+    private static void ValidateSignal(
+        NodeDefinition node,
+        ImmutableArray<EdgeDefinition> edges,
+        string state,
+        string wfPrefix,
+        List<CompilerDiagnostic> errors)
+    {
+        if (node.Signal is not { } signal)
+        {
+            Add(errors, "BF104", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/signal", "The external signal contract is missing.");
+            return;
+        }
+
+        RequireId(signal.SignalName, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/signal/signalName", errors);
+        RequireId(signal.PayloadSchema, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/signal/payloadSchema", errors);
+        if (!IsPortableId(signal.PayloadSchema))
+        {
+            return;
+        }
+
+        for (var i = 0; i < edges.Length; i++)
+        {
+            var edge = edges[i];
+            if (edge.Kind == EdgeKind.Signaled)
+            {
+                if (!IsValidBinding2(edge.Function, state, state, signal.PayloadSchema))
+                {
+                    BindingSlow(edge.Function, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/edges/{DisplayId(edge.Label)}", state, errors, state, signal.PayloadSchema);
+                }
+            }
+            else if (edge.Kind == EdgeKind.TimedOut && edge.Function is not null)
+            {
+                if (!IsValidBinding1(edge.Function, state, state))
+                {
+                    BindingSlow(edge.Function, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/edges/{DisplayId(edge.Label)}", state, errors, state);
+                }
+            }
+        }
+    }
+
     private static HashSet<string> ReachableNodes(string entry, Dictionary<string, NodeDefinition> nodes)
     {
         var seen = CreateStringHashSet(nodes.Count);
@@ -694,7 +747,7 @@ internal static partial class GraphValidator
         var indegree = new Dictionary<string, int>(nodes.Count, StringComparer.Ordinal);
         foreach (var node in nodes.Values)
         {
-            if (node.Kind is not (NodeKind.Dispatch or NodeKind.Approval))
+            if (node.Kind is not (NodeKind.Dispatch or NodeKind.Approval or NodeKind.Sleep or NodeKind.Signal))
             {
                 indegree.Add(node.Key, 0);
             }
@@ -707,7 +760,7 @@ internal static partial class GraphValidator
 
         foreach (var node in nodes.Values)
         {
-            if (node.Kind is NodeKind.Dispatch or NodeKind.Approval)
+            if (node.Kind is NodeKind.Dispatch or NodeKind.Approval or NodeKind.Sleep or NodeKind.Signal)
             {
                 continue;
             }

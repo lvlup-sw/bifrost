@@ -7,7 +7,7 @@ using Bifrost.Services;
 namespace Bifrost.Execution;
 
 internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology, PoolOrdering ordering,
-    Lock sharedGate, IReadOnlyDictionary<VersionedKey, LocalDependency> dependencies)
+    Lock sharedGate, IReadOnlyDictionary<VersionedKey, LocalDependency> dependencies, IAttemptStepMemoizer? stepMemoizer = null)
 {
     private readonly LocalWorkHistory? history = limits.TerminalHistoryCapacity > 0 ? new(limits.TerminalHistoryCapacity) : null;
     private readonly Dictionary<Guid, Action>? queuedStops = limits.TerminalHistoryCapacity > 0 ? [] : null;
@@ -76,6 +76,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     internal bool HasTerminalTransitions => this.history is not null || this.Observer is not null;
 
     internal TimeProvider Clock => clock;
+
+    internal IAttemptStepMemoizer StepMemoizer { get; } = stepMemoizer ?? new InMemoryAttemptStepMemoizer();
 
     internal RelaxedDispatchTopology? Topology => topology;
 
@@ -2909,6 +2911,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 ActivationId = request.ActivationId,
                 Executable = request.Executable,
                 ResultSnapshot = request.ResultSnapshot,
+                StepMemoizer = this.Pool.StepMemoizer,
             };
             bool trackTransitions = this.Pool.HasTerminalTransitions;
             bool measureTime = trackTransitions || this.Observed is not null ||
@@ -3094,6 +3097,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                     ActivationId = request.ActivationId,
                     Executable = request.Executable,
                     ResultSnapshot = request.ResultSnapshot,
+                    StepMemoizer = this.Pool.StepMemoizer,
                 };
                 started = clock.GetTimestamp();
                 ExecutionTelemetry.StartHandler(request.Class, clock.GetElapsedTime(queuedAt, started.Value));

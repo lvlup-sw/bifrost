@@ -41,6 +41,53 @@ internal sealed partial class DeclarationInterpreter
                     ApprovalGrant = this.Value<string>(settings["RequiredGrant"]),
                 };
                 break;
+            case NodeKind.Sleep:
+            {
+                var sleepDuration = Optional("Duration");
+                var sleepTimeout = Optional("Timeout");
+                var sleepSelector = Optional("SelectDuration");
+                if (sleepDuration is not null && sleepTimeout is not null)
+                {
+                    throw Invalid(node.Property, "Configure Duration without also setting Timeout on a Sleep node.");
+                }
+
+                var effectiveDuration = sleepDuration ?? sleepTimeout;
+                if ((effectiveDuration is not null) == (sleepSelector is not null))
+                {
+                    throw Invalid(node.Property, "Configure either Duration or SelectDuration on a Sleep node, not both.");
+                }
+
+                definition = WithDefault(definition, EdgeKind.Next, "next") with
+                {
+                    Timeout = effectiveDuration is not null ? this.Value<TimeSpan>(effectiveDuration) : null,
+                    Function = sleepSelector is not null ? this.RouteFunction(sleepSelector, PlatformSchemas.Duration, state) : null,
+                };
+                break;
+            }
+            case NodeKind.Signal:
+            {
+                var signalName = this.ConstructorArg<string>(node.Creation, 0);
+                var payloadSchema = this.ResolveRouteSignalPayloadSchema(node.Creation);
+                var onSignaled = this.RouteFunction(settings["OnSignaled"], state, state, payloadSchema);
+                var onTimedOut = Optional("OnTimedOut") is { } timedOutFn
+                    ? this.RouteFunction(timedOutFn, state, state)
+                    : null;
+                definition = WithDefault(WithDefault(definition, EdgeKind.Signaled, "signaled"), EdgeKind.TimedOut, "timed-out");
+                definition = definition with
+                {
+                    Signal = new SignalDefinition(signalName, payloadSchema),
+                    Edges =
+                    [
+                        .. definition.Edges.Select(e => e.Kind switch
+                        {
+                            EdgeKind.Signaled => e with { Function = onSignaled },
+                            EdgeKind.TimedOut => e with { Function = onTimedOut },
+                            _ => e,
+                        }),
+                    ],
+                };
+                break;
+            }
             case NodeKind.Subworkflow:
                 var childType = ((INamedTypeSymbol)node.Property.Type).TypeArguments[2];
                 if (!this.routeWorkflows.TryGetValue(childType, out var child))
@@ -103,12 +150,25 @@ internal sealed partial class DeclarationInterpreter
         return definition with
         {
             Retry = Optional("Retry") is { } retry ? this.RouteRetry(retry) : null,
-            Timeout = Optional("Timeout") is { } timeout ? this.Value<TimeSpan>(timeout) : null,
+            Timeout = Optional("Timeout") is { } timeout ? this.Value<TimeSpan>(timeout) : definition.Timeout,
             Context = Optional("Context") is { } context ? this.Value<string>(context) : null,
             Diagnostic = Optional("Diagnostic") is { } diagnostic ? this.Value<string>(diagnostic) : null,
             Compensation = compensation,
             Action = action,
         };
+    }
+
+    private string ResolveRouteSignalPayloadSchema(IObjectCreationOperation signalCreation)
+    {
+        var secondArg = signalCreation.Arguments.Single(a => a.Parameter?.Ordinal == 1).Value;
+        var unwrapped = Unwrap(secondArg);
+        if (unwrapped.Type?.SpecialType == SpecialType.System_String)
+        {
+            return this.Value<string>(unwrapped);
+        }
+
+        var contractCreation = this.ResolveMessageContractCreation(unwrapped);
+        return this.ConstructorArg<string>(contractCreation, 0);
     }
 
     private IObjectCreationOperation TerminalContract(IObjectCreationOperation end)

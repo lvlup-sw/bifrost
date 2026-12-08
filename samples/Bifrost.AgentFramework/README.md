@@ -1,15 +1,12 @@
-# Session-keyed Agent Framework turns
+# Session-keyed Agent Framework turns and durable workflows
 
-This sample runs real Agent Framework sessions through the Bifrost local dispatcher. A scripted `IChatClient` provides all model responses.
+This sample runs real Microsoft Agent Framework (`Microsoft.Agents.AI`) sessions through `LevelUp.Bifrost.Agents.AgentFramework` using both keyed local pool dispatch and a canonical `Workflow<TState>` with external signal waits. A scripted `IChatClient` provides offline model responses.
 
 ```sh
 dotnet run -c Release --project samples/Bifrost.AgentFramework
 ```
 
-The app saves a request before it queues the turn ID. The keyed dispatcher runs one turn at a time per tenant and session. A session can hold eight pending turns while other sessions use free workers. The admitted tenant and saved turn must match before the handler loads the session.
+`IChatClient.CreateDurableAIAgent(...)` and `AddBifrostDurableAgent(...)` replace hand-rolled `AgentSession` check-out, deserialization, serialization, retry memoization, and timeout cleanup:
 
-Each attempt opens an asynchronous DI scope. The scoped handler creates or deserializes the agent session, awaits inference, and saves the serialized state and reply together in the app store. Scope disposal releases the session before its next turn can start.
-
-The dispatcher applies a cooperative 30-second attempt timeout when the handler starts. The handler passes that token to Agent Framework and uses no automatic retries. The offline test advances its clock after the scripted client starts. It verifies that the timeout leaves the session history unchanged and that a new turn can run in the same session.
-
-The run checks ordered histories, overflow, parallel sessions, and distinct handler scopes. The queue and sample store are process-local. Use a persistent application store to recover saved requests after a restart.
+1. **Keyed per-session pool dispatch:** `CreateSessionFairnessBinding` runs at most one turn at a time per `(tenant, sessionId)` with an eight-turn pending queue bound per session while other sessions execute in parallel across workers. `InMemoryDurableAgentSessionStore` enforces single-writer session leases, and `DurableAgentRunner` ensures a timed-out turn leaves committed session history untouched.
+2. **Multi-turn canonical `Workflow<TState>`:** `SupportEscalationWorkflow` dispatches an `AIAgent` turn, suspends on `AwaitSignal<string>` for a customer follow-up message without holding a worker thread, and resumes the second `AIAgent` turn using the serialized `AgentSession` carried in immutable workflow state.

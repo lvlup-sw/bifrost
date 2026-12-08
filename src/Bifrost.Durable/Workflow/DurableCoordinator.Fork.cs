@@ -45,6 +45,22 @@ public sealed partial class DurableCoordinator
         WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunIdentity run, long revision, Cursor cursor, Guid? cursorId,
         DispatchIntent? projected, DateTimeOffset recordedAt, CancellationToken cancellationToken)
     {
+        var signals = new SignalEntryScope();
+        var entry = await this.EnterCursorCoreAsync(
+            context, execution, run, revision, cursor, cursorId, projected, recordedAt, signals, cancellationToken);
+
+        foreach (var receipt in signals.Receipts)
+        {
+            context.Documents.Insert(receipt with { SuccessorInvocation = entry.FirstIntent?.InvocationId });
+        }
+
+        return entry;
+    }
+
+    private async Task<CursorEntry> EnterCursorCoreAsync(
+        WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunIdentity run, long revision, Cursor cursor, Guid? cursorId,
+        DispatchIntent? projected, DateTimeOffset recordedAt, SignalEntryScope signals, CancellationToken cancellationToken)
+    {
         var armTerminals = ImmutableArray.CreateBuilder<Cursor>();
         while (cursor.Node is { } node)
         {
@@ -56,6 +72,21 @@ public sealed partial class DurableCoordinator
             }
 
             var id = cursorId ?? Guid.NewGuid();
+            if (execution.Table.Nodes[node] is { Kind: NodeKind.Signal } signalNode)
+            {
+                var nextAfterBuffered = await TryConsumeBufferedOrStageSignalAsync(
+                    context, execution, run, id, signalNode, cursor, signals, cancellationToken);
+                if (nextAfterBuffered is { } consumedCursor)
+                {
+                    cursor = consumedCursor;
+                    cursorId = null;
+                    projected = null;
+                    continue;
+                }
+
+                return new CursorEntry(cursor, id, ArmTerminals: armTerminals.ToImmutable());
+            }
+
             if (execution.Table.Nodes[node].Kind != NodeKind.Fork)
             {
                 var intent = projected ?? Prepare(execution, run, cursor, id);
@@ -67,6 +98,10 @@ public sealed partial class DurableCoordinator
                 if (execution.Table.Nodes[node] is { Kind: NodeKind.Approval } approval)
                 {
                     await StageApprovalAsync(context, run, id, approval, cancellationToken);
+                }
+                else if (execution.Table.Nodes[node] is { Kind: NodeKind.Sleep } sleep)
+                {
+                    await StageSleepAsync(context, execution, run, id, sleep, cursor.State, cancellationToken);
                 }
 
                 return new CursorEntry(cursor, id, intent, intent, armTerminals.ToImmutable());
@@ -420,8 +455,8 @@ public sealed partial class DurableCoordinator
 
     private static string OutcomeName(EdgeKind outcome) => outcome switch
     {
-        EdgeKind.Success => "succeeded",
-        EdgeKind.Failure => "failed",
+        EdgeKind.Success or EdgeKind.Signaled => "succeeded",
+        EdgeKind.Failure or EdgeKind.TimedOut => "failed",
         EdgeKind.Cancelled => "cancelled",
         EdgeKind.Superseded => "superseded",
         EdgeKind.ReviewRequired => "reviewRequired",

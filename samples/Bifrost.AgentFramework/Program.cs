@@ -1,4 +1,3 @@
-using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -6,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
 using Bifrost.AgentFramework;
+using Bifrost.Agents.AgentFramework;
 using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -17,14 +17,18 @@ var client = new ScriptedChatClient();
 var fixtureClock = new FakeTimeProvider(DateTimeOffset.UtcNow);
 var attemptTimeout = TimeSpan.FromSeconds(30);
 var waitForTest = TimeSpan.FromSeconds(10);
+var durableSessionStore = new InMemoryDurableAgentSessionStore();
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.AddSingleton<TimeProvider>(fixtureClock);
+builder.Services.AddSingleton(durableSessionStore);
+builder.Services.AddSingleton<IDurableAgentSessionStore>(durableSessionStore);
 builder.Services.AddSingleton<SessionStore>();
 builder.Services.AddSingleton<IChatClient>(client);
-builder.Services.AddSingleton<AIAgent>(services => services.GetRequiredService<IChatClient>()
-    .AsAIAgent(instructions: "You are a support assistant. Answer briefly.", name: "support-agent"));
+builder.Services.AddBifrostDurableAgent(services =>
+    services.GetRequiredService<IChatClient>()
+        .CreateDurableAIAgent(instructions: "You are a support assistant. Answer briefly.", name: "support-agent"));
 builder.Services.AddScoped<TurnHandler>();
 
 IServiceScopeFactory? scopes = null;
@@ -33,14 +37,24 @@ var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
     {
         var factory = scopes ?? throw new InvalidOperationException("The agent host has not been built.");
         await using var attempt = factory.CreateAsyncScope();
-        return await attempt.ServiceProvider.GetRequiredService<TurnHandler>().HandleAsync(turn, context.Tenant, cancellationToken);
+        return await attempt.ServiceProvider.GetRequiredService<TurnHandler>().HandleAsync(context, turn, cancellationToken);
     }).Build();
 
 builder.Services.AddBifrostHostProfile(HostProfile.Development);
-builder.Services.AddBifrostKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
-{
-    [AgentTurnCatalog.Sessions.Key] = new(64, 64, 4, TimeSpan.Zero) { FairnessKey = new(8, 1) },
-}, [LocalFairnessBinding.Create(AgentTurnCatalog.Sessions.Key, AgentTurnCatalog.SessionId, job.Input, AgentTurnCatalog.ConversationKey)]);
+builder.Services.AddBifrostKeyedLocalExecution(
+    compiled,
+    worker,
+    new Dictionary<string, LocalPoolLimits>
+    {
+        [AgentTurnCatalog.Sessions.Key] = new(64, 64, 4, TimeSpan.Zero) { FairnessKey = new(8, 1) },
+    },
+    [
+        BifrostAgentFrameworkExtensions.CreateSessionFairnessBinding(
+            AgentTurnCatalog.Sessions.Key,
+            AgentTurnCatalog.SessionId,
+            job.Input,
+            AgentTurnCatalog.ConversationKey),
+    ]);
 
 var host = builder.Build();
 await using var owner = (IAsyncDisposable)host;
@@ -48,6 +62,7 @@ scopes = host.Services.GetRequiredService<IServiceScopeFactory>();
 await host.StartAsync();
 var store = host.Services.GetRequiredService<SessionStore>();
 var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
+var runner = host.Services.GetRequiredService<DurableAgentRunner>();
 var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
 var accepted = new List<LocalDispatchTicket<TurnResult>>();
 
@@ -101,6 +116,57 @@ try
         resumed.Status == TurnStatus.Completed && resumed.Reply == "[1] Noted: Continue after timeout" &&
         scopeIds.Add(recovered.ScopeId);
     Console.WriteLine($"timeout attempts: {client.TimeoutCalls}, successor reply: {resumed.Reply}");
+
+    var workflowCompiled = SupportEscalationCatalog.CompiledService;
+    var workflowJob = SupportEscalationCatalog.AgentTurn.ToTypedJob();
+    var workflowWorker = new WorkerBindings(workflowCompiled.Worker, workflowCompiled.Digest)
+        .BindDurableAgent(workflowJob, SupportEscalationCatalog.AgentTurn.HandlerKey, runner)
+        .Build();
+    await using var workflowDispatcher = new LocalDispatcher(
+        workflowCompiled.Dispatcher,
+        workflowWorker,
+        workflowCompiled.Digest,
+        new Dictionary<string, LocalPoolLimits>
+        {
+            [SupportEscalationCatalog.Sessions.Key] = new(16, 16, 2, TimeSpan.Zero) { FairnessKey = new(4, 1) },
+        },
+        fixtureClock,
+        capabilities: null,
+        schedules: null,
+        fairness:
+        [
+            BifrostAgentFrameworkExtensions.CreateSessionFairnessBinding(
+                SupportEscalationCatalog.Sessions.Key,
+                "escalation.session-id",
+                workflowJob.Input,
+                SupportEscalationCatalog.ReadSessionId),
+        ]);
+    var workflowRunner = new LocalWorkflowRunner(
+        workflowCompiled,
+        new SupportEscalationContinuationBindings(),
+        workflowDispatcher,
+        new LocalWorkflowJobs().Bind(workflowJob, SupportEscalationJsonContext.Default.AgentTurnEnvelope, SupportEscalationJsonContext.Default.AgentTurnOutcome),
+        fixtureClock);
+    await workflowRunner.DeliverSignalAsync(
+        "contoso",
+        "ticket-101",
+        "support.customer-reply",
+        "signal-1",
+        SupportEscalationCatalog.ReplySchemaId,
+        "Please apply the credit.",
+        SupportEscalationJsonContext.Default.String);
+    var workflowOutcome = await workflowRunner.RunAsync(
+        new VersionedKey("support-escalation", 1),
+        "contoso",
+        "ticket-101",
+        new SupportEscalationState("workflow-alice", "Order arrived damaged", null, null, null, fixtureClock.GetUtcNow().Add(SupportEscalationWorkflow.RunBudget)),
+        SupportEscalationJsonContext.Default.SupportEscalationState,
+        cancellationToken: stopping);
+    passed &= workflowOutcome.Outcome == EdgeKind.Success &&
+        workflowOutcome.State.InitialReply == "[1] Noted: Order arrived damaged" &&
+        workflowOutcome.State.FollowUpReply == "[2] Noted: Please apply the credit.";
+    Console.WriteLine($"workflow replies: {workflowOutcome.State.InitialReply} -> {workflowOutcome.State.FollowUpReply}");
+
     Console.WriteLine(passed ? "PASS" : "FAIL");
     return passed ? 0 : 1;
 }

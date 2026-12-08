@@ -1,6 +1,8 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -31,6 +33,25 @@ public enum LocalApprovalDecision
     /// <summary>Advance along the timed-out edge.</summary>
     TimedOut,
 }
+
+/// <summary>Disposition of an external signal delivered to a <see cref="LocalWorkflowRunner"/>.</summary>
+public enum LocalSignalDeliveryDisposition
+{
+    /// <summary>An active signal waiter immediately consumed the payload.</summary>
+    Consumed,
+
+    /// <summary>No active waiter was registered yet; the signal was buffered in FIFO order.</summary>
+    Buffered,
+
+    /// <summary>The same delivery identity and payload were already recorded.</summary>
+    Duplicate,
+}
+
+/// <summary>Outcome of delivering an external signal to a <see cref="LocalWorkflowRunner"/>.</summary>
+public sealed record LocalSignalDeliveryResult(
+    LocalSignalDeliveryDisposition Disposition,
+    string SignalName,
+    string DeliveryId);
 
 /// <summary>Records a completed compensable forward visit during a local workflow run.</summary>
 public sealed record LocalCompletedVisit(
@@ -128,6 +149,37 @@ public sealed class LocalWorkflowJobs
             int maxAttempts = Math.Max(1, retry?.MaxAttempts ?? 1);
             TimeSpan retryDelay = retry?.Delay ?? TimeSpan.Zero;
             Guid effectId = Guid.NewGuid();
+            try
+            {
+                return await this.DispatchAttemptsAsync(
+                    dispatcher, tenant, scope, generation, invocationId, operation, deadline, attemptTimeout,
+                    maxAttempts, retryDelay, effectId, typedInput, clock, cancellationToken);
+            }
+            finally
+            {
+                if (dispatcher.StepMemoizer is InMemoryAttemptStepMemoizer memoizer)
+                {
+                    memoizer.ReleaseEffect(tenant, effectId.ToString("N"));
+                }
+            }
+        }
+
+        private async ValueTask<(EdgeKind Kind, Guid WorkId, JsonElement Result, string? Detail)> DispatchAttemptsAsync(
+            LocalDispatcher dispatcher,
+            string tenant,
+            string scope,
+            long generation,
+            Guid invocationId,
+            OperationKey operation,
+            DateTimeOffset deadline,
+            TimeSpan? attemptTimeout,
+            int maxAttempts,
+            TimeSpan retryDelay,
+            Guid effectId,
+            TRequest typedInput,
+            TimeProvider clock,
+            CancellationToken cancellationToken)
+        {
             Guid lastWorkId = Guid.Empty;
 
             for (int attempt = 1; attempt <= maxAttempts; attempt++)
@@ -197,6 +249,8 @@ public sealed class LocalWorkflowRunner
     private readonly FrozenDictionary<VersionedKey, WorkflowTransitionTable> tables;
     private readonly TimeProvider clock;
     private readonly Func<LocalApprovalPrompt, CancellationToken, ValueTask<LocalApprovalDecision>>? approvalHandler;
+    private readonly ConcurrentDictionary<(string Tenant, string Scope, long Generation, string SignalName), SignalMailbox> signalMailboxes = new();
+    private readonly FrozenSet<(string SignalName, string PayloadSchema)> signalContracts;
 
     /// <summary>Creates an in-process runner over a compiled service, deterministic bindings, and a local dispatcher.</summary>
     public LocalWorkflowRunner(
@@ -226,6 +280,11 @@ public sealed class LocalWorkflowRunner
         }
 
         this.tables = tableMap.ToFrozenDictionary();
+        this.signalContracts = tableMap.Values
+            .SelectMany(static table => table.Nodes.Values)
+            .Where(static node => node.Kind == NodeKind.Signal && node.Signal is not null)
+            .Select(static node => (node.Signal!.SignalName, node.Signal.PayloadSchema))
+            .ToFrozenSet();
     }
 
     /// <summary>Executes a typed workflow to completion or rollback.</summary>
@@ -274,6 +333,58 @@ public sealed class LocalWorkflowRunner
 
         var tracker = new VisitTracker();
         return await this.ExecuteTableAsync(table, tenant, scope, generation, initialState.Clone(), tracker, isChild: false, cancellationToken);
+    }
+
+    /// <summary>Delivers a typed external signal to a local workflow scope, consuming an active waiter or buffering early arrivals in FIFO order.</summary>
+    public ValueTask<LocalSignalDeliveryResult> DeliverSignalAsync<TPayload>(
+        string tenant,
+        string scope,
+        string signalName,
+        string deliveryId,
+        string payloadSchema,
+        TPayload payload,
+        JsonTypeInfo<TPayload> payloadTypeInfo,
+        long generation = 1,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(payloadTypeInfo);
+        JsonElement json = JsonSerializer.SerializeToElement(payload, payloadTypeInfo);
+        return this.DeliverSignalJsonAsync(tenant, scope, signalName, deliveryId, payloadSchema, json, generation, cancellationToken);
+    }
+
+    /// <summary>Delivers a JSON-projected external signal to a local workflow scope, consuming an active waiter or buffering early arrivals in FIFO order.</summary>
+    public ValueTask<LocalSignalDeliveryResult> DeliverSignalJsonAsync(
+        string tenant,
+        string scope,
+        string signalName,
+        string deliveryId,
+        string payloadSchema,
+        JsonElement payload,
+        long generation = 1,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        ArgumentException.ThrowIfNullOrWhiteSpace(signalName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(deliveryId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(payloadSchema);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(generation);
+        if (payload.ValueKind == JsonValueKind.Undefined)
+        {
+            throw new ArgumentException("Signal payload must be a defined JSON value.", nameof(payload));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!this.signalContracts.Contains((signalName, payloadSchema)))
+        {
+            throw new InvalidOperationException(
+                $"No workflow in this service declares signal '{signalName}' with payload schema '{payloadSchema}'.");
+        }
+
+        var mailbox = this.GetMailbox(tenant, scope, generation, signalName);
+        var disposition = mailbox.Deliver(deliveryId, payloadSchema, payload.Clone());
+        return ValueTask.FromResult(new LocalSignalDeliveryResult(disposition, signalName, deliveryId));
     }
 
     private async Task<LocalWorkflowJsonResult> ExecuteTableAsync(
@@ -445,6 +556,28 @@ public sealed class LocalWorkflowRunner
                     }
 
                     node = forkResult.NextNode;
+                    break;
+                }
+
+                case NodeKind.Sleep:
+                {
+                    await this.ExecuteSleepNodeAsync(node, definition, state, cancellationToken);
+                    node = table.FindEdge(node, EdgeKind.Next)?.Target;
+                    break;
+                }
+
+                case NodeKind.Signal:
+                {
+                    var signalOut = await this.ExecuteSignalNodeAsync(
+                        table, node, definition, tenant, scope, generation, state, cancellationToken);
+                    state = signalOut.State;
+                    if (signalOut.NextNode is null)
+                    {
+                        var terminalOutcome = signalOut.Outcome == EdgeKind.Signaled ? EdgeKind.Success : EdgeKind.TimedOut;
+                        return new LocalWorkflowJsonResult(terminalOutcome, state, tracker.Snapshot(), RolledBack: false);
+                    }
+
+                    node = signalOut.NextNode;
                     break;
                 }
 
@@ -755,13 +888,215 @@ public sealed class LocalWorkflowRunner
 
     private static string OutcomeName(EdgeKind outcome) => outcome switch
     {
-        EdgeKind.Success => "succeeded",
-        EdgeKind.Failure => "failed",
+        EdgeKind.Success or EdgeKind.Signaled => "succeeded",
+        EdgeKind.Failure or EdgeKind.TimedOut => "failed",
         EdgeKind.Cancelled => "cancelled",
         EdgeKind.Superseded => "superseded",
         EdgeKind.ReviewRequired => "reviewRequired",
         _ => throw new InvalidOperationException($"Unsupported fork outcome '{outcome}'."),
     };
+
+    private static TimeSpan ParseDuration(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.String
+            || value.GetString() is not { } text
+            || !TimeSpan.TryParse(text, CultureInfo.InvariantCulture, out var duration))
+        {
+            throw new InvalidOperationException("The sleep duration binding did not return a valid invariant TimeSpan string.");
+        }
+
+        return duration;
+    }
+
+    private SignalMailbox GetMailbox(string tenant, string scope, long generation, string signalName) =>
+        this.signalMailboxes.GetOrAdd((tenant, scope, generation, signalName), static _ => new SignalMailbox());
+
+    private async Task ExecuteSleepNodeAsync(
+        string node,
+        NodeDefinition definition,
+        JsonElement state,
+        CancellationToken cancellationToken)
+    {
+        TimeSpan duration = definition.Timeout ?? ParseDuration(this.bindings.Invoke(definition.Function!, [state]));
+        if (duration < TimeSpan.Zero)
+        {
+            throw new InvalidOperationException($"Sleep node '{node}' computed a negative duration '{duration}'.");
+        }
+
+        if (duration > TimeSpan.Zero)
+        {
+            await Task.Delay(duration, this.clock, cancellationToken);
+            return;
+        }
+
+        await Task.Yield();
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    private async Task<(EdgeKind Outcome, JsonElement State, string? NextNode)> ExecuteSignalNodeAsync(
+        WorkflowTransitionTable table,
+        string node,
+        NodeDefinition definition,
+        string tenant,
+        string scope,
+        long generation,
+        JsonElement state,
+        CancellationToken cancellationToken)
+    {
+        var signal = definition.Signal
+            ?? throw new InvalidOperationException($"Signal node '{node}' is missing a compiled signal contract.");
+        var mailbox = this.GetMailbox(tenant, scope, generation, signal.SignalName);
+        var entry = await mailbox.WaitAsync(signal.PayloadSchema, definition.Timeout, this.clock, cancellationToken);
+        if (entry is not { } delivered)
+        {
+            var timedOutEdge = table.FindEdge(node, EdgeKind.TimedOut)
+                ?? throw new InvalidOperationException($"Signal node '{node}' has no compiled TimedOut edge.");
+            JsonElement timedOutState = timedOutEdge.Function is { } timeoutReducer
+                ? this.bindings.Invoke(timeoutReducer, [state]).Clone()
+                : state.Clone();
+            return (EdgeKind.TimedOut, timedOutState, timedOutEdge.Target);
+        }
+
+        var signaledEdge = table.FindEdge(node, EdgeKind.Signaled)
+            ?? throw new InvalidOperationException($"Signal node '{node}' has no compiled Signaled edge.");
+        JsonElement nextState = this.bindings.Invoke(signaledEdge.Function!, [state, delivered.Payload]).Clone();
+        return (EdgeKind.Signaled, nextState, signaledEdge.Target);
+    }
+
+    // Deduplicates deliveries per signal name, and keeps one FIFO buffer per payload schema, so a delivery is only
+    // ever handed to a waiter or buffer of its own contract and can never block another contract.
+    private sealed class SignalMailbox
+    {
+        private readonly Lock gate = new();
+        private readonly Dictionary<string, SignalEntry> deliveries = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Queue<SignalEntry>> buffered = new(StringComparer.Ordinal);
+        private readonly List<SignalWaiter> waiters = [];
+
+        public LocalSignalDeliveryDisposition Deliver(string deliveryId, string payloadSchema, JsonElement payload)
+        {
+            SignalWaiter? target = null;
+            var incoming = new SignalEntry(deliveryId, payloadSchema, payload);
+            lock (this.gate)
+            {
+                if (this.deliveries.TryGetValue(deliveryId, out var existing))
+                {
+                    if (!StringComparer.Ordinal.Equals(existing.PayloadSchema, payloadSchema)
+                        || !JsonElement.DeepEquals(existing.Payload, payload))
+                    {
+                        throw new InvalidOperationException($"Signal delivery '{deliveryId}' already exists with a different payload or schema.");
+                    }
+
+                    return LocalSignalDeliveryDisposition.Duplicate;
+                }
+
+                this.deliveries.Add(deliveryId, incoming);
+                this.waiters.RemoveAll(static waiter => waiter.Expired);
+                int index = this.waiters.FindIndex(waiter => StringComparer.Ordinal.Equals(waiter.ExpectedPayloadSchema, payloadSchema));
+                if (index >= 0)
+                {
+                    target = this.waiters[index];
+                    this.waiters.RemoveAt(index);
+                    target.Delivered = incoming;
+                }
+                else
+                {
+                    if (!this.buffered.TryGetValue(payloadSchema, out var queue))
+                    {
+                        queue = new Queue<SignalEntry>();
+                        this.buffered.Add(payloadSchema, queue);
+                    }
+
+                    queue.Enqueue(incoming);
+                }
+            }
+
+            if (target is null)
+            {
+                return LocalSignalDeliveryDisposition.Buffered;
+            }
+
+            target.Completion.TrySetResult(incoming);
+            return LocalSignalDeliveryDisposition.Consumed;
+        }
+
+        public async Task<SignalEntry?> WaitAsync(
+            string expectedPayloadSchema,
+            TimeSpan? timeout,
+            TimeProvider clock,
+            CancellationToken cancellationToken)
+        {
+            var completion = new TaskCompletionSource<SignalEntry>(TaskCreationOptions.RunContinuationsAsynchronously);
+            SignalWaiter waiter;
+            lock (this.gate)
+            {
+                if (this.buffered.TryGetValue(expectedPayloadSchema, out var queue) && queue.TryDequeue(out var next))
+                {
+                    return next;
+                }
+
+                waiter = new SignalWaiter(expectedPayloadSchema, completion);
+                this.waiters.Add(waiter);
+            }
+
+            using var reg = cancellationToken.Register(() =>
+            {
+                bool shouldCancel = false;
+                lock (this.gate)
+                {
+                    if (waiter.Delivered is null && !waiter.Expired)
+                    {
+                        waiter.Expired = true;
+                        shouldCancel = true;
+                    }
+                }
+
+                if (shouldCancel)
+                {
+                    completion.TrySetCanceled(cancellationToken);
+                }
+            });
+
+            if (timeout is not { } limit)
+            {
+                return await completion.Task;
+            }
+
+            using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            Task delayTask = Task.Delay(limit, clock, delayCts.Token);
+            Task completed = await Task.WhenAny(completion.Task, delayTask);
+            if (ReferenceEquals(completed, completion.Task))
+            {
+                await delayCts.CancelAsync();
+                return await completion.Task;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (this.gate)
+            {
+                if (waiter.Delivered is { } raced)
+                {
+                    return raced;
+                }
+
+                waiter.Expired = true;
+            }
+
+            return null;
+        }
+    }
+
+    private readonly record struct SignalEntry(string DeliveryId, string PayloadSchema, JsonElement Payload);
+
+    private sealed class SignalWaiter(string expectedPayloadSchema, TaskCompletionSource<SignalEntry> completion)
+    {
+        public string ExpectedPayloadSchema { get; } = expectedPayloadSchema;
+
+        public TaskCompletionSource<SignalEntry> Completion { get; } = completion;
+
+        public SignalEntry? Delivered { get; set; }
+
+        public bool Expired { get; set; }
+    }
 
     private sealed class QuiescenceFlag
     {

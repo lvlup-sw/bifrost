@@ -1030,9 +1030,9 @@ internal static partial class GraphValidator
 
     private static bool IsDefinedRecovery(JobRecovery recovery) => (uint)recovery <= (uint)JobRecovery.Idempotent;
 
-    private static bool IsDefinedNodeKind(NodeKind kind) => (uint)kind <= (uint)NodeKind.End;
+    private static bool IsDefinedNodeKind(NodeKind kind) => (uint)kind <= (uint)NodeKind.Signal;
 
-    private static bool IsDefinedEdgeKind(EdgeKind kind) => (uint)kind <= (uint)EdgeKind.Rejected;
+    private static bool IsDefinedEdgeKind(EdgeKind kind) => (uint)kind <= (uint)EdgeKind.TimedOut;
 
     internal static string DisplayId(string? id) => IsPortableId(id) ? id! : "<invalid>";
 

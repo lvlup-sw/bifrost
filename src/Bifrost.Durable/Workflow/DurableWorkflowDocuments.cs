@@ -225,6 +225,10 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowChildCallDocument>();
         options.Schema.For<WorkflowChildTerminalDocument>();
         options.Schema.For<WorkflowApprovalDocument>();
+        options.Schema.For<WorkflowSleepDocument>();
+        options.Schema.For<WorkflowSignalCursorDocument>();
+        options.Schema.For<WorkflowBufferedSignalDocument>();
+        options.Schema.For<WorkflowSignalMailboxDocument>();
         options.Schema.For<WorkflowEmissionReceipt>();
         options.Schema.For<WorkflowCompensationDocument>();
         options.Schema.For<WorkflowCompensationDecisionDocument>();

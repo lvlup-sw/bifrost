@@ -24,8 +24,14 @@ public sealed class ServiceRoleDependencyTests
     {
         var server = ReadClosure("src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj");
         var agents = ReadClosure("src/Bifrost.Agents/Bifrost.Agents.csproj");
+        var agentFramework = ReadClosure("src/Bifrost.Agents.AgentFramework/Bifrost.Agents.AgentFramework.csproj");
+        var ontology = ReadClosure("src/Bifrost.Ontology/Bifrost.Ontology.csproj");
         await Assert.That(FindDependencies(server, StorageDependencies)).IsEmpty();
-        await Assert.That(FindDependencies(agents, [.. StorageDependencies, "Bifrost.Ontology", "ModelContextProtocol", "Bifrost.Agents.Mcp"]))
+        await Assert.That(FindDependencies(agents, [.. StorageDependencies, "Bifrost.Ontology", "ModelContextProtocol", "Bifrost.Agents.Mcp", "Microsoft.Agents.AI", "Bifrost.Agents.AgentFramework"]))
+            .IsEmpty();
+        await Assert.That(FindDependencies(agentFramework, [.. StorageDependencies, "Bifrost.Ontology", "ModelContextProtocol", "Bifrost.Agents.Mcp"]))
+            .IsEmpty();
+        await Assert.That(FindDependencies(ontology, [.. StorageDependencies, "Microsoft.Agents.AI", "Bifrost.Agents"]))
             .IsEmpty();
         await Assert.That(server.Libraries).Contains("Microsoft.AspNetCore.App");
     }

@@ -102,6 +102,8 @@ public sealed class LocalDispatcher : IAsyncDisposable
         var actualClock = clock ?? TimeProvider.System;
         var dependencyGate = new Lock();
         var dependencies = new Dictionary<string, (int Limit, LocalDependency Permit)>(StringComparer.Ordinal);
+        var sharedMemoizer = new InMemoryAttemptStepMemoizer();
+        this.StepMemoizer = sharedMemoizer;
         this.pools = manifest.Pools.ToFrozenDictionary(pool => pool.Key, pool =>
         {
             var configured = this.CheckLimits(pool, limits);
@@ -138,7 +140,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
             }
 
             var local = new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology, pool.Ordering,
-                permits.Count == 0 ? new Lock() : dependencyGate, permits);
+                permits.Count == 0 ? new Lock() : dependencyGate, permits, sharedMemoizer);
             foreach (var permit in permits.Values.Distinct())
             {
                 permit.Register(local);
@@ -167,6 +169,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
             });
         this.soleRoute = this.routes.Count == 1 ? onlyRoute : null;
     }
+
+    /// <summary>Gets the shared in-process sub-step memoizer attached to every local job attempt context.</summary>
+    public IAttemptStepMemoizer StepMemoizer { get; }
 
     /// <summary>Attempts to admit one request without waiting for a pending slot.</summary>
     /// <typeparam name="TRequest">Input type.</typeparam>

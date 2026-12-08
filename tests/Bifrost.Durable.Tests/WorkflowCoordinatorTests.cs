@@ -552,6 +552,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IDocumentStore Documents => host.Services.GetRequiredService<IDocumentStore>();
 
+        public IServiceProvider Services => host.Services;
+
         public FaultObserver Fault { get; } = fault;
 
         public WorkflowRunIdentity NewRun(string tenant = "tenant-test") =>
@@ -852,6 +854,8 @@ public sealed partial class WorkflowCoordinatorTests
                     options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue("outcome").UseDurableOutbox();
                     options.PublishMessage<DurableChildOutcomeMessage>().ToPostgresqlQueue("outcome").UseDurableOutbox();
                     options.PublishMessage<DurableApprovalTimeout>().ToPostgresqlQueue("outcome").UseDurableOutbox();
+                    options.PublishMessage<DurableSleepWake>().ToPostgresqlQueue("outcome").UseDurableOutbox();
+                    options.PublishMessage<DurableSignalTimeout>().ToPostgresqlQueue("outcome").UseDurableOutbox();
                 }
 
                 configureHost?.Invoke(options);

@@ -89,7 +89,7 @@ public sealed class BifrostAspireExtensionsTests
         await Assert.That(envVars[BifrostAspireExtensions.MetersVariable].ToString()!.Split(','))
             .IsEquivalentTo(["Bifrost.Execution", "Bifrost.Dispatch.PostgreSql", "Bifrost.Durable", "Bifrost.Scheduling", "Bifrost.Steps"]);
         await Assert.That(envVars[BifrostAspireExtensions.ActivitySourcesVariable].ToString()!.Split(','))
-            .IsEquivalentTo(["Bifrost.AspNetCore", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Steps"]);
+            .IsEquivalentTo(["Bifrost.AspNetCore", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Agents.AgentFramework", "Bifrost.Steps"]);
         await Assert.That(envVars["OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EXCEPTION_LOG_ATTRIBUTES"]).IsEqualTo("true");
         await Assert.That(envVars["OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EVENT_LOG_ATTRIBUTES"]).IsEqualTo("true");
         await Assert.That(envVars["OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY"]).IsEqualTo("in_memory");
