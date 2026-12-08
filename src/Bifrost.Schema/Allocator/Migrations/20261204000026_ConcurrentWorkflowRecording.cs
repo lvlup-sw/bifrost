@@ -17,11 +17,6 @@ namespace Bifrost.Schema.Allocator.Migrations;
 /// the try fail, and the retirement skips the key as it already does for a held lock.
 /// </para>
 /// <para>
-/// A retirement claimed the locks of every key it deleted from. It now claims only the keys that its own statement's
-/// snapshot shows as emptied, and re-checks each under the lock as before. A key that still has pending rows keeps its
-/// turn either way, so its lock was never needed.
-/// </para>
-/// <para>
 /// <c>grant_workflow_batch</c> locks the pool row <c>FOR NO KEY UPDATE</c> instead of <c>FOR UPDATE</c>. Grants still
 /// exclude each other, and the update the grant makes to the row takes the same lock. A durable recorder that holds
 /// <c>FOR KEY SHARE</c> on the pool row no longer waits for it. The function is long and otherwise unchanged, so the
@@ -69,39 +64,6 @@ internal sealed class ConcurrentWorkflowRecording : Microsoft.EntityFrameworkCor
                     PERFORM set_config('bifrost.turn_lock_high', xact || ':' || high::text, false);
                 END IF;
                 RETURN claimed;
-            END
-            $$;
-
-            CREATE OR REPLACE FUNCTION bifrost_allocation.retire_workflow_turn() RETURNS trigger LANGUAGE plpgsql AS $$
-            DECLARE
-                claimed bigint[];
-            BEGIN
-                claimed := bifrost_allocation.claim_turn_locks(
-                    ARRAY(
-                        SELECT DISTINCT bifrost_allocation.turn_lock_id(d.pool, d.tenant, d.dispatch_key)
-                        FROM (SELECT DISTINCT pool, tenant, dispatch_key FROM deleted WHERE dispatch_stripe >= 0) AS d
-                        WHERE NOT EXISTS (
-                            SELECT 1 FROM bifrost_allocation.workflow_pending AS p
-                            WHERE p.pool = d.pool AND p.tenant = d.tenant AND p.dispatch_key = d.dispatch_key
-                              AND p.dispatch_stripe >= 0)),
-                    'retire');
-                IF cardinality(claimed) = 0 THEN
-                    RETURN NULL;
-                END IF;
-
-                DELETE FROM bifrost_allocation.workflow_key_turn AS t
-                USING (SELECT DISTINCT pool, tenant, dispatch_key FROM deleted WHERE dispatch_stripe >= 0) AS d
-                WHERE t.pool = d.pool AND t.tenant = d.tenant AND t.key = d.dispatch_key
-                    AND bifrost_allocation.turn_lock_id(d.pool, d.tenant, d.dispatch_key) = ANY(claimed)
-                    AND NOT EXISTS (
-                        SELECT 1 FROM (
-                            SELECT 1 FROM bifrost_allocation.workflow_pending AS p
-                            WHERE p.pool = d.pool AND p.tenant = d.tenant AND p.dispatch_key = d.dispatch_key
-                              AND p.dispatch_stripe >= 0
-                            ORDER BY p.dispatch_stripe DESC, p.dispatch_rank DESC, p.position DESC
-                            LIMIT 1
-                        ) AS live_tail);
-                RETURN NULL;
             END
             $$;
             """);

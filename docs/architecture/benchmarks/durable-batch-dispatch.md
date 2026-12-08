@@ -26,6 +26,8 @@ The results above were measured before this change was rebased onto #412, which 
 
 Against the per-visit means above, that is 2.7× at 64 runs, 7.2× at 2,048 and 14.0× at 20,000. The per-visit path was not re-measured. On this shared 4-core host, runs at 2,048 spread from 515 to 637 steps/s within the first session. That spread is as large as the difference between the two sessions.
 
+After review, retirements went back to migration 25's locking of every key they delete from, and recorded visits on a batch pool skip eager admission. The batch path at 2,048 runs then ran at 479.7 steps/s (404.3–518.7, 3 runs, 7.2 commits per step). Raw rows: [durable-batch-dispatch-review.csv](durable-batch-dispatch-review.csv).
+
 ## Where the time went
 
 `pg_stat_statements` over one 2,048-run drain of each path at 64 slots and 16 completers:

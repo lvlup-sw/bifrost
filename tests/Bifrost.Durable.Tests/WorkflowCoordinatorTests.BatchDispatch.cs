@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services.Compilation;
@@ -13,9 +14,15 @@ public sealed partial class WorkflowCoordinatorTests
     private static readonly TimeSpan BatchLease = TimeSpan.FromMinutes(1);
 
     private static Task<Fixture> StartBatchFixtureAsync(AllocationLimits limits, bool batchDispatch = true,
-        Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null) =>
+        Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null, bool eagerAdmission = false) =>
         Fixture.StartAsync(listen: true, allocationLimits: limits, pending: new(64, 64), externalWork: externalWork, configureProducer: services =>
-            services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = batchDispatch, EnableEagerAdmission = false }));
+            services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = batchDispatch, EnableEagerAdmission = eagerAdmission }));
+
+    private static Task<Fixture> StartPollingFixtureAsync(bool? batchDispatch) =>
+        Fixture.StartAsync(supervisedRunner: new SupervisorRunner(), supervisedLimits: NewSupervisorLimits(),
+            polling: new SupervisorPollingPolicy(TimeSpan.FromMilliseconds(100), maxOwned: 1, scanBatch: 8),
+            configureProducer: batchDispatch is null ? null : services =>
+                services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = batchDispatch }));
 
     private static HostActivationCheck DispatcherRole() => Fixture.Check(RoleArtifacts.Requirements(Compile().Dispatcher));
 
@@ -134,7 +141,46 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    public async Task BatchGrantIsUnavailableUnlessTheHostOptsIn()
+    public async Task ABatchHostWithEagerAdmissionRecordsConcurrentVisitsWithoutAGrantInTheirTransaction()
+    {
+        await using var fixture = await StartBatchFixtureAsync(new(4, 4), eagerAdmission: true);
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var started = await Task.WhenAll(Enumerable.Range(0, 16).Select(i => fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs)));
+
+        foreach (var intent in started)
+        {
+            var visit = (await fixture.ReadVisitAsync(intent!.InvocationId))!;
+            await Assert.That(visit.CapacityRetry).IsTrue();
+            await Assert.That(await fixture.FindReceiptAsync(intent)).IsNull();
+        }
+
+        await Assert.That((await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 16, default))!.Count)
+            .IsEqualTo(4);
+    }
+
+    [Test]
+    [Arguments(null, true)]
+    [Arguments(false, false)]
+    [Arguments(true, true)]
+    public async Task BatchDispatchFollowsSupervisorPollingUnlessTheHostSetsIt(bool? configured, bool available)
+    {
+        await using var fixture = await StartPollingFixtureAsync(configured);
+
+        var batch = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
+
+        await Assert.That(batch is not null).IsEqualTo(available);
+    }
+
+    [Test]
+    public async Task AHostThatDoesNotPollKeepsThePerVisitPathByDefault()
+    {
+        await using var fixture = await Fixture.StartAsync(listen: true, allocationLimits: new(4, 4));
+
+        await Assert.That(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default)).IsNull();
+    }
+
+    [Test]
+    public async Task BatchGrantIsUnavailableWhenTheHostTurnsItOff()
     {
         await using var fixture = await StartBatchFixtureAsync(new(4, 4), batchDispatch: false);
         var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;

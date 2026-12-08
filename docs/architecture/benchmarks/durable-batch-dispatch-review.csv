@@ -1,0 +1,4 @@
+mode,runs,steps,slots,workers,batch,repeat,drain_ms,steps_per_s,xact_commit,wal_bytes,commits_per_step,wal_b_per_step,idle_polls
+batch,2048,4096,128,32,128,1,10130.6,404.3,29860,65622816,7.290,16021,13
+batch,2048,4096,128,32,128,2,7934.9,516.2,29174,64345624,7.123,15709,7
+batch,2048,4096,128,32,128,3,7897.2,518.7,29037,64398848,7.089,15722,14

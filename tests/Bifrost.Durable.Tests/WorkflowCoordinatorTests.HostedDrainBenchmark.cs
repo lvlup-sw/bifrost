@@ -24,6 +24,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     [Test]
     [HostedDrainRequested]
+    [NotInParallel]
     public async Task MeasureHostedDurableDrain()
     {
         string csv = Environment.GetEnvironmentVariable("BIFROST_DURABLE_DRAIN_CSV")!;
@@ -218,6 +219,7 @@ public sealed partial class WorkflowCoordinatorTests
         // whose coalescing batch commits concurrent outcomes together. An outcome pulses the pool instead of refilling.
         private async Task RunBatchAsync(int expected, CancellationToken cancellationToken)
         {
+            using var failed = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var queue = Channel.CreateUnbounded<SupervisedClaim>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
             var released = new SemaphoreSlim(0);
             int outstanding = 0;
@@ -226,51 +228,74 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await using var scope = fixture.OpenEffectScope();
                 var writer = scope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
-                await foreach (var claim in queue.Reader.ReadAllAsync(cancellationToken))
+                try
                 {
-                    var result = await writer.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
-                        new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)), cancellationToken);
-                    if (result.Status == OutcomeStatus.Applied)
+                    await foreach (var claim in queue.Reader.ReadAllAsync(failed.Token))
                     {
-                        Interlocked.Increment(ref this.applied);
+                        try
+                        {
+                            var result = await writer.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
+                                new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)), failed.Token);
+                            if (result.Status == OutcomeStatus.Applied)
+                            {
+                                Interlocked.Increment(ref this.applied);
+                            }
+                        }
+                        finally
+                        {
+                            Interlocked.Decrement(ref outstanding);
+                            released.Release();
+                        }
                     }
-
-                    Interlocked.Decrement(ref outstanding);
-                    released.Release();
+                }
+                catch
+                {
+                    await failed.CancelAsync();
+                    throw;
                 }
             }).ToArray();
 
-            await using (var scope = fixture.OpenEffectScope())
+            try
             {
-                var dispatcher = scope.ServiceProvider.GetRequiredService<DurableDispatcher>();
-                while (Interlocked.Read(ref this.applied) < expected)
+                await using (var scope = fixture.OpenEffectScope())
                 {
-                    int room = slots - Volatile.Read(ref outstanding);
-                    if (room <= 0)
+                    var dispatcher = scope.ServiceProvider.GetRequiredService<DurableDispatcher>();
+                    while (Interlocked.Read(ref this.applied) < expected)
                     {
-                        await released.WaitAsync(TimeSpan.FromMilliseconds(5), cancellationToken);
-                        continue;
-                    }
+                        int room = slots - Volatile.Read(ref outstanding);
+                        if (room <= 0)
+                        {
+                            await released.WaitAsync(TimeSpan.FromMilliseconds(5), failed.Token);
+                            continue;
+                        }
 
-                    long epoch = notifier.ReadEpoch(fixture.PhysicalPool);
-                    var claims = await dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, this.roles, Lease, Math.Min(room, maxGrant), cancellationToken)
-                        ?? throw new InvalidOperationException("The batch grant fell back to per-visit grants.");
-                    foreach (var claim in claims)
-                    {
-                        Interlocked.Increment(ref outstanding);
-                        queue.Writer.TryWrite(claim);
-                    }
+                        long epoch = notifier.ReadEpoch(fixture.PhysicalPool);
+                        var claims = await dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, this.roles, Lease, Math.Min(room, maxGrant), failed.Token)
+                            ?? throw new InvalidOperationException("The batch grant fell back to per-visit grants.");
+                        foreach (var claim in claims)
+                        {
+                            Interlocked.Increment(ref outstanding);
+                            queue.Writer.TryWrite(claim);
+                        }
 
-                    if (claims.Count == 0)
-                    {
-                        Interlocked.Increment(ref this.idlePolls);
-                        await notifier.WaitForWakeAsync(fixture.PhysicalPool, epoch, TimeSpan.FromMilliseconds(5), cancellationToken);
+                        if (claims.Count == 0)
+                        {
+                            Interlocked.Increment(ref this.idlePolls);
+                            await notifier.WaitForWakeAsync(fixture.PhysicalPool, epoch, TimeSpan.FromMilliseconds(5), failed.Token);
+                        }
                     }
                 }
             }
-
-            queue.Writer.Complete();
-            await Task.WhenAll(completers);
+            catch
+            {
+                await failed.CancelAsync();
+                throw;
+            }
+            finally
+            {
+                queue.Writer.TryComplete();
+                await Task.WhenAll(completers);
+            }
         }
 
         // One lease at a time per worker: the supervisor poll's grant-and-claim, then a claim of work that eager admission
