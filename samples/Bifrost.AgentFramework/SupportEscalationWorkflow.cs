@@ -1,11 +1,7 @@
-using System.Collections.Immutable;
-using System.Globalization;
-using System.Text.Json;
 using System.Text.Json.Serialization;
 
 using Bifrost.Agents.AgentFramework;
 using Bifrost.Execution;
-using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Routes;
 
@@ -125,37 +121,4 @@ internal static partial class SupportEscalationCatalog
 
     [Binding("escalation.session-id")]
     public static string ReadSessionId(AgentTurnEnvelope turn) => turn.SessionId;
-}
-
-internal sealed class SupportEscalationContinuationBindings : IContinuationBindings
-{
-    public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
-        binding.Id switch
-        {
-            "escalation.build-turn" => JsonSerializer.SerializeToElement(
-                SupportEscalationBindings.BuildTurn(arguments[0].Deserialize(SupportEscalationJsonContext.Default.SupportEscalationState)!),
-                SupportEscalationJsonContext.Default.AgentTurnEnvelope),
-            "escalation.deadline" => JsonSerializer.SerializeToElement(
-                SupportEscalationBindings.ReadDeadline(arguments[0].Deserialize(SupportEscalationJsonContext.Default.SupportEscalationState)!).ToString("O", CultureInfo.InvariantCulture),
-                SupportEscalationJsonContext.Default.String),
-            "escalation.apply-initial" => JsonSerializer.SerializeToElement(
-                SupportEscalationBindings.ApplyInitialReply(
-                    arguments[0].Deserialize(SupportEscalationJsonContext.Default.SupportEscalationState)!,
-                    arguments[1].Deserialize(SupportEscalationJsonContext.Default.AgentTurnOutcome)!),
-                SupportEscalationJsonContext.Default.SupportEscalationState),
-            "escalation.apply-signal" => JsonSerializer.SerializeToElement(
-                SupportEscalationBindings.ApplyCustomerSignal(
-                    arguments[0].Deserialize(SupportEscalationJsonContext.Default.SupportEscalationState)!,
-                    arguments[1].Deserialize(SupportEscalationJsonContext.Default.String)!),
-                SupportEscalationJsonContext.Default.SupportEscalationState),
-            "escalation.mark-expired" => JsonSerializer.SerializeToElement(
-                SupportEscalationBindings.MarkExpired(arguments[0].Deserialize(SupportEscalationJsonContext.Default.SupportEscalationState)!),
-                SupportEscalationJsonContext.Default.SupportEscalationState),
-            "escalation.apply-followup" => JsonSerializer.SerializeToElement(
-                SupportEscalationBindings.ApplyFollowUpReply(
-                    arguments[0].Deserialize(SupportEscalationJsonContext.Default.SupportEscalationState)!,
-                    arguments[1].Deserialize(SupportEscalationJsonContext.Default.AgentTurnOutcome)!),
-                SupportEscalationJsonContext.Default.SupportEscalationState),
-            _ => throw new InvalidOperationException($"Unknown support escalation binding '{binding.Id}'."),
-        };
 }

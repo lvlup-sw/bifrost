@@ -1,10 +1,6 @@
-using System.Collections.Immutable;
-using System.Globalization;
-using System.Text.Json;
 using System.Text.Json.Serialization;
 
 using Bifrost.Execution;
-using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Routes;
 
@@ -117,27 +113,4 @@ internal static partial class ReminderCatalog
             HandlerKey = "billing.send-reminder",
             Recovery = JobRecovery.Idempotent,
         };
-}
-
-/// <summary>Invokes the workflow's named bindings for the in-process runner, which exchanges state as JSON.</summary>
-internal sealed class InvoiceContinuationBindings : IContinuationBindings
-{
-    public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
-    {
-        var state = arguments[0].Deserialize(ReminderJson.Default.InvoiceState)!;
-        return binding.Id switch
-        {
-            "invoice.build-reminder" => JsonSerializer.SerializeToElement(InvoiceBindings.BuildReminder(state), ReminderJson.Default.ReminderRequest),
-            "invoice.deadline" => JsonSerializer.SerializeToElement(
-                InvoiceBindings.ReadDeadline(state).ToString("O", CultureInfo.InvariantCulture), ReminderJson.Default.String),
-            "invoice.apply-reminder" => Write(InvoiceBindings.ApplyReminder(state, arguments[1].Deserialize(ReminderJson.Default.ReminderReceipt)!)),
-            "invoice.apply-payment" => Write(InvoiceBindings.ApplyPayment(state, arguments[1].Deserialize(ReminderJson.Default.PaymentReceived)!)),
-            "invoice.mark-overdue" => Write(InvoiceBindings.MarkOverdue(state)),
-            "invoice.select-cooldown" => JsonSerializer.SerializeToElement(
-                InvoiceBindings.SelectCooldown(state).ToString("c", CultureInfo.InvariantCulture), ReminderJson.Default.String),
-            _ => throw new InvalidOperationException($"Unknown invoice binding '{binding.Id}'."),
-        };
-    }
-
-    private static JsonElement Write(InvoiceState state) => JsonSerializer.SerializeToElement(state, ReminderJson.Default.InvoiceState);
 }

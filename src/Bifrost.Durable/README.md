@@ -50,6 +50,16 @@ services.AddSingleton(new WorkflowActivationCatalog(new WorkflowActivation(manif
 
 Pass JSON options whose resolver covers every state, request and result type the bindings exchange. `Activate` refuses a coordinator that requires a binding the catalog does not declare. The same instance serves `LocalWorkflowRunner` as an `IContinuationBindings`.
 
+If the generator cannot call a binding, it reports warning `BF111` and names the binding and the reason: the method is generic, takes a `ref` or `out` parameter, uses a type the assembly cannot name, or no `[Binding]` method in the compilation declares the id. To keep the generated adapter, declare the class as partial in the catalog's namespace and implement the partial method the generator leaves for each of those bindings. The method name is `Invoke` followed by the binding id in Pascal case:
+
+```csharp
+public sealed partial class OrderExportDefinitionContinuationBindings
+{
+    private partial JsonElement InvokeExportsPick(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
+        JsonSerializer.SerializeToElement(Picker.Pick<Order>(arguments[0].Deserialize(ExportJson.Default.Order)!), ExportJson.Default.Order);
+}
+```
+
 Call `MigrateBifrostWorkflowStorageAsync` before starting listeners. The request, admission, outcome, and resume handlers use a common transaction boundary. Marten saves its changes into the active Npgsql transaction. Wolverine uses that transaction for outgoing envelopes and inbox acknowledgment.
 
 
