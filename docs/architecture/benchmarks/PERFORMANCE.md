@@ -228,6 +228,7 @@ AddExporter(JsonExporter.Full);
 | 2026-12-06 | Migration 22 | `UUIDv7` `work_id`, lazy `work_history`, and partial `outcome` indexes (`-40%` to `-42%` WAL/job -> `5.68 KB/job` `Relaxed`, `13.0K/s` `KeyedRelaxed`, `9.1K/s` `Exact`, plus Restate 1.8.1 benchmark suite) |
 | 2026-12-07 | Migration 24 | `enable_seqscan = off` on the relaxed shard functions removes the `~3.5K/s` slow mode of `Relaxed` / `KeyedRelaxed` at 20,000 jobs (a cached sequential-scan plan for the `attempt_event_outcome` check); 0 slow drains in 52, `Relaxed` fast mode `-3%` |
 | 2026-12-08 | Migration 25 | Key-turn locks taken in one global order make the handoff and grant turn-lock deadlock impossible; interleaved medians unchanged (`14.4K/s` `KeyedRelaxed`, `19.7K/s` `Relaxed`) |
+| 2026-12-08 | Migration 26 | Durable host `BatchDispatch`: hosted two-step drain `71 -> 507–587` steps/s at 2,048 runs and `30.5 -> 375–427` at 20,000 (two sessions), `83 -> 7` commits per step ([durable-batch-dispatch.md](durable-batch-dispatch.md)) |
 
 ## References
 
