@@ -1628,11 +1628,6 @@ public sealed class PostgresAllocatorOptimizationTests
                 return new RowSpec([OidInt8, OidUuid], [[EncodeInt8(1L), EncodeUuid(this.sample.InvocationId)]], "SELECT 1");
             }
 
-            if (sql.Contains("SELECT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $1)", StringComparison.Ordinal))
-            {
-                return new RowSpec([OidBool], [[EncodeBool(Volatile.Read(ref this.remainingShardedGrants) > 0)]], "SELECT 1");
-            }
-
             if (sql.Contains("SELECT c.lease_expires_at, c.payload", StringComparison.Ordinal))
             {
                 if (execute)
