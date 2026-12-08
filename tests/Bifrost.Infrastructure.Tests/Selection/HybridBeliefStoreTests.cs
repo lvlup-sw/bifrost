@@ -125,4 +125,83 @@ public sealed class HybridBeliefStoreTests
         using var hybridSp = hybridServices.BuildServiceProvider();
         await Assert.That(hybridSp.GetRequiredService<IBeliefStore>()).IsTypeOf<HybridBeliefStore>();
     }
+
+    [Test]
+    public async Task HybridBeliefStore_WritesBeliefsAndIndexesWithAnExplicitLongExpiration()
+    {
+        var services = new ServiceCollection();
+        services.AddHybridCache(options => options.DefaultEntryOptions = new HybridCacheEntryOptions { Expiration = TimeSpan.FromMinutes(15) });
+        using var sp = services.BuildServiceProvider();
+        var recording = new RecordingHybridCache(sp.GetRequiredService<HybridCache>());
+        using var store = new HybridBeliefStore(recording, NullLogger<HybridBeliefStore>.Instance);
+
+        await store.UpdateBeliefAsync("agent-ttl", "Planning", success: true);
+        await store.SaveBeliefAsync(new AgentBelief { AgentId = "agent-ttl", TaskCategory = "Review", Alpha = 3, Beta = 4 });
+
+        // Two index writes and one belief write per call; none may fall back to the cache default.
+        await Assert.That(recording.Writes.Count).IsEqualTo(6);
+        await Assert.That(recording.Writes.All(static w => w.Options?.Expiration == HybridBeliefStore.EntryExpiration)).IsTrue();
+        await Assert.That(HybridBeliefStore.EntryExpiration).IsGreaterThanOrEqualTo(TimeSpan.FromDays(365));
+    }
+
+    [Test]
+    public async Task HybridBeliefStore_ConcurrentUpdatesThroughOneInstance_AreExact()
+    {
+        // The documented guarantee: updates are exact when one instance owns all writes. Across
+        // instances they are last-writer-wins (see the class remarks and PostgresBeliefStore).
+        var services = new ServiceCollection();
+        services.AddHybridCache();
+        using var sp = services.BuildServiceProvider();
+        using var store = new HybridBeliefStore(sp.GetRequiredService<HybridCache>(), NullLogger<HybridBeliefStore>.Instance);
+        const int Workers = 8;
+        const int UpdatesPerWorker = 50;
+
+        await Task.WhenAll(Enumerable.Range(0, Workers).Select(worker => Task.Run(async () =>
+        {
+            for (var i = 0; i < UpdatesPerWorker; i++)
+            {
+                await store.UpdateBeliefAsync("agent-hot", $"cat-{worker % 2}", success: true);
+            }
+        })));
+
+        var beliefs = (await store.GetBeliefsForAgentAsync("agent-hot")).Value;
+        await Assert.That(beliefs.Count).IsEqualTo(2);
+        await Assert.That(beliefs.Sum(static b => b.ObservationCount)).IsEqualTo(Workers * UpdatesPerWorker);
+        await Assert.That(beliefs.All(static b => b.Alpha == AgentBelief.DefaultPriorAlpha + (Workers / 2 * UpdatesPerWorker))).IsTrue();
+    }
+
+    private sealed class RecordingHybridCache(HybridCache inner) : HybridCache
+    {
+        public List<(string Key, HybridCacheEntryOptions? Options)> Writes { get; } = [];
+
+        public override ValueTask<T> GetOrCreateAsync<TState, T>(
+            string key,
+            TState state,
+            Func<TState, CancellationToken, ValueTask<T>> factory,
+            HybridCacheEntryOptions? options = null,
+            IEnumerable<string>? tags = null,
+            CancellationToken cancellationToken = default) =>
+            inner.GetOrCreateAsync(key, state, factory, options, tags, cancellationToken);
+
+        public override ValueTask SetAsync<T>(
+            string key,
+            T value,
+            HybridCacheEntryOptions? options = null,
+            IEnumerable<string>? tags = null,
+            CancellationToken cancellationToken = default)
+        {
+            lock (Writes)
+            {
+                Writes.Add((key, options));
+            }
+
+            return inner.SetAsync(key, value, options, tags, cancellationToken);
+        }
+
+        public override ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default) =>
+            inner.RemoveAsync(key, cancellationToken);
+
+        public override ValueTask RemoveByTagAsync(string tag, CancellationToken cancellationToken = default) =>
+            inner.RemoveByTagAsync(tag, cancellationToken);
+    }
 }

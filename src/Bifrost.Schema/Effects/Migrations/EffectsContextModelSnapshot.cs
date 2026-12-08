@@ -24,6 +24,47 @@ namespace Bifrost.Schema.Effects.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Bifrost.Schema.Effects.AgentBelief", b =>
+                {
+                    b.Property<string>("AgentId")
+                        .HasColumnType("text")
+                        .HasColumnName("agent_id")
+                        .UseCollation("C");
+
+                    b.Property<string>("TaskCategory")
+                        .HasColumnType("text")
+                        .HasColumnName("task_category")
+                        .UseCollation("C");
+
+                    b.Property<double>("Alpha")
+                        .HasColumnType("double precision")
+                        .HasColumnName("alpha");
+
+                    b.Property<double>("Beta")
+                        .HasColumnType("double precision")
+                        .HasColumnName("beta");
+
+                    b.Property<long>("ObservationCount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("observation_count");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("clock_timestamp()");
+
+                    b.HasKey("AgentId", "TaskCategory")
+                        .HasName("agent_belief_pkey");
+
+                    b.HasIndex(new[] { "TaskCategory" }, "agent_belief_task_category_idx");
+
+                    b.ToTable("agent_belief", "bifrost_effects", t =>
+                        {
+                            t.HasCheckConstraint("agent_belief_shape_check", "alpha > 0 AND beta > 0 AND observation_count >= 0");
+                        });
+                });
+
             modelBuilder.Entity("Bifrost.Schema.Effects.AttemptStepMemo", b =>
                 {
                     b.Property<string>("Tenant")

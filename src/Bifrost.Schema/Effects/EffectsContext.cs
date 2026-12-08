@@ -13,6 +13,8 @@ internal partial class EffectsContext : DbContext
     {
     }
 
+    public virtual DbSet<AgentBelief> AgentBeliefs { get; set; }
+
     public virtual DbSet<AttemptStepMemo> AttemptStepMemos { get; set; }
 
     public virtual DbSet<Decision> Decisions { get; set; }
@@ -29,6 +31,29 @@ internal partial class EffectsContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<AgentBelief>(entity =>
+        {
+            entity.HasKey(e => new { e.AgentId, e.TaskCategory }).HasName("agent_belief_pkey");
+
+            entity.ToTable("agent_belief", "bifrost_effects", table =>
+                table.HasCheckConstraint("agent_belief_shape_check", "alpha > 0 AND beta > 0 AND observation_count >= 0"));
+
+            entity.HasIndex(e => e.TaskCategory, "agent_belief_task_category_idx");
+
+            entity.Property(e => e.AgentId)
+                .UseCollation("C")
+                .HasColumnName("agent_id");
+            entity.Property(e => e.TaskCategory)
+                .UseCollation("C")
+                .HasColumnName("task_category");
+            entity.Property(e => e.Alpha).HasColumnName("alpha");
+            entity.Property(e => e.Beta).HasColumnName("beta");
+            entity.Property(e => e.ObservationCount).HasColumnName("observation_count");
+            entity.Property(e => e.UpdatedAt)
+                .HasDefaultValueSql("clock_timestamp()")
+                .HasColumnName("updated_at");
+        });
+
         modelBuilder.Entity<AttemptStepMemo>(entity =>
         {
             entity.HasKey(e => new { e.Tenant, e.EffectScope, e.StepKey }).HasName("attempt_step_memo_pkey");

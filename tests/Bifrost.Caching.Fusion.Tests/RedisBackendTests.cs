@@ -6,6 +6,9 @@
 
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+using Bifrost.Infrastructure.Selection;
 
 using StackExchange.Redis;
 
@@ -101,6 +104,24 @@ public abstract class RedisBackendTests
         var physical = failSafe ? TimeSpan.FromHours(1) : TimeSpan.FromMinutes(10);
         await Assert.That(ttl!.Value).IsGreaterThan(physical - TimeSpan.FromMinutes(1));
         await Assert.That(ttl.Value).IsLessThanOrEqualTo(physical + TimeSpan.FromSeconds(10));
+    }
+
+    [Test]
+    public async Task HybridBeliefStore_EntriesOutliveTheCacheDefaultDuration()
+    {
+        var service = NewService();
+        await using var node = BuildNode(service, options => options.DefaultDuration = TimeSpan.FromMinutes(15));
+        using var store = new HybridBeliefStore(node.GetRequiredService<HybridCache>(), NullLogger<HybridBeliefStore>.Instance);
+        var agent = "agent-" + Guid.NewGuid().ToString("N");
+
+        await store.UpdateBeliefAsync(agent, "Reasoning", success: true);
+
+        await using var admin = await ConnectAdminAsync();
+        var beliefKey = await WaitForKeyAsync(admin, $"*belief:{agent.Length}:{agent}:Reasoning*");
+        await Assert.That(beliefKey.HasValue).IsTrue();
+        var ttl = await admin.GetDatabase().KeyTimeToLiveAsync(beliefKey!.Value);
+        await Assert.That(ttl).IsNotNull();
+        await Assert.That(ttl!.Value).IsGreaterThan(TimeSpan.FromDays(300));
     }
 
     [Test]

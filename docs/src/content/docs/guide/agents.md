@@ -175,7 +175,7 @@ services.AddSingleton<ITaskFeatureExtractor, DomainFeatureExtractor>();
 ### Development (In-Memory)
 
 ```csharp
-services.AddSingleton<IBeliefStore, InMemoryBeliefStore>();
+services.AddInMemoryBeliefStore();
 ```
 
 Beliefs reset when the application restarts.
@@ -183,11 +183,17 @@ Beliefs reset when the application restarts.
 ### Production (PostgreSQL)
 
 ```csharp
-services.AddSingleton<IBeliefStore, PostgresBeliefStore>(sp =>
-    new PostgresBeliefStore(sp.GetRequiredService<IDocumentSession>()));
+// LevelUp.Bifrost.Durable
+var dataSource = NpgsqlDataSource.Create(configuration.GetConnectionString("Workload"));
+services.AddPostgresBeliefStore(dataSource);
+
+// Once, at deployment (or run the bifrost-schema tool): the table belongs to the effects store.
+await app.Services.GetRequiredService<PostgresBeliefStore>().InitializeAsync();
 ```
 
-Beliefs persist across restarts.
+Beliefs live in `bifrost_effects.agent_belief` and persist across restarts. Each observation is one atomic increment, so any number of nodes can update the same agent and category at once without losing an update, and no lock is involved. A belief is listed by agent and by category as soon as its first update commits.
+
+`AddHybridBeliefStore` keeps beliefs in `HybridCache` instead. It is exact only when one node makes every update, and the cache can evict entries, so treat it as an approximate single-node store. See [Caching and RESP backends](../caching/).
 
 ### Belief Structure
 
