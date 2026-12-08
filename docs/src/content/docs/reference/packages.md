@@ -12,6 +12,7 @@ Adopt only the tier your service needs. Start with `LevelUp.Bifrost` in a single
 | --- | --- | --- | --- |
 | `LevelUp.Bifrost` | BSL 1.1 | Generates typed job handles and workflows, validates workflows at build time, and runs bounded pools in memory. | You define jobs or workflows and run them in your .NET 10 app. |
 | `LevelUp.Bifrost.Durable` | BSL 1.1 | Persists work, receipts, leases, and workflow state in PostgreSQL. | Accepted work or paused workflows must survive restarts. |
+| `LevelUp.Bifrost.Durable.Redis` | BSL 1.1 | Adds an opt-in Redis pub/sub wake backplane for durable workers. PostgreSQL stays the system of record. | A large durable worker cluster needs faster wakes than PostgreSQL notifications give. |
 | `LevelUp.Bifrost.Quartz` | BSL 1.1 | Wakes cron, interval, and one-shot schedules and delivers due occurrences. | Your service runs scheduled work alongside on-demand pools. |
 | `LevelUp.Bifrost.Testing` | BSL 1.1 | Controls virtual time, transaction boundaries, and redelivery deterministically. | You test retries, lease expiry, or schedule recovery. |
 
@@ -22,6 +23,7 @@ Adopt only the tier your service needs. Start with `LevelUp.Bifrost` in a single
 | `LevelUp.Bifrost.AspNetCore` | BSL 1.1 | Maps authenticated HTTP endpoints for job submission, status, lineage, and operator actions. | You host a Bifrost job or workflow service over HTTP. |
 | `LevelUp.Bifrost.Client` | **Apache-2.0** | Submits jobs, recovers receipts, and reads status and results over HTTP. | Your .NET app calls a Bifrost service in another process. |
 | `LevelUp.Bifrost.Aspire` | **Apache-2.0** | Wires Bifrost hosts, OTLP meters/traces, and HTTP operator commands into `.NET Aspire` ([starter template](https://github.com/lvlup-sw/bifrost/blob/main/templates/Bifrost.Templates/content/bifrost-aspire/README.md)). | You orchestrate Bifrost services locally with `.NET Aspire`. |
+| `LevelUp.Bifrost.Caching.Fusion` | BSL 1.1 | Registers FusionCache as the `HybridCache`, with optional Redis L2, backplane invalidation and a distributed locker. | Several replicas share cached results, beliefs or embeddings. |
 | `LevelUp.Bifrost.Inspector` | BSL 1.1 | Renders an Aspire-matched Fluent v5 workflow SVG state graph, keyed pool matrix, and approval console ([`src/Bifrost.Inspector`](https://github.com/lvlup-sw/bifrost/blob/main/src/Bifrost.Inspector/README.md)). | You inspect queues, leases, and approvals locally or in production. |
 
 ## Tier 3: Verified AI Agents, Knowledge Ontology & MCP
@@ -29,6 +31,7 @@ Adopt only the tier your service needs. Start with `LevelUp.Bifrost` in a single
 | NuGet package | License | What it does | Use it when… |
 | --- | --- | --- | --- |
 | `LevelUp.Bifrost.Agents` | BSL 1.1 | Runs inference workers with confidence routing, budgets, Thompson Sampling selection, and decision events. | Workflows call LLMs and require reproducible audit trails. |
+| `LevelUp.Bifrost.Agents.AgentFramework` | BSL 1.1 | Runs Microsoft Agent Framework `AIAgent` turns as durable workflow steps, memoizing each turn and tool call. | You build agents with Microsoft Agent Framework and need them to survive restarts. |
 | `LevelUp.Bifrost.Knowledge` | BSL 1.1 | Provides scoped domain queries, action preconditions, and compile-time ontology analyzers (`AONT*`). | Agents or workflows query and mutate a typed domain model. |
 | `LevelUp.Bifrost.Knowledge.Npgsql` | BSL 1.1 | Stores ontology objects and vector indexes in PostgreSQL with `pgvector`. | Domain queries need persistent storage and hybrid vector search. |
 | `LevelUp.Bifrost.Knowledge.Embeddings` | BSL 1.1 | Generates vectors through an OpenAI-compatible embeddings endpoint. | Domain or RAG queries compute embeddings from that provider. |
@@ -123,28 +126,6 @@ dotnet add package LevelUp.Bifrost
 :::note[Development dependency]
 This is a compile-time dependency. It runs during build and produces no runtime overhead.
 :::
-
----
-
-## Bifrost.Identity.Abstractions
-
-The identity seam: workflow and agent identity value records, header constants, and the ports that Wolverine envelope-header propagation consumes.
-
-### Key Types
-
-| Type | Purpose |
-|------|---------|
-| `IAgentIdentityProvider` | Supplies the agent identity for an outgoing call |
-| `IAgentIdentityAccessor` | Reads the ambient agent identity inside a step |
-| `IPhaseAwareSaga` | Port a generated saga implements so a host can read its current phase |
-
-This package has no dependencies of its own and arrives transitively with `LevelUp.Bifrost`. Install it directly only when a project needs the ports without the DSL.
-
-### Installation
-
-```bash
-dotnet add package LevelUp.Bifrost.Identity.Abstractions
-```
 
 ---
 
@@ -481,19 +462,15 @@ dotnet add package LevelUp.Bifrost.Ontology.MCP.Hosting
 
 ```plaintext
 Bifrost (core)
-+-- Bifrost.Identity.Abstractions
 +-- Bifrost.Contracts
 +-- MemoryPack
-
-Bifrost.Identity.Abstractions
-+-- No dependencies
 
 Bifrost.Contracts
 +-- No dependencies
 
 Bifrost.Generators
 +-- Microsoft.CodeAnalysis.CSharp
-+-- [Compile-time only; the identity abstractions ship inside the analyzer folder]
++-- [Compile-time only; ships in the analyzer folder of LevelUp.Bifrost]
 
 Bifrost.Infrastructure
 +-- Bifrost
