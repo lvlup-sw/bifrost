@@ -880,8 +880,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     /// repeat that answer, so the pump waits instead.
     /// </para>
     /// <para>
-    /// A handoff that completes the run's only outstanding leases and finds nothing to grant answers the
-    /// same question as the empty grant the drain would otherwise issue next, so it may end the drain.
+    /// A handoff that completes the run's only outstanding leases and finds nothing to grant ends the drain
+    /// only after the read-only pending check: a steal that timed out on a lock also grants nothing.
     /// </para>
     /// <para>
     /// A drain re-probes at once instead of waiting a poll delay: the next empty grant either finds work
@@ -963,10 +963,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 grantBuffer.Clear();
                 int appliedNow;
 
-                bool soleOutstanding = stopWhenDrained &&
-                    Volatile.Read(ref state.TotalOutstandingLeases) == finishedNow &&
-                    Volatile.Read(ref state.ActiveGrantCalls) == 0;
-                long handoffEpochBefore = Interlocked.Read(ref state.ActivityEpoch);
                 if (reservedBudget > 0)
                 {
                     try
@@ -1010,7 +1006,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
 
                 bool exhaustedHandoff = reservedBudget > 0 && handoffGranted.Length < reservedBudget;
-                bool quietDuringHandoff = Interlocked.Read(ref state.ActivityEpoch) == handoffEpochBefore;
                 long epochAfterHandoff = Interlocked.Increment(ref state.ActivityEpoch);
                 int remainingTotal = Interlocked.Add(ref state.TotalOutstandingLeases, handoffGranted.Length - finishedNow);
                 if (appliedNow > 0)
@@ -1020,18 +1015,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
 
                 shortProbeEpoch = stopWhenDrained && exhaustedHandoff ? epochAfterHandoff : -1;
-                if (soleOutstanding &&
-                    exhaustedHandoff &&
-                    handoffGranted.Length == 0 &&
-                    appliedNow == finishedNow &&
-                    quietDuringHandoff &&
-                    remainingTotal == 0 &&
-                    Volatile.Read(ref state.ActiveGrantCalls) == 0)
-                {
-                    Volatile.Write(ref state.DrainedStop, 1);
-                    state.PulsePumps();
-                }
-
                 bool checkQuietEnd = stopWhenDrained &&
                     Volatile.Read(ref state.DrainedStop) == 0 &&
                     exhaustedHandoff &&
