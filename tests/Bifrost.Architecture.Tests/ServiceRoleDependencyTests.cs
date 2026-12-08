@@ -57,7 +57,8 @@ public sealed class ServiceRoleDependencyTests
             foreach (var reference in project.Descendants().Where(element =>
                 element.Name.LocalName is "PackageReference" or "FrameworkReference"))
             {
-                if (reference.Attribute("PrivateAssets")?.Value is not "all" && reference.Attribute("Include") is { } name)
+                if ((reference.Attribute("PrivateAssets")?.Value ?? reference.Element("PrivateAssets")?.Value) is not "all"
+                    && reference.Attribute("Include") is { } name)
                 {
                     libraries.Add(name.Value);
                 }
