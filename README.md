@@ -27,7 +27,7 @@ Start in memory, then switch to PostgreSQL when accepted work must survive a res
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/execution-ownership-dark.svg">
-  <img src="docs/images/execution-ownership.svg" alt="Bifrost dispatches on-demand and scheduled jobs to typed handlers in bounded worker pools. Callers track work by receipt. Durable workflows coordinate steps and resume from PostgreSQL after a restart." width="960">
+  <img src="docs/images/execution-ownership.svg" alt="On-demand calls and Quartz schedules enter one bounded pool. Admission runs, queues or refuses each job and returns a receipt. A PostgreSQL wake lets the dispatch policy pick the next job, and your typed handler runs it under a lease. Run state and outbox messages commit in one transaction, and the outbox resumes durable workflows, whose steps re-enter the same pool." width="960">
 </picture>
 
 When a single job grows into a multi-step business process, keep the same runtime:
