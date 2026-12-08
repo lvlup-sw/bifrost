@@ -420,7 +420,7 @@ public sealed class IBeliefStoreContractTests
     // Assert
 
     /// <summary>
-    /// Verifies that IBeliefStore has exactly 5 async methods as expected.
+    /// Verifies that IBeliefStore has exactly 6 async methods as expected.
     /// </summary>
     [Test]
     public async Task IBeliefStore_HasExpectedMethodCount()
@@ -430,7 +430,7 @@ public sealed class IBeliefStoreContractTests
             .Where(m => m.Name.EndsWith("Async", StringComparison.Ordinal))
             .ToList();
 
-        await Assert.That(asyncMethods.Count).IsEqualTo(5);
+        await Assert.That(asyncMethods.Count).IsEqualTo(6);
     }
 
     // Arrange
@@ -450,6 +450,7 @@ public sealed class IBeliefStoreContractTests
             nameof(IBeliefStore.UpdateBeliefAsync),
             nameof(IBeliefStore.GetBeliefsForAgentAsync),
             nameof(IBeliefStore.GetBeliefsForCategoryAsync),
+            nameof(IBeliefStore.ApplyOutcomeAsync),
         };
 
         var interfaceMethods = typeof(IBeliefStore)
