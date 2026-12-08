@@ -41,6 +41,14 @@
       "kind": "symbols"
     },
     {
+      "id": "LevelUp.Bifrost.Caching.Fusion",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Caching.Fusion",
+      "kind": "symbols"
+    },
+    {
       "id": "LevelUp.Bifrost.Client",
       "kind": "nuget"
     },
