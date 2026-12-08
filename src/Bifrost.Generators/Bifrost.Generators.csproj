@@ -19,7 +19,7 @@
     <!-- NuGet Package Configuration -->
     <IsPackable>false</IsPackable>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Description>Roslyn source generators for Bifrost. Generates Wolverine sagas, phase enums, commands, events, worker handlers, and DI extensions from typed workflow plans.</Description>
+    <Description>Roslyn source generators for Bifrost. Compiles portable service, pool, job, and workflow declarations, role contracts, and compile-time ontology binding proofs.</Description>
     <DevelopmentDependency>true</DevelopmentDependency>
     <!-- Source generators don't have lib/ content, so no symbol package -->
     <IncludeSymbols>false</IncludeSymbols>
@@ -35,17 +35,6 @@
   <ItemGroup>
     <Compile Include="..\Bifrost.Platform.Contracts\Generated\AgwfCodes.g.cs"
              Link="Generated\AgwfCodes.g.cs" />
-  </ItemGroup>
-
-  <!-- #221 closed-enum single-source: link the generated wire vocabularies the
-       same way. The import front-end reads gates[].class, steps[].runtime,
-       failureHandlers[].scope and permittedTriggers[].trigger as opaque strings
-       (the netstandard2.0 wire-DTO twins carry no CLR enum handles, INV-8), so
-       the fail-closed check needs the accepted set as source. Linking it means
-       adding a member in TypeSpec cannot leave the validator behind. -->
-  <ItemGroup>
-    <Compile Include="..\Bifrost.Platform.Contracts\Generated\WireEnumVocabularies.g.cs"
-             Link="Generated\WireEnumVocabularies.g.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -80,17 +69,9 @@
     </PackageReference>
   </ItemGroup>
 
-  <!-- The identity assembly also loads beside the generator in the compiler process. -->
-  <ItemGroup>
-    <ProjectReference Include="..\Bifrost.Identity.Abstractions\Bifrost.Identity.Abstractions.csproj"
-                      PrivateAssets="all"
-                      ReferenceOutputAssembly="true" />
-  </ItemGroup>
-
   <!-- Pack the generator as an analyzer -->
   <ItemGroup>
     <None Include="$(OutputPath)\$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <None Include="$(OutputPath)\Bifrost.Identity.Abstractions.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>
 
   <!-- Expose internals to test project -->
@@ -106,9 +87,10 @@
   <ItemGroup>
     <PackageReference Include="System.Text.Json" PrivateAssets="all" />
     <PackageReference Include="Cronos" PrivateAssets="all" />
+    <Compile Include="../Bifrost/Definitions/WorkflowActionReference.cs" Link="ServiceModel/WorkflowActionReference.cs" />
     <Compile Include="../Bifrost/Models/ApprovalDecision.cs" Link="ServiceModel/ApprovalDecision.cs" />
     <Compile Include="../Bifrost/Services/*.cs"
-             Exclude="../Bifrost/Services/WorkflowRegistry.cs;../Bifrost/Services/ServiceWorkflow.cs" Link="ServiceModel/%(Filename)%(Extension)" />
+             Exclude="../Bifrost/Services/Workflow.cs" Link="ServiceModel/%(Filename)%(Extension)" />
     <Compile Include="../Bifrost/Services/Compilation/*.cs"
              Exclude="../Bifrost/Services/Compilation/ActivationManifest.cs;../Bifrost/Services/Compilation/HostActivationPreflight.cs"
              Link="ServiceCompiler/%(Filename)%(Extension)" />
@@ -143,7 +125,6 @@
   <Target Name="GetBifrostAnalyzerFiles" DependsOnTargets="$(_BifrostAnalyzerDependsOn)" Returns="@(_BifrostAnalyzerFile)">
     <ItemGroup>
       <_BifrostAnalyzerFile Include="$(TargetPath)" />
-      <_BifrostAnalyzerFile Include="$(TargetDir)Bifrost.Identity.Abstractions.dll" />
       <_BifrostAnalyzerFile Include="@(RuntimeCopyLocalItems)" Condition="%(RuntimeCopyLocalItems.NuGetPackageId) != '' and $([System.String]::Copy(';Cronos;Microsoft.Bcl.AsyncInterfaces;System.Buffers;System.Memory;System.Runtime.CompilerServices.Unsafe;System.Text.Encodings.Web;System.Text.Json;System.Threading.Tasks.Extensions;').Contains(';%(RuntimeCopyLocalItems.NuGetPackageId);'))" />
     </ItemGroup>
   </Target>

@@ -34,91 +34,24 @@ public sealed class UnvalidatedEntryPointRatchetTests
     // Policy data
     // =============================================================================
 
-    /// <summary>
-    /// The legacy (non-validating) entry points. The <c>(\(|&lt;\w)</c> tail matches a call
-    /// or a generic call and nothing else, so prose mentions do not count.
-    /// </summary>
     private static readonly Regex[] UnvalidatedEntryPointPatterns =
     [
         new(@"\bGeneratorTestHelper\.RunGenerator\s*(\(|<\w)", RegexOptions.Compiled),
-        new(@"\bParserTestHelper\.CreateParseContext\s*\(", RegexOptions.Compiled),
     ];
 
-    /// <summary>
-    /// Files that define the entry points; their own bodies are not call sites.
-    /// </summary>
     private static readonly string[] EntryPointDefinitionFiles =
     [
         "Fixtures/GeneratorTestHelper.cs",
-        "Fixtures/ParserTestHelper.cs",
     ];
 
-    /// <summary>
-    /// Legacy call sites per test file (relative to <c>Bifrost.Generators.Tests</c>) as of
-    /// 2026-09-07, PR #205. Total 350. Owner: Bifrost test-infrastructure maintainers.
-    /// Expiry: each entry is deleted when its file reaches zero. Numbers only go down.
-    /// </summary>
     private static readonly IReadOnlyDictionary<string, int> UnvalidatedCallCeilings =
-        new Dictionary<string, int>(StringComparer.Ordinal)
-        {
-            ["GeneratorIntegrationTests.cs"] = 54,
-            ["SagaEmitterIntegrationTests.cs"] = 49,
-            ["DiagnosticTests.cs"] = 38,
-            ["OnFailureIntegrationTests.cs"] = 21,
-            ["Helpers/ApprovalExtractorTests.cs"] = 18,
-            ["FluentDslParserTests.cs"] = 16,
-            ["EventSourcedEmitterIntegrationTests.cs"] = 16,
-            ["Diagnostics/DeclaredButInertTests.cs"] = 15,
-            ["Diagnostics/ResilienceDiagnosticsTests.cs"] = 13,
-            ["Emitters/DiagnosticForkLoweringSourceTests.cs"] = 12,
-            ["PhaseEnumEmitterTests.cs"] = 11,
-            ["Emitters/CompensationLoweringTests.cs"] = 7,
-            ["Helpers/FailureHandlerExtractorTests.cs"] = 6,
-            ["ExtensionsIntegrationTests.cs"] = 6,
-            ["Emitters/ContextOnHandlerStepsTests.cs"] = 6,
-            ["Emitters/ConfidenceLoweringTests.cs"] = 5,
-            ["WorkerHandlerIntegrationTests.cs"] = 5,
-            ["SagaIdentityNegationTests.cs"] = 5,
-            ["Emitters/Saga/SagaApprovalConstructTests.cs"] = 5,
-            ["InvariantGuardTests.cs"] = 4,
-            ["Emitters/Saga/SagaStepHandlersEmitterTests.cs"] = 4,
-            ["Emitters/LinearWorkflowOutputRegressionTests.cs"] = 4,
-            ["SagaIdentityEmitterTests.cs"] = 3,
-            ["Diagnostics/DuplicateCompensationSeedTests.cs"] = 3,
-            ["Helpers/StepExtractorContextTests.cs"] = 2,
-            ["Emitters/TimeoutLoweringTests.cs"] = 2,
-            ["Emitters/SagaEmitterForkConfigTests.cs"] = 2,
-            ["Emitters/ContextWireInTests.cs"] = 2,
-            ["Diagnostics/TerminalReachabilityDiagnosticTests.cs"] = 2,
-            ["Diagnostics/DuplicatePermittedForkTriggerTests.cs"] = 2,
-            ["SagaSnapshotInspectionTests.cs"] = 1,
-            ["_SagaEmitDumpTests.cs"] = 1,
-            ["Parity/StepConfigParityTests.cs"] = 1,
-            ["Helpers/ContextModelExtractorTests.cs"] = 1,
-            ["EndToEndStubIntegrationTests.cs"] = 1,
-            ["Emitters/TransitionGraphLoweringTests.cs"] = 1,
-            ["Emitters/NoConfigBaselineTests.cs"] = 1,
-            ["Emitters/LoopExitBranchFinallyTests.cs"] = 1,
-            ["Emitters/BranchTerminalCaseTests.cs"] = 1,
-            ["Emitters/BranchBoolDiscriminatorTests.cs"] = 1,
-            ["CoverageAttributeStampingTests.cs"] = 1,
-        };
+        new Dictionary<string, int>(StringComparer.Ordinal);
 
-    /// <summary>
-    /// Test files PR #205 added (git diff --diff-filter=A origin/main...HEAD) plus the two
-    /// added during its review. Each must exist and contain zero legacy call sites: the
-    /// validating overloads were available for all of them.
-    /// </summary>
     private static readonly string[] FilesAddedByPr205 =
     [
         "Fixtures/GeneratorTestHelperTests.cs",
-        "Helpers/DefinitionShapeExtractionTests.cs",
-        "Helpers/StepExtractorActionReferenceTests.cs",
-        "Import/WireStepFingerprintCoverageTests.cs",
         "Proof/ActionRefinementProofVectorGeneratorTests.cs",
-        "Proof/ImportedWorkflowBindingProofTests.cs",
         "Proof/OntologyActionCatalogFailClosedTests.cs",
-        "Proof/TopologyClosureProofTests.cs",
         "Proof/WorkflowBindingProofAnalyzerTests.cs",
         "Proof/WorkflowBindingProofFailClosedTests.cs",
         "Proof/WorkflowBindingTopologySemanticsTests.cs",

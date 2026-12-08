@@ -17,7 +17,6 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 
-using Bifrost.Abstractions;
 using Bifrost.Ontology;
 using Bifrost.Services;
 
@@ -25,33 +24,24 @@ namespace Bifrost.Benchmarks.Subsystems.Compilation;
 
 /// <summary>
 /// Measures Roslyn <see cref="CSharpGeneratorDriver"/> incremental step caching latency and allocations
-/// across unrelated method-body edits in full-stack Bifrost compilations combining <c>[Workflow]</c>,
-/// <c>[WorkflowState]</c>, <c>.workflow.json</c> imports, <c>[Service]</c> declarations, and
+/// across unrelated method-body edits in full-stack Bifrost compilations combining canonical <c>[Service]</c>
+/// declarations, <c>Workflow&lt;TState&gt;</c> plans, <c>.service.json</c> imports, and
 /// <c>DomainOntology</c> action-refinement proofs.
 /// </summary>
 [MemoryDiagnoser]
 public class IncrementalGeneratorCachingBenchmarks
 {
     private const string WorkflowGeneratorTypeName = "Bifrost.Generators.WorkflowIncrementalGenerator";
-    private const string StateReducerGeneratorTypeName = "Bifrost.Generators.StateReducerIncrementalGenerator";
 
     private const string CoreDeclarationsSource = """
         using System;
-        using System.Collections.Generic;
-        using System.Collections.Immutable;
         using System.Globalization;
-        using System.Threading;
-        using System.Threading.Tasks;
-        using Bifrost.Abstractions;
-        using Bifrost.Attributes;
-        using Bifrost.Builders;
         using Bifrost.Definitions;
         using Bifrost.Ontology;
         using Bifrost.Ontology.Builder;
         using Bifrost.Ontology.Descriptors;
         using Bifrost.Services;
         using Bifrost.Services.Routes;
-        using Bifrost.Steps;
 
         namespace BenchmarkIncrementalSuite;
 
@@ -61,61 +51,7 @@ public class IncrementalGeneratorCachingBenchmarks
             public int Verified { get; set; }
         }
 
-        [WorkflowState]
-        public sealed partial record OrderWorkflowState : IWorkflowState
-        {
-            public Guid WorkflowId { get; init; }
-            public int StepCount { get; init; }
-            [Append]
-            public IReadOnlyList<string> AuditTrail { get; init; } = [];
-            [Merge]
-            public IReadOnlyDictionary<string, int> Metrics { get; init; } = ImmutableDictionary<string, int>.Empty;
-        }
-
-        public sealed class ReceiveOrderStep : IWorkflowStep<OrderWorkflowState>
-        {
-            public Task<StepResult<OrderWorkflowState>> ExecuteAsync(
-                OrderWorkflowState state,
-                StepContext context,
-                CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<OrderWorkflowState>.FromState(state with { StepCount = state.StepCount + 1 }));
-        }
-
-        public sealed class SettleOrderStep : IWorkflowStep<OrderWorkflowState>
-        {
-            public Task<StepResult<OrderWorkflowState>> ExecuteAsync(
-                OrderWorkflowState state,
-                StepContext context,
-                CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<OrderWorkflowState>.FromState(state with { StepCount = state.StepCount + 1 }));
-        }
-
-        public sealed class ImportedPrepareStep : IWorkflowStep<OrderWorkflowState>
-        {
-            public Task<StepResult<OrderWorkflowState>> ExecuteAsync(
-                OrderWorkflowState state,
-                StepContext context,
-                CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<OrderWorkflowState>.FromState(state with { StepCount = state.StepCount + 1 }));
-        }
-
-        public sealed class ImportedGateStep : IWorkflowStep<OrderWorkflowState>
-        {
-            public Task<StepResult<OrderWorkflowState>> ExecuteAsync(
-                OrderWorkflowState state,
-                StepContext context,
-                CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<OrderWorkflowState>.FromState(state with { StepCount = state.StepCount + 1 }));
-        }
-
-        public sealed class ImportedCompleteStep : IWorkflowStep<OrderWorkflowState>
-        {
-            public Task<StepResult<OrderWorkflowState>> ExecuteAsync(
-                OrderWorkflowState state,
-                StepContext context,
-                CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<OrderWorkflowState>.FromState(state with { StepCount = state.StepCount + 1 }));
-        }
+        public sealed record OrderWorkflowState(Guid WorkflowId, int StepCount);
 
         internal static class BenchmarkServiceBindings
         {
@@ -127,9 +63,14 @@ public class IncrementalGeneratorCachingBenchmarks
 
             [Binding("bench.input")]
             public static int Input(ScheduleOccurrence occurrence) => occurrence.OccursAt.Day;
+
+            [Binding("bench.step.advance")]
+            public static OrderWorkflowState Advance(OrderWorkflowState state) =>
+                state with { StepCount = state.StepCount + 1 };
         }
 
         [Service("benchmark-order-service")]
+        [IncludesWorkflow<BenchPlainOrderWorkflow>]
         internal static partial class BenchmarkOrderServiceCatalog
         {
             public static ServiceOptions Options { get; } = new()
@@ -170,35 +111,25 @@ public class IncrementalGeneratorCachingBenchmarks
                 Input = BenchmarkServiceBindings.Input,
             };
         }
-        """;
 
-    private const string PlainWorkflowSource = """
-        using Bifrost.Attributes;
-        using Bifrost.Steps.Declarations;
-
-        namespace BenchmarkIncrementalSuite;
-
-        [Workflow("bench-plain-order")]
-        public static partial class BenchPlainOrderWorkflow
+        [Workflow("bench-plain-order", 1, "bench.order.state.v1")]
+        internal sealed class BenchPlainOrderWorkflow : Workflow<OrderWorkflowState>
         {
-            public static StepPlan<OrderWorkflowState> Plan { get; } = new()
-            {
-                Steps =
-                [
-                    new RunStep<OrderWorkflowState, ReceiveOrderStep>(),
-                    new RunStep<OrderWorkflowState, SettleOrderStep>(),
-                ],
-            };
+            public override WorkflowPlan<OrderWorkflowState> Flow =>
+            [
+                Step("receive-step", BenchmarkServiceBindings.Advance),
+                Step("settle-step", BenchmarkServiceBindings.Advance),
+                Finish("done"),
+            ];
         }
         """;
 
     private const string OntologyBoundWorkflowSource = """
-        using Bifrost.Attributes;
         using Bifrost.Definitions;
         using Bifrost.Ontology;
         using Bifrost.Ontology.Builder;
         using Bifrost.Ontology.Descriptors;
-        using Bifrost.Steps.Declarations;
+        using Bifrost.Services;
 
         namespace BenchmarkIncrementalSuite;
 
@@ -231,49 +162,66 @@ public class IncrementalGeneratorCachingBenchmarks
             }
         }
 
-        [Workflow("bench-bound-order")]
-        public static partial class BenchBoundOrderWorkflow
+        [Service("benchmark-bound-order-service")]
+        [IncludesWorkflow<BenchBoundOrderWorkflow>]
+        internal static partial class BenchmarkBoundOrderService
         {
-            public static StepPlan<OrderWorkflowState> Plan { get; } = new()
-            {
-                Steps =
-                [
-                    new RunStep<OrderWorkflowState, ReceiveOrderStep>
-                    {
-                        Options = new() { Action = new WorkflowActionReference("orders", "Order", "receive") },
-                    },
-                    new RunStep<OrderWorkflowState, SettleOrderStep>
-                    {
-                        Options = new() { Action = new WorkflowActionReference("orders", "Order", "settle") },
-                    },
-                ],
-            };
+            public static Pool Main { get; } = new("main");
+        }
+
+        [Workflow("bench-bound-order", 1, "bench.order.state.v1")]
+        internal sealed class BenchBoundOrderWorkflow : Workflow<OrderWorkflowState>
+        {
+            public override WorkflowPlan<OrderWorkflowState> Flow =>
+            [
+                Step(
+                    "receive-step",
+                    BenchmarkServiceBindings.Advance,
+                    policy: new VisitPolicy<OrderWorkflowState>(Action: new WorkflowActionReference("orders", "Order", "receive"))),
+                Step(
+                    "settle-step",
+                    BenchmarkServiceBindings.Advance,
+                    policy: new VisitPolicy<OrderWorkflowState>(Action: new WorkflowActionReference("orders", "Order", "settle"))),
+                Finish("done"),
+            ];
         }
         """;
 
-    private const string ImportedWorkflowJson = """
+    private const string ImportedServiceJson = """
         {
-          "schemaVersion": "1.0",
-          "name": "bench-imported-gate",
-          "steps": [
-            { "kind": "skill", "stepId": "s1", "stepName": "ImportedPrepareStep", "isTerminal": false, "stepType": "ImportedPrepareStep" },
-            { "kind": "gate", "stepId": "s2", "stepName": "ImportedGateStep", "isTerminal": false, "stepType": "ImportedGateStep", "gateId": "g1" },
-            { "kind": "skill", "stepId": "s3", "stepName": "ImportedCompleteStep", "isTerminal": true, "stepType": "ImportedCompleteStep" }
+          "serviceKey": "bench-imported-service",
+          "formatVersion": 1,
+          "pools": [
+            {
+              "key": "imported-pool",
+              "ordering": "TenantRotation",
+              "capacity": 64,
+              "perTenantConcurrency": 1,
+              "minimumCapacity": 1,
+              "maximumCapacity": 64
+            }
           ],
-          "transitions": [
-            { "transitionId": "t1", "fromStepId": "s1", "toStepId": "s2", "isDefault": false },
-            { "transitionId": "t2", "fromStepId": "s2", "toStepId": "s3", "isDefault": false }
+          "jobs": [],
+          "workflows": [
+            {
+              "key": { "name": "imported-flow", "version": 1 },
+              "stateSchema": "bench.imported.v1",
+              "entry": "done",
+              "nodes": [
+                {
+                  "key": "done",
+                  "kind": "End",
+                  "edges": [],
+                  "joinSources": []
+                }
+              ]
+            }
           ],
-          "branchPoints": [],
-          "loops": [],
-          "forkPoints": [],
-          "failureHandlers": [],
-          "approvalPoints": [],
-          "gates": [
-            { "class": "rules", "id": "g1" }
-          ],
-          "entryStepId": "s1",
-          "terminalStepId": "s3"
+          "schedules": [],
+          "requiredCapabilities": [],
+          "roleContracts": [],
+          "imports": [],
+          "normalizationVersion": 2
         }
         """;
 
@@ -293,8 +241,7 @@ public class IncrementalGeneratorCachingBenchmarks
 
     /// <summary>
     /// Initializes warm <see cref="GeneratorDriver"/> pipelines and a pre-parsed ring of unrelated
-    /// method-body <see cref="SyntaxTree"/> edits so each benchmark iteration produces a fresh
-    /// <see cref="CSharpCompilation"/> via <see cref="Compilation.ReplaceSyntaxTree"/>.
+    /// method-body <see cref="SyntaxTree"/> edits.
     /// </summary>
     [GlobalSetup]
     public void Setup()
@@ -303,19 +250,18 @@ public class IncrementalGeneratorCachingBenchmarks
         var references = LoadManagedReferences();
         var generators = LoadGenerators();
         var additionalTexts = ImmutableArray.Create<AdditionalText>(
-            new InMemoryAdditionalText("Workflows/bench-imported-gate.workflow.json", ImportedWorkflowJson));
+            new InMemoryAdditionalText("Services/bench-imported.service.json", ImportedServiceJson));
 
         var backgroundTrees = BuildBackgroundTrees(parseOptions, 24);
         _editTreeRing = BuildEditTreeRing(parseOptions, EditRingSize);
         var initialEditTree = _editTreeRing[0];
 
         var coreTree = CSharpSyntaxTree.ParseText(CoreDeclarationsSource, parseOptions, path: "CoreDeclarations.cs");
-        var plainWorkflowTree = CSharpSyntaxTree.ParseText(PlainWorkflowSource, parseOptions, path: "PlainWorkflow.cs");
         var ontologyWorkflowTree = CSharpSyntaxTree.ParseText(OntologyBoundWorkflowSource, parseOptions, path: "OntologyWorkflow.cs");
 
         _serviceJsonRollingCompilation = CSharpCompilation.Create(
             assemblyName: "BenchmarkServiceJsonSuite",
-            syntaxTrees: [coreTree, plainWorkflowTree, .. backgroundTrees, initialEditTree],
+            syntaxTrees: [coreTree, .. backgroundTrees, initialEditTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
         _serviceJsonCurrentEditTree = initialEditTree;
@@ -345,11 +291,9 @@ public class IncrementalGeneratorCachingBenchmarks
     }
 
     /// <summary>
-    /// Runs an incremental compilation pass on a fresh <see cref="CSharpCompilation"/> produced by
-    /// <see cref="Compilation.ReplaceSyntaxTree"/> following an unrelated C# method-body edit in a
-    /// project containing <c>[Workflow]</c>, <c>[WorkflowState]</c>, <c>.workflow.json</c>, and <c>[Service]</c>.
+    /// Runs an incremental compilation pass following an unrelated C# method-body edit in a
+    /// project containing <c>[Service]</c>, <c>Workflow&lt;TState&gt;</c>, and <c>.service.json</c>.
     /// </summary>
-    /// <returns>The generated syntax tree count from the incremental pass.</returns>
     [Benchmark]
     public int IncrementalEdit_WorkflowStateJsonAndService()
     {
@@ -364,12 +308,10 @@ public class IncrementalGeneratorCachingBenchmarks
     }
 
     /// <summary>
-    /// Runs an incremental compilation pass on a fresh <see cref="CSharpCompilation"/> produced by
-    /// <see cref="Compilation.ReplaceSyntaxTree"/> following an unrelated C# method-body edit in a
-    /// full-stack project containing <c>[Workflow]</c>, <c>[WorkflowState]</c>, <c>.workflow.json</c>,
-    /// <c>[Service]</c>, and <c>DomainOntology</c> action-refinement proofs.
+    /// Runs an incremental compilation pass following an unrelated C# method-body edit in a
+    /// full-stack project containing <c>[Service]</c>, <c>Workflow&lt;TState&gt;</c>, <c>.service.json</c>,
+    /// and <c>DomainOntology</c> action-refinement proofs.
     /// </summary>
-    /// <returns>The generated syntax tree count from the incremental pass.</returns>
     [Benchmark]
     public int IncrementalEdit_FullStackWithOntologyProof()
     {
@@ -414,7 +356,7 @@ public class IncrementalGeneratorCachingBenchmarks
                 + string.Join("; ", errors.Select(static d => d.ToString())));
         }
 
-        if (result.GeneratedTrees.Length < 10)
+        if (result.GeneratedTrees.Length < 2)
         {
             var allDiags = string.Join("; ", result.Diagnostics.Select(static d => d.ToString()));
             throw new InvalidOperationException(
@@ -459,11 +401,8 @@ public class IncrementalGeneratorCachingBenchmarks
         var assembly = loadContext.LoadFromAssemblyPath(generatorPath);
 
         var wfType = assembly.GetType(WorkflowGeneratorTypeName, throwOnError: true)!;
-        var srType = assembly.GetType(StateReducerGeneratorTypeName, throwOnError: true)!;
-
         var wfGen = ((IIncrementalGenerator)Activator.CreateInstance(wfType)!).AsSourceGenerator();
-        var srGen = ((IIncrementalGenerator)Activator.CreateInstance(srType)!).AsSourceGenerator();
-        return [wfGen, srGen];
+        return [wfGen];
     }
 
     private static List<MetadataReference> LoadManagedReferences()
@@ -479,7 +418,6 @@ public class IncrementalGeneratorCachingBenchmarks
             }
         }
 
-        TryAddReference(typeof(IWorkflowState).Assembly.Location, seen, references);
         TryAddReference(typeof(DomainOntology).Assembly.Location, seen, references);
         TryAddReference(typeof(ServiceDefinition).Assembly.Location, seen, references);
 

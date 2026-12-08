@@ -286,11 +286,11 @@ The complete orchestration logic is expressed declaratively:
 
 ```csharp
 [Workflow("phronesis-orchestrator", 1, "phronesis/state/v1")]
-public sealed class PhronesisWorkflow : ServiceWorkflow<PhronesisState>
+public sealed class PhronesisWorkflow : Workflow<PhronesisState>
 {
     public const int MaxIterations = 25;
 
-    public override ServicePlan<PhronesisState> Flow =>
+    public override WorkflowPlan<PhronesisState> Flow =>
     [
         Dispatch("decompose-request", DecomposeRequestJob),
         Repeat(
@@ -591,9 +591,9 @@ A **workflow** is a defined sequence of steps that transforms an initial state i
 
 ```csharp
 [Workflow("process-order", 1, "orders/state/v1")]
-public sealed class ProcessOrderWorkflow : ServiceWorkflow<OrderState>
+public sealed class ProcessOrderWorkflow : Workflow<OrderState>
 {
-    public override ServicePlan<OrderState> Flow =>
+    public override WorkflowPlan<OrderState> Flow =>
     [
         Dispatch("validate-order", ValidateOrderJob),
         Dispatch("process-payment", ProcessPaymentJob),
@@ -608,9 +608,9 @@ public sealed class ProcessOrderWorkflow : ServiceWorkflow<OrderState>
 
 ```csharp
 [Workflow("process-claim", 1, "claims/state/v1")]
-public sealed class ProcessClaimWorkflow : ServiceWorkflow<ClaimState>
+public sealed class ProcessClaimWorkflow : Workflow<ClaimState>
 {
-    public override ServicePlan<ClaimState> Flow =>
+    public override WorkflowPlan<ClaimState> Flow =>
     [
         Dispatch("assess-claim", AssessClaimJob),
         Branch(
@@ -632,9 +632,9 @@ public sealed class ProcessClaimWorkflow : ServiceWorkflow<ClaimState>
 
 ```csharp
 [Workflow("document-approval", 1, "documents/state/v1")]
-public sealed class DocumentApprovalWorkflow : ServiceWorkflow<DocumentState>
+public sealed class DocumentApprovalWorkflow : Workflow<DocumentState>
 {
-    public override ServicePlan<DocumentState> Flow =>
+    public override WorkflowPlan<DocumentState> Flow =>
     [
         Dispatch("draft-document", DraftDocumentJob),
         Dispatch("legal-review", LegalReviewJob),
@@ -654,9 +654,9 @@ public sealed class DocumentApprovalWorkflow : ServiceWorkflow<DocumentState>
 
 ```csharp
 [Workflow("comprehensive-analysis", 1, "analysis/state/v1")]
-public sealed class ComprehensiveAnalysisWorkflow : ServiceWorkflow<AnalysisState>
+public sealed class ComprehensiveAnalysisWorkflow : Workflow<AnalysisState>
 {
-    public override ServicePlan<AnalysisState> Flow =>
+    public override WorkflowPlan<AnalysisState> Flow =>
     [
         Dispatch("gather-data", GatherDataJob),
         Parallel(
@@ -676,9 +676,9 @@ public sealed class ComprehensiveAnalysisWorkflow : ServiceWorkflow<AnalysisStat
 
 ```csharp
 [Workflow("iterative-refinement", 1, "refinement/state/v1")]
-public sealed class IterativeRefinementWorkflow : ServiceWorkflow<RefinementState>
+public sealed class IterativeRefinementWorkflow : Workflow<RefinementState>
 {
-    public override ServicePlan<RefinementState> Flow =>
+    public override WorkflowPlan<RefinementState> Flow =>
     [
         Dispatch("generate-draft", GenerateDraftJob),
         Repeat(
@@ -700,9 +700,9 @@ public sealed class IterativeRefinementWorkflow : ServiceWorkflow<RefinementStat
 
 ```csharp
 [Workflow("process-order", 1, "orders/state/v1")]
-public sealed class CompensatedOrderWorkflow : ServiceWorkflow<OrderState>
+public sealed class CompensatedOrderWorkflow : Workflow<OrderState>
 {
-    public override ServicePlan<OrderState> Flow =>
+    public override WorkflowPlan<OrderState> Flow =>
     [
         Dispatch("validate-order", ValidateOrderJob),
         Dispatch("charge-payment", ChargePaymentJob, compensation: RefundPaymentCompensation),
@@ -927,9 +927,9 @@ For this workflow definition:
 
 ```csharp
 [Workflow("process-claim", 1, "claims/state/v1")]
-public sealed class ProcessClaimWorkflow : ServiceWorkflow<ClaimState>
+public sealed class ProcessClaimWorkflow : Workflow<ClaimState>
 {
-    public override ServicePlan<ClaimState> Flow =>
+    public override WorkflowPlan<ClaimState> Flow =>
     [
         Dispatch("gather-context", GatherContextJob),
         Dispatch("assess-claim", AssessClaimJob),
@@ -1149,7 +1149,7 @@ flowchart TB
 
 | Stage | Component | Details |
 |-------|-----------|---------|
-| Developer Experience | Declarative Flow DSL | `ServiceWorkflow<ClaimState>` (`Flow => [Dispatch(...), Branch(...), Finish(...)]`) |
+| Developer Experience | Declarative Flow DSL | `Workflow<ClaimState>` (`Flow => [Dispatch(...), Branch(...), Finish(...)]`) |
 | Generated Artifacts | Phase Enum | State machine phases |
 | | Transitions | Valid phase transition table |
 | | Saga Class | `WorkflowSaga<ClaimState, ProcessClaimPhase>` |
@@ -2264,9 +2264,9 @@ Workflows optionally declare their ontological input/output types:
 
 ```csharp
 [Workflow("execute-trade", 1, "trading/state/v1")]
-public sealed class ExecuteTradeWorkflow : ServiceWorkflow<TradeExecutionState>
+public sealed class ExecuteTradeWorkflow : Workflow<TradeExecutionState>
 {
-    public override ServicePlan<TradeExecutionState> Flow =>
+    public override WorkflowPlan<TradeExecutionState> Flow =>
     [
         Dispatch("validate-order", ValidateOrderJob),
         Dispatch("route-to-exchange", RouteToExchangeJob),

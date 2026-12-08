@@ -35,7 +35,7 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(flow.FindEdge("preview-approval", EdgeKind.Approved)!.Target).IsEqualTo("write");
             await Assert.That(flow.FindEdge("preview-approval", EdgeKind.Rejected)!.Target).IsEqualTo("closed");
             var visit = new CompensationContext("visit", "effect");
-            await Assert.That(flow.FindCompensation("preview", visit)!.Function.Id).IsEqualTo("orders.export.release-preview");
+            await Assert.That(flow.FindCompensation("preview", visit)!.Function!.Id).IsEqualTo("orders.export.release-preview");
             await Assert.That(flow.FindCompensation("write", visit)).IsNull();
             await Assert.That(graph.Transitions.Single(t => t.Key.Name == "group-orders").Entry).IsEqualTo("grouping-done");
             await Assert.That(graph.Graph.Schedules.Single().Job).IsEqualTo(new VersionedKey("export-orders", 1));

@@ -10,7 +10,6 @@ using System.Collections.Immutable;
 using System.Linq;
 
 using Bifrost.Analyzers.Proof;
-using Bifrost.Generators.Import;
 using Bifrost.Ontology.ActionLogic;
 
 namespace Bifrost.Generators.Proof;

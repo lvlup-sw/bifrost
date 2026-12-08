@@ -8,7 +8,6 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
-using Bifrost.Builders;
 using Bifrost.Definitions;
 using Bifrost.Services;
 using Bifrost.Steps;
@@ -17,106 +16,65 @@ using Bifrost.Tests.FixtureExport;
 namespace Bifrost.Tests.PublicApi;
 
 /// <summary>
-/// #51 builder API-stability gate (PR-B), tasks T9/T10.
-/// <para>
-/// Microsoft.CodeAnalysis.PublicApiAnalyzers tracks an explicit public surface
-/// of <c>src/Bifrost</c> against its shipped and unshipped baselines. INV-1's
-/// historical 7-entrypoint subset remains the surface exarchos's
-/// <c>bifrost-api-mirror.test.ts</c> consumes. Issue #167 extends the local
-/// gate to the 3 continuations changed by typed occurrence configuration, the
-/// public <see cref="WorkflowActionReference"/> value object, its
-/// <see cref="StepDefinition"/> carrier property, and issue #169's reviewed
-/// <see cref="CompensationConfiguration"/> surface, and the explicit rollback
-/// identity carried by <see cref="StepContext"/>.
-/// </para>
-/// <para>
-/// These tests assert the historical subset remains intact, the expanded
-/// allowlist matches the analyzer config exactly, and no unrelated public type
-/// leaks into the baseline. The analyzer itself enforces member-level drift at
-/// build time; this suite guards the file-level invariants that scoping depends
-/// on, in a fast deterministic unit test.
-/// </para>
-/// <para>
-/// Shares the <c>PublicAPI.Shipped.txt-mutation</c> non-parallel key with
-/// <see cref="GateFailClosedTests"/>: that suite transiently mutates the
-/// on-disk baseline during its fail-closed proof, so these readers must be
-/// serialized against it or they can observe the file mid-mutation and flake.
-/// </para>
+/// Builder and promoted workflow API-stability gate for <c>src/Bifrost</c>.
 /// </summary>
 [NotInParallel("PublicAPI.Shipped.txt-mutation")]
 public sealed class BuilderApiBaselineTests
 {
-    /// <summary>
-    /// The exactly-7 historical entrypoint interfaces established by #51.
-    /// This named subset remains the downstream exarchos mirror boundary.
-    /// </summary>
-    private static readonly Type[] HistoricalEntrypointInterfaces =
+    private static readonly string[] HistoricalEntrypointFqnPrefixes =
     [
-        typeof(IWorkflowBuilder<>),
-        typeof(IBranchBuilder<>),
-        typeof(ILoopBuilder<>),
-        typeof(IForkJoinBuilder<>),
-        typeof(IApprovalBuilder<,>),
-        typeof(IFailureBuilder<>),
-        typeof(IStepConfiguration<>),
+        "Bifrost.Builders.IWorkflowBuilder",
+        "Bifrost.Builders.IBranchBuilder",
+        "Bifrost.Builders.ILoopBuilder",
+        "Bifrost.Builders.IForkJoinBuilder",
+        "Bifrost.Builders.IApprovalBuilder",
+        "Bifrost.Builders.IFailureBuilder",
+        "Bifrost.Builders.IStepConfiguration",
     ];
 
-    /// <summary>
-    /// The continuation interfaces changed by #167. They are locally gated
-    /// without redefining the historical seven-entrypoint mirror boundary.
-    /// </summary>
-    private static readonly Type[] Issue167ContinuationInterfaces =
+    private static readonly string[] RetiredShippedTypeDeclarations =
     [
-        typeof(ILoopForkJoinBuilder<>),
-        typeof(IApprovalRejectionBuilder<>),
-        typeof(IApprovalEscalationBuilder<>),
+        "Bifrost.Builders.IWorkflowBuilder<TState>",
+        "Bifrost.Builders.IBranchBuilder<TState>",
+        "Bifrost.Builders.ILoopBuilder<TState>",
+        "Bifrost.Builders.IForkJoinBuilder<TState>",
+        "Bifrost.Builders.IApprovalBuilder<TState, TApprover>",
+        "Bifrost.Builders.IFailureBuilder<TState>",
+        "Bifrost.Builders.IStepConfiguration<TState>",
+        "Bifrost.Builders.ILoopForkJoinBuilder<TState>",
+        "Bifrost.Builders.IApprovalRejectionBuilder<TState>",
+        "Bifrost.Builders.IApprovalEscalationBuilder<TState>",
+        "Bifrost.Definitions.StepDefinition",
+        "Bifrost.Definitions.CompensationConfiguration",
     ];
 
-    private static readonly Type[] TrackedServiceWorkflowTypes =
+    private static readonly Type[] TrackedWorkflowTypes =
     [
-        typeof(IServiceWorkflow),
-        typeof(IServiceWorkflow<>),
+        typeof(IWorkflow),
+        typeof(IWorkflow<>),
         typeof(IncludesWorkflowAttribute<>),
-        typeof(ServiceApprovalItem<>),
-        typeof(ServiceCallItem<,,>),
-        typeof(ServiceCallItem<>),
-        typeof(ServiceDispatchItem<,,>),
-        typeof(ServiceDispatchItem<>),
-        typeof(ServiceFlowArm<>),
-        typeof(ServiceFlowBranch<>),
-        typeof(ServiceFlowItem<>),
-        typeof(ServiceOutcomeTarget<>),
-        typeof(ServiceParallelItem<>),
-        typeof(ServicePlan<>),
-        typeof(ServicePlanCollection),
-        typeof(ServiceRepeatItem<>),
-        typeof(ServiceStepItem<>),
-        typeof(ServiceSwitchCase<>),
-        typeof(ServiceSwitchItem<>),
-        typeof(ServiceTerminalTarget<>),
-        typeof(ServiceWorkflow<>),
-        typeof(ServiceWorkflowAttribute),
+        typeof(WorkflowApprovalItem<>),
+        typeof(WorkflowCallItem<,,>),
+        typeof(WorkflowCallItem<>),
+        typeof(WorkflowDispatchItem<,,>),
+        typeof(WorkflowDispatchItem<>),
+        typeof(WorkflowFlowArm<>),
+        typeof(WorkflowFlowBranch<>),
+        typeof(WorkflowFlowItem<>),
+        typeof(WorkflowOutcomeTarget<>),
+        typeof(WorkflowParallelItem<>),
+        typeof(WorkflowPlan<>),
+        typeof(WorkflowPlanCollection),
+        typeof(WorkflowRepeatItem<>),
+        typeof(WorkflowStepItem<>),
+        typeof(WorkflowSwitchCase<>),
+        typeof(WorkflowSwitchItem<>),
+        typeof(WorkflowTerminalTarget<>),
+        typeof(Workflow<>),
+        typeof(WorkflowAttribute),
         typeof(VisitPolicy<>),
     ];
 
-    /// <summary>All builder interfaces covered by the local analyzer gate.</summary>
-    private static readonly Type[] TrackedBuilderInterfaces =
-    [
-        .. HistoricalEntrypointInterfaces,
-        .. Issue167ContinuationInterfaces,
-    ];
-
-    /// <summary>
-    /// DIM-5: the historical downstream entrypoint boundary, encoded as an
-    /// explicit allowlist of 7 file stems (no <c>.cs</c>).
-    /// <para>
-    /// The design scopes the cross-product gate to "7 entrypoints" (the
-    /// <c>IWorkflowBuilder</c> family). Issue #167 does not broaden what the
-    /// exarchos mirror parses; it adds local baseline coverage for three changed
-    /// continuations. See docs/designs/2026-05-24-slice-b-convergence-close.md
-    /// (DIM-5).
-    /// </para>
-    /// </summary>
     private static readonly string[] HistoricalEntrypointFileStems =
     [
         "IWorkflowBuilder",
@@ -128,7 +86,6 @@ public sealed class BuilderApiBaselineTests
         "IStepConfiguration",
     ];
 
-    /// <summary>The exact <c>Abstractions/</c> analyzer allowlist.</summary>
     private static readonly string[] TrackedBuilderFileStems =
     [
         .. HistoricalEntrypointFileStems,
@@ -137,11 +94,16 @@ public sealed class BuilderApiBaselineTests
         "IApprovalEscalationBuilder",
     ];
 
-    private static readonly string[] TrackedDefinitionFileStems =
+    private static readonly string[] EditorConfigDefinitionFileStems =
     [
         "WorkflowActionReference",
         "StepDefinition",
         "CompensationConfiguration",
+    ];
+
+    private static readonly string[] ActiveDefinitionFileStems =
+    [
+        "WorkflowActionReference",
     ];
 
     private static readonly string[] TrackedStepFileStems =
@@ -165,46 +127,23 @@ public sealed class BuilderApiBaselineTests
     private static string EditorConfigPath { get; } = Path.Combine(
         FixturePaths.RepoRoot, "src", "Bifrost", ".editorconfig");
 
-    private static string AbstractionsDir { get; } = Path.Combine(
-        FixturePaths.RepoRoot, "src", "Bifrost", "Abstractions");
-
     [Test]
     public async Task ShippedBaseline_Exists()
     {
-        await Assert.That(File.Exists(ShippedBaselinePath))
-            .IsTrue();
+        await Assert.That(File.Exists(ShippedBaselinePath)).IsTrue();
     }
 
-    // PublicAPI.Shipped.txt records the unbound generic name without the
-    // `1/`2 arity suffix, e.g. "Bifrost.Builders.IWorkflowBuilder<TState>".
     [Test]
     public async Task ShippedBaseline_DeclaresAllSevenHistoricalEntrypoints()
     {
         var baseline = await File.ReadAllTextAsync(ShippedBaselinePath);
 
-        foreach (var iface in HistoricalEntrypointInterfaces)
+        foreach (var fqnPrefix in HistoricalEntrypointFqnPrefixes)
         {
-            var simpleName = iface.Name.Split('`')[0];
-            var fqnPrefix = iface.Namespace + "." + simpleName;
-
-            await Assert.That(baseline)
-                .Contains(fqnPrefix);
+            await Assert.That(baseline).Contains(fqnPrefix);
         }
     }
 
-    // Every non-directive line belongs either to one of the 10 tracked
-    // builder interfaces or to one of the explicitly reviewed definition
-    // surfaces covered by this analyzer gate.
-    //
-    // The hard INV-1 contract still tracks exactly the 10 reviewed builder
-    // types plus the reviewed non-builder declarations that shipped in the
-    // last release: StepDefinition, CompensationConfiguration, StepContext, and
-    // WorkflowActionReference (#167's occurrence identity value object, rolled
-    // into Shipped for 3.0.0-rc.1 and kept there through 3.0.0; Shipped = present in the last release, see
-    // A type-declaration line is a bare fully-qualified type name with no
-    // member ('.' after the type) and no signature arrow ('->').
-
-    // src/Bifrost/.editorconfig).
     [Test]
     public async Task ShippedBaseline_DeclaresOnlyTrackedBuilderAndStepDefinitionTypes_Inv1()
     {
@@ -235,78 +174,36 @@ public sealed class BuilderApiBaselineTests
             .ToArray();
 
         await Assert.That(typeDeclarationLines.Length).IsEqualTo(14);
-        await Assert.That(typeDeclarationLines)
-            .Contains("Bifrost.Definitions.StepDefinition");
-        await Assert.That(typeDeclarationLines)
-            .Contains("Bifrost.Definitions.WorkflowActionReference");
-        await Assert.That(typeDeclarationLines)
-            .Contains("Bifrost.Definitions.CompensationConfiguration");
-        await Assert.That(typeDeclarationLines)
-            .Contains("Bifrost.Steps.StepContext");
-
-        var builderDeclarations = typeDeclarationLines
-            .Where(static declaration => declaration.StartsWith("Bifrost.Builders.", StringComparison.Ordinal))
-            .ToArray();
-        await Assert.That(builderDeclarations.Length).IsEqualTo(10);
-        foreach (var decl in builderDeclarations)
-        {
-            await Assert.That(decl).StartsWith("Bifrost.Builders.I");
-        }
+        await Assert.That(typeDeclarationLines).Contains("Bifrost.Definitions.StepDefinition");
+        await Assert.That(typeDeclarationLines).Contains("Bifrost.Definitions.WorkflowActionReference");
+        await Assert.That(typeDeclarationLines).Contains("Bifrost.Definitions.CompensationConfiguration");
+        await Assert.That(typeDeclarationLines).Contains("Bifrost.Steps.StepContext");
     }
 
     [Test]
-    public async Task FourPointZeroRetiresEveryPreviouslyTrackedBuilderSignature()
+    public async Task FourPointZeroRetiresEveryPreviouslyTrackedBuilderAndLegacyDefinitionSignature()
     {
         var shipped = await File.ReadAllLinesAsync(ShippedBaselinePath);
         var unshipped = await File.ReadAllLinesAsync(UnshippedBaselinePath);
-        var expected = shipped.Where(line => line.StartsWith("Bifrost.Builders.", StringComparison.Ordinal))
-            .Select(line => "*REMOVED*" + line);
-        var removed = unshipped.Where(line => line.StartsWith("*REMOVED*Bifrost.Builders.", StringComparison.Ordinal));
+        var expected = shipped
+            .Where(static line =>
+                line.StartsWith("Bifrost.Builders.", StringComparison.Ordinal) ||
+                line.StartsWith("Bifrost.Definitions.StepDefinition", StringComparison.Ordinal) ||
+                line.StartsWith("static Bifrost.Definitions.StepDefinition", StringComparison.Ordinal) ||
+                line.StartsWith("Bifrost.Definitions.CompensationConfiguration", StringComparison.Ordinal) ||
+                line.StartsWith("static Bifrost.Definitions.CompensationConfiguration", StringComparison.Ordinal))
+            .Select(static line => "*REMOVED*" + line);
+        var removed = unshipped.Where(static line => line.StartsWith("*REMOVED*", StringComparison.Ordinal));
         await Assert.That(removed).IsEquivalentTo(expected);
     }
 
-    /// <summary>
-    /// DIM-5 consistency check: the reflection-driven builder-type list and the
-    /// file-stem allowlist must describe the same 10 interfaces.
-    /// </summary>
     [Test]
-    public async Task TrackedBuilderInterfaces_AndFileStems_DescribeSameTen()
+    public async Task HistoricalEntrypoints_RemainExactlySeven()
     {
-        var typeStems = TrackedBuilderInterfaces
-            .Select(static t => t.Name.Split('`')[0])
-            .OrderBy(static s => s, StringComparer.Ordinal)
-            .ToArray();
-
-        var allowlistStems = TrackedBuilderFileStems
-            .OrderBy(static s => s, StringComparer.Ordinal)
-            .ToArray();
-
-        await Assert.That(typeStems).IsEquivalentTo(allowlistStems);
+        await Assert.That(HistoricalEntrypointFileStems.Length).IsEqualTo(7);
+        await Assert.That(HistoricalEntrypointFqnPrefixes.Length).IsEqualTo(7);
     }
 
-    [Test]
-    public async Task HistoricalEntrypoints_RemainExactlySevenAndAreTracked()
-    {
-        await Assert.That(HistoricalEntrypointInterfaces.Length).IsEqualTo(7);
-
-        var tracked = TrackedBuilderInterfaces.ToHashSet();
-        foreach (var iface in HistoricalEntrypointInterfaces)
-        {
-            await Assert.That(tracked.Contains(iface)).IsTrue();
-        }
-    }
-
-    // Exact set equality: no missing entry (fail-open) and no extra entry
-    // (scope creep beyond the reviewed allowlist).
-
-    /// <summary>
-    /// DIM-5: close the INV-1 fail-OPEN scoping hole. The <c>.editorconfig</c>
-    /// re-enables the build-breaking RS00xx diagnostics for ONLY a hardcoded
-    /// brace-list of filenames under <c>Abstractions/</c>. If a builder
-    /// tracked interface is renamed/moved/added without updating that glob, it
-    /// silently drops out of the gate (fail-open). This asserts the brace-list
-    /// exactly equals the intended allowlist, so any drift fails loudly.
-    /// </summary>
     [Test]
     public async Task EditorConfig_ReEnableGlob_ExactlyMatchesTrackedBuilders()
     {
@@ -323,7 +220,7 @@ public sealed class BuilderApiBaselineTests
     }
 
     [Test]
-    public async Task EditorConfig_DefinitionReEnableSections_ExactlyMatchIssues167And169Surface()
+    public async Task EditorConfig_DefinitionReEnableSections_ExactlyMatchAllowlist()
     {
         var text = await File.ReadAllTextAsync(EditorConfigPath);
         var matches = Regex.Matches(
@@ -336,11 +233,11 @@ public sealed class BuilderApiBaselineTests
             .Select(static match => match.Groups["stem"].Value)
             .ToArray();
 
-        await Assert.That(actual).IsEquivalentTo(TrackedDefinitionFileStems);
+        await Assert.That(actual).IsEquivalentTo(EditorConfigDefinitionFileStems);
     }
 
     [Test]
-    public async Task EditorConfig_StepReEnableSections_ExactlyMatchIssue169Surface()
+    public async Task EditorConfig_StepReEnableSections_ExactlyMatchAllowlist()
     {
         var text = await File.ReadAllTextAsync(EditorConfigPath);
         var matches = Regex.Matches(
@@ -356,29 +253,10 @@ public sealed class BuilderApiBaselineTests
         await Assert.That(actual).IsEquivalentTo(TrackedStepFileStems);
     }
 
-    /// <summary>
-    /// DIM-5 guard: every file the <c>.editorconfig</c> glob names must actually
-    /// exist under <c>Abstractions/</c>. A glob entry that matches no file is a
-    /// silent fail-open (the diagnostic is re-enabled for nothing), so a
-    /// rename/move that left a stale glob entry behind fails here.
-    /// </summary>
     [Test]
-    public async Task EditorConfig_ReEnableGlob_NamesOnlyExistingAbstractionsFiles()
+    public async Task ActiveDefinitionFiles_Exist()
     {
-        var glob = await ReadEditorConfigBuilderGlobStemsAsync();
-
-        foreach (var stem in glob)
-        {
-            var path = Path.Combine(AbstractionsDir, stem + ".cs");
-            await Assert.That(File.Exists(path))
-                .IsTrue();
-        }
-    }
-
-    [Test]
-    public async Task TrackedDefinitionFiles_Exist()
-    {
-        foreach (var fileStem in TrackedDefinitionFileStems)
+        foreach (var fileStem in ActiveDefinitionFileStems)
         {
             var path = Path.Combine(
                 FixturePaths.RepoRoot,
@@ -412,31 +290,35 @@ public sealed class BuilderApiBaselineTests
     {
         var shipped = await File.ReadAllTextAsync(ShippedBaselinePath);
         var unshipped = await File.ReadAllTextAsync(UnshippedBaselinePath);
+        var removedSet = unshipped
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(static line => line.StartsWith("*REMOVED*", StringComparison.Ordinal))
+            .Select(static line => line["*REMOVED*".Length..])
+            .ToHashSet(StringComparer.Ordinal);
+
         var declarations = (shipped + "\n" + unshipped)
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(static line => !line.StartsWith('#') && !line.StartsWith("*REMOVED*", StringComparison.Ordinal) && !line.Contains("->", StringComparison.Ordinal))
+            .Where(line => !line.StartsWith('#') && !line.StartsWith("*REMOVED*", StringComparison.Ordinal) && !line.Contains("->", StringComparison.Ordinal) && !removedSet.Contains(line))
             .ToArray();
 
-        var expected = TrackedBuilderInterfaces
-            .Concat(TrackedServiceWorkflowTypes)
+        var expected = TrackedWorkflowTypes
             .Select(static type => $"{type.Namespace}.{FormatUnboundGenericName(type)}")
             .Concat(
             [
-                typeof(StepDefinition).FullName!,
                 typeof(WorkflowActionReference).FullName!,
-                typeof(CompensationConfiguration).FullName!,
                 typeof(StepContext).FullName!,
             ])
             .ToArray();
 
         await Assert.That(declarations).IsEquivalentTo(expected);
+        await Assert.That(RetiredShippedTypeDeclarations.All(removedSet.Contains)).IsTrue();
     }
 
     [Test]
-    public async Task StepDefinition_Action_RemainsAnInitOnlyActionReference()
+    public async Task VisitPolicy_Action_IsInitOnlyActionReference()
     {
-        var property = typeof(StepDefinition).GetProperty(
-            nameof(StepDefinition.Action),
+        var property = typeof(VisitPolicy<int>).GetProperty(
+            nameof(VisitPolicy<int>.Action),
             BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
 
         await Assert.That(property).IsNotNull();
@@ -447,13 +329,6 @@ public sealed class BuilderApiBaselineTests
             .Contains(typeof(IsExternalInit));
     }
 
-    // Match the builder re-enable section header, e.g.
-    //   [Abstractions/{IWorkflowBuilder,IBranchBuilder,...}.cs]
-
-    /// <summary>
-    /// Parses the single <c>[Abstractions/{...}.cs]</c> brace-list section header
-    /// from <c>src/Bifrost/.editorconfig</c> and returns the file stems it names.
-    /// </summary>
     private static async Task<string[]> ReadEditorConfigBuilderGlobStemsAsync()
     {
         var text = await File.ReadAllTextAsync(EditorConfigPath);
@@ -464,76 +339,21 @@ public sealed class BuilderApiBaselineTests
             RegexOptions.None,
             TimeSpan.FromSeconds(2));
 
-        await Assert.That(match.Success)
-            .IsTrue();
+        await Assert.That(match.Success).IsTrue();
 
         return match.Groups["stems"].Value
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .ToArray();
     }
 
-    /// <summary>
-    /// Owner prefixes of the four non-builder types the <c>.editorconfig</c> re-enable
-    /// block brings into analyzer scope. Every member line under one of these owners
-    /// must appear in <see cref="ReviewedMemberLines"/>.
-    /// </summary>
     private static readonly string[] ReviewedMemberOwners =
     [
-        "Bifrost.Definitions.StepDefinition.",
-        "Bifrost.Definitions.CompensationConfiguration.",
         "Bifrost.Definitions.WorkflowActionReference.",
         "Bifrost.Steps.StepContext.",
     ];
 
-    /// <summary>
-    /// Member-level review allowlist (policy as data, the
-    /// <c>UnvalidatedEntryPointRatchetTests</c> idiom). The other assertions in this
-    /// file review the baseline at TYPE granularity: a member line such as
-    /// <c>CompensationConfiguration.WithTimeout(System.TimeSpan) -> CompensationConfiguration!</c>
-    /// satisfies the owner-prefix rule, is filtered out of the type count by its
-    /// <c>-></c>, and is invisible to the top-level-type allowlist — which is how a
-    /// shipped member with no authoring path entered <c>PublicAPI.Shipped.txt</c>
-    /// unreviewed (PR #206 review). A member line under one of
-    /// <see cref="ReviewedMemberOwners"/> is now accepted only when it is listed here
-    /// verbatim; adding a member means adding its line to this set in the same change.
-    /// </summary>
     private static readonly HashSet<string> ReviewedMemberLines = new(StringComparer.Ordinal)
     {
-        "Bifrost.Definitions.CompensationConfiguration.CompensationStepType.get -> System.Type!",
-        "Bifrost.Definitions.CompensationConfiguration.CompensationStepType.init -> void",
-        "Bifrost.Definitions.CompensationConfiguration.InverseAction.get -> Bifrost.Definitions.WorkflowActionReference?",
-        "Bifrost.Definitions.CompensationConfiguration.InverseAction.init -> void",
-        "Bifrost.Definitions.CompensationConfiguration.RequiredOnFailure.get -> bool",
-        "Bifrost.Definitions.CompensationConfiguration.RequiredOnFailure.init -> void",
-        "Bifrost.Definitions.CompensationConfiguration.Timeout.get -> System.TimeSpan?",
-        "Bifrost.Definitions.CompensationConfiguration.Timeout.init -> void",
-        "Bifrost.Definitions.CompensationConfiguration.WithTimeout(System.TimeSpan timeout) -> Bifrost.Definitions.CompensationConfiguration!",
-        "Bifrost.Definitions.StepDefinition.Action.get -> Bifrost.Definitions.WorkflowActionReference?",
-        "Bifrost.Definitions.StepDefinition.Action.init -> void",
-        "Bifrost.Definitions.StepDefinition.AsLoopBodyStep(string! loopId) -> Bifrost.Definitions.StepDefinition!",
-        "Bifrost.Definitions.StepDefinition.AsTerminal() -> Bifrost.Definitions.StepDefinition!",
-        "Bifrost.Definitions.StepDefinition.Configuration.get -> Bifrost.Definitions.StepConfigurationDefinition?",
-        "Bifrost.Definitions.StepDefinition.Configuration.init -> void",
-        "Bifrost.Definitions.StepDefinition.InstanceName.get -> string?",
-        "Bifrost.Definitions.StepDefinition.InstanceName.init -> void",
-        "Bifrost.Definitions.StepDefinition.IsLambdaStep.get -> bool",
-        "Bifrost.Definitions.StepDefinition.IsLambdaStep.init -> void",
-        "Bifrost.Definitions.StepDefinition.IsLoopBodyStep.get -> bool",
-        "Bifrost.Definitions.StepDefinition.IsLoopBodyStep.init -> void",
-        "Bifrost.Definitions.StepDefinition.IsTerminal.get -> bool",
-        "Bifrost.Definitions.StepDefinition.IsTerminal.init -> void",
-        "Bifrost.Definitions.StepDefinition.LambdaDelegate.get -> System.Delegate?",
-        "Bifrost.Definitions.StepDefinition.LambdaDelegate.init -> void",
-        "Bifrost.Definitions.StepDefinition.ParentLoopId.get -> string?",
-        "Bifrost.Definitions.StepDefinition.ParentLoopId.init -> void",
-        "Bifrost.Definitions.StepDefinition.StepId.get -> string!",
-        "Bifrost.Definitions.StepDefinition.StepId.init -> void",
-        "Bifrost.Definitions.StepDefinition.StepName.get -> string!",
-        "Bifrost.Definitions.StepDefinition.StepName.init -> void",
-        "Bifrost.Definitions.StepDefinition.StepType.get -> System.Type!",
-        "Bifrost.Definitions.StepDefinition.StepType.init -> void",
-        "Bifrost.Definitions.StepDefinition.StepTypeName.get -> string!",
-        "Bifrost.Definitions.StepDefinition.WithConfiguration(Bifrost.Definitions.StepConfigurationDefinition! configuration) -> Bifrost.Definitions.StepDefinition!",
         "Bifrost.Steps.StepContext.CorrelationId.get -> string!",
         "Bifrost.Steps.StepContext.CorrelationId.init -> void",
         "Bifrost.Steps.StepContext.CurrentPhase.get -> string!",
@@ -551,12 +371,6 @@ public sealed class BuilderApiBaselineTests
         "Bifrost.Steps.StepContext.Timestamp.init -> void",
         "Bifrost.Steps.StepContext.WorkflowId.get -> System.Guid",
         "Bifrost.Steps.StepContext.WorkflowId.init -> void",
-        "static Bifrost.Definitions.CompensationConfiguration.Create(System.Type! stepType) -> Bifrost.Definitions.CompensationConfiguration!",
-        "static Bifrost.Definitions.CompensationConfiguration.Create(System.Type! stepType, Bifrost.Definitions.WorkflowActionReference! inverseAction) -> Bifrost.Definitions.CompensationConfiguration!",
-        "static Bifrost.Definitions.CompensationConfiguration.Create<TStep>() -> Bifrost.Definitions.CompensationConfiguration!",
-        "static Bifrost.Definitions.CompensationConfiguration.Create<TStep>(Bifrost.Definitions.WorkflowActionReference! inverseAction) -> Bifrost.Definitions.CompensationConfiguration!",
-        "static Bifrost.Definitions.StepDefinition.Create(System.Type! stepType, string? customName = null, string? instanceName = null) -> Bifrost.Definitions.StepDefinition!",
-        "static Bifrost.Definitions.StepDefinition.CreateFromLambda(string! stepName, System.Delegate! lambdaDelegate) -> Bifrost.Definitions.StepDefinition!",
         "static Bifrost.Steps.StepContext.Create(System.Guid workflowId, string! stepName, string! currentPhase) -> Bifrost.Steps.StepContext!",
         "Bifrost.Definitions.WorkflowActionReference.ActionName.get -> string!",
         "Bifrost.Definitions.WorkflowActionReference.Deconstruct(out string! domainName, out string! objectTypeName, out string! actionName) -> void",
@@ -571,7 +385,8 @@ public sealed class BuilderApiBaselineTests
         var shipped = await File.ReadAllTextAsync(ShippedBaselinePath);
         var unshipped = await File.ReadAllTextAsync(UnshippedBaselinePath);
         var baselineLines = (shipped + "\n" + unshipped)
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(static line => !line.StartsWith("*REMOVED*", StringComparison.Ordinal));
 
         var (unreviewed, missing) = ReviewMemberLines(baselineLines);
 
@@ -579,15 +394,6 @@ public sealed class BuilderApiBaselineTests
         await Assert.That(missing).IsEmpty();
     }
 
-    // The committed allowlist itself is accepted without noise.
-
-    /// <summary>
-    /// Kill fixture for the member-level review: a baseline that carries one member
-    /// line nobody reviewed must be reported, and a reviewed member that disappears
-    /// must be reported too. Proves the predicate can fail, so a green
-    /// <see cref="ApiBaselines_DeclareOnlyReviewedMembersOfDefinitionAndStepTypes"/>
-    /// means the baseline matched the allowlist rather than that nothing was compared.
-    /// </summary>
     [Test]
     public async Task ReviewMemberLines_ReportsAnUnreviewedMemberAndAMissingReviewedMember()
     {
@@ -606,11 +412,6 @@ public sealed class BuilderApiBaselineTests
         await Assert.That(cleanMissing).IsEmpty();
     }
 
-    /// <summary>
-    /// Splits baseline lines under <see cref="ReviewedMemberOwners"/> into those absent
-    /// from <see cref="ReviewedMemberLines"/> (unreviewed) and reviewed lines absent
-    /// from the baseline (missing).
-    /// </summary>
     private static (IReadOnlyList<string> Unreviewed, IReadOnlyList<string> Missing) ReviewMemberLines(
         IEnumerable<string> baselineLines)
     {

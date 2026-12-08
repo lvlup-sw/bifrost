@@ -5,7 +5,6 @@
 // =============================================================================
 
 using Bifrost.Abstractions;
-using Bifrost.Attributes;
 
 namespace AgenticCoder.State;
 
@@ -18,7 +17,6 @@ namespace AgenticCoder.State;
 /// the iterative refinement process.
 /// </para>
 /// </remarks>
-[WorkflowState]
 public sealed record CoderState : IWorkflowState
 {
     /// <inheritdoc/>
@@ -40,7 +38,6 @@ public sealed record CoderState : IWorkflowState
     /// <remarks>
     /// This collection accumulates across iterations for audit trail.
     /// </remarks>
-    [Append]
     public IReadOnlyList<CodeAttempt> Attempts { get; init; } = [];
 
     /// <summary>

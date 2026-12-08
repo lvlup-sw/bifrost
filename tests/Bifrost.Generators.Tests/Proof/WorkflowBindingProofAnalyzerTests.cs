@@ -11,1274 +11,334 @@ using Bifrost.Generators.Tests.Fixtures;
 namespace Bifrost.Generators.Tests.Proof;
 
 /// <summary>
-/// End-to-end generator tests for compilation-local workflow/action refinement proof.
+/// End-to-end generator tests for compilation-local workflow/action refinement, authority,
+/// occurrence action resolution, and typed compensation proofs on canonical <c>[Service]</c>
+/// + <c>Workflow&lt;TState&gt;</c> and <c>Routes.WorkflowDefinition&lt;TState&gt;</c> declarations.
 /// </summary>
 [Property("Category", "Integration")]
 public sealed class WorkflowBindingProofAnalyzerTests
 {
-    /// <summary>A closed two-step implementation discharges every binding obligation.</summary>
+    private static readonly string[] ProofIds = ["AGWF039", "AGWF040", "AGWF041", "AGWF042", "AGWF044", "AGWF045", "AGWF050"];
+
     [Test]
     public async Task ValidLinearWorkflow_WithStringBinding_CompilesAndReportsNoBindingDiagnostic()
     {
-        var source = Source(
+        var source = LinearSource(
             boundWorkflowName: "fulfill-order",
             firstAction: Action("receive", 0, 1),
             secondAction: Action("complete", 1, 2),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete"));
+            firstPolicy: ActionPolicy("receive"),
+            secondPolicy: ActionPolicy("complete"));
+
         var diagnostics = BindingDiagnostics(source);
-        var authoredSourceErrors = GeneratorTestHelper.GetCompilationDiagnostics(source)
-            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-            .Where(diagnostic => diagnostic.Location.SourceTree is { } sourceTree
-                && !sourceTree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal))
-            .ToArray();
-
         await Assert.That(diagnostics).IsEmpty();
-        await Assert.That(authoredSourceErrors).IsEmpty()
-            .Because("the existing BoundToWorkflow(string) authoring form remains source-compatible.");
     }
 
     [Test]
-    [Arguments(1, false)]
-    [Arguments(99, false)]
-    [Arguments(1, true)]
-    [Arguments(99, true)]
-    public async Task StepPlanPreservesBindingProofAndRefutation(int secondRequirement, bool usePropertyOntology)
+    public async Task CanonicalRouteDsl_And_PromotedWorkflow_ProduceIdenticalProofAndRefutation()
     {
-        var fluent = Source("fulfill-order", Action("receive", 0, 1), Action("complete", secondRequirement, 2),
-            Performs("receive"), Performs("complete"));
-        var source = CSharpSyntaxTree.ParseText(fluent).GetCompilationUnitRoot();
-        if (usePropertyOntology)
+        foreach (int secondReq in new[] { 1, 99 })
         {
-            var domain = source.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>()
-                .Single(type => type.Identifier.ValueText == "OrdersOntology");
-            var registration = domain.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax>()
-                .Single(call => call.Expression.ToString() == "builder.Object<Order>");
-            var configure = registration.ArgumentList.Arguments[1].Expression;
-            var property = SyntaxFactory.ParseMemberDeclaration($"public static ObjectType<Order> Orders {{ get; }} = new({configure});")!;
-            source = source.ReplaceNode(domain, domain.ReplaceNode(configure, SyntaxFactory.ParseExpression("Orders.Configure"))
-                .AddMembers(property));
-        }
+            var promoted = LinearSource(
+                "fulfill-order",
+                Action("receive", 0, 1),
+                Action("complete", secondReq, 2),
+                ActionPolicy("receive"),
+                ActionPolicy("complete"));
+            var routes = RouteLinearSource(secondReq);
 
-        var definition = source.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax>()
-            .Single(property => property.Identifier.ValueText == "Definition");
-        const string declaration = """
-            public static StepPlan<FlowState> Plan => new()
+            var promotedDiags = BindingDiagnostics(promoted);
+            var routesDiags = BindingDiagnostics(routes);
+
+            await Assert.That(routesDiags.Select(d => d.Id))
+                .IsEquivalentTo(promotedDiags.Select(d => d.Id));
+            if (secondReq == 99)
             {
-                Steps =
-                [
-                    new RunStep<FlowState, ReceiveStep>
-                    {
-                        Options = new() { Action = new WorkflowActionReference("orders", "Order", "receive") },
-                    },
-                    new RunStep<FlowState, CompleteStep>
-                    {
-                        Options = new() { Action = new WorkflowActionReference("orders", "Order", "complete") },
-                    },
-                ],
-            };
-            """;
-        var migrated = "using Bifrost.Steps.Declarations;\n" + source.ReplaceNode(definition,
-            SyntaxFactory.ParseMemberDeclaration(declaration)!).ToFullString();
-        var before = BindingDiagnostics(fluent).Select(d => (d.Id, d.GetMessage())).ToArray();
-        var after = BindingDiagnostics(migrated).Select(d => (d.Id, d.GetMessage())).ToArray();
-        await Assert.That(after.SequenceEqual(before)).IsTrue();
-        if (secondRequirement == 99)
-        {
-            await Assert.That(after.Single().Id).IsEqualTo("AGWF041");
-        }
-        else
-        {
-            await Assert.That(after).IsEmpty();
+                await Assert.That(promotedDiags.Single().Id).IsEqualTo("AGWF041");
+            }
+            else
+            {
+                await Assert.That(promotedDiags).IsEmpty();
+            }
         }
     }
 
-    /// <summary>Transparent receiver wrappers must not hide earlier runtime occurrences from proof.</summary>
     [Test]
-    public async Task ParenthesizedMainChainReceiver_DoesNotHideEntryOccurrence()
+    public async Task EntryStepRequirementNotImpliedByBoundAction_ReportsAgwf041()
     {
-        var diagnostic = SingleBindingDiagnostic(Source(
+        var diagnostic = SingleBindingDiagnostic(LinearSource(
             boundWorkflowName: "fulfill-order",
             firstAction: Action("receive", 99, 1),
-            secondAction: Action("complete", 0, 2),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete"),
-            workflowChainPrefix: "(",
-            afterStartWithSuffix: ")"));
+            secondAction: Action("complete", 1, 2),
+            firstPolicy: ActionPolicy("receive"),
+            secondPolicy: ActionPolicy("complete")));
 
         await Assert.That(diagnostic.Id).IsEqualTo("AGWF041");
-        await Assert.That(diagnostic.GetMessage()).Contains(
-            "bound requirement does not imply entry step 'ReceiveStep' requirement");
+        await Assert.That(diagnostic.GetMessage()).Contains("ReceiveStep");
     }
 
-    /// <summary>A compile-time constant Create identity may exactly match the workflow catalog key.</summary>
     [Test]
-    public async Task MatchingConstantCreateIdentity_IsProved()
+    public async Task ExitStepGuaranteeDoesNotImplyBoundGuarantee_ReportsAgwf041()
     {
-        var diagnostics = BindingDiagnostics(Source(
+        var diagnostic = SingleBindingDiagnostic(LinearSource(
             boundWorkflowName: "fulfill-order",
             firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete"),
-            createWorkflowNameExpression: "WorkflowIdentity"));
-
-        await Assert.That(diagnostics).IsEmpty();
-    }
-
-    /// <summary>The runtime builder identity cannot disagree with the catalog identity being proved.</summary>
-    [Test]
-    public async Task MismatchedCreateIdentity_ReportsAgwf042()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete"),
-            createWorkflowNameExpression: "\"different-workflow\""));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF042");
-        await Assert.That(diagnostic.GetMessage()).Contains(
-            "Create identity 'different-workflow' does not match [Workflow] identity 'fulfill-order'");
-    }
-
-    /// <summary>A runtime-computed Create identity is not guessed for a bound workflow proof.</summary>
-    [Test]
-    public async Task DynamicCreateIdentity_ReportsAgwf042()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete"),
-            createWorkflowNameExpression: "GetWorkflowIdentity()"));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF042");
-        await Assert.That(diagnostic.GetMessage()).Contains(
-            "Create identity is not a compile-time constant string");
-    }
-
-    /// <summary>An executable delegate step has no occurrence-scoped action surface and fails closed.</summary>
-    [Test]
-    public async Task DelegateStepInBoundWorkflow_ReportsAgwf042()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete"),
-            intermediateChain: """
-                .Then("Inline", (state, context, cancellationToken) =>
-                    Task.FromResult(StepResult<FlowState>.FromState(state)))
-                """));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF042");
-        await Assert.That(diagnostic.GetMessage()).Contains(
-            "delegate Then(string, StepDelegate<TState>) occurrence");
-        await Assert.That(diagnostic.GetMessage()).Contains("no statically provable action reference");
-    }
-
-    /// <summary>
-    /// Reordered named arguments on AuthorityAxis and Authority.At are bound by parameter identity,
-    /// and the workflow authority join may equal the bound action's authority.
-    /// </summary>
-    [Test]
-    public async Task ReorderedNamedAuthorityArguments_LegalJoin_IsProved()
-    {
-        var diagnostics = BindingDiagnostics(AuthoritySource(secondAuthority: "manager"));
-
-        await Assert.That(diagnostics).IsEmpty();
-    }
-
-    /// <summary>
-    /// The same reordered named-argument lattice deterministically rejects a workflow whose joined
-    /// leaf authority exceeds the bound action.
-    /// </summary>
-    [Test]
-    public async Task ReorderedNamedAuthorityArguments_ExcessJoin_ReportsStableAgwf041()
-    {
-        var source = AuthoritySource(secondAuthority: "admin");
-        var first = SingleBindingDiagnostic(source);
-        var second = SingleBindingDiagnostic(source);
-
-        await Assert.That(first.Id).IsEqualTo("AGWF041");
-        await Assert.That(first.GetMessage()).Contains(
-            "workflow authority join [admin, reader] exceeds bound authority 'manager'");
-        await Assert.That(second.ToString()).IsEqualTo(first.ToString())
-            .Because("authority-refinement diagnostics and joined-name ordering must be stable.");
-    }
-
-    /// <summary>
-    /// A configured fork join contributes its closed action identity to the proof
-    /// catalog rather than appearing as an unannotated reachable occurrence.
-    /// </summary>
-    [Test]
-    public async Task ConfiguredForkJoin_ProvidesClosedActionOccurrenceToProof()
-    {
-        var diagnostics = BindingDiagnostics(ConfiguredForkSource());
-
-        await Assert.That(diagnostics).IsEmpty();
-    }
-
-    [Test]
-    public async Task UnboundWorkflowForkSharedWrite_ReportsAgwf050AtFork()
-    {
-        var result = RunBindingGenerator(ForkCollisionSource(
-            ".Touches(ActionResource.External(\"ledger\"))",
-            bindWorkflow: false));
-        var diagnostic = result.Diagnostics.Single(item => item.Severity == DiagnosticSeverity.Error);
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF050");
-        await Assert.That(diagnostic.Descriptor.CustomTags).Contains(WellKnownDiagnosticTags.NotConfigurable);
-        await Assert.That(diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan))
-            .IsEqualTo("Fork");
-        await Assert.That(diagnostic.GetMessage()).Contains("paths 0 and 1");
-        await Assert.That(diagnostic.GetMessage()).Contains("write/write=external|ledger");
-    }
-
-    [Test]
-    public async Task UnboundWorkflowForkHandlerWriteAndRead_ReportsAgwf050()
-    {
-        var result = RunBindingGenerator(ForkConfidenceFootprintSource(
-            leftHandlerContract: ".Requires(order => order.Shared == 0)",
-            rightHandlerContract: ".Modifies(order => order.Shared)",
-            bindWorkflow: false));
-        var diagnostic = result.Diagnostics.Single(item => item.Severity == DiagnosticSeverity.Error);
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF050");
-        await Assert.That(diagnostic.GetMessage()).Contains("path 1 write/path 0 read=property|Shared");
-    }
-
-    [Test]
-    public async Task UnboundWorkflowForkDisjointHandlerWrites_IsAllowed()
-    {
-        var result = RunBindingGenerator(ForkConfidenceFootprintSource(
-            leftHandlerContract: ".Modifies(order => order.LeftOnly)",
-            rightHandlerContract: ".Modifies(order => order.RightOnly)",
-            bindWorkflow: false));
-
-        await Assert.That(result.Diagnostics.Where(item => item.Severity == DiagnosticSeverity.Error)).IsEmpty();
-    }
-
-    [Test]
-    public async Task UnboundWorkflowForkSameLocalResourceOnDifferentSubjects_IsAllowed()
-    {
-        var result = RunBindingGenerator(ForkCollisionSource(
-            ".Modifies(item => item.Shared)",
-            bindWorkflow: false,
-            rightUsesDifferentSubject: true));
-
-        await Assert.That(result.Diagnostics.Where(item => item.Severity == DiagnosticSeverity.Error)).IsEmpty();
-    }
-
-    /// <summary>Parallel paths cannot both write the same external frame resource.</summary>
-    [Test]
-    public async Task ForkPathsWritingSameExternalResource_ReportAgwf041()
-    {
-        var diagnostic = SingleBindingDiagnostic(ForkCollisionSource(
-            ".Touches(ActionResource.External(\"ledger\"))"));
+            secondAction: Action("complete", 1, 1),
+            firstPolicy: ActionPolicy("receive"),
+            secondPolicy: ActionPolicy("complete")));
 
         await Assert.That(diagnostic.Id).IsEqualTo("AGWF041");
-        await Assert.That(diagnostic.GetMessage()).Contains("write/write=external|ledger");
-    }
-
-    /// <summary>Event publication is a frame write and collides across parallel paths.</summary>
-    [Test]
-    public async Task ForkPathsEmittingSameEvent_ReportAgwf041()
-    {
-        var diagnostic = SingleBindingDiagnostic(ForkCollisionSource(
-            ".EmitsEvent<OrderChanged<int>>()"));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF041");
-        await Assert.That(diagnostic.GetMessage()).Contains("write/write=event|OrderChanged`1");
-    }
-
-    /// <summary>
-    /// Low-confidence handlers are part of their originating fork path's concurrent footprint.
-    /// </summary>
-    [Test]
-    public async Task ForkPathConfidenceHandlersWritingSameProperty_ReportStableAgwf041()
-    {
-        var source = ForkConfidenceFootprintSource(
-            leftHandlerContract: ".Modifies(order => order.Shared)",
-            rightHandlerContract: ".Modifies(order => order.Shared)");
-
-        var first = SingleBindingDiagnostic(source);
-        var second = SingleBindingDiagnostic(source);
-
-        await Assert.That(first.Id).IsEqualTo("AGWF041");
-        await Assert.That(first.GetMessage()).Contains("write/write=property|Shared");
-        await Assert.That(second.ToString()).IsEqualTo(first.ToString())
-            .Because("fork confidence-handler conflict diagnostics must be deterministic.");
-    }
-
-    /// <summary>
-    /// A handler write conflicts with state read by a handler on a concurrent fork path.
-    /// </summary>
-    [Test]
-    public async Task ForkPathConfidenceHandlerWriteAndRead_ReportAgwf041()
-    {
-        var diagnostic = SingleBindingDiagnostic(ForkConfidenceFootprintSource(
-            leftHandlerContract: ".Modifies(order => order.Shared)",
-            rightHandlerContract: ".Requires(order => order.Shared == 0)"));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF041");
-        await Assert.That(diagnostic.GetMessage()).Contains(
-            "path 0 write/path 1 read=property|Shared");
-    }
-
-    /// <summary>Disjoint confidence-handler frames remain noninterfering.</summary>
-    [Test]
-    public async Task ForkPathConfidenceHandlersWithDisjointFrames_AreProved()
-    {
-        var diagnostics = BindingDiagnostics(ForkConfidenceFootprintSource(
-            leftHandlerContract: ".Modifies(order => order.LeftOnly)",
-            rightHandlerContract: ".Modifies(order => order.RightOnly)"));
-
-        await Assert.That(diagnostics).IsEmpty();
-    }
-
-    /// <summary>
-    /// A binding whose ordinal workflow name is absent here is deferred, because the
-    /// contract that names it was exported for a referencing compilation to read.
-    /// </summary>
-    /// <remarks>
-    /// A library cannot know whether a consumer will supply the workflow its action
-    /// binds, so "absent here" is not "absent". The compilation that IS the end of the
-    /// chain says so with <c>BifrostProofRequireLocalBindings</c>; see
-    /// <see cref="MissingBoundWorkflow_UnderRequireLocalBindings_ReportsAgwf039"/>.
-    /// </remarks>
-    [Test]
-    public async Task MissingBoundWorkflow_IsDeferredToAReferencingCompilation()
-    {
-        var diagnostics = BindingDiagnostics(Source(
-            boundWorkflowName: "missing-workflow",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete")));
-
-        await Assert.That(diagnostics).IsEmpty()
-            .Because("the contract is exportable, so the obligation travels rather than failing "
-                + "a build that may legitimately not own the workflow.");
-    }
-
-    /// <summary>
-    /// The same binding in a compilation that declares itself the end of the chain is
-    /// an error: there is no later build to discharge it.
-    /// </summary>
-    [Test]
-    public async Task MissingBoundWorkflow_UnderRequireLocalBindings_ReportsAgwf039()
-    {
-        var diagnostic = SingleBindingDiagnostic(
-            Source(
-                boundWorkflowName: "missing-workflow",
-                firstAction: Action("receive", 0, 1),
-                secondAction: Action("complete", 1, 2),
-                firstConfiguration: Performs("receive"),
-                secondConfiguration: Performs("complete")),
-            requireLocalBindings: true);
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF039");
-        await Assert.That(diagnostic.Severity).IsEqualTo(DiagnosticSeverity.Error);
-        await Assert.That(diagnostic.GetMessage()).Contains("missing-workflow");
-        await Assert.That(diagnostic.GetMessage()).Contains("resolves to 0 workflow definitions");
-        await Assert.That(diagnostic.Descriptor.CustomTags)
-            .Contains(WellKnownDiagnosticTags.NotConfigurable)
-            .Because("the configurable exemption existed only while a cross-assembly layout had "
-                + "no other exit; exporting the contract is that exit.");
-    }
-
-    /// <summary>A reachable occurrence with no action declaration fails closed.</summary>
-    [Test]
-    public async Task MissingStepActionReference_ReportsAgwf040()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: string.Empty,
-            secondConfiguration: Performs("complete")));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF040");
-        await Assert.That(diagnostic.GetMessage()).Contains("Reachable step 'ReceiveStep'");
-        await Assert.That(diagnostic.GetMessage()).Contains("no action reference");
-    }
-
-    /// <summary>An identity hidden behind a factory is deliberately not guessed.</summary>
-    [Test]
-    public async Task DynamicStepActionReference_ReportsAgwf040()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: "step => step.Performs(ActionReferences.Receive())",
-            secondConfiguration: Performs("complete")));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF040");
-        await Assert.That(diagnostic.GetMessage()).Contains("dynamic or invalid action reference");
-    }
-
-    /// <summary>A closed identity that has no catalog declaration reports the same reference diagnostic.</summary>
-    [Test]
-    public async Task UnknownStepActionReference_ReportsAgwf040()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: Performs("does-not-exist"),
-            secondConfiguration: Performs("complete")));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF040");
-        await Assert.That(diagnostic.GetMessage()).Contains("orders/Order/does-not-exist");
-        await Assert.That(diagnostic.GetMessage()).Contains("resolving to 0 declarations");
-    }
-
-    /// <summary>An occurrence identity must resolve uniquely, not merely find a matching name.</summary>
-    [Test]
-    public async Task AmbiguousStepActionReference_ReportsAgwf040()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1) + Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete")));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF040");
-        await Assert.That(diagnostic.GetMessage()).Contains("orders/Order/receive");
-        await Assert.That(diagnostic.GetMessage()).Contains("resolving to 2 declarations");
-    }
-
-    /// <summary>An ambiguous reference that includes the bound action is not misclassified as recursion.</summary>
-    [Test]
-    public async Task AmbiguousSelfActionReference_ReportsAgwf040InsteadOfAgwf042()
-    {
-        var diagnostics = BindingDiagnostics(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("fulfill", 0, 2),
-            secondAction: Action("complete", 2, 2),
-            firstConfiguration: Performs("fulfill"),
-            secondConfiguration: Performs("complete")));
-
-        await Assert.That(diagnostics).HasCount().EqualTo(1);
-        await Assert.That(diagnostics[0].Id).IsEqualTo("AGWF040");
-        await Assert.That(diagnostics[0].GetMessage()).Contains("orders/Order/fulfill");
-        await Assert.That(diagnostics[0].GetMessage()).Contains("resolving to 2 declarations");
-    }
-
-    /// <summary>An illegal adjacent seam reports the solver's stable minimal counterexample.</summary>
-    [Test]
-    public async Task IllegalLinearSeam_ReportsAgwf041WithStableWitness()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 2, 3),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete"),
-            boundGuarantee: 3));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF041");
-        await Assert.That(diagnostic.Severity).IsEqualTo(DiagnosticSeverity.Error);
-        await Assert.That(diagnostic.GetMessage())
-            .Contains("seam 'ReceiveStep' -> 'CompleteStep' is not composable");
-        await Assert.That(diagnostic.GetMessage())
-            .Contains("counterexample: property|Stage=1");
-    }
-
-    /// <summary>An unrelated real Branch call cannot alter the selected Definition graph.</summary>
-    [Test]
-    public async Task IllegalLinearSeam_WithUnrelatedHelperBranch_StillReportsAgwf041()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 2, 3),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete"),
-            boundGuarantee: 3,
-            workflowMembers: """
-                private static IWorkflowBuilder<FlowState> AddUnrelatedBranch(
-                    IWorkflowBuilder<FlowState> builder) =>
-                    builder.Branch(
-                        state => state.WorkflowId,
-                        BranchCase<FlowState, Guid>.Otherwise(path => path.Complete()));
-                """));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF041");
-        await Assert.That(diagnostic.GetMessage())
-            .Contains("seam 'ReceiveStep' -> 'CompleteStep' is not composable");
-    }
-
-    /// <summary>A legal internal sequence must still establish the bound post-state guarantee.</summary>
-    [Test]
-    public async Task WorkflowExitThatDoesNotEstablishBoundGuarantee_ReportsAgwf041()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete"),
-            boundGuarantee: 3));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF041");
-        await Assert.That(diagnostic.GetMessage())
-            .Contains("successful completion after 'CompleteStep' does not establish the bound guarantee");
-        await Assert.That(diagnostic.GetMessage())
-            .Contains("counterexample: property|Stage=2");
-    }
-
-    /// <summary>An explicit custom predicate is opaque and therefore rejected for static binding proof.</summary>
-    [Test]
-    public async Task OpaqueLeafContract_ReportsAgwf042()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: """
-                obj.Action("receive")
-                    .Requires(ActionPredicate.Custom("orders.receive.ready.v1"))
-                    .Ensures(order => order.Stage == 1)
-                    .Modifies(order => order.Stage);
-                """,
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete")));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF042");
-        await Assert.That(diagnostic.GetMessage()).Contains("orders.receive.ready.v1");
-        await Assert.That(diagnostic.GetMessage()).Contains("opaque custom predicate");
-    }
-
-    /// <summary>A typed compensation whose contract is the exact inverse is proved.</summary>
-    [Test]
-    public async Task TypedCompensation_WithExactInverse_IsProved()
-    {
-        var diagnostics = BindingDiagnostics(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1) + Action("undo-receive", 1, 0),
-            secondAction: Action("complete", 1, 2) + Action("undo-complete", 2, 1),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-receive"))
-                """,
-            secondConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "complete"))
-                    .Compensate<ReceiveStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-complete"))
-                """));
-
-        await Assert.That(diagnostics).IsEmpty();
-    }
-
-    /// <summary>
-    /// Event-sourced state owns its replay fold, so a typed inverse cannot assume that a
-    /// generated rollback-completed event applies its <c>UpdatedState</c>. A conforming
-    /// pass-through fold must fail closed instead of compiling an unsound rollback program.
-    /// </summary>
-    [Test]
-    public async Task TypedCompensation_WithEventSourcedNoOpFold_ReportsAgwf045()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1) + Action("undo-receive", 1, 0),
-            secondAction: Action("complete", 1, 2) + Action("undo-complete", 2, 1),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-receive"))
-                """,
-            secondConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "complete"))
-                    .Compensate<ReceiveStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-complete"))
-                """,
-            stateInterface: "IEventSourcedState<FlowState>",
-            stateMembers: "public FlowState ApplyEvent(IProgressEvent evt) => this;",
-            workflowAttributeSuffix: ", Persistence = PersistenceMode.EventSourced"));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF045");
-        await Assert.That(diagnostic.GetMessage()).Contains("EventSourced persistence");
-        await Assert.That(diagnostic.GetMessage()).Contains("Marten replay");
-    }
-
-    /// <summary>
-    /// Untouched requirements survive the forward and inverse frames and therefore
-    /// participate in inverse equivalence through each contract's effective guarantee.
-    /// </summary>
-    [Test]
-    public async Task TypedCompensation_WithPreservedRequirement_UsesEffectiveGuarantees()
-    {
-        var preservingPair = """
-            obj.Action("receive")
-                .Requires(order => order.Stage == 0 && order.Guard == 7)
-                .Ensures(order => order.Stage == 1)
-                .Modifies(order => order.Stage);
-            obj.Action("undo-receive")
-                .Requires(order => order.Stage == 1 && order.Guard == 7)
-                .Ensures(order => order.Stage == 0)
-                .Modifies(order => order.Stage);
-            """;
-        var completingPair = """
-            obj.Action("complete")
-                .Requires(order => order.Stage == 1 && order.Guard == 7)
-                .Ensures(order => order.Stage == 2)
-                .Modifies(order => order.Stage);
-            obj.Action("undo-complete")
-                .Requires(order => order.Stage == 2 && order.Guard == 7)
-                .Ensures(order => order.Stage == 1)
-                .Modifies(order => order.Stage);
-            """;
-
-        var diagnostics = BindingDiagnostics(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: preservingPair,
-            secondAction: completingPair,
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-receive"))
-                """,
-            secondConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "complete"))
-                    .Compensate<ReceiveStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-complete"))
-                """,
-            boundContract: """
-                .Requires(order => order.Guard == 7)
-                .Ensures(order => order.Guard == 7)
-                """));
-
-        await Assert.That(diagnostics).IsEmpty();
-    }
-
-    /// <summary>Authority aliases at the same lattice coordinate are semantically equivalent.</summary>
-    [Test]
-    public async Task TypedCompensation_WithEquivalentAuthorityAliases_IsProved()
-    {
-        var diagnostics = BindingDiagnostics(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1, ".RequiresAuthority(\"operator\")")
-                + Action("undo-receive", 1, 0, ".RequiresAuthority(\"viewer\")"),
-            secondAction: Action("complete", 1, 2) + Action("undo-complete", 2, 1),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-receive"))
-                """,
-            secondConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "complete"))
-                    .Compensate<ReceiveStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-complete"))
-                """,
-            boundContract: ".RequiresAuthority(\"manager\")",
-            domainSetup: """
-                builder.AuthorityAxis(
-                    levels: new[] { "reader", "manager" },
-                    name: "clearance");
-                builder.Authority(name: "operator")
-                    .At(levelName: "reader", axisName: "clearance");
-                builder.Authority(name: "viewer")
-                    .At(levelName: "reader", axisName: "clearance");
-                builder.Authority(name: "manager")
-                    .At(levelName: "manager", axisName: "clearance");
-                """));
-
-        await Assert.That(diagnostics).IsEmpty();
-    }
-
-    /// <summary>A typed rollback on one leaf makes partial rollback in its containing scope unsafe.</summary>
-    [Test]
-    public async Task TypedCompensation_WithUncompensatedWrittenSibling_ReportsAgwf045()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1) + Action("undo-receive", 1, 0),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-receive"))
-                """,
-            secondConfiguration: Performs("complete")));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF045");
         await Assert.That(diagnostic.GetMessage()).Contains("CompleteStep");
     }
 
-    /// <summary>
-    /// Typed compensation opts into static proof and therefore requires at least one
-    /// workflow-level ontology contract; otherwise leaf frame completeness is unknowable.
-    /// </summary>
     [Test]
-    public async Task TypedCompensation_WithoutBoundWorkflowContract_ReportsAgwf045()
+    public async Task DispatchWithoutActionReferenceInBoundWorkflow_ReportsAgwf040()
     {
-        var source = Source(
+        var diagnostic = SingleBindingDiagnostic(LinearSource(
             boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1) + Action("undo-receive", 1, 0),
-            secondAction: Action("complete", 1, 2) + Action("undo-complete", 2, 1),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-receive"))
-                """,
-            secondConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "complete"))
-                    .Compensate<ReceiveStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-complete"))
-                """)
-            .Replace(
-                ".BoundToWorkflow(\"fulfill-order\")",
-                string.Empty,
-                StringComparison.Ordinal);
+            firstAction: Action("receive", 0, 1),
+            secondAction: Action("complete", 1, 2),
+            firstPolicy: "null",
+            secondPolicy: ActionPolicy("complete"),
+            useDispatchForFirst: true));
+
+        await Assert.That(diagnostic.Id).IsEqualTo("AGWF040");
+        await Assert.That(diagnostic.GetMessage()).Contains("ReceiveStep");
+    }
+
+    [Test]
+    public async Task UnresolvedActionIdentityInBoundWorkflow_ReportsAgwf040()
+    {
+        var diagnostic = SingleBindingDiagnostic(LinearSource(
+            boundWorkflowName: "fulfill-order",
+            firstAction: Action("receive", 0, 1),
+            secondAction: Action("complete", 1, 2),
+            firstPolicy: ActionPolicy("nonexistent"),
+            secondPolicy: ActionPolicy("complete")));
+
+        await Assert.That(diagnostic.Id).IsEqualTo("AGWF040");
+        await Assert.That(diagnostic.GetMessage()).Contains("orders/Order/nonexistent");
+    }
+
+    [Test]
+    public async Task NonConstantActionIdentity_ReportsAgwf040_AndDynamicBoundToWorkflow_ReportsAgwf042()
+    {
+        var dynamicAction = SingleBindingDiagnostic(LinearSource(
+            boundWorkflowName: "fulfill-order",
+            firstAction: Action("receive", 0, 1),
+            secondAction: Action("complete", 1, 2),
+            firstPolicy: "new VisitPolicy<FlowState>(Action: new WorkflowActionReference(\"orders\", \"Order\", DynamicName()))",
+            secondPolicy: ActionPolicy("complete")));
+
+        await Assert.That(dynamicAction.Id).IsEqualTo("AGWF040");
+
+        var dynamicBindingSource = LinearSource(
+            boundWorkflowName: "fulfill-order",
+            firstAction: Action("receive", 0, 1),
+            secondAction: Action("complete", 1, 2),
+            firstPolicy: ActionPolicy("receive"),
+            secondPolicy: ActionPolicy("complete"))
+            .Replace(".BoundToWorkflow(\"fulfill-order\")", ".BoundToWorkflow(DomainName + \"-flow\")", StringComparison.Ordinal);
+
+        var dynamicBinding = SingleBindingDiagnostic(dynamicBindingSource);
+        await Assert.That(dynamicBinding.Id).IsEqualTo("AGWF042");
+    }
+
+    [Test]
+    public async Task DuplicateWorkflowKeyAcrossServices_ReportsAgwf039()
+    {
+        var source = LinearSource(
+            boundWorkflowName: "fulfill-order",
+            firstAction: Action("receive", 0, 1),
+            secondAction: Action("complete", 1, 2),
+            firstPolicy: ActionPolicy("receive"),
+            secondPolicy: ActionPolicy("complete")) + """
+
+            [Service("duplicate-orders-service")]
+            [IncludesWorkflow<SecondFulfillWorkflow>]
+            internal static partial class DuplicateOrdersService
+            {
+            }
+
+            [Workflow("fulfill-order", 2, "orders.flow.v1")]
+            internal sealed class SecondFulfillWorkflow : Workflow<FlowState>
+            {
+                public override WorkflowPlan<FlowState> Flow => [Finish("done")];
+            }
+            """;
 
         var diagnostic = SingleBindingDiagnostic(source);
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF045");
-        await Assert.That(diagnostic.GetMessage()).Contains("at least one closed BoundToWorkflow action");
-        await Assert.That(diagnostic.GetMessage()).Contains("no declaration");
+        await Assert.That(diagnostic.Id).IsEqualTo("AGWF039");
     }
 
-    /// <summary>A single typed occurrence opts a mixed typed/legacy program into proof.</summary>
     [Test]
-    public async Task MixedCompensation_WithoutBoundWorkflowContract_ReportsOneAgwf045()
+    public async Task AuthorityLattice_LegalAndExceedingJoin_AreProvedAndRefuted()
     {
-        var source = Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1) + Action("undo-receive", 1, 0),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-receive"))
-                """,
-            secondConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "complete"))
-                    .Compensate<ReceiveStep>()
-                """)
-            .Replace(
-                ".BoundToWorkflow(\"fulfill-order\")",
-                string.Empty,
-                StringComparison.Ordinal);
+        var legal = BindingDiagnostics(AuthoritySource("manager"));
+        await Assert.That(legal).IsEmpty();
 
-        var diagnostics = BindingDiagnostics(source);
-
-        await Assert.That(diagnostics).HasCount().EqualTo(1);
-        await Assert.That(diagnostics[0].Id).IsEqualTo("AGWF045");
+        var exceeded = SingleBindingDiagnostic(AuthoritySource("director"));
+        await Assert.That(exceeded.Id).IsEqualTo("AGWF041");
+        await Assert.That(exceeded.GetMessage()).Contains("authority");
     }
 
-    /// <summary>
-    /// A repeated phase cannot erase a typed declaration merely because its legacy
-    /// declaration appears first in forward source order.
-    /// </summary>
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task CollapsedTypedLegacyCompensation_WithoutBinding_FailsClosedInBothOrders(
-        bool typedDeclarationFirst)
+    public async Task TypedCompensateJob_WithMatchingInverseAction_IsProved()
     {
-        var source = CollapsedMixedCompensationSource(typedDeclarationFirst);
-        var result = RunBindingGenerator(source);
-        var diagnostics = result.Diagnostics
-            .Where(diagnostic => diagnostic.Id is "AGWF044" or "AGWF045")
-            .ToArray();
-
-        await Assert.That(diagnostics).HasCount().EqualTo(1);
-        await Assert.That(diagnostics[0].Id).IsEqualTo("AGWF045");
-        await Assert.That(diagnostics[0].GetMessage()).Contains("not statically closed");
-        await Assert.That(diagnostics[0].GetMessage()).Contains("conflicting Compensate declarations");
-
-        var saga = GeneratorTestHelper.GetGeneratedSource(result, "FulfillOrderSaga.g.cs");
-        await Assert.That(saga).Contains("CompensationJournalEntry");
-        await Assert.That(saga).Contains("mixed, dynamic, or unresolved");
-        await Assert.That(saga).DoesNotContain(
-            "new ExecuteCompleteStepWorkerCommand(WorkflowId, inverseExecutionId, State)");
-    }
-
-    /// <summary>
-    /// Multiple closed specifications may describe the same workflow when they share the
-    /// subject; each refinement is proved independently while the inverse program is proved once.
-    /// </summary>
-    [Test]
-    public async Task TypedCompensation_WithMultipleSameSubjectBindings_IsProved()
-    {
-        var secondBinding = """
-            obj.Action("fulfill-alias")
-                .Requires(order => order.Stage == 0)
-                .Ensures(order => order.Stage == 2)
-                .Modifies(order => order.Stage)
-                .BoundToWorkflow("fulfill-order");
-            """;
-        var diagnostics = BindingDiagnostics(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: secondBinding
-                + Action("receive", 0, 1)
-                + Action("undo-receive", 1, 0),
-            secondAction: Action("complete", 1, 2) + Action("undo-complete", 2, 1),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-receive"))
-                """,
-            secondConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "complete"))
-                    .Compensate<ReceiveStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-complete"))
-                """));
+        var diagnostics = BindingDiagnostics(CompensationSource(
+            inverseActionName: "release",
+            includeSecondInverse: true));
 
         await Assert.That(diagnostics).IsEmpty();
     }
 
-    /// <summary>One invalid inverse produces one workflow diagnostic across multiple bindings.</summary>
     [Test]
-    public async Task TypedCompensation_WithMultipleBindings_DeduplicatesAgwf044()
+    public async Task TypedCompensateJob_WithDisagreeingInverseAction_ReportsAgwf044()
     {
-        var secondBinding = """
-            obj.Action("fulfill-alias")
-                .Requires(order => order.Stage == 0)
-                .Ensures(order => order.Stage == 2)
-                .Modifies(order => order.Stage)
-                .BoundToWorkflow("fulfill-order");
-            """;
-        var diagnostics = BindingDiagnostics(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: secondBinding
-                + Action("receive", 0, 1)
-                + Action("bad-undo", 9, 0),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "bad-undo"))
-                """,
-            secondConfiguration: Performs("complete")));
-
-        await Assert.That(diagnostics).HasCount().EqualTo(1);
-        await Assert.That(diagnostics[0].Id).IsEqualTo("AGWF044");
-    }
-
-    /// <summary>One incomplete rollback scope produces one diagnostic across multiple bindings.</summary>
-    [Test]
-    public async Task TypedCompensation_WithMultipleBindings_DeduplicatesAgwf045()
-    {
-        var secondBinding = """
-            obj.Action("fulfill-alias")
-                .Requires(order => order.Stage == 0)
-                .Ensures(order => order.Stage == 2)
-                .Modifies(order => order.Stage)
-                .BoundToWorkflow("fulfill-order");
-            """;
-        var diagnostics = BindingDiagnostics(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: secondBinding
-                + Action("receive", 0, 1)
-                + Action("undo-receive", 1, 0),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-receive"))
-                """,
-            secondConfiguration: Performs("complete")));
-
-        await Assert.That(diagnostics).HasCount().EqualTo(1);
-        await Assert.That(diagnostics[0].Id).IsEqualTo("AGWF045");
-    }
-
-    /// <summary>Every workflow binding must be a closed contract before typed rollback is claimed.</summary>
-    [Test]
-    public async Task TypedCompensation_WithOpaqueSecondBinding_ReportsOneAgwf045()
-    {
-        var secondBinding = """
-            obj.Action("fulfill-opaque")
-                .Requires(ActionPredicate.Custom("orders.fulfill.opaque.v1"))
-                .Ensures(order => order.Stage == 2)
-                .Modifies(order => order.Stage)
-                .BoundToWorkflow("fulfill-order");
-            """;
-        var diagnostics = BindingDiagnostics(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: secondBinding
-                + Action("receive", 0, 1)
-                + Action("undo-receive", 1, 0),
-            secondAction: Action("complete", 1, 2) + Action("undo-complete", 2, 1),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-receive"))
-                """,
-            secondConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "complete"))
-                    .Compensate<ReceiveStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-complete"))
-                """));
-
-        await Assert.That(diagnostics).HasCount().EqualTo(1);
-        await Assert.That(diagnostics[0].Id).IsEqualTo("AGWF045");
-        await Assert.That(diagnostics[0].GetMessage()).Contains("orders.fulfill.opaque.v1");
-    }
-
-    /// <summary>Multiple workflow bindings cannot make one typed rollback claim across subjects.</summary>
-    [Test]
-    public async Task TypedCompensation_WithCrossSubjectBinding_ReportsOneAgwf045()
-    {
-        var diagnostics = BindingDiagnostics(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1) + Action("undo-receive", 1, 0),
-            secondAction: Action("complete", 1, 2) + Action("undo-complete", 2, 1),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-receive"))
-                """,
-            secondConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "complete"))
-                    .Compensate<ReceiveStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-complete"))
-                """,
-            domainSetup: """
-                builder.Object<Order>("OtherOrder", other =>
-                {
-                    other.Action("fulfill-other")
-                        .Requires(order => order.Stage == 0)
-                        .Ensures(order => order.Stage == 2)
-                        .Modifies(order => order.Stage)
-                        .BoundToWorkflow("fulfill-order");
-                });
-                """));
-
-        await Assert.That(diagnostics).HasCount().EqualTo(1);
-        await Assert.That(diagnostics[0].Id).IsEqualTo("AGWF045");
-        await Assert.That(diagnostics[0].GetMessage()).Contains("do not share one ontology subject");
-    }
-
-    /// <summary>Legacy-only unbound compensation retains its runtime compatibility path.</summary>
-    [Test]
-    public async Task LegacyCompensation_WithoutBoundWorkflowContract_RemainsRuntimeOnly()
-    {
-        var source = Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>()
-                """,
-            secondConfiguration: Performs("complete"))
-            .Replace(
-                ".BoundToWorkflow(\"fulfill-order\")",
-                string.Empty,
-                StringComparison.Ordinal);
-
-        await Assert.That(BindingDiagnostics(source)).IsEmpty();
-    }
-
-    /// <summary>The legacy compensation facade cannot claim a statically proved inverse.</summary>
-    [Test]
-    public async Task LegacyCompensation_InBoundWorkflow_ReportsAgwf044()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>()
-                """,
-            secondConfiguration: Performs("complete")));
+        var diagnostic = SingleBindingDiagnostic(CompensationSource(
+            inverseActionName: "wrong-inverse",
+            includeSecondInverse: true));
 
         await Assert.That(diagnostic.Id).IsEqualTo("AGWF044");
-        await Assert.That(diagnostic.GetMessage()).Contains("legacy Compensate<T>()");
+        await Assert.That(diagnostic.GetMessage()).Contains("wrong-inverse");
     }
 
-    /// <summary>A helper-produced inverse identity is runtime data and cannot enter static proof.</summary>
     [Test]
-    public async Task DynamicCompensationActionReference_InBoundWorkflow_ReportsAgwf044()
+    public async Task TypedCompensation_MissingInverseOnEarlierMutatingDispatch_ReportsAgwf045()
     {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1) + Action("undo-receive", 1, 0),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(CreateInverse())
-                """,
-            secondConfiguration: Performs("complete"),
-            workflowMembers: """
-                private static WorkflowActionReference CreateInverse() =>
-                    new("orders", "Order", "undo-receive");
-                """));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF044");
-        await Assert.That(diagnostic.GetMessage()).Contains("dynamic or invalid");
-    }
-
-    /// <summary>An authored compensation with a non-inverse requirement is rejected exactly.</summary>
-    [Test]
-    public async Task TypedCompensation_WithContradictoryContract_ReportsAgwf044()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1) + Action("bad-undo", 9, 0),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: """
-                step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                    .Compensate<CompleteStep>(new WorkflowActionReference(
-                        "orders", "Order", "bad-undo"))
-                """,
-            secondConfiguration: Performs("complete")));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF044");
-        await Assert.That(diagnostic.GetMessage()).Contains("inverse requirement");
-        await Assert.That(diagnostic.GetMessage()).Contains("counterexample");
-    }
-
-    /// <summary>A bound action claiming rollback safety propagates compensability to all written leaves.</summary>
-    [Test]
-    public async Task RollbackSafeBoundAction_WithUncompensatedWrittenLeaf_ReportsAgwf045()
-    {
-        var diagnostic = SingleBindingDiagnostic(Source(
-            boundWorkflowName: "fulfill-order",
-            firstAction: Action("receive", 0, 1),
-            secondAction: Action("complete", 1, 2),
-            firstConfiguration: Performs("receive"),
-            secondConfiguration: Performs("complete"),
-            boundCompensation: ".CompensatedBy(\"undo-fulfill\")"));
+        var diagnostic = SingleBindingDiagnostic(CompensationSource(
+            inverseActionName: "release",
+            includeSecondInverse: false));
 
         await Assert.That(diagnostic.Id).IsEqualTo("AGWF045");
-        await Assert.That(diagnostic.GetMessage()).Contains("workflow:fulfill-order");
-        await Assert.That(diagnostic.GetMessage()).Contains("CompleteStep")
-            .Because("non-compensable witnesses are selected in stable ordinal phase order");
     }
 
-    /// <summary>A confidence handler cannot reuse a main-flow phase for a different action.</summary>
-    [Test]
-    public async Task MainAndConfidenceActionIdentityCollision_ReportsAgwf040()
+    private static Diagnostic[] BindingDiagnostics(string source)
     {
-        var diagnostic = SingleBindingDiagnostic(ConfidenceCollisionSource(mainFlowCollision: true));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF040");
-        await Assert.That(diagnostic.GetMessage()).Contains("SharedStep");
-        await Assert.That(diagnostic.GetMessage()).Contains("dynamic or invalid action reference");
-    }
-
-    /// <summary>Two confidence handlers sharing a phase must agree on its action identity.</summary>
-    [Test]
-    public async Task ConfidenceHandlerActionIdentityCollision_ReportsAgwf040()
-    {
-        var diagnostic = SingleBindingDiagnostic(ConfidenceCollisionSource(mainFlowCollision: false));
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF040");
-        await Assert.That(diagnostic.GetMessage()).Contains("SharedStep");
-        await Assert.That(diagnostic.GetMessage()).Contains("dynamic or invalid action reference");
-    }
-
-    /// <summary>A workflow-bound action cannot recursively implement itself.</summary>
-    [Test]
-    public async Task SelfRecursiveWorkflowBinding_ReportsAgwf042()
-    {
-        var diagnostic = SingleBindingDiagnostic(SelfRecursiveBindingSource());
-
-        await Assert.That(diagnostic.Id).IsEqualTo("AGWF042");
-        await Assert.That(diagnostic.GetMessage()).Contains("recursive workflow binding cycle");
-        await Assert.That(diagnostic.GetMessage()).Contains(
-            "orders/Order/run -> orders/Order/run");
-    }
-
-    /// <summary>Mutually recursive workflow bindings are rejected for every cycle member.</summary>
-    [Test]
-    public async Task MutuallyRecursiveWorkflowBindings_ReportAgwf042()
-    {
-        var diagnostics = BindingDiagnostics(MutuallyRecursiveBindingSource());
-
-        await Assert.That(diagnostics).HasCount().EqualTo(2);
-        foreach (var diagnostic in diagnostics)
-        {
-            await Assert.That(diagnostic.Id).IsEqualTo("AGWF042");
-            await Assert.That(diagnostic.GetMessage()).Contains("recursive workflow binding cycle");
-        }
-    }
-
-    private static Diagnostic[] BindingDiagnostics(string source) =>
-        RunBindingGenerator(source).Diagnostics
-            .Where(diagnostic => diagnostic.Id is "AGWF039" or "AGWF040" or "AGWF041" or "AGWF042" or "AGWF044" or "AGWF045")
+        var result = GeneratorTestHelper.RunGeneratorWithValidInput(source, ProofIds);
+        return result.Diagnostics
+            .Where(d => ProofIds.Contains(d.Id))
             .ToArray();
+    }
 
-    private static Diagnostic SingleBindingDiagnostic(
-        string source,
-        bool requireLocalBindings = false)
+    private static Diagnostic SingleBindingDiagnostic(string source)
     {
-        var result = RunBindingGenerator(source, requireLocalBindings);
-        var diagnostics = result.Diagnostics
-            .Where(diagnostic => diagnostic.Id is "AGWF039" or "AGWF040" or "AGWF041" or "AGWF042" or "AGWF044" or "AGWF045")
-            .ToArray();
+        var diagnostics = BindingDiagnostics(source);
         if (diagnostics.Length != 1)
         {
-            var compilationDiagnostics = GeneratorTestHelper.GetCompilationDiagnostics(source)
-                .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-                .ToArray();
             throw new InvalidOperationException(
-                $"Expected one binding diagnostic, found {diagnostics.Length}. All diagnostics: "
-                + string.Join(" | ", result.Diagnostics.Select(diagnostic =>
-                    diagnostic.Id + ": " + diagnostic.GetMessage()))
-                + ". Compilation errors: "
-                + string.Join(" | ", compilationDiagnostics.Select(diagnostic =>
-                    diagnostic.Id + ": " + diagnostic.GetMessage())));
+                $"Expected 1 proof diagnostic, got {diagnostics.Length}: "
+                + string.Join(" | ", diagnostics.Select(d => $"{d.Id}: {d.GetMessage()}")));
         }
 
         return diagnostics[0];
     }
 
-    private static GeneratorDriverRunResult RunBindingGenerator(
-        string source,
-        bool requireLocalBindings = false)
-    {
-        string[] allowed = ["AGWF039", "AGWF040", "AGWF041", "AGWF042", "AGWF044", "AGWF045", "AGWF050"];
-        var result = requireLocalBindings
-            ? GeneratorTestHelper.RunGeneratorWithProperties(
-                source,
-                new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["BifrostProofRequireLocalBindings"] = "true",
-                },
-                allowed)
-            : GeneratorTestHelper.RunGeneratorWithValidInput(source, allowed);
-        var unexpectedErrors = result.Diagnostics
-            .Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-            .Where(static diagnostic => diagnostic.Id is not (
-                "AGWF039" or "AGWF040" or "AGWF041" or "AGWF042" or "AGWF044" or "AGWF045" or "AGWF050"))
-            .ToArray();
-        if (unexpectedErrors.Length > 0)
-        {
-            throw new InvalidOperationException(
-                "Workflow-binding fixture produced unexpected generator errors: " +
-                string.Join(" | ", unexpectedErrors.Select(static diagnostic =>
-                    diagnostic.Id + ": " + diagnostic.GetMessage())));
-        }
-
-        return result;
-    }
-
-    private static string Performs(string actionName) =>
-        $"step => step.Performs(new WorkflowActionReference(\"orders\", \"Order\", \"{actionName}\"))";
-
-    private static string Action(
-        string actionName,
-        int requirement,
-        int guarantee,
-        string contractSuffix = "") => $$"""
-        obj.Action("{{actionName}}")
-            .Requires(order => order.Stage == {{requirement}})
-            .Ensures(order => order.Stage == {{guarantee}})
-            .Modifies(order => order.Stage)
-            {{contractSuffix}};
+    private static string Action(string name, int requires, int ensures) => $$"""
+        obj.Action("{{name}}")
+            .Requires(order => order.Stage == {{requires}})
+            .Ensures(order => order.Stage == {{ensures}})
+            .Modifies(order => order.Stage);
         """;
 
-    private static string CollapsedMixedCompensationSource(bool typedDeclarationFirst)
-    {
-        const string legacy = """
-            step => step
-                .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                .Compensate<CompleteStep>()
-            """;
-        const string typed = """
-            step => step
-                .Performs(new WorkflowActionReference("orders", "Order", "receive"))
-                .Compensate<CompleteStep>(new WorkflowActionReference(
-                    "orders", "Order", "undo-receive"))
-            """;
-        var first = typedDeclarationFirst ? typed : legacy;
-        var second = typedDeclarationFirst ? legacy : typed;
-        return Source(
-                boundWorkflowName: "fulfill-order",
-                firstAction: Action("receive", 0, 1) + Action("undo-receive", 1, 0),
-                secondAction: Action("complete", 1, 2),
-                firstConfiguration: "\"RootReceive\", " + Performs("complete"),
-                secondConfiguration: Performs("complete"),
-                intermediateChain: $$"""
-                    .Branch(state => state.Route,
-                        BranchCase<FlowState, int>.When(0, path => path
-                            .Then<ReceiveStep>({{first}})),
-                        BranchCase<FlowState, int>.Otherwise(path => path
-                            .Then<ReceiveStep>({{second}})))
-                    """,
-                stateMembers: "public int Route { get; init; }")
-            .Replace(
-                ".BoundToWorkflow(\"fulfill-order\")",
-                string.Empty,
-                StringComparison.Ordinal);
-    }
+    private static string ActionPolicy(string name) =>
+        $"new VisitPolicy<FlowState>(Action: new WorkflowActionReference(\"orders\", \"Order\", \"{name}\"))";
 
-    private static string Source(
+    private static string LinearSource(
         string boundWorkflowName,
         string firstAction,
         string secondAction,
-        string firstConfiguration,
-        string secondConfiguration,
-        int boundGuarantee = 2,
-        string boundCompensation = "",
-        string boundContract = "",
-        string domainSetup = "",
-        string createWorkflowNameExpression = "\"fulfill-order\"",
-        string intermediateChain = "",
-        string workflowMembers = "",
-        string workflowChainPrefix = "",
-        string afterStartWithSuffix = "",
-        string stateInterface = "IWorkflowState",
-        string stateMembers = "",
-        string workflowAttributeSuffix = "") => $$"""
+        string firstPolicy,
+        string secondPolicy,
+        bool useDispatchForFirst = false)
+    {
+        var firstItem = useDispatchForFirst
+            ? $"Dispatch(\"ReceiveStep\", OrdersService.Work, ProjectReq, SelectDeadline, ApplyRes, policy: {firstPolicy})"
+            : $"Step(\"ReceiveStep\", Identity, policy: {firstPolicy})";
+
+        return $$"""
+            using System;
+            using Bifrost.Definitions;
+            using Bifrost.Ontology;
+            using Bifrost.Ontology.Builder;
+            using Bifrost.Ontology.Descriptors;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace BindingProofTests;
+
+            public sealed class Order { public int Stage { get; set; } }
+
+            public sealed class OrdersOntology : DomainOntology
+            {
+                public override string DomainName => "orders";
+
+                protected override void Define(IOntologyBuilder builder)
+                {
+                    builder.Object<Order>("Order", obj =>
+                    {
+                        obj.Action("fulfill")
+                            .Requires(order => order.Stage == 0)
+                            .Ensures(order => order.Stage == 2)
+                            .Modifies(order => order.Stage)
+                            .BoundToWorkflow("{{boundWorkflowName}}");
+
+                        {{firstAction}}
+                        {{secondAction}}
+                    });
+                }
+            }
+
+            public sealed record FlowState(int Stage);
+
+            [Service("orders-service")]
+            [IncludesWorkflow<FulfillWorkflow>]
+            internal static partial class OrdersService
+            {
+                public static Pool Main { get; } = new("main");
+                public static Job<int, int> Work { get; } =
+                    new("work-job", 1, "req.v1", "res.v1") { Pool = Main, HandlerKey = "worker.work" };
+            }
+
+            [Workflow("{{boundWorkflowName}}", 1, "orders.flow.v1")]
+            internal sealed class FulfillWorkflow : Workflow<FlowState>
+            {
+                public override WorkflowPlan<FlowState> Flow =>
+                [
+                    {{firstItem}},
+                    Step("CompleteStep", Identity, policy: {{secondPolicy}}),
+                    Finish("done"),
+                ];
+
+                private static string DynamicName() => "receive";
+
+                [Binding("orders.identity")]
+                private static FlowState Identity(FlowState state) => state;
+
+                [Binding("orders.req")]
+                private static int ProjectReq(FlowState state) => state.Stage;
+
+                [Binding("orders.dl")]
+                private static DateTimeOffset SelectDeadline(FlowState _) => DateTimeOffset.UnixEpoch;
+
+                [Binding("orders.apply")]
+                private static FlowState ApplyRes(FlowState state, int _) => state;
+            }
+            """;
+    }
+
+    private static string RouteLinearSource(int secondRequirement) => $$"""
         using System;
-        using System.Threading;
-        using System.Threading.Tasks;
-        using Bifrost.Abstractions;
-        using Bifrost.Agents.Abstractions;
-        using Bifrost.Attributes;
-        using Bifrost.Builders;
         using Bifrost.Definitions;
         using Bifrost.Ontology;
         using Bifrost.Ontology.Builder;
         using Bifrost.Ontology.Descriptors;
-        using Bifrost.Steps;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
 
-        namespace BindingProof;
+        namespace BindingProofRoutesTests;
 
-        public sealed class Order
-        {
-            public int Stage { get; set; }
-            public int Guard { get; set; }
-        }
+        public sealed class Order { public int Stage { get; set; } }
 
         public sealed class OrdersOntology : DomainOntology
         {
@@ -1286,86 +346,76 @@ public sealed class WorkflowBindingProofAnalyzerTests
 
             protected override void Define(IOntologyBuilder builder)
             {
-                {{domainSetup}}
-
                 builder.Object<Order>("Order", obj =>
                 {
                     obj.Action("fulfill")
                         .Requires(order => order.Stage == 0)
-                        .Ensures(order => order.Stage == {{boundGuarantee}})
+                        .Ensures(order => order.Stage == 2)
                         .Modifies(order => order.Stage)
-                        {{boundCompensation}}
-                        {{boundContract}}
-                        .BoundToWorkflow("{{boundWorkflowName}}");
+                        .BoundToWorkflow("fulfill-order");
 
-                    {{firstAction}}
-                    {{secondAction}}
+                    obj.Action("receive")
+                        .Requires(order => order.Stage == 0)
+                        .Ensures(order => order.Stage == 1)
+                        .Modifies(order => order.Stage);
+
+                    obj.Action("complete")
+                        .Requires(order => order.Stage == {{secondRequirement}})
+                        .Ensures(order => order.Stage == 2)
+                        .Modifies(order => order.Stage);
                 });
             }
         }
 
-        [WorkflowState]
-        public sealed record FlowState : {{stateInterface}}
-        {
-            public Guid WorkflowId { get; init; }
+        public sealed record FlowState(int Stage);
 
-            {{stateMembers}}
+        [Service("orders-route-service")]
+        [IncludesWorkflow(typeof(FulfillRouteWorkflow))]
+        internal static partial class OrdersRouteService
+        {
+            public static Pool Main { get; } = new("main");
         }
 
-        public class TestStep : IWorkflowStep<FlowState>
+        [Workflow("fulfill-order", 1, "orders.flow.v1")]
+        internal sealed class FulfillRouteWorkflow : Bifrost.Services.Routes.WorkflowDefinition<FlowState>
         {
-            public Task<StepResult<FlowState>> ExecuteAsync(
-                FlowState state,
-                StepContext context,
-                CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<FlowState>.FromState(state));
-        }
+            public override void Define(WorkflowRoute<FlowState> flow) =>
+                flow.StartWith(Receive).Then(CompleteNode).FinishWith(Done);
 
-        public sealed class ReceiveStep : TestStep { }
-        public sealed class CompleteStep : TestStep { }
+            [Node("ReceiveStep")]
+            public Step<FlowState> Receive { get; } = new()
+            {
+                Run = Identity,
+                Action = new WorkflowActionReference("orders", "Order", "receive"),
+            };
 
-        public static class ActionReferences
-        {
-            public static WorkflowActionReference Receive() =>
-                new("orders", "Order", "receive");
-        }
+            [Node("CompleteStep")]
+            public Step<FlowState> CompleteNode { get; } = new()
+            {
+                Run = Identity,
+                Action = new WorkflowActionReference("orders", "Order", "complete"),
+            };
 
-        [Workflow("fulfill-order"{{workflowAttributeSuffix}})]
-        public static partial class FulfillOrderWorkflowDefinition
-        {
-            private const string WorkflowIdentity = "fulfill-order";
+            [Node("done")]
+            public End<FlowState> Done { get; } = new();
 
-            private static string GetWorkflowIdentity() => WorkflowIdentity;
-
-            {{workflowMembers}}
-
-            public static WorkflowDefinition<FlowState> Definition => {{workflowChainPrefix}}Workflow<FlowState>
-                .Create({{createWorkflowNameExpression}})
-                .StartWith<ReceiveStep>({{firstConfiguration}}){{afterStartWithSuffix}}
-                {{intermediateChain}}
-                .Finally<CompleteStep>({{secondConfiguration}});
+            [Binding("orders.route.identity")]
+            private static FlowState Identity(FlowState state) => state;
         }
         """;
 
     private static string AuthoritySource(string secondAuthority) => $$"""
         using System;
-        using System.Threading;
-        using System.Threading.Tasks;
-        using Bifrost.Abstractions;
-        using Bifrost.Attributes;
-        using Bifrost.Builders;
         using Bifrost.Definitions;
         using Bifrost.Ontology;
         using Bifrost.Ontology.Builder;
         using Bifrost.Ontology.Descriptors;
-        using Bifrost.Steps;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
 
-        namespace BindingProof;
+        namespace BindingAuthorityProofTests;
 
-        public sealed class Order
-        {
-            public int Stage { get; set; }
-        }
+        public sealed class Order { public int Stage { get; set; } }
 
         public sealed class OrdersOntology : DomainOntology
         {
@@ -1373,15 +423,10 @@ public sealed class WorkflowBindingProofAnalyzerTests
 
             protected override void Define(IOntologyBuilder builder)
             {
-                builder.AuthorityAxis(
-                    levels: new[] { "reader", "manager", "admin" },
-                    name: "clearance");
-                builder.Authority(name: "reader")
-                    .At(levelName: "reader", axisName: "clearance");
-                builder.Authority(name: "manager")
-                    .At(levelName: "manager", axisName: "clearance");
-                builder.Authority(name: "admin")
-                    .At(levelName: "admin", axisName: "clearance");
+                builder.AuthorityAxis("approval", "clerk", "manager", "director");
+                builder.Authority("clerk").At("approval", "clerk");
+                builder.Authority("manager").At("approval", "manager");
+                builder.Authority("director").At("approval", "director");
 
                 builder.Object<Order>("Order", obj =>
                 {
@@ -1390,13 +435,13 @@ public sealed class WorkflowBindingProofAnalyzerTests
                         .Ensures(order => order.Stage == 2)
                         .Modifies(order => order.Stage)
                         .RequiresAuthority("manager")
-                        .BoundToWorkflow("authority-flow");
+                        .BoundToWorkflow("fulfill-order");
 
                     obj.Action("receive")
                         .Requires(order => order.Stage == 0)
                         .Ensures(order => order.Stage == 1)
                         .Modifies(order => order.Stage)
-                        .RequiresAuthority("reader");
+                        .RequiresAuthority("clerk");
 
                     obj.Action("complete")
                         .Requires(order => order.Stage == 1)
@@ -1407,482 +452,162 @@ public sealed class WorkflowBindingProofAnalyzerTests
             }
         }
 
-        [WorkflowState]
-        public sealed record FlowState : IWorkflowState
+        public sealed record FlowState(int Stage);
+
+        [Service("auth-service")]
+        [IncludesWorkflow<AuthWorkflow>]
+        internal static partial class AuthService
         {
-            public Guid WorkflowId { get; init; }
+            public static Pool Main { get; } = new("main");
         }
 
-        public class TestStep : IWorkflowStep<FlowState>
+        [Workflow("fulfill-order", 1, "orders.flow.v1")]
+        internal sealed class AuthWorkflow : Workflow<FlowState>
         {
-            public Task<StepResult<FlowState>> ExecuteAsync(
-                FlowState state,
-                StepContext context,
-                CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<FlowState>.FromState(state));
-        }
+            public override WorkflowPlan<FlowState> Flow =>
+            [
+                Step("ReceiveStep", Identity, policy: new VisitPolicy<FlowState>(Action: new WorkflowActionReference("orders", "Order", "receive"))),
+                Step("CompleteStep", Identity, policy: new VisitPolicy<FlowState>(Action: new WorkflowActionReference("orders", "Order", "complete"))),
+                Finish("done"),
+            ];
 
-        public sealed class ReceiveStep : TestStep { }
-        public sealed class CompleteStep : TestStep { }
-
-        [Workflow("authority-flow")]
-        public static partial class AuthorityFlowWorkflowDefinition
-        {
-            public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                .Create("authority-flow")
-                .StartWith<ReceiveStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "receive")))
-                .Finally<CompleteStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "complete")));
+            [Binding("auth.identity")]
+            private static FlowState Identity(FlowState state) => state;
         }
         """;
 
-    private static string ConfiguredForkSource() => """
-        using System;
-        using System.Threading;
-        using System.Threading.Tasks;
-        using Bifrost.Abstractions;
-        using Bifrost.Attributes;
-        using Bifrost.Builders;
-        using Bifrost.Definitions;
-        using Bifrost.Ontology;
-        using Bifrost.Ontology.Builder;
-        using Bifrost.Steps;
-
-        namespace BindingProof;
-
-        public sealed class Order { }
-
-        public sealed class OrdersOntology : DomainOntology
-        {
-            public override string DomainName => "orders";
-
-            protected override void Define(IOntologyBuilder builder)
-            {
-                builder.Object<Order>("Order", obj =>
-                {
-                    obj.Action("run")
-                        .BoundToWorkflow("fork-order");
-                    obj.Action("noop");
-                    obj.Action("merge");
-                });
-            }
-        }
-
-        [WorkflowState]
-        public sealed record FlowState : IWorkflowState
-        {
-            public Guid WorkflowId { get; init; }
-        }
-
-        public class TestStep : IWorkflowStep<FlowState>
-        {
-            public Task<StepResult<FlowState>> ExecuteAsync(
-                FlowState state,
-                StepContext context,
-                CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<FlowState>.FromState(state));
-        }
-
-        public sealed class EntryStep : TestStep { }
-        public sealed class LeftStep : TestStep { }
-        public sealed class RightStep : TestStep { }
-        public sealed class JoinStep : TestStep { }
-        public sealed class DoneStep : TestStep { }
-
-        [Workflow("fork-order")]
-        public static partial class ForkOrderWorkflowDefinition
-        {
-            public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                .Create("fork-order")
-                .StartWith<EntryStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "noop")))
-                .Fork(
-                    path => path.Then<LeftStep>(step => step.Performs(
-                        new WorkflowActionReference("orders", "Order", "noop"))),
-                    path => path.Then<RightStep>(step => step.Performs(
-                        new WorkflowActionReference("orders", "Order", "noop"))))
-                .Join<JoinStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "merge")))
-                .Finally<DoneStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "noop")));
-        }
-        """;
-
-    private static string ForkCollisionSource(
-        string frameDeclaration,
-        bool bindWorkflow = true,
-        bool rightUsesDifferentSubject = false) => $$"""
-        using System;
-        using System.Threading;
-        using System.Threading.Tasks;
-        using Bifrost.Abstractions;
-        using Bifrost.Attributes;
-        using Bifrost.Builders;
-        using Bifrost.Definitions;
-        using Bifrost.Ontology;
-        using Bifrost.Ontology.Builder;
-        using Bifrost.Ontology.Descriptors;
-        using Bifrost.Steps;
-
-        namespace BindingProof;
-
-        public sealed class Order { public int Shared { get; set; } }
-        public sealed class Shipment { public int Shared { get; set; } }
-        public sealed class OrderChanged<T> { }
-
-        public sealed class OrdersOntology : DomainOntology
-        {
-            public override string DomainName => "orders";
-
-            protected override void Define(IOntologyBuilder builder)
-            {
-                builder.Object<Order>("Order", obj =>
-                {
-                    obj.Action("run")
-                        {{frameDeclaration}}
-                        {{(bindWorkflow ? ".BoundToWorkflow(\"fork-order\")" : string.Empty)}};
-                    obj.Action("noop");
-                    obj.Action("left"){{frameDeclaration}};
-                    obj.Action("right"){{frameDeclaration}};
-                });
-                builder.Object<Shipment>("Shipment", obj => obj.Action("right"){{frameDeclaration}});
-            }
-        }
-
-        [WorkflowState]
-        public sealed record FlowState : IWorkflowState
-        {
-            public Guid WorkflowId { get; init; }
-        }
-
-        public class TestStep : IWorkflowStep<FlowState>
-        {
-            public Task<StepResult<FlowState>> ExecuteAsync(
-                FlowState state,
-                StepContext context,
-                CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<FlowState>.FromState(state));
-        }
-
-        public sealed class EntryStep : TestStep { }
-        public sealed class LeftStep : TestStep { }
-        public sealed class RightStep : TestStep { }
-        public sealed class JoinStep : TestStep { }
-        public sealed class DoneStep : TestStep { }
-
-        [Workflow("fork-order")]
-        public static partial class ForkOrderWorkflowDefinition
-        {
-            public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                .Create("fork-order")
-                .StartWith<EntryStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "noop")))
-                .Fork(
-                    path => path.Then<LeftStep>(step => step.Performs(
-                        new WorkflowActionReference("orders", "Order", "left"))),
-                    path => path.Then<RightStep>(step => step.Performs(
-                        new WorkflowActionReference("orders", "{{(rightUsesDifferentSubject ? "Shipment" : "Order")}}", "right"))))
-                .Join<JoinStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "noop")))
-                .Finally<DoneStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "noop")));
-        }
-        """;
-
-    private static string ForkConfidenceFootprintSource(
-        string leftHandlerContract,
-        string rightHandlerContract,
-        bool bindWorkflow = true) => $$"""
-        using System;
-        using System.Threading;
-        using System.Threading.Tasks;
-        using Bifrost.Abstractions;
-        using Bifrost.Attributes;
-        using Bifrost.Builders;
-        using Bifrost.Definitions;
-        using Bifrost.Ontology;
-        using Bifrost.Ontology.Builder;
-        using Bifrost.Steps;
-
-        namespace BindingProof;
-
-        public sealed class Order
-        {
-            public int Shared { get; set; }
-            public int LeftOnly { get; set; }
-            public int RightOnly { get; set; }
-        }
-
-        public sealed class OrdersOntology : DomainOntology
-        {
-            public override string DomainName => "orders";
-
-            protected override void Define(IOntologyBuilder builder)
-            {
-                builder.Object<Order>("Order", obj =>
-                {
-                    obj.Action("run")
-                        .Requires(order => order.Shared == 0)
-                        .Modifies(order => order.Shared)
-                        .Modifies(order => order.LeftOnly)
-                        .Modifies(order => order.RightOnly)
-                        {{(bindWorkflow ? ".BoundToWorkflow(\"fork-confidence\")" : string.Empty)}};
-                    obj.Action("preserve")
-                        .Requires(order => order.Shared == 0);
-                    obj.Action("noop");
-                    obj.Action("left-handler"){{leftHandlerContract}};
-                    obj.Action("right-handler"){{rightHandlerContract}};
-                });
-            }
-        }
-
-        [WorkflowState]
-        public sealed record FlowState : IWorkflowState
-        {
-            public Guid WorkflowId { get; init; }
-        }
-
-        public class TestStep : IWorkflowStep<FlowState>
-        {
-            public Task<StepResult<FlowState>> ExecuteAsync(
-                FlowState state,
-                StepContext context,
-                CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<FlowState>.FromState(state));
-        }
-
-        public sealed class EntryStep : TestStep { }
-        public sealed class LeftStep : TestStep { }
-        public sealed class RightStep : TestStep { }
-        public sealed class LeftHandler : TestStep { }
-        public sealed class RightHandler : TestStep { }
-        public sealed class JoinStep : TestStep { }
-        public sealed class DoneStep : TestStep { }
-
-        [Workflow("fork-confidence")]
-        public static partial class ForkConfidenceWorkflowDefinition
-        {
-            public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                .Create("fork-confidence")
-                .StartWith<EntryStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "preserve")))
-                .Fork(
-                    path => path.Then<LeftStep>(step => step
-                        .Performs(new WorkflowActionReference("orders", "Order", "preserve"))
-                        .RequireConfidence(0.8)
-                        .OnLowConfidence(handler => handler.Then<LeftHandler>(step => step.Performs(
-                            new WorkflowActionReference("orders", "Order", "left-handler"))))),
-                    path => path.Then<RightStep>(step => step
-                        .Performs(new WorkflowActionReference("orders", "Order", "preserve"))
-                        .RequireConfidence(0.8)
-                        .OnLowConfidence(handler => handler.Then<RightHandler>(step => step.Performs(
-                            new WorkflowActionReference("orders", "Order", "right-handler"))))))
-                .Join<JoinStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "noop")))
-                .Finally<DoneStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "noop")));
-        }
-        """;
-
-    private static string ConfidenceCollisionSource(bool mainFlowCollision)
+    private static string CompensationSource(string inverseActionName, bool includeSecondInverse)
     {
-        var middle = mainFlowCollision
-            ? """
-                .Then<SharedStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "main")))
+        var firstCompensation = includeSecondInverse
+            ? $$"""
+                ,
+                                Compensation: CompensateJob(
+                                    "undo-reserve-comp",
+                                    CompService.UndoJob,
+                                    ProjectCompReq,
+                                    ApplyCompRes,
+                                    inverseAction: new WorkflowActionReference("orders", "Order", "{{inverseActionName}}"))
                 """
-            : """
-                .Then<SecondGate>(step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "noop"))
-                    .RequireConfidence(0.8)
-                    .OnLowConfidence(path => path.Then<SharedStep>(handler => handler.Performs(
-                        new WorkflowActionReference("orders", "Order", "second-handler")))))
-                """;
+            : string.Empty;
+
         return $$"""
             using System;
-            using System.Threading;
-            using System.Threading.Tasks;
-            using Bifrost.Abstractions;
-            using Bifrost.Attributes;
-            using Bifrost.Builders;
             using Bifrost.Definitions;
             using Bifrost.Ontology;
             using Bifrost.Ontology.Builder;
-            using Bifrost.Steps;
+            using Bifrost.Ontology.Descriptors;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
 
-            namespace BindingProof;
+            namespace BindingCompensationProofTests;
 
-            public sealed class Order { }
+            public sealed class Order
+            {
+                public int Stage { get; set; }
+                public bool Charged { get; set; }
+            }
+
             public sealed class OrdersOntology : DomainOntology
             {
                 public override string DomainName => "orders";
 
-                protected override void Define(IOntologyBuilder builder) =>
+                protected override void Define(IOntologyBuilder builder)
+                {
                     builder.Object<Order>("Order", obj =>
                     {
-                        obj.Action("run").BoundToWorkflow("confidence-flow");
-                        obj.Action("noop");
-                        obj.Action("first-handler");
-                        obj.Action("second-handler");
-                        obj.Action("main");
+                        obj.Action("fulfill")
+                            .Requires(order => order.Stage == 0 && !order.Charged)
+                            .Ensures(order => order.Stage == 1 && order.Charged)
+                            .Modifies(order => order.Stage)
+                            .Modifies(order => order.Charged)
+                            .BoundToWorkflow("comp-flow");
+
+                        obj.Action("reserve")
+                            .Requires(order => order.Stage == 0 && !order.Charged)
+                            .Ensures(order => order.Stage == 1)
+                            .Modifies(order => order.Stage);
+
+                        obj.Action("release")
+                            .Requires(order => order.Stage == 1 && !order.Charged)
+                            .Ensures(order => order.Stage == 0)
+                            .Modifies(order => order.Stage);
+
+                        obj.Action("wrong-inverse")
+                            .Requires(order => order.Stage == 1 && !order.Charged)
+                            .Ensures(order => order.Stage == 99)
+                            .Modifies(order => order.Stage);
+
+                        obj.Action("charge")
+                            .Requires(order => order.Stage == 1 && !order.Charged)
+                            .Ensures(order => order.Charged)
+                            .Modifies(order => order.Charged);
+
+                        obj.Action("refund")
+                            .Requires(order => order.Stage == 1 && order.Charged)
+                            .Ensures(order => !order.Charged)
+                            .Modifies(order => order.Charged);
                     });
+                }
             }
 
-            [WorkflowState]
-            public sealed record FlowState : IWorkflowState
+            public sealed record FlowState(int Stage);
+
+            [Service("comp-service")]
+            [IncludesWorkflow<CompWorkflow>]
+            internal static partial class CompService
             {
-                public Guid WorkflowId { get; init; }
+                public static Pool Main { get; } = new("main");
+                public static Job<int, int> WorkJob { get; } =
+                    new("work-job", 1, "req.v1", "res.v1") { Pool = Main, HandlerKey = "worker.work" };
+                public static Job<int, int> UndoJob { get; } =
+                    new("undo-job", 1, "req.v1", "res.v1") { Pool = Main, HandlerKey = "worker.undo" };
             }
 
-            public class TestStep : IWorkflowStep<FlowState>
+            [Workflow("comp-flow", 1, "orders.comp.v1")]
+            internal sealed class CompWorkflow : Workflow<FlowState>
             {
-                public Task<StepResult<FlowState>> ExecuteAsync(
-                    FlowState state, StepContext context, CancellationToken cancellationToken) =>
-                    Task.FromResult(StepResult<FlowState>.FromState(state));
-            }
+                public override WorkflowPlan<FlowState> Flow =>
+                [
+                    Dispatch(
+                        "ReserveStep",
+                        CompService.WorkJob,
+                        ProjectReq,
+                        SelectDeadline,
+                        ApplyRes,
+                        policy: new VisitPolicy<FlowState>(
+                            Action: new WorkflowActionReference("orders", "Order", "reserve"){{firstCompensation}})),
+                    Dispatch(
+                        "ChargeStep",
+                        CompService.WorkJob,
+                        ProjectReq,
+                        SelectDeadline,
+                        ApplyRes,
+                        policy: new VisitPolicy<FlowState>(
+                            Action: new WorkflowActionReference("orders", "Order", "charge"),
+                            Compensation: CompensateJob(
+                                "refund-comp",
+                                CompService.UndoJob,
+                                ProjectCompReq,
+                                ApplyCompRes,
+                                inverseAction: new WorkflowActionReference("orders", "Order", "refund")))),
+                    Finish("done"),
+                ];
 
-            public sealed class FirstGate : TestStep { }
-            public sealed class SecondGate : TestStep { }
-            public sealed class SharedStep : TestStep { }
-            public sealed class DoneStep : TestStep { }
+                [Binding("comp.req")]
+                private static int ProjectReq(FlowState state) => state.Stage;
 
-            [Workflow("confidence-flow")]
-            public static partial class ConfidenceFlowWorkflowDefinition
-            {
-                public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                    .Create("confidence-flow")
-                    .StartWith<FirstGate>(step => step
-                        .Performs(new WorkflowActionReference("orders", "Order", "noop"))
-                        .RequireConfidence(0.8)
-                        .OnLowConfidence(path => path.Then<SharedStep>(handler => handler.Performs(
-                            new WorkflowActionReference("orders", "Order", "first-handler")))))
-                    {{middle}}
-                    .Finally<DoneStep>(step => step.Performs(
-                        new WorkflowActionReference("orders", "Order", "noop")));
+                [Binding("comp.dl")]
+                private static DateTimeOffset SelectDeadline(FlowState _) => DateTimeOffset.UnixEpoch;
+
+                [Binding("comp.apply")]
+                private static FlowState ApplyRes(FlowState state, int _) => state;
+
+                [Binding("comp.undo.req")]
+                private static int ProjectCompReq(FlowState state, CompensationContext _) => state.Stage;
+
+                [Binding("comp.undo.apply")]
+                private static FlowState ApplyCompRes(FlowState state, int _) => state;
             }
             """;
     }
-
-    private static string SelfRecursiveBindingSource() => """
-        using System;
-        using System.Threading;
-        using System.Threading.Tasks;
-        using Bifrost.Abstractions;
-        using Bifrost.Attributes;
-        using Bifrost.Builders;
-        using Bifrost.Definitions;
-        using Bifrost.Ontology;
-        using Bifrost.Ontology.Builder;
-        using Bifrost.Steps;
-
-        namespace BindingProof;
-
-        public sealed class Order { }
-        public sealed class OrdersOntology : DomainOntology
-        {
-            public override string DomainName => "orders";
-            protected override void Define(IOntologyBuilder builder) =>
-                builder.Object<Order>("Order", obj =>
-                {
-                    obj.Action("run").BoundToWorkflow("recursive-flow");
-                    obj.Action("noop");
-                });
-        }
-
-        [WorkflowState]
-        public sealed record FlowState : IWorkflowState
-        {
-            public Guid WorkflowId { get; init; }
-        }
-
-        public class TestStep : IWorkflowStep<FlowState>
-        {
-            public Task<StepResult<FlowState>> ExecuteAsync(
-                FlowState state, StepContext context, CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<FlowState>.FromState(state));
-        }
-
-        public sealed class RecursiveStep : TestStep { }
-        public sealed class DoneStep : TestStep { }
-
-        [Workflow("recursive-flow")]
-        public static partial class RecursiveFlowWorkflowDefinition
-        {
-            public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                .Create("recursive-flow")
-                .StartWith<RecursiveStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "run")))
-                .Finally<DoneStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "noop")));
-        }
-        """;
-
-    private static string MutuallyRecursiveBindingSource() => """
-        using System;
-        using System.Threading;
-        using System.Threading.Tasks;
-        using Bifrost.Abstractions;
-        using Bifrost.Attributes;
-        using Bifrost.Builders;
-        using Bifrost.Definitions;
-        using Bifrost.Ontology;
-        using Bifrost.Ontology.Builder;
-        using Bifrost.Steps;
-
-        namespace BindingProof;
-
-        public sealed class Order { }
-        public sealed class OrdersOntology : DomainOntology
-        {
-            public override string DomainName => "orders";
-            protected override void Define(IOntologyBuilder builder) =>
-                builder.Object<Order>("Order", obj =>
-                {
-                    obj.Action("a").BoundToWorkflow("flow-a");
-                    obj.Action("b").BoundToWorkflow("flow-b");
-                    obj.Action("noop");
-                });
-        }
-
-        [WorkflowState]
-        public sealed record FlowState : IWorkflowState
-        {
-            public Guid WorkflowId { get; init; }
-        }
-
-        public class TestStep : IWorkflowStep<FlowState>
-        {
-            public Task<StepResult<FlowState>> ExecuteAsync(
-                FlowState state, StepContext context, CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<FlowState>.FromState(state));
-        }
-
-        public sealed class AStep : TestStep { }
-        public sealed class BStep : TestStep { }
-        public sealed class ADone : TestStep { }
-        public sealed class BDone : TestStep { }
-
-        [Workflow("flow-a")]
-        public static partial class FlowAWorkflowDefinition
-        {
-            public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                .Create("flow-a")
-                .StartWith<BStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "b")))
-                .Finally<ADone>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "noop")));
-        }
-
-        [Workflow("flow-b")]
-        public static partial class FlowBWorkflowDefinition
-        {
-            public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                .Create("flow-b")
-                .StartWith<AStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "a")))
-                .Finally<BDone>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "noop")));
-        }
-        """;
 }

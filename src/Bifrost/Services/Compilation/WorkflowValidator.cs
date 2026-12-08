@@ -116,7 +116,52 @@ internal static partial class GraphValidator
                     Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/key", "A stable portable identifier is required.");
                 }
 
-                if (!IsValidBinding2(compensation.Function, workflow.StateSchema, workflow.StateSchema, PlatformSchemas.Compensation))
+                if (compensation.Function is not null && compensation.Dispatch is not null)
+                {
+                    Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}/compensation", "Compensation must declare either a function or a job dispatch, not both.");
+                }
+                else if (compensation.Dispatch is { } compDispatch)
+                {
+                    if (compDispatch.Retry is { MaxAttempts: <= 0 } or { Delay.Ticks: < 0 })
+                    {
+                        Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/retry", "The compensation retry policy is invalid.");
+                    }
+
+                    if (compDispatch.Job is not { } compJobKey || !jobs.TryGetValue(compJobKey, out var compJob))
+                    {
+                        Add(errors, "BF104", $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/job", "The versioned compensation job was not declared.");
+                    }
+                    else
+                    {
+                        if (!IsValidBinding2(compDispatch.Request, compJob.InputSchema, workflow.StateSchema, PlatformSchemas.Compensation))
+                        {
+                            BindingSlow(compDispatch.Request, $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/request", compJob.InputSchema, errors,
+                                workflow.StateSchema, PlatformSchemas.Compensation);
+                        }
+
+                        if (compDispatch.Operation is not null
+                            && !IsValidBinding2(compDispatch.Operation, PlatformSchemas.OperationKey, workflow.StateSchema, PlatformSchemas.Compensation))
+                        {
+                            BindingSlow(compDispatch.Operation, $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/operation", PlatformSchemas.OperationKey, errors,
+                                workflow.StateSchema, PlatformSchemas.Compensation);
+                        }
+
+                        if (compDispatch.Deadline is not null
+                            && !IsValidBinding2(compDispatch.Deadline, PlatformSchemas.Instant, workflow.StateSchema, PlatformSchemas.Compensation))
+                        {
+                            BindingSlow(compDispatch.Deadline, $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/deadline", PlatformSchemas.Instant, errors,
+                                workflow.StateSchema, PlatformSchemas.Compensation);
+                        }
+
+                        if (compDispatch.OnSuccess is not null
+                            && !IsValidBinding2(compDispatch.OnSuccess, workflow.StateSchema, workflow.StateSchema, compJob.ResultSchema))
+                        {
+                            BindingSlow(compDispatch.OnSuccess, $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/dispatch/onSuccess", workflow.StateSchema, errors,
+                                workflow.StateSchema, compJob.ResultSchema);
+                        }
+                    }
+                }
+                else if (!IsValidBinding2(compensation.Function, workflow.StateSchema, workflow.StateSchema, PlatformSchemas.Compensation))
                 {
                     BindingSlow(compensation.Function, $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/function", workflow.StateSchema, errors,
                         workflow.StateSchema, PlatformSchemas.Compensation);

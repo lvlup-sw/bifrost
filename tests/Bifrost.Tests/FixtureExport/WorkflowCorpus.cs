@@ -4,25 +4,16 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Steps;
-using Bifrost.Tests.Fixtures;
+using System.Xml;
+
+using Bifrost.Contracts.Generated;
 
 namespace Bifrost.Tests.FixtureExport;
 
 /// <summary>
-/// The #53 fixture corpus: real builder invocations spanning every combinator,
-/// each produced via the fluent DSL (never hand-written JSON). Every case is
-/// projected through <c>ToContract()</c> and serialized by the contracts
-/// canonical serializer during fixture export.
+/// Wire-contract fixture corpus spanning all eight combinator families for
+/// <c>WorkflowDefinitionV1</c> schema and cross-product Zod conformance testing.
 /// </summary>
-/// <remarks>
-/// The 16 builder test files exercise each combinator; the corpus parameterizes
-/// over step counts, instance names, and combinator arity to reach the ≥100
-/// distinct cases the equivalence gate (T23) requires, tagged by the eight
-/// combinator families: <c>startWith</c>, <c>then</c>, <c>branch</c>,
-/// <c>repeatUntil</c>, <c>fork-join</c>, <c>awaitApproval</c>, <c>onFailure</c>,
-/// and <c>config</c>.
-/// </remarks>
 internal static class WorkflowCorpus
 {
     /// <summary>The eight combinator-coverage tags the corpus must span.</summary>
@@ -32,12 +23,8 @@ internal static class WorkflowCorpus
         "fork-join", "awaitApproval", "onFailure", "config",
     ];
 
-    private sealed class ManagerApprover;
-
-    private sealed class ReviewerApprover;
-
-    /// <summary>A single corpus case: a named, tagged, built workflow.</summary>
-    public sealed record Case(string Tag, string Name, WorkflowDefinition<TestWorkflowState> Workflow);
+    /// <summary>A single corpus case: a named, tagged wire workflow contract.</summary>
+    public sealed record Case(string Tag, string Name, WorkflowDefinitionV1 Contract);
 
     /// <summary>Builds every corpus case (≥100 across all eight tags).</summary>
     public static IReadOnlyList<Case> All()
@@ -54,229 +41,467 @@ internal static class WorkflowCorpus
         return cases;
     }
 
-    // startWith — entry-step shapes, with and without instance names.
+    internal static HandlerStep Step(
+        string stepId,
+        string stepType,
+        string? instanceName = null,
+        bool isTerminal = false,
+        StepConfigurationDefinition? configuration = null) =>
+        new()
+        {
+            StepId = stepId,
+            StepName = instanceName ?? stepType.Replace("Step", string.Empty, StringComparison.Ordinal),
+            StepType = stepType,
+            InstanceName = instanceName,
+            IsTerminal = isTerminal,
+            Configuration = configuration,
+        };
+
+    internal static TransitionDefinition Edge(string id, string from, string to, bool isDefault = true) =>
+        new()
+        {
+            TransitionId = id,
+            FromStepId = from,
+            ToStepId = to,
+            IsDefault = isDefault,
+        };
+
+    internal static WorkflowDefinitionV1 Root(
+        string name,
+        IReadOnlyList<StepDefinition> steps,
+        IReadOnlyList<TransitionDefinition> transitions,
+        IReadOnlyList<BranchPointDefinition>? branches = null,
+        IReadOnlyList<LoopDefinition>? loops = null,
+        IReadOnlyList<ForkPointDefinition>? forks = null,
+        IReadOnlyList<FailureHandlerDefinition>? failures = null,
+        IReadOnlyList<ApprovalDefinition>? approvals = null,
+        IReadOnlyList<DiagnosticForkDefinition>? diagnosticForks = null) =>
+        new()
+        {
+            SchemaVersion = "1.0",
+            Name = name,
+            EntryStepId = steps.Count > 0 ? ((HandlerStep)steps[0]).StepId : null,
+            TerminalStepId = steps.Count > 0 ? ((HandlerStep)steps[^1]).StepId : null,
+            Steps = steps,
+            Transitions = transitions,
+            BranchPoints = branches ?? [],
+            Loops = loops ?? [],
+            ForkPoints = forks ?? [],
+            FailureHandlers = failures ?? [],
+            ApprovalPoints = approvals ?? [],
+            DiagnosticForks = diagnosticForks,
+        };
+
     private static IEnumerable<Case> StartWithCases()
     {
         for (var i = 0; i < 14; i++)
         {
-            var n = i;
-            yield return new Case("startWith", $"startWith-plain-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"sw-plain-{n}")
-                    .StartWith<ValidateStep>()
-                    .Finally<CompleteStep>());
+            var entryId = $"validate-{i}";
+            var endId = $"complete-{i}";
+            yield return new Case(
+                "startWith",
+                $"startWith-plain-{i:D2}",
+                Root(
+                    $"sw-plain-{i}",
+                    [Step(entryId, "ValidateStep"), Step(endId, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-{i}", entryId, endId)]));
 
-            yield return new Case("startWith", $"startWith-named-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"sw-named-{n}")
-                    .StartWith<ValidateStep>($"Entry{n}")
-                    .Finally<CompleteStep>());
+            yield return new Case(
+                "startWith",
+                $"startWith-named-{i:D2}",
+                Root(
+                    $"sw-named-{i}",
+                    [Step(entryId, "ValidateStep", $"Entry{i}"), Step(endId, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-named-{i}", entryId, endId)]));
         }
     }
 
-    // then — linear chains of increasing length.
     private static IEnumerable<Case> ThenCases()
     {
         for (var len = 1; len <= 13; len++)
         {
-            var length = len;
-            yield return new Case("then", $"then-chain-{length:D2}", BuildChain($"then-{length}", length));
+            yield return new Case("then", $"then-chain-{len:D2}", BuildChain($"then-{len}", len));
 
-            yield return new Case("then", $"then-named-{length:D2}",
-                Workflow<TestWorkflowState>.Create($"then-named-{length}")
-                    .StartWith<ValidateStep>()
-                    .Then<ProcessStep>($"Process{length}")
-                    .Then<NotifyStep>($"Notify{length}")
-                    .Finally<CompleteStep>());
+            var s0 = $"validate-{len}";
+            var s1 = $"process-{len}";
+            var s2 = $"notify-{len}";
+            var s3 = $"complete-{len}";
+            yield return new Case(
+                "then",
+                $"then-named-{len:D2}",
+                Root(
+                    $"then-named-{len}",
+                    [
+                        Step(s0, "ValidateStep"),
+                        Step(s1, "ProcessStep", $"Process{len}"),
+                        Step(s2, "NotifyStep", $"Notify{len}"),
+                        Step(s3, "CompleteStep", isTerminal: true),
+                    ],
+                    [
+                        Edge($"tx-a-{len}", s0, s1),
+                        Edge($"tx-b-{len}", s1, s2),
+                        Edge($"tx-c-{len}", s2, s3),
+                    ]));
         }
     }
 
-    // branch — conditional fan-out, varying path count.
     private static IEnumerable<Case> BranchCases()
     {
         for (var i = 0; i < 13; i++)
         {
-            var n = i;
-            yield return new Case("branch", $"branch-two-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"branch-two-{n}")
-                    .StartWith<ValidateStep>()
-                    .Branch(
-                        s => s.ProcessingMode,
-                        BranchCase<TestWorkflowState, ProcessingMode>.When(
-                            ProcessingMode.Auto, p => p.Then<AutoProcessStep>()),
-                        BranchCase<TestWorkflowState, ProcessingMode>.Otherwise(
-                            p => p.Then<ManualProcessStep>()))
-                    .Finally<CompleteStep>());
+            var entry = $"validate-{i}";
+            var autoStep = Step($"auto-{i}", "AutoProcessStep");
+            var manualStep = Step($"manual-{i}", "ManualProcessStep");
+            var notifyStep = Step($"notify-{i}", "NotifyStep");
+            var end = $"complete-{i}";
 
-            yield return new Case("branch", $"branch-single-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"branch-single-{n}")
-                    .StartWith<ValidateStep>()
-                    .Branch(
-                        s => s.ProcessingMode,
-                        BranchCase<TestWorkflowState, ProcessingMode>.When(
-                            ProcessingMode.Auto, p => p.Then<AutoProcessStep>().Then<NotifyStep>()))
-                    .Finally<CompleteStep>());
+            yield return new Case(
+                "branch",
+                $"branch-two-{i:D2}",
+                Root(
+                    $"branch-two-{i}",
+                    [Step(entry, "ValidateStep"), autoStep, manualStep, Step(end, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-{i}", entry, end)],
+                    branches:
+                    [
+                        new BranchPointDefinition
+                        {
+                            BranchPointId = $"bp-two-{i}",
+                            FromStepId = entry,
+                            RejoinStepId = end,
+                            Paths =
+                            [
+                                new BranchPathDefinition
+                                {
+                                    PathId = $"bp-two-auto-{i}",
+                                    ConditionDescription = "ProcessingMode == Auto",
+                                    Steps = [autoStep],
+                                    IsTerminal = false,
+                                },
+                                new BranchPathDefinition
+                                {
+                                    PathId = $"bp-two-other-{i}",
+                                    ConditionDescription = "Otherwise",
+                                    Steps = [manualStep],
+                                    IsTerminal = false,
+                                },
+                            ],
+                        },
+                    ]));
+
+            yield return new Case(
+                "branch",
+                $"branch-single-{i:D2}",
+                Root(
+                    $"branch-single-{i}",
+                    [Step(entry, "ValidateStep"), autoStep, notifyStep, Step(end, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-single-{i}", entry, end)],
+                    branches:
+                    [
+                        new BranchPointDefinition
+                        {
+                            BranchPointId = $"bp-single-{i}",
+                            FromStepId = entry,
+                            RejoinStepId = end,
+                            Paths =
+                            [
+                                new BranchPathDefinition
+                                {
+                                    PathId = $"bp-single-auto-{i}",
+                                    ConditionDescription = "ProcessingMode == Auto",
+                                    Steps = [autoStep, notifyStep],
+                                    IsTerminal = false,
+                                },
+                            ],
+                        },
+                    ]));
         }
     }
 
-    // repeatUntil — loop bodies of varying length / iteration caps.
     private static IEnumerable<Case> RepeatUntilCases()
     {
         for (var i = 0; i < 13; i++)
         {
-            var n = i;
-            var maxIter = (n % 9) + 2;
-            yield return new Case("repeatUntil", $"loop-single-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"loop-single-{n}")
-                    .StartWith<ValidateStep>()
-                    .RepeatUntil(
-                        s => s.QualityScore >= 0.9m,
-                        $"Refine{n}",
-                        loop => loop.Then<CritiqueStep>(),
-                        maxIterations: maxIter)
-                    .Finally<CompleteStep>());
+            var maxIter = (i % 9) + 2;
+            var entry = $"validate-{i}";
+            var critique = Step($"critique-{i}", "CritiqueStep");
+            var refine = Step($"refine-{i}", "RefineStep");
+            var end = $"complete-{i}";
 
-            yield return new Case("repeatUntil", $"loop-multi-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"loop-multi-{n}")
-                    .StartWith<ValidateStep>()
-                    .RepeatUntil(
-                        s => s.QualityScore >= 0.95m,
-                        $"RefineMulti{n}",
-                        loop => loop.Then<CritiqueStep>().Then<RefineStep>(),
-                        maxIterations: maxIter)
-                    .Finally<CompleteStep>());
+            yield return new Case(
+                "repeatUntil",
+                $"loop-single-{i:D2}",
+                Root(
+                    $"loop-single-{i}",
+                    [Step(entry, "ValidateStep"), critique, Step(end, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-loop-{i}", entry, end)],
+                    loops:
+                    [
+                        new LoopDefinition
+                        {
+                            LoopId = $"loop-s-{i}",
+                            LoopName = $"Refine{i}",
+                            FromStepId = entry,
+                            MaxIterations = maxIter,
+                            BodySteps = [critique],
+                            ContinuationStepId = end,
+                        },
+                    ]));
+
+            yield return new Case(
+                "repeatUntil",
+                $"loop-multi-{i:D2}",
+                Root(
+                    $"loop-multi-{i}",
+                    [Step(entry, "ValidateStep"), critique, refine, Step(end, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-loopm-{i}", entry, end)],
+                    loops:
+                    [
+                        new LoopDefinition
+                        {
+                            LoopId = $"loop-m-{i}",
+                            LoopName = $"RefineMulti{i}",
+                            FromStepId = entry,
+                            MaxIterations = maxIter,
+                            BodySteps = [critique, refine],
+                            ContinuationStepId = end,
+                        },
+                    ]));
         }
     }
 
-    // fork-join — concurrent fan-out into a join, varying path count.
     private static IEnumerable<Case> ForkJoinCases()
     {
         for (var i = 0; i < 13; i++)
         {
-            var n = i;
-            yield return new Case("fork-join", $"fork-two-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"fork-two-{n}")
-                    .StartWith<ValidateStep>()
-                    .Fork(
-                        p => p.Then<AutoProcessStep>(),
-                        p => p.Then<ManualProcessStep>())
-                    .Join<NotifyStep>()
-                    .Finally<CompleteStep>());
+            var entry = $"validate-{i}";
+            var autoStep = Step($"auto-{i}", "AutoProcessStep");
+            var manualStep = Step($"manual-{i}", "ManualProcessStep");
+            var notifyStep = Step($"notify-{i}", "NotifyStep");
+            var join2 = $"join2-{i}";
+            var join3 = $"join3-{i}";
+            var end = $"complete-{i}";
 
-            yield return new Case("fork-join", $"fork-three-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"fork-three-{n}")
-                    .StartWith<ValidateStep>()
-                    .Fork(
-                        p => p.Then<AutoProcessStep>(),
-                        p => p.Then<ManualProcessStep>(),
-                        p => p.Then<NotifyStep>())
-                    .Join<RefineStep>()
-                    .Finally<CompleteStep>());
+            yield return new Case(
+                "fork-join",
+                $"fork-two-{i:D2}",
+                Root(
+                    $"fork-two-{i}",
+                    [Step(entry, "ValidateStep"), autoStep, manualStep, Step(join2, "NotifyStep"), Step(end, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-f2-{i}", join2, end)],
+                    forks:
+                    [
+                        new ForkPointDefinition
+                        {
+                            ForkPointId = $"fp-two-{i}",
+                            FromStepId = entry,
+                            JoinStepId = join2,
+                            Paths =
+                            [
+                                new ForkPathDefinition { PathId = $"fp2-0-{i}", PathIndex = 0, Steps = [autoStep] },
+                                new ForkPathDefinition { PathId = $"fp2-1-{i}", PathIndex = 1, Steps = [manualStep] },
+                            ],
+                        },
+                    ]));
+
+            yield return new Case(
+                "fork-join",
+                $"fork-three-{i:D2}",
+                Root(
+                    $"fork-three-{i}",
+                    [Step(entry, "ValidateStep"), autoStep, manualStep, notifyStep, Step(join3, "RefineStep"), Step(end, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-f3-{i}", join3, end)],
+                    forks:
+                    [
+                        new ForkPointDefinition
+                        {
+                            ForkPointId = $"fp-three-{i}",
+                            FromStepId = entry,
+                            JoinStepId = join3,
+                            Paths =
+                            [
+                                new ForkPathDefinition { PathId = $"fp3-0-{i}", PathIndex = 0, Steps = [autoStep] },
+                                new ForkPathDefinition { PathId = $"fp3-1-{i}", PathIndex = 1, Steps = [manualStep] },
+                                new ForkPathDefinition { PathId = $"fp3-2-{i}", PathIndex = 2, Steps = [notifyStep] },
+                            ],
+                        },
+                    ]));
         }
     }
 
-    // Context-bearing (bucket b): a static-context approval — a lossy carrier the import rejects.
-    //
-    // Context-bearing (bucket b): renamed from the misleading "approval-plain" — it also carries
-    // .WithContext(...), so it is a context-bearing carrier, not a plain/context-free approval.
-    //
-    // Context-FREE (bucket a): no .WithContext / escalation / rejection, so nothing lossy is
-    // carried and the approval is importable (DR-14). The bridge derives the approval-point name
-    // from the approver type (ReviewerApprover -> Reviewer) rather than the GUID approvalPointId,
-    // so the import lowers a saga instead of crashing (CS8785). RoundTripEquivalenceTests
-    // classifies this as bucket (a); the Behavioral.Tests build proves the lowered saga COMPILES.
-
-    // awaitApproval — human-approval pauses with a CLR approver type. This family straddles BOTH
-    // partition buckets: a CONTEXT-BEARING approval (.WithContext) is a rejected carrier (bucket b,
-    // AGWF031), while a CONTEXT-FREE approval is importable (bucket a, DR-12/DR-14).
-    //
-    // M10 (DR-15) — the context-free arm IS now exercised. A builder-produced context-free approval
-    // mints ApprovalPointId = Guid.NewGuid().ToString("N") (ApprovalDefinition.Create). The import
-    // bridge (WireToModelBridge.MapApprovals) used to feed that raw GUID to ApprovalModel.Create as the
-    // approval-point NAME; a digit-leading GUID is not a valid C# identifier, so the generator threw
-    // (CS8785) and no saga was emitted. FIX-5 DERIVES a valid identifier from the approver type via the
-    // shared ApprovalPointNaming.Derive (the SAME derivation the C#-authoring ApprovalExtractor uses),
-    // keeping the GUID for identity only — so the context-free approval now lowers a saga (bucket a).
-    // That the lowered approval saga COMPILES is proven on a real reference graph by the
-    // Bifrost.Generators.Behavioral.Tests build (roundtrip-approval.workflow.json →
-    // AddRoundtripApprovalImportWorkflow()); this corpus arm proves bucket-(a) MEMBERSHIP.
     private static IEnumerable<Case> AwaitApprovalCases()
     {
         for (var i = 0; i < 13; i++)
         {
-            var n = i;
+            var entry = $"validate-{i}";
+            var proc = $"process-{i}";
+            var end = $"complete-{i}";
 
-            yield return new Case("awaitApproval", $"approval-context-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"approval-context-{n}")
-                    .StartWith<ValidateStep>()
-                    .AwaitApproval<ManagerApprover>(a => a.WithContext($"Approve request {n}"))
-                    .Finally<CompleteStep>());
+            yield return new Case(
+                "awaitApproval",
+                $"approval-context-{i:D2}",
+                Root(
+                    $"approval-context-{i}",
+                    [Step(entry, "ValidateStep"), Step(end, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-ap1-{i}", entry, end)],
+                    approvals:
+                    [
+                        new ApprovalDefinition
+                        {
+                            ApprovalPointId = $"ap-ctx-{i}",
+                            ApproverType = "ManagerApprover",
+                            PrecedingStepId = entry,
+                            HasContext = true,
+                        },
+                    ]));
 
-            yield return new Case("awaitApproval", $"approval-signoff-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"approval-signoff-{n}")
-                    .StartWith<ValidateStep>()
-                    .Then<ProcessStep>()
-                    .AwaitApproval<ManagerApprover>(a => a.WithContext($"Sign off {n}"))
-                    .Finally<CompleteStep>());
+            yield return new Case(
+                "awaitApproval",
+                $"approval-signoff-{i:D2}",
+                Root(
+                    $"approval-signoff-{i}",
+                    [Step(entry, "ValidateStep"), Step(proc, "ProcessStep"), Step(end, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-ap2a-{i}", entry, proc), Edge($"tx-ap2b-{i}", proc, end)],
+                    approvals:
+                    [
+                        new ApprovalDefinition
+                        {
+                            ApprovalPointId = $"ap-sign-{i}",
+                            ApproverType = "ManagerApprover",
+                            PrecedingStepId = proc,
+                            HasContext = true,
+                        },
+                    ]));
 
-            yield return new Case("awaitApproval", $"approval-free-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"approval-free-{n}")
-                    .StartWith<ValidateStep>()
-                    .AwaitApproval<ReviewerApprover>(_ => { })
-                    .Finally<CompleteStep>());
+            yield return new Case(
+                "awaitApproval",
+                $"approval-free-{i:D2}",
+                Root(
+                    $"approval-free-{i}",
+                    [Step(entry, "ValidateStep"), Step(end, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-ap3-{i}", entry, end)],
+                    approvals:
+                    [
+                        new ApprovalDefinition
+                        {
+                            ApprovalPointId = $"ap-free-{i}",
+                            ApproverType = "ReviewerApprover",
+                            PrecedingStepId = entry,
+                        },
+                    ]));
         }
     }
 
-    // onFailure — workflow-scoped failure handlers of varying length.
     private static IEnumerable<Case> OnFailureCases()
     {
         for (var i = 0; i < 13; i++)
         {
-            var n = i;
-            yield return new Case("onFailure", $"failure-single-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"failure-single-{n}")
-                    .StartWith<ValidateStep>()
-                    .Then<ProcessStep>()
-                    .OnFailure(f => f.Then<LogFailureStep>())
-                    .Finally<CompleteStep>());
+            var entry = $"validate-{i}";
+            var proc = $"process-{i}";
+            var end = $"complete-{i}";
+            var logStep = Step($"log-{i}", "LogFailureStep");
+            var notifyAdmin = Step($"admin-{i}", "NotifyAdminStep");
 
-            yield return new Case("onFailure", $"failure-multi-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"failure-multi-{n}")
-                    .StartWith<ValidateStep>()
-                    .Then<ProcessStep>()
-                    .OnFailure(f => f.Then<LogFailureStep>().Then<NotifyAdminStep>())
-                    .Finally<CompleteStep>());
+            yield return new Case(
+                "onFailure",
+                $"failure-single-{i:D2}",
+                Root(
+                    $"failure-single-{i}",
+                    [Step(entry, "ValidateStep"), Step(proc, "ProcessStep"), Step(end, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-fs1-{i}", entry, proc), Edge($"tx-fs2-{i}", proc, end)],
+                    failures:
+                    [
+                        new FailureHandlerDefinition
+                        {
+                            HandlerId = $"fh-single-{i}",
+                            Scope = FailureHandlerScope.Workflow,
+                            Steps = [logStep],
+                            IsTerminal = true,
+                        },
+                    ]));
+
+            yield return new Case(
+                "onFailure",
+                $"failure-multi-{i:D2}",
+                Root(
+                    $"failure-multi-{i}",
+                    [Step(entry, "ValidateStep"), Step(proc, "ProcessStep"), Step(end, "CompleteStep", isTerminal: true)],
+                    [Edge($"tx-fm1-{i}", entry, proc), Edge($"tx-fm2-{i}", proc, end)],
+                    failures:
+                    [
+                        new FailureHandlerDefinition
+                        {
+                            HandlerId = $"fh-multi-{i}",
+                            Scope = FailureHandlerScope.Workflow,
+                            Steps = [logStep, notifyAdmin],
+                            IsTerminal = true,
+                        },
+                    ]));
         }
     }
 
-    // config — step configuration variants (confidence / retry / timeout / validation).
     private static IEnumerable<Case> ConfigCases()
     {
         for (var i = 0; i < 13; i++)
         {
-            var n = i;
-            yield return new Case("config", $"config-retry-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"config-retry-{n}")
-                    .StartWith<ValidateStep>()
-                    .Then<ProcessStep>(step => step.WithRetry((n % 5) + 1))
-                    .Finally<CompleteStep>());
+            var entry = $"validate-{i}";
+            var proc = $"process-{i}";
+            var end = $"complete-{i}";
 
-            yield return new Case("config", $"config-confidence-{n:D2}",
-                Workflow<TestWorkflowState>.Create($"config-confidence-{n}")
-                    .StartWith<ValidateStep>()
-                    .Then<ProcessStep>(step => step
-                        .RequireConfidence(0.5 + (n * 0.03))
-                        .WithTimeout(TimeSpan.FromSeconds(30 + n)))
-                    .Finally<CompleteStep>());
+            yield return new Case(
+                "config",
+                $"config-retry-{i:D2}",
+                Root(
+                    $"config-retry-{i}",
+                    [
+                        Step(entry, "ValidateStep"),
+                        Step(
+                            proc,
+                            "ProcessStep",
+                            configuration: new StepConfigurationDefinition
+                            {
+                                Retry = new RetryConfiguration { MaxAttempts = (i % 5) + 1 },
+                            }),
+                        Step(end, "CompleteStep", isTerminal: true),
+                    ],
+                    [Edge($"tx-cr1-{i}", entry, proc), Edge($"tx-cr2-{i}", proc, end)]));
+
+            yield return new Case(
+                "config",
+                $"config-confidence-{i:D2}",
+                Root(
+                    $"config-confidence-{i}",
+                    [
+                        Step(entry, "ValidateStep"),
+                        Step(
+                            proc,
+                            "ProcessStep",
+                            configuration: new StepConfigurationDefinition
+                            {
+                                ConfidenceThreshold = 0.5 + (i * 0.03),
+                                Timeout = XmlConvert.ToString(TimeSpan.FromSeconds(30 + i)),
+                            }),
+                        Step(end, "CompleteStep", isTerminal: true),
+                    ],
+                    [Edge($"tx-cc1-{i}", entry, proc), Edge($"tx-cc2-{i}", proc, end)]));
         }
     }
 
-    private static WorkflowDefinition<TestWorkflowState> BuildChain(string name, int length)
+    private static WorkflowDefinitionV1 BuildChain(string name, int length)
     {
-        var builder = Workflow<TestWorkflowState>.Create(name).StartWith<ValidateStep>();
+        var steps = new List<StepDefinition> { Step("entry", "ValidateStep") };
+        var edges = new List<TransitionDefinition>();
+        string prev = "entry";
         for (var i = 0; i < length; i++)
         {
-            builder = builder.Then<ProcessStep>($"Step{i}");
+            string id = $"step-{i}";
+            steps.Add(Step(id, "ProcessStep", $"Step{i}"));
+            edges.Add(Edge($"tx-{i}", prev, id));
+            prev = id;
         }
 
-        return builder.Finally<CompleteStep>();
+        steps.Add(Step("complete", "CompleteStep", isTerminal: true));
+        edges.Add(Edge("tx-final", prev, "complete"));
+        return Root(name, steps, edges);
     }
 }

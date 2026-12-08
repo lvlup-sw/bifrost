@@ -20,7 +20,7 @@ internal static partial class RestartRoutes
     };
 }
 
-[R.Workflow("flow", 1, "durable.value")]
+[Workflow("flow", 1, "durable.value")]
 internal sealed class RepairRoute : R.WorkflowDefinition<int>
 {
     public override void Define(R.WorkflowRoute<int> flow) =>

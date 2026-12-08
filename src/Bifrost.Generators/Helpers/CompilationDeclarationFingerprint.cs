@@ -377,7 +377,7 @@ internal static class CompilationDeclarationFingerprint
         foreach (var token in baseList.DescendantTokens())
         {
             if (token.RawKind == (int)SyntaxKind.IdentifierToken
-                && token.ValueText is "SagaWorkflow" or "ServiceWorkflow" or "WorkflowDefinition")
+                && token.ValueText is "Workflow" or "WorkflowDefinition")
             {
                 return true;
             }

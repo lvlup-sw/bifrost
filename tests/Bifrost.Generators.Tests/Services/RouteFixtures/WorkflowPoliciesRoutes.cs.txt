@@ -19,7 +19,7 @@ internal static partial class Policies
     };
 }
 
-[Routes.Workflow("process", 1, "count.v1")]
+[Workflow("process", 1, "count.v1")]
 internal sealed class Process : Routes.WorkflowDefinition<int>
 {
     public override void Define(WorkflowRoute<int> flow)

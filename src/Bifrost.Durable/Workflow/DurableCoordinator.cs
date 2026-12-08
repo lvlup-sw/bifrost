@@ -270,6 +270,12 @@ public sealed partial class DurableCoordinator(
             return Reconcile("The committed success result could not be verified.");
         }
 
+        if (document.CompensationOf is { } compTarget)
+        {
+            return await this.ResumeCompensationVisitAsync(
+                context, run, document, execution, compTarget, outcome, receipt, cancellationToken);
+        }
+
         if (document.ForkArm is { } arm)
         {
             return await this.ResumeForkArmAsync(context, run, document, execution, arm, outcome, receipt, cancellationToken);
@@ -375,6 +381,41 @@ public sealed partial class DurableCoordinator(
         ContinuationMutation mutation, CommittedDispatchOutcome outcome, DateTimeOffset recordedAt, CancellationToken cancellationToken)
     {
         bool awaitingReview = mutation.After.Phase == DispatchPhase.AwaitingReview;
+        if (!awaitingReview)
+        {
+            run = await this.TryRecordCompletedVisitAsync(
+                context, run, document, execution, outcome, outcome.Notification.Revision, cancellationToken);
+        }
+
+        if (!awaitingReview && outcome.Kind == EdgeKind.Failure && mutation.NextNode is null && HasPendingCompensations(run))
+        {
+            context.Documents.Store(document with { Visit = mutation.After });
+            var rollback = new WorkflowRollbackState(
+                Guid.NewGuid(),
+                outcome.Detail ?? outcome.FailureCode ?? "unhandled-dispatch-failure",
+                Actor: null,
+                FinalOutcome: EdgeKind.Failure);
+            var (unwound, compIntent) = await this.AdvanceRollbackAsync(
+                context,
+                run with
+                {
+                    State = mutation.State,
+                    Revision = checked(run.Revision + 1),
+                    Rollback = rollback,
+                },
+                execution,
+                recordedAt,
+                cancellationToken,
+                lastTerminalInvocation: document.Id);
+            return mutation with
+            {
+                State = unwound.State,
+                NextNode = unwound.NextNode,
+                NextCursorId = unwound.CursorId,
+                NextIntent = compIntent,
+            };
+        }
+
         var cursor = awaitingReview
             ? new Cursor(run.NextNode, mutation.State, run.LoopIterations)
             : ResolveCursor(execution, mutation.NextNode, mutation.State, run.LoopIterations, stateAlreadyCloned: true);

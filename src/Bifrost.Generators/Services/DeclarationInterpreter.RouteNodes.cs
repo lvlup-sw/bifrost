@@ -1,11 +1,12 @@
-using Microsoft.CodeAnalysis.Operations;
+using Bifrost.Generators.Models;
 using Bifrost.Generators.ServiceModel;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Bifrost.Generators.Services;
 
 internal sealed partial class DeclarationInterpreter
 {
-    private NodeDefinition LowerRouteNode(RouteNode node, string state)
+    private NodeDefinition LowerRouteNode(RouteNode node, VersionedKey workflowKey, INamedTypeSymbol workflowType, string state)
     {
         var settings = Members(node.Creation);
         var definition = new NodeDefinition(node.Key, node.Kind, [.. node.Edges]);
@@ -67,13 +68,46 @@ internal sealed partial class DeclarationInterpreter
                 break;
         }
 
+        var actionOp = Optional("Action");
+        var action = this.RouteActionReference(actionOp, workflowType, out var actionModel, out var actionResolution);
+        var compensationOp = Optional("Compensation");
+        CompensationDefinition? compensation = null;
+        WorkflowActionReferenceModel? inverseModel = null;
+        var inverseResolution = WorkflowActionReferenceResolution.Missing;
+        string? inverseIdentity = null;
+        if (compensationOp is not null)
+        {
+            compensation = this.RouteCompensation(
+                compensationOp,
+                workflowType,
+                state,
+                out inverseModel,
+                out inverseResolution,
+                out inverseIdentity);
+        }
+
+        if (actionResolution != WorkflowActionReferenceResolution.Missing || compensation is not null)
+        {
+            this.RecordNodeActionInfo(
+                workflowKey,
+                node.Key,
+                new WorkflowNodeActionInfo(
+                    actionModel,
+                    actionResolution,
+                    compensation is not null,
+                    inverseModel,
+                    inverseResolution,
+                    inverseIdentity));
+        }
+
         return definition with
         {
             Retry = Optional("Retry") is { } retry ? this.RouteRetry(retry) : null,
             Timeout = Optional("Timeout") is { } timeout ? this.Value<TimeSpan>(timeout) : null,
             Context = Optional("Context") is { } context ? this.Value<string>(context) : null,
             Diagnostic = Optional("Diagnostic") is { } diagnostic ? this.Value<string>(diagnostic) : null,
-            Compensation = Optional("Compensation") is { } compensation ? this.RouteCompensation(compensation, state) : null,
+            Compensation = compensation,
+            Action = action,
         };
     }
 
@@ -142,16 +176,203 @@ internal sealed partial class DeclarationInterpreter
         return new(this.ConstructorArg<int>(creation, 0), this.ConstructorArg<TimeSpan>(creation, 1));
     }
 
-    private CompensationDefinition RouteCompensation(IOperation value, string state)
+    private WorkflowActionReference? RouteActionReference(
+        IOperation? value,
+        INamedTypeSymbol workflowType,
+        out WorkflowActionReferenceModel? model,
+        out WorkflowActionReferenceResolution resolution)
     {
-        if (value is not IObjectCreationOperation creation)
+        if (value is null || IsServiceArgAbsent(value))
         {
-            throw Unsupported(value, "Declare the compensation key and reducer in the initializer.");
+            model = null;
+            resolution = WorkflowActionReferenceResolution.Missing;
+            return null;
         }
 
-        RequirePositional(creation);
-        return new(this.ConstructorArg<string>(creation, 0), this.RouteFunction(creation.Arguments.Single(a => a.Parameter?.Ordinal == 1).Value,
-            state, state, PlatformSchemas.Compensation));
+        var current = Unwrap(value);
+        if (TryGetWorkflowProperty(current, workflowType, out var workflowProp))
+        {
+            if (workflowProp.SetMethod is not null
+                || workflowProp.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not PropertyDeclarationSyntax wfSyntax)
+            {
+                model = null;
+                resolution = WorkflowActionReferenceResolution.DynamicOrInvalid;
+                return null;
+            }
+
+            var expr = wfSyntax.ExpressionBody?.Expression ?? wfSyntax.Initializer?.Value;
+            if (expr is null || this.Operation(expr) is not { } resolvedOp)
+            {
+                model = null;
+                resolution = WorkflowActionReferenceResolution.DynamicOrInvalid;
+                return null;
+            }
+
+            current = Unwrap(resolvedOp);
+        }
+        else if (current is IPropertyReferenceOperation { Instance: null } staticProp)
+        {
+            if (staticProp.Property.SetMethod is not null
+                || staticProp.Property.ContainingType.StaticConstructors.Any(ctor => !ctor.IsImplicitlyDeclared)
+                || staticProp.Property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not PropertyDeclarationSyntax stSyntax)
+            {
+                model = null;
+                resolution = WorkflowActionReferenceResolution.DynamicOrInvalid;
+                return null;
+            }
+
+            var expr = stSyntax.ExpressionBody?.Expression ?? stSyntax.Initializer?.Value;
+            if (expr is null || this.Operation(expr) is not { } resolvedOp)
+            {
+                model = null;
+                resolution = WorkflowActionReferenceResolution.DynamicOrInvalid;
+                return null;
+            }
+
+            current = Unwrap(resolvedOp);
+        }
+
+        if (current is IObjectCreationOperation creation
+            && creation.Type is INamedTypeSymbol createdType
+            && this.IsType(createdType, "Bifrost.Definitions.WorkflowActionReference")
+            && creation.Initializer is null
+            && creation.Arguments.Length == 3)
+        {
+            var arg0 = creation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 0)?.Value;
+            var arg1 = creation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 1)?.Value;
+            var arg2 = creation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 2)?.Value;
+            if (arg0?.ConstantValue is { HasValue: true, Value: string domain } && !string.IsNullOrWhiteSpace(domain) &&
+                arg1?.ConstantValue is { HasValue: true, Value: string objectType } && !string.IsNullOrWhiteSpace(objectType) &&
+                arg2?.ConstantValue is { HasValue: true, Value: string action } && !string.IsNullOrWhiteSpace(action))
+            {
+                model = new WorkflowActionReferenceModel(domain, objectType, action);
+                resolution = WorkflowActionReferenceResolution.Resolved;
+                return new WorkflowActionReference(domain, objectType, action);
+            }
+        }
+
+        model = null;
+        resolution = WorkflowActionReferenceResolution.DynamicOrInvalid;
+        return null;
+    }
+
+    private CompensationDefinition RouteCompensation(
+        IOperation value,
+        INamedTypeSymbol workflowType,
+        string state,
+        out WorkflowActionReferenceModel? inverseModel,
+        out WorkflowActionReferenceResolution inverseResolution,
+        out string? inverseIdentity)
+    {
+        var current = Unwrap(value);
+        if (TryGetWorkflowProperty(current, workflowType, out var workflowProp))
+        {
+            current = Unwrap(this.ServicePropertyOperation(workflowProp, allowStatic: true));
+        }
+        else if (current is IPropertyReferenceOperation { Instance: null } staticProp)
+        {
+            if (staticProp.Property.ContainingType.StaticConstructors.Any(ctor => !ctor.IsImplicitlyDeclared))
+            {
+                throw Invalid(staticProp.Property, "Declare compensation in its initializer; a static constructor may replace it.");
+            }
+
+            current = Unwrap(this.Initializer(staticProp.Property, isStatic: true));
+        }
+
+        if (current is IObjectCreationOperation creation)
+        {
+            var keyArg = creation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 0)?.Value
+                ?? throw Unsupported(creation, "Declare the compensation key and reducer in the initializer.");
+            var runArg = creation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 1)?.Value
+                ?? throw Unsupported(creation, "Declare the compensation key and reducer in the initializer.");
+            IOperation? inverseOp = null;
+            var invArg = creation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 2);
+            if (invArg is not null && invArg.ArgumentKind != ArgumentKind.DefaultValue && !IsServiceArgAbsent(invArg.Value))
+            {
+                inverseOp = Unwrap(invArg.Value);
+            }
+
+            if (creation.Initializer is { } initializer)
+            {
+                foreach (var init in initializer.Initializers)
+                {
+                    if (init is ISimpleAssignmentOperation { Target: IPropertyReferenceOperation { Property.Name: "InverseAction" } } assign &&
+                        !IsServiceArgAbsent(assign.Value))
+                    {
+                        inverseOp = Unwrap(assign.Value);
+                    }
+                    else
+                    {
+                        throw Unsupported(init, "Only InverseAction may be assigned in a Compensation<TState> object initializer.");
+                    }
+                }
+            }
+
+            var key = this.Value<string>(keyArg);
+            var function = this.RouteFunction(runArg, state, state, PlatformSchemas.Compensation);
+            var inverseRef = this.RouteActionReference(inverseOp, workflowType, out inverseModel, out inverseResolution);
+            inverseIdentity = inverseModel is not null
+                ? $"{inverseModel.DomainName}/{inverseModel.ObjectTypeName}/{inverseModel.ActionName}"
+                : null;
+            return new CompensationDefinition(key, function)
+            {
+                InverseAction = inverseRef,
+            };
+        }
+
+        if (current is IInvocationOperation call)
+        {
+            var methodName = call.TargetMethod.Name;
+            var owner = call.TargetMethod.ContainingType;
+            var isWorkflowHelper = AuthoringSymbols.Is(owner, workflowType.BaseType);
+            var isCompensationStatic = this.HasType(owner, "Compensation`1");
+
+            if ((isWorkflowHelper && methodName == "Compensate")
+                || (isCompensationStatic && methodName == "Pure"))
+            {
+                var key = this.Value<string>(this.RequiredServiceArg(call, "key"));
+                var run = this.RouteFunction(this.RequiredServiceArg(call, "run"), state, state, PlatformSchemas.Compensation);
+                var inverseRef = this.RouteActionReference(ServiceArgByName(call, "inverseAction"), workflowType, out inverseModel, out inverseResolution);
+                inverseIdentity = inverseModel is not null
+                    ? $"{inverseModel.DomainName}/{inverseModel.ObjectTypeName}/{inverseModel.ActionName}"
+                    : null;
+                return new CompensationDefinition(key, run)
+                {
+                    InverseAction = inverseRef,
+                };
+            }
+
+            if ((isWorkflowHelper && methodName == "CompensateJob")
+                || (isCompensationStatic && methodName == "FromJob"))
+            {
+                var key = this.Value<string>(this.RequiredServiceArg(call, "key"));
+                var job = Reference(this.RequiredServiceArg(call, "job"), this.routeJobs);
+                var req = this.RouteFunction(this.RequiredServiceArg(call, "request"), job.Input.Id, state, PlatformSchemas.Compensation);
+                var apply = ServiceArgByName(call, "onSuccess") is { } onSucc
+                    ? this.RouteFunction(onSucc, state, state, job.Result.Id)
+                    : null;
+                var opKey = ServiceArgByName(call, "operationKey") is { } opArg
+                    ? this.RouteFunction(opArg, PlatformSchemas.OperationKey, state, PlatformSchemas.Compensation)
+                    : null;
+                var deadline = ServiceArgByName(call, "admissionDeadline") is { } dlArg
+                    ? this.RouteFunction(dlArg, PlatformSchemas.Instant, state, PlatformSchemas.Compensation)
+                    : null;
+                var retry = ServiceArgByName(call, "retry") is { } retryArg
+                    ? this.RouteRetry(retryArg)
+                    : null;
+                var inverseRef = this.RouteActionReference(ServiceArgByName(call, "inverseAction"), workflowType, out inverseModel, out inverseResolution);
+                inverseIdentity = inverseModel is not null
+                    ? $"{inverseModel.DomainName}/{inverseModel.ObjectTypeName}/{inverseModel.ActionName}"
+                    : null;
+                return new CompensationDefinition(key)
+                {
+                    Dispatch = new CompensationDispatchDefinition(job.Key, req, opKey, deadline, apply, retry),
+                    InverseAction = inverseRef,
+                };
+            }
+        }
+
+        throw Unsupported(value, "Declare compensation with new Compensation<TState>(...), Compensation<TState>.FromJob(...), Compensate(...), or CompensateJob(...).");
     }
 
     private static NodeDefinition WithDefault(NodeDefinition node, EdgeKind kind, string label) =>

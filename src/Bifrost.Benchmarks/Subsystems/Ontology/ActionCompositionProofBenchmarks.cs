@@ -615,7 +615,7 @@ public class ActionCompositionProofBenchmarks
                 }
             }
 
-            AddReference(typeof(Bifrost.Abstractions.IWorkflowState).Assembly.Location);
+            AddReference(typeof(Bifrost.Services.ServiceDefinition).Assembly.Location);
             AddReference(typeof(Bifrost.Ontology.DomainOntology).Assembly.Location);
             return references;
 
@@ -669,16 +669,12 @@ public class ActionCompositionProofBenchmarks
 
         private static string BuildOntologyAndStepPlanSource() => """
             using System;
-            using System.Threading;
-            using System.Threading.Tasks;
-            using Bifrost.Abstractions;
-            using Bifrost.Attributes;
             using Bifrost.Definitions;
             using Bifrost.Ontology;
             using Bifrost.Ontology.Builder;
             using Bifrost.Ontology.Descriptors;
-            using Bifrost.Steps;
-            using Bifrost.Steps.Declarations;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
 
             namespace ConsumerApp.Domain;
 
@@ -780,42 +776,27 @@ public class ActionCompositionProofBenchmarks
                 }
             }
 
-            [WorkflowState]
-            public sealed record OrderFlowState : IWorkflowState
+            public sealed record OrderFlowState(Guid WorkflowId);
+
+            [Service("orders-proof-bench")]
+            [IncludesWorkflow<FulfillOrderWorkflow>]
+            internal static partial class OrdersProofService
             {
-                public Guid WorkflowId { get; init; }
+                public static Pool Main { get; } = new("main");
             }
 
-            public abstract class OrderStepBase : IWorkflowStep<OrderFlowState>
+            [Workflow("fulfill-order", 1, "orders.flow.v1")]
+            internal sealed class FulfillOrderWorkflow : Workflow<OrderFlowState>
             {
-                public Task<StepResult<OrderFlowState>> ExecuteAsync(
-                    OrderFlowState state,
-                    StepContext context,
-                    CancellationToken cancellationToken) =>
-                    Task.FromResult(StepResult<OrderFlowState>.FromState(state));
-            }
+                public override WorkflowPlan<OrderFlowState> Flow =>
+                [
+                    Step("ReceiveStep", Identity, policy: new VisitPolicy<OrderFlowState>(Action: new WorkflowActionReference("orders", "Order", "receive"))),
+                    Step("CompleteStep", Identity, policy: new VisitPolicy<OrderFlowState>(Action: new WorkflowActionReference("orders", "Order", "complete"))),
+                    Finish("done"),
+                ];
 
-            public sealed class ReceiveStep : OrderStepBase { }
-
-            public sealed class CompleteStep : OrderStepBase { }
-
-            [Workflow("fulfill-order")]
-            public static partial class FulfillOrderWorkflow
-            {
-                public static StepPlan<OrderFlowState> Plan => new()
-                {
-                    Steps =
-                    [
-                        new RunStep<OrderFlowState, ReceiveStep>
-                        {
-                            Options = new() { Action = new WorkflowActionReference("orders", "Order", "receive") },
-                        },
-                        new RunStep<OrderFlowState, CompleteStep>
-                        {
-                            Options = new() { Action = new WorkflowActionReference("orders", "Order", "complete") },
-                        },
-                    ],
-                };
+                [Binding("orders.bench.identity")]
+                private static OrderFlowState Identity(OrderFlowState state) => state;
             }
             """;
     }

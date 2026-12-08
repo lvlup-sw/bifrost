@@ -29,26 +29,28 @@ invariants:
       - tests/**
       - samples/**
     summary: >
-      Workflows lower into Wolverine sagas and Marten event/document storage
-      through Bifrost.Generators only. Sagas are emitted by SagaEmitter, never
-      hand-written; no project outside the generator takes a direct Wolverine or
-      Marten reference; no workflow runtime state lives outside Marten.
+      Workflows lower through Bifrost.Generators into portable ServiceDefinition
+      graphs and role manifests, and execute durably through Bifrost.Durable
+      (DurableCoordinator over Wolverine outbox, Marten document storage, and the
+      PostgreSQL allocator). Core authoring (src/Bifrost) takes no Wolverine or
+      Marten dependency, no class derives from Wolverine's Saga, and no durable
+      workflow state lives outside Bifrost.Durable's transactional storage.
     references:
       - docs/architecture/invariants/U-1-workflow-durability-via-wolverine-marten.md
       - docs/architecture/invariants/deterministic-checks.md
-      - src/Bifrost.Generators/Emitters/SagaEmitter.cs
-      - src/Bifrost.Generators/Emitters/ExtensionsEmitter.cs
+      - src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs
+      - src/Bifrost.Durable/Workflow/DurableCoordinator.cs
     severity:
       default: blocking
     enforcement:
       mode: audit
       audit-prompt: >
-        Does the diff introduce runtime state outside Marten document or event
-        storage, declare a class deriving from Wolverine's Saga anywhere except
-        SagaEmitter's emitted output, add a direct Wolverine.* or Marten.*
-        PackageReference to a non-generator Bifrost project, or add a
-        PersistenceMode that bypasses SagaEmitter/ExtensionsEmitter with a
-        parallel runtime? Cite the offending file + line.
+        Does the diff introduce durable workflow runtime state outside
+        Bifrost.Durable's PostgreSQL/Marten transactional storage, declare a
+        class deriving from Wolverine's Saga or an ad-hoc *SagaStore, add a
+        direct Wolverine.* or Marten.* PackageReference to src/Bifrost, or spin
+        up a parallel workflow runtime bypassing ServiceDeclarationPipeline and
+        DurableCoordinator? Cite the offending file + line.
 
   - id: U-2
     dimension: ontology-self-containment
@@ -120,15 +122,16 @@ invariants:
       - src/Bifrost/Abstractions/**
       - src/Bifrost/Definitions/**
     summary: >
-      The public workflow DSL uses the words workflow authors think in (StartWith,
-      Then, Branch, Fork, Join, RepeatUntil, AwaitApproval, OnFailure) and never
-      exposes graph-theory terms (Node, Edge, Vertex, Graph) on the authoring
-      surface, in diagnostics, exception messages or trace names. The ontology DSL
-      is a different surface and is out of scope.
+      The public workflow DSL uses the words workflow authors think in (Step,
+      Dispatch, Switch, When, Parallel, Arm, RepeatWhile, Call, Approve, Finish,
+      Emit, Compensate, CompensateJob) and never exposes graph-theory terms
+      (Node, Edge, Vertex, Graph) in src/Bifrost/{Builders,Abstractions,Definitions},
+      in diagnostics, exception messages or trace names. The ontology DSL is a
+      different surface and is out of scope.
     references:
       - docs/architecture/invariants/U-4-concrete-dsl-nomenclature.md
       - docs/architecture/invariants/deterministic-checks.md
-      - src/Bifrost/Abstractions/IWorkflowBuilder.cs
+      - src/Bifrost/Services/Workflow.cs
     severity:
       default: advisory
     enforcement:
@@ -181,7 +184,6 @@ invariants:
     applies-to:
       - src/Bifrost/Builders/**
       - src/Bifrost/Definitions/**
-      - src/Bifrost/Steps/**
       - src/Bifrost.Ontology/Descriptors/**
     summary: >
       DSL and descriptor types are sealed records or sealed classes by default.
@@ -198,8 +200,8 @@ invariants:
       mode: audit
       audit-prompt: >
         Does the diff add a public non-sealed, non-static, non-abstract class or
-        a public virtual member under src/Bifrost/{Builders,Definitions,Steps}
-        or src/Bifrost.Ontology/Descriptors without a documented reason and an
+        a public virtual member under src/Bifrost/{Builders,Definitions} or
+        src/Bifrost.Ontology/Descriptors without a documented reason and an
         audit of the generator path that consumes the type? Could the extension
         point be an interface or extension method instead? Cite the offending
         file + line.
@@ -214,16 +216,16 @@ invariants:
       - src/Bifrost.Generators/**
       - samples/**
     summary: >
-      IWorkflowState implementations are records with init-only properties and
-      immutable collections; steps return an updated state through StepResult
-      (state with { ... }) and never mutate their input, because Marten replay,
-      time-travel debugging and saga snapshots all assume a deterministic
-      event-to-state mapping.
+      Workflow state implementations (including IWorkflowState) are records with
+      init-only properties and immutable collections; step and dispatch reducers
+      return a new state instance (state with { ... }) and never mutate their
+      input, because durable checkpoint replay, compensation, and snapshots all
+      assume deterministic functional state transitions.
     references:
       - docs/architecture/invariants/U-7-immutable-record-state.md
       - docs/architecture/invariants/deterministic-checks.md
       - src/Bifrost/Abstractions/IWorkflowState.cs
-      - src/Bifrost/Steps/StepResult.cs
+      - src/Bifrost/Services/Workflow.cs
     severity:
       default: blocking
     enforcement:

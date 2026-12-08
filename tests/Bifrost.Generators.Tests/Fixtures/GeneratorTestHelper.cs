@@ -47,72 +47,32 @@ public static class GeneratorTestHelper
         params string[] allowedGeneratorErrorIds) =>
         RunGeneratorWithValidInput(
             source,
-            [new WorkflowIncrementalGenerator(), new StateReducerIncrementalGenerator()],
+            [new WorkflowIncrementalGenerator()],
             [],
             allowedGeneratorErrorIds,
             allowInvalidOutputAfterExpectedError: false);
 
-    /// <summary>
-    /// Runs the workflow generator with additional files after proving the complete fixture compiles.
-    /// </summary>
-    /// <param name="source">The source code to compile and run the generator against.</param>
-    /// <param name="additionalTexts">Additional files supplied to the generator.</param>
-    /// <param name="allowedGeneratorErrorIds">
-    /// Generator error identifiers that the calling negative test will assert explicitly.
-    /// </param>
-    /// <returns>The generator driver run result containing generated output and diagnostics.</returns>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown when the authored source or generated output has compiler errors, or when the
-    /// generator reports an unexpected error.
-    /// </exception>
     public static GeneratorDriverRunResult RunGeneratorWithValidInput(
         string source,
         IEnumerable<AdditionalText> additionalTexts,
         params string[] allowedGeneratorErrorIds) =>
         RunGeneratorWithValidInput(
             source,
-            [new WorkflowIncrementalGenerator(), new StateReducerIncrementalGenerator()],
+            [new WorkflowIncrementalGenerator()],
             additionalTexts,
             allowedGeneratorErrorIds,
             allowInvalidOutputAfterExpectedError: false);
 
-    /// <summary>
-    /// Runs a topology-rejection fixture whose expected error describes DSL that cannot be lowered.
-    /// </summary>
-    /// <param name="source">The source code to compile and run the generator against.</param>
-    /// <param name="allowedGeneratorErrorIds">
-    /// Generator error identifiers that the calling negative test will assert explicitly.
-    /// </param>
-    /// <returns>The generator driver run result containing generated output and diagnostics.</returns>
-    /// <remarks>
-    /// This is intentionally narrower than <see cref="RunGeneratorWithValidInput(string, string[])"/>.
-    /// It skips generated-output compilation only after an allowed generator error is actually
-    /// reported. Use it solely for fail-closed topology fixtures whose rejected DSL has no valid
-    /// lowering; ordinary binding and import proofs must use the authoritative overload above.
-    /// </remarks>
     public static GeneratorDriverRunResult RunRejectedTopologyWithValidInput(
         string source,
         params string[] allowedGeneratorErrorIds) =>
         RunGeneratorWithValidInput(
             source,
-            [new WorkflowIncrementalGenerator(), new StateReducerIncrementalGenerator()],
+            [new WorkflowIncrementalGenerator()],
             [],
             allowedGeneratorErrorIds,
             allowInvalidOutputAfterExpectedError: true);
 
-    /// <summary>
-    /// Runs a specified generator after proving the authored source and generated output compile.
-    /// </summary>
-    /// <typeparam name="TGenerator">The incremental generator type.</typeparam>
-    /// <param name="source">The source code to compile and run the generator against.</param>
-    /// <param name="allowedGeneratorErrorIds">
-    /// Generator error identifiers that the calling negative test will assert explicitly.
-    /// </param>
-    /// <returns>The generator driver run result containing generated output and diagnostics.</returns>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown when the authored source or generated output has compiler errors, or when the
-    /// generator reports an unexpected error.
-    /// </exception>
     public static GeneratorDriverRunResult RunGeneratorWithValidInput<TGenerator>(
         string source,
         params string[] allowedGeneratorErrorIds)
@@ -123,16 +83,6 @@ public static class GeneratorTestHelper
             [],
             allowedGeneratorErrorIds,
             allowInvalidOutputAfterExpectedError: false);
-
-    /// <summary>
-    /// Runs the state reducer generator against the provided source code.
-    /// </summary>
-    /// <param name="source">The source code to compile and run the generator against.</param>
-    /// <returns>The generator driver run result containing generated output and diagnostics.</returns>
-    public static GeneratorDriverRunResult RunStateReducerGenerator(string source)
-    {
-        return RunGenerator<StateReducerIncrementalGenerator>(source);
-    }
 
     /// <summary>
     /// Runs the specified generator against the provided source code.
@@ -249,7 +199,7 @@ public static class GeneratorTestHelper
         params string[] allowedGeneratorErrorIds) =>
         RunGeneratorWithValidInput(
             source,
-            [new WorkflowIncrementalGenerator(), new StateReducerIncrementalGenerator()],
+            [new WorkflowIncrementalGenerator()],
             [],
             allowedGeneratorErrorIds,
             allowInvalidOutputAfterExpectedError: false,
