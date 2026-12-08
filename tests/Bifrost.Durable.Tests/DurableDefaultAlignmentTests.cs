@@ -151,7 +151,7 @@ public sealed class DurableDefaultAlignmentTests
         await Assert.That(hostedServices.Length).IsEqualTo(1);
     }
 
-    private static CompiledService CompileSampleService()
+    internal static CompiledService CompileSampleService()
     {
         var service = Service.Create("defaults-probe");
         var pool = service.Pool("workers");
@@ -175,7 +175,7 @@ public sealed class DurableDefaultAlignmentTests
 
     private static int ApplyResult(int state, int result) => result;
 
-    private static HostActivationCheck CheckRole<TManifest>(TManifest manifest, string digest)
+    internal static HostActivationCheck CheckRole<TManifest>(TManifest manifest, string digest)
         where TManifest : class
     {
         var requirements = manifest switch

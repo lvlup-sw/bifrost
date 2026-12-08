@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Durable runtime
 
+- `UseBifrostWorkflowPostgresql` and `UseBifrostDurableWorkflow` accept a `Func<IServiceProvider, NpgsqlDataSource>` in place of a connection string, so a host can sign in with a Microsoft Entra or managed-identity token that the data source refreshes (`UsePeriodicPasswordProvider`). The one data source backs Marten, the allocator, step memoization, the health check and Wolverine's inbox, outbox and queues. Call `UseBifrostWorkflowDefaults()` on the `NpgsqlDataSourceBuilder` to get the auto-prepare defaults the connection-string overload applies.
 - Typed admission can run inside a caller-owned PostgreSQL transaction through `IPostgresRemoteJobAdmission` (#337, admission only).
 - Isolated worker launchers can return an `ExternalReference` that the supervisor stores and passes back to lookup and stop, and launches can be routed to a per-job launcher with `AddBifrostIsolatedWorkerLauncher`. The `Failed` and `Unknown` worker states document the retry and review behavior they cause.
 - The durable runtime emits traces on the `Bifrost.Durable` activity source, and the Aspire integration lists exactly the meters and activity sources the runtime emits.

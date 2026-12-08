@@ -16,6 +16,22 @@ The operator from a host registered with `AddBifrostWorkflowEffects` can read a 
 
 Call `UseBifrostDurableWorkflow` with the shared PostgreSQL connection and the compiled roles in the host. Register the activation catalog and dispatch routes for a coordinator. Register the pinned result reader for a worker. Select the deployment profile with `AddBifrostHostProfile`.
 
+When the database needs a credential that a connection string cannot hold, such as a Microsoft Entra or managed-identity token, pass a data-source factory instead of the connection string. The host calls it once and uses the result for Marten, the allocator, step memoization, the health check and Wolverine's inbox, outbox and queues, so the token refresh covers all of them. Call `UseBifrostWorkflowDefaults()` on the builder to keep the auto-prepare defaults:
+
+```csharp
+options.UseBifrostDurableWorkflow(
+    _ =>
+    {
+        var builder = new NpgsqlDataSourceBuilder(connectionStringWithoutPassword);
+        builder.UsePeriodicPasswordProvider(
+            async (_, ct) => (await credential.GetTokenAsync(new(["https://ossrdbms-aad.database.windows.net/.default"]), ct)).Token,
+            TimeSpan.FromMinutes(30),
+            TimeSpan.FromSeconds(5));
+        return builder.UseBifrostWorkflowDefaults().Build();
+    },
+    documentSchema, messageSchema, queueSchema, roles);
+```
+
 Pass the compiled dispatcher manifests for the active and retained graphs to `DurableDispatchRoutes`. If a job declares `KeepReceiptsFor`, the route must meet that minimum at PostgreSQL precision. Leave `AllocationLimits.ReceiptRetention` unset to retain the receipt indefinitely. Scheduled routes use the same validation.
 
 Both schedule journals use `WorkflowScheduleLimits` for calendar registration and pending delivery capacity. Register the limits before configuring the schedule role. All PostgreSQL schedule hosts for one service must use the same limits. The first successful write stores them with the journal. When pending capacity is full, automatic reconciliation records a throttled occurrence and advances the calendar. A manual trigger returns `Capacity` and can be retried with the same request ID. Use `ReplaceAsync` to update an installed calendar against its exact generation and control revision. Supply the next compiled generation so the journal can retain the original occurrence receipts and fence its superseded deliveries.
