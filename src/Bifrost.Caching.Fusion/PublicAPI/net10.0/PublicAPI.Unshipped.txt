@@ -10,6 +10,8 @@ Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BackplaneChannelPrefix.get -> s
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BackplaneChannelPrefix.set -> void
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BackplaneRedisConnectionString.get -> string?
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BackplaneRedisConnectionString.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BackplaneConnectionMultiplexerFactory.get -> System.Func<System.Threading.Tasks.Task<StackExchange.Redis.IConnectionMultiplexer!>!>?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BackplaneConnectionMultiplexerFactory.set -> void
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BifrostFusionCacheOptions() -> void
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.CacheKeyPrefix.get -> string?
 Bifrost.Caching.Fusion.BifrostFusionCacheOptions.CacheKeyPrefix.set -> void

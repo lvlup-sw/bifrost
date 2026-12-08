@@ -66,4 +66,41 @@ public class DataSourcePostureTests
         var csb = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
         await Assert.That(csb.MaxAutoPrepare).IsGreaterThan(0);
     }
+
+    [Test]
+    public async Task UsePgVector_WithBuilderCallback_KeepsThePostureAndAppliesTheHostSettings()
+    {
+        IServiceProvider? seen = null;
+        var options = new OntologyOptions();
+        options.UsePgVector(
+            "Host=localhost;Database=bifrost;Username=u",
+            (services, builder) =>
+            {
+                seen = services;
+                builder.ConnectionStringBuilder.ApplicationName = "ontology-host";
+                builder.UsePasswordProvider(static _ => "token", static (_, _) => ValueTask.FromResult("token"));
+            });
+
+        var services = new ServiceCollection();
+        foreach (var registration in options.ServiceRegistrations)
+        {
+            registration(services);
+        }
+
+        await using var host = services.BuildServiceProvider();
+        var dataSource = host.GetRequiredService<NpgsqlDataSource>();
+
+        var csb = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
+        await Assert.That(csb.MaxAutoPrepare).IsGreaterThan(0);
+        await Assert.That(csb.ApplicationName).IsEqualTo("ontology-host");
+        await Assert.That(seen).IsNotNull();
+    }
+
+    [Test]
+    public async Task UsePgVector_WithNullBuilderCallback_Throws()
+    {
+        var options = new OntologyOptions();
+
+        await Assert.That(() => options.UsePgVector("Host=localhost", null!)).Throws<ArgumentNullException>();
+    }
 }
