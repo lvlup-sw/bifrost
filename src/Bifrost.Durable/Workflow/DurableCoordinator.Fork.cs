@@ -92,7 +92,7 @@ public sealed partial class DurableCoordinator
                 var intent = projected ?? Prepare(execution, run, cursor, id);
                 if (intent is not null)
                 {
-                    await this.StoreIntentAsync(context, intent, recordedAt, cancellationToken);
+                    await this.StoreIntentAsync(context, execution, intent, recordedAt, cancellationToken);
                 }
 
                 if (execution.Table.Nodes[node] is { Kind: NodeKind.Approval } approval)
@@ -147,7 +147,7 @@ public sealed partial class DurableCoordinator
             for (int index = 0; index < intents.Count; index++)
             {
                 var pair = intents[index];
-                visits[index] = routes.CreateVisit(pair.Intent, pair.Arm);
+                visits[index] = routes.CreateVisit(pair.Intent, pair.Arm, workClass: execution.WorkClass);
             }
 
             var reservation = (await this.ReservePendingBatchAsync(context, visits, recovering: false, cancellationToken)).Status;
@@ -307,7 +307,7 @@ public sealed partial class DurableCoordinator
         frame = frame with { Arms = frame.Arms.SetItem(address.Index, prepared.Arm) };
         if (prepared.Intent is { } successor)
         {
-            await this.StoreIntentAsync(context, successor, receipt.RecordedAt, cancellationToken, address);
+            await this.StoreIntentAsync(context, execution, successor, receipt.RecordedAt, cancellationToken, address);
         }
 
         if (HasPendingArm(frame.Arms))

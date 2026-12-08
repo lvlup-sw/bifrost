@@ -345,11 +345,16 @@ public sealed class DurableDispatchRoutes
     internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values
         .Where(route => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();
 
-    internal WorkflowVisitDocument CreateVisit(DispatchIntent intent, WorkflowForkArmAddress? arm = null, WorkflowVisitDocument? replay = null)
+    internal WorkflowVisitDocument CreateVisit(DispatchIntent intent, WorkflowForkArmAddress? arm = null, WorkflowVisitDocument? replay = null,
+        WorkflowWorkClass? workClass = null)
     {
         var route = this.Find(intent.Run.GraphDigest, intent.Job)
             ?? throw new InvalidOperationException("The activation has no registered route for the compiled job.");
-        if (route.Limits.VirtualPriority is not null && route.WorkClass is null)
+        if (workClass is { } runClass)
+        {
+            route = route with { WorkClass = runClass };
+        }
+        else if (route.Limits.VirtualPriority is not null && route.WorkClass is null)
         {
             route = route with { WorkClass = WorkflowWorkClass.Default };
         }

@@ -1,0 +1,12 @@
+# Source that is compiled, hashed or packed is checked out with LF on every platform.
+# Raw string literals in migrations carry the file's line endings into stored routine text,
+# so a CRLF checkout would otherwise pack a schema whose shape digests differ.
+*.cs      text eol=lf
+*.sql     text eol=lf
+*.tsp     text eol=lf
+*.json    text eol=lf
+*.csproj  text eol=lf
+*.props   text eol=lf
+*.targets text eol=lf
+*.slnx    text eol=lf
+*.sh      text eol=lf

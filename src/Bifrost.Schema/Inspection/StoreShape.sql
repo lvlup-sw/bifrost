@@ -22,7 +22,7 @@ facts(fact) AS (
  SELECT jsonb_build_array('sequence', t.relname, s.seqstart, s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle)
  FROM tables t JOIN pg_sequence s ON s.seqrelid=t.oid
  UNION ALL
- SELECT jsonb_build_array('routine', pg_get_functiondef(p.oid),
+ SELECT jsonb_build_array('routine', replace(pg_get_functiondef(p.oid), E'\r\n', E'\n'),
      EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) acl
             WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE'))
  FROM pg_proc p JOIN ns ON ns.oid=p.pronamespace

@@ -1,3 +1,5 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using Bifrost.Builders;
 using Bifrost.Execution;
@@ -7,6 +9,33 @@ namespace Bifrost.Services.Tests;
 
 public sealed partial class LocalExecutionTests
 {
+    [Test]
+    public async Task LocalHostRegistersConfiguredDependenciesForPreflight()
+    {
+        var service = Service.Create("hosted-dependencies");
+        var pool = service.Pool("work");
+        var def = service.Job("render", 1, ValueSchema, ValueSchema).In(pool).Handler("render").RequiresDependency("renderer");
+        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var job = TypedJob<string, string>.From(def);
+        var worker = new WorkerBindings(graph.Worker, graph.Digest)
+            .Bind(job, "render", (_, input, _) => ValueTask.FromResult($"rendered:{input}")).Build();
+        var clock = new FakeTimeProvider(Start);
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddBifrostHostProfile(HostProfile.Development);
+        builder.Services.AddBifrostLocalExecution(graph, worker, new Dictionary<string, LocalPoolLimits>
+        {
+            ["work"] = new(4, 4, 1, TimeSpan.Zero) { DependencyLimits = new Dictionary<string, int> { ["renderer"] = 1 } },
+        });
+        var host = builder.Build();
+        await using var owner = (IAsyncDisposable)host;
+        await host.StartAsync();
+
+        var ticket = host.Services.GetRequiredService<LocalDispatcher>().TryDispatch(job, Request("tenant", "page", clock)).Ticket!;
+        await Assert.That(await ticket.Completion.WaitAsync(Timeout)).IsEqualTo("rendered:page");
+        await host.StopAsync();
+    }
+
     [Test]
     [Arguments(PoolOrdering.FirstInFirstOut, false)]
     [Arguments(PoolOrdering.PoolWidePriority, false)]
