@@ -56,7 +56,8 @@ internal static class StructuredWorkflowFork
                 }
                 else if (node.Kind != NodeKind.End && visited.Add(path.Node))
                 {
-                    if (node.Kind is NodeKind.Fork or NodeKind.Subworkflow or NodeKind.Approval || !occupied.Add(path.Node))
+                    if (node.Kind is NodeKind.Fork or NodeKind.Subworkflow or NodeKind.Approval or NodeKind.Sleep or NodeKind.Signal
+                        || !occupied.Add(path.Node))
                     {
                         return null;
                     }

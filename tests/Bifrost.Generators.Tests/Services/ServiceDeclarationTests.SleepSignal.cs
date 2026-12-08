@@ -38,7 +38,7 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(signal.Timeout).IsEqualTo(TimeSpan.FromMinutes(15));
             await Assert.That(signal.Signal).IsEqualTo(new SignalDefinition("payment.captured", "payment.webhook.v1"));
             await Assert.That(flow.FindEdge("await-webhook", EdgeKind.Signaled)!.Target).IsEqualTo("dynamic-backoff");
-            await Assert.That(flow.FindEdge("await-webhook", EdgeKind.TimedOut)!.Target).IsEqualTo("expired-end");
+            await Assert.That(flow.FindEdge("await-webhook", EdgeKind.TimedOut)!.Target).IsNull();
         }
     }
 
@@ -117,15 +117,14 @@ public sealed partial class ServiceDeclarationTests
                     SleepSignalBindings.SelectDeadline,
                     SleepSignalBindings.ApplyDelta,
                     policy: new VisitPolicy<int>(Action: new WorkflowActionReference("payments", "PaymentOrder", "authorize"))),
-                Delay("cooldown-sleep", TimeSpan.FromSeconds(30)),
+                Delay("cooldown-sleep", TimeSpan.FromSeconds(30), policy: new VisitPolicy<int>(Timeout: TimeSpan.FromSeconds(5))),
                 AwaitSignal<int>(
                     "await-webhook",
                     "payment.captured",
                     SleepSignalCatalog.WebhookContract,
                     SleepSignalBindings.ApplySignal,
                     timeout: TimeSpan.FromMinutes(15),
-                    onTimedOut: SleepSignalBindings.MarkExpired,
-                    ifTimedOut: Finish("expired-end")),
+                    onTimedOut: SleepSignalBindings.MarkExpired),
                 Delay("dynamic-backoff", SleepSignalBindings.SelectBackoff),
                 Dispatch(
                     "capture-step",

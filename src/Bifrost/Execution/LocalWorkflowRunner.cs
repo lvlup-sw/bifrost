@@ -149,6 +149,37 @@ public sealed class LocalWorkflowJobs
             int maxAttempts = Math.Max(1, retry?.MaxAttempts ?? 1);
             TimeSpan retryDelay = retry?.Delay ?? TimeSpan.Zero;
             Guid effectId = Guid.NewGuid();
+            try
+            {
+                return await this.DispatchAttemptsAsync(
+                    dispatcher, tenant, scope, generation, invocationId, operation, deadline, attemptTimeout,
+                    maxAttempts, retryDelay, effectId, typedInput, clock, cancellationToken);
+            }
+            finally
+            {
+                if (dispatcher.StepMemoizer is InMemoryAttemptStepMemoizer memoizer)
+                {
+                    memoizer.ReleaseEffect(tenant, effectId.ToString("N"));
+                }
+            }
+        }
+
+        private async ValueTask<(EdgeKind Kind, Guid WorkId, JsonElement Result, string? Detail)> DispatchAttemptsAsync(
+            LocalDispatcher dispatcher,
+            string tenant,
+            string scope,
+            long generation,
+            Guid invocationId,
+            OperationKey operation,
+            DateTimeOffset deadline,
+            TimeSpan? attemptTimeout,
+            int maxAttempts,
+            TimeSpan retryDelay,
+            Guid effectId,
+            TRequest typedInput,
+            TimeProvider clock,
+            CancellationToken cancellationToken)
+        {
             Guid lastWorkId = Guid.Empty;
 
             for (int attempt = 1; attempt <= maxAttempts; attempt++)
@@ -219,6 +250,7 @@ public sealed class LocalWorkflowRunner
     private readonly TimeProvider clock;
     private readonly Func<LocalApprovalPrompt, CancellationToken, ValueTask<LocalApprovalDecision>>? approvalHandler;
     private readonly ConcurrentDictionary<(string Tenant, string Scope, long Generation, string SignalName), SignalMailbox> signalMailboxes = new();
+    private readonly FrozenSet<(string SignalName, string PayloadSchema)> signalContracts;
 
     /// <summary>Creates an in-process runner over a compiled service, deterministic bindings, and a local dispatcher.</summary>
     public LocalWorkflowRunner(
@@ -248,6 +280,11 @@ public sealed class LocalWorkflowRunner
         }
 
         this.tables = tableMap.ToFrozenDictionary();
+        this.signalContracts = tableMap.Values
+            .SelectMany(static table => table.Nodes.Values)
+            .Where(static node => node.Kind == NodeKind.Signal && node.Signal is not null)
+            .Select(static node => (node.Signal!.SignalName, node.Signal.PayloadSchema))
+            .ToFrozenSet();
     }
 
     /// <summary>Executes a typed workflow to completion or rollback.</summary>
@@ -338,6 +375,13 @@ public sealed class LocalWorkflowRunner
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (!this.signalContracts.Contains((signalName, payloadSchema)))
+        {
+            throw new InvalidOperationException(
+                $"No workflow in this service declares signal '{signalName}' with payload schema '{payloadSchema}'.");
+        }
+
         var mailbox = this.GetMailbox(tenant, scope, generation, signalName);
         var disposition = mailbox.Deliver(deliveryId, payloadSchema, payload.Clone());
         return ValueTask.FromResult(new LocalSignalDeliveryResult(disposition, signalName, deliveryId));
@@ -723,23 +767,6 @@ public sealed class LocalWorkflowRunner
                     break;
                 }
 
-                case NodeKind.Sleep:
-                {
-                    await this.ExecuteSleepNodeAsync(node, definition, state, cancellationToken);
-                    node = table.FindEdge(node, EdgeKind.Next)?.Target;
-                    break;
-                }
-
-                case NodeKind.Signal:
-                {
-                    var signalOut = await this.ExecuteSignalNodeAsync(
-                        table, node, definition, tenant, scope, generation, state, cancellationToken);
-                    state = signalOut.State;
-                    lastOutcome = OutcomeName(signalOut.Outcome);
-                    node = signalOut.NextNode;
-                    break;
-                }
-
                 default:
                     throw new NotSupportedException($"Node kind '{definition.Kind}' is not supported inside a local fork arm.");
             }
@@ -899,7 +926,11 @@ public sealed class LocalWorkflowRunner
         if (duration > TimeSpan.Zero)
         {
             await Task.Delay(duration, this.clock, cancellationToken);
+            return;
         }
+
+        await Task.Yield();
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     private async Task<(EdgeKind Outcome, JsonElement State, string? NextNode)> ExecuteSignalNodeAsync(
@@ -932,12 +963,14 @@ public sealed class LocalWorkflowRunner
         return (EdgeKind.Signaled, nextState, signaledEdge.Target);
     }
 
+    // Deduplicates deliveries per signal name, and keeps one FIFO buffer per payload schema, so a delivery is only
+    // ever handed to a waiter or buffer of its own contract and can never block another contract.
     private sealed class SignalMailbox
     {
         private readonly Lock gate = new();
         private readonly Dictionary<string, SignalEntry> deliveries = new(StringComparer.Ordinal);
-        private readonly Queue<SignalEntry> buffered = new();
-        private readonly Queue<SignalWaiter> waiters = new();
+        private readonly Dictionary<string, Queue<SignalEntry>> buffered = new(StringComparer.Ordinal);
+        private readonly List<SignalWaiter> waiters = [];
 
         public LocalSignalDeliveryDisposition Deliver(string deliveryId, string payloadSchema, JsonElement payload)
         {
@@ -957,45 +990,33 @@ public sealed class LocalWorkflowRunner
                 }
 
                 this.deliveries.Add(deliveryId, incoming);
-                while (this.waiters.Count > 0)
+                this.waiters.RemoveAll(static waiter => waiter.Expired);
+                int index = this.waiters.FindIndex(waiter => StringComparer.Ordinal.Equals(waiter.ExpectedPayloadSchema, payloadSchema));
+                if (index >= 0)
                 {
-                    var candidate = this.waiters.Dequeue();
-                    if (!candidate.Expired)
+                    target = this.waiters[index];
+                    this.waiters.RemoveAt(index);
+                    target.Delivered = incoming;
+                }
+                else
+                {
+                    if (!this.buffered.TryGetValue(payloadSchema, out var queue))
                     {
-                        if (!StringComparer.Ordinal.Equals(candidate.ExpectedPayloadSchema, payloadSchema))
-                        {
-                            this.buffered.Enqueue(incoming);
-                            target = candidate;
-                            candidate.Fault = new InvalidOperationException(
-                                $"Signal payload schema '{payloadSchema}' does not match awaited schema '{candidate.ExpectedPayloadSchema}'.");
-                            break;
-                        }
-
-                        candidate.Delivered = incoming;
-                        target = candidate;
-                        break;
+                        queue = new Queue<SignalEntry>();
+                        this.buffered.Add(payloadSchema, queue);
                     }
-                }
 
-                if (target is null)
-                {
-                    this.buffered.Enqueue(incoming);
+                    queue.Enqueue(incoming);
                 }
             }
 
-            if (target is not null)
+            if (target is null)
             {
-                if (target.Fault is { } fault)
-                {
-                    target.Completion.TrySetException(fault);
-                    throw fault;
-                }
-
-                target.Completion.TrySetResult(incoming);
-                return LocalSignalDeliveryDisposition.Consumed;
+                return LocalSignalDeliveryDisposition.Buffered;
             }
 
-            return LocalSignalDeliveryDisposition.Buffered;
+            target.Completion.TrySetResult(incoming);
+            return LocalSignalDeliveryDisposition.Consumed;
         }
 
         public async Task<SignalEntry?> WaitAsync(
@@ -1008,20 +1029,13 @@ public sealed class LocalWorkflowRunner
             SignalWaiter waiter;
             lock (this.gate)
             {
-                if (this.buffered.Count > 0)
+                if (this.buffered.TryGetValue(expectedPayloadSchema, out var queue) && queue.TryDequeue(out var next))
                 {
-                    var next = this.buffered.Peek();
-                    if (!StringComparer.Ordinal.Equals(next.PayloadSchema, expectedPayloadSchema))
-                    {
-                        throw new InvalidOperationException(
-                            $"Buffered signal payload schema '{next.PayloadSchema}' does not match awaited schema '{expectedPayloadSchema}'.");
-                    }
-
-                    return this.buffered.Dequeue();
+                    return next;
                 }
 
                 waiter = new SignalWaiter(expectedPayloadSchema, completion);
-                this.waiters.Enqueue(waiter);
+                this.waiters.Add(waiter);
             }
 
             using var reg = cancellationToken.Register(() =>
@@ -1029,7 +1043,7 @@ public sealed class LocalWorkflowRunner
                 bool shouldCancel = false;
                 lock (this.gate)
                 {
-                    if (waiter.Delivered is null && waiter.Fault is null && !waiter.Expired)
+                    if (waiter.Delivered is null && !waiter.Expired)
                     {
                         waiter.Expired = true;
                         shouldCancel = true;
@@ -1064,11 +1078,6 @@ public sealed class LocalWorkflowRunner
                     return raced;
                 }
 
-                if (waiter.Fault is { } fault)
-                {
-                    throw fault;
-                }
-
                 waiter.Expired = true;
             }
 
@@ -1085,8 +1094,6 @@ public sealed class LocalWorkflowRunner
         public TaskCompletionSource<SignalEntry> Completion { get; } = completion;
 
         public SignalEntry? Delivered { get; set; }
-
-        public Exception? Fault { get; set; }
 
         public bool Expired { get; set; }
     }

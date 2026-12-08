@@ -41,7 +41,7 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
     private readonly string schema;
     private readonly string initializeSql;
     private readonly string selectSql;
-    private readonly string upsertOrReadSql;
+    private readonly string insertSql;
 
     /// <summary>Creates a PostgreSQL step memoizer over <paramref name="dataSource"/> in <paramref name="schema"/>.</summary>
     public PostgresAttemptStepMemoizer(NpgsqlDataSource dataSource, string schema = DefaultSchema)
@@ -73,25 +73,18 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
             WHERE tenant = $1 AND effect_scope = $2 AND step_key = $3
             LIMIT 1
             """;
-        this.upsertOrReadSql = $"""
-            WITH inserted AS (
-                INSERT INTO {schema}.bifrost_attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
-                VALUES ($1, $2, $3, $4, $5::jsonb)
-                ON CONFLICT (tenant, effect_scope, step_key) DO NOTHING
-                RETURNING payload::text AS payload_text, schema_id
-            )
-            SELECT payload_text, schema_id FROM inserted
-            UNION ALL
-            SELECT payload::text AS payload_text, schema_id
-            FROM {schema}.bifrost_attempt_step_memo
-            WHERE tenant = $1 AND effect_scope = $2 AND step_key = $3
-              AND NOT EXISTS (SELECT 1 FROM inserted)
-            LIMIT 1
+        this.insertSql = $"""
+            INSERT INTO {schema}.bifrost_attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
+            VALUES ($1, $2, $3, $4, $5::jsonb)
+            ON CONFLICT (tenant, effect_scope, step_key) DO NOTHING
+            RETURNING payload::text, schema_id
             """;
     }
 
     /// <summary>Gets the PostgreSQL schema hosting the step memoization table.</summary>
     public string Schema => this.schema;
+
+    internal NpgsqlDataSource DataSource => this.dataSource;
 
     /// <summary>Idempotently creates the step memoization table on <paramref name="dataSource"/>.</summary>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
@@ -151,22 +144,42 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
 
         string rawJson = value.GetRawText();
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(this.upsertOrReadSql, connection);
+        var inserted = await ReadRowAsync(connection, this.insertSql, key, cancellationToken, schemaId, rawJson);
+
+        var winner = inserted
+            ?? await ReadRowAsync(connection, this.selectSql, key, cancellationToken)
+            ?? throw new InvalidOperationException("Failed to persist or read the memoized step row.");
+        ValidateSchema(key, winner.SchemaId, schemaId);
+        return DurableCoordinator.ParseSingleJsonValue(Encoding.UTF8.GetBytes(winner.Json));
+    }
+
+    private static async Task<(string Json, string? SchemaId)?> ReadRowAsync(
+        NpgsqlConnection connection,
+        string sql,
+        AttemptStepKey key,
+        CancellationToken cancellationToken,
+        string? schemaId = null,
+        string? rawJson = null)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.AddWithValue(key.Tenant);
         command.Parameters.AddWithValue(key.EffectScope);
         command.Parameters.AddWithValue(key.StepKey);
-        command.Parameters.AddWithValue((object?)schemaId ?? DBNull.Value);
-        command.Parameters.AddWithValue(rawJson);
+        if (rawJson is not null)
+        {
+            command.Parameters.AddWithValue((object?)schemaId ?? DBNull.Value);
+            command.Parameters.AddWithValue(rawJson);
+        }
+
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
-            throw new InvalidOperationException("Failed to persist or read the memoized step row.");
+            return null;
         }
 
-        string winnerJson = reader.GetString(0);
+        string json = reader.GetString(0);
         string? storedSchema = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1);
-        ValidateSchema(key, storedSchema, schemaId);
-        return DurableCoordinator.ParseSingleJsonValue(Encoding.UTF8.GetBytes(winnerJson));
+        return (json, storedSchema);
     }
 
     private static void ValidatePostgresIdentifier(string identifier)

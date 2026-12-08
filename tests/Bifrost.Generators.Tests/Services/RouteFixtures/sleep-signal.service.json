@@ -121,7 +121,6 @@
             {
               "kind": "TimedOut",
               "label": "timed-out",
-              "target": "expired-end",
               "function": {
                 "id": "payment.on-timeout",
                 "inputSchemas": [
@@ -219,12 +218,6 @@
             ],
             "outputSchema": "bifrost.duration.v1"
           },
-          "joinSources": []
-        },
-        {
-          "key": "expired-end",
-          "kind": "End",
-          "edges": [],
           "joinSources": []
         }
       ]

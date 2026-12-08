@@ -39,7 +39,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(sleepTicket.Outcome).IsNull();
         await Assert.That(sleepTicket.Duration).IsEqualTo(TimeSpan.FromMilliseconds(120));
 
-        await Task.Delay(TimeSpan.FromMilliseconds(160));
+        sleepTicket = sleepTicket with { WakeAt = sleepTicket.OpenedAt - TimeSpan.FromMinutes(1) };
+        await StoreDocumentAsync(fixture, sleepTicket);
 
         fixture.Fault.Cut(ExecutionTransaction.Resume);
         await Assert.ThrowsAsync<FixtureFault>(() =>
@@ -84,6 +85,15 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(firstDispatch.Node).IsEqualTo("prepare");
         var openBufferedRun = (await fixture.ReadRunAsync(bufferedRun))!;
 
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Coordinator.DeliverSignalAsync(
+                openBufferedRun.Run,
+                "payment.captured",
+                "sig-early-bad",
+                Schema,
+                JsonSerializer.SerializeToElement("not-an-integer"),
+                actor: "webhook-gateway"));
+
         var earlyBuffered = await fixture.Coordinator.DeliverSignalAsync(
             openBufferedRun.Run,
             "payment.captured",
@@ -118,6 +128,11 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(settleAfterBuffered.Node).IsEqualTo("settle");
         var midState = (await fixture.ReadRunAsync(bufferedRun))!;
         await Assert.That(midState.State.GetInt32()).IsEqualTo(40);
+        var replayedBuffered = await fixture.Coordinator.DeliverSignalAsync(
+            openBufferedRun.Run, "payment.captured", "sig-early-1", Schema, Json(25), actor: "webhook-gateway");
+        await Assert.That(replayedBuffered.Status).IsEqualTo(DurableSignalDeliveryStatus.Duplicate);
+        await Assert.That(replayedBuffered.CursorReceipt!.Outcome).IsEqualTo(DurableSignalOutcome.Signaled);
+        await Assert.That(replayedBuffered.NextIntent!.InvocationId).IsEqualTo(settleAfterBuffered.InvocationId);
         var bufferedSettleProof = await CompleteDispatchAsync(fixture, settleAfterBuffered, succeeded: true, resultValue: 2);
         await fixture.Coordinator.ResumeAsync(bufferedSettleProof);
         var completedBuffered = (await fixture.ReadRunAsync(bufferedRun))!;
@@ -170,7 +185,8 @@ public sealed partial class WorkflowCoordinatorTests
         var timeoutCursorId = waitingTimeoutDoc.CursorId!.Value;
         var timeoutTicket = (await ReadSignalCursorAsync(fixture, timeoutCursorId))!;
 
-        await Task.Delay(TimeSpan.FromMilliseconds(160));
+        timeoutTicket = timeoutTicket with { Deadline = timeoutTicket.OpenedAt - TimeSpan.FromMinutes(1) };
+        await StoreDocumentAsync(fixture, timeoutTicket);
         var expired = await fixture.Coordinator.ExpireSignalAsync(
             new DurableSignalTimeout(waitingTimeoutDoc.Run, timeoutCursorId, timeoutTicket.WakeToken!.Value));
         await Assert.That(expired.Receipt).IsNotNull();
@@ -180,6 +196,88 @@ public sealed partial class WorkflowCoordinatorTests
         var terminalTimeoutDoc = (await fixture.ReadRunAsync(timeoutRun))!;
         await Assert.That(terminalTimeoutDoc.TerminalOutcome).IsEqualTo(EdgeKind.TimedOut);
         await Assert.That(terminalTimeoutDoc.State.GetInt32()).IsEqualTo(-10);
+    }
+
+    [Test]
+    public async Task ConsecutiveWaitsForOneSignalConsumeDistinctBufferedDeliveries()
+    {
+        var compiled = CompileConsecutiveSignalWorkflow();
+        await using var fixture = await Fixture.StartAsync(
+            service: compiled,
+            allocationLimits: new(4, 4),
+            customBindings: InvokeSleepAndSignalBindings);
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+
+        var oneBuffered = fixture.NewRun("tenant-one-buffered");
+        var prepare = (await fixture.Coordinator.StartAsync(oneBuffered, Json(1), inputs))!;
+        var open = (await fixture.ReadRunAsync(oneBuffered))!;
+        var first = await fixture.Coordinator.DeliverSignalAsync(open.Run, "payment.captured", "sig-a", Schema, Json(10));
+        await Assert.That(first.Status).IsEqualTo(DurableSignalDeliveryStatus.Buffered);
+
+        await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, prepare, succeeded: true, resultValue: 0));
+        var parked = (await fixture.ReadRunAsync(oneBuffered))!;
+        await Assert.That(parked.NextNode).IsEqualTo("await-second");
+        await Assert.That(parked.State.GetInt32()).IsEqualTo(11);
+
+        var twoBuffered = fixture.NewRun("tenant-two-buffered");
+        var prepareTwo = (await fixture.Coordinator.StartAsync(twoBuffered, Json(1), inputs))!;
+        var openTwo = (await fixture.ReadRunAsync(twoBuffered))!;
+        await fixture.Coordinator.DeliverSignalAsync(openTwo.Run, "payment.captured", "sig-a", Schema, Json(10));
+        await fixture.Coordinator.DeliverSignalAsync(openTwo.Run, "payment.captured", "sig-b", Schema, Json(100));
+
+        var resumed = await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, prepareTwo, succeeded: true, resultValue: 0));
+        await Assert.That(resumed.Mutation!.NextIntent!.Node).IsEqualTo("settle");
+        await Assert.That((await fixture.ReadRunAsync(twoBuffered))!.State.GetInt32()).IsEqualTo(111);
+    }
+
+    [Test]
+    public async Task SignalTimeoutThatReachesEndCompletesTheRunSuccessfully()
+    {
+        var compiled = CompileDurableSleepAndSignalWorkflow(includeSignal: true, timedOutTarget: "timed-out-end");
+        await using var fixture = await Fixture.StartAsync(
+            service: compiled,
+            allocationLimits: new(4, 4),
+            customBindings: InvokeSleepAndSignalBindings);
+        var run = fixture.NewRun("tenant-timeout-end");
+        var prepare = (await fixture.Coordinator.StartAsync(run, Json(4), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, prepare, succeeded: true, resultValue: 6));
+        var waiting = (await fixture.ReadRunAsync(run))!;
+        var ticket = (await ReadSignalCursorAsync(fixture, waiting.CursorId!.Value))!;
+        await StoreDocumentAsync(fixture, ticket with { Deadline = ticket.OpenedAt - TimeSpan.FromMinutes(1) });
+
+        var expired = await fixture.Coordinator.ExpireSignalAsync(
+            new DurableSignalTimeout(waiting.Run, ticket.Id, ticket.WakeToken!.Value));
+        await Assert.That(expired.Receipt!.Outcome).IsEqualTo(DurableSignalOutcome.TimedOut);
+        var terminal = (await fixture.ReadRunAsync(run))!;
+        await Assert.That(terminal.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+        await Assert.That(terminal.State.GetInt32()).IsEqualTo(-10);
+    }
+
+    [Test]
+    public async Task ClientSignalDeliveryRejectsAnotherTenantAndRecordsTheAuthenticatedActor()
+    {
+        var compiled = CompileDurableSleepAndSignalWorkflow(includeSignal: true);
+        await using var fixture = await Fixture.StartAsync(
+            service: compiled,
+            allocationLimits: new(4, 4),
+            customBindings: InvokeSleepAndSignalBindings);
+        var run = fixture.NewRun("tenant-client");
+        await fixture.Coordinator.StartAsync(run, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
+        var open = (await fixture.ReadRunAsync(run))!;
+        var deliveryId = WorkflowBufferedSignalDocument.Key(open.Run, "payment.captured", "client-sig-1");
+
+        var outsider = new DurableWorkflowClient(
+            fixture.Coordinator, new ProducerPolicy(), new RemoteJobPrincipal("tenant-other", "intruder"), FixtureFairnessJson.Default.Options);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
+            await outsider.SendSignalAsync(open.Run, "payment.captured", Schema, 5, "client-sig-1"));
+        await Assert.That(await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, deliveryId)).IsNull();
+
+        var insider = new DurableWorkflowClient(
+            fixture.Coordinator, new ProducerPolicy(), new RemoteJobPrincipal("tenant-client", "webhook-gateway"), FixtureFairnessJson.Default.Options);
+        var delivered = await insider.SendSignalAsync(open.Run, "payment.captured", Schema, 5, "client-sig-1");
+        await Assert.That(delivered.Status).IsEqualTo(DurableSignalDeliveryStatus.Buffered);
+        var recorded = await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, deliveryId);
+        await Assert.That(recorded!.Actor).IsEqualTo("webhook-gateway");
     }
 
     [Test]
@@ -284,7 +382,34 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(secondStepCalls).IsEqualTo(2);
     }
 
-    private static CompiledService CompileDurableSleepAndSignalWorkflow(bool includeSignal)
+    private static CompiledService CompileConsecutiveSignalWorkflow()
+    {
+        var service = Service.Create("durable-sleep-signal");
+        var pool = service.Pool("logical");
+        var schema = new Schema<int>(Schema);
+        var prepareJob = service.Job("prepare-job", 1, schema, schema).In(pool).Handler("worker.prepare");
+        var settleJob = service.Job("settle-job", 1, schema, schema).In(pool).Handler("worker.settle");
+        service.Workflow("flow", 1, schema)
+            .Dispatch(
+                "prepare",
+                prepareJob,
+                static d => d
+                    .Request("ss.req", ProjectSleepSignalRequest)
+                    .Deadline("ss.dl", SelectSleepSignalDeadline)
+                    .OnSuccess("ss.add", ApplySleepSignalDelta, "await-first"))
+            .Signal("await-first", "payment.captured", schema, "ss.on-signal", ApplySleepSignalDelta, signaled: "await-second")
+            .Signal("await-second", "payment.captured", schema, "ss.on-signal", ApplySleepSignalDelta, signaled: "settle")
+            .Dispatch(
+                "settle",
+                settleJob,
+                static d => d
+                    .Request("ss.req", ProjectSleepSignalRequest)
+                    .Deadline("ss.dl", SelectSleepSignalDeadline)
+                    .OnSuccess("ss.add", ApplySleepSignalDelta));
+        return ServiceCompiler.Compile(service.Build()).Service!;
+    }
+
+    private static CompiledService CompileDurableSleepAndSignalWorkflow(bool includeSignal, string? timedOutTarget = null)
     {
         var service = Service.Create("durable-sleep-signal");
         var pool = service.Pool("logical");
@@ -309,10 +434,10 @@ public sealed partial class WorkflowCoordinatorTests
                 "ss.on-signal",
                 ApplySleepSignalDelta,
                 signaled: "settle",
-                timedOut: null,
+                timedOut: timedOutTarget,
                 onTimedOutBinding: "ss.on-timeout",
                 onTimedOut: NegateSleepSignalState,
-                policy: static p => p.Timeout(TimeSpan.FromMilliseconds(120)))
+                policy: static p => p.Timeout(TimeSpan.FromMinutes(10)))
               .Dispatch(
                 "settle",
                 settleJob,
@@ -320,6 +445,10 @@ public sealed partial class WorkflowCoordinatorTests
                     .Request("ss.req", ProjectSleepSignalRequest)
                     .Deadline("ss.dl", SelectSleepSignalDeadline)
                     .OnSuccess("ss.add", ApplySleepSignalDelta));
+            if (timedOutTarget is not null)
+            {
+                wf.End(timedOutTarget);
+            }
         }
         else
         {
@@ -360,6 +489,21 @@ public sealed partial class WorkflowCoordinatorTests
             "ss.duration" => JsonSerializer.SerializeToElement(TimeSpan.FromMilliseconds(120).ToString("c", CultureInfo.InvariantCulture)),
             _ => throw new InvalidOperationException($"Unknown sleep/signal fixture binding '{binding.Id}'."),
         };
+
+    private static async Task StoreDocumentAsync<T>(Fixture fixture, T document)
+        where T : notnull
+    {
+        await using var session = fixture.Services.GetRequiredService<IDocumentStore>().LightweightSession();
+        session.Store(document);
+        await session.SaveChangesAsync();
+    }
+
+    private static async Task<T?> LoadDocumentAsync<T>(Fixture fixture, Guid id)
+        where T : notnull
+    {
+        await using var session = fixture.Services.GetRequiredService<IDocumentStore>().QuerySession();
+        return await session.LoadAsync<T>(id);
+    }
 
     private static async Task<WorkflowSleepDocument?> ReadSleepAsync(Fixture fixture, Guid cursorId)
     {

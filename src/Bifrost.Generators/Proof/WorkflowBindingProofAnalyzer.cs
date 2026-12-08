@@ -951,8 +951,17 @@ internal static class WorkflowBindingProofAnalyzer
                     continue;
                 }
 
-                if ((node.Kind == NodeKind.Approval && edge.Kind == EdgeKind.Rejected)
-                    || (node.Kind == NodeKind.Signal && edge.Kind == EdgeKind.TimedOut))
+                if (node.Kind == NodeKind.Signal && edge.Kind == EdgeKind.TimedOut)
+                {
+                    if (edge.Target is not null)
+                    {
+                        pending.Enqueue((edge.Target, rejectionApproval));
+                    }
+
+                    continue;
+                }
+
+                if (node.Kind == NodeKind.Approval && edge.Kind == EdgeKind.Rejected)
                 {
                     if (edge.Target is not null)
                     {

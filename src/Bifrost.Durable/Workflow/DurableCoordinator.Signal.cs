@@ -90,7 +90,7 @@ public sealed record WorkflowBufferedSignalDocument(
     }
 }
 
-/// <summary>Ordered FIFO queue index of unconsumed early signals for one workflow generation and signal name.</summary>
+/// <summary>Ordered FIFO queue index of unconsumed early signals for one workflow generation and signal contract (name and payload schema).</summary>
 public sealed record WorkflowSignalMailboxDocument(
     Guid Id,
     WorkflowRunIdentity Run,
@@ -98,13 +98,14 @@ public sealed record WorkflowSignalMailboxDocument(
     long NextSequence,
     ImmutableArray<Guid> PendingIds)
 {
-    /// <summary>Computes the deterministic document key for one workflow signal mailbox.</summary>
-    public static Guid Key(WorkflowRunIdentity run, string signalName)
+    /// <summary>Computes the deterministic document key for the mailbox of one signal contract: its name and payload schema.</summary>
+    public static Guid Key(WorkflowRunIdentity run, string signalName, string payloadSchema)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentException.ThrowIfNullOrWhiteSpace(signalName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(payloadSchema);
         var raw = FormattableString.Invariant(
-            $"bifrost-sigbox-v1:{run.Tenant.Length}:{run.Tenant}{run.Scope.Length}:{run.Scope}{run.Generation}:{run.Workflow.Version}:{run.Workflow.Name}:{signalName.Length}:{signalName}");
+            $"bifrost-sigbox-v2:{run.Tenant.Length}:{run.Tenant}{run.Scope.Length}:{run.Scope}{run.Generation}:{run.Workflow.Version}:{run.Workflow.Name}:{signalName.Length}:{signalName}:{payloadSchema.Length}:{payloadSchema}");
         return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(raw)).AsSpan(0, 16));
     }
 }
@@ -200,14 +201,16 @@ public sealed partial class DurableCoordinator
 
                 var now = await DatabaseNowAsync(context, ct);
                 var execution = this.RestoreExecution(document, now);
-                ValidateDeclaredSignalContract(execution.Table, signalName, payloadSchema);
+                var declared = ValidateDeclaredSignalContract(execution.Table, signalName, payloadSchema);
+                ValidateSignalPayload(execution, declared, document.State, signalName, payloadSchema, payload);
                 string rawPayloadJson = payload.GetRawText();
 
                 if (document.CursorId is { } activeCursorId
                     && execution.Table.Nodes.TryGetValue(document.NextNode, out var currentNode)
                     && currentNode.Kind == NodeKind.Signal
                     && currentNode.Signal is { } activeSignal
-                    && StringComparer.Ordinal.Equals(activeSignal.SignalName, signalName))
+                    && StringComparer.Ordinal.Equals(activeSignal.SignalName, signalName)
+                    && StringComparer.Ordinal.Equals(activeSignal.PayloadSchema, payloadSchema))
                 {
                     var ticket = await context.Documents.LoadAsync<WorkflowSignalCursorDocument>(activeCursorId, ct);
                     bool notExpired = ticket is null || ticket.Deadline is not { } expires || now < expires;
@@ -279,7 +282,7 @@ public sealed partial class DurableCoordinator
                     }
                 }
 
-                Guid mailboxId = WorkflowSignalMailboxDocument.Key(run, signalName);
+                Guid mailboxId = WorkflowSignalMailboxDocument.Key(run, signalName, payloadSchema);
                 var mailbox = await context.Documents.LoadAsync<WorkflowSignalMailboxDocument>(mailboxId, ct)
                     ?? new WorkflowSignalMailboxDocument(mailboxId, run, signalName, NextSequence: 1, PendingIds: []);
                 long sequence = mailbox.NextSequence;
@@ -396,9 +399,11 @@ public sealed partial class DurableCoordinator
                     SuccessorInvocation = entry.FirstIntent?.InvocationId,
                 };
                 context.Documents.Store(ticket);
-                var terminalOutcome = entry.Cursor.Node is null
-                    ? (document.ParentCallId.HasValue ? EdgeKind.Failure : EdgeKind.TimedOut)
-                    : (EdgeKind?)null;
+                var terminalOutcome = entry.Cursor.Node is not null
+                    ? (EdgeKind?)null
+                    : timedOutEdge?.Target is not null
+                        ? EdgeKind.Success
+                        : (document.ParentCallId.HasValue ? EdgeKind.Failure : EdgeKind.TimedOut);
                 var advanced = document with
                 {
                     State = entry.Cursor.State,
@@ -493,13 +498,17 @@ public sealed partial class DurableCoordinator
         Guid cursorId,
         NodeDefinition node,
         Cursor cursor,
+        SignalEntryScope entryScope,
         CancellationToken cancellationToken)
     {
         var signal = node.Signal
             ?? throw new InvalidOperationException($"Signal node '{node.Key}' is missing a compiled signal contract.");
         var now = await DatabaseNowAsync(context, cancellationToken);
-        Guid mailboxId = WorkflowSignalMailboxDocument.Key(run, signal.SignalName);
-        var mailbox = await context.Documents.LoadAsync<WorkflowSignalMailboxDocument>(mailboxId, cancellationToken);
+        Guid mailboxId = WorkflowSignalMailboxDocument.Key(run, signal.SignalName, signal.PayloadSchema);
+
+        var mailbox = entryScope.Mailboxes.TryGetValue(mailboxId, out var pending)
+            ? pending
+            : await context.Documents.LoadAsync<WorkflowSignalMailboxDocument>(mailboxId, cancellationToken);
         if (mailbox is { PendingIds.IsEmpty: false })
         {
             Guid bufferedId = mailbox.PendingIds[0];
@@ -512,9 +521,12 @@ public sealed partial class DurableCoordinator
             }
 
             JsonElement payload = ParseSingleJsonValue(Encoding.UTF8.GetBytes(buffered.PayloadJson));
-            context.Documents.Store(mailbox with { PendingIds = mailbox.PendingIds.RemoveAt(0) });
+            var remaining = mailbox with { PendingIds = mailbox.PendingIds.RemoveAt(0) };
+            entryScope.Mailboxes[mailboxId] = remaining;
+            context.Documents.Store(remaining);
             context.Documents.Store(buffered with { ConsumedByCursorId = cursorId, ConsumedAt = now });
-            context.Documents.Insert(new WorkflowSignalCursorDocument(
+
+            entryScope.Receipts.Add(new WorkflowSignalCursorDocument(
                 cursorId,
                 run,
                 node.Key,
@@ -558,7 +570,30 @@ public sealed partial class DurableCoordinator
         return null;
     }
 
-    private static void ValidateDeclaredSignalContract(
+    // Runs the declared signaled reducer against the current state, so a payload its pinned binding cannot read
+    // is rejected before it is recorded or buffered, instead of failing the run later at the head of the mailbox.
+    private static void ValidateSignalPayload(
+        CoordinatorExecution execution,
+        NodeDefinition declared,
+        JsonElement state,
+        string signalName,
+        string payloadSchema,
+        JsonElement payload)
+    {
+        var signaledEdge = execution.Table.FindEdge(declared.Key, EdgeKind.Signaled)
+            ?? throw new InvalidOperationException($"Signal node '{declared.Key}' has no compiled Signaled edge.");
+        try
+        {
+            _ = execution.Bindings.Invoke(signaledEdge.Function!, [state, payload]);
+        }
+        catch (Exception failure) when (failure is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"Signal '{signalName}' payload is not a valid '{payloadSchema}' value.", failure);
+        }
+    }
+
+    private static NodeDefinition ValidateDeclaredSignalContract(
         Services.Compilation.WorkflowTransitionTable table,
         string signalName,
         string payloadSchema)
@@ -573,7 +608,7 @@ public sealed partial class DurableCoordinator
                 foundSignalName = true;
                 if (StringComparer.Ordinal.Equals(sig.PayloadSchema, payloadSchema))
                 {
-                    return;
+                    return candidate;
                 }
             }
         }
@@ -586,5 +621,14 @@ public sealed partial class DurableCoordinator
 
         throw new InvalidOperationException(
             $"Signal '{signalName}' payload schema '{payloadSchema}' does not match the compiled schema in workflow '{table.Key.Name}@{table.Key.Version}'.");
+    }
+
+    // Carries signal-wait state across one cursor entry: mailboxes changed but not yet saved, and buffered
+    // receipts that wait for the first successor the entry stages.
+    private sealed class SignalEntryScope
+    {
+        public Dictionary<Guid, WorkflowSignalMailboxDocument> Mailboxes { get; } = [];
+
+        public List<WorkflowSignalCursorDocument> Receipts { get; } = [];
     }
 }

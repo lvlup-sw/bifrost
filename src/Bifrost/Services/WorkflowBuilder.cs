@@ -163,7 +163,10 @@ internal sealed class WorkflowBuilder<TState>
     /// <summary>Suspends for a fixed positive duration before following its optional successor.</summary>
     public WorkflowBuilder<TState> Sleep(
         string key, TimeSpan duration, string? next = null, Action<NodePolicyBuilder<TState>>? policy = null) =>
-        this.Add(new(key, NodeKind.Sleep, [Edge(EdgeKind.Next, "next", next)], Timeout: duration), policy);
+        this.Add(
+            new(key, NodeKind.Sleep, [Edge(EdgeKind.Next, "next", next)], Timeout: duration),
+            policy,
+            applied => applied with { Timeout = duration }); // A policy timeout must not shorten the declared sleep.
 
     /// <summary>Suspends for a state-projected duration before following its optional successor.</summary>
     public WorkflowBuilder<TState> Sleep(
@@ -256,7 +259,10 @@ internal sealed class WorkflowBuilder<TState>
         return index >= 0 ? index : throw new ArgumentException("Declare the node before configuring it.", nameof(key));
     }
 
-    internal WorkflowBuilder<TState> Add(NodeDefinition node, Action<NodePolicyBuilder<TState>>? configure = null)
+    internal WorkflowBuilder<TState> Add(
+        NodeDefinition node,
+        Action<NodePolicyBuilder<TState>>? configure = null,
+        Func<NodeDefinition, NodeDefinition>? afterPolicy = null)
     {
         PortableIdentity.RequireIdentifier(node.Key);
         if (configure is not null)
@@ -264,6 +270,7 @@ internal sealed class WorkflowBuilder<TState>
             var policy = new NodePolicyBuilder<TState>(this.State);
             configure(policy);
             node = policy.Apply(node);
+            node = afterPolicy?.Invoke(node) ?? node;
         }
 
         this.nodes.Add(node);
