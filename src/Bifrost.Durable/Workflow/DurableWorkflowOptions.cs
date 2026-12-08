@@ -11,4 +11,16 @@ public sealed record DurableWorkflowOptions
 
     /// <summary>Emits coalesced PostgreSQL <c>pg_notify</c> wakes after committing pending pool reservations for cross-process <see cref="Allocation.PostgresWorkDispatcher"/> consumers.</summary>
     public bool EnableRemotePoolNotify { get; init; }
+
+    /// <summary>
+    /// Grants this host's pools in set-based batches instead of one visit per transaction. Off by default.
+    /// </summary>
+    /// <remarks>
+    /// The supervisor grants and links up to a batch of visits in one workflow transaction, through the same prepared
+    /// SQL as <see cref="Allocation.PostgresWorkDispatcher"/>. An outcome no longer grants its successor in its own
+    /// transaction, and a recorded visit no longer sends an immediate admission message: both pulse the pool instead,
+    /// and each pending visit keeps one timer at its admission deadline. Pools whose routes disagree on limits, and hosts
+    /// with a recovery session, keep the per-visit grant.
+    /// </remarks>
+    public bool BatchDispatch { get; init; }
 }

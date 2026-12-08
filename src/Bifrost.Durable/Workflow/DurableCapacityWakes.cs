@@ -26,6 +26,13 @@ internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> regi
             return;
         }
 
+        if (context.BatchDispatch)
+        {
+            context.StagePoolWake(source.Route.Pool);
+            await context.ObserveWriteAsync("capacity-pulse", cancellationToken);
+            return;
+        }
+
         var address = source.Visit.Intent.Address;
         if (this.dispatchers.Length > 0)
         {

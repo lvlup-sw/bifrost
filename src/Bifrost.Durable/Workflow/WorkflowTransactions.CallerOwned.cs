@@ -80,7 +80,10 @@ public sealed partial class WorkflowTransactions
         {
             await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
             await using var context = new WorkflowTransactionContext(
-                transaction, session, outbox, step, invocationId, this.observer, null, this.recordHistory);
+                transaction, session, outbox, step, invocationId, this.observer, null, this.recordHistory)
+            {
+                BatchDispatch = this.BatchDispatchAvailable,
+            };
 
             result = await work(context, cancellationToken);
             await context.WriteHistoryAsync(cancellationToken);

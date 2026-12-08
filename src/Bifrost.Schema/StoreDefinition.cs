@@ -38,6 +38,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000023_VirtualAttemptJournal", "a86bb0a50c4f7299cfedbb28d8325bb9f9ee5935d2c7d531d24fcd23e8b54442"),
                 ("20261204000024_IndexPinnedRelaxedPlans", "7d00c1fbcbed3770b34312fc40eae7c2253cd5a184ecad3b09f6b4c0d211e3fa"),
                 ("20261204000025_OrderedKeyTurnLocks", "2a43393e2acb0331fe8c772fd87cc60aa0832ab5eaeec2f5705dd33eb20c18ca"),
+                ("20261204000026_ConcurrentWorkflowRecording", "0d32460ccf7ad73fb3b3bf82b982126a395ebe7811cffd9ea98c71e0c7854030"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
