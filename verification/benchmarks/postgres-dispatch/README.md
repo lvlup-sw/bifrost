@@ -22,7 +22,7 @@ python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispa
   --depths 64 --skip-warp
 ```
 
-Each Bifrost and Restate cell runs `--repeats` times (default 5) and `summary.csv` reports the median drain with its range; at 64 jobs a single run is too noisy to read.
+Each Bifrost, Restate, and DBOS cell runs `--repeats` times (default 5) and `summary.csv` reports the median drain with its range; at 64 jobs a single run is too noisy to read.
 
 Bifrost modes:
 
