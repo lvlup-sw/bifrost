@@ -292,32 +292,37 @@ public sealed class PhronesisWorkflow : Workflow<PhronesisState>
 
     public override WorkflowPlan<PhronesisState> Flow =>
     [
-        Dispatch("decompose-request", DecomposeRequestJob),
-        Repeat(
-            "execution",
-            until: state => state.TaskLedger.IsComplete || state.Budget.Scarcity == ScarcityLevel.Critical,
-            maxIterations: MaxIterations,
-            body:
-            [
-                Dispatch("think", ThinkJob),
-                Dispatch("act", ActJob),
-                Dispatch("observe", ObserveJob),
-                Dispatch("reflect", ReflectJob),
-                Branch(
-                    "route-reflection",
-                    When(state => state.ReflectionOutcome == ReflectionOutcome.Retry, [Dispatch("adapt-strategy", AdaptStrategyJob)]),
-                    When(state => state.ReflectionOutcome == ReflectionOutcome.Escalate,
+        Dispatch("decompose-request", Phronesis.Decompose, Flow.DecomposeRequest, Flow.Deadline, Flow.AttachTasks),
+        RepeatWhile("execution", MaxIterations, Flow.HasWorkAndBudget,
+        [
+            Dispatch("think", Phronesis.Think, Flow.ThinkRequest, Flow.Deadline, Flow.AttachThought),
+            Dispatch("act", Phronesis.Act, Flow.ActRequest, Flow.Deadline, Flow.AttachAction),
+            Dispatch("observe", Phronesis.Observe, Flow.ObserveRequest, Flow.Deadline, Flow.AttachObservation),
+            Dispatch("reflect", Phronesis.Reflect, Flow.ReflectRequest, Flow.Deadline, Flow.AttachReflection),
+            Switch(
+                "route-reflection",
+                [
+                    When("retry", Flow.ShouldRetry,
+                        [Dispatch("adapt-strategy", Phronesis.Adapt, Flow.AdaptRequest, Flow.Deadline, Flow.AttachStrategy)]),
+                    When("escalate", Flow.ShouldEscalate,
                     [
-                        AwaitApproval("human-review", "phronesis.review", timeout: TimeSpan.FromMinutes(30),
-                            onRejected: [Dispatch("graceful-degrade", GracefulDegradeJob)]),
+                        Approve("human-review", "phronesis.review", TimeSpan.FromMinutes(30),
+                            onRejectedOrTimedOut:
+                            [
+                                Dispatch("graceful-degrade", Phronesis.Degrade, Flow.DegradeRequest, Flow.Deadline, Flow.AttachDegraded),
+                                Finish("degraded"),
+                            ]),
                     ]),
-                    Otherwise([Dispatch("advance-task", AdvanceTaskJob)])),
-            ]),
-        Dispatch("synthesize-results", SynthesizeResultsJob),
+                ],
+                otherwise: [Dispatch("advance-task", Phronesis.Advance, Flow.AdvanceRequest, Flow.Deadline, Flow.AttachAdvance)]),
+        ]),
+        Dispatch("synthesize-results", Phronesis.Synthesize, Flow.SynthesizeRequest, Flow.Deadline, Flow.AttachSynthesis),
         Finish("completed"),
     ];
 }
 ```
+
+`Phronesis` is the job catalog. `Flow` is a static binding class: each member projects a request, the admission deadline, a loop or branch guard, or a state reducer. The service compiler requires static method groups, so the bindings stay inspectable at build time.
 
 ### 3.5 Phronesis State Machine
 
@@ -587,6 +592,8 @@ A **workflow** is a defined sequence of steps that transforms an initial state i
 
 ### 4.4 Syntax Patterns
 
+The examples below follow one convention. A static catalog class (`Orders`, `Claims`, `Documents`, `Analysis`, `Drafts`) declares the jobs, and a static `Flow` class holds the request, deadline, guard and reducer bindings.
+
 **Basic Linear Workflow:**
 
 ```csharp
@@ -595,10 +602,10 @@ public sealed class ProcessOrderWorkflow : Workflow<OrderState>
 {
     public override WorkflowPlan<OrderState> Flow =>
     [
-        Dispatch("validate-order", ValidateOrderJob),
-        Dispatch("process-payment", ProcessPaymentJob),
-        Dispatch("fulfill-order", FulfillOrderJob),
-        Dispatch("send-confirmation", SendConfirmationJob),
+        Dispatch("validate-order", Orders.Validate, Flow.ValidateRequest, Flow.Deadline, Flow.AttachValidation),
+        Dispatch("process-payment", Orders.Charge, Flow.ChargeRequest, Flow.Deadline, Flow.AttachPayment),
+        Dispatch("fulfill-order", Orders.Fulfill, Flow.FulfillRequest, Flow.Deadline, Flow.AttachShipment),
+        Dispatch("send-confirmation", Orders.Confirm, Flow.ConfirmRequest, Flow.Deadline, Flow.AttachConfirmation),
         Finish("completed"),
     ];
 }
@@ -612,17 +619,20 @@ public sealed class ProcessClaimWorkflow : Workflow<ClaimState>
 {
     public override WorkflowPlan<ClaimState> Flow =>
     [
-        Dispatch("assess-claim", AssessClaimJob),
-        Branch(
+        Dispatch("assess-claim", Claims.Assess, Flow.AssessRequest, Flow.Deadline, Flow.AttachAssessment),
+        Switch(
             "route-claim",
-            When(state => state.ClaimType == ClaimType.Auto, [Dispatch("auto-claim", AutoClaimProcessorJob)]),
-            When(state => state.ClaimType == ClaimType.Property,
             [
-                Dispatch("property-inspection", PropertyInspectionJob),
-                Dispatch("property-claim", PropertyClaimProcessorJob),
-            ]),
-            Otherwise([Dispatch("manual-review", ManualReviewJob)])),
-        Dispatch("notify-claimant", NotifyClaimantJob),
+                When("auto", Flow.IsAuto,
+                    [Dispatch("auto-claim", Claims.ProcessAuto, Flow.ClaimRequest, Flow.Deadline, Flow.AttachDecision)]),
+                When("property", Flow.IsProperty,
+                [
+                    Dispatch("property-inspection", Claims.Inspect, Flow.InspectionRequest, Flow.Deadline, Flow.AttachInspection),
+                    Dispatch("property-claim", Claims.ProcessProperty, Flow.ClaimRequest, Flow.Deadline, Flow.AttachDecision),
+                ]),
+            ],
+            otherwise: [Dispatch("manual-review", Claims.Review, Flow.ClaimRequest, Flow.Deadline, Flow.AttachDecision)]),
+        Dispatch("notify-claimant", Claims.Notify, Flow.NotifyRequest, Flow.Deadline, Flow.AttachNotice),
         Finish("completed"),
     ];
 }
@@ -636,15 +646,19 @@ public sealed class DocumentApprovalWorkflow : Workflow<DocumentState>
 {
     public override WorkflowPlan<DocumentState> Flow =>
     [
-        Dispatch("draft-document", DraftDocumentJob),
-        Dispatch("legal-review", LegalReviewJob),
-        AwaitApproval(
+        Dispatch("draft-document", Documents.Draft, Flow.DraftRequest, Flow.Deadline, Flow.AttachDraft),
+        Dispatch("legal-review", Documents.Review, Flow.ReviewRequest, Flow.Deadline, Flow.AttachReview),
+        Approve(
             "legal-approval",
-            requiredGrant: "legal.approve",
-            timeout: TimeSpan.FromDays(2),
-            onRejected: [Dispatch("escalate-to-manager", EscalateToManagerJob)]),
-        Dispatch("publish-document", PublishDocumentJob),
-        Dispatch("notify-stakeholders", NotifyStakeholdersJob),
+            "legal.approve",
+            TimeSpan.FromDays(2),
+            onRejectedOrTimedOut:
+            [
+                Dispatch("escalate-to-manager", Documents.Escalate, Flow.EscalationRequest, Flow.Deadline, Flow.AttachEscalation),
+                Finish("escalated"),
+            ]),
+        Dispatch("publish-document", Documents.Publish, Flow.PublishRequest, Flow.Deadline, Flow.AttachPublication),
+        Dispatch("notify-stakeholders", Documents.Notify, Flow.NotifyRequest, Flow.Deadline, Flow.AttachNotice),
         Finish("completed"),
     ];
 }
@@ -658,15 +672,18 @@ public sealed class ComprehensiveAnalysisWorkflow : Workflow<AnalysisState>
 {
     public override WorkflowPlan<AnalysisState> Flow =>
     [
-        Dispatch("gather-data", GatherDataJob),
+        Dispatch("gather-data", Analysis.Gather, Flow.GatherRequest, Flow.Deadline, Flow.AttachData),
         Parallel(
             "analyze",
-            joinReducer: MergeAnalyses,
-            [Dispatch("financial-analysis", FinancialAnalysisJob)],
-            [Dispatch("technical-analysis", TechnicalAnalysisJob)],
-            [Dispatch("market-analysis", MarketAnalysisJob)]),
-        Dispatch("synthesize-results", SynthesizeResultsJob),
-        Dispatch("generate-report", GenerateReportJob),
+            "merge-analyses",
+            [
+                Arm("financial", [Dispatch("financial-analysis", Analysis.Financial, Flow.AnalysisRequest, Flow.Deadline, Flow.AttachFinancial)]),
+                Arm("technical", [Dispatch("technical-analysis", Analysis.Technical, Flow.AnalysisRequest, Flow.Deadline, Flow.AttachTechnical)]),
+                Arm("market", [Dispatch("market-analysis", Analysis.Market, Flow.AnalysisRequest, Flow.Deadline, Flow.AttachMarket)]),
+            ],
+            Flow.MergeAnalyses),
+        Dispatch("synthesize-results", Analysis.Synthesize, Flow.SynthesisRequest, Flow.Deadline, Flow.AttachSynthesis),
+        Dispatch("generate-report", Analysis.Report, Flow.ReportRequest, Flow.Deadline, Flow.AttachReport),
         Finish("completed"),
     ];
 }
@@ -680,21 +697,19 @@ public sealed class IterativeRefinementWorkflow : Workflow<RefinementState>
 {
     public override WorkflowPlan<RefinementState> Flow =>
     [
-        Dispatch("generate-draft", GenerateDraftJob),
-        Repeat(
-            "refine-loop",
-            until: state => state.QualityScore >= 0.9m,
-            maxIterations: 5,
-            body:
-            [
-                Dispatch("critique", CritiqueJob),
-                Dispatch("refine", RefineJob),
-            ]),
-        Dispatch("publish", PublishJob),
+        Dispatch("generate-draft", Drafts.Generate, Flow.DraftRequest, Flow.Deadline, Flow.AttachDraft),
+        RepeatWhile("refine-loop", 5, Flow.BelowQualityBar,
+        [
+            Dispatch("critique", Drafts.Critique, Flow.CritiqueRequest, Flow.Deadline, Flow.AttachCritique),
+            Dispatch("refine", Drafts.Refine, Flow.RefineRequest, Flow.Deadline, Flow.AttachRefinement),
+        ]),
+        Dispatch("publish", Drafts.Publish, Flow.PublishRequest, Flow.Deadline, Flow.AttachPublication),
         Finish("completed"),
     ];
 }
 ```
+
+`RepeatWhile` runs the body while its guard holds, up to the iteration limit. Here `BelowQualityBar` returns `state.QualityScore < 0.9m`.
 
 **Error Handling and Compensation:**
 
@@ -704,16 +719,18 @@ public sealed class CompensatedOrderWorkflow : Workflow<OrderState>
 {
     public override WorkflowPlan<OrderState> Flow =>
     [
-        Dispatch("validate-order", ValidateOrderJob),
-        Dispatch("charge-payment", ChargePaymentJob, compensation: RefundPaymentCompensation),
-        Dispatch("reserve-inventory", ReserveInventoryJob, compensation: ReleaseInventoryCompensation),
-        Dispatch("ship-order", ShipOrderJob),
+        Dispatch("validate-order", Orders.Validate, Flow.ValidateRequest, Flow.Deadline, Flow.AttachValidation),
+        Dispatch("charge-payment", Orders.Charge, Flow.ChargeRequest, Flow.Deadline, Flow.AttachPayment,
+            policy: new(Compensation: CompensateJob("refund-payment", Orders.Refund, Flow.RefundRequest))),
+        Dispatch("reserve-inventory", Orders.Reserve, Flow.ReserveRequest, Flow.Deadline, Flow.AttachReservation,
+            policy: new(Compensation: CompensateJob("release-inventory", Orders.Release, Flow.ReleaseRequest))),
+        Dispatch("ship-order", Orders.Ship, Flow.ShipRequest, Flow.Deadline, Flow.AttachShipment),
         Finish("confirmed"),
     ];
 }
 ```
 
-If `ShipOrder` fails, compensation runs in reverse: `ReleaseInventory`, then `RefundPayment`.
+If `ship-order` fails, compensation runs in reverse: `release-inventory`, then `refund-payment`.
 
 ### 4.5 Step Implementation Patterns
 
@@ -931,17 +948,17 @@ public sealed class ProcessClaimWorkflow : Workflow<ClaimState>
 {
     public override WorkflowPlan<ClaimState> Flow =>
     [
-        Dispatch("gather-context", GatherContextJob),
-        Dispatch("assess-claim", AssessClaimJob),
-        Branch(
+        Dispatch("gather-context", Claims.Gather, Flow.GatherRequest, Flow.Deadline, Flow.AttachContext),
+        Dispatch("assess-claim", Claims.Assess, Flow.AssessRequest, Flow.Deadline, Flow.AttachAssessment),
+        Switch(
             "route-claim",
-            When(state => state.ClaimType == ClaimType.Auto, [Dispatch("auto-process", AutoProcessJob)]),
-            Otherwise(
+            [When("auto", Flow.IsAuto, [Dispatch("auto-process", Claims.ProcessAuto, Flow.ClaimRequest, Flow.Deadline, Flow.AttachDecision)])],
+            otherwise:
             [
-                AwaitApproval("claims-adjuster", "claims.adjust"),
-                Dispatch("manual-process", ManualProcessJob),
-            ])),
-        Dispatch("notify-claimant", NotifyClaimantJob),
+                Approve("claims-adjuster", "claims.adjust"),
+                Dispatch("manual-process", Claims.ProcessManual, Flow.ClaimRequest, Flow.Deadline, Flow.AttachDecision),
+            ]),
+        Dispatch("notify-claimant", Claims.Notify, Flow.NotifyRequest, Flow.Deadline, Flow.AttachNotice),
         Finish("completed"),
     ];
 }
@@ -1017,7 +1034,7 @@ public partial class ProcessClaimSaga : Saga
         return new ExecuteAssessClaimCommand(WorkflowId);
     }
 
-    // ── Branch Handler (AssessClaim -> Auto/Manual) ───────────────
+    // ── Branch Handler (AssessClaim -> Auto/otherwise) ────────────
     public async Task<object> Handle(
         ExecuteAssessClaimCommand command,
         AssessClaim step,
@@ -1035,10 +1052,8 @@ public partial class ProcessClaimSaga : Saga
                 new ExecuteAutoProcessCommand(WorkflowId),
                 session, time),
 
-            ClaimType.Manual => RequestApproval<ClaimsAdjuster>(
+            _ => RequestApproval<ClaimsAdjuster>(
                 session, time),
-
-            _ => throw new InvalidWorkflowBranchException(State.ClaimType.ToString())
         };
     }
 
@@ -2268,12 +2283,16 @@ public sealed class ExecuteTradeWorkflow : Workflow<TradeExecutionState>
 {
     public override WorkflowPlan<TradeExecutionState> Flow =>
     [
-        Dispatch("validate-order", ValidateOrderJob),
-        Dispatch("route-to-exchange", RouteToExchangeJob),
-        Dispatch("update-position", UpdatePositionJob),
+        Dispatch("validate-order", Trading.Validate, Flow.ValidateRequest, Flow.Deadline, Flow.AttachValidation),
+        Dispatch("route-to-exchange", Trading.Route, Flow.RouteRequest, Flow.Deadline, Flow.AttachFill),
+        Dispatch("update-position", Trading.UpdatePosition, Flow.PositionRequest, Flow.Deadline, Flow.AttachPosition),
         Finish("completed"),
     ];
 }
+
+services.AddOntology(options => options.AddWorkflow(
+    "execute-trade",
+    workflow => workflow.InDomain("trading").Consumes<Position>().Produces<TradeOrder>()));
 ```
 
 `Consumes<T>` and `Produces<T>` are metadata -- they don't affect workflow execution. They enable:
