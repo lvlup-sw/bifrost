@@ -1,5 +1,9 @@
 # Uploaded by `scripts/ci/benchmarks-deploy.sh plan` from a commit on main.
 # Runs on a dedicated trusted queue outside secretless PR clusters.
+# lvlup-sw/.github owns the pipeline, queue and image: infra/buildkite/bifrost/BENCHMARKS-DEPLOY.md.
+# The image is ci-worker-validation (.NET SDK, Node, npm) plus a pinned bencher CLI.
+image: ghcr.io/lvlup-sw/ci-worker-benchmarks-deploy:stable
+
 steps:
   - key: benchmarks-verify
     label: "Verify normalizer and Astro benchmarks site"
