@@ -61,6 +61,7 @@ internal static class DurableTracing
     internal const string WorkerStateTag = "bifrost.worker.state";
     internal const string DispositionTag = "bifrost.supervisor.disposition";
     internal const string RetiredTag = "bifrost.launch.retired";
+    internal const string ExternalReferenceRejected = "bifrost.launch.external_reference_rejected";
 
     internal static readonly ActivitySource Source = new(BifrostDurableTelemetry.ActivitySourceName, "1.0.0");
 
@@ -114,7 +115,7 @@ internal static class DurableTracing
         {
         }
 
-        using (activity)
+        using (new QuietScope(activity))
         {
             SafeTag(activity, WorkflowTag, $"{workflowName}@{workflowVersion}");
             SafeTag(activity, GenerationTag, generation);
@@ -149,7 +150,7 @@ internal static class DurableTracing
         {
         }
 
-        using (activity)
+        using (new QuietScope(activity))
         {
             if (notice.Address is { } address)
             {
@@ -174,7 +175,8 @@ internal static class DurableTracing
 
     internal static async Task<WorkflowEffectResult> TraceEffectAsync(string spanName, WorkflowEffectClaim claim, Func<Task<WorkflowEffectResult>> work)
     {
-        using var activity = Start(spanName, claim.Address);
+        var activity = Start(spanName, claim.Address);
+        using var scope = new QuietScope(activity);
         SafeTag(activity, WorkIdTag, claim.WorkId);
         SafeTag(activity, LeaseIdTag, claim.LeaseId);
         try
@@ -188,6 +190,33 @@ internal static class DurableTracing
         {
             Fail(activity, error);
             throw;
+        }
+    }
+
+    internal static void RecordRejectedExternalReference(Guid launchId, int bytes, int limit)
+    {
+        try
+        {
+            Activity.Current?.AddEvent(new ActivityEvent(ExternalReferenceRejected, tags: new ActivityTagsCollection
+            {
+                [LaunchIdTag] = launchId,
+                ["bifrost.launch.external_reference.bytes"] = bytes,
+                ["bifrost.launch.external_reference.limit"] = limit,
+            }));
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    internal static void DisposeQuietly(Activity? activity)
+    {
+        try
+        {
+            activity?.Dispose();
+        }
+        catch (Exception)
+        {
         }
     }
 
@@ -360,5 +389,10 @@ internal static class DurableTracing
         catch (Exception)
         {
         }
+    }
+
+    internal readonly struct QuietScope(Activity? activity) : IDisposable
+    {
+        public void Dispose() => DisposeQuietly(activity);
     }
 }

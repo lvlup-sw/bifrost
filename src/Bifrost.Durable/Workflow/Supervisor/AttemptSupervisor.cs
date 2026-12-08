@@ -491,13 +491,19 @@ public sealed class AttemptSupervisor
     private IIsolatedWorkerLauncher LauncherFor(WorkflowSupervisorLaunch launch) =>
         this.launchers?.Find(launch.Request.Executable.Job.Name) ?? this.launcher;
 
-    // A reference that is empty or longer than the bound is not stored, so lookups and stops receive the launch ID alone.
+    // A reference that is empty or longer than the bound is not stored, so lookups and stops receive the launch ID alone. An oversized reference is recorded as a trace event.
     private async Task<WorkflowSupervisorLaunch?> KeepExternalReferenceAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch,
         IsolatedWorkerObservation seen, CancellationToken cancellationToken)
     {
-        if (launch.ExternalReference is not null || seen.ExternalReference is not { Length: > 0 } reference ||
-            System.Text.Encoding.UTF8.GetByteCount(reference) > MaxExternalReferenceBytes)
+        if (launch.ExternalReference is not null || seen.ExternalReference is not { Length: > 0 } reference)
         {
+            return launch;
+        }
+
+        var bytes = System.Text.Encoding.UTF8.GetByteCount(reference);
+        if (bytes > MaxExternalReferenceBytes)
+        {
+            DurableTracing.RecordRejectedExternalReference(launch.Id, bytes, MaxExternalReferenceBytes);
             return launch;
         }
 

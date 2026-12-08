@@ -152,7 +152,7 @@ public sealed partial class WorkflowTransactions
             throw new InvalidOperationException("An inbound workflow envelope must already belong to this durable inbox.");
         }
 
-        using var transactionActivity = DurableTracing.StartTransaction(step, invocationId, incoming);
+        using var transactionActivity = new DurableTracing.QuietScope(DurableTracing.StartTransaction(step, invocationId, incoming));
         if (this.observer is not null)
         {
             await this.observer.ReachAsync(new TransactionCheckpoint(

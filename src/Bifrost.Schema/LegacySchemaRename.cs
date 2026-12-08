@@ -66,6 +66,21 @@ internal static class LegacySchemaRename
                     item.name, target_schema, item.owner, pg_catalog.replace(item.name, 'strategos', 'bifrost'));
             END LOOP;
 
+            IF pg_catalog.to_regclass(pg_catalog.format('%I.quartz_login', target_schema)) IS NOT NULL THEN
+                FOR item IN EXECUTE pg_catalog.format($quartz$
+                    SELECT DISTINCT n.nspname AS owner_schema, t.relname AS owner, g.tgname AS name
+                    FROM %I.quartz_login l
+                    JOIN pg_catalog.pg_namespace n ON n.nspname = l.schema_name
+                    JOIN pg_catalog.pg_class t ON t.relnamespace = n.oid
+                    JOIN pg_catalog.pg_trigger g ON g.tgrelid = t.oid
+                    WHERE NOT g.tgisinternal AND g.tgname = 'strategos_quartz_epoch'
+                    $quartz$, target_schema)
+                LOOP
+                    EXECUTE pg_catalog.format('ALTER TRIGGER %I ON %I.%I RENAME TO %I',
+                        item.name, item.owner_schema, item.owner, 'bifrost_quartz_epoch');
+                END LOOP;
+            END IF;
+
             FOR item IN
                 SELECT t.relname AS owner, p.polname AS name
                 FROM pg_catalog.pg_policy p
@@ -187,7 +202,10 @@ internal static class LegacySchemaRename
     };
 
     /// <summary>Renames the legacy schema and every object or routine body that names it, without committing.</summary>
-    /// <remarks>Routine bodies are not checked at creation, so a routine may name a sibling store that is renamed later.</remarks>
+    /// <remarks>
+    /// Routine bodies are not checked at creation, so a routine may name a sibling store that is renamed later.
+    /// The control store also renames the Quartz epoch trigger in every scheduler schema its quartz_login table records.
+    /// </remarks>
     internal static async Task ApplyAsync(NpgsqlTransaction tx, string legacySchema, string targetSchema, CancellationToken ct)
     {
         string previous;

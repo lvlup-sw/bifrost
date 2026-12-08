@@ -188,7 +188,11 @@ create "$candidate_db"
 sql "$candidate_db" --single-transaction -f - <"$v4_fixture"
 run_tool apply runner "$(target_for runner)"
 sql "$candidate_db" -c "CREATE SCHEMA strategos_worker_runner"
-reject run_tool plan runner
+if dual=$(run_tool plan runner 2>&1); then
+    echo "Expected failure: plan runner with both schemas" >&2
+    exit 1
+fi
+grep -Fq "Both strategos_worker_runner (v4.0.0) and bifrost_worker_runner exist" <<<"$dual"
 drop "$candidate_db"
 echo "Renamed every v4.0.0 store and retained its data"
 

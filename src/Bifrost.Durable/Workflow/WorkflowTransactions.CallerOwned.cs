@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
@@ -62,7 +63,7 @@ public sealed partial class WorkflowTransactions
         }
 
         ValidateCallerTransaction(transaction);
-        using var transactionActivity = DurableTracing.StartTransaction(step, invocationId, incoming: null);
+        using var transactionActivity = new DurableTracing.QuietScope(DurableTracing.StartTransaction(step, invocationId, incoming: null));
         if (this.observer is not null)
         {
             await this.observer.ReachAsync(new TransactionCheckpoint(
@@ -106,9 +107,35 @@ public sealed partial class WorkflowTransactions
 
         var owned = new NpgsqlConnectionStringBuilder(this.dataSource.ConnectionString);
         if (!string.Equals(owned.Database ?? owned.Username, connection.Database, StringComparison.Ordinal) ||
-            !string.Equals(owned.Host, connection.Host, StringComparison.OrdinalIgnoreCase) || owned.Port != connection.Port)
+            !NamesConnectedHost(owned, connection.Host, connection.Port))
         {
             throw new InvalidOperationException("The caller's transaction must use the same PostgreSQL database as the durable store.");
         }
+    }
+
+    private static bool NamesConnectedHost(NpgsqlConnectionStringBuilder owned, string? host, int port)
+    {
+        foreach (var entry in (owned.Host ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var (name, entryPort) = SplitHostEntry(entry, owned.Port);
+            if (string.Equals(name, host?.Trim('[', ']'), StringComparison.OrdinalIgnoreCase) && entryPort == port)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static (string Name, int Port) SplitHostEntry(string entry, int defaultPort)
+    {
+        var separator = entry.LastIndexOf(':');
+        var hasPort = entry.StartsWith('[') ? separator > 0 && entry[separator - 1] == ']' : separator > 0 && entry.IndexOf(':') == separator;
+        if (hasPort && int.TryParse(entry.AsSpan(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
+        {
+            return (entry[..separator].Trim('[', ']'), parsed);
+        }
+
+        return (entry.Trim('[', ']'), defaultPort);
     }
 }

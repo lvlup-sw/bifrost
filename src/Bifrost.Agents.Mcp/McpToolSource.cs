@@ -102,7 +102,8 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
     /// <param name="timeout">Upper bound on the combined handshake + tool-discovery
     /// duration on each <see cref="GetToolsAsync"/> call.</param>
     /// <param name="allowInsecureHttp">When <see langword="false"/> (the default), cleartext <c>http://</c>
-    /// is permitted only for loopback hosts.</param>
+    /// is permitted only for loopback hosts, and redirects are not followed, so a loopback endpoint cannot
+    /// redirect the request to a remote cleartext host.</param>
     public static McpToolSource ForHttpEndpoint(Uri endpoint, TimeSpan timeout, bool allowInsecureHttp)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
@@ -137,7 +138,11 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         return new McpToolSource(
             transportEndpoint.ToString(),
             timeout,
-            _ => new HttpClientTransport(new HttpClientTransportOptions { Endpoint = transportEndpoint }),
+            _ => new HttpClientTransport(
+                new HttpClientTransportOptions { Endpoint = transportEndpoint },
+                new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = allowInsecureHttp }),
+                loggerFactory: null,
+                ownsHttpClient: true),
             access: null);
     }
 

@@ -279,7 +279,7 @@ public static partial class ProcessOrderWorkflow
 
 | System | Core License | Wire / Client / Tooling License | Runtime License Key Required? | Production Embedded App Cost |
 | --- | --- | --- | :---: | --- |
-| **Bifrost (4.0+)** | **BSL 1.1** → Apache-2.0 after 4 yrs | **Apache-2.0** (`Contracts`, `Client`, `Aspire`) · **Enterprise** (`Inspector` UI outside Dev/CI) | **Never** | **$0 forever** for embedded apps & internal NuGet consumption (commercial license required for production `Inspector` UI hosting or competing managed services) |
+| **Bifrost (4.0+)** | **BSL 1.1** → Apache-2.0 after 4 yrs | **Apache-2.0** (`Contracts`, `Client`, `Aspire`) · **Enterprise** (`Inspector` UI outside Dev/CI) | **Never** | **$0 forever** for embedded apps & internal NuGet consumption (commercial license required for production `Inspector` UI hosting, standalone redistribution, or offering Bifrost to third parties as a hosted or managed workflow, scheduling, or agent orchestration service) |
 | **Restate 1.8.1** | **BSL 1.1** → Apache-2.0 after 4 yrs | **Apache-2.0** (official non-.NET SDKs; community `Restate.Sdk` for .NET) | **Never** | **$0** (prohibits competing managed service) |
 | **DBOS** | **MIT** | **MIT** | No | **$0** self-hosted |
 | **TickerQ 10.3 / 10.5+** | `10.3`: MIT · **`10.4` / `10.5+`: Proprietary/Restricted** | Same as core | **Yes in `10.4+` / `10.5+`** (`tickerq.tqlicense`) | Execution disabled at startup in `10.4+` without valid signed license file |

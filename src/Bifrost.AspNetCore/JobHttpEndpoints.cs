@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Primitives;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
@@ -219,8 +220,11 @@ public static partial class JobHttpEndpoints
                 activity = Source.StartActivity("bifrost.http.request", ActivityKind.Server);
             }
         }
-        catch (Exception)
+        catch (Exception exception)
         {
+            http.RequestServices.GetService<ILoggerFactory>()?
+                .CreateLogger("Bifrost.AspNetCore.JobHttpEndpoints")
+                .LogWarning(exception, "Bifrost could not start the HTTP request activity; tracing is skipped for this request.");
             return null;
         }
 

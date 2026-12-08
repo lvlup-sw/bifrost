@@ -26,10 +26,13 @@ internal sealed class PostgresWorkflowInspectionSource(
             i.tenant,
             COALESCE(i.fairness_key, '(unkeyed)') AS fairness_key,
             COUNT(*) FILTER (WHERE i.work_id IS NOT NULL AND i.outcome_kind IS NULL AND i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp())::integer AS active_count,
-            COUNT(*) FILTER (WHERE i.work_id IS NOT NULL AND i.outcome_kind IS NULL AND (i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp()))::integer AS pending_count,
+            COUNT(*) FILTER (WHERE i.outcome_kind IS NULL AND (
+                (i.work_id IS NOT NULL AND (i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp()))
+                OR (i.work_id IS NULL AND q.invocation_id IS NOT NULL)))::integer AS pending_count,
             COUNT(*) FILTER (WHERE i.outcome_kind = 1)::bigint AS completed_count,
             COUNT(*) FILTER (WHERE i.outcome_kind IN (2, 4, 5))::bigint AS failed_count
         FROM bifrost_allocation.intent i
+        LEFT JOIN bifrost_allocation.workflow_pending q ON q.tenant = i.tenant AND q.invocation_id = i.invocation_id
         WHERE i.pruned_at IS NULL
         GROUP BY i.pool, i.tenant, COALESCE(i.fairness_key, '(unkeyed)')
         ORDER BY i.pool, i.tenant, COALESCE(i.fairness_key, '(unkeyed)');
@@ -53,10 +56,19 @@ internal sealed class PostgresWorkflowInspectionSource(
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxRuns);
         await using var session = documents.QuerySession();
 
-        var runDocs = await session.Query<WorkflowRunDocument>()
-            .Where(doc => doc.Run.Workflow.Name == workflow.Name && doc.Run.Workflow.Version == workflow.Version)
-            .Take(maxRuns)
+        var openRuns = await session.Query<WorkflowRunDocument>()
+            .Where(doc => doc.Run.Workflow.Name == workflow.Name && doc.Run.Workflow.Version == workflow.Version
+                && doc.TerminalOutcome == null)
             .ToListAsync(cancellationToken);
+        var closedRuns = openRuns.Count >= maxRuns
+            ? []
+            : await session.Query<WorkflowRunDocument>()
+                .Where(doc => doc.Run.Workflow.Name == workflow.Name && doc.Run.Workflow.Version == workflow.Version
+                    && doc.TerminalOutcome != null)
+                .OrderByDescending(doc => doc.Inputs.CapturedAt)
+                .Take(maxRuns - openRuns.Count)
+                .ToListAsync(cancellationToken);
+        List<WorkflowRunDocument> runDocs = [.. openRuns, .. closedRuns];
 
         var runIds = runDocs.Select(doc => doc.Id).ToArray();
         var historyDocs = runIds.Length == 0

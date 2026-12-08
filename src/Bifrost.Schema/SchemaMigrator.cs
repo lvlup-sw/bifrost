@@ -40,6 +40,7 @@ public static class SchemaMigrator
     // READ COMMITTED takes a fresh snapshot once any competing operator has committed.
     // The previous Quartz enrollment transaction had its own lock on this schema.
     // A v4.0.0 operator holds the legacy lock, so a renaming migration takes both.
+    // The legacy lock comes before the Quartz lock, in the v4.0.0 order, so overlapping applies cannot deadlock.
     private static async Task<SchemaPlan> ExecuteAsync(StoreDefinition store, NpgsqlTransaction tx, string? target, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(tx);
@@ -59,15 +60,15 @@ public static class SchemaMigrator
 
         var mutex = target is null ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
         await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}({store.LockKey})", ct);
-        if (store.Name == "control")
-        {
-            await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}(628919204063929531)", ct);
-        }
-
         var legacy = LegacySchemaRename.For(store.Name);
         if (legacy.LockKey != store.LockKey)
         {
             await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}({legacy.LockKey})", ct);
+        }
+
+        if (store.Name == "control")
+        {
+            await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}(628919204063929531)", ct);
         }
 
         bool renaming = await SchemaExistsAsync(tx, legacy.Schema, ct);
@@ -217,6 +218,11 @@ public static class SchemaMigrator
             throw new InvalidOperationException($"Unrecognized {store.Name} schema shape {digest} in {schema}.");
         }
 
+        if (digests is null && await NamesLegacySchemaAsync(tx, schema, ct))
+        {
+            throw new InvalidOperationException($"A routine in {schema} still names a v4.0.0 strategos_ schema.");
+        }
+
         if (store.HasLegacyLedger)
         {
             await using var read = new NpgsqlCommand($"SELECT array_agg(version ORDER BY version) FROM {schema}.migration", tx.Connection, tx);
@@ -228,6 +234,19 @@ public static class SchemaMigrator
         }
 
         return count;
+    }
+
+    // The current fingerprint folds sibling names together for constraints, so routine text is checked here without that folding.
+    private static async Task<bool> NamesLegacySchemaAsync(NpgsqlTransaction tx, string schema, CancellationToken ct)
+    {
+        await using var scan = new NpgsqlCommand("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = $1 AND p.prokind IN ('f', 'p')
+                    AND (p.prosrc LIKE '%strategos\_%' OR COALESCE(pg_catalog.array_to_string(p.proconfig, ','), '') LIKE '%strategos\_%'))
+            """, tx.Connection, tx);
+        scan.Parameters.AddWithValue(schema);
+        return await scan.ExecuteScalarAsync(ct) is true;
     }
 
     private static async Task<bool> SchemaExistsAsync(NpgsqlTransaction tx, string schema, CancellationToken ct)

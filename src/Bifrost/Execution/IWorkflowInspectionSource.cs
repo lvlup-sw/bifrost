@@ -16,10 +16,10 @@ namespace Bifrost.Execution;
 public interface IWorkflowInspectionSource
 {
     /// <summary>
-    /// Reads bounded recent and active workflow runs for the specified compiled workflow version.
+    /// Reads every open workflow run and the most recent closed runs for the specified compiled workflow version.
     /// </summary>
     /// <param name="workflow">The versioned workflow key.</param>
-    /// <param name="maxRuns">Maximum number of runs to return.</param>
+    /// <param name="maxRuns">Maximum number of runs to return. Open runs are always returned, so the result can exceed this bound.</param>
     /// <param name="cancellationToken">Cancels the asynchronous read.</param>
     /// <returns>Durable run cursor records for the workflow.</returns>
     ValueTask<IReadOnlyList<WorkflowInspectedRun>> ReadWorkflowRunsAsync(
