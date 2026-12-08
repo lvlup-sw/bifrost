@@ -206,6 +206,7 @@ public sealed partial class PostgresAllocatorTests
         }
     }
 
+    /// <remarks>The happy path writes no attempt_event rows. The journal rebuilds the grant and the completion of each job.</remarks>
     [Test]
     [Arguments(-1)]
     [Arguments(0)]
@@ -310,7 +311,6 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(row.GetInt64(0)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(1)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(2)).IsEqualTo(totalJobs);
-        // The happy path writes no attempt_event rows. The journal rebuilds the grant and the completion of each job.
         await Assert.That(row.GetInt64(3)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(4)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(5)).IsEqualTo(0L);
@@ -409,6 +409,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(reader.GetInt64(2)).IsEqualTo(totalJobs);
     }
 
+    /// <remarks>A lease-backed first outcome keeps the attempt journal virtual. A re-claim writes the virtual grant row before its own rows.</remarks>
     [Test]
     public async Task FastClaimHistoryMaterializesWhenReclaimedOrOperatorDecided()
     {
@@ -503,7 +504,6 @@ public sealed partial class PostgresAllocatorTests
             "outcome:succeeded",
         ]);
 
-        // A lease-backed first outcome keeps the journal virtual. A re-claim writes the virtual grant row before its own rows.
         await Assert.That(await ReadAttemptJournalAsync(connection, reviewWork, reviewGrants[0].Lease!.LeaseId))
             .IsEquivalentTo(["1:1:1:-:lease", "2:1:3:1:-"]);
         await Assert.That(await CountAttemptRowsAsync(connection, reviewWork)).IsEqualTo(0L);
