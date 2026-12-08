@@ -4,15 +4,15 @@
   <PropertyGroup Condition="'$(_BifrostDefaultedPackageLicenseFile)' == 'true' and ('$(PackageLicenseExpression)' != '' or '$(IsPackable)' == 'false')">
     <PackageLicenseFile />
   </PropertyGroup>
-  <ItemGroup Condition="'$(IsPackable)' == 'false' or '$(PackageLicenseFile)' != 'LICENSE.md'">
-    <None Remove="$(MSBuildThisFileDirectory)LICENSE.md" />
+  <ItemGroup Condition="'$(IsPackable)' == 'false' or '$(PackageLicenseFile)' != 'LICENSE'">
+    <None Remove="$(MSBuildThisFileDirectory)LICENSE" />
   </ItemGroup>
-  <ItemGroup Condition="'$(IsPackable)' == 'false' or '$(PackageLicenseFile)' != 'LICENSE-ENTERPRISE.md'">
-    <None Remove="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE.md" />
+  <ItemGroup Condition="'$(IsPackable)' == 'false' or '$(PackageLicenseFile)' != 'LICENSE-ENTERPRISE'">
+    <None Remove="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE" />
   </ItemGroup>
-  <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseFile)' == 'LICENSE-ENTERPRISE.md'">
-    <None Remove="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE.md" />
-    <None Include="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE.md" Pack="true" PackagePath="\" Visible="false" />
+  <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseFile)' == 'LICENSE-ENTERPRISE'">
+    <None Remove="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE" />
+    <None Include="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
 
   <!-- Test and benchmark projects: suppress diagnostics not relevant to non-library code -->

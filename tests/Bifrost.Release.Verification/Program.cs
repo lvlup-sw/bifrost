@@ -101,7 +101,7 @@ internal static class Program
 
     // Restore clean roster first, then test negative core & client license mismatches against both record and verify.
     //
-    // Restore valid core package, break Client with LICENSE.md instead of Apache-2.0.
+    // Restore valid core package, break Client with LICENSE instead of Apache-2.0.
     //
     // Re-record valid product baseline, then prove verify also rejects core package downgraded to Apache-2.0.
     private static void VerifyMultiRingLicenseGates(string profile, string tag, DirectoryInfo folder)
@@ -114,15 +114,15 @@ internal static class Program
             WriteNuget(folder, "LevelUp.Bifrost", "nuget", licenseOverride: ("expression", "Apache-2.0"), embeddedLicenseOverride: null);
             Require(Release.Program.Main(["record", .. options]) == 1, "Core BSL package packed as Apache-2.0 passed record.");
 
-            WriteNuget(folder, "LevelUp.Bifrost", "nuget", licenseOverride: ("file", "LICENSE.md"), embeddedLicenseOverride: ("", ""));
-            Require(Release.Program.Main(["record", .. options]) == 1, "Core BSL package missing embedded LICENSE.md passed record.");
+            WriteNuget(folder, "LevelUp.Bifrost", "nuget", licenseOverride: ("file", "LICENSE"), embeddedLicenseOverride: ("", ""));
+            Require(Release.Program.Main(["record", .. options]) == 1, "Core BSL package missing embedded LICENSE passed record.");
 
-            WriteNuget(folder, "LevelUp.Bifrost", "nuget", licenseOverride: ("file", "LICENSE.md"), embeddedLicenseOverride: ("LICENSE.md", "Apache License 2.0"));
-            Require(Release.Program.Main(["record", .. options]) == 1, "Core BSL package with non-BSL LICENSE.md text passed record.");
+            WriteNuget(folder, "LevelUp.Bifrost", "nuget", licenseOverride: ("file", "LICENSE"), embeddedLicenseOverride: ("LICENSE", "Apache License 2.0"));
+            Require(Release.Program.Main(["record", .. options]) == 1, "Core BSL package with non-BSL LICENSE text passed record.");
 
             WriteNuget(folder, "LevelUp.Bifrost", "nuget");
-            WriteNuget(folder, "LevelUp.Bifrost.Client", "nuget", licenseOverride: ("file", "LICENSE.md"), embeddedLicenseOverride: ("LICENSE.md", "# Business Source License 1.1"));
-            Require(Release.Program.Main(["record", .. options]) == 1, "LevelUp.Bifrost.Client packed with LICENSE.md passed record.");
+            WriteNuget(folder, "LevelUp.Bifrost.Client", "nuget", licenseOverride: ("file", "LICENSE"), embeddedLicenseOverride: ("LICENSE", "# Business Source License 1.1"));
+            Require(Release.Program.Main(["record", .. options]) == 1, "LevelUp.Bifrost.Client packed with LICENSE passed record.");
 
             WriteNuget(folder, "LevelUp.Bifrost.Client", "nuget");
             Require(Release.Program.Main(["record", .. options]) == 0, "Clean product re-record failed.");
@@ -132,13 +132,13 @@ internal static class Program
         else if (profile == "bifrost-contracts")
         {
             File.Delete(manifest);
-            WriteNuget(folder, "LevelUp.Bifrost.Contracts", "nuget", licenseOverride: ("file", "LICENSE.md"), embeddedLicenseOverride: ("LICENSE.md", "# Business Source License 1.1"));
-            Require(Release.Program.Main(["record", .. options]) == 1, "LevelUp.Bifrost.Contracts packed with LICENSE.md passed record.");
+            WriteNuget(folder, "LevelUp.Bifrost.Contracts", "nuget", licenseOverride: ("file", "LICENSE"), embeddedLicenseOverride: ("LICENSE", "# Business Source License 1.1"));
+            Require(Release.Program.Main(["record", .. options]) == 1, "LevelUp.Bifrost.Contracts packed with LICENSE passed record.");
 
             WriteNuget(folder, "LevelUp.Bifrost.Contracts", "nuget");
             Require(Release.Program.Main(["record", .. options]) == 0, "Clean contracts re-record failed.");
-            WriteNuget(folder, "LevelUp.Bifrost.Contracts", "nuget", licenseOverride: ("file", "LICENSE.md"), embeddedLicenseOverride: ("LICENSE.md", "# Business Source License 1.1"));
-            Require(Release.Program.Main(["verify", .. options]) == 1, "LevelUp.Bifrost.Contracts packed with LICENSE.md passed verify.");
+            WriteNuget(folder, "LevelUp.Bifrost.Contracts", "nuget", licenseOverride: ("file", "LICENSE"), embeddedLicenseOverride: ("LICENSE", "# Business Source License 1.1"));
+            Require(Release.Program.Main(["verify", .. options]) == 1, "LevelUp.Bifrost.Contracts packed with LICENSE passed verify.");
         }
     }
 
@@ -162,19 +162,19 @@ internal static class Program
                     Release.Program.CheckNuget(stream, id, "nuget", Version, Revision, schemas: null);
                 }, $"{id} packed as Apache-2.0 passed CheckNuget.");
 
-                var wrongFile = WriteNuget(temp, id, "nuget", licenseOverride: ("file", "LICENSE.md"), embeddedLicenseOverride: ("LICENSE.md", "# Business Source License 1.1"));
+                var wrongFile = WriteNuget(temp, id, "nuget", licenseOverride: ("file", "LICENSE"), embeddedLicenseOverride: ("LICENSE", "# Business Source License 1.1"));
                 ExpectInvalidData(() =>
                 {
                     using var stream = File.OpenRead(wrongFile);
                     Release.Program.CheckNuget(stream, id, "nuget", Version, Revision, schemas: null);
-                }, $"{id} packed with LICENSE.md passed CheckNuget.");
+                }, $"{id} packed with LICENSE passed CheckNuget.");
 
-                var missingFile = WriteNuget(temp, id, "nuget", licenseOverride: ("file", "LICENSE-ENTERPRISE.md"), embeddedLicenseOverride: ("", ""));
+                var missingFile = WriteNuget(temp, id, "nuget", licenseOverride: ("file", "LICENSE-ENTERPRISE"), embeddedLicenseOverride: ("", ""));
                 ExpectInvalidData(() =>
                 {
                     using var stream = File.OpenRead(missingFile);
                     Release.Program.CheckNuget(stream, id, "nuget", Version, Revision, schemas: null);
-                }, $"{id} missing LICENSE-ENTERPRISE.md entry passed CheckNuget.");
+                }, $"{id} missing LICENSE-ENTERPRISE entry passed CheckNuget.");
             }
         }
         finally
@@ -251,10 +251,10 @@ internal static class Program
 
         if (id == "LevelUp.Bifrost.Inspector" || id.StartsWith("LevelUp.Bifrost.Enterprise", StringComparison.Ordinal))
         {
-            return (("file", "LICENSE-ENTERPRISE.md"), ("LICENSE-ENTERPRISE.md", "# Levelup Software Enterprise License\n"));
+            return (("file", "LICENSE-ENTERPRISE"), ("LICENSE-ENTERPRISE", "# Levelup Software Enterprise License\n"));
         }
 
-        return (("file", "LICENSE.md"), ("LICENSE.md", "# Business Source License 1.1\n"));
+        return (("file", "LICENSE"), ("LICENSE", "# Business Source License 1.1\n"));
     }
 
     private static string WriteNpm(DirectoryInfo folder, string id)

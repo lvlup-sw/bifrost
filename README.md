@@ -7,7 +7,7 @@
 
 [![NuGet](https://badgen.net/nuget/v/LevelUp.Bifrost)](https://www.nuget.org/packages/LevelUp.Bifrost)
 [![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
-[![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE.md)
+[![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE)
 
 **Bifrost is a Postgres-native durable execution and workload pacing engine for .NET 10**—taking apps from backpressure-safe, tenant-fair background jobs (**14,000+ durable jobs/sec** on 2-vCPU PostgreSQL 16) to compile-time verified workflows, human approvals, and governed AI agents with **zero extra servers**.
 
@@ -122,9 +122,9 @@ The sample uses `Keyed` dispatch with one running turn per session. To give inte
 
 Bifrost uses a three-ring licensing structure designed so application teams never face runtime license keys or execution gates:
 
-- **Wire Contracts & HTTP Client — [Apache-2.0](LICENSE-APACHE.md):** `LevelUp.Bifrost.Contracts`, `@lvlup-sw/bifrost-contracts`, and `LevelUp.Bifrost.Client` are permissively licensed under Apache-2.0 so any caller, SDK, or third-party integration can adopt the wire protocol freely.
-- **Core Runtime, Compiler, Durable Dispatcher, Agents, Knowledge & MCP — [BSL 1.1](LICENSE.md):** Free in production forever inside your internal or commercial customer-facing applications, at any scale, with **no license keys** and **no fees**. Each version automatically converts to **Apache-2.0** four (4) years after first publication. A commercial license from Levelup Software is required only if you redistribute Bifrost as a standalone library/SDK/framework or offer it to third parties as a hosted workflow, scheduling, or agent service.
-- **Enterprise Operational Modules — [Levelup Software Enterprise License](LICENSE-ENTERPRISE.md):** Packages under `/enterprise` (such as `LevelUp.Bifrost.Inspector`) are free for local development (`Development` environment and local `.NET Aspire`), testing, and CI. Deployed multi-user production hosting requires an Enterprise subscription, enforced contractually with zero runtime interruption to job or workflow execution.
+- **Wire Contracts & HTTP Client — [Apache-2.0](LICENSE-APACHE):** `LevelUp.Bifrost.Contracts`, `@lvlup-sw/bifrost-contracts`, and `LevelUp.Bifrost.Client` are permissively licensed under Apache-2.0 so any caller, SDK, or third-party integration can adopt the wire protocol freely.
+- **Core Runtime, Compiler, Durable Dispatcher, Agents, Knowledge & MCP — [BSL 1.1](LICENSE):** Free in production forever inside your internal or commercial customer-facing applications, at any scale, with **no license keys** and **no fees**. Each version automatically converts to **Apache-2.0** four (4) years after first publication. A commercial license from Levelup Software is required only if you redistribute Bifrost as a standalone library/SDK/framework or offer it to third parties as a hosted workflow, scheduling, or agent service.
+- **Enterprise Operational Modules — [Levelup Software Enterprise License](LICENSE-ENTERPRISE):** Packages under `/enterprise` (such as `LevelUp.Bifrost.Inspector`) are free for local development (`Development` environment and local `.NET Aspire`), testing, and CI. Deployed multi-user production hosting requires an Enterprise subscription, enforced contractually with zero runtime interruption to job or workflow execution.
 
 See [TRADEMARKS.md](TRADEMARKS.md) for brand and namespace rules and [CONTRIBUTING.md](CONTRIBUTING.md) for build guidelines and the Contributor License Agreement.
 

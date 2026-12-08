@@ -29,14 +29,14 @@
     <PackageTags>workflow;agent;llm;ai;durable;event-sourcing;wolverine;marten;saga;thompson-sampling;ontology;mcp;domain-modeling</PackageTags>
   </PropertyGroup>
   <PropertyGroup Condition="'$(PackageLicenseExpression)' == '' and '$(PackageLicenseFile)' == ''">
-    <PackageLicenseFile>LICENSE.md</PackageLicenseFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <_BifrostDefaultedPackageLicenseFile>true</_BifrostDefaultedPackageLicenseFile>
   </PropertyGroup>
-  <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseFile)' == 'LICENSE.md'">
-    <None Include="$(MSBuildThisFileDirectory)LICENSE.md" Pack="true" PackagePath="\" Visible="false" />
+  <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseFile)' == 'LICENSE'">
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
-  <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseFile)' == 'LICENSE-ENTERPRISE.md'">
-    <None Include="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE.md" Pack="true" PackagePath="\" Visible="false" />
+  <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseFile)' == 'LICENSE-ENTERPRISE'">
+    <None Include="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
   <PropertyGroup>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>

@@ -6,9 +6,9 @@ Thank you for your interest in contributing to Bifrost! This document provides g
 
 Bifrost uses a multi-ring licensing model across this repository:
 
-- **Wire contracts & client SDK** (`LevelUp.Bifrost.Contracts`, `@lvlup-sw/bifrost-contracts`, `LevelUp.Bifrost.Client`) are distributed under the [Apache License, Version 2.0](LICENSE-APACHE.md).
-- **Core runtime, compiler, dispatcher, agents, ontology, and MCP packages** are distributed under the [Business Source License 1.1](LICENSE.md) (converting to Apache-2.0 four years after each version is published).
-- **Enterprise modules** under `/enterprise` are distributed under the [Levelup Software Enterprise License](LICENSE-ENTERPRISE.md).
+- **Wire contracts & client SDK** (`LevelUp.Bifrost.Contracts`, `@lvlup-sw/bifrost-contracts`, `LevelUp.Bifrost.Client`) are distributed under the [Apache License, Version 2.0](LICENSE-APACHE).
+- **Core runtime, compiler, dispatcher, agents, ontology, and MCP packages** are distributed under the [Business Source License 1.1](LICENSE) (converting to Apache-2.0 four years after each version is published).
+- **Enterprise modules** under `/enterprise` are distributed under the [Levelup Software Enterprise License](LICENSE-ENTERPRISE).
 
 By submitting a Contribution (including pull requests, code, documentation, or patches) to this repository, you represent that you have the legal authority to grant the rights below, retain copyright ownership in your Contribution, and grant **Levelup Software** (and its successors and assigns):
 
