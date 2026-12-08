@@ -15,6 +15,7 @@ internal static class Program
 {
     private const string HarnessTag = "comparison-harness";
     private const string CommentPrefix = "/* " + HarnessTag + " */ ";
+    private const int HostedWarmupJobs = 200;
     private static int databaseSequence;
 
     public static async Task Main(string[] args)
@@ -36,7 +37,7 @@ internal static class Program
 
         string monitorConn = $"{host};Database=postgres;Application Name={HarnessTag}";
         string[] allPolicies = ["Fifo", "Exact", "Relaxed", "Keyed", "KeyedExact", "KeyedRelaxed"];
-        string[] allModes = ["default", "cold", "strict4", "window20", "window64", "asyncgrant"];
+        string[] allModes = ["default", "cold", "hosted", "strict4", "window20", "window32", "window64", "asyncgrant"];
 
         string[] policies = allPolicies
             .Where(p => string.Equals(policyFilter, "all", StringComparison.OrdinalIgnoreCase)
@@ -50,7 +51,7 @@ internal static class Program
         await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
         await EmitLineAsync(
             fileWriter,
-            "mode,policy,jobs,drain_s,drain_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,first_handler_s,run");
+            "mode,policy,jobs,drain_s,drain_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,first_handler_s,wal_syncs_per_job,run");
 
         foreach (string mode in modes)
         {
@@ -101,8 +102,9 @@ internal static class Program
             string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag}";
 
             bool cold = mode == "cold";
+            bool hosted = mode == "hosted";
             await using var warmDataSource = NpgsqlDataSource.Create(benchConn);
-            await SeedAndWarmAsync(warmDataSource, harnessConn, mode, policy, jobs);
+            await SeedAndWarmAsync(warmDataSource, harnessConn, mode, policy, jobs, seedBench: !hosted);
             if (!cold)
             {
                 await PrewarmConnectionsAsync(warmDataSource, connections: 3);
@@ -140,14 +142,59 @@ internal static class Program
                     await dispatcher.WarmAsync();
                 }
 
-                await Task.Delay(TimeSpan.FromMilliseconds(1200));
-                await ResetCountersAsync(monitorConn);
-                before = await ReadCountersAsync(monitorConn, dbName);
+                long completed;
+                if (hosted)
+                {
+                    // Hosted: the continuous loop drains a warm-up through this same pool, then sits idle until the
+                    // backlog commits in one transaction, the same eligibility gate the TickerQ, Hangfire and DBOS
+                    // arms use.
+                    using var runCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+                    Task<long> runTask = dispatcher.RunUntilCompletedAsync(HostedWarmupJobs + jobs, runCts.Token);
+                    int capacity = HostedWarmupJobs + jobs + 16;
+                    await SeedPoolAsync(harnessConn, new PostgresAllocator(), "bench-pool", limits, policy, HostedWarmupJobs, opPrefix: "warm-", pendingCapacity: capacity);
+                    while (dispatcher.CompletedCount < HostedWarmupJobs)
+                    {
+                        if (runTask.IsCompleted)
+                        {
+                            await runTask;
+                        }
 
-                walStart = await ReadWalLsnAsync(monitorConn);
-                startTick = Stopwatch.GetTimestamp();
-                long completed = await dispatcher.DrainAsync();
-                drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
+                        await Task.Delay(5);
+                    }
+
+                    await Task.Delay(TimeSpan.FromMilliseconds(1200));
+                    await CheckpointAndResetCountersAsync(monitorConn);
+                    before = await ReadCountersAsync(monitorConn, dbName);
+                    walStart = await ReadWalLsnAsync(monitorConn);
+                    startTick = 0;
+                    await SeedPoolAsync(
+                        harnessConn,
+                        new PostgresAllocator(),
+                        "bench-pool",
+                        limits,
+                        policy,
+                        jobs,
+                        onCommit: () =>
+                        {
+                            Volatile.Write(ref firstHandlerTick, 0);
+                            startTick = Stopwatch.GetTimestamp();
+                        },
+                        pendingCapacity: capacity);
+                    completed = await runTask - HostedWarmupJobs;
+                    drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
+                }
+                else
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(1200));
+                    await CheckpointAndResetCountersAsync(monitorConn);
+                    before = await ReadCountersAsync(monitorConn, dbName);
+                    walStart = await ReadWalLsnAsync(monitorConn);
+
+                    startTick = Stopwatch.GetTimestamp();
+                    completed = await dispatcher.DrainAsync();
+                    drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
+                }
+
                 if (completed != jobs)
                 {
                     throw new InvalidOperationException(
@@ -178,13 +225,14 @@ internal static class Program
             long statements = Math.Max(0, after.Statements - before.Statements);
             long walBytes = Math.Max(0, after.WalBytes - before.WalBytes);
             double dbMs = Math.Max(0.0, after.DbMs - before.DbMs);
+            long walSyncs = Math.Max(0, after.WalSyncs - before.WalSyncs);
 
             double drainRate = jobs / drainSeconds;
             double eventRate = eventSeconds > 0 ? jobs / eventSeconds : drainRate;
 
             return string.Create(
                 CultureInfo.InvariantCulture,
-                $"{mode},{policy},{jobs},{drainSeconds:F4},{drainRate:F1},{eventSeconds:F4},{eventRate:F1},{(double)commits / jobs:F4},{(double)statements / jobs:F3},{(double)walBytes / jobs:F1},{dbMs / jobs:F3},{firstHandlerSeconds:F4}");
+                $"{mode},{policy},{jobs},{drainSeconds:F4},{drainRate:F1},{eventSeconds:F4},{eventRate:F1},{(double)commits / jobs:F4},{(double)statements / jobs:F3},{(double)walBytes / jobs:F1},{dbMs / jobs:F3},{firstHandlerSeconds:F4},{(double)walSyncs / jobs:F4}");
         }
         finally
         {
@@ -198,16 +246,18 @@ internal static class Program
         {
             "strict4" => 4,
             "window20" => 20,
+            "window32" => 32,
             "window64" => 64,
-            "default" or "cold" or "asyncgrant" => 128,
+            "default" or "cold" or "hosted" or "asyncgrant" => 128,
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),
         };
         int keyConcurrency = mode switch
         {
             "strict4" => 1,
             "window20" => 4,
+            "window32" => 8,
             "window64" => 16,
-            "default" or "cold" or "asyncgrant" => 32,
+            "default" or "cold" or "hosted" or "asyncgrant" => 32,
             _ => 1,
         };
 
@@ -245,18 +295,24 @@ internal static class Program
             PrefetchPerWorker = 4,
             CompletionBatchSize = 20,
         },
+        "window32" => new PostgresWorkDispatcherOptions
+        {
+            WorkerCount = 4,
+            PrefetchPerWorker = 7,
+            CompletionBatchSize = 32,
+        },
         "window64" => new PostgresWorkDispatcherOptions
         {
             WorkerCount = 4,
             PrefetchPerWorker = 15,
             CompletionBatchSize = 64,
         },
-        "default" or "cold" => null,
+        "default" or "cold" or "hosted" => null,
         "asyncgrant" => new PostgresWorkDispatcherOptions { AsynchronousGrantCommit = true },
         _ => throw new ArgumentOutOfRangeException(nameof(mode)),
     };
 
-    private static async Task SeedAndWarmAsync(NpgsqlDataSource warmDs, string harnessConn, string mode, string policy, int jobs)
+    private static async Task SeedAndWarmAsync(NpgsqlDataSource warmDs, string harnessConn, string mode, string policy, int jobs, bool seedBench)
     {
         var allocator = new PostgresAllocator();
         await using (var conn = new NpgsqlConnection(harnessConn))
@@ -283,7 +339,11 @@ internal static class Program
             }
         }
 
-        await SeedPoolAsync(harnessConn, allocator, "bench-pool", BuildLimits(mode, policy, jobs), policy, jobs);
+        if (seedBench)
+        {
+            await SeedPoolAsync(harnessConn, allocator, "bench-pool", BuildLimits(mode, policy, jobs), policy, jobs);
+        }
+
         await using (var vacuumConn = new NpgsqlConnection(harnessConn))
         {
             await vacuumConn.OpenAsync();
@@ -398,8 +458,12 @@ internal static class Program
         string pool,
         AllocationLimits limits,
         string policy,
-        int count)
+        int count,
+        Action? onCommit = null,
+        string opPrefix = "op-",
+        int? pendingCapacity = null)
     {
+        int capacity = pendingCapacity ?? count + 16;
         bool keyed = policy.StartsWith("Keyed", StringComparison.Ordinal);
         bool virtualRank = limits.VirtualPriority is not null;
         bool usePriority = !limits.FirstInFirstOut && !virtualRank;
@@ -411,12 +475,12 @@ internal static class Program
         await using var tx = await conn.BeginTransactionAsync();
         await allocator.SetGenerationAsync(tx, "tenant", $"scope-{pool}", 1);
 
-        var firstReq = new AllocationRequest("tenant", $"scope-{pool}", 1, Guid.NewGuid(), pool, "op-0", "{}", deadline)
+        var firstReq = new AllocationRequest("tenant", $"scope-{pool}", 1, Guid.NewGuid(), pool, opPrefix + "0", "{}", deadline)
         {
             FairnessKey = keyed ? "k0" : null,
         };
         var status = await allocator
-            .RecordWorkflowIntentAsync(tx, firstReq, new WorkflowPendingLimits(count + 16, count + 16), 0, limits, default);
+            .RecordWorkflowIntentAsync(tx, firstReq, new WorkflowPendingLimits(capacity, capacity), 0, limits, default);
         if (status != IntentStatus.Recorded)
         {
             throw new InvalidOperationException($"Seed first intent failed: {status}");
@@ -431,7 +495,7 @@ internal static class Program
                 ), ins_intent AS (
                     INSERT INTO bifrost_allocation.intent
                         (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline, fairness_key)
-                    SELECT 'tenant', g.vid, $2, 1, $3, 'op-' || g.idx::text, $4, $9, $5,
+                    SELECT 'tenant', g.vid, $2, 1, $3, $10 || g.idx::text, $4, $9, $5,
                            CASE WHEN $6 THEN 'k' || (g.idx % 8)::text END
                     FROM gen AS g
                     RETURNING invocation_id, fairness_key
@@ -455,7 +519,23 @@ internal static class Program
             bulk.Parameters.AddWithValue(usePriority);
             bulk.Parameters.AddWithValue(virtualRank);
             bulk.Parameters.AddWithValue("{}");
+            bulk.Parameters.AddWithValue(opPrefix);
             await bulk.ExecuteNonQueryAsync();
+        }
+
+        if (onCommit is not null)
+        {
+            // The other engines analyze with their parked backlog in place; ANALYZE inside this transaction sees the
+            // rows it inserted, so the hosted loop plans against the same statistics.
+            await using (var analyze = new NpgsqlCommand(
+                CommentPrefix + "ANALYZE bifrost_allocation.intent, bifrost_allocation.workflow_pending",
+                conn,
+                tx))
+            {
+                await analyze.ExecuteNonQueryAsync();
+            }
+
+            onCommit();
         }
 
         await tx.CommitAsync();
@@ -470,7 +550,7 @@ internal static class Program
             SELECT count(*), coalesce(extract(epoch FROM max(o.recorded_at) - min(o.recorded_at))::float8, 0)
             FROM bifrost_allocation.outcome AS o
             JOIN bifrost_allocation.intent AS i USING (tenant, work_id)
-            WHERE i.pool = $1
+            WHERE i.pool = $1 AND i.operation_key NOT LIKE 'warm-%'
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue(pool);
@@ -513,10 +593,16 @@ internal static class Program
         await cmd.ExecuteNonQueryAsync();
     }
 
-    private static async Task ResetCountersAsync(string monitorConn)
+    /// <summary>Forces a checkpoint so no cell inherits another cell's checkpoint phase, then resets statement counters.</summary>
+    private static async Task CheckpointAndResetCountersAsync(string monitorConn)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
         await conn.OpenAsync();
+        await using (var checkpoint = new NpgsqlCommand("CHECKPOINT", conn))
+        {
+            await checkpoint.ExecuteNonQueryAsync();
+        }
+
         await using var cmd = new NpgsqlCommand("SELECT pg_stat_statements_reset()", conn);
         await cmd.ExecuteNonQueryAsync();
     }
@@ -539,14 +625,15 @@ internal static class Program
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
                 (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
-                (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = @db)
+                (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = @db),
+                (SELECT wal_sync::bigint FROM pg_stat_wal)
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("db", dbName);
         await using var r = await cmd.ExecuteReaderAsync();
         await r.ReadAsync();
-        return new Counters(r.GetInt64(0), r.GetInt64(1), r.GetDouble(2), r.GetInt64(3));
+        return new Counters(r.GetInt64(0), r.GetInt64(1), r.GetDouble(2), r.GetInt64(3), r.GetInt64(4));
     }
 
-    private readonly record struct Counters(long Statements, long WalBytes, double DbMs, long Commits);
+    private readonly record struct Counters(long Statements, long WalBytes, double DbMs, long Commits, long WalSyncs);
 }
