@@ -4,15 +4,12 @@
 // </copyright>
 // =============================================================================
 
-using System.Collections.Immutable;
-using System.Globalization;
 using System.Security.Claims;
 using System.Text.Json;
 
 using AgenticCoder.State;
 
 using Bifrost.Execution;
-using Bifrost.Execution.Continuation;
 using Bifrost.Models;
 using Bifrost.Services;
 using Bifrost.Services.Routes;
@@ -35,7 +32,7 @@ internal static class CoderSession
     {
         var runner = new LocalWorkflowRunner(
             CoderCatalog.CompiledService,
-            new CoderBindings(),
+            new CoderCatalogContinuationBindings(CoderJson.Default.Options),
             dispatcher,
             CoderJobs.WorkflowJobs(),
             clock,
@@ -73,26 +70,5 @@ internal static class CoderSession
         return review.DecisionFor(option) == ApprovalDecision.Approved
             ? LocalApprovalDecision.Approved
             : LocalApprovalDecision.Rejected;
-    }
-
-    /// <summary>Invokes the workflow's named bindings for the runner, which exchanges state as JSON.</summary>
-    private sealed class CoderBindings : IContinuationBindings
-    {
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
-        {
-            var run = arguments[0].Deserialize(CoderJson.Default.CoderRun)!;
-            return binding.Id switch
-            {
-                "coder.request" => JsonSerializer.SerializeToElement(CoderWorkflow.Request(run), CoderJson.Default.CoderState),
-                "coder.deadline" => JsonSerializer.SerializeToElement(
-                    CoderWorkflow.Deadline(run).ToString("O", CultureInfo.InvariantCulture), CoderJson.Default.String),
-                "coder.apply-result" => JsonSerializer.SerializeToElement(
-                    CoderWorkflow.ApplyResult(run, arguments[1].Deserialize(CoderJson.Default.CoderState)!), CoderJson.Default.CoderRun),
-                "coder.needs-refinement" => JsonSerializer.SerializeToElement(CoderWorkflow.NeedsRefinement(run), CoderJson.Default.Boolean),
-                "coder.mark-approved" => JsonSerializer.SerializeToElement(CoderWorkflow.MarkApproved(run), CoderJson.Default.CoderRun),
-                "coder.mark-rejected" => JsonSerializer.SerializeToElement(CoderWorkflow.MarkRejected(run), CoderJson.Default.CoderRun),
-                _ => throw new InvalidOperationException($"Unknown AgenticCoder binding '{binding.Id}'."),
-            };
-        }
     }
 }

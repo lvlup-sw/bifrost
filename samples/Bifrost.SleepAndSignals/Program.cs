@@ -34,7 +34,7 @@ await using var owner = (IAsyncDisposable)host;
 await host.StartAsync();
 var runner = new LocalWorkflowRunner(
     ReminderCatalog.CompiledService,
-    new InvoiceContinuationBindings(),
+    new ReminderCatalogContinuationBindings(ReminderJson.Default.Options),
     host.Services.GetRequiredService<LocalDispatcher>(),
     new LocalWorkflowJobs().Bind(ReminderCatalog.SendReminder.ToTypedJob(), ReminderJson.Default.ReminderRequest, ReminderJson.Default.ReminderReceipt),
     clock);

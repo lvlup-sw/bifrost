@@ -231,7 +231,7 @@ internal static partial class ServiceDeclarationPipeline
                         EmitTypedHandles(sources, catalog, service, handleTypes, offsets, reviews);
                     }
 
-                    EmitContinuationBindings(sources, compilation, catalog, service, bindings);
+                    EmitContinuationBindings(sources, diagnostics, compilation, catalog, service, bindings);
                 }
             }
         }
@@ -609,14 +609,16 @@ internal static partial class ServiceDeclarationPipeline
 
     private static string Quoted(string value) => SymbolDisplay.FormatLiteral(value, quote: true);
 
-    private static Diagnostic CreateDiagnostic(Location location, CompilerDiagnostic diagnostic)
+    private static Diagnostic CreateDiagnostic(
+        Location location, CompilerDiagnostic diagnostic, DiagnosticSeverity severity = DiagnosticSeverity.Error)
     {
-        var descriptor = new DiagnosticDescriptor(diagnostic.Code, "Bifrost service declaration", "{0} ({1})", "Bifrost", DiagnosticSeverity.Error, true);
+        var descriptor = new DiagnosticDescriptor(diagnostic.Code, "Bifrost service declaration", "{0} ({1})", "Bifrost", severity, true);
         return Diagnostic.Create(descriptor, location, diagnostic.Message, diagnostic.Path);
     }
 
-    private static void Report(List<Diagnostic> diagnostics, Location location, CompilerDiagnostic diagnostic) =>
-        diagnostics.Add(CreateDiagnostic(location, diagnostic));
+    private static void Report(
+        List<Diagnostic> diagnostics, Location location, CompilerDiagnostic diagnostic, DiagnosticSeverity severity = DiagnosticSeverity.Error) =>
+        diagnostics.Add(CreateDiagnostic(location, diagnostic, severity));
 
     private readonly record struct ServiceCatalogCandidate(EquatableLocation Location);
 

@@ -137,6 +137,8 @@ internal static partial class AssuranceDefinition
                 PlatformSchemas.OperationKey, PlatformSchemas.Instant, TerminalEmission.ReceiptSchema, AssuranceCaseHandler.Assessed,
                 AssuranceCaseHandler.Authorized, AssuranceCaseHandler.Closed], [TerminalEmission.Capability], []);
 
+        private readonly AssuranceDefinitionContinuationBindings generated = new(AssuranceJson.Options);
+
         public string ArtifactDigest => ImageDigest;
 
         public ImmutableArray<ActivationComponent> Bindings { get; } = Registration.Bindings
@@ -170,43 +172,8 @@ internal static partial class AssuranceDefinition
             }
         }
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context)
-        {
-            if (binding.InputSchemas is [RepairFinding.StateSchema, ..] && !arguments.IsDefaultOrEmpty)
-            {
-                var repair = AssuranceJson.Read<RepairState>(arguments[0]);
-                return binding.Id switch
-                {
-                    "assurance.emit-patch-authorized" => AssuranceJson.Element(RepairFinding.AuthorizePatch(repair, AssuranceJson.Read<CompletionReceipt>(arguments[1]))),
-                    "assurance.emit-repair-closed" => AssuranceJson.Element(RepairFinding.Close(repair, AssuranceJson.Read<CompletionReceipt>(arguments[1]))),
-                    "repair.request" when binding.InputSchemas.Length == 1 && binding.OutputSchema == RepairFinding.InputSchema => AssuranceJson.Element(RepairFinding.BuildRequest(repair)),
-                    "repair.operation" when binding.InputSchemas.Length == 1 && binding.OutputSchema == PlatformSchemas.OperationKey => AssuranceJson.Element(RepairFinding.Operation(repair).Value),
-                    "repair.deadline" when binding.InputSchemas.Length == 1 && binding.OutputSchema == PlatformSchemas.Instant => AssuranceJson.Element(RepairFinding.Deadline(repair)),
-                    "repair.attach-patch" when binding.InputSchemas is [RepairFinding.StateSchema, RepairFinding.ResultSchema] && binding.OutputSchema == RepairFinding.StateSchema => AssuranceJson.Element(RepairFinding.AttachPatch(repair, AssuranceJson.Read<Patch>(arguments[1]))),
-                    _ => throw new InvalidOperationException("No matching repair binding."),
-                };
-            }
-
-            if (arguments.IsDefaultOrEmpty || binding.InputSchemas[0] != StateSchema)
-            {
-                throw new InvalidOperationException("The PR Assurance state binding does not match its contract.");
-            }
-
-            var state = AssuranceJson.Read<ReviewState>(arguments[0]);
-            return binding.Id switch
-            {
-                "assurance.emit-review-assessed" => AssuranceJson.Element(ReviewGeneration.Assess(state, AssuranceJson.Read<CompletionReceipt>(arguments[1]))),
-                "assurance.request" when binding.InputSchemas.Length == 1 && binding.OutputSchema == InputSchema =>
-                    AssuranceJson.Element(Request(state)),
-                "assurance.operation" when binding.InputSchemas.Length == 1 && binding.OutputSchema == PlatformSchemas.OperationKey =>
-                    AssuranceJson.Element(Operation(state).Value),
-                "assurance.deadline" when binding.InputSchemas.Length == 1 && binding.OutputSchema == PlatformSchemas.Instant =>
-                    AssuranceJson.Element(Deadline(state)),
-                "assurance.select-evidence" when binding.InputSchemas is [StateSchema, ResultSchema] && binding.OutputSchema == StateSchema =>
-                    AssuranceJson.Element(SelectEvidence(state, AssuranceJson.Read<ArtifactRefV1>(arguments[1]))),
-                _ => throw new InvalidOperationException("No matching PR Assurance binding."),
-            };
-        }
+        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context) =>
+            this.generated.Invoke(binding, arguments);
     }
 }
 

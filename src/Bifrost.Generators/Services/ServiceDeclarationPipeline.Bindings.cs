@@ -25,44 +25,84 @@ internal static partial class ServiceDeclarationPipeline
 
     // Hosts used to hand-write this adapter; the generated one calls the same [Binding] methods the declaration named.
     // Private bindings are reached through UnsafeAccessor, so the emitted code needs no reflection or trimming roots.
-    private static void EmitContinuationBindings(List<(string HintName, string Source)> sources, Compilation compilation,
-        INamedTypeSymbol catalog, CompiledService service, IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings)
+    // A binding the generator cannot call becomes a partial method that the author implements on their own partial
+    // declaration of the class; without that declaration the class is not emitted and BF111 names every binding and reason.
+    private static void EmitContinuationBindings(List<(string HintName, string Source)> sources, List<Diagnostic> diagnostics,
+        Compilation compilation, INamedTypeSymbol catalog, CompiledService service,
+        IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings)
     {
-        var coordinator = bindings.Where(entry => entry.Key.Role == ServiceRole.Coordinator)
-            .OrderBy(entry => entry.Key.Id, StringComparer.Ordinal)
-            .Select(entry => (entry.Key.Id, Method: entry.Value)).ToList();
+        if (compilation.GetTypeByMetadataName("Bifrost.Execution.Continuation.IActivatedContinuationBindings") is null)
+        {
+            return;
+        }
+
+        var required = RoleArtifacts.Requirements(service.Coordinator).Bindings.ToDictionary(binding => binding.Id, StringComparer.Ordinal);
+        var ids = bindings.Keys.Where(key => key.Role == ServiceRole.Coordinator).Select(key => key.Id)
+            .Concat(required.Keys).Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.Ordinal).ToList();
+        if (ids.Count == 0)
+        {
+            return;
+        }
+
         var bindingsClass = catalog.Name + "ContinuationBindings";
         var qualified = catalog.ContainingNamespace.IsGlobalNamespace
             ? bindingsClass
             : catalog.ContainingNamespace.ToDisplayString() + "." + bindingsClass;
-        if (coordinator.Count == 0 || catalog.ContainingType is not null || catalog.Arity != 0 ||
-            compilation.Assembly.GetTypeByMetadataName(qualified) is not null ||
-            compilation.GetTypeByMetadataName("Bifrost.Execution.Continuation.IActivatedContinuationBindings") is null)
+        var declared = compilation.Assembly.GetTypeByMetadataName(qualified);
+        var completes = declared is not null && IsCompletablePartial(declared);
+        if (declared is not null && !completes)
         {
             return;
         }
 
         var accessors = new StringBuilder();
         var cases = new StringBuilder();
-        for (var index = 0; index < coordinator.Count; index++)
+        var hooks = new StringBuilder();
+        var refusals = new List<string>();
+        var hookNames = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = 0; index < ids.Count; index++)
         {
-            var (id, method) = coordinator[index];
-            var target = BindingTarget(compilation, method, index, accessors);
-            if (target is null)
-            {
-                return;
-            }
-
-            var arguments = method.Parameters.Select((parameter, position) => ReadArgument(parameter.Type, position, id));
-            if (target.Value.Accessor)
-            {
-                arguments = new[] { "null" }.Concat(arguments);
-            }
-
+            var id = ids[index];
+            bindings.TryGetValue((ServiceRole.Coordinator, id), out var method);
+            var target = method is null
+                ? new BindingCall(null, false, "no [Binding] method in this compilation declares it")
+                : BindingTarget(compilation, method, index, accessors);
+            var count = method?.Parameters.Length ?? (required.TryGetValue(id, out var reference) ? reference.InputSchemas.Length : 0);
             cases.Append("                case ").Append(Quoted(id)).Append(":\n")
-                .Append("                    Expect(binding, arguments, ").Append(method.Parameters.Length.ToString(CultureInfo.InvariantCulture)).Append(");\n")
-                .Append("                    return ").Append(WriteResult(method.ReturnType, target.Value.Callee + "(" + string.Join(", ", arguments) + ")"))
-                .Append(";\n");
+                .Append("                    Expect(binding, arguments, ").Append(count.ToString(CultureInfo.InvariantCulture)).Append(");\n");
+            if (target.Callee is { } callee)
+            {
+                var arguments = method!.Parameters.Select((parameter, position) => ReadArgument(parameter.Type, position, id));
+                if (target.Accessor)
+                {
+                    arguments = new[] { "null" }.Concat(arguments);
+                }
+
+                cases.Append("                    return ").Append(WriteResult(method.ReturnType, callee + "(" + string.Join(", ", arguments) + ")"))
+                    .Append(";\n");
+                continue;
+            }
+
+            refusals.Add("'" + id + "' (" + target.Refusal + ")");
+            var hook = HookName(id, hookNames);
+            cases.Append("                    return this.").Append(hook).Append("(binding, arguments);\n");
+            hooks.Append("\n        /// <summary>Invokes binding <c>").Append(EscapeXml(id)).Append("</c>. The generator cannot call it because ")
+                .Append(EscapeXml(target.Refusal!)).Append(".</summary>\n")
+                .Append("        /// <param name=\"binding\">The compiled binding reference.</param>\n")
+                .Append("        /// <param name=\"arguments\">JSON values in compiled input order.</param>\n")
+                .Append("        /// <returns>A JSON value matching the compiled output schema.</returns>\n")
+                .Append("        private partial ").Append(Json).Append("JsonElement ").Append(hook).Append("(global::Bifrost.Services.BindingReference binding, ")
+                .Append(Immutable).Append("ImmutableArray<").Append(Json).Append("JsonElement> arguments);\n");
+        }
+
+        if (refusals.Count > 0 && !completes)
+        {
+            var scope = catalog.ContainingNamespace.IsGlobalNamespace ? "the global namespace" : "namespace " + catalog.ContainingNamespace.ToDisplayString();
+            Report(diagnostics, catalog.Locations.FirstOrDefault() ?? Location.None, new("BF111", bindingsClass,
+                $"{bindingsClass} was not generated because the generator cannot call binding {string.Join(", ", refusals)}. " +
+                $"Declare 'partial class {bindingsClass}' in {scope} and implement the partial method generated for each of these bindings."),
+                DiagnosticSeverity.Warning);
+            return;
         }
 
         var source = new StringBuilder("// <auto-generated/>\n#nullable enable\n");
@@ -71,13 +111,21 @@ internal static partial class ServiceDeclarationPipeline
             source.Append("namespace ").Append(catalog.ContainingNamespace.ToDisplayString()).Append(";\n");
         }
 
-        var ids = string.Join(" or ", coordinator.Select(entry => Quoted(entry.Id)));
-        var visibility = catalog.DeclaredAccessibility == Accessibility.Public ? "public" : "internal";
-        source.Append("/// <summary>Invokes the coordinator bindings that <see cref=\"").Append(catalog.Name)
-            .Append("\"/> declared with <c>[Binding]</c>.</summary>\n")
-            .Append("/// <remarks>Pass the JSON options whose resolver covers the state, request and result types the bindings exchange.</remarks>\n")
-            .Append(visibility).Append(" sealed class @").Append(bindingsClass).Append(" : ").Append(Continuation).Append("IContinuationBindings\n{\n")
-            .Append("        private readonly ").Append(Json).Append("JsonSerializerOptions json;\n\n")
+        var declares = string.Join(" or ", ids.Select(Quoted));
+        if (completes)
+        {
+            source.Append("partial class @").Append(bindingsClass).Append(" : ").Append(Continuation).Append("IContinuationBindings\n{\n");
+        }
+        else
+        {
+            var visibility = catalog.DeclaredAccessibility == Accessibility.Public ? "public" : "internal";
+            source.Append("/// <summary>Invokes the coordinator bindings that <see cref=\"").Append(catalog.Name)
+                .Append("\"/> declared with <c>[Binding]</c>.</summary>\n")
+                .Append("/// <remarks>Pass the JSON options whose resolver covers the state, request and result types the bindings exchange.</remarks>\n")
+                .Append(visibility).Append(" sealed class @").Append(bindingsClass).Append(" : ").Append(Continuation).Append("IContinuationBindings\n{\n");
+        }
+
+        source.Append("        private readonly ").Append(Json).Append("JsonSerializerOptions json;\n\n")
             .Append("        /// <summary>Creates the bindings over the application's JSON metadata.</summary>\n")
             .Append("        /// <param name=\"json\">Options that read and write every application type the bindings exchange.</param>\n")
             .Append("        public @").Append(bindingsClass).Append('(').Append(Json).Append("JsonSerializerOptions json)\n        {\n")
@@ -86,7 +134,7 @@ internal static partial class ServiceDeclarationPipeline
             .Append("        /// <summary>Whether this service declares an implementation for the binding id.</summary>\n")
             .Append("        /// <param name=\"id\">The compiled binding id.</param>\n")
             .Append("        /// <returns>True when a generated case invokes the binding.</returns>\n")
-            .Append("        public static bool Declares(string id) => id is ").Append(ids).Append(";\n\n")
+            .Append("        public static bool Declares(string id) => id is ").Append(declares).Append(";\n\n")
             .Append("        /// <inheritdoc/>\n")
             .Append("        public ").Append(Json).Append("JsonElement Invoke(global::Bifrost.Services.BindingReference binding, ")
             .Append(Immutable).Append("ImmutableArray<").Append(Json).Append("JsonElement> arguments)\n        {\n")
@@ -98,49 +146,108 @@ internal static partial class ServiceDeclarationPipeline
             .Append("            }\n        }\n\n");
         AppendActivation(source, bindingsClass);
         AppendConversions(source);
-        source.Append(accessors).Append("}\n");
+        source.Append(hooks).Append(accessors).Append("}\n");
         var hint = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(service.Graph.ServiceKey));
         sources.Add(($"BifrostBindings_{hint}.g.cs", source.ToString().Replace("\n    ", "\n")));
     }
 
-    private static (string Callee, bool Accessor)? BindingTarget(Compilation compilation, IMethodSymbol method, int index, StringBuilder accessors)
+    private static bool IsCompletablePartial(INamedTypeSymbol declared) =>
+        declared is { TypeKind: TypeKind.Class, IsStatic: false, Arity: 0, ContainingType: null } &&
+        declared.DeclaringSyntaxReferences.All(reference =>
+            reference.GetSyntax() is ClassDeclarationSyntax syntax && syntax.Modifiers.Any(SyntaxKind.PartialKeyword));
+
+    private static string HookName(string id, HashSet<string> taken)
+    {
+        var name = new StringBuilder("Invoke");
+        var upper = true;
+        foreach (var character in id)
+        {
+            if (!char.IsLetterOrDigit(character) || character > 127)
+            {
+                upper = true;
+                continue;
+            }
+
+            name.Append(upper ? char.ToUpperInvariant(character) : character);
+            upper = false;
+        }
+
+        var candidate = name.ToString();
+        for (var suffix = 2; !taken.Add(candidate); suffix++)
+        {
+            candidate = name.ToString() + suffix.ToString(CultureInfo.InvariantCulture);
+        }
+
+        return candidate;
+    }
+
+    private static string EscapeXml(string text) =>
+        text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+
+    private static string? Refusal(Compilation compilation, IMethodSymbol method)
     {
         var within = compilation.Assembly;
-        if (method.IsGenericMethod || method.ReturnsVoid || method.ReturnsByRef || method.ReturnsByRefReadonly ||
-            method.Parameters.Any(parameter => parameter.RefKind != RefKind.None) ||
-            !compilation.IsSymbolAccessibleWithin(method.ReturnType, within) ||
-            method.Parameters.Any(parameter => !compilation.IsSymbolAccessibleWithin(parameter.Type, within)))
+        if (method.IsGenericMethod)
         {
-            return null;
+            return "it is generic";
+        }
+
+        if (method.ReturnsVoid || method.ReturnsByRef || method.ReturnsByRefReadonly)
+        {
+            return method.ReturnsVoid ? "it returns no value" : "it returns by reference";
+        }
+
+        if (method.Parameters.FirstOrDefault(parameter => parameter.RefKind is not (RefKind.None or RefKind.In)) is { } byReference)
+        {
+            return "parameter '" + byReference.Name + "' is passed by reference";
+        }
+
+        var unnamed = new[] { method.ReturnType }.Concat(method.Parameters.Select(parameter => parameter.Type))
+            .FirstOrDefault(type => !compilation.IsSymbolAccessibleWithin(type, within));
+        if (unnamed is not null)
+        {
+            return "it uses " + unnamed.ToDisplayString() + ", which this assembly cannot name";
         }
 
         for (var owner = method.ContainingType; owner is not null; owner = owner.ContainingType)
         {
             if (owner.IsGenericType)
             {
-                return null;
+                return "its declaring type " + owner.Name + " is generic";
             }
         }
 
+        return null;
+    }
+
+    private static BindingCall BindingTarget(Compilation compilation, IMethodSymbol method, int index, StringBuilder accessors)
+    {
+        if (Refusal(compilation, method) is { } refusal)
+        {
+            return new(null, false, refusal);
+        }
+
+        var within = compilation.Assembly;
         var owning = method.ContainingType;
         if (compilation.IsSymbolAccessibleWithin(method, within))
         {
-            return (owning.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ".@" + method.Name, false);
+            return new(owning.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ".@" + method.Name, false, null);
         }
 
         if (compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.UnsafeAccessorAttribute") is null)
         {
-            return null;
+            return new(null, false, "it is not accessible and the target framework has no UnsafeAccessorAttribute");
         }
 
         var typedOwner = !owning.IsStatic && compilation.IsSymbolAccessibleWithin(owning, within);
         if (!typedOwner && compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.UnsafeAccessorTypeAttribute") is null)
         {
-            return null;
+            return new(null, false, "its declaring type is not accessible and the target framework has no UnsafeAccessorTypeAttribute");
         }
 
         var name = "Binding" + index.ToString(CultureInfo.InvariantCulture);
         var parameters = method.Parameters.Select((parameter, position) =>
+            (parameter.RefKind == RefKind.In ? "in " : string.Empty) +
             parameter.Type.ToDisplayString(BindingTypeFormat) + " value" + position.ToString(CultureInfo.InvariantCulture));
         var target = typedOwner
             ? owning.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "? owner"
@@ -149,7 +256,7 @@ internal static partial class ServiceDeclarationPipeline
             .Append("UnsafeAccessorKind.StaticMethod, Name = ").Append(Quoted(method.Name)).Append(")]\n")
             .Append("        private static extern ").Append(method.ReturnType.ToDisplayString(BindingTypeFormat)).Append(' ').Append(name)
             .Append('(').Append(string.Join(", ", new[] { target }.Concat(parameters))).Append(");\n");
-        return (name, true);
+        return new(name, true, null);
     }
 
     private static string MetadataName(INamedTypeSymbol type)
@@ -284,4 +391,6 @@ internal static partial class ServiceDeclarationPipeline
             .Append("            using var document = ").Append(Json).Append("JsonDocument.Parse(buffer.WrittenMemory);\n")
             .Append("            return document.RootElement.Clone();\n        }\n");
     }
+
+    private readonly record struct BindingCall(string? Callee, bool Accessor, string? Refusal);
 }

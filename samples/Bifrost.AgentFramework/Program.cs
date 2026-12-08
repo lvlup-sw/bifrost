@@ -143,7 +143,7 @@ try
         ]);
     var workflowRunner = new LocalWorkflowRunner(
         workflowCompiled,
-        new SupportEscalationContinuationBindings(),
+        new SupportEscalationCatalogContinuationBindings(SupportEscalationJsonContext.Default.Options),
         workflowDispatcher,
         new LocalWorkflowJobs().Bind(workflowJob, SupportEscalationJsonContext.Default.AgentTurnEnvelope, SupportEscalationJsonContext.Default.AgentTurnOutcome),
         fixtureClock);

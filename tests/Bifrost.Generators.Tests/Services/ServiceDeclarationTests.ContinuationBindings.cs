@@ -102,4 +102,62 @@ public sealed partial class ServiceDeclarationTests
         var activation = new WorkflowActivation(manifest, graph.Coordinator, activated);
         await Assert.That(activation.Manifest.CoordinatorBindings.Length).IsEqualTo(required.Count);
     }
+
+    /// <summary>A binding the generator cannot call is reported instead of being skipped silently.</summary>
+    /// <returns>A task that completes after checking the diagnostic.</returns>
+    [Test]
+    public async Task UncallableBindingReportsWhyTheAdapterWasNotGenerated()
+    {
+        var run = GenerateWithOutput(new RoleOptions("Coordinator"), [("Shipping.cs", GenericBindingCatalog)], out _);
+        var diagnostic = run.Diagnostics.Single();
+
+        await Assert.That(diagnostic.Id).IsEqualTo("BF111");
+        await Assert.That(diagnostic.Severity).IsEqualTo(DiagnosticSeverity.Warning);
+        await Assert.That(diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture))
+            .Contains("'ship.heavy' (it is generic)").And.Contains("partial class ShippingContinuationBindings");
+        await Assert.That(run.GeneratedTrees.Any(tree => Path.GetFileName(tree.FilePath).StartsWith("BifrostBindings_", StringComparison.Ordinal)))
+            .IsFalse();
+    }
+
+    /// <summary>A partial declaration of the adapter supplies only the bindings the generator cannot call.</summary>
+    /// <returns>A task that completes after invoking the completed adapter.</returns>
+    [Test]
+    public async Task PartialAdapterImplementsOnlyTheUncallableBindings()
+    {
+        const string Completion = """
+            using System.Collections.Immutable;
+            using System.Text.Json;
+            using Bifrost.Services;
+
+            public sealed partial class ShippingContinuationBindings
+            {
+                private partial JsonElement InvokeShipHeavy(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
+                    JsonSerializer.SerializeToElement(arguments[0].GetProperty("weight").GetInt32() > 5);
+            }
+            """;
+        var run = GenerateWithOutput(new RoleOptions("Coordinator"),
+            [("Shipping.cs", GenericBindingCatalog), ("ShippingContinuationBindings.cs", Completion)], out var output);
+        await Assert.That(run.Diagnostics).IsEmpty();
+        using var stream = new MemoryStream();
+        var emitted = output.Emit(stream);
+        await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));
+        var catalog = System.Reflection.Assembly.Load(stream.ToArray()).GetType("Shipping", throwOnError: true)!;
+        var graph = (CompiledService)catalog.GetProperty("CompiledService")!.GetValue(null)!;
+        var generated = catalog.Assembly.GetType("ShippingContinuationBindings", throwOnError: true)!;
+        var bindings = (IContinuationBindings)Activator.CreateInstance(generated, JsonSerializerOptions.Web)!;
+        var required = RoleArtifacts.Requirements(graph.Coordinator).Bindings.ToDictionary(binding => binding.Id, StringComparer.Ordinal);
+        var parcel = JsonSerializer.SerializeToElement(new { id = "p1", weight = 7, tracking = (string?)null });
+
+        await Assert.That(bindings.Invoke(required["ship.heavy"], [parcel]).GetBoolean()).IsTrue();
+        await Assert.That(bindings.Invoke(required["ship.pause"], [parcel]).GetString()).IsEqualTo("00:00:07");
+        await Assert.That(() => bindings.Invoke(required["ship.heavy"], [])).Throws<ArgumentException>();
+        const string digest = "0000000000000000000000000000000000000000000000000000000000000001";
+        var activated = (IActivatedContinuationBindings)generated.GetMethod("Activate")!.Invoke(bindings, [graph.Coordinator, digest])!;
+        await Assert.That(activated.Bindings.Select(component => component.Name)).IsEquivalentTo(required.Keys);
+    }
+
+    private static string GenericBindingCatalog => BoundCatalog
+        .Replace("private static bool Heavy(Parcel parcel) => parcel.Weight > 5;",
+            "private static bool Heavy<T>(T parcel) where T : notnull => parcel is Parcel { Weight: > 5 };", StringComparison.Ordinal)
+        .Replace("When(\"heavy\", Heavy, Wait)", "When(\"heavy\", Heavy<Parcel>, Wait)", StringComparison.Ordinal);
 }
