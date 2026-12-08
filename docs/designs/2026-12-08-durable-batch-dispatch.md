@@ -90,7 +90,7 @@ The `grant_workflow_batch` body is long and otherwise unchanged. Instead of rest
 ## Semantics that change on a batch host
 
 - **The pending cap is soft by the number of concurrent recorders.** Recorders verify the pool under a shared lock, so two recorders can each see one free pending slot. The overshoot is bounded by the recorders in flight. The per-visit path keeps the exact cap.
-- **Refill happens on the next grant, not in the outcome transaction.** A pool that only external workers drain has no batch grant loop, so it must keep `BatchDispatch` off. This is the reason the option is opt-in and per host.
+- **Refill happens on the next batch grant, not in the outcome transaction.** Only pools the batch serves pulse instead of granting. A pool with an external-work binding or mixed route limits keeps its immediate admission and refill on a batch host (`APoolTheBatchCannotServeKeepsThePerVisitPathInABatchHost`). A pool the batch serves needs a supervisor that polls it, which is why the option is opt-in.
 - **An abandoned turn row can remain more often.** Migration 25 already lets a retirement skip a key whose lock it cannot take in order, leaving a `workflow_key_turn` row with no pending rows. A shared seed lock held by a concurrent recorder can now also make that out-of-order try fail. The row costs one index probe in dispatch, and a later retirement or the empty-pool sweep removes it. `AKeyTurnIsRetiredWhenItsLastPendingVisitIsGrantedAndSeededAgainOnTheNextRecord` covers the normal retire and reseed.
 - **Recovery hosts never batch.**
 
@@ -113,15 +113,16 @@ The design therefore adds no tuning knob. A batch takes the supervisor's free sl
 
 ## Verification
 
-- `WorkflowCoordinatorTests.BatchDispatch` (7 tests):
+- `WorkflowCoordinatorTests.BatchDispatch` (8 tests):
   - a batch links every visit with its lease in one transaction;
   - a batch takes only free capacity, and an outcome pulses instead of refilling;
   - a rejected batch (foreign activation, or a fault cut at the link write) rolls back every grant;
   - a recorded visit waits with one timer at its deadline;
   - the path is unavailable without opt-in;
   - key turns are retired and reseeded;
-  - the `PostgresWorkDispatcher` guard refuses durable pools.
-- `Bifrost.Durable.Tests` in full on the final base, with the recovery control store on a second cluster: 413 total, 402 passed, 0 failed, 11 skipped. This includes #412's four key-turn lock interleaving tests.
+  - the `PostgresWorkDispatcher` guard refuses durable pools;
+  - a pool the batch cannot serve keeps the per-visit path on a batch host.
+- `Bifrost.Durable.Tests` in full on the final base, with the recovery control store on a second cluster: 414 total, 403 passed, 0 failed, 11 skipped. This includes #412's four key-turn lock interleaving tests.
 - `WorkflowCoordinatorTests.MeasureHostedDurableDrain` is the benchmark. It is skipped unless `BIFROST_DURABLE_DRAIN_CSV` is set.
 
 ## Follow-ups

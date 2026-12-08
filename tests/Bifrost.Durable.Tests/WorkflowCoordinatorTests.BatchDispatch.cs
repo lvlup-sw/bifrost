@@ -12,8 +12,9 @@ public sealed partial class WorkflowCoordinatorTests
 {
     private static readonly TimeSpan BatchLease = TimeSpan.FromMinutes(1);
 
-    private static Task<Fixture> StartBatchFixtureAsync(AllocationLimits limits, bool batchDispatch = true) =>
-        Fixture.StartAsync(listen: true, allocationLimits: limits, pending: new(64, 64), configureProducer: services =>
+    private static Task<Fixture> StartBatchFixtureAsync(AllocationLimits limits, bool batchDispatch = true,
+        Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null) =>
+        Fixture.StartAsync(listen: true, allocationLimits: limits, pending: new(64, 64), externalWork: externalWork, configureProducer: services =>
             services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = batchDispatch, EnableEagerAdmission = false }));
 
     private static HostActivationCheck DispatcherRole() => Fixture.Check(RoleArtifacts.Requirements(Compile().Dispatcher));
@@ -117,6 +118,19 @@ public sealed partial class WorkflowCoordinatorTests
 
         var claim = await fixture.Dispatcher.GrantAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, default);
         await Assert.That(claim?.Address).IsEqualTo(intent.Address);
+    }
+
+    [Test]
+    public async Task APoolTheBatchCannotServeKeepsThePerVisitPathInABatchHost()
+    {
+        await using var fixture = await StartBatchFixtureAsync(new(1, 1), externalWork: _ => new(TimeSpan.FromMinutes(2)));
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+
+        var visit = (await fixture.ReadVisitAsync(intent.InvocationId))!;
+        await Assert.That(visit.CapacityRetry).IsFalse();
+        await Assert.That(visit.WakeAt).IsNotEqualTo(intent.AdmissionDeadline);
+        await Assert.That(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))
+            .IsNull();
     }
 
     [Test]

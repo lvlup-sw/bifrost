@@ -69,6 +69,7 @@ public sealed class DurableDispatchRoutes
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableDependencyBinding> dependencies;
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableSubmissionBinding> submissions;
     private readonly FrozenDictionary<string, int> poolCeilings;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, AllocationLimits?> batchLimits = new(StringComparer.Ordinal);
 
     /// <summary>Registers routes that satisfy the compiled jobs in the active and retained graphs.</summary>
     public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes)
@@ -299,7 +300,9 @@ public sealed class DurableDispatchRoutes
 
     // A batch grant binds one set of limits per statement, so it serves only pools whose routes agree on them and admit
     // no external work, whose cutoff the batch SQL cannot apply per row.
-    internal AllocationLimits? GetBatchLimits(string physicalPool)
+    internal AllocationLimits? GetBatchLimits(string physicalPool) => this.batchLimits.GetOrAdd(physicalPool, this.ResolveBatchLimits);
+
+    private AllocationLimits? ResolveBatchLimits(string physicalPool)
     {
         AllocationLimits? limits = null;
         foreach (var (key, route) in this.routes)
