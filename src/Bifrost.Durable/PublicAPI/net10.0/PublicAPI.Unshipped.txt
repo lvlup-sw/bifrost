@@ -703,7 +703,7 @@ Bifrost.Durable.Workflow.DurableWorkflowClient.StartWorkflowAsync<TState>(Bifros
 Bifrost.Durable.Workflow.DurableWorkflowClient.StartWorkflowAsync<TState>(Bifrost.Contracts.WorkflowHandle<TState>! workflow, TState initialState, string! deliveryKey, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.WorkflowStartResult!>
 Bifrost.Durable.Workflow.DurableWorkflowDocuments
 Bifrost.Durable.Workflow.DurableWorkflowOptions
-Bifrost.Durable.Workflow.DurableWorkflowOptions.BatchDispatch.get -> bool
+Bifrost.Durable.Workflow.DurableWorkflowOptions.BatchDispatch.get -> bool?
 Bifrost.Durable.Workflow.DurableWorkflowOptions.BatchDispatch.init -> void
 Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerAdmission.get -> bool
 Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerAdmission.init -> void

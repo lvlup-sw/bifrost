@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-08
 - **Issue:** [#406](https://github.com/lvlup-sw/bifrost/issues/406)
-- **Status:** Implemented behind `DurableWorkflowOptions.BatchDispatch` (off by default)
+- **Status:** Implemented. On by default for hosts that poll as the workflow supervisor (`DurableWorkflowOptions.BatchDispatch`)
 - **Measurements:** [durable-batch-dispatch.md](../architecture/benchmarks/durable-batch-dispatch.md)
 
 ## Summary
@@ -33,9 +33,9 @@ Every recorder and every grant of a pool ran one at a time. The `seed_workflow_t
 
 ## Design
 
-### Opt-in and eligibility
+### Default and eligibility
 
-`DurableWorkflowOptions.BatchDispatch` turns the batch path on for a host. A pool uses it only when all of the following hold. Otherwise the host keeps the per-visit path for that pool, and both paths can serve one database.
+`DurableWorkflowOptions.BatchDispatch` is a `bool?`. Unset, a host that registers supervisor polling (`UseBifrostWorkflowSupervisor(SupervisorPollingPolicy)`) uses the batch path and any other host keeps the per-visit path. An outcome on a batch pool no longer refills in its own transaction, so only a host that polls may batch. `true` or `false` overrides the default. A pool uses the batch path only when all of the following hold. Otherwise the host keeps the per-visit path for that pool, and both paths can serve one database.
 
 - **No recovery session is attached.** Recovery replays the per-visit transaction shape, so `WorkflowTransactions.BatchDispatchAvailable` is false while one is attached.
 - **Every route of the physical pool agrees on its `AllocationLimits`.** `grant_workflow_batch` takes one limits value, so `DurableDispatchRoutes.GetBatchLimits` returns null otherwise.
@@ -71,12 +71,11 @@ The supervisor's polling loop calls `GrantBatchAndClaimAsync` for its free slots
 
 ### Migration 26: concurrent recording
 
-`20261204000026_ConcurrentWorkflowRecording` builds on migration 25 (#412), which routes every key-turn lock through `claim_turn_locks` and orders them so that no wait cycle can form. It makes three changes:
+`20261204000026_ConcurrentWorkflowRecording` builds on migration 25 (#412), which routes every key-turn lock through `claim_turn_locks` and orders them so that no wait cycle can form. It makes two changes:
 
 | Object | Before | After |
 | --- | --- | --- |
 | `claim_turn_locks`, `seed` mode | exclusive advisory lock per key | shared advisory lock per key. A seed is `ON CONFLICT DO NOTHING` and only needs exclusion from a retirement or sweep. Retirement and sweep keep migration 25's ordering rule, and a shared lock adds no wait edge |
-| `retire_workflow_turn` | claims the lock of every key it deleted from | claims only keys that its statement's snapshot shows as emptied, then re-checks each under the lock as before |
 | `grant_workflow_batch` | pool row `FOR UPDATE` | pool row `FOR NO KEY UPDATE` |
 
 With `sharePool`, a batch host records a visit under `FOR KEY SHARE` on the pool row (`ShareAndVerifyWorkflowPoolSql`). It retries with `FOR UPDATE` only if the pool is not yet configured. `FOR KEY SHARE` does not conflict with `FOR NO KEY UPDATE`, so recorders and the batch grant run concurrently. Grants still exclude each other.
@@ -91,6 +90,7 @@ The `grant_workflow_batch` body is long and otherwise unchanged. Instead of rest
 
 - **The pending cap is soft by the number of concurrent recorders.** Recorders verify the pool under a shared lock, so two recorders can each see one free pending slot. The overshoot is bounded by the recorders in flight. The per-visit path keeps the exact cap.
 - **Refill happens on the next batch grant, not in the outcome transaction.** Only pools the batch serves pulse instead of granting. A pool with an external-work binding or mixed route limits keeps its immediate admission and refill on a batch host (`APoolTheBatchCannotServeKeepsThePerVisitPathInABatchHost`). A pool the batch serves needs a supervisor that polls it, which is why the option is opt-in.
+- **Recorded visits on a batch pool skip eager admission.** The recorder holds the pool row `FOR KEY SHARE`, and two recorders that each upgraded to the grant's `FOR UPDATE` would deadlock. `ABatchHostWithEagerAdmissionRecordsConcurrentVisitsWithoutAGrantInTheirTransaction` records 16 visits at once with eager admission on.
 - **An abandoned turn row can remain more often.** Migration 25 already lets a retirement skip a key whose lock it cannot take in order, leaving a `workflow_key_turn` row with no pending rows. A shared seed lock held by a concurrent recorder can now also make that out-of-order try fail. The row costs one index probe in dispatch, and a later retirement or the empty-pool sweep removes it. `AKeyTurnIsRetiredWhenItsLastPendingVisitIsGrantedAndSeededAgainOnTheNextRecord` covers the normal retire and reseed.
 - **Recovery hosts never batch.**
 
@@ -113,16 +113,17 @@ The design therefore adds no tuning knob. A batch takes the supervisor's free sl
 
 ## Verification
 
-- `WorkflowCoordinatorTests.BatchDispatch` (8 tests):
+- `WorkflowCoordinatorTests.BatchDispatch` (13 tests):
   - a batch links every visit with its lease in one transaction;
   - a batch takes only free capacity, and an outcome pulses instead of refilling;
   - a rejected batch (foreign activation, or a fault cut at the link write) rolls back every grant;
   - a recorded visit waits with one timer at its deadline;
-  - the path is unavailable without opt-in;
+  - the default follows supervisor polling, and an explicit value overrides it;
+  - a recorded visit on a batch pool skips eager admission;
   - key turns are retired and reseeded;
   - the `PostgresWorkDispatcher` guard refuses durable pools;
   - a pool the batch cannot serve keeps the per-visit path on a batch host.
-- `Bifrost.Durable.Tests` in full on the final base, with the recovery control store on a second cluster: 414 total, 403 passed, 0 failed, 11 skipped. This includes #412's four key-turn lock interleaving tests.
+- `Bifrost.Durable.Tests` in full on the final base, with the recovery control store on a second cluster: 419 total, 408 passed, 0 failed, 11 skipped. This includes #412's four key-turn lock interleaving tests.
 - `WorkflowCoordinatorTests.MeasureHostedDurableDrain` is the benchmark. It is skipped unless `BIFROST_DURABLE_DRAIN_CSV` is set.
 
 ## Follow-ups

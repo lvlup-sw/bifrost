@@ -43,8 +43,11 @@ public sealed partial class WorkflowTransactions
 
     internal bool FastPathEnabled => this.observer is null && this.recovery is null;
 
-    // Batched grants enlist no per-scope recovery permit, so a host with a recovery session keeps the per-visit path.
-    internal bool BatchDispatchAvailable => this.recovery is null && this.EagerBridge?.Options.BatchDispatch == true;
+    // Batched grants enlist no per-scope recovery permit, so a host with a recovery session keeps the per-visit path. Unset,
+    // the option follows supervisor polling: outcomes on a batch pool no longer refill, so only a polling host may batch.
+    internal bool BatchDispatchAvailable =>
+        this.recovery is null &&
+        (this.EagerBridge?.Options.BatchDispatch ?? this.runtime.Services.GetService<Supervisor.SupervisorPollingPolicy>() is not null);
 
     internal TimeProvider Clock => this.clock;
 
