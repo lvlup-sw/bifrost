@@ -1,0 +1,75 @@
+{
+  "comment": "Third-party files that Bifrost packages carry inside the nupkg. scripts/check-licenses.py renders THIRD-PARTY-NOTICES.txt from this list and fails a pack that bundles a file not listed here.",
+  "components": [
+    {
+      "name": "Cronos",
+      "license": "MIT",
+      "text": "cronos.txt",
+      "project": "src/Bifrost.Generators",
+      "packages": ["Cronos"],
+      "shippedIn": ["LevelUp.Bifrost"]
+    },
+    {
+      "name": ".NET libraries loaded by the Bifrost workflow generator",
+      "license": "MIT",
+      "text": "dotnet-runtime.txt",
+      "project": "src/Bifrost.Generators",
+      "packages": [
+        "Microsoft.Bcl.AsyncInterfaces",
+        "System.Buffers",
+        "System.Memory",
+        "System.Runtime.CompilerServices.Unsafe",
+        "System.Text.Encodings.Web",
+        "System.Text.Json",
+        "System.Threading.Tasks.Extensions"
+      ],
+      "shippedIn": ["LevelUp.Bifrost"]
+    },
+    {
+      "name": "Npgsql",
+      "license": "PostgreSQL",
+      "text": "npgsql.txt",
+      "project": "src/Bifrost.Schema.Tool",
+      "packages": ["Npgsql"],
+      "shippedIn": ["LevelUp.Bifrost.Schema.Tool"]
+    },
+    {
+      "name": "Npgsql Entity Framework Core provider",
+      "license": "PostgreSQL",
+      "text": "npgsql-efcore.txt",
+      "project": "src/Bifrost.Schema.Tool",
+      "packages": ["Npgsql.EntityFrameworkCore.PostgreSQL"],
+      "shippedIn": ["LevelUp.Bifrost.Schema.Tool"]
+    },
+    {
+      "name": "Entity Framework Core",
+      "license": "MIT",
+      "text": "dotnet-efcore.txt",
+      "project": "src/Bifrost.Schema.Tool",
+      "packages": [
+        "Microsoft.EntityFrameworkCore",
+        "Microsoft.EntityFrameworkCore.Abstractions",
+        "Microsoft.EntityFrameworkCore.Relational"
+      ],
+      "shippedIn": ["LevelUp.Bifrost.Schema.Tool"]
+    },
+    {
+      "name": "Microsoft.Extensions libraries",
+      "license": "MIT",
+      "text": "dotnet-runtime.txt",
+      "project": "src/Bifrost.Schema.Tool",
+      "packages": [
+        "Microsoft.Extensions.Caching.Abstractions",
+        "Microsoft.Extensions.Caching.Memory",
+        "Microsoft.Extensions.Configuration.Abstractions",
+        "Microsoft.Extensions.DependencyInjection",
+        "Microsoft.Extensions.DependencyInjection.Abstractions",
+        "Microsoft.Extensions.Logging",
+        "Microsoft.Extensions.Logging.Abstractions",
+        "Microsoft.Extensions.Options",
+        "Microsoft.Extensions.Primitives"
+      ],
+      "shippedIn": ["LevelUp.Bifrost.Schema.Tool"]
+    }
+  ]
+}

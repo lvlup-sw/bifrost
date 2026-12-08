@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Licensing
 
 - The Levelup Software Enterprise License is removed. `LevelUp.Bifrost.Inspector` moves from `enterprise/` to `src/Bifrost.Inspector` and ships under the BSL 1.1 like the rest of the runtime, so production hosting no longer needs a subscription.
+- Every package now carries `THIRD-PARTY-NOTICES.txt`. `LevelUp.Bifrost` redistributes Cronos and seven .NET libraries in its analyzer folder, and `LevelUp.Bifrost.Schema.Tool` redistributes Npgsql, Entity Framework Core and nine Microsoft.Extensions libraries; their licenses are now reproduced. The Apache-2.0 packages also carry `LICENSE-APACHE` and `NOTICE`, and `@lvlup-sw/bifrost-contracts` carries `LICENSE` and `NOTICE`.
+- The BSL 1.1 Licensed Work now names every BSL package, including `Caching.Fusion`, `Durable.Redis`, `Quartz`, `AspNetCore`, `Schema`, `Schema.Tool`, `Recovery.Tool` and `Testing`, and states that bundled third-party components keep their own licenses.
+- `scripts/check-licenses.py` gates packing and CI: dependency licenses against `eng/licenses/policy.json`, bundled files against `eng/licenses/bundled.json`, and Apache-2.0 packages against any BSL dependency.
 
 ### Bifrost 0.7.3 migration
 
