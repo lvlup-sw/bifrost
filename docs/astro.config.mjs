@@ -26,9 +26,14 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'Bifrost',
-      description: 'Deterministic, auditable AI agent workflows for .NET',
-      logo: { src: './src/assets/logo.svg' },
-      favicon: '/logo.svg',
+      description: 'Durable jobs and workflows on PostgreSQL',
+      logo: {
+        light: './brand/bifrost-lockup-light.svg',
+        dark: './brand/bifrost-lockup-dark.svg',
+        replacesTitle: true,
+      },
+      favicon: '/favicon.svg',
+      customCss: ['./src/styles/brand.css'],
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/lvlup-sw/bifrost' },
       ],

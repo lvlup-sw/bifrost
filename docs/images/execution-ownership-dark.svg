@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="400" viewBox="0 0 960 400" role="img" aria-labelledby="title desc">
+  <title id="title">How Bifrost runs work</title>
+  <desc id="desc">On-demand calls and schedules enter one bounded pool. Admission limits how much work runs, and the dispatch policy picks the next job for your typed handler. Durable workflows dispatch into the same pools. Run state and outbox messages commit in one PostgreSQL transaction.</desc>
+  <defs>
+    <style>
+      text { font-family: Figtree, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #FCF9F4; }
+      .eyebrow { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; letter-spacing: 1.2px; fill: #ED8236; }
+      .name { font-size: 17px; font-weight: 700; }
+      .sub { font-size: 13px; fill: #C9CDE0; }
+      .node { fill: #26326A; stroke: #FCF9F4; stroke-width: 1.2; }
+      .focal { fill: #4A3534; stroke: #ED8236; stroke-width: 1.6; }
+      .zone { fill: #212E5E; }
+      .store { fill: #2E3B7A; stroke: #FCF9F4; stroke-width: 1.2; }
+      .flow { fill: none; stroke: #FCF9F4; stroke-width: 1.4; }
+      .flow-acc { fill: none; stroke: #ED8236; stroke-width: 1.8; }
+      .dash { fill: none; stroke: #C9CDE0; stroke-width: 1.2; stroke-dasharray: 4 3; }
+    </style>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon fill="#FCF9F4" points="0 0, 8 3, 0 6"/></marker>
+    <marker id="arrow-acc" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon fill="#ED8236" points="0 0, 8 3, 0 6"/></marker>
+    <marker id="arrow-sub" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon fill="#C9CDE0" points="0 0, 8 3, 0 6"/></marker>
+  </defs>
+
+  <rect fill="#1B2550" width="960" height="400"/>
+
+  <rect class="zone" x="264" y="40" width="432" height="168" rx="10"/>
+  <text class="eyebrow" x="284" y="64">ONE BOUNDED POOL</text>
+
+  <path class="flow" d="M 216,112 H 288" marker-end="url(#arrow)"/>
+  <path class="flow" d="M 216,184 H 244 Q 252,184 252,176 V 140 Q 252,132 260,132 H 288" marker-end="url(#arrow)"/>
+  <path class="flow-acc" d="M 472,128 H 504" marker-end="url(#arrow-acc)"/>
+  <path class="flow" d="M 680,128 H 736" marker-end="url(#arrow)"/>
+  <path class="flow" d="M 480,256 V 196" marker-end="url(#arrow)"/>
+  <path class="dash" d="M 480,304 V 324" marker-end="url(#arrow-sub)"/>
+  <path class="dash" d="M 832,156 V 324" marker-end="url(#arrow-sub)"/>
+
+  <rect class="node" x="40" y="84" width="176" height="56" rx="8"/>
+  <text class="name" x="128" y="118" text-anchor="middle">On-demand calls</text>
+
+  <rect class="node" x="40" y="156" width="176" height="56" rx="8"/>
+  <text class="name" x="128" y="190" text-anchor="middle">Schedules</text>
+
+  <rect class="node" x="296" y="88" width="176" height="80" rx="8"/>
+  <text class="name" x="384" y="124" text-anchor="middle">Admission</text>
+  <text class="sub" x="384" y="146" text-anchor="middle">run, queue or refuse</text>
+
+  <rect class="focal" x="512" y="88" width="168" height="80" rx="8"/>
+  <text class="name" x="596" y="124" text-anchor="middle">Dispatch policy</text>
+  <text class="sub" x="596" y="146" text-anchor="middle">picks the next job</text>
+
+  <rect class="node" x="744" y="100" width="176" height="56" rx="8"/>
+  <text class="name" x="832" y="134" text-anchor="middle">Typed job handler</text>
+
+  <rect class="node" x="360" y="256" width="240" height="48" rx="8"/>
+  <text class="name" x="480" y="286" text-anchor="middle">Durable workflows</text>
+
+  <rect class="store" x="264" y="328" width="656" height="48" rx="8"/>
+  <text class="name" x="592" y="358" text-anchor="middle">PostgreSQL: run state and outbox in one transaction</text>
+</svg>

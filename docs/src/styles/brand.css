@@ -1,0 +1,28 @@
+/* Bifrost brand palette from the lvlup-sw identity kit:
+   Nordic Ultramarine #212E5E, Cream #FCF9F4, Aurora Ember #ED8236 (#DF752C on light). */
+:root {
+  --sl-color-accent-low: #3a2a2a;
+  --sl-color-accent: #ed8236;
+  --sl-color-accent-high: #f6b07e;
+  --sl-color-bg: #1b2550;
+  --sl-color-bg-nav: #212e5e;
+  --sl-color-bg-sidebar: #1e2957;
+  --sl-color-text: #fcf9f4;
+  --sl-font: 'Figtree', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #fbe7d6;
+  --sl-color-accent: #b85a1c;
+  --sl-color-accent-high: #212e5e;
+  --sl-color-bg: #fcf9f4;
+  --sl-color-bg-nav: #f2ece2;
+  --sl-color-bg-sidebar: #f7f2ea;
+  --sl-color-text: #212e5e;
+}
+
+.site-title img {
+  height: 2rem;
+  width: auto;
+}

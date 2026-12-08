@@ -25,7 +25,10 @@ Start in memory, then switch to PostgreSQL when accepted work must survive a res
 
 ## How it works
 
-![Bifrost dispatches on-demand and scheduled jobs to typed handlers in bounded worker pools. Callers track work by receipt. Durable workflows coordinate steps and resume from PostgreSQL after a restart.](docs/images/execution-ownership.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/execution-ownership-dark.svg">
+  <img src="docs/images/execution-ownership.svg" alt="Bifrost dispatches on-demand and scheduled jobs to typed handlers in bounded worker pools. Callers track work by receipt. Durable workflows coordinate steps and resume from PostgreSQL after a restart." width="960">
+</picture>
 
 When a single job grows into a multi-step business process, keep the same runtime:
 - **Durable workflows & human approvals.** Rendering becomes one step in a workflow that pauses for reviewer sign-off and resumes from PostgreSQL after a restart. [Document approval walkthrough](docs/src/content/docs/guide/approvals.md)
@@ -38,7 +41,7 @@ Each pool has one policy. `Fifo` starts the oldest eligible job. `Exact` ranks r
 
 ## Schedules
 
-Quartz wakes cron, interval, and one-shot schedules, and due occurrences enter the same bounded pools as on-demand jobs. You choose how missed fires and full queues behave. [Schedule behavior](src/Bifrost.Quartz/README.md#schedule-behavior) · [Scheduling sample](samples/Bifrost.RuntimeParity/README.md)
+Quartz wakes cron, interval, and one-shot schedules, and due occurrences enter the same bounded pools as on-demand jobs. You choose how missed fires and full queues behave. The [Quartz README](src/Bifrost.Quartz/README.md#schedule-behavior) covers schedule behavior, and the [scheduling sample](samples/Bifrost.RuntimeParity/README.md) runs one end to end.
 
 ## Install
 
