@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 
 using Npgsql;
@@ -491,6 +492,106 @@ public sealed partial class PostgresAllocatorTests
             "outcome:review-required",
             "outcome:succeeded",
         ]);
+    }
+
+    [Test]
+    public async Task KeyedExactDrainSkipsTheEmptyFollowUpGrant()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
+        string pool = $"empty-grant-{Guid.NewGuid():N}";
+        string scopeName = $"scope-{pool}";
+        var limits = new AllocationLimits(128, 128)
+        {
+            FairnessKey = new(256, 32),
+            VirtualPriority = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)),
+        };
+        const int jobs = 64;
+        var deadline = DateTimeOffset.UtcNow.AddHours(2);
+        await using (var connection = await dataSource.OpenConnectionAsync())
+        {
+            await using (var setup = await connection.BeginTransactionAsync())
+            {
+                await this.allocator.InitializeAsync(setup);
+                await setup.CommitAsync();
+            }
+
+            await InTransactionAsync(connection, async tx =>
+            {
+                await this.allocator.SetGenerationAsync(tx, "tenant", scopeName, 1);
+                for (int i = 0; i < jobs; i++)
+                {
+                    var request = new AllocationRequest(
+                        "tenant",
+                        scopeName,
+                        1,
+                        Guid.NewGuid(),
+                        pool,
+                        $"op-{pool}-{i}",
+                        "{}",
+                        deadline)
+                    {
+                        FairnessKey = $"k{i % 8}",
+                    };
+                    var recorded = await this.allocator.RecordWorkflowIntentAsync(
+                        tx, request, new WorkflowPendingLimits(jobs + 16, jobs + 16), 0, limits);
+                    await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
+                }
+
+                return true;
+            });
+        }
+
+        int grants = 0;
+        int handoffs = 0;
+        string databaseName = new NpgsqlConnectionStringBuilder(database.ConnectionString).Database!;
+        using var activityListener = new ActivityListener
+        {
+            ShouldListenTo = static source => source.Name == "Npgsql",
+            Sample = static (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.GetTagItem("db.namespace") is not string ns ||
+                    !string.Equals(ns, databaseName, StringComparison.Ordinal) ||
+                    activity.GetTagItem("db.query.text") is not string query)
+                {
+                    return;
+                }
+
+                if (query.Contains("grant_workflow_batch", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref grants);
+                }
+                else if (query.Contains("handoff_workflow_batch", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref handoffs);
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(activityListener);
+        long drained;
+        await using (var drainSource = NpgsqlDataSource.Create(database.ConnectionString))
+        {
+            await using var dispatcher = new PostgresWorkDispatcher(
+                drainSource,
+                pool,
+                limits,
+                (_, _) => ValueTask.FromResult(Success),
+                new PostgresWorkDispatcherOptions
+                {
+                    WorkerCount = 4,
+                    PrefetchPerWorker = 31,
+                    MaxGrantBatchSize = 128,
+                    CompletionBatchSize = 128,
+                });
+            drained = await dispatcher.DrainAsync();
+        }
+
+        await Assert.That(drained).IsEqualTo(jobs);
+
+        // A short grant used to commit again and return no leases. One grant command is the claim.
+        await Assert.That(grants).IsEqualTo(1);
+        await Assert.That(handoffs).IsGreaterThan(0);
     }
 }
 
