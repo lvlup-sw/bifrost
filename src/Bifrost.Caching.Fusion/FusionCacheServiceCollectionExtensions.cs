@@ -48,15 +48,6 @@ public static class FusionCacheServiceCollectionExtensions
     /// jittered TTLs, optional Redis pub/sub backplane invalidation and an optional Redis distributed
     /// locker. The L2 cache, backplane and locker share one <c>IConnectionMultiplexer</c>.
     /// </summary>
-    /// <remarks>
-    /// One options snapshot drives both the registration-time decisions and
-    /// <c>IOptions&lt;BifrostFusionCacheOptions&gt;</c>, so the two can never diverge. Each consumer
-    /// resolves its connection from the container, never from a captured instance, so the container
-    /// owns the connection and disposes it at shutdown even when nothing else resolves it. With
-    /// RedisCache's force-reconnect switch on, RedisCache must be able to replace its multiplexer, so
-    /// it gets a connection of its own that it opens and disposes; the backplane and the locker keep
-    /// the shared connection.
-    /// </remarks>
     /// <exception cref="InvalidOperationException">Thrown when the configured options are inconsistent.</exception>
     /// <param name="services">The service collection.</param>
     /// <param name="configure">
@@ -69,6 +60,23 @@ public static class FusionCacheServiceCollectionExtensions
     /// </param>
     /// <param name="configureBuilder">Optional callback for advanced <see cref="IFusionCacheBuilder"/> customization.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <remarks>
+    /// <para>
+    /// One options snapshot drives both the registration-time decisions and
+    /// <c>IOptions&lt;BifrostFusionCacheOptions&gt;</c>, so the two can never diverge.
+    /// </para>
+    /// <para>
+    /// Each consumer resolves its connection from the container through its options, never from a
+    /// captured instance, so the container owns the connection and disposes it at shutdown even
+    /// when nothing else resolves it.
+    /// </para>
+    /// <para>
+    /// With RedisCache's <c>UseForceReconnect</c> switch on, RedisCache must be able to replace its
+    /// multiplexer. With a connection string it gets a connection of its own that it opens and
+    /// disposes. With a host factory each reconnect calls the factory again and still receives a
+    /// non-owning view. The backplane and the locker keep the shared connection.
+    /// </para>
+    /// </remarks>
     public static IServiceCollection AddBifrostFusionCache(
         this IServiceCollection services,
         Action<BifrostFusionCacheOptions>? configure = null,
@@ -111,7 +119,12 @@ public static class FusionCacheServiceCollectionExtensions
                     redis.InstanceName = options.RedisInstanceName;
                 }
             });
-            if (options.ConnectionMultiplexerFactory is null && IsRedisCacheForceReconnectEnabled())
+            if (options.ConnectionMultiplexerFactory is { } hostFactory && IsRedisCacheForceReconnectEnabled())
+            {
+                services.AddOptions<RedisCacheOptions>().Configure(redis =>
+                    redis.ConnectionMultiplexerFactory = async () => NonOwningConnectionMultiplexer.Wrap(await hostFactory()));
+            }
+            else if (IsRedisCacheForceReconnectEnabled())
             {
                 var l2Configuration = SharedRedisConnection.BuildConfiguration(options.RedisConnectionString!, options, "cache");
                 services.AddOptions<RedisCacheOptions>().Configure(redis =>

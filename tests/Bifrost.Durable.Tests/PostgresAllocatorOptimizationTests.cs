@@ -1463,6 +1463,11 @@ public sealed class PostgresAllocatorOptimizationTests
                 return new RowSpec([OidText, OidUuid, OidUuid, OidTimestampTz, OidUuid, OidText, OidTimestampTz], [], "SELECT 0");
             }
 
+            if (sql.Contains("SELECT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $1)", StringComparison.Ordinal))
+            {
+                return new RowSpec([OidBool], [[EncodeBool(false)]], "SELECT 1");
+            }
+
             if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new RowSpec([OidInt8], [[EncodeInt8(this.GenerationValue)]], "SELECT 1");
