@@ -5,7 +5,7 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
-    <None Update="README.md" Pack="true" PackagePath="/" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
     <EmbeddedResource Include="Assets/inspector.html" LogicalName="Bifrost.Inspector.Assets.inspector.html" />
     <EmbeddedResource Include="Assets/inspector.css" LogicalName="Bifrost.Inspector.Assets.inspector.css" />
     <EmbeddedResource Include="Assets/inspector.js" LogicalName="Bifrost.Inspector.Assets.inspector.js" />
