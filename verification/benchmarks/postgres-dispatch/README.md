@@ -21,6 +21,16 @@ python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispa
   --depths 64 --skip-warp
 ```
 
+Each Bifrost and Restate cell runs `--repeats` times (default 5) and `summary.csv` reports the median drain with its range; at 64 jobs a single run is too noisy to read.
+
+Bifrost modes:
+
+- `default`: the timed drain starts from a warm state, matching Restate, whose clock starts with its deployment registered and its HTTP/2 connections open. The harness reuses the warmed connection pool and calls `PostgresWorkDispatcher.WarmAsync()` before starting the clock.
+- `cold`: the earlier behaviour. A new `NpgsqlDataSource` is created and nothing is prepared before the clock starts, so the drain includes opening connections, setting up shards and preparing statements.
+- `strict4`, `window20`, `window64`: as before, with a warm pool.
+
+`bifrost.csv` adds `first_handler_s` (time from the start of the drain to the first handler call) and `run`. Set `BIFROST_BENCH_TRACE=1` to print the statements each timed drain ran to stderr, or `BIFROST_BENCH_TRACE_INNER=1` as well to include the statements inside PL/pgSQL functions.
+
 To run only the Restate 1.8.1 suite:
 
 ```bash

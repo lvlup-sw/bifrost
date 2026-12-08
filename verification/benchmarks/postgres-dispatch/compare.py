@@ -43,6 +43,12 @@ def main() -> None:
     parser.add_argument("--skip-warp", action="store_true", help="Skip cloning and running upstream Warp.Comparison.")
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--engine", default="podman", help="Container runtime (podman or docker).")
+    parser.add_argument(
+        "--repeats",
+        type=int,
+        default=5,
+        help="Runs per Bifrost and Restate cell; summary.csv reports the median drain and its range.",
+    )
     args = parser.parse_args()
 
     out = args.out.resolve()
@@ -146,7 +152,7 @@ def main() -> None:
                 bifrost_csv = out / "bifrost.csv"
                 if bifrost_dll is not None:
                     subprocess.run(
-                        [dotnet, str(bifrost_dll), host_conn, args.bifrost_modes, "all", args.depths, str(bifrost_csv)],
+                        [dotnet, str(bifrost_dll), host_conn, args.bifrost_modes, "all", args.depths, str(bifrost_csv), str(args.repeats)],
                         check=True,
                         env=env,
                     )
@@ -235,12 +241,77 @@ def main() -> None:
         (out / "restate.txt").write_text(restate_cfg, encoding="utf-8")
         restate_csv = out / "restate.csv"
         subprocess.run(
-            [dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, args.restate_modes, args.depths, str(restate_csv)],
+            [
+                dotnet,
+                str(external_dll),
+                "--restate",
+                args.engine,
+                RESTATE_IMAGE,
+                args.restate_modes,
+                args.depths,
+                str(restate_csv),
+                str(args.repeats),
+            ],
             check=True,
             env=env,
         )
 
     write_unified_csv(out)
+    write_summary_csv(out)
+
+
+def write_summary_csv(out: Path) -> None:
+    """Collapse repeated runs into one row per cell: median drain, its range, and the median run's other columns."""
+    unified = out / "unified.csv"
+    if not unified.exists():
+        return
+    groups: dict[tuple[str, str, str, str], list[dict[str, str]]] = {}
+    with unified.open(encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            groups.setdefault((r["family"], r["arm"], r["mode"], r["jobs"]), []).append(r)
+    fieldnames = [
+        "family",
+        "arm",
+        "mode",
+        "jobs",
+        "runs",
+        "drain_s_median",
+        "drain_s_min",
+        "drain_s_max",
+        "drain_per_s_median",
+        "event_per_s",
+        "first_handler_s",
+        "commits_per_job",
+        "stmts_per_job",
+        "wal_b_per_job",
+        "db_ms_per_job",
+    ]
+    with (out / "summary.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fieldnames)
+        w.writeheader()
+        for (family, arm, mode, jobs), runs in groups.items():
+            ordered = sorted(runs, key=lambda r: float(r["drain_s"]))
+            median = ordered[(len(ordered) - 1) // 2]
+            drain = float(median["drain_s"])
+            w.writerow(
+                {
+                    "family": family,
+                    "arm": arm,
+                    "mode": mode,
+                    "jobs": jobs,
+                    "runs": len(ordered),
+                    "drain_s_median": f"{drain:.4f}",
+                    "drain_s_min": ordered[0]["drain_s"],
+                    "drain_s_max": ordered[-1]["drain_s"],
+                    "drain_per_s_median": f"{int(jobs) / drain:.1f}",
+                    "event_per_s": median["event_per_s"],
+                    "first_handler_s": median.get("first_handler_s", ""),
+                    "commits_per_job": median["commits_per_job"],
+                    "stmts_per_job": median["stmts_per_job"],
+                    "wal_b_per_job": median["wal_b_per_job"],
+                    "db_ms_per_job": median["db_ms_per_job"],
+                }
+            )
 
 
 def write_unified_csv(out: Path) -> None:
@@ -257,6 +328,8 @@ def write_unified_csv(out: Path) -> None:
         "stmts_per_job",
         "wal_b_per_job",
         "db_ms_per_job",
+        "first_handler_s",
+        "run",
     ]
     rows: list[dict[str, object]] = []
     bifrost_csv = out / "bifrost.csv"
@@ -276,6 +349,8 @@ def write_unified_csv(out: Path) -> None:
                         "stmts_per_job": r["stmts_per_job"],
                         "wal_b_per_job": r["wal_b_per_job"],
                         "db_ms_per_job": r["db_ms_per_job"],
+                        "first_handler_s": r.get("first_handler_s", ""),
+                        "run": r.get("run", "1"),
                     }
                 )
     for ext_path in (out / "external.csv", out / "restate.csv"):
@@ -301,6 +376,8 @@ def write_unified_csv(out: Path) -> None:
                             "stmts_per_job": r["stmts_per_job"],
                             "wal_b_per_job": r["wal_b_per_job"],
                             "db_ms_per_job": r["db_ms_per_job"],
+                            "first_handler_s": "",
+                            "run": r.get("run", "1"),
                         }
                     )
     warp_dir = out / "warp"
@@ -321,6 +398,8 @@ def write_unified_csv(out: Path) -> None:
                     "stmts_per_job": f"{d['statementsPerJob']:.3f}",
                     "wal_b_per_job": f"{d['walBytesPerJob']:.1f}",
                     "db_ms_per_job": f"{d['dbMsPerJob']:.3f}",
+                    "first_handler_s": "",
+                    "run": "1",
                 }
             )
     with unified.open("w", newline="", encoding="utf-8") as f:

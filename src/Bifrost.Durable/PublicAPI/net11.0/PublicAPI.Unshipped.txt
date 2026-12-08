@@ -273,6 +273,7 @@ Bifrost.Durable.Allocation.PostgresWorkDispatcher.DrainAsync(System.Threading.Ca
 Bifrost.Durable.Allocation.PostgresWorkDispatcher.PostgresWorkDispatcher(Npgsql.NpgsqlDataSource! dataSource, string! pool, Bifrost.Durable.Allocation.AllocationLimits limits, System.Func<Bifrost.Durable.Allocation.AllocatedWorkGrant!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Bifrost.Durable.Allocation.AllocationOutcome!>>! handler, Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions? options = null) -> void
 Bifrost.Durable.Allocation.PostgresWorkDispatcher.RunAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<long>!
 Bifrost.Durable.Allocation.PostgresWorkDispatcher.RunUntilCompletedAsync(long expectedCompletions, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<long>!
+Bifrost.Durable.Allocation.PostgresWorkDispatcher.WarmAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions
 Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.CompletionBatchSize.get -> int
 Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.CompletionBatchSize.init -> void
