@@ -1,132 +1,125 @@
 ---
 import Layout from '../layouts/Layout.astro';
+import AllResultsTable from '../components/AllResultsTable.astro';
 import EngineComparisonPanel from '../components/EngineComparisonPanel.astro';
-import MigrationReplayChart from '../components/MigrationReplayChart.astro';
-import MicrobenchmarkChart from '../components/MicrobenchmarkChart.astro';
-import SchedulingProbeChart from '../components/SchedulingProbeChart.astro';
-import SoakCampaignChart from '../components/SoakCampaignChart.astro';
-import TrendChart from '../components/TrendChart.astro';
+import ScalingSteps from '../components/ScalingSteps.astro';
 import migrationReplayData from '../data/migration-replay.json';
-import runsCatalogData from '../data/runs.json';
-import type { MigrationReplayDataset, RunsCatalog } from '../lib/types';
+import type { MigrationReplayDataset } from '../lib/types';
 
-const catalog = runsCatalogData as RunsCatalog;
-const migrationReplay = migrationReplayData as MigrationReplayDataset;
-const latestRun = catalog.runs[catalog.runs.length - 1];
-const soakHeldCount = latestRun.campaigns.soak?.runs.filter((r) => r.starvationBoundHeld).length ?? 0;
-const soakTotalCount = latestRun.campaigns.soak?.runs.length ?? 0;
+const replay = migrationReplayData as MigrationReplayDataset;
+const env = replay.environment;
+
+const headline = replay.shootoutArms.find((arm) => arm.id === 'bifrost-relaxed')?.depths['20000'].drainPerSec;
+if (headline == null) {
+  throw new Error("index: shootout arm 'bifrost-relaxed' has no 20,000-job drain result");
+}
+const beaten = [...new Set(replay.shootoutArms.filter((arm) => arm.engineFamily !== 'Bifrost').map((arm) => arm.engineFamily))];
+const topRival = Math.max(
+  ...replay.shootoutArms.filter((arm) => arm.engineFamily !== 'Bifrost').map((arm) => arm.depths['20000'].drainPerSec ?? 0),
+);
+if (topRival >= headline) {
+  throw new Error('index: the hero claims Bifrost leads at 20,000 jobs, but another engine is faster');
+}
+
+const jobs = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' });
+const list = new Intl.ListFormat('en-US', { style: 'long', type: 'conjunction' });
+const methodologyUrl =
+  'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-comparison.md';
 ---
 
-<Layout title="Bifrost Benchmarks Explorer">
+<Layout title="Bifrost benchmarks">
   <section class="hero">
-    <div class="hero-copy">
-      <p class="eyebrow">Bifrost · .NET 10 Work Orchestration &amp; Durable Workflows</p>
-      <h1>Performance &amp; Regression Explorer</h1>
-      <p class="lead">
-        Interactive BenchmarkDotNet latency and allocation suites, scheduling overhead probes, and bounded-pool soak
-        campaigns for Bifrost, tracked continuously on Buildkite and Bencher.
-      </p>
-    </div>
-    <div class="kpi-grid">
-      <article class="kpi-card">
-        <span class="kpi-label">Latest Commit</span>
-        <strong class="kpi-value"><code>{latestRun.metadata.shortSha}</code></strong>
-        <span class="kpi-sub">{latestRun.metadata.branch} · {latestRun.metadata.source}</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">Runtime &amp; Host</span>
-        <strong class="kpi-value">{latestRun.metadata.host?.runtimeVersion ?? '.NET 10'}</strong>
-        <span class="kpi-sub">
-          {latestRun.metadata.host?.processorName ?? 'CPU'} ({latestRun.metadata.host?.logicalCoreCount ?? '—'} cores)
-        </span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">Benchmarks Indexed</span>
-        <strong class="kpi-value">{latestRun.benchmarks.length}</strong>
-        <span class="kpi-sub">{latestRun.suites.length} BDN suites · {catalog.runs.length} recorded runs</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">Soak Starvation Bound</span>
-        <strong class="kpi-value">{soakTotalCount > 0 ? `${soakHeldCount}/${soakTotalCount} Held` : 'N/A'}</strong>
-        <span class="kpi-sub">
-          {latestRun.campaigns.soak?.synthetic ? 'Sample fixture dataset' : 'Verified soak campaign'}
-        </span>
-      </article>
-    </div>
+    <h1><span class="hero-number">{jobs.format(headline)}</span> durable jobs per second</h1>
+    <p class="hero-sub">on 2 vCPUs of PostgreSQL 16, with fsync on</p>
+    <p class="lead">
+      Bifrost keeps its queue in the PostgreSQL you already run. Under the same limits for every engine, it drains
+      20,000 jobs faster than {list.format(beaten)}.
+    </p>
   </section>
 
-  <EngineComparisonPanel replay={migrationReplay} />
-  <MigrationReplayChart replay={migrationReplay} />
-  <MicrobenchmarkChart run={latestRun} />
-  <SchedulingProbeChart probe={latestRun.campaigns.schedulingOverhead} />
-  <SoakCampaignChart soak={latestRun.campaigns.soak} />
-  <TrendChart runs={catalog.runs} />
+  <EngineComparisonPanel replay={replay} />
+  <ScalingSteps replay={replay} />
+  <AllResultsTable replay={replay} />
+
+  <section id="method" class="panel method-panel" aria-labelledby="method-title">
+    <div class="panel-header">
+      <div>
+        <h2 id="method-title">How we measured</h2>
+        <p class="panel-subtitle">
+          Every run used the same container limits and full durability. Each configuration's workload is in the full
+          methodology.
+        </p>
+      </div>
+    </div>
+    <dl class="method">
+      <dt>Host</dt>
+      <dd>{env.cpu}</dd>
+      <dt>Container</dt>
+      <dd><code>{env.containerSpec}</code></dd>
+      <dt>Database</dt>
+      <dd>{env.postgresVersion}, <code>{env.durabilityFlags}</code></dd>
+      <dt>Restate</dt>
+      <dd>{env.restateVersion.split(' (')[0]}, with its own Raft log and RocksDB, fsync on</dd>
+      <dt>Runtime</dt>
+      <dd>{env.runtime}</dd>
+      <dt>Reproduce</dt>
+      <dd><code>{env.reproduceCommand}</code></dd>
+    </dl>
+    <p class="method-link"><a href={methodologyUrl}>Full methodology and per-engine notes</a></p>
+  </section>
 </Layout>
 
 <style>
   .hero {
-    padding: 1.5rem 0 0.5rem;
-  }
-
-  .eyebrow {
-    margin: 0 0 0.45rem;
-    font-family: var(--font-mono);
-    font-size: 0.76rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--ember);
+    padding: 2.5rem 0 1.5rem;
   }
 
   .hero h1 {
     margin: 0;
-    font-size: clamp(1.75rem, 3.2vw, 2.4rem);
+    font-size: clamp(1.9rem, 4vw, 3rem);
     font-weight: 800;
     letter-spacing: -0.03em;
-    line-height: 1.08;
+    line-height: 1.05;
+  }
+
+  .hero-number {
+    color: var(--ember);
+  }
+
+  .hero-sub {
+    margin: 0.4rem 0 0;
+    font-size: clamp(1.05rem, 2vw, 1.3rem);
+    font-weight: 600;
+    color: var(--muted);
   }
 
   .lead {
-    margin: 0.7rem 0 1.35rem;
-    max-width: 72ch;
-    color: var(--muted);
+    margin: 1.1rem 0 0;
+    max-width: 62ch;
+    font-size: 1.05rem;
   }
 
-  .kpi-grid {
+  .method {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 0.9rem;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.5rem 1.5rem;
+    margin: 0;
+    font-size: 0.9rem;
   }
 
-  .kpi-card {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 1rem 1.1rem;
-  }
-
-  .kpi-label {
-    font-family: var(--font-mono);
-    font-size: 0.7rem;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
+  .method dt {
+    font-weight: 600;
     color: var(--muted);
   }
 
-  .kpi-value {
-    font-size: 1.18rem;
-    font-weight: 800;
-    letter-spacing: -0.02em;
+  .method dd {
+    margin: 0;
+    overflow-wrap: anywhere;
   }
 
-  .kpi-sub {
-    font-size: 0.8rem;
-    color: var(--muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .method-link {
+    margin: 1.1rem 0 0;
+    font-size: 0.875rem;
+    font-weight: 600;
   }
 </style>

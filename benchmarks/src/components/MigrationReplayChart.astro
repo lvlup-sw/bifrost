@@ -795,11 +795,6 @@ const initialAct = replay.acts[replay.acts.length - 1];
       setView('shootout');
     });
 
-    // Links elsewhere on the page (the engine comparison panel) open this panel on the shootout view.
-    for (const link of document.querySelectorAll<HTMLAnchorElement>('a[data-open-shootout]')) {
-      link.addEventListener('click', () => viewShootBtn.click());
-    }
-
     logBtn.addEventListener('click', () => {
       useProgressionLog = true;
       logBtn.setAttribute('aria-pressed', 'true');

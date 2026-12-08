@@ -7,26 +7,24 @@ interface Props {
 
 const { replay } = Astro.props;
 
-const methodologyUrl =
-  'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-comparison.md';
-
 /** Arms the README snapshot shows, in display order; the first is the one highlighted bar. */
 const headline = [
-  { id: 'bifrost-relaxed', note: 'PostgreSQL 16, 4 workers' },
-  { id: 'bifrost-keyed-relaxed', note: 'PostgreSQL 16, 8 keys' },
-  { id: 'restate-default', note: 'Raft log + RocksDB' },
-  { id: 'hangfire-w32', note: 'PostgreSQL 16, 32 workers' },
-  { id: 'tickerq-default-32w', note: 'PostgreSQL 16, 32 workers' },
+  { id: 'bifrost-relaxed', name: 'Bifrost', note: 'Relaxed ordering' },
+  { id: 'bifrost-keyed-relaxed', name: 'Bifrost', note: 'Fair across 8 keys' },
+  { id: 'restate-default', name: 'Restate', note: 'Default drain' },
+  { id: 'hangfire-w32', name: 'Hangfire', note: '32 workers' },
+  { id: 'tickerq-default-32w', name: 'TickerQ', note: '32 workers' },
 ] as const;
 
 interface HeadlineRow {
   arm: ShootoutArm;
+  name: string;
   note: string;
   drainPerSec: number;
   commitsPerJob: number;
 }
 
-function requireRow({ id, note }: { id: string; note: string }): HeadlineRow {
+function requireRow({ id, name, note }: { id: string; name: string; note: string }): HeadlineRow {
   const arm = replay.shootoutArms.find((a) => a.id === id);
   if (!arm) {
     throw new Error(`EngineComparisonPanel: shootout arm '${id}' is missing from migration-replay.json`);
@@ -35,7 +33,7 @@ function requireRow({ id, note }: { id: string; note: string }): HeadlineRow {
   if (drainPerSec === null || commitsPerJob === null) {
     throw new Error(`EngineComparisonPanel: shootout arm '${id}' has no 20,000-job drain result`);
   }
-  return { arm, note, drainPerSec, commitsPerJob };
+  return { arm, name, note, drainPerSec, commitsPerJob };
 }
 
 const rows = headline.map(requireRow);
@@ -56,33 +54,33 @@ const ratio = (a: number, b: number) => {
 const callouts = [
   {
     value: ratio(bifrost.drainPerSec, restate.drainPerSec),
-    label: `the throughput of ${restate.arm.label}`,
+    label: `Restate's throughput`,
     accent: true,
   },
   {
     value: ratio(bifrost.drainPerSec, hangfire.drainPerSec),
-    label: `the throughput of ${hangfire.arm.label}`,
+    label: `Hangfire's throughput`,
     accent: false,
   },
   {
     value: bifrost.commitsPerJob.toFixed(3),
-    label: `commits per job (${hangfire.arm.label}: ${hangfire.commitsPerJob.toFixed(1)})`,
+    label: `commits per job, against ${hangfire.commitsPerJob.toFixed(1)} for Hangfire`,
     accent: false,
   },
 ];
 
+// The subtitle states the limits in words, so fail the build if the recorded limits change under it.
 const env = replay.environment;
+if (env.containerSpec !== '--cpus=2 --memory=4g' || !env.durabilityFlags.includes('fsync=on')) {
+  throw new Error('EngineComparisonPanel: the matched-limits subtitle no longer matches migration-replay.json');
+}
 ---
 
 <section id="engine-comparison" class="panel comparison-panel" aria-labelledby="engine-comparison-title">
   <div class="panel-header">
     <div>
-      <p class="comparison-eyebrow">Head-to-head · 20,000 durable jobs · matched limits</p>
-      <h2 id="engine-comparison-title">Durable jobs per second against other durable engines</h2>
-      <p class="panel-subtitle">
-        Each engine drains 20,000 durable jobs under <code>{env.containerSpec}</code> with {env.durabilityFlags} on{' '}
-        {env.postgresVersion} ({env.restateVersion.split(' (')[0]} uses its own Raft log and RocksDB).
-      </p>
+      <h2 id="engine-comparison-title">Head-to-head at 20,000 durable jobs</h2>
+      <p class="panel-subtitle">Every engine ran in the same 2-vCPU, 4 GiB container with fsync on.</p>
     </div>
   </div>
 
@@ -93,8 +91,8 @@ const env = replay.environment;
           rows.map((row, index) => (
             <li class="bar-row">
               <div class="bar-label">
-                <span class="bar-name">{row.arm.label}</span>
-                <span class="bar-mode" title={row.arm.mode}>{row.note}</span>
+                <span class="bar-name">{row.name}</span>
+                <span class="bar-mode" title={row.arm.label}>{row.note}</span>
               </div>
               <div class="bar-track">
                 <span
@@ -112,7 +110,7 @@ const env = replay.environment;
       <div class="axis" aria-hidden="true">
         {ticks.map((t) => <span style={`left: ${percentOf(t)}`}>{t === 0 ? '0' : `${t / 1000}k`}</span>)}
       </div>
-      <figcaption class="axis-title">Durable completions per second (axis starts at zero)</figcaption>
+      <figcaption class="axis-title">Durable jobs per second</figcaption>
     </figure>
 
     <dl class="callouts">
@@ -128,28 +126,14 @@ const env = replay.environment;
   </div>
 
   <p class="comparison-links">
-    <a href="#migration-replay" data-open-shootout>Compare all {replay.shootoutArms.length} arms in the 5-engine shootout</a>
-    <a href={methodologyUrl}>Methodology and reproduction</a>
+    <a href="#all-results">All {replay.shootoutArms.length} configurations, including Warp</a>
+    <a href="#method">How we measured</a>
   </p>
 </section>
 
 <style>
   .comparison-panel {
     border-color: color-mix(in srgb, var(--ember) 34%, var(--border));
-  }
-
-  .comparison-eyebrow {
-    margin: 0 0 0.3rem;
-    font-family: var(--font-mono);
-    font-size: 0.73rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--ember);
-  }
-
-  .comparison-panel .panel-subtitle code {
-    white-space: nowrap;
   }
 
   .comparison-body {
@@ -193,8 +177,7 @@ const env = replay.environment;
   }
 
   .bar-mode {
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
+    font-size: 0.78rem;
     color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -293,8 +276,7 @@ const env = replay.environment;
 
   .callout-label {
     margin: 0.3rem 0 0;
-    font-family: var(--font-mono);
-    font-size: 0.78rem;
+    font-size: 0.85rem;
     color: var(--muted);
   }
 
