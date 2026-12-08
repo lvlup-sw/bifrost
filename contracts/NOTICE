@@ -1,0 +1,14 @@
+LevelUp Bifrost
+Copyright (c) 2025-2026 Levelup Software
+
+This product includes software developed by Levelup Software
+(https://github.com/lvlup-sw/bifrost).
+
+The Apache-2.0 packages (LevelUp.Bifrost.Contracts, LevelUp.Bifrost.Client,
+LevelUp.Bifrost.Aspire and @lvlup-sw/bifrost-contracts) are licensed under the
+Apache License, Version 2.0 (LICENSE-APACHE). Other LevelUp.Bifrost packages are
+licensed under the Business Source License 1.1 (LICENSE). Third-party components
+redistributed inside the packages are listed in THIRD-PARTY-NOTICES.txt.
+
+Bifrost and LevelUp are trademarks of Levelup Software. Neither license grants
+permission to use them; see TRADEMARKS.md.

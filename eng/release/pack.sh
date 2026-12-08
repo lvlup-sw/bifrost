@@ -54,6 +54,11 @@ case "$profile" in
     ;;
 esac
 
+case "$profile" in
+  product) python3 scripts/check-licenses.py all "$scratch" ;;
+  bifrost-contracts) python3 scripts/check-licenses.py packages "$scratch" && python3 scripts/check-licenses.py npm ;;
+esac
+
 files=$("${verifier[@]}" files "$profile" "$version")
 while IFS= read -r filename; do
     cp -- "$scratch/$filename" "$out/$filename"

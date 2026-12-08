@@ -16,6 +16,9 @@ Free in Production Forever Inside Your Apps — No License Keys
   managed workflow, job scheduling, or agent orchestration service.
 - Open-source guarantee: Each version automatically converts to Apache
   License, Version 2.0 (LICENSE-APACHE) four (4) years after publication.
+- Third-party components: Some packages redistribute third-party components,
+  listed in THIRD-PARTY-NOTICES.txt. Each is licensed under its own terms,
+  reproduced in that file, and not under this License.
 
 License text Copyright (c) 2017 MariaDB Corporation Ab, All Rights Reserved.
 "Business Source License" is a trademark of MariaDB Corporation Ab.
@@ -23,9 +26,18 @@ License text Copyright (c) 2017 MariaDB Corporation Ab, All Rights Reserved.
 PARAMETERS
 
 - Licensor: Levelup Software
-- Licensed Work: LevelUp Bifrost Core Runtime, Compiler, Durable Dispatcher,
-  Agents, Knowledge Ontology, MCP Server, and Inspector Packages (Version 4.0
-  and later)
+- Licensed Work: LevelUp Bifrost (Version 4.0 and later): every LevelUp.Bifrost
+  package whose package license is this file, namely the Core Runtime and
+  Compiler (LevelUp.Bifrost), Durable Dispatcher (LevelUp.Bifrost.Durable,
+  .Durable.Redis, .Quartz, .Schema, .Schema.Tool and .Recovery.Tool), Agents
+  (LevelUp.Bifrost.Agents and .Agents.AgentFramework), Knowledge Ontology
+  (LevelUp.Bifrost.Knowledge, .Knowledge.Embeddings and .Knowledge.Npgsql), MCP
+  Server (LevelUp.Bifrost.Mcp), Inspector (LevelUp.Bifrost.Inspector), ASP.NET
+  Core integration (LevelUp.Bifrost.AspNetCore), caching
+  (LevelUp.Bifrost.Caching.Fusion) and test support (LevelUp.Bifrost.Testing)
+  packages, and the source code in this repository from which they are built.
+  The Apache-2.0 packages named above, and the third-party components listed
+  in THIRD-PARTY-NOTICES.txt, are not part of the Licensed Work.
 - Additional Use Grant: You may use, modify, reference via NuGet or internal
   package feeds, and link or bundle the Licensed Work in development, testing,
   internal shared libraries, and commercial production as an embedded
