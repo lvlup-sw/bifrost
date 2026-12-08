@@ -15,7 +15,10 @@ namespace Bifrost.Quartz.Tests;
 
 public sealed partial class QuartzWakeTests
 {
-    /// <summary>A clustered scheduler signs in through the data source callback when the connection string holds no password.</summary>
+    /// <summary>
+    /// A clustered scheduler signs in through the data source callback when the connection string holds no password.
+    /// A trust-authenticated server, as in CI, never asks for the password, so only a password-authenticated fixture must read it.
+    /// </summary>
     /// <returns>A task that completes after the scheduler starts on the data source.</returns>
     [Test]
     [QuartzWakeTests.QuartzPostgresRequired]
@@ -25,19 +28,25 @@ public sealed partial class QuartzWakeTests
         var password = settings.Password ?? string.Empty;
         settings.Password = null;
         var passwordReads = 0;
+        var configured = 0;
+        bool serverAsksForPassword = password.Length > 0;
         await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var journal = new PostgresWorkflowScheduleJournal(source);
         await journal.InitializeAsync();
         var options = new QuartzWakeOptions($"quartz-{Guid.NewGuid():N}", settings.ConnectionString)
         {
             ProvisionQuartzSchema = true,
-            ConfigureDataSource = (_, builder) => builder.UsePasswordProvider(
-                _ => password,
-                (_, _) =>
-                {
-                    Interlocked.Increment(ref passwordReads);
-                    return ValueTask.FromResult(password);
-                }),
+            ConfigureDataSource = (_, builder) =>
+            {
+                Interlocked.Increment(ref configured);
+                builder.UsePasswordProvider(
+                    _ => password,
+                    (_, _) =>
+                    {
+                        Interlocked.Increment(ref passwordReads);
+                        return ValueTask.FromResult(password);
+                    });
+            },
         };
 
         var host = CreateHost(journal, options);
@@ -48,7 +57,12 @@ public sealed partial class QuartzWakeTests
 
         await Assert.That((await scheduler.GetMetadata(time.Token)).JobStoreClustered).IsTrue();
         await Assert.That(await scheduler.GetJobDetail(new JobKey("reconcile", "bifrost-workflow-wake"), time.Token)).IsNotNull();
-        await Assert.That(Volatile.Read(ref passwordReads)).IsGreaterThan(0);
+        await Assert.That(Volatile.Read(ref configured)).IsGreaterThan(0);
+        if (serverAsksForPassword)
+        {
+            await Assert.That(Volatile.Read(ref passwordReads)).IsGreaterThan(0);
+        }
+
         await host.StopAsync(time.Token);
     }
 
