@@ -93,7 +93,7 @@ if [[ "$mode" == publish-bencher ]]; then
     --project "${BENCHER_PROJECT:-bifrost}" \
     --branch main \
     --testbed buildkite-linux-amd64 \
-    --adapter json \
+    --adapter json_v0 \
     --file "$root/ci-out/benchmark-results/bencher-bmf.json"
   exit 0
 fi
