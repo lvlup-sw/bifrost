@@ -8,12 +8,20 @@
 [![NuGet](https://badgen.net/nuget/v/LevelUp.Bifrost)](https://www.nuget.org/packages/LevelUp.Bifrost)
 [![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
 [![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE)
+[![Benchmarks: 14,086 durable jobs/s](https://img.shields.io/badge/benchmarks-14%2C086%20durable%20jobs%2Fs-DF752C)](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
 
 **Bifrost is a Postgres-native durable execution and workload pacing engine for .NET 10**—taking apps from backpressure-safe, tenant-fair background jobs (**14,000+ durable jobs/sec** on 2-vCPU PostgreSQL 16) to compile-time verified workflows, human approvals, and governed AI agents with **zero extra servers**.
 
+<a href="docs/architecture/benchmarks/postgres-dispatch-comparison.md">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-snapshot-dark.svg">
+    <img src="docs/images/benchmark-snapshot.svg" alt="Durable completions per second when each engine drains 20,000 jobs under matched limits: Bifrost Relaxed 14,086, Bifrost KeyedRelaxed 13,038, Restate 6,693, Hangfire 424, TickerQ 313. Bifrost Relaxed is 2.1 times Restate and 33 times Hangfire, at 0.017 commits per job against Hangfire's 21.1." width="960">
+  </picture>
+</a>
+
 [Read the Bifrost docs](https://lvlup-sw.github.io/bifrost/)
 
-## Why bounded pools beat `await RenderAsync()`
+## Cap concurrent work with a bounded pool
 
 Say 100 users request a PDF as the nightly batch starts, and your renderer handles **10 jobs at a time**. If every request calls `await RenderAsync()`, all 100 hit it at once.
 
@@ -74,7 +82,7 @@ Switch the pool to `KeyedExact` or `KeyedRelaxed` to put interactive turns ahead
 
 ## Benchmarks
 
-Every cell drained **20,000 durable jobs** under matched limits (2-vCPU storage container, `fsync=on`, synchronous commit).
+This table backs the chart at the top. Every cell drained 20,000 durable jobs under the same matched limits.
 
 | Engine & policy | 20k drain (jobs/s) | Commits / job |
 | --- | ---: | ---: |

@@ -1,0 +1,102 @@
+<svg viewBox="0 0 1280 452" width="1280" height="452" role="img" aria-labelledby="bench-title bench-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="bench-title">Durable jobs per second, 20,000-job drain</title>
+  <desc id="bench-desc">Horizontal bar chart of durable completions per second when each engine drains 20,000 jobs under matched limits. Bifrost Relaxed reaches 14,086 jobs per second and Bifrost KeyedRelaxed with 8 keys reaches 13,038, against 6,693 for Restate 1.8.1, 424 for Hangfire 1.8.25 and 313 for TickerQ 10.3.0. Bifrost Relaxed is 2.1 times Restate and 33 times Hangfire, and spends 0.017 database commits per job where Hangfire spends 21.1.</desc>
+  <style>
+    .paper { fill: #FCF9F4; }
+    .tt { font: 600 20px Georgia, serif; fill: #212E5E; letter-spacing: -0.015em; }
+    .kicker { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; letter-spacing: 0.12em; }
+    .hair { stroke: #C9CDE0; stroke-width: 1; }
+    .grid { stroke: rgba(33,46,94,0.08); stroke-width: 0.8; }
+    .axis { stroke: rgba(33,46,94,0.30); stroke-width: 1; }
+    .rl { font: 700 15px "Figtree", ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #212E5E; text-anchor: end; }
+    .rs { font: 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; text-anchor: end; }
+    .tick { font: 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #7A82A3; text-anchor: middle; }
+    .axt { font: 600 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #7A82A3; text-anchor: middle; letter-spacing: 0.12em; }
+    .val { font: 600 13px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .val-f { font: 700 13px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #B85A1C; }
+    .b-focal { fill: #DF752C; stroke: #B85A1C; stroke-width: 1; }
+    .b-tint { fill: rgba(223,117,44,0.14); stroke: #B85A1C; stroke-width: 1.2; }
+    .b-other { fill: rgba(74,84,120,0.12); stroke: #4A5478; stroke-width: 1; }
+    .big { font: 600 40px Georgia, serif; fill: #212E5E; letter-spacing: -0.02em; }
+    .big-acc { font: 600 40px Georgia, serif; fill: #B85A1C; letter-spacing: -0.02em; }
+    .bl { font: 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .src { font: 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #4A5478; }
+    .lvlup-body { fill: #2E2438; }
+    .lvlup-shade { fill: #1A1023; }
+    .lvlup-wing { fill: #E45A22; }
+    .lvlup-wing-shade { fill: #C0450C; }
+  </style>
+  <defs>
+    <clipPath id="bench-lvlup-body-clip"><path d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/></clipPath>
+    <clipPath id="bench-lvlup-underside-zone"><path d="M-8 -8L72 -8L72 72L-8 72ZM-8 72L-8 55L19 28L24 33L24 72Z" clip-rule="evenodd"/></clipPath>
+    <clipPath id="bench-lvlup-wing-clip"><path d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/></clipPath>
+  </defs>
+
+  <rect class="paper" width="1280" height="452"/>
+
+  <!-- Masthead: Bifrost mark, title, BIFROST BY LVLUP kicker, lvlup Split-Wing mark -->
+  <g transform="translate(16, 12) scale(0.25)">
+    <rect width="128" height="128" rx="28" fill="#212E5E"/>
+    <path fill="#ED8236" d="M 16.2 47.2 Q 64 31.2 111.8 47.2 Q 114.5 48.1 113.5 50.8 L 111.8 56.6 Q 111.0 59.2 108.3 58.3 Q 64 43.6 19.7 58.3 Q 17.0 59.2 16.2 56.6 L 14.5 50.8 Q 13.5 48.1 16.2 47.2 Z"/>
+    <path fill="#FCF9F4" fill-rule="evenodd" d="M 15 66.5 Q 15 64.2 17.2 63.5 Q 64 48.5 110.8 63.5 Q 113 64.2 113 66.5 L 113 97.5 Q 113 101 109.5 101 L 97.5 101 Q 94.2 101 93.7 97.8 C 89 72, 39 72, 34.3 97.8 Q 33.8 101 30.5 101 L 18.5 101 Q 15 101 15 97.5 Z M 24.5 70.2 Q 34 66.8 44 64.8 L 44 75.5 C 36.2 78.5, 29.5 83.8, 24.5 90.5 Z M 103.5 70.2 Q 94 66.8 84 64.8 L 84 75.5 C 91.8 78.5, 98.5 83.8, 103.5 90.5 Z"/>
+  </g>
+  <text class="tt" x="60" y="35">Durable jobs per second, 20,000-job drain</text>
+  <text class="kicker" x="1232" y="32" text-anchor="end">BIFROST BY LVLUP</text>
+  <g transform="translate(1242, 16) scale(0.34375)">
+    <path class="lvlup-body" d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/>
+    <path class="lvlup-wing" d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/>
+    <g clip-path="url(#bench-lvlup-body-clip)" class="lvlup-shade">
+      <path d="M-8 -8L72 -8L72 72L-8 72ZM3.77 30.77L10.23 37.23Q12 39 13.77 37.23L18.23 32.77Q20 31 20 33.5L20 52.5Q20 55 22.5 55L33.5 55Q36 55 36 52.5L36 42.5Q36 40 34.23 38.23L15.27 19.27Q13.5 17.5 11.73 19.27L3.77 27.23Q2 29 3.77 30.77Z" fill-rule="evenodd" clip-path="url(#bench-lvlup-underside-zone)"/>
+      <path d="M12.5 38.5L18.73 32.27Q20.5 30.5 22.27 32.27L22.94 32.94Q24 34 24 35.5L24 46L4 46Z"/>
+    </g>
+    <path class="lvlup-wing-shade" d="M-8 -8L72 -8L72 72L-8 72ZM26.23 4.77L19.77 11.23Q18 13 19.77 14.77L42.23 37.23Q44 39 45.77 37.23L52.23 30.77Q54 29 52.23 27.23L29.77 4.77Q28 3 26.23 4.77Z" fill-rule="evenodd" clip-path="url(#bench-lvlup-wing-clip)"/>
+  </g>
+  <line class="hair" x1="16" y1="54" x2="1264" y2="54"/>
+
+  <!-- Value axis: 0 to 16,000 jobs/s, zero-based -->
+  <line class="grid" x1="478" y1="80" x2="478" y2="352"/>
+  <line class="grid" x1="608" y1="80" x2="608" y2="352"/>
+  <line class="grid" x1="738" y1="80" x2="738" y2="352"/>
+  <line class="grid" x1="868" y1="80" x2="868" y2="352"/>
+  <line class="axis" x1="348" y1="80" x2="348" y2="352"/>
+  <text class="tick" x="348" y="372">0</text>
+  <text class="tick" x="478" y="372">4k</text>
+  <text class="tick" x="608" y="372">8k</text>
+  <text class="tick" x="738" y="372">12k</text>
+  <text class="tick" x="868" y="372">16k</text>
+  <text class="axt" x="608" y="392">DURABLE COMPLETIONS PER SECOND</text>
+
+  <!-- Bars, sorted by throughput -->
+  <text class="rl" x="332" y="102">Bifrost Relaxed</text>
+  <text class="rs" x="332" y="118">PostgreSQL 16</text>
+  <rect class="b-focal" x="348" y="92" width="458" height="24" rx="2"/>
+  <text class="val-f" x="816" y="109">14,086</text>
+  <text class="rl" x="332" y="158">Bifrost KeyedRelaxed</text>
+  <text class="rs" x="332" y="174">PostgreSQL 16, 8 keys</text>
+  <rect class="b-tint" x="348" y="148" width="424" height="24" rx="2"/>
+  <text class="val-f" x="782" y="165">13,038</text>
+  <text class="rl" x="332" y="214">Restate 1.8.1</text>
+  <text class="rs" x="332" y="230">Raft + RocksDB</text>
+  <rect class="b-other" x="348" y="204" width="218" height="24" rx="2"/>
+  <text class="val" x="576" y="221">6,693</text>
+  <text class="rl" x="332" y="270">Hangfire 1.8.25</text>
+  <text class="rs" x="332" y="286">PostgreSQL 16, 32 workers</text>
+  <rect class="b-other" x="348" y="260" width="14" height="24" rx="2"/>
+  <text class="val" x="372" y="277">424</text>
+  <text class="rl" x="332" y="326">TickerQ 10.3.0</text>
+  <text class="rs" x="332" y="342">PostgreSQL 16, 32 workers</text>
+  <rect class="b-other" x="348" y="316" width="10" height="24" rx="2"/>
+  <text class="val" x="368" y="333">313</text>
+
+  <!-- Callouts -->
+  <line class="hair" x1="928" y1="80" x2="928" y2="352"/>
+  <text class="big-acc" x="960" y="124">2.1×</text>
+  <text class="bl" x="960" y="148">the throughput of Restate 1.8.1</text>
+  <text class="big" x="960" y="216">33×</text>
+  <text class="bl" x="960" y="240">the throughput of Hangfire 1.8.25</text>
+  <text class="big" x="960" y="308">0.017</text>
+  <text class="bl" x="960" y="332">commits per job (Hangfire: 21.1)</text>
+
+  <line class="hair" x1="16" y1="412" x2="1264" y2="412"/>
+  <text class="src" x="16" y="436">Matched limits: 2-vCPU storage container, fsync=on, synchronous commit, .NET 10 worker host. Bifrost claims up to 128 jobs per SQL handoff.</text>
+</svg>
