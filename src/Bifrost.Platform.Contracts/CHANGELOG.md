@@ -18,6 +18,7 @@ and carry a line here.
 ## [0.21.1]
 
 This release replaces 0.21.0, which was not published. The wire format matches 0.21.0.
+Consumers on 0.19.1 upgrade directly to 0.21.1. The 0.21.0 changes below apply to that upgrade.
 
 ## [0.21.0]
 
