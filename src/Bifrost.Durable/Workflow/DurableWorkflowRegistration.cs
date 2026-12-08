@@ -525,6 +525,10 @@ public static class DurableWorkflowRegistration
         return builder;
     }
 
+    /// <remarks>
+    /// Npgsql's builder answers <c>ContainsKey</c> for every known keyword, so the explicit settings are read
+    /// from a plain <see cref="DbConnectionStringBuilder"/> over the same connection string.
+    /// </remarks>
     internal static void ApplyDefaultDataSourceSettings(NpgsqlConnectionStringBuilder builder)
     {
         if (builder.NoResetOnClose)
@@ -532,7 +536,6 @@ public static class DurableWorkflowRegistration
             return;
         }
 
-        // Npgsql's builder answers ContainsKey for every known keyword, so read the keys actually set.
         var raw = new DbConnectionStringBuilder { ConnectionString = builder.ConnectionString };
         bool explicitMaxAutoPrepare = raw.ContainsKey("Max Auto Prepare") || raw.ContainsKey("MaxAutoPrepare");
         if (!explicitMaxAutoPrepare)
