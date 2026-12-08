@@ -20,9 +20,13 @@ using Bifrost.Infrastructure.Selection;
 using Bifrost.Ontology.Embeddings;
 using Bifrost.Selection;
 
+using StackExchange.Redis;
+
 using ZiggyCreatures.Caching.Fusion;
 using ZiggyCreatures.Caching.Fusion.Backplane;
 using ZiggyCreatures.Caching.Fusion.Backplane.StackExchangeRedis;
+using ZiggyCreatures.Caching.Fusion.Locking.Distributed;
+using ZiggyCreatures.Caching.Fusion.Locking.Distributed.Redis;
 using ZiggyCreatures.Caching.Fusion.MicrosoftHybridCache;
 
 namespace Bifrost.Caching.Fusion.Tests;
@@ -114,21 +118,178 @@ public sealed class BifrostFusionCacheTests
     }
 
     [Test]
-    public async Task AddBifrostFusionCache_WithBackplaneConnectionStringAndFactory_UsesBackplaneEndpoint()
+    public async Task AddBifrostFusionCache_WithBackplaneConnectionStringAndFactory_GivesTheBackplaneItsOwnConnection()
     {
+        var factoryCalls = 0;
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
         var services = new ServiceCollection();
         services.AddBifrostFusionCache(options =>
         {
-            options.ConnectionMultiplexerFactory = static () => throw new InvalidOperationException("L2 only");
-            options.BackplaneRedisConnectionString = "backplane:6379,abortConnect=false";
+            options.ConnectionMultiplexerFactory = () =>
+            {
+                Interlocked.Increment(ref factoryCalls);
+                return Task.FromResult(multiplexer);
+            };
+            options.BackplaneRedisConnectionString = "backplane:6379";
             options.EnableRedisBackplane = true;
+            options.ServiceName = "orders";
         });
 
         using var provider = services.BuildServiceProvider();
         var backplane = provider.GetRequiredService<IOptions<RedisBackplaneOptions>>().Value;
+        var redis = provider.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
+        var backplaneConnection = provider.GetRequiredKeyedService<SharedRedisConnection>(FusionCacheServiceCollectionExtensions.BackplaneConnectionKey);
+        var cacheConnection = provider.GetRequiredKeyedService<SharedRedisConnection>(FusionCacheServiceCollectionExtensions.CacheConnectionKey);
 
-        await Assert.That(backplane.Configuration).IsEqualTo("backplane:6379,abortConnect=false");
-        await Assert.That(backplane.ConnectionMultiplexerFactory is null).IsTrue();
+        await Assert.That(backplane.Configuration is null).IsTrue();
+        await Assert.That(backplane.ConnectionMultiplexerFactory is not null).IsTrue();
+        await Assert.That(backplaneConnection).IsNotSameReferenceAs(cacheConnection);
+        await Assert.That(await redis.ConnectionMultiplexerFactory!()).IsSameReferenceAs(multiplexer);
+        await Assert.That(factoryCalls).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AddBifrostFusionCache_WithFactory_SharesOneMultiplexerAcrossL2BackplaneAndLocker()
+    {
+        var factoryCalls = 0;
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        var services = new ServiceCollection();
+        services.AddBifrostFusionCache(options =>
+        {
+            options.ConnectionMultiplexerFactory = () =>
+            {
+                Interlocked.Increment(ref factoryCalls);
+                return Task.FromResult(multiplexer);
+            };
+            options.EnableDistributedLocker = true;
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var redis = provider.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
+        var backplane = provider.GetRequiredService<IOptions<RedisBackplaneOptions>>().Value;
+        var locker = provider.GetRequiredService<IOptions<RedisDistributedLockerOptions>>().Value;
+
+        var fromCache = await redis.ConnectionMultiplexerFactory!();
+        var fromBackplane = await backplane.ConnectionMultiplexerFactory!();
+        var fromLocker = await locker.ConnectionMultiplexerFactory!();
+
+        await Assert.That(fromCache).IsSameReferenceAs(multiplexer);
+        await Assert.That(fromBackplane).IsSameReferenceAs(multiplexer);
+        await Assert.That(fromLocker).IsSameReferenceAs(multiplexer);
+        await Assert.That(factoryCalls).IsEqualTo(1);
+        await Assert.That(provider.GetService<IFusionCacheDistributedLocker>()).IsTypeOf<RedisDistributedLocker>();
+    }
+
+    [Test]
+    public async Task AddBifrostFusionCache_HostSuppliedMultiplexer_IsNotDisposedWithTheContainer()
+    {
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        var services = new ServiceCollection();
+        services.AddBifrostFusionCache(options =>
+        {
+            options.ConnectionMultiplexerFactory = () => Task.FromResult(multiplexer);
+            options.EnableRedisBackplane = false;
+        });
+
+        var provider = services.BuildServiceProvider();
+        var connection = provider.GetRequiredKeyedService<SharedRedisConnection>(FusionCacheServiceCollectionExtensions.CacheConnectionKey);
+        await connection.GetAsync();
+        await provider.DisposeAsync();
+
+        await multiplexer.DidNotReceive().DisposeAsync();
+        multiplexer.DidNotReceive().Dispose();
+    }
+
+    [Test]
+    public async Task SharedRedisConnection_RetriesAFailedOpenInsteadOfCachingIt()
+    {
+        var calls = 0;
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        var connection = new SharedRedisConnection(
+            () => Interlocked.Increment(ref calls) == 1
+                ? Task.FromException<IConnectionMultiplexer>(new RedisConnectionException(ConnectionFailureType.UnableToConnect, "down"))
+                : Task.FromResult(multiplexer),
+            owned: false);
+
+        await Assert.That(async () => { await connection.GetAsync(); }).Throws<RedisConnectionException>();
+        await Assert.That(await connection.GetAsync()).IsSameReferenceAs(multiplexer);
+        await Assert.That(await connection.GetAsync()).IsSameReferenceAs(multiplexer);
+        await Assert.That(connection.FactoryCalls).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task BuildConfiguration_AppliesResilienceDefaultsClientNameAndProtocol_UnlessTheStringSetsThem()
+    {
+        var options = new BifrostFusionCacheOptions { ServiceName = "orders", Protocol = RedisProtocol.Resp2 };
+
+        var defaults = SharedRedisConnection.BuildConfiguration("cache:6379", options, "cache");
+        var explicitString = SharedRedisConnection.BuildConfiguration(
+            "cache:6379,abortConnect=true,connectRetry=7,name=custom,protocol=resp3", options, "cache");
+
+        await Assert.That(defaults.AbortOnConnectFail).IsFalse();
+        await Assert.That(defaults.ConnectRetry).IsEqualTo(3);
+        await Assert.That(defaults.ClientName).IsEqualTo("bifrost:orders:cache");
+        await Assert.That(defaults.Protocol).IsEqualTo(RedisProtocol.Resp2);
+        await Assert.That(explicitString.AbortOnConnectFail).IsTrue();
+        await Assert.That(explicitString.ConnectRetry).IsEqualTo(7);
+        await Assert.That(explicitString.ClientName).IsEqualTo("custom");
+        await Assert.That(explicitString.Protocol).IsEqualTo(RedisProtocol.Resp3);
+    }
+
+    [Test]
+    public async Task AddBifrostFusionCache_RegistersTheConfiguredSnapshotAsIOptions()
+    {
+        var invocations = 0;
+        var services = new ServiceCollection();
+        services.AddBifrostFusionCache(options =>
+        {
+            invocations++;
+            options.DefaultDuration = TimeSpan.FromMinutes(3);
+            options.ServiceName = "orders";
+        });
+        services.Configure<BifrostFusionCacheOptions>(options => options.DefaultDuration = TimeSpan.FromMinutes(99));
+
+        using var provider = services.BuildServiceProvider();
+        var resolved = provider.GetRequiredService<IOptions<BifrostFusionCacheOptions>>().Value;
+        var fusionCache = provider.GetRequiredService<IFusionCache>();
+
+        await Assert.That(invocations).IsEqualTo(1);
+        await Assert.That(resolved.DefaultDuration).IsEqualTo(TimeSpan.FromMinutes(3));
+        await Assert.That(fusionCache.DefaultEntryOptions.Duration).IsEqualTo(resolved.DefaultDuration);
+    }
+
+    [Test]
+    public async Task AddBifrostFusionCache_AppliesL2TimeoutBackgroundAndBackplaneDefaults()
+    {
+        (string? Prefix, bool AutoRecovery, bool WaitForSubscribe) seen = default;
+        var services = new ServiceCollection();
+        services.AddBifrostFusionCache(options =>
+        {
+            options.ServiceName = "orders";
+            options.ConfigureFusionCache = fc => seen = (fc.BackplaneChannelPrefix, fc.EnableAutoRecovery, fc.WaitForInitialBackplaneSubscribe);
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var fusionCache = provider.GetRequiredService<IFusionCache>();
+        var entry = fusionCache.DefaultEntryOptions;
+
+        await Assert.That(entry.DistributedCacheSoftTimeout).IsEqualTo(TimeSpan.FromMilliseconds(100));
+        await Assert.That(entry.DistributedCacheHardTimeout).IsEqualTo(TimeSpan.FromSeconds(1));
+        await Assert.That(entry.AllowBackgroundDistributedCacheOperations).IsTrue();
+        await Assert.That(entry.AllowBackgroundBackplaneOperations).IsTrue();
+        await Assert.That(entry.DistributedLockTimeout).IsEqualTo(TimeSpan.FromSeconds(2));
+        await Assert.That(seen.Prefix).IsEqualTo("bifrost:orders");
+        await Assert.That(seen.AutoRecovery).IsTrue();
+        await Assert.That(seen.WaitForSubscribe).IsTrue();
+    }
+
+    [Test]
+    public async Task AddBifrostFusionCache_LockerWithoutRedis_ThrowsAtRegistration()
+    {
+        var services = new ServiceCollection();
+
+        await Assert.That(() => services.AddBifrostFusionCache(options => options.EnableDistributedLocker = true))
+            .Throws<InvalidOperationException>();
     }
 
     [Test]
@@ -146,6 +307,7 @@ public sealed class BifrostFusionCacheTests
         await Assert.That(() => options.FactoryHardTimeout = TimeSpan.Zero).Throws<ArgumentOutOfRangeException>();
         await Assert.That(() => options.DistributedCacheSoftTimeout = TimeSpan.Zero).Throws<ArgumentOutOfRangeException>();
         await Assert.That(() => options.DistributedCacheHardTimeout = TimeSpan.Zero).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => options.DistributedLockTimeout = TimeSpan.Zero).Throws<ArgumentOutOfRangeException>();
     }
 
     [Test]

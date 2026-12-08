@@ -7,8 +7,11 @@
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 
 using ZiggyCreatures.Caching.Fusion;
+using ZiggyCreatures.Caching.Fusion.Locking.Distributed.Redis;
 
 namespace Bifrost.Caching.Fusion;
 
@@ -25,20 +28,28 @@ public static class FusionCacheServiceCollectionExtensions
     /// </summary>
     private static readonly object SizeLimitedMemoryCacheKey = new();
 
+    /// <summary>DI key of the shared L2 (and locker, and default backplane) connection.</summary>
+    internal static readonly object CacheConnectionKey = new();
+
+    /// <summary>DI key of the separate backplane connection, when one is configured.</summary>
+    internal static readonly object BackplaneConnectionKey = new();
+
     /// <summary>
     /// Registers <see cref="IFusionCache"/> and wires it via <c>.AsHybridCache()</c> as the
     /// default <see cref="HybridCache"/> service with L1 memory, optional L2 StackExchange.Redis,
     /// single-flight stampede protection, fail-safe stale-on-error fallback, soft/hard timeouts,
-    /// jittered TTLs, and optional Redis pub/sub backplane invalidation.
+    /// jittered TTLs, optional Redis pub/sub backplane invalidation and an optional Redis distributed
+    /// locker. The L2 cache, backplane and locker share one <c>IConnectionMultiplexer</c>.
     /// </summary>
+    /// <exception cref="InvalidOperationException">Thrown when the configured options are inconsistent.</exception>
     /// <param name="services">The service collection.</param>
     /// <param name="configure">
-    /// Optional action to configure <see cref="BifrostFusionCacheOptions"/>. This delegate is the
-    /// authoritative source for registration-time decisions (L1 size limit, Redis L2 and backplane
-    /// wiring), because those services must be added before the container is built. It is also
-    /// registered with the options pipeline so <c>IOptions&lt;BifrostFusionCacheOptions&gt;</c>
-    /// reflects it; a separate <c>services.Configure</c> or <c>PostConfigure</c> call changes only
-    /// that resolved view and does not add or remove Redis or size-limit registrations.
+    /// Optional action to configure <see cref="BifrostFusionCacheOptions"/>. It runs once, at
+    /// registration, and is the only source of these options: registration-time decisions (L1 size
+    /// limit, Redis L2, backplane and locker wiring) need them before the container is built. The
+    /// validated result is registered as <c>IOptions&lt;BifrostFusionCacheOptions&gt;</c>, so the
+    /// resolved options always equal what the cache was built from; <c>services.Configure</c> or
+    /// <c>PostConfigure</c> calls for this type have no effect.
     /// </param>
     /// <param name="configureBuilder">Optional callback for advanced <see cref="IFusionCacheBuilder"/> customization.</param>
     /// <returns>The service collection for chaining.</returns>
@@ -49,14 +60,12 @@ public static class FusionCacheServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
+        // One snapshot drives both the registration-time decisions and IOptions<>, so the two can
+        // never diverge: the delegate runs once, the result is validated, then registered as is.
         var options = new BifrostFusionCacheOptions();
         configure?.Invoke(options);
-
-        services.AddOptions<BifrostFusionCacheOptions>();
-        if (configure is not null)
-        {
-            services.Configure(configure);
-        }
+        options.Validate();
+        services.Replace(ServiceDescriptor.Singleton<IOptions<BifrostFusionCacheOptions>>(Options.Create(options)));
 
         if (options.MemoryCacheSizeLimit.HasValue)
         {
@@ -71,53 +80,45 @@ public static class FusionCacheServiceCollectionExtensions
             services.AddMemoryCache();
         }
 
-        var hasRedisL2 = !string.IsNullOrWhiteSpace(options.RedisConnectionString)
-            || options.ConnectionMultiplexerFactory is not null;
-
-        if (hasRedisL2)
+        SharedRedisConnection? cacheConnection = null;
+        if (options.HasRedisL2)
         {
+            cacheConnection = options.ConnectionMultiplexerFactory is { } factory
+                ? new SharedRedisConnection(factory, owned: false)
+                : SharedRedisConnection.FromConfiguration(
+                    SharedRedisConnection.BuildConfiguration(options.RedisConnectionString!, options, "cache"));
+            RegisterConnection(services, CacheConnectionKey, cacheConnection);
+
             services.AddStackExchangeRedisCache(redis =>
             {
-                if (!string.IsNullOrWhiteSpace(options.RedisConnectionString))
-                {
-                    redis.Configuration = options.RedisConnectionString;
-                }
+                redis.ConnectionMultiplexerFactory = cacheConnection.GetAsync;
 
                 if (!string.IsNullOrWhiteSpace(options.RedisInstanceName))
                 {
                     redis.InstanceName = options.RedisInstanceName;
                 }
-
-                if (options.ConnectionMultiplexerFactory is not null)
-                {
-                    redis.ConnectionMultiplexerFactory = options.ConnectionMultiplexerFactory;
-                }
             });
         }
 
-        var hasBackplaneConfig = !string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString)
-            || hasRedisL2;
-
-        if (options.EnableRedisBackplane && hasBackplaneConfig)
+        if (options.EnableRedisBackplane
+            && (cacheConnection is not null || !string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString)))
         {
-            services.AddFusionCacheStackExchangeRedisBackplane(backplane =>
+            var backplaneConnection = cacheConnection;
+            if (!string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString))
             {
-                if (!string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString))
-                {
-                    backplane.Configuration = options.BackplaneRedisConnectionString;
-                    return;
-                }
+                backplaneConnection = SharedRedisConnection.FromConfiguration(
+                    SharedRedisConnection.BuildConfiguration(options.BackplaneRedisConnectionString, options, "backplane"));
+                RegisterConnection(services, BackplaneConnectionKey, backplaneConnection);
+            }
 
-                if (!string.IsNullOrWhiteSpace(options.RedisConnectionString))
-                {
-                    backplane.Configuration = options.RedisConnectionString;
-                }
+            services.AddFusionCacheStackExchangeRedisBackplane(backplane =>
+                backplane.ConnectionMultiplexerFactory = backplaneConnection!.GetAsync);
+        }
 
-                if (options.ConnectionMultiplexerFactory is not null)
-                {
-                    backplane.ConnectionMultiplexerFactory = options.ConnectionMultiplexerFactory;
-                }
-            });
+        if (options.EnableDistributedLocker)
+        {
+            services.AddFusionCacheRedisDistributedLocker(locker =>
+                locker.ConnectionMultiplexerFactory = cacheConnection!.GetAsync);
         }
 
         var builder = services.AddFusionCache();
@@ -129,10 +130,9 @@ public static class FusionCacheServiceCollectionExtensions
                     fc.CacheKeyPrefix = options.CacheKeyPrefix;
                 }
 
-                if (!string.IsNullOrWhiteSpace(options.BackplaneChannelPrefix))
-                {
-                    fc.BackplaneChannelPrefix = options.BackplaneChannelPrefix;
-                }
+                fc.BackplaneChannelPrefix = options.ResolvedBackplaneChannelPrefix;
+                fc.EnableAutoRecovery = options.EnableAutoRecovery;
+                fc.WaitForInitialBackplaneSubscribe = options.WaitForInitialBackplaneSubscribe;
 
                 options.ConfigureFusionCache?.Invoke(fc);
             })
@@ -148,6 +148,9 @@ public static class FusionCacheServiceCollectionExtensions
                 entry.FactoryHardTimeout = options.FactoryHardTimeout ?? Timeout.InfiniteTimeSpan;
                 entry.DistributedCacheSoftTimeout = options.DistributedCacheSoftTimeout ?? Timeout.InfiniteTimeSpan;
                 entry.DistributedCacheHardTimeout = options.DistributedCacheHardTimeout ?? Timeout.InfiniteTimeSpan;
+                entry.AllowBackgroundDistributedCacheOperations = options.AllowBackgroundDistributedCacheOperations;
+                entry.AllowBackgroundBackplaneOperations = options.AllowBackgroundBackplaneOperations;
+                entry.DistributedLockTimeout = options.DistributedLockTimeout;
 
                 if (options.MemoryCacheSizeLimit.HasValue)
                 {
@@ -161,6 +164,7 @@ public static class FusionCacheServiceCollectionExtensions
             .TryWithRegisteredMemoryCache()
             .TryWithRegisteredDistributedCache(ignoreMemoryDistributedCache: !options.AllowMemoryDistributedCache)
             .TryWithRegisteredBackplane()
+            .TryWithRegisteredDistributedLocker()
             .AsHybridCache();
 
         if (options.MemoryCacheSizeLimit.HasValue)
@@ -172,4 +176,8 @@ public static class FusionCacheServiceCollectionExtensions
 
         return services;
     }
+
+    private static void RegisterConnection(IServiceCollection services, object key, SharedRedisConnection connection) =>
+        // A factory registration (not an instance one) so the container disposes the connection.
+        services.AddKeyedSingleton(key, (_, _) => connection);
 }

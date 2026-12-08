@@ -1,0 +1,311 @@
+// =============================================================================
+// <copyright file="RedisBackendTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using Microsoft.Extensions.Caching.Hybrid;
+using Microsoft.Extensions.DependencyInjection;
+
+using StackExchange.Redis;
+
+using ZiggyCreatures.Caching.Fusion;
+
+namespace Bifrost.Caching.Fusion.Tests;
+
+/// <summary>
+/// The package against a real RESP server. Each derived class names the environment variable that
+/// holds a disposable server's connection string; <c>scripts/ci/durable-validation.sh</c> starts
+/// Redis 8, Valkey 8 and Dragonfly 2.1 and sets all three. A class is skipped when its variable is unset.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Every test uses its own service name and key prefix, so the servers need no flushing between tests.
+/// </para>
+/// </remarks>
+[Property("Category", "Integration")]
+[NotInParallel(nameof(RedisBackendTests))]
+public abstract class RedisBackendTests
+{
+    private static readonly TimeSpan Eventually = TimeSpan.FromSeconds(15);
+
+    protected abstract string ConnectionVariable { get; }
+
+    private string ConnectionString => Environment.GetEnvironmentVariable(ConnectionVariable)!;
+
+    [Test]
+    public async Task Handshake_DefaultsToResp3_AndHonoursResp2()
+    {
+        var service = NewService();
+        await using var resp3 = await ConnectionMultiplexer.ConnectAsync(
+            SharedRedisConnection.BuildConfiguration(ConnectionString, new BifrostFusionCacheOptions { ServiceName = service }, "probe"));
+        await using var resp2 = await ConnectionMultiplexer.ConnectAsync(
+            SharedRedisConnection.BuildConfiguration(
+                ConnectionString,
+                new BifrostFusionCacheOptions { ServiceName = service, Protocol = RedisProtocol.Resp2 },
+                "probe"));
+
+        await Assert.That(resp3.GetServers()[0].Protocol).IsEqualTo(RedisProtocol.Resp3);
+        await Assert.That(resp2.GetServers()[0].Protocol).IsEqualTo(RedisProtocol.Resp2);
+        await Assert.That(await resp3.GetDatabase().PingAsync()).IsLessThan(TimeSpan.FromSeconds(1));
+        await Assert.That(await resp2.GetDatabase().PingAsync()).IsLessThan(TimeSpan.FromSeconds(1));
+    }
+
+    [Test]
+    public async Task OneRegistration_OpensOneConnectionForL2BackplaneAndLocker()
+    {
+        var service = NewService();
+        await using var node = BuildNode(service, options => options.EnableDistributedLocker = true);
+        var cache = node.GetRequiredService<HybridCache>();
+        await cache.SetAsync("one-connection", "value");
+        await cache.GetOrCreateAsync("one-connection-miss", static _ => ValueTask.FromResult("created"));
+
+        await using var admin = await ConnectAdminAsync();
+        var named = await CountClientsAsync(admin, $"bifrost:{service}:cache");
+
+        // The backplane's pub/sub runs on the same multiplexer; RESP3 carries it on the interactive
+        // connection, RESP2 needs a second socket from the same multiplexer.
+        await Assert.That(named).IsGreaterThanOrEqualTo(1);
+        await Assert.That(named).IsLessThanOrEqualTo(2);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task L2Entries_AreHashesWithTheRequestedTimeToLive(bool failSafe)
+    {
+        var service = NewService();
+        await using var node = BuildNode(service, options =>
+        {
+            options.EnableFailSafe = failSafe;
+            options.FailSafeMaxDuration = TimeSpan.FromHours(1);
+        });
+        var cache = node.GetRequiredService<HybridCache>();
+        var key = "ttl-" + Guid.NewGuid().ToString("N");
+
+        await cache.SetAsync(key, "value", new HybridCacheEntryOptions { Expiration = TimeSpan.FromMinutes(10) });
+
+        await using var admin = await ConnectAdminAsync();
+        var redisKey = await WaitForKeyAsync(admin, $"*{key}*");
+        await Assert.That(redisKey.HasValue).IsTrue();
+        var db = admin.GetDatabase();
+        var type = await db.KeyTypeAsync(redisKey!.Value);
+        var ttl = await db.KeyTimeToLiveAsync(redisKey.Value);
+
+        await Assert.That(type).IsEqualTo(RedisType.Hash);
+        await Assert.That(await db.HashExistsAsync(redisKey.Value, "data")).IsTrue();
+        await Assert.That(ttl).IsNotNull();
+
+        // With fail-safe on, FusionCache keeps the entry physically until FailSafeMaxDuration so it can
+        // serve it stale; it is logically expired after Expiration either way.
+        var physical = failSafe ? TimeSpan.FromHours(1) : TimeSpan.FromMinutes(10);
+        await Assert.That(ttl!.Value).IsGreaterThan(physical - TimeSpan.FromMinutes(1));
+        await Assert.That(ttl.Value).IsLessThanOrEqualTo(physical + TimeSpan.FromSeconds(10));
+    }
+
+    [Test]
+    public async Task Backplane_InvalidatesTheOtherNodesL1()
+    {
+        var service = NewService();
+        await using var first = BuildNode(service);
+        await using var second = BuildNode(service);
+        var a = first.GetRequiredService<IFusionCache>();
+        var b = second.GetRequiredService<IFusionCache>();
+
+        await a.SetAsync("shared", "v1");
+        await Assert.That(await WaitUntilAsync(async () => await b.TryGetAsync<string>("shared") is { HasValue: true, Value: "v1" })).IsTrue();
+
+        await a.SetAsync("shared", "v2");
+
+        await Assert.That(await WaitUntilAsync(async () => await b.TryGetAsync<string>("shared") is { HasValue: true, Value: "v2" })).IsTrue();
+    }
+
+    [Test]
+    public async Task DistributedLocker_RunsOneFactoryAcrossNodes()
+    {
+        var service = NewService();
+        await using var first = BuildNode(service, Locked);
+        await using var second = BuildNode(service, Locked);
+        var caches = new[] { first.GetRequiredService<IFusionCache>(), second.GetRequiredService<IFusionCache>() };
+        var factoryRuns = 0;
+
+        var calls = Enumerable.Range(0, 20).Select(i => caches[i % 2].GetOrSetAsync<string>(
+            "expensive",
+            async (_, ct) =>
+            {
+                Interlocked.Increment(ref factoryRuns);
+                await Task.Delay(TimeSpan.FromMilliseconds(300), ct);
+                return "computed";
+            }).AsTask());
+        var results = await Task.WhenAll(calls);
+
+        await Assert.That(results.All(static r => r == "computed")).IsTrue();
+        await Assert.That(factoryRuns).IsEqualTo(1);
+
+        static void Locked(BifrostFusionCacheOptions options)
+        {
+            options.EnableDistributedLocker = true;
+
+            // The second node re-reads L2 after it gets the lock, so the first node's write must have
+            // landed before it releases the lock.
+            options.AllowBackgroundDistributedCacheOperations = false;
+        }
+    }
+
+    [Test]
+    public async Task DroppedConnections_RecoverL2AndBackplane()
+    {
+        var service = NewService();
+        await using var first = BuildNode(service);
+        await using var second = BuildNode(service);
+        var a = first.GetRequiredService<IFusionCache>();
+        var b = second.GetRequiredService<IFusionCache>();
+        await a.SetAsync("recover", "before");
+        await Assert.That(await WaitUntilAsync(async () => await b.TryGetAsync<string>("recover") is { HasValue: true, Value: "before" })).IsTrue();
+
+        await using (var admin = await ConnectAdminAsync())
+        {
+            // The legacy CLIENT KILL ip:port form, which every RESP server here supports.
+            foreach (var address in await ClientsAsync(admin, $"bifrost:{service}:cache", "addr"))
+            {
+                await admin.GetServers()[0].ExecuteAsync("CLIENT", "KILL", address);
+            }
+        }
+
+        await Assert.That(await WaitUntilAsync(async () =>
+        {
+            await a.SetAsync("recover", "after");
+            return await b.TryGetAsync<string>("recover") is { HasValue: true, Value: "after" };
+        })).IsTrue();
+        await Assert.That(await WaitUntilAsync(async () =>
+        {
+            await using var third = BuildNode(service);
+            return await third.GetRequiredService<IFusionCache>().TryGetAsync<string>("recover") is { HasValue: true, Value: "after" };
+        })).IsTrue();
+    }
+
+    private static string NewService() => "t" + Guid.NewGuid().ToString("N")[..12];
+
+    private static async Task<int> CountClientsAsync(IConnectionMultiplexer admin, string name) =>
+        (await ClientsAsync(admin, name)).Count;
+
+    private static async Task<List<string>> ClientsAsync(IConnectionMultiplexer admin, string name, string field = "id")
+    {
+        var list = (string?)await admin.GetServers()[0].ExecuteAsync("CLIENT", "LIST") ?? string.Empty;
+        var ids = new List<string>();
+        foreach (var line in list.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var fields = line.Split(' ')
+                .Select(static field => field.Split('=', 2))
+                .Where(static pair => pair.Length == 2)
+                .ToDictionary(static pair => pair[0], static pair => pair[1], StringComparer.Ordinal);
+            if (fields.TryGetValue("name", out var clientName) && clientName == name && fields.TryGetValue(field, out var id))
+            {
+                ids.Add(id);
+            }
+        }
+
+        return ids;
+    }
+
+    private static async Task<bool> WaitUntilAsync(Func<Task<bool>> condition)
+    {
+        var deadline = DateTime.UtcNow + Eventually;
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                if (await condition())
+                {
+                    return true;
+                }
+            }
+            catch (RedisException)
+            {
+                // The connection is still recovering.
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100));
+        }
+
+        return await condition();
+    }
+
+    private async Task<ConnectionMultiplexer> ConnectAdminAsync()
+    {
+        var configuration = ConfigurationOptions.Parse(ConnectionString);
+        configuration.AllowAdmin = true;
+        configuration.ClientName = "bifrost-test-admin";
+        return await ConnectionMultiplexer.ConnectAsync(configuration);
+    }
+
+    private async Task<RedisKey?> WaitForKeyAsync(IConnectionMultiplexer admin, string pattern)
+    {
+        RedisKey? found = null;
+        await WaitUntilAsync(async () =>
+        {
+            await foreach (var key in admin.GetServers()[0].KeysAsync(pattern: pattern).ConfigureAwait(false))
+            {
+                found = key;
+                return true;
+            }
+
+            return false;
+        });
+        return found;
+    }
+
+    private ServiceProvider BuildNode(string service, Action<BifrostFusionCacheOptions>? configure = null)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddBifrostFusionCache(options =>
+        {
+            options.RedisConnectionString = ConnectionString;
+            options.ServiceName = service;
+            options.CacheKeyPrefix = service + ":";
+            options.JitterMaxDuration = TimeSpan.Zero;
+
+            // Generous L2 timeouts keep a slow CI host from turning a test into a timeout test.
+            options.DistributedCacheSoftTimeout = TimeSpan.FromSeconds(2);
+            options.DistributedCacheHardTimeout = TimeSpan.FromSeconds(5);
+            configure?.Invoke(options);
+        });
+        return services.BuildServiceProvider();
+    }
+}
+
+/// <summary>Redis 8.</summary>
+[InheritsTests]
+[RedisBackendRequired("BIFROST_REDIS_TEST_CONN")]
+public sealed class RedisServerTests : RedisBackendTests
+{
+    protected override string ConnectionVariable => "BIFROST_REDIS_TEST_CONN";
+}
+
+/// <summary>Valkey 8.</summary>
+[InheritsTests]
+[RedisBackendRequired("BIFROST_VALKEY_TEST_CONN")]
+public sealed class ValkeyServerTests : RedisBackendTests
+{
+    protected override string ConnectionVariable => "BIFROST_VALKEY_TEST_CONN";
+}
+
+/// <summary>Dragonfly 2.1.</summary>
+[InheritsTests]
+[RedisBackendRequired("BIFROST_DRAGONFLY_TEST_CONN")]
+public sealed class DragonflyServerTests : RedisBackendTests
+{
+    protected override string ConnectionVariable => "BIFROST_DRAGONFLY_TEST_CONN";
+}
+
+/// <summary>Skips a backend class whose connection variable is unset.</summary>
+/// <param name="variable">The environment variable holding the server's connection string.</param>
+[AttributeUsage(AttributeTargets.Class)]
+public sealed class RedisBackendRequiredAttribute(string variable)
+    : SkipAttribute($"Set {variable} to a disposable RESP server")
+{
+    /// <inheritdoc/>
+    public override Task<bool> ShouldSkip(TestRegisteredContext context) =>
+        Task.FromResult(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(variable)));
+}

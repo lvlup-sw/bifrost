@@ -39,6 +39,12 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     private readonly ILogger<CachingEmbeddingProvider> _logger;
     private readonly CachingEmbeddingOptions _options;
     private readonly HybridCache? _hybridCache;
+    /// <summary>
+    /// Cap on the HybridCache's own L1 copy of a vector: the provider's bounded L1 already holds hot
+    /// vectors, so a long second in-memory copy only costs memory.
+    /// </summary>
+    private static readonly TimeSpan HybridLocalExpiration = TimeSpan.FromMinutes(1);
+
     private readonly HybridCacheEntryOptions? _l2EntryOptions;
 
     /// <summary>
@@ -112,13 +118,14 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         sharedState ??= new SharedState(_options.Capacity);
         _l1Cache = sharedState.L1Cache;
         _inflight = sharedState.Inflight;
-        if (_options.L2Expiration is { } expiration)
+        var localExpiration = _options.L2Expiration is { } expiration && expiration < HybridLocalExpiration
+            ? expiration
+            : HybridLocalExpiration;
+        _l2EntryOptions = new HybridCacheEntryOptions
         {
-            _l2EntryOptions = new HybridCacheEntryOptions
-            {
-                Expiration = expiration,
-            };
-        }
+            Expiration = _options.L2Expiration,
+            LocalCacheExpiration = localExpiration,
+        };
     }
 
     /// <inheritdoc />

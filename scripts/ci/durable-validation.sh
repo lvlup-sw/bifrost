@@ -32,6 +32,10 @@ scheduler_image=mcr.microsoft.com/dts/dts-emulator@sha256:82ceb7df2fdfc2e22b0013
 vector_image=docker.io/pgvector/pgvector@sha256:018b4a92e634c3a5715f613dd43497e3d8028ae051be7ba6fd127bcffb0e7957
 native_image=docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
 witness_image=docker.io/library/postgres@sha256:a2f7e20374cd8fd8ed4a588b79549e10589bea7b1686e77922f5ac741b80b8a1
+# RESP backends for Bifrost.Caching.Fusion.Tests (#373): redis:8, valkey/valkey:8, dragonfly v2.1.0.
+redis_image=docker.io/library/redis@sha256:0bcd6f821eb9c2f05eb90b2442f3dde12785a76d006f57b1c524a2ced486ff96
+valkey_image=docker.io/valkey/valkey@sha256:834e588e42f3fbed0a43899ce655e5426b5315752170c8f9d80056ec6b3f0c5f
+dragonfly_image=ghcr.io/dragonflydb/dragonfly@sha256:94891bb22ce2fb0f7a5a3ff1bb3b2fbbc5830e2523293e47723d87fa3e5b1184
 
 start_service() {
   local destination=$1 internal_port=$2 image=$3 container
@@ -119,9 +123,17 @@ verify_migrations() {
 workload=
 witness=
 scheduler=
+redis=
+valkey=
+dragonfly=
 if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   start_postgres workload "$vector_image"
   start_service scheduler 8080 "$scheduler_image"
+  start_service redis 6379 "$redis_image"
+  start_service valkey 6379 "$valkey_image"
+  # The operator profile from the caching docs, sized for a CI runner (DFLY_<flag> sets a flag).
+  start_service dragonfly 6379 "$dragonfly_image" --ulimit memlock=-1 \
+    --env DFLY_proactor_threads=2 --env DFLY_maxmemory=512mb --env DFLY_cache_mode=true --env DFLY_dbfilename=
 else
   start_postgres workload "$native_image"
 fi
@@ -163,6 +175,12 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   scheduler_port=$(service_port "$scheduler" 8080)
   [[ -n "$scheduler_port" ]] || die 'The scheduler emulator did not publish a loopback port'
   export DURABLE_TASK_SCHEDULER_CONNECTION_STRING="Endpoint=http://127.0.0.1:$scheduler_port;TaskHub=default;Authentication=None"
+  for backend in redis valkey dragonfly; do
+    backend_port=$(service_port "${!backend}" 6379)
+    [[ -n "$backend_port" ]] || die "$backend did not publish a loopback port"
+    printf -v "BIFROST_${backend^^}_TEST_CONN" '127.0.0.1:%s' "$backend_port"
+    export "BIFROST_${backend^^}_TEST_CONN"
+  done
   mkdir -p "$OUT"
 
   for database in allocation ontology legacy runtime_parity; do
