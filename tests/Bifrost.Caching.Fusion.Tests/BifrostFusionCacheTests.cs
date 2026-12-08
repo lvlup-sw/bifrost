@@ -149,6 +149,46 @@ public sealed class BifrostFusionCacheTests
     }
 
     [Test]
+    public async Task AddBifrostFusionCache_WithBackplaneFactory_GivesTheBackplaneTheHostConnection()
+    {
+        var cache = Substitute.For<IConnectionMultiplexer>();
+        var backplaneMultiplexer = Substitute.For<IConnectionMultiplexer>();
+        var backplaneCalls = 0;
+        var services = new ServiceCollection();
+        services.AddBifrostFusionCache(options =>
+        {
+            options.ConnectionMultiplexerFactory = () => Task.FromResult(cache);
+            options.BackplaneConnectionMultiplexerFactory = () =>
+            {
+                Interlocked.Increment(ref backplaneCalls);
+                return Task.FromResult(backplaneMultiplexer);
+            };
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var backplane = provider.GetRequiredService<IOptions<RedisBackplaneOptions>>().Value;
+
+        await Assert.That(Unwrap(await backplane.ConnectionMultiplexerFactory!())).IsSameReferenceAs(backplaneMultiplexer);
+        await Assert.That(Unwrap(await backplane.ConnectionMultiplexerFactory!())).IsSameReferenceAs(backplaneMultiplexer);
+        await Assert.That(backplaneCalls).IsEqualTo(1);
+        await provider.DisposeAsync();
+        await backplaneMultiplexer.DidNotReceive().DisposeAsync();
+    }
+
+    [Test]
+    public async Task AddBifrostFusionCache_WithBackplaneFactoryAndConnectionString_Throws()
+    {
+        var services = new ServiceCollection();
+
+        await Assert.That(() => services.AddBifrostFusionCache(options =>
+        {
+            options.RedisConnectionString = "cache:6379";
+            options.BackplaneRedisConnectionString = "backplane:6379";
+            options.BackplaneConnectionMultiplexerFactory = () => Task.FromResult(Substitute.For<IConnectionMultiplexer>());
+        })).Throws<InvalidOperationException>();
+    }
+
+    [Test]
     public async Task AddBifrostFusionCache_WithFactory_SharesOneMultiplexerAcrossL2BackplaneAndLocker()
     {
         var factoryCalls = 0;
