@@ -35,9 +35,6 @@
   <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseFile)' == 'LICENSE'">
     <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
-  <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseFile)' == 'LICENSE-ENTERPRISE'">
-    <None Include="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE" Pack="true" PackagePath="\" Visible="false" />
-  </ItemGroup>
   <PropertyGroup>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <Deterministic>true</Deterministic>

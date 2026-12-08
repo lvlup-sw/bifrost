@@ -5,9 +5,6 @@
     <Platform Name="x86" />
   </Configurations>
   <Folder Name="/contracts/" />
-  <Folder Name="/enterprise/">
-    <Project Path="enterprise/Bifrost.Inspector/Bifrost.Inspector.csproj" />
-  </Folder>
   <Folder Name="/operators/">
     <Project Path="eng/Bifrost.Recovery/Bifrost.Recovery.csproj" />
   </Folder>
@@ -32,6 +29,7 @@
     <Project Path="src/Bifrost.Aspire/Bifrost.Aspire.csproj" />
     <Project Path="src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj" />
     <Project Path="src/Bifrost.Client/Bifrost.Client.csproj" />
+    <Project Path="src/Bifrost.Inspector/Bifrost.Inspector.csproj" />
     <Project Path="src/Bifrost.WorkerRunner.Hosting/Bifrost.WorkerRunner.Hosting.csproj" />
   </Folder>
   <Folder Name="/tests/">

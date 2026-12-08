@@ -9,7 +9,7 @@
     <ProjectReference Include="../../src/Bifrost/Bifrost.csproj" />
     <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../src/Bifrost.Aspire/Bifrost.Aspire.csproj" />
-    <ProjectReference Include="../../enterprise/Bifrost.Inspector/Bifrost.Inspector.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Inspector/Bifrost.Inspector.csproj" />
     <Compile Include="../../templates/Bifrost.Templates/content/bifrost-aspire/BifrostStarter.Catalog/OrderFulfillmentCatalog.cs" Link="Template/OrderFulfillmentCatalog.cs" />
     <Compile Include="../../templates/Bifrost.Templates/content/bifrost-aspire/BifrostStarter.Catalog/FulfillOrder.cs" Link="Template/FulfillOrder.cs" />
     <Compile Include="../../templates/Bifrost.Templates/content/bifrost-aspire/BifrostStarter.Worker/ValidateAndPriceHandler.cs" Link="Template/ValidateAndPriceHandler.cs" />

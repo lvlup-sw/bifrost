@@ -18,7 +18,6 @@ None of the software licenses in this repository grant permission to use the Mar
 
 - **Business Source License 1.1 ([LICENSE](LICENSE)):** Expressly excludes any right in any trademark or logo of Licensor or its affiliates, except as strictly required to reproduce copyright and license notices.
 - **Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)):** Section 6 (*Trademarks*) expressly excludes permission to use the trade names, trademarks, service marks, or product names of the Licensor. **This exclusion remains in full effect even after a version of the core runtime reaches its four-year BSL 1.1 Change Date and converts to Apache-2.0.**
-- **Levelup Software Enterprise License ([LICENSE-ENTERPRISE](LICENSE-ENTERPRISE)):** Expressly reserves all trademark rights to Levelup Software.
 
 ## 3. Permitted Nominative Fair Use
 

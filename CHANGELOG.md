@@ -26,6 +26,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Durable scope and pool search accept an admission window of up to 31 days.
 - A supervisor host still refuses the worker role; the minimum supervised topology is documented as two replica sets from one image.
 
+### Agent beliefs and caching
+
+- `PostgresBeliefStore` (`AddPostgresBeliefStore`, LevelUp.Bifrost.Durable) keeps Thompson-sampling beliefs in `bifrost_effects.agent_belief` (effects store migration 6). Each observation is one atomic increment, so concurrent updates from several nodes are never lost (#372).
+- `HybridBeliefStore` writes beliefs with an explicit one-year expiration instead of the cache's default duration. It remains exact only with one writer and is documented as an approximate single-node store (#372).
+- `AddBifrostFusionCache` opens one `IConnectionMultiplexer` per registration and shares it between the L2 cache, the backplane and the new opt-in `EnableDistributedLocker`. The `configure` delegate runs once, and its validated result is what `IOptions<BifrostFusionCacheOptions>` resolves (#373).
+- **Changed defaults (#373).** `DistributedCacheSoftTimeout` drops from 1 s to 100 ms and `DistributedCacheHardTimeout` from 5 s to 1 s. Background L2 and backplane operations, `EnableAutoRecovery` and `WaitForInitialBackplaneSubscribe` are on. `BackplaneChannelPrefix` defaults to `bifrost:{ServiceName}`. `CachingEmbeddingOptions.L2Expiration` defaults to 7 days. New options: `Protocol`, `ServiceName`, `DistributedLockTimeout`. A separate `BackplaneRedisConnectionString` now gets its own shared connection, so the backplane no longer reads `RedisBackplaneOptions.Configuration`.
+- Caching.Fusion is tested against Redis 8, Valkey 8 and Dragonfly 2.1. The new [caching guide](docs/src/content/docs/guide/caching.md) covers the Dragonfly operator profile.
+
+### Licensing
+
+- The Levelup Software Enterprise License is removed. `LevelUp.Bifrost.Inspector` moves from `enterprise/` to `src/Bifrost.Inspector` and ships under the BSL 1.1 like the rest of the runtime, so production hosting no longer needs a subscription.
+
 ### Bifrost 0.7.3 migration
 
 The unified producer APIs use a versioned job, tenant and work ID for operations.
