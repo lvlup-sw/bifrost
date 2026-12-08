@@ -5,55 +5,63 @@
 // =============================================================================
 
 using AgenticCoder.Services;
-using AgenticCoder.State;
 using AgenticCoder.Steps;
+
+using Bifrost.Contracts;
+using Bifrost.Execution;
+using Bifrost.Services.Compilation;
 
 using Microsoft.Extensions.DependencyInjection;
 
-using Bifrost.Abstractions;
-using Bifrost.Execution;
-using Bifrost.Services;
-using Bifrost.Services.Routes;
-using Bifrost.Services.Compilation;
-using Bifrost.Steps;
-
 namespace AgenticCoder;
 
+/// <summary>Registers the coding pool and binds each generated job handle to its typed handler.</summary>
 internal static class CoderJobs
 {
     internal static void Register(IServiceCollection services, ITaskAnalyzer analyzer, IPlanner planner,
         ICodeGenerator generator, ITestRunner testRunner)
     {
-        var compiled = CoderCatalog.CompiledService;
-        var worker = new WorkerBindings(compiled.Worker, compiled.Digest);
-        Bind(CoderCatalog.Analyze, new AnalyzeTask(analyzer));
-        Bind(CoderCatalog.Plan, new PlanImplementation(planner, analyzer));
-        Bind(CoderCatalog.Generate, new GenerateCode(generator));
-        Bind(CoderCatalog.Test, new RunTests(testRunner));
-        Bind(CoderCatalog.Review, new ReviewResults());
-        Bind(CoderCatalog.Complete, new Complete());
+        services.AddSingleton(analyzer);
+        services.AddSingleton(planner);
+        services.AddSingleton(generator);
+        services.AddSingleton(testRunner);
+        services.AddSingleton<IJobStartPolicy, InProcessStartsOnly>();
+        services.AddScoped<AnalyzeTask>();
+        services.AddScoped<PlanImplementation>();
+        services.AddScoped<GenerateCode>();
+        services.AddScoped<RunTests>();
+        services.AddScoped<ReviewResults>();
+        services.AddScoped<Complete>();
 
-        services.AddBifrostLocalExecution(compiled, worker.Build(), new Dictionary<string, LocalPoolLimits>
-        {
-            [CoderCatalog.Coding.Key] = new(16, 16, 1, TimeSpan.Zero),
-        });
-
-        void Bind(Job<CoderState, CoderState> declaration, IWorkflowStep<CoderState> step)
-        {
-            var job = declaration.ToTypedJob();
-            worker.Bind(job, declaration.HandlerKey, async (attempt, input, ct) =>
+        var jobs = services.AddBifrost(CoderCatalog.CompiledService, CoderJson.Default.Options)
+            .UseLocalExecution(new Dictionary<string, LocalPoolLimits>
             {
-                var context = new StepContext
-                {
-                    CorrelationId = attempt.InvocationId.ToString("N"),
-                    ExecutionId = attempt.InvocationId,
-                    WorkflowId = input.WorkflowId,
-                    StepName = step.GetType().Name,
-                    Timestamp = DateTimeOffset.UtcNow,
-                    CurrentPhase = job.Key.Name,
-                };
-                return (await step.ExecuteAsync(input, context, ct)).UpdatedState;
+                [CoderCatalog.Coding.Key] = new(16, 16, 1, TimeSpan.Zero) { TerminalHistoryCapacity = 64 },
             });
+        jobs.For(CoderCatalog.Jobs.AnalyzeV1).Use<AnalyzeTask>();
+        jobs.For(CoderCatalog.Jobs.PlanV1).Use<PlanImplementation>();
+        jobs.For(CoderCatalog.Jobs.GenerateV1).Use<GenerateCode>();
+        jobs.For(CoderCatalog.Jobs.TestV1).Use<RunTests>();
+        jobs.For(CoderCatalog.Jobs.ReviewV1).Use<ReviewResults>();
+        jobs.For(CoderCatalog.Jobs.CompleteV1).Use<Complete>();
+    }
+
+    /// <summary>The workflow runner's view of every job: the typed key plus the serializers it reads and writes with.</summary>
+    internal static LocalWorkflowJobs WorkflowJobs()
+    {
+        var jobs = new LocalWorkflowJobs();
+        foreach (var job in new[] { CoderCatalog.Analyze, CoderCatalog.Plan, CoderCatalog.Generate, CoderCatalog.Test, CoderCatalog.Review, CoderCatalog.Complete })
+        {
+            jobs.Bind(job.ToTypedJob(), CoderJson.Default.CoderState, CoderJson.Default.CoderState);
         }
+
+        return jobs;
+    }
+
+    /// <summary>This console starts every job from its own workflow, so it conceals all remote starts.</summary>
+    private sealed class InProcessStartsOnly : IJobStartPolicy
+    {
+        public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal principal, JobKeyV1 job, JobStartOperation operation,
+            CancellationToken cancellationToken) => ValueTask.FromResult(JobStartAccess.Concealed);
     }
 }

@@ -4,56 +4,28 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using ContentPipeline.Services;
 using ContentPipeline.State;
 
 namespace ContentPipeline.Steps;
 
-/// <summary>
-/// Compensation step that unpublishes content if issues arise post-publication.
-/// </summary>
-/// <remarks>
-/// This step is the compensating action for <see cref="PublishContent"/>.
-/// It removes published content from the target platform when post-publication
-/// issues are detected or when the workflow needs to be rolled back.
-/// </remarks>
-public sealed class UnpublishContent : IWorkflowStep<ContentState>
+/// <summary>Typed job handler that undoes a publication and records the compensation in the audit trail.</summary>
+public sealed class UnpublishContent(IPublishingService publishingService, TimeProvider timeProvider) : IJobHandler<ContentState, ContentState>
 {
-    private readonly IPublishingService _publishingService;
-    private readonly TimeProvider _timeProvider;
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="UnpublishContent"/> class.
-    /// </summary>
-    /// <param name="publishingService">The publishing service.</param>
-    /// <param name="timeProvider">The time provider for timestamps.</param>
-    public UnpublishContent(IPublishingService publishingService, TimeProvider timeProvider)
-    {
-        _publishingService = publishingService ?? throw new ArgumentNullException(nameof(publishingService));
-        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-    }
-
-    // Skip if content is not published
-
     /// <inheritdoc/>
-    public async Task<StepResult<ContentState>> ExecuteAsync(
-        ContentState state,
-        StepContext context,
-        CancellationToken cancellationToken)
+    public async ValueTask<ContentState> HandleAsync(ContentState state, JobAttemptContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(context);
 
         if (string.IsNullOrEmpty(state.PublishedUrl))
         {
-            return StepResult<ContentState>.FromState(state);
+            return state;
         }
 
-        var unpublished = await _publishingService.UnpublishAsync(state.PublishedUrl, cancellationToken);
-        var timestamp = _timeProvider.GetUtcNow();
-
+        var unpublished = await publishingService.UnpublishAsync(state.PublishedUrl, cancellationToken);
+        var timestamp = timeProvider.GetUtcNow();
         if (!unpublished)
         {
             var failedAudit = new AuditEntry(
@@ -61,13 +33,7 @@ public sealed class UnpublishContent : IWorkflowStep<ContentState>
                 Action: "Content Unpublish Failed (Compensation)",
                 Actor: "System",
                 Details: $"Failed to remove: {state.PublishedUrl}");
-
-            var failedState = state with
-            {
-                AuditEntries = [.. state.AuditEntries, failedAudit],
-            };
-
-            return StepResult<ContentState>.FromState(failedState);
+            return state with { AuditEntries = [.. state.AuditEntries, failedAudit] };
         }
 
         var auditEntry = new AuditEntry(
@@ -76,13 +42,11 @@ public sealed class UnpublishContent : IWorkflowStep<ContentState>
             Actor: "System",
             Details: $"Removed from: {state.PublishedUrl}");
 
-        var updatedState = state with
+        return state with
         {
             PublishedUrl = null,
             PublishedAt = null,
             AuditEntries = [.. state.AuditEntries, auditEntry],
         };
-
-        return StepResult<ContentState>.FromState(updatedState);
     }
 }

@@ -24,7 +24,9 @@ This is human-AI collaboration with accountability—exactly what ContentPipelin
 
 After working through this sample, you will understand:
 
-- **Human approval gates** using `AwaitApproval<T>()` pattern
+- **Human approval gates** as an explicit job that records who decided
+- **Typed job handlers** (`IJobHandler<TRequest, TResult>`) bound to generated job handles
+- **Memoized sub-steps** with `JobAttemptContext.RunAsync`, so a retried draft attempt does not call the model twice
 - **Compensation (rollback)** for undoing completed steps
 - **Audit trails** that capture "who did what, when, and why"
 - **AI review as a step** (not a replacement for human judgment)
@@ -53,14 +55,14 @@ Human approval isn't bureaucracy—it's a risk management strategy:
 3. **Context**: Does AI understand the political/social context of publishing today?
 4. **Compliance**: Regulations may require human review of certain content types
 
-The `AwaitApproval` step creates a **pause point** where a human can:
+The `await-approval` job creates a **pause point** where a human can:
 - Review the AI's work
 - See the AI's confidence and reasoning
 - Make the final call with full context
 
-### The Saga Pattern and Compensation
+### Compensation
 
-Traditional transactions are all-or-nothing: success or rollback. But distributed workflows can't use database transactions across services. The **saga pattern** offers an alternative:
+Traditional transactions are all-or-nothing: success or rollback. But distributed workflows can't use database transactions across services. **Compensation** offers an alternative:
 
 ```text
 Traditional Transaction:
@@ -68,7 +70,7 @@ Traditional Transaction:
                        ↓
                    ROLLBACK (all steps undone atomically)
 
-Saga Pattern:
+Compensation:
   Step 1 → Step 2 → Step 3 (failure!)
                        ↓
               Compensate Step 2 (undo what was done)
@@ -143,7 +145,7 @@ The audit trail answers: "Last month, why did we publish that article?"
 | **Mutable audit log** | Can't prove what happened | Append-only audit entries |
 | **No AI review** | Humans review everything | Let AI catch obvious issues first |
 | **No compensation** | Can't undo completed actions | Design explicit undo steps |
-| **Overwrite instead of append** | Lose history | Use `[Append]` or manual append patterns |
+| **Overwrite instead of append** | Lose history | Append with `[.. state.AuditEntries, entry]` |
 
 ---
 
@@ -176,40 +178,40 @@ The audit trail answers: "Last month, why did we publish that article?"
 ### State: What We Track
 
 ```csharp
-[WorkflowState]
 public sealed record ContentState : IWorkflowState
 {
-    // Identity
     public Guid WorkflowId { get; init; }
 
     // Input
     public string Title { get; init; } = string.Empty;
 
     // Draft generation output
-    public string? Draft { get; init; }
+    public string Draft { get; init; } = string.Empty;
 
     // AI review output
-    public int? AiQualityScore { get; init; }
-    public string? AiFeedback { get; init; }
+    public string? AiReviewFeedback { get; init; }
+    public decimal AiQualityScore { get; init; }
 
     // Human approval output
-    public ApprovalDecision? HumanApproval { get; init; }
+    public ApprovalDecision? HumanDecision { get; init; }
 
     // Publication output
-    public string? PublishedUrl { get; init; }
     public DateTimeOffset? PublishedAt { get; init; }
+    public string? PublishedUrl { get; init; }
 
-    // Audit trail (accumulates across all steps)
+    // Audit trail (accumulates across all jobs)
     public IReadOnlyList<AuditEntry> AuditEntries { get; init; } = [];
 }
 ```
 
+`IWorkflowState` marks the record as workflow state. The repository's architecture checks hold every such record to init-only properties and immutable collections, so a handler can only return a new state.
+
 **Why this design?**
 
-- `AiQualityScore` + `AiFeedback`: Human reviewer sees AI's assessment
-- `HumanApproval`: Captures who approved, when, and their feedback
-- `PublishedUrl`: Needed for compensation (unpublish requires knowing where)
-- `AuditEntries`: Accumulates, never replaces—complete history
+- `AiQualityScore` + `AiReviewFeedback`: The human reviewer sees the AI's assessment
+- `HumanDecision`: Captures who approved, when, and their feedback
+- `PublishedUrl`: Needed for compensation (unpublishing requires knowing where)
+- `AuditEntries`: Accumulates, never replaces, so the history is complete
 
 ### The Audit Entry Record
 
@@ -218,93 +220,94 @@ public sealed record AuditEntry(
     DateTimeOffset Timestamp,    // When
     string Action,               // What happened
     string Actor,                // Who (AI, System, or human ID)
-    string Details);             // Context and reasoning
+    string? Details);            // Context and reasoning
 ```
 
-**Every step adds an audit entry**. This is non-negotiable for accountability.
+**Every job adds an audit entry**. This is non-negotiable for accountability.
 
 ### The runnable catalog
 
 The editorial pool runs five versioned jobs. The host dispatches draft generation, AI review, human approval, and publication in order. On rejection, the publish handler observes the recorded decision and skips the external write. After a successful publication, the sample dispatches the fifth job to unpublish the article and records the outcome in the audit trail. [Content catalog](ContentCatalog.cs) · [Runnable sequence](Program.cs)
 
-### The Human Approval Step
+Each job is a typed handler. The host binds every generated job handle to its handler, and Bifrost resolves the handler from a new DI scope for every attempt:
 
 ```csharp
-public async Task<StepResult<ContentState>> ExecuteAsync(
-    ContentState state,
-    StepContext context,
-    CancellationToken cancellationToken)
-{
-    // Get human decision (may involve external service, queue, UI, etc.)
-    var decision = await _approvalService.GetApprovalAsync(
-        state.Draft!,
-        state.AiFeedback,
-        state.AiQualityScore,
-        cancellationToken);
+var jobs = builder.Services.AddBifrost(compiled, ContentJson.Default.Options)
+    .UseLocalExecution(limits);
+jobs.For(ContentCatalog.Jobs.GenerateDraftV1).Use<GenerateDraft>();
+jobs.For(ContentCatalog.Jobs.AiReviewV1).Use<AiReviewContent>();
+jobs.For(ContentCatalog.Jobs.AwaitApprovalV1).Use<AwaitHumanApproval>();
+jobs.For(ContentCatalog.Jobs.PublishV1).Use<PublishContent>();
+jobs.For(ContentCatalog.Jobs.UnpublishV1).Use<UnpublishContent>();
+```
 
-    // Create audit entry with human's identity
+`UseLocalExecution` also enables standalone job starts through `IJobClient`, which require an `IJobStartPolicy`. This console dispatches in-process only, so its policy conceals every remote start.
+
+### Memoizing the Model Call
+
+`GenerateDraft` runs the model call through `JobAttemptContext.RunAsync`. The dispatcher keys the recorded result by the tenant and the attempt's effect ID, so if the attempt fails after the model answered and is retried, the retry replays the draft instead of paying for a second call. [Handler](Steps/GenerateDraft.cs)
+
+```csharp
+var draft = await context.RunAsync(
+    DraftStepKey,
+    ContentJson.Default.String,
+    ct => new ValueTask<string>(llmService.GenerateDraftAsync(prompt, ct)),
+    cancellationToken: cancellationToken);
+```
+
+### The Human Approval Handler
+
+```csharp
+public async ValueTask<ContentState> HandleAsync(ContentState state, JobAttemptContext context, CancellationToken cancellationToken)
+{
+    // Get the human decision (may involve an external service, a queue, a UI, and so on)
+    var decision = await approvalService.GetApprovalAsync(state.WorkflowId, cancellationToken);
+
+    // Create an audit entry with the reviewer's identity
     var auditEntry = new AuditEntry(
-        Timestamp: _timeProvider.GetUtcNow(),
+        Timestamp: timeProvider.GetUtcNow(),
         Action: "Human Approval Received",
-        Actor: decision.ReviewerId,  // Who approved
+        Actor: decision.ReviewerId,
         Details: decision.Approved
             ? "Content approved for publication"
-            : $"Content rejected: {decision.Feedback}");
+            : $"Content rejected. Feedback: {decision.Feedback}");
 
     return state with
     {
-        HumanApproval = decision,
+        HumanDecision = decision,
         AuditEntries = [.. state.AuditEntries, auditEntry],
     };
 }
 ```
 
 **Key points**:
-- Human sees the AI's feedback and score before deciding
-- Reviewer's identity is captured in the audit trail
+- The human sees the AI's feedback and score before deciding
+- The reviewer's identity is captured in the audit trail
 - Both approval and rejection create audit entries
 
-### The Compensation Step
+### The Compensation Handler
 
 ```csharp
-public async Task<StepResult<ContentState>> ExecuteAsync(
-    ContentState state,
-    StepContext context,
-    CancellationToken cancellationToken)
+public async ValueTask<ContentState> HandleAsync(ContentState state, JobAttemptContext context, CancellationToken cancellationToken)
 {
-    // Skip if nothing to unpublish
+    // Skip if nothing is published
     if (string.IsNullOrEmpty(state.PublishedUrl))
     {
-        return StepResult<ContentState>.FromState(state);
+        return state;
     }
 
-    // Attempt to unpublish
-    var unpublished = await _publishingService.UnpublishAsync(
-        state.PublishedUrl,
-        cancellationToken);
-
+    var unpublished = await publishingService.UnpublishAsync(state.PublishedUrl, cancellationToken);
+    var timestamp = timeProvider.GetUtcNow();
     if (!unpublished)
     {
-        // Compensation failed—record but don't throw
-        var failedAudit = new AuditEntry(
-            Timestamp: _timeProvider.GetUtcNow(),
-            Action: "Content Unpublish Failed (Compensation)",
-            Actor: "System",
-            Details: $"Failed to remove: {state.PublishedUrl}");
-
-        return state with
-        {
-            AuditEntries = [.. state.AuditEntries, failedAudit],
-        };
+        // Compensation failed: record it, don't throw
+        var failedAudit = new AuditEntry(timestamp, "Content Unpublish Failed (Compensation)", "System",
+            $"Failed to remove: {state.PublishedUrl}");
+        return state with { AuditEntries = [.. state.AuditEntries, failedAudit] };
     }
 
-    // Compensation succeeded—clear published state
-    var auditEntry = new AuditEntry(
-        Timestamp: _timeProvider.GetUtcNow(),
-        Action: "Content Unpublished (Compensation)",
-        Actor: "System",
-        Details: $"Removed from: {state.PublishedUrl}");
-
+    var auditEntry = new AuditEntry(timestamp, "Content Unpublished (Compensation)", "System",
+        $"Removed from: {state.PublishedUrl}");
     return state with
     {
         PublishedUrl = null,
@@ -318,6 +321,8 @@ public async Task<StepResult<ContentState>> ExecuteAsync(
 - Idempotent: Safe to call multiple times
 - Graceful degradation: Records failure, doesn't throw
 - Full audit: Both success and failure are logged
+
+In a canonical `Workflow<TState>`, the same job can be attached to the publish node with `CompensateJob`, and the runtime dispatches it when a later node fails or when the run is rolled back. This sample dispatches it directly so the console can show it.
 
 ---
 
@@ -427,7 +432,7 @@ Require multiple approvers for high-stakes content:
 ## Running Tests
 
 ```bash
-dotnet test samples/ContentPipeline.Tests
+dotnet run --project samples/ContentPipeline.Tests
 ```
 
 The tests verify:
@@ -452,6 +457,6 @@ The tests verify:
 
 ## Learn More
 
-- [Approval Flow Pattern](../../docs/examples/approval-flow.md) - Human-in-the-loop patterns
-- [Order Processing Example](../../docs/examples/order-processing.md) - Compensation in e-commerce
-- [Code Review Example](../../docs/examples/code-review.md) - Multi-reviewer workflows
+- [Workflow routes guide](../../docs/src/content/docs/guide/workflow-routes.md) - Routes, approval gates, compensation and typed job handlers
+- [AgenticCoder](../AgenticCoder/README.md) - A compiled workflow with a bounded loop and an approval gate
+- [Durable sleep, typed signals and step memoization](../Bifrost.SleepAndSignals/README.md) - Long waits and memoized sub-steps

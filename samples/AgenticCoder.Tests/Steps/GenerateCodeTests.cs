@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Steps;
+using Bifrost.Execution;
 using AgenticCoder.Services;
 using AgenticCoder.State;
 using AgenticCoder.Steps;
@@ -46,12 +46,12 @@ public class GenerateCodeTests
             TaskDescription = "Implement test function",
             Plan = "Step 1: Create function",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(GenerateCode), "Generating");
+        var context = TestAttempt.Create();
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.Attempts).HasCount().EqualTo(1);
-        await Assert.That(result.UpdatedState.Attempts[0].Code).Contains("public void Test()");
+        await Assert.That(result.Attempts).HasCount().EqualTo(1);
+        await Assert.That(result.Attempts[0].Code).Contains("public void Test()");
     }
 
     // Arrange
@@ -83,11 +83,11 @@ public class GenerateCodeTests
             Plan = "Plan",
             AttemptCount = 1,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(GenerateCode), "Generating");
+        var context = TestAttempt.Create();
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.AttemptCount).IsEqualTo(2);
+        await Assert.That(result.AttemptCount).IsEqualTo(2);
     }
 
     // Arrange
@@ -121,9 +121,9 @@ public class GenerateCodeTests
             Attempts = [previousAttempt],
             LatestTestResults = new TestResults(false, ["Test failed: expected X got Y"]),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(GenerateCode), "Generating");
+        var context = TestAttempt.Create();
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await generator.Received(1).GenerateCodeAsync(
             Arg.Any<string>(),

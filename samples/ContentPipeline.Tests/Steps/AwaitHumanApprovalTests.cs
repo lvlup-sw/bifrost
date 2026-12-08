@@ -4,8 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using ContentPipeline.Services;
 using ContentPipeline.State;
 using ContentPipeline.Steps;
@@ -27,14 +26,14 @@ public class AwaitHumanApprovalTests
     // Assert
 
     /// <summary>
-    /// Verifies that AwaitHumanApproval implements IWorkflowStep interface.
+    /// Verifies that AwaitHumanApproval implements the typed job handler contract.
     /// </summary>
     [Test]
-    public async Task AwaitHumanApproval_ImplementsIWorkflowStep()
+    public async Task AwaitHumanApproval_ImplementsIJobHandler()
     {
         var step = new AwaitHumanApproval(_mockApprovalService, _mockTimeProvider);
 
-        await Assert.That(step).IsAssignableTo<IWorkflowStep<ContentState>>();
+        await Assert.That(step).IsAssignableTo<IJobHandler<ContentState, ContentState>>();
     }
 
     // Arrange
@@ -58,7 +57,7 @@ public class AwaitHumanApprovalTests
             Draft = "Content to approve",
             AiQualityScore = 0.85m,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(AwaitHumanApproval), "AwaitHumanApproval");
+        var context = TestAttempt.Create();
         var timestamp = DateTimeOffset.UtcNow;
         var decision = new ApprovalDecision(
             Approved: true,
@@ -70,7 +69,7 @@ public class AwaitHumanApprovalTests
             .Returns(decision);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await _mockApprovalService.Received(1).GetApprovalAsync(workflowId, Arg.Any<CancellationToken>());
     }
@@ -95,7 +94,7 @@ public class AwaitHumanApprovalTests
             Title = "Test Article",
             Draft = "Content to approve",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(AwaitHumanApproval), "AwaitHumanApproval");
+        var context = TestAttempt.Create();
         var decision = new ApprovalDecision(
             Approved: true,
             Feedback: "Looks great!",
@@ -106,12 +105,12 @@ public class AwaitHumanApprovalTests
             .Returns(decision);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.HumanDecision).IsNotNull();
-        await Assert.That(result.UpdatedState.HumanDecision!.Approved).IsTrue();
-        await Assert.That(result.UpdatedState.HumanDecision!.ReviewerId).IsEqualTo("editor-123");
-        await Assert.That(result.UpdatedState.HumanDecision!.Feedback).IsEqualTo("Looks great!");
+        await Assert.That(result.HumanDecision).IsNotNull();
+        await Assert.That(result.HumanDecision!.Approved).IsTrue();
+        await Assert.That(result.HumanDecision!.ReviewerId).IsEqualTo("editor-123");
+        await Assert.That(result.HumanDecision!.Feedback).IsEqualTo("Looks great!");
     }
 
     // Arrange
@@ -134,7 +133,7 @@ public class AwaitHumanApprovalTests
             Title = "Test Article",
             Draft = "Content",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(AwaitHumanApproval), "AwaitHumanApproval");
+        var context = TestAttempt.Create();
         var decision = new ApprovalDecision(
             Approved: true,
             Feedback: null,
@@ -145,11 +144,11 @@ public class AwaitHumanApprovalTests
             .Returns(decision);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.AuditEntries).HasCount().EqualTo(1);
-        await Assert.That(result.UpdatedState.AuditEntries[0].Action).IsEqualTo("Human Approval Received");
-        await Assert.That(result.UpdatedState.AuditEntries[0].Actor).IsEqualTo("editor-1");
+        await Assert.That(result.AuditEntries).HasCount().EqualTo(1);
+        await Assert.That(result.AuditEntries[0].Action).IsEqualTo("Human Approval Received");
+        await Assert.That(result.AuditEntries[0].Actor).IsEqualTo("editor-1");
     }
 
     // Arrange
@@ -172,7 +171,7 @@ public class AwaitHumanApprovalTests
             Title = "Test Article",
             Draft = "Content",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(AwaitHumanApproval), "AwaitHumanApproval");
+        var context = TestAttempt.Create();
         var decision = new ApprovalDecision(
             Approved: false,
             Feedback: "Needs more work",
@@ -183,9 +182,9 @@ public class AwaitHumanApprovalTests
             .Returns(decision);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.HumanDecision!.Approved).IsFalse();
-        await Assert.That(result.UpdatedState.HumanDecision!.Feedback).IsEqualTo("Needs more work");
+        await Assert.That(result.HumanDecision!.Approved).IsFalse();
+        await Assert.That(result.HumanDecision!.Feedback).IsEqualTo("Needs more work");
     }
 }

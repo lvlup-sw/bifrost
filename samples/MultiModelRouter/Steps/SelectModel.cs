@@ -6,7 +6,6 @@
 
 using Bifrost.Abstractions;
 using Bifrost.Selection;
-using Bifrost.Steps;
 using MultiModelRouter.State;
 
 namespace MultiModelRouter.Steps;
@@ -25,7 +24,7 @@ namespace MultiModelRouter.Steps;
 /// to the expensive model (GPT-4) to ensure quality responses.
 /// </para>
 /// </remarks>
-public sealed class SelectModel : IWorkflowStep<RouterState>
+public sealed class SelectModel
 {
     /// <summary>
     /// The fallback model used when confidence is too low.
@@ -60,14 +59,10 @@ public sealed class SelectModel : IWorkflowStep<RouterState>
     //
     // If confidence is too low, fall back to expensive model
 
-    /// <inheritdoc/>
-    public async Task<StepResult<RouterState>> ExecuteAsync(
-        RouterState state,
-        StepContext context,
-        CancellationToken cancellationToken)
+    /// <summary>Runs the sub-step and returns the updated state.</summary>
+    public async ValueTask<RouterState> ExecuteAsync(RouterState state, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state);
-        ArgumentNullException.ThrowIfNull(context);
 
         if (string.IsNullOrWhiteSpace(state.UserQuery))
         {
@@ -77,7 +72,7 @@ public sealed class SelectModel : IWorkflowStep<RouterState>
         var selectionContext = new AgentSelectionContext
         {
             WorkflowId = state.WorkflowId,
-            StepName = context.StepName,
+            StepName = nameof(SelectModel),
             TaskDescription = state.UserQuery,
             AvailableAgents = AvailableModels,
         };
@@ -91,7 +86,7 @@ public sealed class SelectModel : IWorkflowStep<RouterState>
                 SelectedModel = FallbackModel,
                 Confidence = 0m,
             };
-            return StepResult<RouterState>.FromState(fallbackState);
+            return fallbackState;
         }
 
         var selection = selectionResult.Value;
@@ -104,7 +99,7 @@ public sealed class SelectModel : IWorkflowStep<RouterState>
                 SelectedModel = FallbackModel,
                 Confidence = confidence,
             };
-            return StepResult<RouterState>.FromState(fallbackState);
+            return fallbackState;
         }
 
         var updatedState = state with
@@ -113,7 +108,7 @@ public sealed class SelectModel : IWorkflowStep<RouterState>
             Confidence = confidence,
         };
 
-        return StepResult<RouterState>.FromState(updatedState);
+        return updatedState;
     }
 }
 

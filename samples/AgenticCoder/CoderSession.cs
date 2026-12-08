@@ -1,88 +1,98 @@
+// =============================================================================
+// <copyright file="CoderSession.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Immutable;
+using System.Globalization;
 using System.Security.Claims;
+using System.Text.Json;
+
 using AgenticCoder.State;
+
 using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 using Bifrost.Models;
 using Bifrost.Services;
 using Bifrost.Services.Routes;
 
 namespace AgenticCoder;
 
-/// <summary>Runs this sample's compiled transitions with its local workers and human review client.</summary>
+/// <summary>Runs the compiled <see cref="CoderWorkflow"/> on the in-process workflow runner with a human review client.</summary>
 internal static class CoderSession
 {
+    /// <summary>How long the run may keep admitting jobs, human review included.</summary>
+    internal static readonly TimeSpan RunBudget = TimeSpan.FromDays(1);
+
     internal static async Task<CoderState> RunAsync(
         LocalDispatcher dispatcher,
         CoderState initialState,
         TimeProvider clock,
         ClaimsPrincipal reviewer,
         Func<ApprovalReviewContract, CoderState, CancellationToken, ValueTask<string>> choose,
-        Action<string> visit,
         CancellationToken cancellationToken)
     {
-        var run = new CoderRun(initialState, default);
-        var graph = CoderCatalog.CompiledService;
-        var table = graph.Transitions.Single();
-        var workflow = new CoderWorkflow();
-        var dispatches = new[] { workflow.Analyze, workflow.Plan, workflow.Generate, workflow.Test, workflow.Review, workflow.Complete }
-            .ToDictionary(node => new VersionedKey(node.Job.Key, node.Job.Version));
-        var completedIterations = 0;
-        var current = table.Entry;
+        var runner = new LocalWorkflowRunner(
+            CoderCatalog.CompiledService,
+            new CoderBindings(),
+            dispatcher,
+            CoderJobs.WorkflowJobs(),
+            clock,
+            (prompt, token) => ReviewAsync(prompt, reviewer, choose, token));
 
-        while (true)
+        var result = await runner.RunAsync(
+            CoderCatalog.CompiledService.Transitions.Single().Key,
+            "coder-sample",
+            initialState.WorkflowId.ToString("N"),
+            new CoderRun(initialState, clock.GetUtcNow().Add(RunBudget)),
+            CoderJson.Default.CoderRun,
+            cancellationToken: cancellationToken);
+
+        return result.Outcome == EdgeKind.Success
+            ? result.State.State
+            : throw new InvalidOperationException($"The coding workflow ended with {result.Outcome}.");
+    }
+
+    private static async ValueTask<LocalApprovalDecision> ReviewAsync(
+        LocalApprovalPrompt prompt,
+        ClaimsPrincipal reviewer,
+        Func<ApprovalReviewContract, CoderState, CancellationToken, ValueTask<string>> choose,
+        CancellationToken cancellationToken)
+    {
+        var review = CoderCatalog.ApprovalReviews.Single(description =>
+            description.Workflow == prompt.Workflow && description.Node == prompt.Node);
+        if (!reviewer.Identities.Any(identity => identity.IsAuthenticated && identity.HasClaim("grant", prompt.Grant)))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var node = table.Nodes[current];
-            visit(current);
-            EdgeKind outcome;
-            switch (node.Kind)
+            throw new UnauthorizedAccessException($"The reviewer requires {prompt.Grant}.");
+        }
+
+        var run = prompt.State.Deserialize(CoderJson.Default.CoderRun)
+            ?? throw new InvalidOperationException("The approval prompt carried no workflow state.");
+        var option = await choose(review, run.State, cancellationToken);
+        return review.DecisionFor(option) == ApprovalDecision.Approved
+            ? LocalApprovalDecision.Approved
+            : LocalApprovalDecision.Rejected;
+    }
+
+    /// <summary>Invokes the workflow's named bindings for the runner, which exchanges state as JSON.</summary>
+    private sealed class CoderBindings : IContinuationBindings
+    {
+        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        {
+            var run = arguments[0].Deserialize(CoderJson.Default.CoderRun)!;
+            return binding.Id switch
             {
-                case NodeKind.Dispatch:
-                    var dispatch = dispatches[node.Dispatch!.Job];
-                    run = run with { Deadline = clock.GetUtcNow().AddMinutes(1) };
-                    var invocation = Guid.NewGuid();
-                    var request = new LocalDispatchRequest<CoderState>("coder-sample", invocation, new(invocation.ToString("N")),
-                        dispatch.AdmissionDeadline(run), dispatch.Request(run));
-                    var admission = dispatcher.TryDispatch(dispatch.Job.ToTypedJob(), request, cancellationToken);
-                    var ticket = admission.Ticket ?? throw new InvalidOperationException($"Dispatch of {current} failed: {admission.Outcome}.");
-                    run = dispatch.OnSuccess(run, await ticket.Completion.WaitAsync(cancellationToken));
-                    outcome = EdgeKind.Success;
-                    break;
-                case NodeKind.Loop when current == CoderWorkflow.RefinementKey:
-                    var edge = table.SelectLoop(current, completedIterations, _ => workflow.Refinement.While(run));
-                    if (edge.Kind == EdgeKind.Iterate)
-                    {
-                        completedIterations++;
-                    }
-
-                    current = edge.Target!;
-                    continue;
-                case NodeKind.Approval:
-                    var review = CoderCatalog.ApprovalReviews.Single(description =>
-                        description.Workflow == table.Key && description.Node == current);
-                    if (!reviewer.Identities.Any(identity => identity.IsAuthenticated && identity.HasClaim("grant", node.ApprovalGrant!)))
-                    {
-                        throw new UnauthorizedAccessException($"The reviewer requires {node.ApprovalGrant}.");
-                    }
-
-                    var option = await choose(review, run.State, cancellationToken);
-                    outcome = review.DecisionFor(option) == ApprovalDecision.Approved ? EdgeKind.Approved : EdgeKind.Rejected;
-                    break;
-                case NodeKind.Step when current == CoderWorkflow.ApprovalStepKey:
-                    run = workflow.RecordApproval.Run(run);
-                    outcome = EdgeKind.Next;
-                    break;
-                case NodeKind.Step when current == CoderWorkflow.RejectionStepKey:
-                    run = workflow.RecordRejection.Run(run);
-                    outcome = EdgeKind.Next;
-                    break;
-                case NodeKind.End:
-                    return run.State;
-                default:
-                    throw new InvalidOperationException($"The AgenticCoder host has no implementation for {node.Kind}.");
-            }
-
-            current = table.FindEdge(current, outcome)?.Target
-                ?? throw new InvalidOperationException($"Missing {outcome} transition from {current}.");
+                "coder.request" => JsonSerializer.SerializeToElement(CoderWorkflow.Request(run), CoderJson.Default.CoderState),
+                "coder.deadline" => JsonSerializer.SerializeToElement(
+                    CoderWorkflow.Deadline(run).ToString("O", CultureInfo.InvariantCulture), CoderJson.Default.String),
+                "coder.apply-result" => JsonSerializer.SerializeToElement(
+                    CoderWorkflow.ApplyResult(run, arguments[1].Deserialize(CoderJson.Default.CoderState)!), CoderJson.Default.CoderRun),
+                "coder.needs-refinement" => JsonSerializer.SerializeToElement(CoderWorkflow.NeedsRefinement(run), CoderJson.Default.Boolean),
+                "coder.mark-approved" => JsonSerializer.SerializeToElement(CoderWorkflow.MarkApproved(run), CoderJson.Default.CoderRun),
+                "coder.mark-rejected" => JsonSerializer.SerializeToElement(CoderWorkflow.MarkRejected(run), CoderJson.Default.CoderRun),
+                _ => throw new InvalidOperationException($"Unknown AgenticCoder binding '{binding.Id}'."),
+            };
         }
     }
 }

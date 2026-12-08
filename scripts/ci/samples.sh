@@ -16,6 +16,7 @@ runnable_samples=(
   samples/AgenticCoder/AgenticCoder.csproj
   samples/Bifrost.RelaxedDispatch/Bifrost.RelaxedDispatch.csproj
   samples/Bifrost.ManagedWork/Bifrost.ManagedWork.csproj
+  samples/Bifrost.SleepAndSignals/Bifrost.SleepAndSignals.csproj
 )
 all_projects=(
   "${test_projects[@]}"
@@ -70,6 +71,9 @@ dotnet "$(sample_dll samples/ContentPipeline/ContentPipeline.csproj)" --reject
 
 echo "--- Running the typed AgenticCoder sample"
 dotnet "$(sample_dll samples/AgenticCoder/AgenticCoder.csproj)"
+
+echo "--- Running durable sleep, typed signals and step memoization"
+dotnet "$(sample_dll samples/Bifrost.SleepAndSignals/Bifrost.SleepAndSignals.csproj)"
 
 echo "--- Running automatic and explicit relaxed stripe sizing"
 dotnet "$(sample_dll samples/Bifrost.RelaxedDispatch/Bifrost.RelaxedDispatch.csproj)"

@@ -4,8 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using ContentPipeline.Services;
 using ContentPipeline.State;
 using ContentPipeline.Steps;
@@ -27,14 +26,14 @@ public class GenerateDraftTests
     // Assert
 
     /// <summary>
-    /// Verifies that GenerateDraft implements IWorkflowStep interface.
+    /// Verifies that GenerateDraft implements the typed job handler contract.
     /// </summary>
     [Test]
-    public async Task GenerateDraft_ImplementsIWorkflowStep()
+    public async Task GenerateDraft_ImplementsIJobHandler()
     {
         var step = new GenerateDraft(_mockLlmService, _mockTimeProvider);
 
-        await Assert.That(step).IsAssignableTo<IWorkflowStep<ContentState>>();
+        await Assert.That(step).IsAssignableTo<IJobHandler<ContentState, ContentState>>();
     }
 
     // Arrange
@@ -55,13 +54,13 @@ public class GenerateDraftTests
             WorkflowId = Guid.NewGuid(),
             Title = "Test Article",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(GenerateDraft), "GenerateDraft");
+        var context = TestAttempt.Create();
 
         _mockLlmService.GenerateDraftAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns("Generated content");
         _mockTimeProvider.GetUtcNow().Returns(DateTimeOffset.UtcNow);
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await _mockLlmService.Received(1).GenerateDraftAsync(
             Arg.Is<string>(s => s.Contains("Test Article")),
@@ -86,16 +85,16 @@ public class GenerateDraftTests
             WorkflowId = Guid.NewGuid(),
             Title = "Test Article",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(GenerateDraft), "GenerateDraft");
+        var context = TestAttempt.Create();
         var expectedDraft = "This is the generated draft content.";
 
         _mockLlmService.GenerateDraftAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(expectedDraft);
         _mockTimeProvider.GetUtcNow().Returns(DateTimeOffset.UtcNow);
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.Draft).IsEqualTo(expectedDraft);
+        await Assert.That(result.Draft).IsEqualTo(expectedDraft);
     }
 
     // Arrange
@@ -117,18 +116,18 @@ public class GenerateDraftTests
             WorkflowId = Guid.NewGuid(),
             Title = "Test Article",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(GenerateDraft), "GenerateDraft");
+        var context = TestAttempt.Create();
 
         _mockLlmService.GenerateDraftAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns("Generated content");
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.AuditEntries).HasCount().EqualTo(1);
-        await Assert.That(result.UpdatedState.AuditEntries[0].Action).IsEqualTo("Draft Generated");
-        await Assert.That(result.UpdatedState.AuditEntries[0].Actor).IsEqualTo("AI");
-        await Assert.That(result.UpdatedState.AuditEntries[0].Timestamp).IsEqualTo(timestamp);
+        await Assert.That(result.AuditEntries).HasCount().EqualTo(1);
+        await Assert.That(result.AuditEntries[0].Action).IsEqualTo("Draft Generated");
+        await Assert.That(result.AuditEntries[0].Actor).IsEqualTo("AI");
+        await Assert.That(result.AuditEntries[0].Timestamp).IsEqualTo(timestamp);
     }
 
     // Arrange
@@ -136,28 +135,4 @@ public class GenerateDraftTests
     // Act
     //
     // Assert
-
-    /// <summary>
-    /// Verifies that ExecuteAsync returns StepResult with updated state.
-    /// </summary>
-    [Test]
-    public async Task ExecuteAsync_ReturnsStepResult()
-    {
-        var step = new GenerateDraft(_mockLlmService, _mockTimeProvider);
-        var state = new ContentState
-        {
-            WorkflowId = Guid.NewGuid(),
-            Title = "Test Article",
-        };
-        var context = StepContext.Create(state.WorkflowId, nameof(GenerateDraft), "GenerateDraft");
-
-        _mockLlmService.GenerateDraftAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns("Generated content");
-        _mockTimeProvider.GetUtcNow().Returns(DateTimeOffset.UtcNow);
-
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
-
-        await Assert.That(result).IsNotNull();
-        await Assert.That(result).IsTypeOf<StepResult<ContentState>>();
-    }
 }

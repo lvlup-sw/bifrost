@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Steps;
+using Bifrost.Execution;
 using AgenticCoder.Services;
 using AgenticCoder.State;
 using AgenticCoder.Steps;
@@ -45,12 +45,12 @@ public class PlanImplementationTests
             WorkflowId = Guid.NewGuid(),
             TaskDescription = "Implement FizzBuzz",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(PlanImplementation), "Planning");
+        var context = TestAttempt.Create();
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.Plan).IsNotNull();
-        await Assert.That(result.UpdatedState.Plan).Contains("Implementation Plan");
+        await Assert.That(result.Plan).IsNotNull();
+        await Assert.That(result.Plan).Contains("Implementation Plan");
     }
 
     // Arrange
@@ -81,10 +81,10 @@ public class PlanImplementationTests
             WorkflowId = Guid.NewGuid(),
             TaskDescription = "Test task",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(PlanImplementation), "Planning");
+        var context = TestAttempt.Create();
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.Plan).IsEqualTo(expectedPlan);
+        await Assert.That(result.Plan).IsEqualTo(expectedPlan);
     }
 }

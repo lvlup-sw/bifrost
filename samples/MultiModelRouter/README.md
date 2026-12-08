@@ -26,7 +26,8 @@ After working through this sample, you will understand:
 - **The multi-armed bandit problem** and why it applies to model selection
 - **Thompson Sampling** as an algorithm that naturally balances exploration and exploitation
 - **Beta distributions** as representations of uncertainty about model performance
-- **Workflow integration** of probabilistic agent selection
+- **Workflow integration** of probabilistic agent selection through typed job handlers
+- **Memoized sub-steps** with `JobAttemptContext.RunAsync`, so a retried attempt keeps the model it already chose
 - **When to use** confidence-based fallbacks vs. trusting the selection
 
 ---
@@ -158,7 +159,6 @@ Each step has a single responsibility:
 ```csharp
 public sealed record RouterState : IWorkflowState
 {
-    // Identity
     public Guid WorkflowId { get; init; }
 
     // Input
@@ -168,16 +168,18 @@ public sealed record RouterState : IWorkflowState
     public QueryCategory Category { get; init; }
 
     // Selection result (from SelectModel)
-    public string? SelectedModel { get; init; }
+    public string SelectedModel { get; init; } = string.Empty;
     public decimal Confidence { get; init; }
 
     // Response (from GenerateResponse)
-    public string? Response { get; init; }
+    public string Response { get; init; } = string.Empty;
 
     // Feedback (for RecordFeedback)
     public UserFeedback? Feedback { get; init; }
 }
 ```
+
+`IWorkflowState` marks the record as workflow state. The repository's architecture checks hold every such record to init-only properties and immutable collections, so a handler can only return a new state.
 
 **Why these fields?**
 - `Category`: We need this to look up the right belief distribution
@@ -186,37 +188,67 @@ public sealed record RouterState : IWorkflowState
 
 ### The runnable catalog
 
-The routing pool exposes two versioned jobs. The answer handler classifies the query, selects a model, and generates its response in one dispatch. The caller submits feedback separately with the answer state and rating. The selector uses that feedback when choosing a model for the next query. [Router catalog](RouterCatalog.cs) · [Job handlers](RouterJobs.cs)
+The routing pool exposes two versioned jobs. The `answer` handler classifies the query, selects a model, and generates its response in one dispatch. The caller submits feedback separately with the answer state and rating, and the `feedback` handler updates the beliefs the selector uses for the next query. [Router catalog](RouterCatalog.cs) · [Answer handler](RouterJobs.cs) · [Feedback handler](Steps/RecordFeedback.cs)
+
+The host binds each generated job handle to its typed handler:
+
+```csharp
+var jobs = builder.Services.AddBifrost(compiled, RouterJson.Default.Options)
+    .UseLocalExecution(limits);
+jobs.For(RouterCatalog.Jobs.AnswerV1).Use<AnswerQuery>();
+jobs.For(RouterCatalog.Jobs.FeedbackV1).Use<RecordFeedback>();
+```
+
+### The Answer Handler: Three Memoized Sub-Steps
+
+The three answer steps run inside one job attempt. Each one runs through `JobAttemptContext.RunAsync`, which records its result under the tenant and the attempt's effect ID. If the attempt fails after the model was chosen and the dispatcher retries it, the retry replays the classification and the selection instead of drawing a new Thompson sample, and it replays a completed response instead of paying for a second model call.
+
+```csharp
+public async ValueTask<RouterAnswer> HandleAsync(string query, JobAttemptContext context, CancellationToken cancellationToken)
+{
+    var state = new RouterState { WorkflowId = context.InvocationId, UserQuery = query };
+    var classified = await context.RunAsync(ClassifyStepKey, RouterJson.Default.RouterState,
+        ct => this.classifier.ExecuteAsync(state, ct), cancellationToken: cancellationToken);
+    var selected = await context.RunAsync(SelectStepKey, RouterJson.Default.RouterState,
+        ct => this.select.ExecuteAsync(classified, ct), cancellationToken: cancellationToken);
+    var generated = await context.RunAsync(GenerateStepKey, RouterJson.Default.RouterState,
+        ct => this.generate.ExecuteAsync(selected, ct), cancellationToken: cancellationToken);
+    return new(generated, selected.Confidence);
+}
+```
 
 ### The Key Step: SelectModel
 
 ```csharp
-public async Task<StepResult<RouterState>> ExecuteAsync(
-    RouterState state,
-    StepContext context,
-    CancellationToken cancellationToken)
+public async ValueTask<RouterState> ExecuteAsync(RouterState state, CancellationToken cancellationToken)
 {
     // Build context for the selector
     var selectionContext = new AgentSelectionContext
     {
         WorkflowId = state.WorkflowId,
+        StepName = nameof(SelectModel),
         TaskDescription = state.UserQuery,
-        AvailableAgents = ["gpt-4", "claude-3", "local-model"],
+        AvailableAgents = AvailableModels,
     };
 
     // Thompson Sampling happens here
-    var result = await _agentSelector.SelectAgentAsync(selectionContext, cancellationToken);
-
-    // Fallback if confidence is too low
-    if (result.Value.SelectionConfidence < _confidenceThreshold)
+    var selectionResult = await _agentSelector.SelectAgentAsync(selectionContext, cancellationToken);
+    if (!selectionResult.IsSuccess)
     {
-        return state with { SelectedModel = "gpt-4", Confidence = 0m };
+        return state with { SelectedModel = FallbackModel, Confidence = 0m };
+    }
+
+    // Fall back if confidence is too low
+    var confidence = (decimal)selectionResult.Value.SelectionConfidence;
+    if (confidence < _confidenceThreshold)
+    {
+        return state with { SelectedModel = FallbackModel, Confidence = confidence };
     }
 
     return state with
     {
-        SelectedModel = result.Value.SelectedAgentId,
-        Confidence = (decimal)result.Value.SelectionConfidence,
+        SelectedModel = selectionResult.Value.SelectedAgentId,
+        Confidence = confidence,
     };
 }
 ```
@@ -288,7 +320,7 @@ The current categories are Factual, Creative, Technical, and Conversational. Add
 
 Track and visualize how confidence changes over time:
 
-1. Add a `ConfidenceHistory` collection to state (with `[Append]`)
+1. Add a `ConfidenceHistory` collection to state and append to it in `SelectModel`
 2. Record each selection's confidence
 3. Plot the convergence over queries
 
@@ -305,7 +337,7 @@ Implement a mode that forces exploration for A/B testing:
 ## Running Tests
 
 ```bash
-dotnet test samples/MultiModelRouter.Tests
+dotnet run --project samples/MultiModelRouter.Tests
 ```
 
 The tests verify:
@@ -328,6 +360,7 @@ The tests verify:
 
 ## Learn More
 
-- [Thompson Sampling Pattern](../../docs/examples/thompson-sampling.md) - Detailed algorithm documentation
+- [Thompson Sampling example](../../docs/src/content/docs/examples/thompson-sampling.md) - Detailed algorithm documentation
+- [Durable sleep, typed signals and step memoization](../Bifrost.SleepAndSignals/README.md) - Memoized sub-steps inside a workflow
 - [IAgentSelector Interface](../../src/Bifrost/Abstractions/IAgentSelector.cs) - The abstraction this sample implements
 - [Multi-Armed Bandits (Wikipedia)](https://en.wikipedia.org/wiki/Multi-armed_bandit) - Mathematical background
