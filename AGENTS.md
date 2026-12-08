@@ -39,7 +39,7 @@ src/
 ├── Bifrost.Ontology/          # Descriptor model, graph builder, object sets, action calculus
 ├── Bifrost.Ontology.Generators/  # Roslyn ANALYZERS only (AONT*)
 ├── Bifrost.Ontology.MCP/, .MCP.Hosting/, .Npgsql/, .Embeddings/
-├── Bifrost.Agents/, .Agents.Mcp/, .Infrastructure/, .Rag/, .Identity.Abstractions/, .Benchmarks/
+├── Bifrost.Agents/, .Agents.Mcp/, .Infrastructure/, .Rag/, .Benchmarks/
 └── Shared/                      # source-shared helpers
 tests/
 ├── Bifrost.*.Tests/              # one test project per product project (17), named for its subject

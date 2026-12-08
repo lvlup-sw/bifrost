@@ -46,7 +46,7 @@ public static class PgVectorServiceCollectionExtensions
         return services;
     }
 
-    // In the lambda passed to AddServiceRegistration:
+    // In BuildDataSource, before the host callback runs:
     // DR-13/R5: enable Npgsql AUTO-PREPARE so the stable, repeated
     // relate/unrelate/traversal statements are server-side-prepared
     // transparently across the pooled connections (a per-connection plan
@@ -64,31 +64,59 @@ public static class PgVectorServiceCollectionExtensions
     /// <returns>The ontology options for chaining.</returns>
     [RequiresDynamicCode("PgVectorObjectSetProvider uses JSON serialization which requires dynamic code.")]
     [RequiresUnreferencedCode("PgVectorObjectSetProvider uses JSON serialization which requires unreferenced code.")]
-    public static OntologyOptions UsePgVector(this OntologyOptions options, string connectionString)
+    public static OntologyOptions UsePgVector(this OntologyOptions options, string connectionString) =>
+        options.UsePgVector(connectionString, static (_, _) => { });
+
+    /// <summary>
+    /// Registers pgvector-backed object sets using a connection string and a callback that finishes the
+    /// <see cref="NpgsqlDataSourceBuilder"/>, as with Npgsql's <c>AddNpgsqlDataSource</c>.
+    /// </summary>
+    /// <remarks>
+    /// The builder already maps pgvector and carries the default <c>Max Auto Prepare</c> when the callback runs,
+    /// so the callback only adds what the host needs, such as <c>UsePeriodicPasswordProvider</c> for a
+    /// Microsoft Entra or managed-identity token. The data source is built on first use and disposed with the container.
+    /// </remarks>
+    /// <param name="options">The ontology options being configured.</param>
+    /// <param name="connectionString">The PostgreSQL connection string, without a password when the callback supplies one.</param>
+    /// <param name="configureDataSource">Finishes the data source builder.</param>
+    /// <returns>The ontology options for chaining.</returns>
+    [RequiresDynamicCode("PgVectorObjectSetProvider uses JSON serialization which requires dynamic code.")]
+    [RequiresUnreferencedCode("PgVectorObjectSetProvider uses JSON serialization which requires unreferenced code.")]
+    public static OntologyOptions UsePgVector(
+        this OntologyOptions options,
+        string connectionString,
+        Action<IServiceProvider, NpgsqlDataSourceBuilder> configureDataSource)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        ArgumentNullException.ThrowIfNull(configureDataSource);
 
         options.AddServiceRegistration(services =>
         {
             services.Configure<PgVectorOptions>(opts => opts.ConnectionString = connectionString);
-
-            var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString);
-            dataSourceBuilder.UseVector();
-
-            if (dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare == 0)
-            {
-                dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = DefaultMaxAutoPrepare;
-            }
-
-            services.AddSingleton(_ => dataSourceBuilder.Build());
-
+            services.AddSingleton(sp => BuildDataSource(sp, connectionString, configureDataSource));
             services.AddSingleton<PgVectorObjectSetProvider>(sp => CreateProvider(sp));
             services.AddSingleton<IObjectSetProvider>(sp => sp.GetRequiredService<PgVectorObjectSetProvider>());
             services.AddSingleton<IObjectSetWriter>(sp => sp.GetRequiredService<PgVectorObjectSetProvider>());
         });
 
         return options;
+    }
+
+    private static NpgsqlDataSource BuildDataSource(
+        IServiceProvider services,
+        string connectionString,
+        Action<IServiceProvider, NpgsqlDataSourceBuilder> configureDataSource)
+    {
+        var builder = new NpgsqlDataSourceBuilder(connectionString);
+        builder.UseVector();
+        if (builder.ConnectionStringBuilder.MaxAutoPrepare == 0)
+        {
+            builder.ConnectionStringBuilder.MaxAutoPrepare = DefaultMaxAutoPrepare;
+        }
+
+        configureDataSource(services, builder);
+        return builder.Build();
     }
 
     /// <summary>

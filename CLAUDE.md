@@ -25,7 +25,7 @@ bifrost/
 │   ├── Bifrost.Platform.Contracts/           TypeSpec sources, generated records + JSON Schema, fixture corpus
 │   ├── Bifrost.Contracts.Codegen/   the TypeSpec -> C# / schema / docs emitter
 │   ├── Bifrost.Ontology*/           descriptor model + analyzers, MCP, MCP.Hosting, Npgsql, Embeddings
-│   ├── Bifrost.Agents*, .Infrastructure, .Rag, .Identity.Abstractions, .Benchmarks
+│   ├── Bifrost.Agents*, .Infrastructure, .Rag, .Benchmarks
 │   └── Shared/                        source-shared helpers
 ├── tests/                        # every test project; one per product project, plus the cross-cutting ones
 │   ├── Bifrost.*.Tests/             17 unit and integration projects, named for the project under test
@@ -55,7 +55,6 @@ dotnet run --project tests/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj 
 
 Project-specific notes:
 
-- `Bifrost.Generators.Behavioral.Tests` runs real Wolverine + Marten hosts in Postgres containers (Podman). Run `podman container prune -f` before a full run; a few hundred stale containers make the whole suite fail with `ContainerRuntimeUnavailableException`.
 - `Bifrost.Ontology.Npgsql.Tests` DB-backed tests skip unless `BIFROST_PG_TEST_CONN` is set; everything else in that project is a generated-SQL comparison.
 - `Bifrost.Contracts.Tests` needs Node 22+ (`npx tsp compile`); CI runs it in its own Node-provisioned job.
 

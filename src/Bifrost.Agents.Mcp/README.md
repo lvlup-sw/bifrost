@@ -12,4 +12,4 @@ For a tenant-scoped connection, use `McpToolSource.ForScopedPeer`. Supply a tran
 
 Pin the input and output schemas for every import with `McpApprovedTool`. Supply deterministic validators for those schemas. The source rechecks the peer, tool schemas, and live grant before invocation. It returns structured output after validation.
 
-Create a new source when the connection's authority changes. Existing callers that trust a full peer catalog can use `ForHttpEndpoint`.
+Create a new source when the connection's authority changes. Existing callers that trust a full peer catalog can use `ForHttpEndpoint`. Pass your own `HttpClient`, for example one from `IHttpClientFactory` with an authentication handler, when the endpoint needs credentials. The source never disposes it.

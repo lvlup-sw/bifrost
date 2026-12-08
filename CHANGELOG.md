@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Durable runtime
 
 - `UseBifrostWorkflowPostgresql` and `UseBifrostDurableWorkflow` can take a data source in place of a bare connection string, so a host can sign in with a Microsoft Entra or managed-identity token that the data source refreshes (`UsePeriodicPasswordProvider`). Pass a connection string with an `Action<IServiceProvider, NpgsqlDataSourceBuilder>`, as with Npgsql's `AddNpgsqlDataSource`, to have Bifrost build the data source with its auto-prepare defaults. Or pass a `Func<IServiceProvider, NpgsqlDataSource>`, as with Wolverine's `PersistMessagesWithPostgresqlUsingDataSourceFromContainer`, to use one built elsewhere. The one data source backs Marten, the allocator, step memoization, the health check and Wolverine's inbox, outbox and queues.
+- `QuartzWakeOptions` takes `ConfigureDataSource` or `DataSourceFactory` in place of a bare connection string, so the clustered Quartz wake store and its recovery fence can sign in with a rotating password or a managed-identity token (#423).
 - Typed admission can run inside a caller-owned PostgreSQL transaction through `IPostgresRemoteJobAdmission` (#337, admission only).
 - Isolated worker launchers can return an `ExternalReference` that the supervisor stores and passes back to lookup and stop, and launches can be routed to a per-job launcher with `AddBifrostIsolatedWorkerLauncher`. The `Failed` and `Unknown` worker states document the retry and review behavior they cause.
 - The durable runtime emits traces on the `Bifrost.Durable` activity source, and the Aspire integration lists exactly the meters and activity sources the runtime emits.
@@ -45,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Local runtime
 
+- `LocalWorkflowRunner.RunAsync` and `RunJsonAsync` take a `PoolWorkClass`. Forward jobs, fork arms and child workflows dispatch in the run's class, and compensating jobs stay batch work, as on the durable runtime. The existing overloads keep dispatching as batch work (#423).
 - `AddBifrostLocalExecution` registers each dependency in `LocalPoolLimits.DependencyLimits` as a logical resource, so a dispatcher whose jobs require a dependency passes host preflight instead of failing with BF205.
 
 ### Agent beliefs and caching
@@ -53,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HybridBeliefStore` writes beliefs with an explicit one-year expiration instead of the cache's default duration. It remains exact only with one writer and is documented as an approximate single-node store (#372).
 - `AddBifrostFusionCache` opens one `IConnectionMultiplexer` per registration and shares it between the L2 cache, the backplane and the new opt-in `EnableDistributedLocker`. The `configure` delegate runs once, and its validated result is what `IOptions<BifrostFusionCacheOptions>` resolves (#373).
 - **Changed defaults (#373).** `DistributedCacheSoftTimeout` drops from 1 s to 100 ms and `DistributedCacheHardTimeout` from 5 s to 1 s. Background L2 and backplane operations, `EnableAutoRecovery` and `WaitForInitialBackplaneSubscribe` are on. `BackplaneChannelPrefix` defaults to `bifrost:{ServiceName}`. `CachingEmbeddingOptions.L2Expiration` defaults to 7 days. New options: `Protocol`, `ServiceName`, `DistributedLockTimeout`. Consumers receive a non-owning view of the shared connection, so RedisCache or the backplane closing theirs leaves the others connected. A separate `BackplaneRedisConnectionString` now gets its own shared connection, so the backplane no longer reads `RedisBackplaneOptions.Configuration`.
+- `BackplaneConnectionMultiplexerFactory` gives a separate backplane a host-built `IConnectionMultiplexer`, for an endpoint that needs token or certificate authentication. It cannot be combined with `BackplaneRedisConnectionString`, and the package never disposes what it returns (#423).
+- `UsePgVector(connectionString, Action<IServiceProvider, NpgsqlDataSourceBuilder>)` lets the ontology's pgvector data source sign in with a rotating password or a managed-identity token. The builder already maps pgvector and has the auto-prepare default when the callback runs (#423).
+- `McpToolSource.ForHttpEndpoint` takes a caller-owned `HttpClient`, such as one from `IHttpClientFactory` whose handlers add a bearer token. The endpoint rules are unchanged and the source never disposes the client (#423).
 - Caching.Fusion is tested against Redis 8, Valkey 8 and Dragonfly 2.1. The new [caching guide](docs/src/content/docs/guide/caching.md) covers the Dragonfly operator profile.
 
 ### Licensing
