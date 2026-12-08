@@ -1,7 +1,7 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import AllResultsTable from '../components/AllResultsTable.astro';
-import FairnessCost from '../components/FairnessCost.astro';
+import FairnessLead from '../components/FairnessLead.astro';
 import HeroStats from '../components/HeroStats.astro';
 import migrationReplayData from '../data/migration-replay.json';
 import type { MigrationReplayDataset } from '../lib/types';
@@ -42,7 +42,7 @@ const methodologyUrl =
     <HeroStats replay={replay} />
   </section>
 
-  <FairnessCost replay={replay} />
+  <FairnessLead replay={replay} />
   <AllResultsTable replay={replay} />
 
   <section id="method" class="panel method-panel" aria-labelledby="method-title">
