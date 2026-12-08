@@ -23,6 +23,7 @@
     <Project Path="samples/Bifrost.ManagedWork/Bifrost.ManagedWork.csproj" />
     <Project Path="samples/Bifrost.RelaxedDispatch/Bifrost.RelaxedDispatch.csproj" />
     <Project Path="samples/Bifrost.RuntimeParity/Bifrost.RuntimeParity.csproj" />
+    <Project Path="samples/Bifrost.SleepAndSignals/Bifrost.SleepAndSignals.csproj" />
     <Project Path="samples/Bifrost.Wolverine/Bifrost.Wolverine.csproj" />
     <Project Path="samples/Bifrost.PrAssurance.AppHost/PrAssurance.AppHost.csproj" />
     <Project Path="samples/Bifrost.PrAssurance/Bifrost.PrAssurance.csproj" />

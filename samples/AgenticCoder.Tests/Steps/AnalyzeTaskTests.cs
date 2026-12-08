@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Steps;
+using Bifrost.Execution;
 using AgenticCoder.Services;
 using AgenticCoder.State;
 using AgenticCoder.Steps;
@@ -40,12 +40,12 @@ public class AnalyzeTaskTests
             WorkflowId = Guid.NewGuid(),
             TaskDescription = "Implement FizzBuzz",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(AnalyzeTask), "Analyzing");
+        var context = TestAttempt.Create();
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
         await Assert.That(result).IsNotNull();
-        await Assert.That(result.UpdatedState).IsNotNull();
+        await Assert.That(result).IsNotNull();
     }
 
     // Arrange
@@ -70,9 +70,9 @@ public class AnalyzeTaskTests
             WorkflowId = Guid.NewGuid(),
             TaskDescription = "Implement a calculator",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(AnalyzeTask), "Analyzing");
+        var context = TestAttempt.Create();
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await analyzer.Received(1).AnalyzeTaskAsync("Implement a calculator", Arg.Any<CancellationToken>());
     }

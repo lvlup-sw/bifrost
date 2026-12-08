@@ -4,6 +4,12 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Contracts;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Routes;
+
 using ContentPipeline;
 using ContentPipeline.Services;
 using ContentPipeline.State;
@@ -13,24 +19,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Bifrost.Abstractions;
-using Bifrost.Execution;
-using Bifrost.Services;
-using Bifrost.Services.Compilation;
-using Bifrost.Services.Routes;
-using Bifrost.Steps;
-
-// Create initial state
-//
-// Create services
-
-// Step 1: Generate Draft
-// Step 2: AI Review Content
-// Step 3: Await Human Approval
-// Step 4: Publish Content
-// Display Audit Trail
-// Demonstrate compensation (unpublish)
-// Final audit entry from compensation
 Console.WriteLine("===========================================");
 Console.WriteLine("  Content Pipeline Sample Application");
 Console.WriteLine("===========================================");
@@ -61,20 +49,37 @@ var approvalService = new MockApprovalService(
     reviewerId: "editor-jane",
     feedback: reject ? "Content needs revision." : "Great article! Ready for publication.");
 var publishingService = new MockPublishingService();
-var bindings = new WorkerBindings(compiled.Worker, compiled.Digest);
-var draftJob = Bind(ContentCatalog.GenerateDraft, new GenerateDraft(llmService, timeProvider));
-var reviewJob = Bind(ContentCatalog.AiReview, new AiReviewContent(llmService, timeProvider));
-var approvalJob = Bind(ContentCatalog.AwaitApproval, new AwaitHumanApproval(approvalService, timeProvider));
-var publishJob = Bind(ContentCatalog.Publish, new PublishContent(publishingService, timeProvider));
-var unpublishJob = Bind(ContentCatalog.Unpublish, new UnpublishContent(publishingService, timeProvider));
 
 var builder = Host.CreateApplicationBuilder();
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.AddBifrostHostProfile(HostProfile.Development);
-builder.Services.AddBifrostLocalExecution(compiled, bindings.Build(), new Dictionary<string, LocalPoolLimits>
-{
-    [ContentCatalog.Editorial.Key] = new(16, 16, 1, TimeSpan.Zero),
-});
+builder.Services.AddSingleton(timeProvider);
+builder.Services.AddSingleton<ILlmService>(llmService);
+builder.Services.AddSingleton<IApprovalService>(approvalService);
+builder.Services.AddSingleton<IPublishingService>(publishingService);
+builder.Services.AddSingleton<IJobStartPolicy, InProcessStartsOnly>();
+builder.Services.AddScoped<GenerateDraft>();
+builder.Services.AddScoped<AiReviewContent>();
+builder.Services.AddScoped<AwaitHumanApproval>();
+builder.Services.AddScoped<PublishContent>();
+builder.Services.AddScoped<UnpublishContent>();
+
+var jobs = builder.Services.AddBifrost(compiled, ContentJson.Default.Options)
+    .UseLocalExecution(new Dictionary<string, LocalPoolLimits>
+    {
+        [ContentCatalog.Editorial.Key] = new(16, 16, 1, TimeSpan.Zero) { TerminalHistoryCapacity = 64 },
+    });
+jobs.For(ContentCatalog.Jobs.GenerateDraftV1).Use<GenerateDraft>();
+jobs.For(ContentCatalog.Jobs.AiReviewV1).Use<AiReviewContent>();
+jobs.For(ContentCatalog.Jobs.AwaitApprovalV1).Use<AwaitHumanApproval>();
+jobs.For(ContentCatalog.Jobs.PublishV1).Use<PublishContent>();
+jobs.For(ContentCatalog.Jobs.UnpublishV1).Use<UnpublishContent>();
+
+var draftJob = ContentCatalog.GenerateDraft.ToTypedJob();
+var reviewJob = ContentCatalog.AiReview.ToTypedJob();
+var approvalJob = ContentCatalog.AwaitApproval.ToTypedJob();
+var publishJob = ContentCatalog.Publish.ToTypedJob();
+var unpublishJob = ContentCatalog.Unpublish.ToTypedJob();
 
 var host = builder.Build();
 await using var hostOwner = (IAsyncDisposable)host;
@@ -173,18 +178,6 @@ finally
     await host.StopAsync();
 }
 
-TypedJob<ContentState, ContentState> Bind(Job<ContentState, ContentState> declaration, IWorkflowStep<ContentState> step)
-{
-    var job = declaration.ToTypedJob();
-    var stepName = step.GetType().Name;
-    bindings.Bind(job, declaration.HandlerKey, async (_, state, cancellationToken) =>
-    {
-        var context = StepContext.Create(state.WorkflowId, stepName, stepName);
-        return (await step.ExecuteAsync(state, context, cancellationToken)).UpdatedState;
-    });
-    return job;
-}
-
 async Task<ContentState> RunAsync(TypedJob<ContentState, ContentState> job, ContentState state)
 {
     var request = new LocalDispatchRequest<ContentState>("editorial-sample", Guid.NewGuid(),
@@ -193,4 +186,11 @@ async Task<ContentState> RunAsync(TypedJob<ContentState, ContentState> job, Cont
     var ticket = admission.Ticket
         ?? throw new InvalidOperationException($"The local dispatcher rejected {job.Key}: {admission.Outcome}.");
     return await ticket.Completion.WaitAsync(stopping);
+}
+
+/// <summary>This console starts every job in-process, so it conceals all remote starts.</summary>
+internal sealed class InProcessStartsOnly : IJobStartPolicy
+{
+    public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal principal, JobKeyV1 job, JobStartOperation operation,
+        CancellationToken cancellationToken) => ValueTask.FromResult(JobStartAccess.Concealed);
 }

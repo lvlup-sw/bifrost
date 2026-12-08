@@ -6,7 +6,7 @@
 
 using Bifrost.Abstractions;
 using Bifrost.Selection;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using MultiModelRouter.State;
 
 namespace MultiModelRouter.Steps;
@@ -27,7 +27,7 @@ namespace MultiModelRouter.Steps;
 /// This feedback loop enables the system to improve model selection over time.
 /// </para>
 /// </remarks>
-public sealed class RecordFeedback : IWorkflowStep<RouterState>
+public sealed class RecordFeedback : IJobHandler<RouterState, RouterState>
 {
     private const int SuccessThreshold = 3;
 
@@ -50,9 +50,9 @@ public sealed class RecordFeedback : IWorkflowStep<RouterState>
     // Record outcome to update Thompson Sampling beliefs
 
     /// <inheritdoc/>
-    public async Task<StepResult<RouterState>> ExecuteAsync(
+    public async ValueTask<RouterState> HandleAsync(
         RouterState state,
-        StepContext context,
+        JobAttemptContext context,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state);
@@ -60,7 +60,7 @@ public sealed class RecordFeedback : IWorkflowStep<RouterState>
 
         if (state.Feedback is null)
         {
-            return StepResult<RouterState>.FromState(state);
+            return state;
         }
 
         if (string.IsNullOrWhiteSpace(state.SelectedModel))
@@ -81,7 +81,7 @@ public sealed class RecordFeedback : IWorkflowStep<RouterState>
             outcome,
             cancellationToken);
 
-        return StepResult<RouterState>.FromState(state);
+        return state;
     }
 
     /// <summary>

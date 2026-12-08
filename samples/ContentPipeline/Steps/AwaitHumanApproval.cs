@@ -4,63 +4,34 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using ContentPipeline.Services;
 using ContentPipeline.State;
 
 namespace ContentPipeline.Steps;
 
-/// <summary>
-/// Workflow step that waits for human approval of the content.
-/// </summary>
-/// <remarks>
-/// This step represents a human-in-the-loop checkpoint. The workflow
-/// pauses until a human reviewer approves or rejects the content.
-/// The decision and reviewer identity are recorded in the audit trail.
-/// </remarks>
-public sealed class AwaitHumanApproval : IWorkflowStep<ContentState>
+/// <summary>Typed job handler that records the editor's decision and the reviewer's identity.</summary>
+public sealed class AwaitHumanApproval(IApprovalService approvalService, TimeProvider timeProvider) : IJobHandler<ContentState, ContentState>
 {
-    private readonly IApprovalService _approvalService;
-    private readonly TimeProvider _timeProvider;
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="AwaitHumanApproval"/> class.
-    /// </summary>
-    /// <param name="approvalService">The approval service.</param>
-    /// <param name="timeProvider">The time provider for timestamps.</param>
-    public AwaitHumanApproval(IApprovalService approvalService, TimeProvider timeProvider)
-    {
-        _approvalService = approvalService ?? throw new ArgumentNullException(nameof(approvalService));
-        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-    }
-
     /// <inheritdoc/>
-    public async Task<StepResult<ContentState>> ExecuteAsync(
-        ContentState state,
-        StepContext context,
-        CancellationToken cancellationToken)
+    public async ValueTask<ContentState> HandleAsync(ContentState state, JobAttemptContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(context);
 
-        var decision = await _approvalService.GetApprovalAsync(state.WorkflowId, cancellationToken);
-
-        var timestamp = _timeProvider.GetUtcNow();
+        var decision = await approvalService.GetApprovalAsync(state.WorkflowId, cancellationToken);
         var auditEntry = new AuditEntry(
-            Timestamp: timestamp,
+            Timestamp: timeProvider.GetUtcNow(),
             Action: "Human Approval Received",
             Actor: decision.ReviewerId,
             Details: decision.Approved
                 ? "Content approved for publication"
                 : $"Content rejected. Feedback: {decision.Feedback}");
 
-        var updatedState = state with
+        return state with
         {
             HumanDecision = decision,
             AuditEntries = [.. state.AuditEntries, auditEntry],
         };
-
-        return StepResult<ContentState>.FromState(updatedState);
     }
 }

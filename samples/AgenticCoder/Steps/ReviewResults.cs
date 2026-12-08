@@ -4,8 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using AgenticCoder.State;
 
 namespace AgenticCoder.Steps;
@@ -18,20 +17,20 @@ namespace AgenticCoder.Steps;
 /// The loop condition will check the test results to determine
 /// whether to continue iterating or proceed to human approval.
 /// </remarks>
-public sealed class ReviewResults : IWorkflowStep<CoderState>
+public sealed class ReviewResults : IJobHandler<CoderState, CoderState>
 {
     // This step serves as a checkpoint in the refinement loop.
     // The actual loop control is handled by the workflow's RepeatUntil condition.
     // Here we could add logging, metrics, or additional analysis.
 
     /// <inheritdoc/>
-    public Task<StepResult<CoderState>> ExecuteAsync(
+    public ValueTask<CoderState> HandleAsync(
         CoderState state,
-        StepContext context,
+        JobAttemptContext context,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state, nameof(state));
 
-        return Task.FromResult(StepResult<CoderState>.FromState(state));
+        return ValueTask.FromResult(state);
     }
 }

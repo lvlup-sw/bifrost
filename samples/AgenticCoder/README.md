@@ -29,7 +29,10 @@ This is iterative refinement with test-driven feedback—exactly what AgenticCod
 After working through this sample, you will understand:
 
 - **Bounded refinement loops** with condition-based termination
-- **The `[Append]` attribute** for accumulating history across iterations
+- **Immutable state that accumulates history** across iterations
+- **Typed job handlers** (`IJobHandler<TRequest, TResult>`) bound to generated job handles
+- **Memoized sub-steps** with `JobAttemptContext.RunAsync`, so a retried attempt does not repeat a model call
+- **The in-process `LocalWorkflowRunner`**, which runs the compiled workflow, its loop and its approval gate
 - **Why loops need bounds** (max iterations as a safety mechanism)
 - **Human checkpoints** for final approval before completion
 - **State design** that supports iterative refinement
@@ -69,26 +72,28 @@ Loop forever until tests pass:
 
 The refinement node sets `MaxIterations` to three. Its guard checks the latest test results before each attempt. Success or exhaustion transfers control to human review.
 
-### The [Append] Attribute: Why Accumulate History?
+### Accumulating History in Immutable State
 
-Consider two approaches to tracking attempts:
+Workflow state is an immutable record, and every handler returns a new state instead of changing its input. Consider two ways to track attempts:
 
-**Replace (default)**:
+**Replace**:
 ```csharp
-public CodeAttempt? LatestAttempt { get; init; }  // Only keeps last
+public CodeAttempt? LatestAttempt { get; init; }  // Only keeps the last attempt
 ```
 
-**Append**:
+**Accumulate**:
 ```csharp
-[Append]
-public IReadOnlyList<CodeAttempt> Attempts { get; init; } = [];  // Keeps all
+public IReadOnlyList<CodeAttempt> Attempts { get; init; } = [];
+
+// In the handler:
+return state with { Attempts = [.. state.Attempts, attempt] };
 ```
 
-Why append?
+Why accumulate?
 
 1. **Debugging**: See what was tried before the solution
 2. **Audit trail**: Compliance requires knowing the AI's journey
-3. **Feedback loop**: Next attempt can see what failed
+3. **Feedback loop**: The next attempt can see what failed
 4. **Learning**: Patterns emerge across many workflows
 
 ### Human Checkpoints: Trust but Verify
@@ -103,7 +108,7 @@ After the refinement loop, the reviewer sees the prompt and the two choices decl
 |----------|-------------------|-------------|-----------|
 | **Refinement guard** | Condition-based exit | Fixed iteration count | More flexible but needs good condition |
 | **maxIterations: 3** | Typical AI improvement plateaus | 5, 10, unlimited | More attempts = more cost, diminishing returns |
-| **[Append] on Attempts** | Need full history | Replace with latest | Memory usage, but essential for audit |
+| **Accumulate attempts in state** | Need full history | Replace with latest | Memory usage, but essential for audit |
 | **Human checkpoint after loop** | Quality gate before completion | Auto-complete | Slower, but safer for production code |
 
 ### When to Use This Pattern
@@ -126,7 +131,7 @@ After the refinement loop, the reviewer sees the prompt and the two choices decl
 |--------------|---------|------------------|
 | **No max iterations** | Infinite loops burn budget | Always set `maxIterations` |
 | **Retry without feedback** | Same mistakes repeated | Feed test failures to next attempt |
-| **Replace instead of Append** | Lose audit trail | Use `[Append]` for history |
+| **Replace instead of accumulate** | Lose audit trail | Append with `[.. state.Attempts, attempt]` |
 | **Skip human checkpoint** | Unsafe auto-deployment | Always require approval for production |
 | **Too many iterations** | Diminishing returns after ~3 | Escalate to human sooner |
 
@@ -164,40 +169,38 @@ After the refinement loop, the reviewer sees the prompt and the two choices decl
 ### State: What We Track
 
 ```csharp
-[WorkflowState]
 public sealed record CoderState : IWorkflowState
 {
-    // Identity
     public Guid WorkflowId { get; init; }
 
-    // Input
     public string TaskDescription { get; init; } = string.Empty;
 
     // Planning output (set once)
     public string? Plan { get; init; }
 
-    // Iteration history (accumulates with [Append])
-    [Append]
+    // Iteration history (each attempt is appended, never replaced)
     public IReadOnlyList<CodeAttempt> Attempts { get; init; } = [];
 
     // Latest test results (replaced each iteration)
     public TestResults? LatestTestResults { get; init; }
 
-    // Loop counter
     public int AttemptCount { get; init; }
 
-    // Human approval flag
     public bool HumanApproved { get; init; }
 }
 ```
 
+`IWorkflowState` marks the record as workflow state. The repository's architecture checks hold every such record to init-only properties and immutable collections, so a handler can only return a new state.
+
 **Why this design?**
 
 - `Plan`: Set once by `PlanImplementation`, never changes
-- `Attempts`: Accumulates via `[Append]`—each iteration adds, never replaces
-- `LatestTestResults`: Replaced each iteration—we only need the most recent
-- `AttemptCount`: Simple counter for logging and max iteration tracking
+- `Attempts`: Each iteration appends one attempt, so the full history survives
+- `LatestTestResults`: Replaced each iteration, because only the most recent matters to the loop guard
+- `AttemptCount`: Simple counter for logging
 - `HumanApproved`: Set on the approved path after human review
+
+The workflow itself carries a `CoderRun(CoderState State, DateTimeOffset Deadline)`, which adds the admission deadline the dispatch nodes read.
 
 ### The CodeAttempt Record
 
@@ -215,44 +218,72 @@ public sealed record CodeAttempt(
 
 ### The workflow definition
 
-The catalog declares six versioned Bifrost jobs. The workflow references those jobs for analysis, planning, code generation, testing, review, and completion. Each refinement attempt includes the results review, even when the tests pass. The human checkpoint follows either a successful attempt or the third failed attempt. [Catalog](CoderCatalog.cs) · [Workflow and approval options](CoderWorkflow.cs)
-
-### The Key Step: GenerateCode
+The catalog declares six versioned jobs on the `coding` pool. The workflow route references those jobs for analysis, planning, code generation, testing, review, and completion. Each refinement attempt includes the results review, even when the tests pass. The human checkpoint follows either a successful attempt or the third failed attempt. [Catalog](CoderCatalog.cs) · [Workflow and approval options](CoderWorkflow.cs)
 
 ```csharp
-public async Task<StepResult<CoderState>> ExecuteAsync(
+public override void Define(WorkflowRoute<CoderRun> flow)
+{
+    flow.StartWith(Analyze).Then(Plan).Then(Refinement);
+    flow.From(Refinement).Iterate(Generate).ExitTo(HumanReview);
+    flow.From(Generate).Then(Test).Then(Review).Then(Refinement);
+    flow.From(HumanReview).IfRejectedOrTimedOut(RecordRejection).Then(RecordApproval);
+    flow.From(RecordApproval).Then(Complete);
+    flow.From(RecordRejection).Then(Complete);
+    flow.From(Complete).FinishWith(Done);
+}
+```
+
+`Refinement` is a `Loop<CoderRun>` whose `While` guard checks the latest test results and whose `MaxIterations` is three. The source generator compiles the route at build time, so a dangling edge or an unbounded loop fails the build.
+
+### The Key Handler: GenerateCode
+
+Each job has a typed handler that implements `IJobHandler<CoderState, CoderState>`. The model call runs as a memoized sub-step: if the attempt fails after the call returns and the dispatcher retries it, the retry reads the recorded `CodeAttempt` instead of calling the model again. [Handler](Steps/GenerateCode.cs)
+
+```csharp
+public async ValueTask<CoderState> HandleAsync(
     CoderState state,
-    StepContext context,
+    JobAttemptContext context,
     CancellationToken cancellationToken)
 {
-    // Build context from previous attempts (if any)
-    var feedback = state.Attempts.Count > 0
-        ? $"Previous attempt failed: {string.Join(", ", state.LatestTestResults?.Failures ?? [])}"
+    var previousAttempt = state.Attempts.Count > 0 ? state.Attempts[^1].Code : null;
+    var feedback = state.LatestTestResults is { Passed: false }
+        ? string.Join("\n", state.LatestTestResults.Failures)
         : null;
 
-    // Generate code with context
-    var generatedCode = await _codeGenerator.GenerateAsync(
-        state.TaskDescription,
-        state.Plan!,
-        feedback,  // This is the key: feed failure info to next attempt
-        cancellationToken);
+    var attempt = await context.RunAsync(
+        GenerateStepKey,
+        CoderJson.Default.CodeAttempt,
+        async ct =>
+        {
+            var (code, reasoning) = await _generator.GenerateCodeAsync(
+                state.TaskDescription, state.Plan ?? string.Empty, previousAttempt, feedback, ct);
+            return new CodeAttempt(code, reasoning, DateTimeOffset.UtcNow);
+        },
+        cancellationToken: cancellationToken);
 
-    // Create attempt record
-    var attempt = new CodeAttempt(
-        Code: generatedCode.Code,
-        Reasoning: generatedCode.Reasoning,
-        Timestamp: _timeProvider.GetUtcNow());
-
-    // Return state with new attempt appended
     return state with
     {
-        Attempts = [attempt],  // [Append] attribute adds this to existing list
+        Attempts = [.. state.Attempts, attempt],
         AttemptCount = state.AttemptCount + 1,
     };
 }
 ```
 
-**The feedback loop**: Notice how `state.LatestTestResults?.Failures` from the previous iteration becomes input to the next `GenerateAsync` call. This is what makes it iterative refinement rather than random retry.
+**The feedback loop**: The failures in `state.LatestTestResults` from the previous iteration become input to the next `GenerateCodeAsync` call. This is what makes it iterative refinement rather than random retry.
+
+### Hosting the Handlers and Running the Workflow
+
+The host binds each generated job handle to its handler. Bifrost resolves the handler from a new DI scope for every attempt. [Registrations](CoderJobs.cs)
+
+```csharp
+var jobs = services.AddBifrost(CoderCatalog.CompiledService, CoderJson.Default.Options)
+    .UseLocalExecution(limits);
+jobs.For(CoderCatalog.Jobs.AnalyzeV1).Use<AnalyzeTask>();
+jobs.For(CoderCatalog.Jobs.GenerateV1).Use<GenerateCode>();
+// ...one binding per job
+```
+
+`LocalWorkflowRunner` then runs the compiled workflow on the local dispatcher. It evaluates the loop guard, dispatches each job, and calls the approval handler at the human checkpoint. The sample's approval handler checks the reviewer's `coder.review` grant and maps the chosen option to approved or rejected. The runner exchanges state as JSON, so the session adapts the workflow's named `[Binding]` methods through `IContinuationBindings`. [Session](CoderSession.cs)
 
 ---
 
@@ -262,7 +293,7 @@ public async Task<StepResult<CoderState>> ExecuteAsync(
 >
 > A retry says "try again." Iterative refinement says "try again, and here's exactly what went wrong last time."
 >
-> The `[Append]` attribute on `Attempts` isn't just for logging—it's the memory that enables learning across iterations. Each attempt can see the full history of what's been tried.
+> The accumulated `Attempts` list isn't just for logging—it's the memory that enables learning across iterations. Each attempt can see the full history of what's been tried.
 
 ---
 
@@ -309,7 +340,7 @@ When a human rejects the code, go back to the refinement loop:
 ## Running Tests
 
 ```bash
-dotnet test samples/AgenticCoder.Tests
+dotnet run --project samples/AgenticCoder.Tests
 ```
 
 The tests verify:
@@ -317,15 +348,15 @@ The tests verify:
 - Plan generation
 - Code generation with feedback incorporation
 - Test execution and result capture
-- Loop termination on success
-- Loop termination on max iterations
+- Loop termination on success and on the three-attempt limit, run through `LocalWorkflowRunner`
+- Exactly one human review per run, and rejection of a reviewer without the `coder.review` grant
 
 ---
 
 ## Key Takeaways
 
 1. **Iterative refinement requires feeding failure information forward**—not just "try again"
-2. **`[Append]` creates audit trails**—every attempt is preserved, not replaced
+2. **Accumulated state creates audit trails**—every attempt is preserved, not replaced
 3. **maxIterations is a circuit breaker**—prevents infinite loops and budget overruns
 4. **Human checkpoints before deployment**—AI code should never auto-deploy
 5. **ReviewResults is a checkpoint, not a decision maker**—the loop condition handles termination
@@ -334,6 +365,5 @@ The tests verify:
 
 ## Learn More
 
-- [Iterative Refinement Pattern](../../docs/examples/iterative-refinement.md) - Detailed pattern documentation
-- [Approval Flow Pattern](../../docs/examples/approval-flow.md) - Human-in-the-loop patterns
-- [WorkflowState Attributes](../../docs/learn/index.md) - `[Append]`, `[Snapshot]`, and other reducers
+- [Workflow routes guide](../../docs/src/content/docs/guide/workflow-routes.md) - Routes, loops, approval gates and typed job handlers
+- [Durable sleep, typed signals and step memoization](../Bifrost.SleepAndSignals/README.md) - Long waits and memoized sub-steps

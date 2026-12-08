@@ -4,7 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Steps;
 using MultiModelRouter.State;
 using MultiModelRouter.Steps;
 
@@ -34,11 +33,10 @@ public class ClassifyQueryTests
             WorkflowId = Guid.NewGuid(),
             UserQuery = "What is the capital of France?",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(ClassifyQuery), "Classify");
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.ExecuteAsync(state, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Factual);
+        await Assert.That(result.Category).IsEqualTo(QueryCategory.Factual);
     }
 
     // Arrange
@@ -59,11 +57,10 @@ public class ClassifyQueryTests
             WorkflowId = Guid.NewGuid(),
             UserQuery = "Write a poem about the ocean",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(ClassifyQuery), "Classify");
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.ExecuteAsync(state, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Creative);
+        await Assert.That(result.Category).IsEqualTo(QueryCategory.Creative);
     }
 
     // Arrange
@@ -84,11 +81,10 @@ public class ClassifyQueryTests
             WorkflowId = Guid.NewGuid(),
             UserQuery = "Explain how to implement a binary search algorithm",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(ClassifyQuery), "Classify");
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.ExecuteAsync(state, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Technical);
+        await Assert.That(result.Category).IsEqualTo(QueryCategory.Technical);
     }
 
     // Arrange
@@ -109,11 +105,10 @@ public class ClassifyQueryTests
             WorkflowId = Guid.NewGuid(),
             UserQuery = "How are you doing today?",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(ClassifyQuery), "Classify");
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.ExecuteAsync(state, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Conversational);
+        await Assert.That(result.Category).IsEqualTo(QueryCategory.Conversational);
     }
 
     // Arrange
@@ -135,11 +130,10 @@ public class ClassifyQueryTests
             WorkflowId = workflowId,
             UserQuery = "What is the capital of France?",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(ClassifyQuery), "Classify");
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.ExecuteAsync(state, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.WorkflowId).IsEqualTo(workflowId);
-        await Assert.That(result.UpdatedState.UserQuery).IsEqualTo("What is the capital of France?");
+        await Assert.That(result.WorkflowId).IsEqualTo(workflowId);
+        await Assert.That(result.UserQuery).IsEqualTo("What is the capital of France?");
     }
 }

@@ -4,8 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
 using MultiModelRouter.Services;
 using MultiModelRouter.State;
 
@@ -20,7 +18,7 @@ namespace MultiModelRouter.Steps;
 /// for the user query using the model selected by Thompson Sampling.
 /// </para>
 /// </remarks>
-public sealed class GenerateResponse : IWorkflowStep<RouterState>
+public sealed class GenerateResponse
 {
     private readonly IModelProvider _modelProvider;
 
@@ -34,14 +32,10 @@ public sealed class GenerateResponse : IWorkflowStep<RouterState>
         _modelProvider = modelProvider;
     }
 
-    /// <inheritdoc/>
-    public async Task<StepResult<RouterState>> ExecuteAsync(
-        RouterState state,
-        StepContext context,
-        CancellationToken cancellationToken)
+    /// <summary>Runs the sub-step and returns the updated state.</summary>
+    public async ValueTask<RouterState> ExecuteAsync(RouterState state, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state);
-        ArgumentNullException.ThrowIfNull(context);
 
         if (string.IsNullOrWhiteSpace(state.SelectedModel))
         {
@@ -64,6 +58,6 @@ public sealed class GenerateResponse : IWorkflowStep<RouterState>
             Confidence = response.Confidence,
         };
 
-        return StepResult<RouterState>.FromState(updatedState);
+        return updatedState;
     }
 }

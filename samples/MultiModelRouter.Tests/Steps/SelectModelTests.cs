@@ -7,7 +7,6 @@
 using Bifrost.Abstractions;
 using Bifrost.Primitives;
 using Bifrost.Selection;
-using Bifrost.Steps;
 using MultiModelRouter.State;
 using MultiModelRouter.Steps;
 using NSubstitute;
@@ -49,11 +48,10 @@ public class SelectModelTests
             UserQuery = "What is AI?",
             Category = QueryCategory.Factual,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(SelectModel), "Select");
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.ExecuteAsync(state, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.SelectedModel).IsEqualTo("gpt-4");
+        await Assert.That(result.SelectedModel).IsEqualTo("gpt-4");
     }
 
     // Arrange
@@ -85,11 +83,10 @@ public class SelectModelTests
             UserQuery = "Write a story",
             Category = QueryCategory.Creative,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(SelectModel), "Select");
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.ExecuteAsync(state, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.Confidence).IsEqualTo(0.85m);
+        await Assert.That(result.Confidence).IsEqualTo(0.85m);
     }
 
     // Arrange
@@ -123,11 +120,10 @@ public class SelectModelTests
             UserQuery = "Complex question",
             Category = QueryCategory.Technical,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(SelectModel), "Select");
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.ExecuteAsync(state, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.SelectedModel).IsEqualTo(SelectModel.FallbackModel);
+        await Assert.That(result.SelectedModel).IsEqualTo(SelectModel.FallbackModel);
     }
 
     // Arrange
@@ -160,13 +156,12 @@ public class SelectModelTests
             UserQuery = "Test query",
             Category = QueryCategory.Technical,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(SelectModel), "Select");
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.ExecuteAsync(state, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.WorkflowId).IsEqualTo(workflowId);
-        await Assert.That(result.UpdatedState.UserQuery).IsEqualTo("Test query");
-        await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Technical);
+        await Assert.That(result.WorkflowId).IsEqualTo(workflowId);
+        await Assert.That(result.UserQuery).IsEqualTo("Test query");
+        await Assert.That(result.Category).IsEqualTo(QueryCategory.Technical);
     }
 }
 

@@ -4,8 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using ContentPipeline.Services;
 using ContentPipeline.State;
 using ContentPipeline.Steps;
@@ -27,14 +26,14 @@ public class UnpublishContentTests
     // Assert
 
     /// <summary>
-    /// Verifies that UnpublishContent implements IWorkflowStep interface.
+    /// Verifies that UnpublishContent implements the typed job handler contract.
     /// </summary>
     [Test]
-    public async Task UnpublishContent_ImplementsIWorkflowStep()
+    public async Task UnpublishContent_ImplementsIJobHandler()
     {
         var step = new UnpublishContent(_mockPublishingService, _mockTimeProvider);
 
-        await Assert.That(step).IsAssignableTo<IWorkflowStep<ContentState>>();
+        await Assert.That(step).IsAssignableTo<IJobHandler<ContentState, ContentState>>();
     }
 
     // Arrange
@@ -59,13 +58,13 @@ public class UnpublishContentTests
             PublishedUrl = publishedUrl,
             PublishedAt = timestamp.AddMinutes(-10),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(UnpublishContent), "UnpublishContent");
+        var context = TestAttempt.Create();
 
         _mockPublishingService.UnpublishAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(true);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await _mockPublishingService.Received(1).UnpublishAsync(publishedUrl, Arg.Any<CancellationToken>());
     }
@@ -91,16 +90,16 @@ public class UnpublishContentTests
             PublishedUrl = "https://example.com/article",
             PublishedAt = timestamp.AddMinutes(-10),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(UnpublishContent), "UnpublishContent");
+        var context = TestAttempt.Create();
 
         _mockPublishingService.UnpublishAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(true);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.PublishedUrl).IsNull();
-        await Assert.That(result.UpdatedState.PublishedAt).IsNull();
+        await Assert.That(result.PublishedUrl).IsNull();
+        await Assert.That(result.PublishedAt).IsNull();
     }
 
     // Arrange
@@ -124,17 +123,17 @@ public class UnpublishContentTests
             PublishedUrl = "https://example.com/article",
             PublishedAt = timestamp.AddMinutes(-10),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(UnpublishContent), "UnpublishContent");
+        var context = TestAttempt.Create();
 
         _mockPublishingService.UnpublishAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(true);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.AuditEntries).HasCount().EqualTo(1);
-        await Assert.That(result.UpdatedState.AuditEntries[0].Action).IsEqualTo("Content Unpublished (Compensation)");
-        await Assert.That(result.UpdatedState.AuditEntries[0].Actor).IsEqualTo("System");
+        await Assert.That(result.AuditEntries).HasCount().EqualTo(1);
+        await Assert.That(result.AuditEntries[0].Action).IsEqualTo("Content Unpublished (Compensation)");
+        await Assert.That(result.AuditEntries[0].Actor).IsEqualTo("System");
     }
 
     // Arrange
@@ -158,16 +157,16 @@ public class UnpublishContentTests
             PublishedUrl = null,
             PublishedAt = null,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(UnpublishContent), "UnpublishContent");
+        var context = TestAttempt.Create();
 
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
         await _mockPublishingService.DidNotReceive().UnpublishAsync(
             Arg.Any<string>(),
             Arg.Any<CancellationToken>());
-        await Assert.That(result.UpdatedState.AuditEntries).HasCount().EqualTo(0);
+        await Assert.That(result.AuditEntries).HasCount().EqualTo(0);
     }
 
     // Arrange
@@ -193,16 +192,16 @@ public class UnpublishContentTests
             PublishedUrl = publishedUrl,
             PublishedAt = publishedAt,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(UnpublishContent), "UnpublishContent");
+        var context = TestAttempt.Create();
 
         _mockPublishingService.UnpublishAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(false);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.PublishedUrl).IsEqualTo(publishedUrl);
-        await Assert.That(result.UpdatedState.PublishedAt).IsEqualTo(publishedAt);
+        await Assert.That(result.PublishedUrl).IsEqualTo(publishedUrl);
+        await Assert.That(result.PublishedAt).IsEqualTo(publishedAt);
     }
 
     // Arrange
@@ -227,17 +226,17 @@ public class UnpublishContentTests
             PublishedUrl = publishedUrl,
             PublishedAt = timestamp.AddMinutes(-10),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(UnpublishContent), "UnpublishContent");
+        var context = TestAttempt.Create();
 
         _mockPublishingService.UnpublishAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(false);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.AuditEntries).HasCount().EqualTo(1);
-        await Assert.That(result.UpdatedState.AuditEntries[0].Action).IsEqualTo("Content Unpublish Failed (Compensation)");
-        await Assert.That(result.UpdatedState.AuditEntries[0].Actor).IsEqualTo("System");
-        await Assert.That(result.UpdatedState.AuditEntries[0].Details).Contains(publishedUrl);
+        await Assert.That(result.AuditEntries).HasCount().EqualTo(1);
+        await Assert.That(result.AuditEntries[0].Action).IsEqualTo("Content Unpublish Failed (Compensation)");
+        await Assert.That(result.AuditEntries[0].Actor).IsEqualTo("System");
+        await Assert.That(result.AuditEntries[0].Details).Contains(publishedUrl);
     }
 }

@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Steps;
+using Bifrost.Execution;
 using AgenticCoder.State;
 using AgenticCoder.Steps;
 
@@ -36,12 +36,12 @@ public class CompleteTests
             HumanApproved = true,
             AttemptCount = 2,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(Complete), "Completing");
+        var context = TestAttempt.Create();
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState).IsNotNull();
-        await Assert.That(result.UpdatedState.TaskDescription).IsEqualTo("Test task");
-        await Assert.That(result.UpdatedState.HumanApproved).IsTrue();
+        await Assert.That(result).IsNotNull();
+        await Assert.That(result.TaskDescription).IsEqualTo("Test task");
+        await Assert.That(result.HumanApproved).IsTrue();
     }
 }

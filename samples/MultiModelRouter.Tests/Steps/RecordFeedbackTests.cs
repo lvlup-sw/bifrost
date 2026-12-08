@@ -7,7 +7,7 @@
 using Bifrost.Abstractions;
 using Bifrost.Primitives;
 using Bifrost.Selection;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using MultiModelRouter.State;
 using MultiModelRouter.Steps;
 using NSubstitute;
@@ -51,9 +51,9 @@ public class RecordFeedbackTests
             Confidence = 0.9m,
             Feedback = new UserFeedback(5, "Great answer!", DateTimeOffset.UtcNow),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
+        var context = TestAttempt.Create();
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await agentSelector.Received(1).RecordOutcomeAsync(
             "gpt-4",
@@ -93,9 +93,9 @@ public class RecordFeedbackTests
             Confidence = 0.3m,
             Feedback = new UserFeedback(1, "Terrible answer!", DateTimeOffset.UtcNow),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
+        var context = TestAttempt.Create();
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await agentSelector.Received(1).RecordOutcomeAsync(
             "local-model",
@@ -135,9 +135,9 @@ public class RecordFeedbackTests
             Confidence = 0.7m,
             Feedback = new UserFeedback(3, null, DateTimeOffset.UtcNow),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
+        var context = TestAttempt.Create();
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await agentSelector.Received(1).RecordOutcomeAsync(
             "claude-3",
@@ -171,16 +171,16 @@ public class RecordFeedbackTests
             Response = "Response",
             Feedback = null,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
+        var context = TestAttempt.Create();
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
         await agentSelector.DidNotReceive().RecordOutcomeAsync(
             Arg.Any<string>(),
             Arg.Any<string>(),
             Arg.Any<AgentOutcome>(),
             Arg.Any<CancellationToken>());
-        await Assert.That(result.UpdatedState).IsEqualTo(state);
+        await Assert.That(result).IsEqualTo(state);
     }
 
     // Arrange
@@ -216,17 +216,17 @@ public class RecordFeedbackTests
             Confidence = 0.85m,
             Feedback = feedback,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
+        var context = TestAttempt.Create();
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.WorkflowId).IsEqualTo(workflowId);
-        await Assert.That(result.UpdatedState.UserQuery).IsEqualTo("Test query");
-        await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Factual);
-        await Assert.That(result.UpdatedState.SelectedModel).IsEqualTo("gpt-4");
-        await Assert.That(result.UpdatedState.Response).IsEqualTo("Test response");
-        await Assert.That(result.UpdatedState.Confidence).IsEqualTo(0.85m);
-        await Assert.That(result.UpdatedState.Feedback).IsEqualTo(feedback);
+        await Assert.That(result.WorkflowId).IsEqualTo(workflowId);
+        await Assert.That(result.UserQuery).IsEqualTo("Test query");
+        await Assert.That(result.Category).IsEqualTo(QueryCategory.Factual);
+        await Assert.That(result.SelectedModel).IsEqualTo("gpt-4");
+        await Assert.That(result.Response).IsEqualTo("Test response");
+        await Assert.That(result.Confidence).IsEqualTo(0.85m);
+        await Assert.That(result.Feedback).IsEqualTo(feedback);
     }
 
     // Arrange
@@ -260,9 +260,9 @@ public class RecordFeedbackTests
             Confidence = 0.9m,
             Feedback = new UserFeedback(5, "Great!", DateTimeOffset.UtcNow),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
+        var context = TestAttempt.Create();
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await agentSelector.Received(1).RecordOutcomeAsync(
             "gpt-4",
@@ -302,9 +302,9 @@ public class RecordFeedbackTests
             Confidence = 0.8m,
             Feedback = new UserFeedback(4, "Nice!", DateTimeOffset.UtcNow),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
+        var context = TestAttempt.Create();
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await agentSelector.Received(1).RecordOutcomeAsync(
             "claude-3",
@@ -344,9 +344,9 @@ public class RecordFeedbackTests
             Confidence = 0.9m,
             Feedback = new UserFeedback(5, "Perfect!", DateTimeOffset.UtcNow),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
+        var context = TestAttempt.Create();
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await agentSelector.Received(1).RecordOutcomeAsync(
             "gpt-4",
@@ -386,9 +386,9 @@ public class RecordFeedbackTests
             Confidence = 0.7m,
             Feedback = new UserFeedback(4, "Friendly!", DateTimeOffset.UtcNow),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
+        var context = TestAttempt.Create();
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await agentSelector.Received(1).RecordOutcomeAsync(
             "local-model",

@@ -4,8 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using ContentPipeline.Services;
 using ContentPipeline.State;
 using ContentPipeline.Steps;
@@ -27,14 +26,14 @@ public class AiReviewContentTests
     // Assert
 
     /// <summary>
-    /// Verifies that AiReviewContent implements IWorkflowStep interface.
+    /// Verifies that AiReviewContent implements the typed job handler contract.
     /// </summary>
     [Test]
-    public async Task AiReviewContent_ImplementsIWorkflowStep()
+    public async Task AiReviewContent_ImplementsIJobHandler()
     {
         var step = new AiReviewContent(_mockLlmService, _mockTimeProvider);
 
-        await Assert.That(step).IsAssignableTo<IWorkflowStep<ContentState>>();
+        await Assert.That(step).IsAssignableTo<IJobHandler<ContentState, ContentState>>();
     }
 
     // Arrange
@@ -56,13 +55,13 @@ public class AiReviewContentTests
             Title = "Test Article",
             Draft = "This is the draft content to review.",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(AiReviewContent), "AiReviewContent");
+        var context = TestAttempt.Create();
 
         _mockLlmService.ReviewContentAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(("Good content", 0.85m));
         _mockTimeProvider.GetUtcNow().Returns(DateTimeOffset.UtcNow);
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await _mockLlmService.Received(1).ReviewContentAsync(
             Arg.Is<string>(s => s == state.Draft),
@@ -88,7 +87,7 @@ public class AiReviewContentTests
             Title = "Test Article",
             Draft = "This is the draft content.",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(AiReviewContent), "AiReviewContent");
+        var context = TestAttempt.Create();
         var expectedFeedback = "Excellent article with comprehensive coverage.";
         var expectedScore = 0.92m;
 
@@ -96,10 +95,10 @@ public class AiReviewContentTests
             .Returns((expectedFeedback, expectedScore));
         _mockTimeProvider.GetUtcNow().Returns(DateTimeOffset.UtcNow);
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.AiReviewFeedback).IsEqualTo(expectedFeedback);
-        await Assert.That(result.UpdatedState.AiQualityScore).IsEqualTo(expectedScore);
+        await Assert.That(result.AiReviewFeedback).IsEqualTo(expectedFeedback);
+        await Assert.That(result.AiQualityScore).IsEqualTo(expectedScore);
     }
 
     // Arrange
@@ -122,16 +121,16 @@ public class AiReviewContentTests
             Title = "Test Article",
             Draft = "Content to review",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(AiReviewContent), "AiReviewContent");
+        var context = TestAttempt.Create();
 
         _mockLlmService.ReviewContentAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(("Feedback", 0.85m));
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.AuditEntries).HasCount().EqualTo(1);
-        await Assert.That(result.UpdatedState.AuditEntries[0].Action).IsEqualTo("AI Review Completed");
-        await Assert.That(result.UpdatedState.AuditEntries[0].Actor).IsEqualTo("AI");
+        await Assert.That(result.AuditEntries).HasCount().EqualTo(1);
+        await Assert.That(result.AuditEntries[0].Action).IsEqualTo("AI Review Completed");
+        await Assert.That(result.AuditEntries[0].Actor).IsEqualTo("AI");
     }
 }

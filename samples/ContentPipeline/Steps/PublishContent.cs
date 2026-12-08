@@ -4,72 +4,39 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using ContentPipeline.Services;
 using ContentPipeline.State;
 
 namespace ContentPipeline.Steps;
 
-/// <summary>
-/// Workflow step that publishes approved content.
-/// </summary>
-/// <remarks>
-/// This step publishes the content to the target platform. It only
-/// executes if the human approval decision was positive. The published
-/// URL and timestamp are recorded in the workflow state.
-/// </remarks>
-public sealed class PublishContent : IWorkflowStep<ContentState>
+/// <summary>Typed job handler that publishes approved content and leaves rejected content untouched.</summary>
+public sealed class PublishContent(IPublishingService publishingService, TimeProvider timeProvider) : IJobHandler<ContentState, ContentState>
 {
-    private readonly IPublishingService _publishingService;
-    private readonly TimeProvider _timeProvider;
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="PublishContent"/> class.
-    /// </summary>
-    /// <param name="publishingService">The publishing service.</param>
-    /// <param name="timeProvider">The time provider for timestamps.</param>
-    public PublishContent(IPublishingService publishingService, TimeProvider timeProvider)
-    {
-        _publishingService = publishingService ?? throw new ArgumentNullException(nameof(publishingService));
-        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-    }
-
-    // Skip publishing if not approved
-
     /// <inheritdoc/>
-    public async Task<StepResult<ContentState>> ExecuteAsync(
-        ContentState state,
-        StepContext context,
-        CancellationToken cancellationToken)
+    public async ValueTask<ContentState> HandleAsync(ContentState state, JobAttemptContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(context);
 
         if (state.HumanDecision?.Approved != true)
         {
-            return StepResult<ContentState>.FromState(state);
+            return state;
         }
 
-        var publishedUrl = await _publishingService.PublishAsync(
-            state.Title,
-            state.Draft,
-            cancellationToken);
-
-        var timestamp = _timeProvider.GetUtcNow();
+        var publishedUrl = await publishingService.PublishAsync(state.Title, state.Draft, cancellationToken);
+        var timestamp = timeProvider.GetUtcNow();
         var auditEntry = new AuditEntry(
             Timestamp: timestamp,
             Action: "Content Published",
             Actor: "System",
             Details: $"Published to: {publishedUrl}");
 
-        var updatedState = state with
+        return state with
         {
             PublishedUrl = publishedUrl,
             PublishedAt = timestamp,
             AuditEntries = [.. state.AuditEntries, auditEntry],
         };
-
-        return StepResult<ContentState>.FromState(updatedState);
     }
 }
