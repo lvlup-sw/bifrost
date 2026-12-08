@@ -1127,82 +1127,84 @@ This example demonstrates the key patterns: saga lifecycle management, command c
 
 ### 4.9 Compilation Pipeline
 
-Workflow definitions are compiled into executable artifacts through a 4-stage pipeline:
+Service declarations compile into portable graphs and role manifests in four stages:
 
-**Stage 1: DSL Parsing** -- The fluent DSL calls are captured into an intermediate workflow definition structure representing steps, transitions, and configuration.
+**Stage 1: Interpretation** -- `DeclarationInterpreter` reads each `[Service]` catalog and its `Workflow<TState>` flows from the Roslyn semantic model. A portable `*.service.json` file enters the same path. Both produce one `ServiceDefinition` graph with a stable graph digest.
 
-**Stage 2: Validation** -- The workflow definition is validated for structural correctness: unreachable steps, missing transitions, invalid branch targets, cycle detection. Validation errors are reported as compiler diagnostics (AGWF001-AGWF014).
+**Stage 2: Validation** -- The service compiler checks the graph for unreachable nodes, missing transitions, invalid routes and unsupported bindings. Failures are compiler diagnostics with stable `AGWF*` ids.
 
-**Stage 3: Source Generation** -- Roslyn incremental source generators produce compile-time artifacts: phase enumeration, transition table, command types, event types, state reducers, and saga class with handlers.
+**Stage 3: Proof** -- `WorkflowBindingProofAnalyzer` checks the declared action contracts over `WorkflowProofModel`, and `ProofCatalogExport` publishes the portable proof catalog.
 
-**Stage 4: Registration** -- At application startup, compiled workflows are registered with the dependency injection container and the Wolverine message router via the generated `AddXxxWorkflow()` extension methods.
+**Stage 4: Emission** -- `ServiceDeclarationPipeline` emits the manifest of the role named by `BifrostServiceRole` (`CoordinatorManifest`, `DispatcherManifest` or `WorkerManifest`), its requirements, its job catalog and typed handles. Hosts read them through `Bifrost.Generated.ServiceCatalog.For("service-key")`.
 
 ### 4.10 Runtime Architecture
 
 ```mermaid
 flowchart TB
     subgraph DX["Developer Experience"]
-        DSL["Fluent DSL Definition"]
+        DSL["[Service] catalog + Workflow#lt;TState#gt;"]
     end
 
     subgraph Gen["Generated Artifacts"]
-        Phase["Phase Enum"]
-        Trans["Transitions"]
-        Saga["Saga Class"]
-        Cmds["Commands"]
-        Events["Events"]
+        Graph["ServiceDefinition graph"]
+        Manifest["Role manifest"]
+        Handles["Typed handles + job catalog"]
     end
 
-    subgraph Runtime["Wolverine / Marten"]
-        W["Wolverine"]
-        M["Marten"]
+    subgraph Runtime["Bifrost.Durable on PostgreSQL"]
+        Coord["DurableCoordinator"]
+        Disp["DurableDispatcher"]
+        PG["PostgreSQL: Marten documents, allocation, Wolverine outbox"]
     end
 
-    DSL -- "Source Generator (Compile Time)" --> Gen
-    Gen -- "Runtime Execution" --> Runtime
+    DSL -- "Source generator (compile time)" --> Gen
+    Gen -- "Host registration" --> Runtime
+    Coord --> PG
+    Disp --> PG
 ```
 
 | Stage | Component | Details |
 |-------|-----------|---------|
-| Developer Experience | Declarative Flow DSL | `Workflow<ClaimState>` (`Flow => [Dispatch(...), Branch(...), Finish(...)]`) |
-| Generated Artifacts | Phase Enum | State machine phases |
-| | Transitions | Valid phase transition table |
-| | Saga Class | `WorkflowSaga<ClaimState, ProcessClaimPhase>` |
-| | Commands | Wolverine messages |
-| | Events | Marten events |
-| Runtime | Wolverine | Routes commands to saga, message retry, saga lifecycle, transactional outbox |
-| | Marten | Persists saga state, stores event stream, projects read models, enables time-travel |
+| Developer Experience | Declarative flow | `Workflow<ClaimState>` (`Flow => [Dispatch(...), Switch(...), Approve(...), Finish(...)]`) |
+| Generated Artifacts | `ServiceDefinition` | Portable graph with each `WorkflowDefinition` and its `WorkflowTransitionTable` |
+| | Role manifest | Coordinator, dispatcher or worker contract for one host |
+| | Typed handles | Job catalog and typed submission handles |
+| Runtime | `DurableCoordinator` | Starts runs, resumes on outcomes, forks, approvals, child calls and rollback |
+| | `DurableDispatcher` | Admits work into bounded pools, leases it to workers and records outcomes |
+| | PostgreSQL | Marten run documents, transactional allocation and the Wolverine outbox in one transaction |
 
 **Execution Model:**
 
-1. A `StartWorkflow` command initiates execution
-2. The saga handles the command, initializes state, and cascades to the first step
-3. Each step handler executes the step logic, updates state, and cascades to the next step
-4. At branch points, the handler evaluates conditions and cascades to the appropriate path
-5. At pause points (human approval), no cascade occurs -- the saga waits for input
-6. On completion, the saga marks itself complete and emits final events
+1. `DurableCoordinator.StartAsync` writes the `WorkflowRunDocument` and the first `DispatchIntent`.
+2. `DurableDispatcher` admits the intent into its pool, and a worker runs the typed job handler under a lease.
+3. `DurableOutcomeWriter` records the outcome and stages an `OutcomeNotification`.
+4. `DurableCoordinator.ResumeAsync` applies the success or failure reducer, and `ContinuationPlanner` selects the next node.
+5. At an approval the run parks until a decision or timeout. No dispatch is issued meanwhile.
+6. `Finish(key)` records the terminal outcome. `RollbackWorkflowAsync` unwinds completed visits in reverse.
+
+`LocalWorkflowRunner` runs the same transitions in memory.
 
 **Durability Guarantees:**
 
-- State is persisted after every step via PostgreSQL
-- Transactional outbox pattern -- state update and next-step message are atomic
-- Process crash recovery resumes from last committed state
+- Run state, allocation intent and outbox messages commit in one PostgreSQL transaction
+- Process crash recovery resumes from the last committed transition
+- Leases fence a worker that lost its authority
 - Optimistic concurrency prevents conflicting updates
 
 ### 4.11 Infrastructure Integration Mapping
 
-| Workflow Concept | Generated Artifact | Wolverine/Marten Primitive |
-|------------------|-------------------|---------------------------|
-| `Workflow<T>` | `XxxSaga` class | `Saga` base class |
-| Workflow instance | Saga instance | Document with `[Identity]` |
-| Current position | `CurrentPhase` property | Saga state (persisted) |
-| Step execution | Handler method | `Handle(XxxCommand)` |
-| Step transition | Command cascade | `return new NextCommand()` |
-| Branch decision | Router in handler | Conditional return |
-| State change | Event append | `session.Events.Append()` |
-| Checkpoint | Event version | Marten stream version |
-| Human-in-loop | Saga pause | No cascade + await message |
-| Compensation | Compensation handlers | Reverse event application |
+| Workflow Concept | Runtime Artifact | PostgreSQL / Marten / Wolverine Primitive |
+|------------------|------------------|-------------------------------------------|
+| `Workflow<T>` | `WorkflowDefinition` in the service graph | Compiled at build time |
+| Workflow instance | `WorkflowRunDocument` | Marten document |
+| Current position | `NextNode` and cursor on the run document | Marten document revision |
+| Dispatch | `DispatchIntent` | Allocation intent row |
+| Step execution | Typed job handler | Leased work item |
+| Transition | `ContinuationPlanner` decision | Same transaction as the outcome |
+| Branch decision | `Switch` case guard | Evaluated during resume |
+| Human-in-loop | `Approve` cursor | `WorkflowApprovalDocument` |
+| Message delivery | Outcome notification | Wolverine transactional outbox |
+| Compensation | `CompensateJob` per visit | Reverse unwind of completed visits |
 
 ### 4.12 Comparison with Existing Frameworks
 
@@ -2374,7 +2376,7 @@ graph TD
     end
 
     subgraph "Data Tier"
-        PG[(PostgreSQL<br/>Marten Events + Saga State)]
+        PG[(PostgreSQL<br/>Marten documents + workflow runs)]
     end
 
     %% Network Flow
