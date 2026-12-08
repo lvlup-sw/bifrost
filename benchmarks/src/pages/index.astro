@@ -1,7 +1,7 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import AllResultsTable from '../components/AllResultsTable.astro';
-import EngineComparisonPanel from '../components/EngineComparisonPanel.astro';
+import HeroStats from '../components/HeroStats.astro';
 import ScalingSteps from '../components/ScalingSteps.astro';
 import migrationReplayData from '../data/migration-replay.json';
 import type { MigrationReplayDataset } from '../lib/types';
@@ -21,7 +21,6 @@ if (topRival >= headline) {
   throw new Error('index: the hero claims Bifrost leads at 20,000 jobs, but another engine is faster');
 }
 
-const jobs = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' });
 const list = new Intl.ListFormat('en-US', { style: 'long', type: 'conjunction' });
 const methodologyUrl =
   'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-comparison.md';
@@ -29,15 +28,20 @@ const methodologyUrl =
 
 <Layout title="Bifrost benchmarks">
   <section class="hero">
-    <h1><span class="hero-number">{jobs.format(headline)}</span> durable jobs per second</h1>
-    <p class="hero-sub">on 2 vCPUs of PostgreSQL 16, with fsync on</p>
-    <p class="lead">
-      Bifrost keeps its queue in the PostgreSQL you already run. Under the same limits for every engine, it drains
-      20,000 jobs faster than {list.format(beaten)}.
-    </p>
+    <div class="hero-copy">
+      <h1>Durable execution on the PostgreSQL you already run.</h1>
+      <p class="lead">
+        Most durable engines add a server, or commit several times per job. Bifrost keeps its queue in PostgreSQL and
+        hands off up to 128 jobs per SQL statement. At 20,000 jobs it outpaces {list.format(beaten)}.
+      </p>
+      <p class="hero-actions">
+        <a class="button button-primary" href="https://lvlup-sw.github.io/bifrost/">Read the docs</a>
+        <a class="button" href="https://github.com/lvlup-sw/bifrost">View on GitHub</a>
+      </p>
+    </div>
+    <HeroStats replay={replay} />
   </section>
 
-  <EngineComparisonPanel replay={replay} />
   <ScalingSteps replay={replay} />
   <AllResultsTable replay={replay} />
 
@@ -46,7 +50,7 @@ const methodologyUrl =
       <div>
         <h2 id="method-title">How we measured</h2>
         <p class="panel-subtitle">
-          Every run used the same container limits and full durability. Each configuration's workload is in the full
+          Each engine's store ran in the same container limits with full durability. Each configuration's workload is in the full
           methodology.
         </p>
       </div>
@@ -71,32 +75,61 @@ const methodologyUrl =
 
 <style>
   .hero {
-    padding: 2.5rem 0 1.5rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    gap: 3rem;
+    align-items: center;
+    padding: 3rem 0 2rem;
   }
 
   .hero h1 {
     margin: 0;
-    font-size: clamp(1.9rem, 4vw, 3rem);
+    font-size: clamp(2rem, 4.2vw, 3.2rem);
     font-weight: 800;
-    letter-spacing: -0.03em;
+    letter-spacing: -0.035em;
     line-height: 1.05;
   }
 
-  .hero-number {
-    color: var(--ember);
-  }
-
-  .hero-sub {
-    margin: 0.4rem 0 0;
-    font-size: clamp(1.05rem, 2vw, 1.3rem);
-    font-weight: 600;
+  .lead {
+    margin: 1.25rem 0 0;
+    max-width: 52ch;
+    font-size: 1.05rem;
     color: var(--muted);
   }
 
-  .lead {
-    margin: 1.1rem 0 0;
-    max-width: 62ch;
-    font-size: 1.05rem;
+  .hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin: 1.75rem 0 0;
+  }
+
+  .button {
+    display: inline-block;
+    padding: 0.65rem 1.1rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-weight: 600;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .button:hover {
+    border-color: var(--ember);
+  }
+
+  .button-primary {
+    border-color: var(--ember);
+    background: var(--ember);
+    /* Dark text keeps 4.5:1 contrast on both theme embers; white falls short. */
+    color: #1a1023;
+  }
+
+  @media (max-width: 900px) {
+    .hero {
+      grid-template-columns: 1fr;
+      gap: 2rem;
+    }
   }
 
   .method {

@@ -6,7 +6,7 @@ interface Props {
 
 const {
   title = 'Bifrost benchmarks',
-  description = 'Bifrost drains 14,086 durable jobs per second on 2 vCPUs of PostgreSQL 16 with fsync on, against Restate, Warp, Hangfire and TickerQ under matched limits.',
+  description = 'Bifrost drains durable jobs 2.1x faster than Restate and 33x faster than Hangfire on plain PostgreSQL, with fsync on and matched limits for every engine.',
 } = Astro.props;
 ---
 
@@ -49,7 +49,7 @@ const {
           <span class="brand-pill">BENCHMARKS</span>
         </div>
         <nav class="header-nav" aria-label="Primary navigation">
-          <a href="/#engine-comparison">Results</a>
+          <a href="/#all-results">Results</a>
           <a href="/#how">How</a>
           <a href="/#method">Method</a>
           <a href="https://lvlup-sw.github.io/bifrost/" target="_blank" rel="noreferrer">Docs</a>

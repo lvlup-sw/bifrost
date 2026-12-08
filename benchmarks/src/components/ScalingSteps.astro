@@ -43,10 +43,9 @@ const steps = replay.acts.map((act, index) => ({
 <section id="how" class="panel steps-panel" aria-labelledby="how-title">
   <div class="panel-header">
     <div>
-      <h2 id="how-title">How Bifrost got to {jobs.format(peak)} jobs per second</h2>
+      <h2 id="how-title">{speedup(peak)} faster in five changes.</h2>
       <p class="panel-subtitle">
-        Five changes to the dispatch path raised throughput {speedup(peak)}. Commits per job fell from {firstCommits.toFixed(0)}{' '}
-        to {relaxed.toFixed(3)}.
+        Each change trimmed work from the dispatch path. Commits per job fell from {firstCommits.toFixed(0)} to {relaxed.toFixed(3)}.
       </p>
     </div>
   </div>

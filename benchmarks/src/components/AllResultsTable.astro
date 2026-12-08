@@ -50,11 +50,11 @@ const commits = (value: number | null) =>
 <section id="all-results" class="panel results-panel" aria-labelledby="all-results-title">
   <div class="panel-header">
     <div>
-      <h2 id="all-results-title">All {replay.shootoutArms.length} configurations</h2>
-      <p class="panel-subtitle">
-        At {jobs.format(Number(small))} jobs, {smallLeader.engineFamily} drains fastest. At {jobs.format(Number(large))}{' '}
-        jobs, {largeLeader.engineFamily} leads.
-      </p>
+      <h2 id="all-results-title">
+        {largeLeader.engineFamily} leads at {jobs.format(Number(large))} jobs. {smallLeader.engineFamily} leads at{' '}
+        {jobs.format(Number(small))}.
+      </h2>
+      <p class="panel-subtitle">All {replay.shootoutArms.length} configurations, in durable jobs per second.</p>
     </div>
   </div>
 

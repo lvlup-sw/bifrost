@@ -1,0 +1,238 @@
+---
+import type { MigrationReplayDataset } from '../lib/types';
+
+interface Props {
+  replay: MigrationReplayDataset;
+}
+
+const { replay } = Astro.props;
+
+/** Engines in every card, in legend order; Bifrost is first and the only accent color. */
+const engines = [
+  { id: 'bifrost-relaxed', name: 'Bifrost', tone: 'bifrost' },
+  { id: 'restate-default', name: 'Restate', tone: 'second' },
+  { id: 'hangfire-w32', name: 'Hangfire', tone: 'third' },
+] as const;
+
+const results = engines.map((engine) => {
+  const metrics = replay.shootoutArms.find((arm) => arm.id === engine.id)?.depths['20000'];
+  if (metrics?.drainPerSec == null || metrics.commitsPerJob == null) {
+    throw new Error(`HeroStats: shootout arm '${engine.id}' has no 20,000-job result in migration-replay.json`);
+  }
+  return { ...engine, drainPerSec: metrics.drainPerSec, commitsPerJob: metrics.commitsPerJob };
+});
+const [bifrost, restate, hangfire] = results;
+if (bifrost.drainPerSec <= Math.max(restate.drainPerSec, hangfire.drainPerSec)) {
+  throw new Error('HeroStats: the throughput card claims Bifrost leads, but the data disagrees');
+}
+if (bifrost.commitsPerJob >= Math.min(restate.commitsPerJob, hangfire.commitsPerJob)) {
+  throw new Error('HeroStats: the commits card claims Bifrost commits least, but the data disagrees');
+}
+
+const whole = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' });
+const multiple = (ratio: number) => `${ratio < 10 ? ratio.toFixed(1) : whole.format(ratio)}×`;
+const commits = (value: number) => (value < 1 ? value.toFixed(3) : value.toFixed(1));
+
+const cards = [
+  {
+    value: multiple(bifrost.drainPerSec / restate.drainPerSec),
+    claim: 'more durable throughput than Restate',
+    chart: 'Jobs per second',
+    max: Math.max(...results.map((r) => r.drainPerSec)),
+    bars: results.map((r) => ({ ...r, amount: r.drainPerSec, shown: whole.format(r.drainPerSec) })),
+  },
+  {
+    value: multiple(hangfire.commitsPerJob / bifrost.commitsPerJob),
+    claim: 'fewer commits per job than Hangfire',
+    chart: 'Commits per job',
+    max: Math.max(...results.map((r) => r.commitsPerJob)),
+    bars: results.map((r) => ({ ...r, amount: r.commitsPerJob, shown: commits(r.commitsPerJob) })),
+  },
+];
+---
+
+<div class="hero-stats">
+  {
+    cards.map((card) => (
+      <figure class="stat-card">
+        <div class="stat-figure">
+          <strong class="stat-value">{card.value}</strong>
+          <span class="stat-claim">{card.claim}</span>
+        </div>
+        <div class="stat-chart">
+          <figcaption class="stat-chart-title">{card.chart}</figcaption>
+          <ul class="stat-bars">
+            {card.bars.map((bar) => (
+              <li>
+                <span class:list={['stat-bar', `tone-${bar.tone}`]} style={`width: ${((bar.amount / card.max) * 100).toFixed(2)}%`}>
+                  <span class="visually-hidden">{bar.name}:</span>
+                </span>
+                <span class="stat-bar-value">{bar.shown}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </figure>
+    ))
+  }
+  <div class="stat-footer">
+    <ul class="stat-legend">
+      {
+        results.map((r) => (
+          <li>
+            <span class:list={['swatch', `tone-${r.tone}`]} aria-hidden="true" />
+            {r.name}
+          </li>
+        ))
+      }
+    </ul>
+    <p class="stat-sources">
+      20,000 durable jobs, matched limits, fsync on. <a href="#all-results">All results</a> ·
+      <a href="#method">How we measured</a>
+    </p>
+  </div>
+</div>
+
+<style>
+  .hero-stats {
+    display: grid;
+    gap: 0.75rem;
+    padding: 0.75rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .stat-card {
+    display: grid;
+    grid-template-columns: 9.5rem minmax(0, 1fr);
+    gap: 1.25rem;
+    align-items: center;
+    margin: 0;
+    padding: 0.9rem;
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) - 6px);
+  }
+
+  .stat-figure {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.35rem;
+    min-height: 7rem;
+    padding: 0.9rem;
+    border-radius: calc(var(--radius) - 8px);
+    background: var(--ember-soft);
+  }
+
+  .stat-value {
+    font-size: 2.3rem;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1;
+    color: var(--ember);
+  }
+
+  .stat-claim {
+    font-size: 0.85rem;
+    line-height: 1.3;
+  }
+
+  .stat-chart-title {
+    margin-bottom: 0.6rem;
+    font-size: 0.85rem;
+    color: var(--muted);
+  }
+
+  .stat-bars {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.55rem;
+  }
+
+  .stat-bars li {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding-right: 3.5rem;
+  }
+
+  .stat-bar {
+    display: block;
+    flex: none;
+    height: 0.55rem;
+    min-width: 3px;
+    border-radius: 2px;
+  }
+
+  .stat-bar-value {
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .tone-bifrost {
+    background: var(--ember);
+  }
+
+  .tone-second {
+    background: var(--muted);
+  }
+
+  .tone-third {
+    background: color-mix(in srgb, var(--muted) 40%, var(--surface));
+  }
+
+  .stat-footer {
+    padding: 0.4rem 0.9rem 0.5rem;
+  }
+
+  .stat-legend {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    gap: 1.25rem;
+    font-size: 0.85rem;
+  }
+
+  .stat-legend li {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .swatch {
+    width: 0.7rem;
+    height: 0.7rem;
+    border-radius: 2px;
+  }
+
+  .stat-sources {
+    margin: 0.5rem 0 0;
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  @media (max-width: 520px) {
+    .stat-card {
+      grid-template-columns: 1fr;
+    }
+
+    .stat-figure {
+      min-height: 0;
+    }
+  }
+</style>

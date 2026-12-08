@@ -8,9 +8,9 @@
 [![NuGet](https://badgen.net/nuget/v/LevelUp.Bifrost)](https://www.nuget.org/packages/LevelUp.Bifrost)
 [![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
 [![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE)
-[![Benchmarks: 14,086 durable jobs/s](https://img.shields.io/badge/benchmarks-14%2C086%20durable%20jobs%2Fs-DF752C)](https://bifrost.lvlup.software/)
+[![Benchmarks: 2.1× Restate's durable throughput](https://img.shields.io/badge/benchmarks-2.1%C3%97%20Restate%27s%20throughput-DF752C)](https://bifrost.lvlup.software/)
 
-**Bifrost is a Postgres-native durable execution and workload pacing engine for .NET 10**—taking apps from backpressure-safe, tenant-fair background jobs (**14,000+ durable jobs/sec** on 2-vCPU PostgreSQL 16) to compile-time verified workflows, human approvals, and governed AI agents with **zero extra servers**.
+**Bifrost is a Postgres-native durable execution and workload pacing engine for .NET 10**—taking apps from backpressure-safe, tenant-fair background jobs (**2.1× Restate's durable throughput** on plain PostgreSQL 16) to compile-time verified workflows, human approvals, and governed AI agents with **zero extra servers**.
 
 <a href="https://bifrost.lvlup.software/">
   <picture>
