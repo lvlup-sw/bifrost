@@ -74,7 +74,7 @@ public sealed partial class NpmPackageParityTests
             .Because("zod is the one runtime dependency the emitted modules have.");
     }
 
-    /// <summary>Only built output ships, never the TypeScript sources or the schemas.</summary>
+    /// <summary>Only built output, the schemas and the third-party NOTICE ship, never the TypeScript sources.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
     public async Task Files_ShipsOnlyTheBuiltOutput()
@@ -83,10 +83,10 @@ public sealed partial class NpmPackageParityTests
             .Select(entry => entry.GetString() ?? string.Empty)
             .ToArray();
 
-        await Assert.That(files).IsEquivalentTo(new[] { "dist", "schemas" })
+        await Assert.That(files).IsEquivalentTo(new[] { "dist", "schemas", "NOTICE" })
             .Because(
-                "the package ships compiled JavaScript and declarations. Shipping Generated/zod "
-                + "sources would make the consumer's build depend on our tsconfig.");
+                "the package ships compiled JavaScript, declarations and the bundled third-party NOTICE. "
+                + "Shipping Generated/zod sources would make the consumer's build depend on our tsconfig.");
     }
 
     /// <summary>

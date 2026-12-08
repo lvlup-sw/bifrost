@@ -51,7 +51,7 @@ def main() -> None:
         "--repeats",
         type=int,
         default=5,
-        help="Runs per Bifrost and Restate cell; summary.csv reports the median drain and its range.",
+        help="Runs per Bifrost, Restate, and DBOS cell; summary.csv reports the median drain and its range.",
     )
     args = parser.parse_args()
 
@@ -183,7 +183,7 @@ def main() -> None:
                 if dbos_bin is not None:
                     # DBOS runs as a Go process (no official .NET SDK); same container, fresh database per cell.
                     subprocess.run(
-                        [str(dbos_bin), f"postgres://postgres:{password}@127.0.0.1:{port}", args.dbos_modes, args.depths, str(out / "dbos.csv")],
+                        [str(dbos_bin), f"postgres://postgres:{password}@127.0.0.1:{port}", args.dbos_modes, args.depths, str(out / "dbos.csv"), str(args.repeats)],
                         check=True,
                         env={**env, "GOMAXPROCS": "4"},
                     )
