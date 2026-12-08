@@ -304,10 +304,13 @@ internal sealed partial class DeclarationInterpreter
                 var durationParamType = call.TargetMethod.Parameters.FirstOrDefault(p => p.Name == "duration")?.Type;
                 var isStaticDuration = durationParamType is INamedTypeSymbol namedDuration
                     && this.IsType(namedDuration, "System.TimeSpan");
-                var node = isStaticDuration
-                    ? new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, nextLabel, continuation)], Timeout: this.Value<TimeSpan>(durationArg))
+                TimeSpan? staticDuration = isStaticDuration ? this.Value<TimeSpan>(durationArg) : null;
+                var node = staticDuration is { } fixedDuration
+                    ? new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, nextLabel, continuation)], Timeout: fixedDuration)
                     : new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, nextLabel, continuation)], Function: this.RouteFunction(durationArg, PlatformSchemas.Duration, state));
-                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state));
+                node = this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state);
+
+                ctx.Nodes.Add(staticDuration is { } declared ? node with { Timeout = declared } : node);
                 return key;
             }
 

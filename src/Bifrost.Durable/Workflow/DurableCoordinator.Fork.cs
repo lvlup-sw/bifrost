@@ -45,6 +45,22 @@ public sealed partial class DurableCoordinator
         WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunIdentity run, long revision, Cursor cursor, Guid? cursorId,
         DispatchIntent? projected, DateTimeOffset recordedAt, CancellationToken cancellationToken)
     {
+        var signals = new SignalEntryScope();
+        var entry = await this.EnterCursorCoreAsync(
+            context, execution, run, revision, cursor, cursorId, projected, recordedAt, signals, cancellationToken);
+
+        foreach (var receipt in signals.Receipts)
+        {
+            context.Documents.Insert(receipt with { SuccessorInvocation = entry.FirstIntent?.InvocationId });
+        }
+
+        return entry;
+    }
+
+    private async Task<CursorEntry> EnterCursorCoreAsync(
+        WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunIdentity run, long revision, Cursor cursor, Guid? cursorId,
+        DispatchIntent? projected, DateTimeOffset recordedAt, SignalEntryScope signals, CancellationToken cancellationToken)
+    {
         var armTerminals = ImmutableArray.CreateBuilder<Cursor>();
         while (cursor.Node is { } node)
         {
@@ -59,7 +75,7 @@ public sealed partial class DurableCoordinator
             if (execution.Table.Nodes[node] is { Kind: NodeKind.Signal } signalNode)
             {
                 var nextAfterBuffered = await TryConsumeBufferedOrStageSignalAsync(
-                    context, execution, run, id, signalNode, cursor, cancellationToken);
+                    context, execution, run, id, signalNode, cursor, signals, cancellationToken);
                 if (nextAfterBuffered is { } consumedCursor)
                 {
                     cursor = consumedCursor;

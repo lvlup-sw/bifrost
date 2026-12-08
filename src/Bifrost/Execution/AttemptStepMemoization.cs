@@ -34,12 +34,35 @@ public interface IAttemptStepMemoizer
 }
 
 /// <summary>Thread-safe in-process <see cref="IAttemptStepMemoizer"/> used by local execution pools and unit tests.</summary>
+/// <remarks>
+/// Entries are grouped by tenant and effect. A host releases an effect once its visit settles with
+/// <see cref="ReleaseEffect"/>; as a backstop, the memoizer keeps at most a fixed number of effects and
+/// evicts the oldest one first. An evicted effect only loses replay: a later retry runs its steps again.
+/// </remarks>
 public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
 {
-    private readonly ConcurrentDictionary<AttemptStepKey, Entry> entries = new();
+    private const int DefaultMaxEffects = 65_536;
+
+    private readonly ConcurrentDictionary<(string Tenant, string EffectScope), ConcurrentDictionary<string, Entry>> effects = new();
+    private readonly ConcurrentQueue<(string Tenant, string EffectScope)> admissionOrder = new();
+    private readonly int maxEffects;
+
+    /// <summary>Creates a memoizer that retains at most 65,536 effects.</summary>
+    public InMemoryAttemptStepMemoizer()
+        : this(DefaultMaxEffects)
+    {
+    }
+
+    /// <summary>Creates a memoizer that retains at most <paramref name="maxEffects"/> effects, evicting the oldest first.</summary>
+    /// <param name="maxEffects">The positive number of effects to retain.</param>
+    public InMemoryAttemptStepMemoizer(int maxEffects)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxEffects);
+        this.maxEffects = maxEffects;
+    }
 
     /// <summary>Gets the number of memoized sub-step entries currently stored.</summary>
-    public int Count => this.entries.Count;
+    public int Count => this.effects.Values.Sum(steps => steps.Count);
 
     /// <inheritdoc />
     public ValueTask<JsonElement?> TryReadAsync(
@@ -50,7 +73,8 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
         ArgumentNullException.ThrowIfNull(key);
         ValidateKey(key);
         cancellationToken.ThrowIfCancellationRequested();
-        if (!this.entries.TryGetValue(key, out var entry))
+        if (!this.effects.TryGetValue((key.Tenant, key.EffectScope), out var steps)
+            || !steps.TryGetValue(key.StepKey, out var entry))
         {
             return ValueTask.FromResult<JsonElement?>(null);
         }
@@ -74,10 +98,36 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var candidate = new Entry(value.Clone(), schemaId);
-        var winner = this.entries.GetOrAdd(key, candidate);
+        var scope = (key.Tenant, key.EffectScope);
+        var steps = this.effects.GetOrAdd(scope, this.AdmitEffect);
+        var winner = steps.GetOrAdd(key.StepKey, new Entry(value.Clone(), schemaId));
         ValidateSchema(key, winner.SchemaId, schemaId);
         return ValueTask.FromResult(winner.Value);
+    }
+
+    /// <summary>Discards every memoized step of one effect, once the visit that owns it has settled.</summary>
+    /// <param name="tenant">The tenant partition of the effect.</param>
+    /// <param name="effectScope">The effect identity whose steps are released.</param>
+    public void ReleaseEffect(string tenant, string effectScope)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(effectScope);
+        this.effects.TryRemove((tenant, effectScope), out _);
+    }
+
+    private ConcurrentDictionary<string, Entry> AdmitEffect((string Tenant, string EffectScope) scope)
+    {
+        this.admissionOrder.Enqueue(scope);
+
+        while (this.admissionOrder.Count > this.maxEffects && this.admissionOrder.TryDequeue(out var oldest))
+        {
+            if (oldest != scope)
+            {
+                this.effects.TryRemove(oldest, out _);
+            }
+        }
+
+        return new ConcurrentDictionary<string, Entry>(StringComparer.Ordinal);
     }
 
     private static void ValidateKey(AttemptStepKey key)
@@ -119,9 +169,9 @@ internal static class AttemptStepMemoizerRunner
         }
 
         var computed = await action(cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
         var serialized = JsonSerializer.SerializeToElement(computed, typeInfo);
-        var committed = await memoizer.StoreIfAbsentAsync(key, serialized, schemaId, cancellationToken);
+
+        var committed = await memoizer.StoreIfAbsentAsync(key, serialized, schemaId, CancellationToken.None);
         return DeserializeStepValue(committed, typeInfo);
     }
 

@@ -69,7 +69,6 @@ internal sealed class SettlePaymentRoute : Routes.WorkflowDefinition<int>
         flow.StartWith(AuthorizeStep)
             .Then(CooldownSleep)
             .Then(AwaitWebhook)
-            .IfTimedOut(ExpiredEnd)
             .Then(DynamicBackoff)
             .Then(CaptureStep)
             .FinishWith(DoneEnd);
@@ -114,9 +113,6 @@ internal sealed class SettlePaymentRoute : Routes.WorkflowDefinition<int>
         OnSuccess = SleepSignalBindings.ApplyDelta,
         Action = new WorkflowActionReference("payments", "PaymentOrder", "capture"),
     };
-
-    [Node("expired-end")]
-    public End<int> ExpiredEnd { get; } = new();
 
     [Node("done-end")]
     public End<int> DoneEnd { get; } = new();

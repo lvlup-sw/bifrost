@@ -96,7 +96,8 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
             clock);
         var jobs = new LocalWorkflowJobs()
             .Bind(typedJob, SleepSignalTestJsonContext.Default.Int32, SleepSignalTestJsonContext.Default.Int32);
-        var runner = new LocalWorkflowRunner(compiled, new TestBindings(anchor), dispatcher, jobs, clock);
+        var timers = new TimerSignalingTimeProvider(clock);
+        var runner = new LocalWorkflowRunner(compiled, new TestBindings(anchor), dispatcher, jobs, timers);
 
         var early = await runner.DeliverSignalAsync(
             "tenant-a",
@@ -135,15 +136,15 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
             new FlowState(10, "init"),
             SleepSignalTestJsonContext.Default.FlowState);
 
-        await Task.Yield();
+        await timers.WaitForArmedTimersAsync(1);
         await Assert.That(runTask.IsCompleted).IsFalse();
 
         clock.Advance(TimeSpan.FromMinutes(2));
-        await Task.Delay(15);
+        await timers.WaitForArmedTimersAsync(2);
         await Assert.That(runTask.IsCompleted).IsFalse();
 
         clock.Advance(TimeSpan.FromSeconds(35));
-        await Task.Delay(15);
+        await timers.WaitForArmedTimersAsync(3);
         await Assert.That(runTask.IsCompleted).IsFalse();
 
         var active = await runner.DeliverSignalAsync(
@@ -201,12 +202,13 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
                 ["main"] = new(8, 8, 2, TimeSpan.Zero),
             },
             clock);
+        var timers = new TimerSignalingTimeProvider(clock);
         var runner = new LocalWorkflowRunner(
             compiled,
             new TestBindings(anchor),
             dispatcher,
             new LocalWorkflowJobs().Bind(typedJob, SleepSignalTestJsonContext.Default.Int32, SleepSignalTestJsonContext.Default.Int32),
-            clock);
+            timers);
 
         var runTask = runner.RunAsync(
             new VersionedKey("await-only", 1),
@@ -215,7 +217,7 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
             new FlowState(7, "waiting"),
             SleepSignalTestJsonContext.Default.FlowState);
 
-        await Task.Delay(15);
+        await timers.WaitForArmedTimersAsync(1);
         await Assert.That(runTask.IsCompleted).IsFalse();
 
         clock.Advance(TimeSpan.FromMinutes(5));
@@ -223,6 +225,65 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
         await Assert.That(timedOut.Outcome).IsEqualTo(EdgeKind.TimedOut);
         await Assert.That(timedOut.State.Status).IsEqualTo("timed-out");
         await Assert.That(timedOut.State.Total).IsEqualTo(-7);
+    }
+
+    [Test]
+    public async Task PolicyTimeoutDoesNotShortenAFixedSleep()
+    {
+        var svc = Service.Create("local-sleep-policy");
+        var pool = svc.Pool("main");
+        var intSchema = new Schema<int>(IntSchemaId);
+        svc.Job("noop", 1, intSchema, intSchema).In(pool).Handler("worker.noop");
+        svc.Workflow("cooldown", 1, new Schema<FlowState>(StateSchemaId))
+            .Sleep("cool", TimeSpan.FromSeconds(30), "done", static p => p.Timeout(TimeSpan.FromSeconds(5)))
+            .End("done");
+
+        var compiled = ServiceCompiler.Compile(svc.Build()).Service!;
+        var table = compiled.Transitions.Single(t => t.Key == new VersionedKey("cooldown", 1));
+        await Assert.That(table.Nodes["cool"].Timeout).IsEqualTo(TimeSpan.FromSeconds(30));
+    }
+
+    [Test]
+    public async Task UndeclaredSignalContractIsRejectedWithoutRecordingTheDelivery()
+    {
+        var anchor = new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(anchor);
+        var svc = Service.Create("local-signal-contract");
+        var pool = svc.Pool("main");
+        var intSchema = new Schema<int>(IntSchemaId);
+        var unusedJob = svc.Job("noop", 1, intSchema, intSchema).In(pool).Handler("worker.noop");
+        svc.Workflow("await-only", 1, new Schema<FlowState>(StateSchemaId))
+            .Signal("wait-signal", "approval.webhook", new Schema<WebhookPayload>(SignalSchemaId), "coord.apply-signal", ApplyWebhook, signaled: "done")
+            .End("done");
+
+        var compiled = ServiceCompiler.Compile(svc.Build()).Service!;
+        var typedJob = new TypedJob<int, int>(unusedJob.Key, intSchema, intSchema);
+        await using var dispatcher = new LocalDispatcher(
+            compiled.Dispatcher,
+            new WorkerBindings(compiled.Worker, compiled.Digest).Bind(typedJob, "worker.noop", static (_, v, _) => ValueTask.FromResult(v)).Build(),
+            compiled.Digest,
+            new Dictionary<string, LocalPoolLimits> { ["main"] = new(8, 8, 2, TimeSpan.Zero) },
+            clock);
+        var runner = new LocalWorkflowRunner(
+            compiled,
+            new TestBindings(anchor),
+            dispatcher,
+            new LocalWorkflowJobs().Bind(typedJob, SleepSignalTestJsonContext.Default.Int32, SleepSignalTestJsonContext.Default.Int32),
+            clock);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await runner.DeliverSignalAsync(
+                "tenant-a", "order-1", "approval.webhook", "deliv-1", IntSchemaId, 5, SleepSignalTestJsonContext.Default.Int32));
+
+        var valid = await runner.DeliverSignalAsync(
+            "tenant-a", "order-1", "approval.webhook", "deliv-1", SignalSchemaId, new WebhookPayload(5, "fixed"),
+            SleepSignalTestJsonContext.Default.WebhookPayload);
+        await Assert.That(valid.Disposition).IsEqualTo(LocalSignalDeliveryDisposition.Buffered);
+
+        var completed = await runner.RunAsync(
+            new VersionedKey("await-only", 1), "tenant-a", "order-1", new FlowState(1, "waiting"), SleepSignalTestJsonContext.Default.FlowState);
+        await Assert.That(completed.Outcome).IsEqualTo(EdgeKind.Success);
+        await Assert.That(completed.State.Total).IsEqualTo(6);
     }
 
     [Test]
@@ -331,6 +392,88 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
 
     private static FlowState ApplyCharged(FlowState state, int result) =>
         state with { Total = result, Status = "charged" };
+
+    // Reports when the runner has armed a timer, so a test advances fake time only once the wait is registered.
+    private sealed class TimerSignalingTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        private readonly Lock gate = new();
+        private readonly List<(int Count, TaskCompletionSource Ready)> waiters = [];
+        private int armed;
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override TimeZoneInfo LocalTimeZone => inner.LocalTimeZone;
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new ObservedTimer(this, inner.CreateTimer(callback, state, dueTime, period));
+            if (dueTime != Timeout.InfiniteTimeSpan)
+            {
+                this.Armed();
+            }
+
+            return timer;
+        }
+
+        public Task WaitForArmedTimersAsync(int count)
+        {
+            lock (this.gate)
+            {
+                if (this.armed >= count)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                this.waiters.Add((count, ready));
+                return ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+        }
+
+        private void Armed()
+        {
+            List<TaskCompletionSource> released = [];
+            lock (this.gate)
+            {
+                this.armed++;
+                for (int i = this.waiters.Count - 1; i >= 0; i--)
+                {
+                    if (this.waiters[i].Count <= this.armed)
+                    {
+                        released.Add(this.waiters[i].Ready);
+                        this.waiters.RemoveAt(i);
+                    }
+                }
+            }
+
+            foreach (var ready in released)
+            {
+                ready.TrySetResult();
+            }
+        }
+
+        private sealed class ObservedTimer(TimerSignalingTimeProvider owner, ITimer timer) : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                bool changed = timer.Change(dueTime, period);
+                if (dueTime != Timeout.InfiniteTimeSpan)
+                {
+                    owner.Armed();
+                }
+
+                return changed;
+            }
+
+            public void Dispose() => timer.Dispose();
+
+            public ValueTask DisposeAsync() => timer.DisposeAsync();
+        }
+    }
 
     private sealed class TestBindings(DateTimeOffset anchor) : IContinuationBindings
     {

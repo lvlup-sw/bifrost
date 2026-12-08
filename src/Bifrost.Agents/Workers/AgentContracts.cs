@@ -103,9 +103,9 @@ public sealed record AgentAttempt
         }
 
         var computed = await action(cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
         var serialized = JsonSerializer.SerializeToElement(computed, typeInfo);
-        var committed = await this.StepMemoizer.StoreIfAbsentAsync(key, serialized, schemaId, cancellationToken);
+
+        var committed = await this.StepMemoizer.StoreIfAbsentAsync(key, serialized, schemaId, CancellationToken.None);
         return committed.ValueKind == JsonValueKind.Null
             ? default!
             : committed.Deserialize(typeInfo)

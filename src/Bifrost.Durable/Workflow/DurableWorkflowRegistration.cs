@@ -263,12 +263,19 @@ public static class DurableWorkflowRegistration
             await using var connection = await DataSource(provider).OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
             await provider.GetRequiredService<PostgresAllocator>().InitializeAsync(transaction, cancellationToken);
-            if (provider.GetService<PostgresAttemptStepMemoizer>() is { } stepMemoizer)
+            var stepMemoizer = provider.GetService<PostgresAttemptStepMemoizer>();
+            bool sharedMemoizer = stepMemoizer is not null && ReferenceEquals(stepMemoizer.DataSource, DataSource(provider));
+            if (sharedMemoizer)
             {
-                await stepMemoizer.InitializeAsync(transaction, cancellationToken);
+                await stepMemoizer!.InitializeAsync(transaction, cancellationToken);
             }
 
             await transaction.CommitAsync(cancellationToken);
+
+            if (stepMemoizer is not null && !sharedMemoizer)
+            {
+                await stepMemoizer.InitializeAsync(cancellationToken);
+            }
         }
 
         var documents = services.GetRequiredService<IDocumentStore>();
