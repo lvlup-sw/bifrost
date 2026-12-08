@@ -32,10 +32,11 @@ internal static class Program
                 .ToArray()
             : [64, 2048, 20000];
         string? outputPath = args.Length > 4 ? args[4] : null;
+        int repeats = args.Length > 5 ? Math.Max(1, int.Parse(args[5], CultureInfo.InvariantCulture)) : 1;
 
         string monitorConn = $"{host};Database=postgres;Application Name={HarnessTag}";
         string[] allPolicies = ["Fifo", "Exact", "Relaxed", "Keyed", "KeyedExact", "KeyedRelaxed"];
-        string[] allModes = ["default", "strict4", "window20", "window64"];
+        string[] allModes = ["default", "cold", "strict4", "window20", "window64"];
 
         string[] policies = allPolicies
             .Where(p => string.Equals(policyFilter, "all", StringComparison.OrdinalIgnoreCase)
@@ -49,7 +50,7 @@ internal static class Program
         await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
         await EmitLineAsync(
             fileWriter,
-            "mode,policy,jobs,drain_s,drain_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job");
+            "mode,policy,jobs,drain_s,drain_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,first_handler_s,run");
 
         foreach (string mode in modes)
         {
@@ -57,8 +58,11 @@ internal static class Program
             {
                 foreach (int jobs in depths)
                 {
-                    string row = await RunCellAsync(host, monitorConn, mode, policy, jobs);
-                    await EmitLineAsync(fileWriter, row);
+                    for (int run = 1; run <= repeats; run++)
+                    {
+                        string row = await RunCellAsync(host, monitorConn, mode, policy, jobs);
+                        await EmitLineAsync(fileWriter, string.Create(CultureInfo.InvariantCulture, $"{row},{run}"));
+                    }
                 }
             }
         }
@@ -84,7 +88,19 @@ internal static class Program
             string benchConn = $"{host};Database={dbName};Application Name=bifrost-worker;Max Auto Prepare=64;Auto Prepare Min Usages=2";
             string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag}";
 
-            await SeedAndWarmAsync(benchConn, harnessConn, mode, policy, jobs);
+            bool cold = mode == "cold";
+            await using var warmDataSource = NpgsqlDataSource.Create(benchConn);
+            await SeedAndWarmAsync(warmDataSource, harnessConn, mode, policy, jobs);
+            if (!cold)
+            {
+                // Restate's clock starts with its deployment registered and its HTTP/2 connections warm.
+                // Match that: the timed drain reuses the warmed pool instead of opening cold connections.
+                await PrewarmConnectionsAsync(warmDataSource, connections: 3);
+            }
+
+            // Pooled backends report their transaction counters to pg_stat_database only after they idle for
+            // about a second. Let the warm-up's counters land before the "before" snapshot.
+            await Task.Delay(TimeSpan.FromMilliseconds(1200));
 
             await ResetCountersAsync(monitorConn);
             var before = await ReadCountersAsync(monitorConn, dbName);
@@ -94,14 +110,25 @@ internal static class Program
             var success = new AllocationOutcome(AllocationOutcomeKind.Succeeded, "done");
 
             long startTick;
+            long firstHandlerTick = 0;
             double drainSeconds;
-            await using (var ds = NpgsqlDataSource.Create(benchConn))
+            NpgsqlDataSource? coldDataSource = cold ? NpgsqlDataSource.Create(benchConn) : null;
+            try
             {
+                var ds = coldDataSource ?? warmDataSource;
                 await using var dispatcher = new PostgresWorkDispatcher(
                     ds,
                     "bench-pool",
                     limits,
-                    (_, _) => ValueTask.FromResult(success),
+                    (_, _) =>
+                    {
+                        if (Volatile.Read(ref firstHandlerTick) == 0)
+                        {
+                            Interlocked.CompareExchange(ref firstHandlerTick, Stopwatch.GetTimestamp(), 0);
+                        }
+
+                        return ValueTask.FromResult(success);
+                    },
                     options);
 
                 startTick = Stopwatch.GetTimestamp();
@@ -113,6 +140,22 @@ internal static class Program
                         string.Create(CultureInfo.InvariantCulture, $"Expected {jobs} completions, got {completed}."));
                 }
             }
+            finally
+            {
+                if (coldDataSource is not null)
+                {
+                    await coldDataSource.DisposeAsync();
+                }
+            }
+
+            // Closing the pooled connections makes each backend flush its counters before the "after" snapshot.
+            warmDataSource.Clear();
+            await Task.Delay(TimeSpan.FromMilliseconds(300));
+
+            double firstHandlerSeconds = firstHandlerTick > startTick
+                ? Stopwatch.GetElapsedTime(startTick, firstHandlerTick).TotalSeconds
+                : 0.0;
+            await TraceStatementsAsync(monitorConn, dbName, mode, policy, jobs);
 
             var after = await ReadCountersAsync(monitorConn, dbName);
             double eventSeconds = await ReadOutcomeSpanAsync(harnessConn, "bench-pool", jobs);
@@ -127,7 +170,7 @@ internal static class Program
 
             return string.Create(
                 CultureInfo.InvariantCulture,
-                $"{mode},{policy},{jobs},{drainSeconds:F4},{drainRate:F1},{eventSeconds:F4},{eventRate:F1},{(double)commits / jobs:F4},{(double)statements / jobs:F3},{(double)walBytes / jobs:F1},{dbMs / jobs:F3}");
+                $"{mode},{policy},{jobs},{drainSeconds:F4},{drainRate:F1},{eventSeconds:F4},{eventRate:F1},{(double)commits / jobs:F4},{(double)statements / jobs:F3},{(double)walBytes / jobs:F1},{dbMs / jobs:F3},{firstHandlerSeconds:F4}");
         }
         finally
         {
@@ -142,7 +185,7 @@ internal static class Program
             "strict4" => 4,
             "window20" => 20,
             "window64" => 64,
-            "default" => 128,
+            "default" or "cold" => 128,
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),
         };
         int keyConcurrency = mode switch
@@ -150,7 +193,7 @@ internal static class Program
             "strict4" => 1,
             "window20" => 4,
             "window64" => 16,
-            "default" => 32,
+            "default" or "cold" => 32,
             _ => 1,
         };
 
@@ -194,11 +237,11 @@ internal static class Program
             PrefetchPerWorker = 15,
             CompletionBatchSize = 64,
         },
-        "default" => null,
+        "default" or "cold" => null,
         _ => throw new ArgumentOutOfRangeException(nameof(mode)),
     };
 
-    private static async Task SeedAndWarmAsync(string benchConn, string harnessConn, string mode, string policy, int jobs)
+    private static async Task SeedAndWarmAsync(NpgsqlDataSource warmDs, string harnessConn, string mode, string policy, int jobs)
     {
         var allocator = new PostgresAllocator();
         await using (var conn = new NpgsqlConnection(harnessConn))
@@ -210,7 +253,6 @@ internal static class Program
         }
 
         await SeedPoolAsync(harnessConn, allocator, "warm-pool", BuildLimits(mode, policy, 200), policy, 200);
-        await using (var warmDs = NpgsqlDataSource.Create(benchConn))
         {
             await using var warmDispatcher = new PostgresWorkDispatcher(
                 warmDs,
@@ -232,6 +274,59 @@ internal static class Program
             await vacuumConn.OpenAsync();
             await using var analyze = new NpgsqlCommand(CommentPrefix + "VACUUM ANALYZE;", vacuumConn);
             await analyze.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static async Task PrewarmConnectionsAsync(NpgsqlDataSource dataSource, int connections)
+    {
+        var open = new NpgsqlConnection[connections];
+        try
+        {
+            for (int i = 0; i < connections; i++)
+            {
+                open[i] = await dataSource.OpenConnectionAsync();
+                await using var ping = new NpgsqlCommand(CommentPrefix + "SELECT 1", open[i]);
+                await ping.ExecuteScalarAsync();
+            }
+        }
+        finally
+        {
+            foreach (var connection in open)
+            {
+                if (connection is not null)
+                {
+                    await connection.DisposeAsync();
+                }
+            }
+        }
+    }
+
+    /// <summary>Prints per-statement call counts for the timed window to stderr when BIFROST_BENCH_TRACE=1.</summary>
+    private static async Task TraceStatementsAsync(string monitorConn, string dbName, string mode, string policy, int jobs)
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_TRACE") != "1")
+        {
+            return;
+        }
+
+        await using var conn = new NpgsqlConnection(monitorConn);
+        await conn.OpenAsync();
+        string sql = $"""
+            SELECT s.calls, round(s.total_exec_time::numeric, 2), round(s.total_plan_time::numeric, 2), s.wal_bytes, left(regexp_replace(s.query, '\s+', ' ', 'g'), 110)
+            FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
+            WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%' AND (s.toplevel OR @inner)
+            ORDER BY s.total_exec_time + s.total_plan_time DESC LIMIT 25
+            """;
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("db", dbName);
+        cmd.Parameters.AddWithValue("inner", Environment.GetEnvironmentVariable("BIFROST_BENCH_TRACE_INNER") == "1");
+        await using var r = await cmd.ExecuteReaderAsync();
+        await Console.Error.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"--- trace {mode}/{policy}/{jobs}"));
+        while (await r.ReadAsync())
+        {
+            await Console.Error.WriteLineAsync(string.Create(
+                CultureInfo.InvariantCulture,
+                $"{r.GetInt64(0),6} calls {r.GetDecimal(1),9} exec-ms {r.GetDecimal(2),8} plan-ms {r.GetDecimal(3),10} walB  {r.GetString(4)}"));
         }
     }
 
