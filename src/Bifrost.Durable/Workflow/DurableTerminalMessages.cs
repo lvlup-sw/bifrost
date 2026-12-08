@@ -148,7 +148,7 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
         }
 
         await context.ObserveWriteAsync("terminal-receipt", ct);
-        await context.Outbox.SendAsync(message, new DeliveryOptions());
+        await context.Outbox.SendAsync(message, DurableTracing.CreateOutboxOptions());
         var envelope = context.Outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
         if (envelope.Destination != endpoint.Uri || !buffer.WrittenSpan.SequenceEqual(envelope.Body.Span))
         {

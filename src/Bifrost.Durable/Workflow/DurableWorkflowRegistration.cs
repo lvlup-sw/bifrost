@@ -191,6 +191,10 @@ public static class DurableWorkflowRegistration
         });
         options.Services.TryAddSingleton(TimeProvider.System);
         options.Services.TryAddSingleton<DurableTerminalMessages>();
+        options.Services.TryAddSingleton<IWorkflowInspectionSource>(services => new PostgresWorkflowInspectionSource(
+            services.GetRequiredService<IDocumentStore>(),
+            DataSource(services),
+            services.GetRequiredService<IServiceScopeFactory>()));
         options.Services.TryAddSingleton<IWorkerDemandSource>(services => new PostgresWorkerDemandSource(
             DataSource(services), documentSchema, services.GetRequiredService<SupervisorLimits>()));
         options.Services.TryAddScoped(services => new PostgresAllocator(services.GetService<ITransactionObserver>()));

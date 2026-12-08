@@ -1,9 +1,11 @@
 using System.Data;
+using System.Text.Json;
 
 using Bifrost.Contracts;
-
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Services;
+using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
 
@@ -100,6 +102,69 @@ public sealed partial class WorkflowCoordinatorTests
         await admitted.Commit.AfterCommitAsync();
         await Assert.That((await fixture.TypedAdmission(key).FindReceiptAsync(new RemoteJobPrincipal(accepted.TenantId, "producer"), accepted)).Receipt)
             .IsEqualTo(admitted.Admission.Receipt);
+    }
+
+    [Test]
+    public async Task CallerOwnedWorkflowStartCommitsAndRollsBackWithTheCallersRecord()
+    {
+        var compiled = Compile();
+        var declared = compiled.Coordinator.Workflows.First();
+        var handle = new WorkflowHandle<int>(
+            compiled.Coordinator.Header.ServiceKey,
+            declared.Key.Name,
+            declared.Key.Version,
+            declared.StateSchema);
+        var policy = new ProducerPolicy();
+        string tenant = "flow-" + Guid.NewGuid().ToString("N");
+        await using var fixture = await Fixture.StartAsync(service: compiled, configureProducer: services =>
+        {
+            services.AddSingleton<IDurableWorkflowStartPolicy>(policy);
+            services.AddScoped(_ => new RemoteJobPrincipal(tenant, "author"));
+            services.AddDurableWorkflowStarts(JsonSerializerOptions.Web);
+        });
+        await using var scope = fixture.OpenEffectScope();
+        var client = scope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
+        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using (var create = new NpgsqlCommand("CREATE TEMP TABLE workflow_domain_record(id uuid PRIMARY KEY, scope text)", connection))
+        {
+            await create.ExecuteNonQueryAsync();
+        }
+
+        await using (var rolledBack = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            var staged = await client.StartWorkflowAsync(handle, 41, "caller-tx-start-1", rolledBack);
+            var firstAccepted = (WorkflowStartResult.Accepted)staged.Result;
+            await Assert.That(firstAccepted.Replayed).IsFalse();
+            await using var insert = new NpgsqlCommand("INSERT INTO workflow_domain_record VALUES ($1, $2)", connection, rolledBack);
+            insert.Parameters.AddWithValue(Guid.NewGuid());
+            insert.Parameters.AddWithValue(firstAccepted.Receipt.Scope);
+            await insert.ExecuteNonQueryAsync();
+            await rolledBack.RollbackAsync();
+        }
+
+        await using (var countCmd = new NpgsqlCommand("SELECT count(*) FROM workflow_domain_record", connection))
+        {
+            await Assert.That((long)(await countCmd.ExecuteScalarAsync())!).IsEqualTo(0L);
+        }
+
+        WorkflowStartReceipt committedReceipt;
+        await using (var committed = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            var staged = await client.StartWorkflowAsync(handle, 41, "caller-tx-start-1", committed);
+            var accepted = (WorkflowStartResult.Accepted)staged.Result;
+            await Assert.That(accepted.Replayed).IsFalse();
+            committedReceipt = accepted.Receipt;
+            await using var insert = new NpgsqlCommand("INSERT INTO workflow_domain_record VALUES ($1, $2)", connection, committed);
+            insert.Parameters.AddWithValue(Guid.NewGuid());
+            insert.Parameters.AddWithValue(committedReceipt.Scope);
+            await insert.ExecuteNonQueryAsync();
+            await committed.CommitAsync();
+            await staged.Commit.AfterCommitAsync();
+        }
+
+        var replay = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 41, "caller-tx-start-1");
+        await Assert.That(replay.Replayed).IsTrue();
+        await Assert.That(replay.Receipt).IsEqualTo(committedReceipt);
     }
 
     private static async Task InsertDomainRecordAsync(NpgsqlTransaction transaction, Guid id, string workId)

@@ -285,53 +285,37 @@ graph TD
 The complete orchestration logic is expressed declaratively:
 
 ```csharp
-public static class PhronesisWorkflowDefinition
+[Workflow("phronesis-orchestrator", 1, "phronesis/state/v1")]
+public sealed class PhronesisWorkflow : ServiceWorkflow<PhronesisState>
 {
     public const int MaxIterations = 25;
 
-    public static IWorkflow<PhronesisState> Create() =>
-        Workflow<PhronesisState>
-            .Create("phronesis-orchestrator")
-
-            .StartWith<DecomposeRequest>(step => step
-                .ValidateState(state =>
-                    !string.IsNullOrEmpty(state.OriginalRequest)
-                        ? ValidationResult.Success
-                        : ValidationResult.Failure("Request is required")))
-
-            .RepeatUntil(
-                condition: state => state.TaskLedger.IsComplete
-                                 || state.Budget.Scarcity == ScarcityLevel.Critical,
-                loopName: "Execution",
-                maxIterations: MaxIterations,
-                body: loop => loop
-                    .Then<ThinkStep>(step => step
-                        .ValidateState(state =>
-                            state.Budget.StepsRemaining > 0
-                                ? ValidationResult.Success
-                                : ValidationResult.Failure("Budget exhausted")))
-                    .Then<ActStep>()
-                    .Then<ObserveStep>()
-                    .Then<ReflectStep>()
-                    .Branch(state => state.ReflectionOutcome,
-                        when: ReflectionOutcome.Continue, then: flow => flow
-                            .Then<AdvanceTask>(),
-                        when: ReflectionOutcome.Retry, then: flow => flow
-                            .Then<AdaptStrategy>()
-                                .Compensate<RollbackAdaptation>(),
-                        when: ReflectionOutcome.Escalate, then: flow => flow
-                            .AwaitApproval<HumanReviewer>(options => options
-                                .WithTimeout(TimeSpan.FromMinutes(30))
-                                .OnTimeout(t => t.Then<GracefulDegrade>())),
-                        otherwise: flow => flow
-                            .Then<AdvanceTask>()))
-
-            .Then<SynthesizeResults>()
-            .Finally<EmitCompletionMetrics>()
-
-            .OnFailure(flow => flow
-                .Then<NotifyFailure>()
-                .Then<ArchiveForAnalysis>());
+    public override ServicePlan<PhronesisState> Flow =>
+    [
+        Dispatch("decompose-request", DecomposeRequestJob),
+        Repeat(
+            "execution",
+            until: state => state.TaskLedger.IsComplete || state.Budget.Scarcity == ScarcityLevel.Critical,
+            maxIterations: MaxIterations,
+            body:
+            [
+                Dispatch("think", ThinkJob),
+                Dispatch("act", ActJob),
+                Dispatch("observe", ObserveJob),
+                Dispatch("reflect", ReflectJob),
+                Branch(
+                    "route-reflection",
+                    When(state => state.ReflectionOutcome == ReflectionOutcome.Retry, [Dispatch("adapt-strategy", AdaptStrategyJob)]),
+                    When(state => state.ReflectionOutcome == ReflectionOutcome.Escalate,
+                    [
+                        AwaitApproval("human-review", "phronesis.review", timeout: TimeSpan.FromMinutes(30),
+                            onRejected: [Dispatch("graceful-degrade", GracefulDegradeJob)]),
+                    ]),
+                    Otherwise([Dispatch("advance-task", AdvanceTaskJob)])),
+            ]),
+        Dispatch("synthesize-results", SynthesizeResultsJob),
+        Finish("completed"),
+    ];
 }
 ```
 
@@ -606,87 +590,127 @@ A **workflow** is a defined sequence of steps that transforms an initial state i
 **Basic Linear Workflow:**
 
 ```csharp
-Workflow<OrderState>
-    .Create("process-order")
-    .StartWith<ValidateOrder>()
-    .Then<ProcessPayment>()
-    .Then<FulfillOrder>()
-    .Finally<SendConfirmation>();
+[Workflow("process-order", 1, "orders/state/v1")]
+public sealed class ProcessOrderWorkflow : ServiceWorkflow<OrderState>
+{
+    public override ServicePlan<OrderState> Flow =>
+    [
+        Dispatch("validate-order", ValidateOrderJob),
+        Dispatch("process-payment", ProcessPaymentJob),
+        Dispatch("fulfill-order", FulfillOrderJob),
+        Dispatch("send-confirmation", SendConfirmationJob),
+        Finish("completed"),
+    ];
+}
 ```
 
 **Conditional Branching:**
 
 ```csharp
-Workflow<ClaimState>
-    .Create("process-claim")
-    .StartWith<AssessClaim>()
-    .Branch(state => state.ClaimType,
-        when: ClaimType.Auto, then: flow => flow
-            .Then<AutoClaimProcessor>(),
-        when: ClaimType.Property, then: flow => flow
-            .Then<PropertyInspection>()
-            .Then<PropertyClaimProcessor>(),
-        otherwise: flow => flow
-            .Then<ManualReview>())
-    .Finally<NotifyClaimant>();
+[Workflow("process-claim", 1, "claims/state/v1")]
+public sealed class ProcessClaimWorkflow : ServiceWorkflow<ClaimState>
+{
+    public override ServicePlan<ClaimState> Flow =>
+    [
+        Dispatch("assess-claim", AssessClaimJob),
+        Branch(
+            "route-claim",
+            When(state => state.ClaimType == ClaimType.Auto, [Dispatch("auto-claim", AutoClaimProcessorJob)]),
+            When(state => state.ClaimType == ClaimType.Property,
+            [
+                Dispatch("property-inspection", PropertyInspectionJob),
+                Dispatch("property-claim", PropertyClaimProcessorJob),
+            ]),
+            Otherwise([Dispatch("manual-review", ManualReviewJob)])),
+        Dispatch("notify-claimant", NotifyClaimantJob),
+        Finish("completed"),
+    ];
+}
 ```
 
 **Human-in-the-Loop:**
 
 ```csharp
-Workflow<DocumentState>
-    .Create("document-approval")
-    .StartWith<DraftDocument>()
-    .Then<LegalReview>()
-    .AwaitApproval<LegalTeam>(options => options
-        .WithTimeout(TimeSpan.FromDays(2))
-        .OnTimeout(flow => flow.Then<EscalateToManager>()))
-    .Then<PublishDocument>()
-    .Finally<NotifyStakeholders>();
+[Workflow("document-approval", 1, "documents/state/v1")]
+public sealed class DocumentApprovalWorkflow : ServiceWorkflow<DocumentState>
+{
+    public override ServicePlan<DocumentState> Flow =>
+    [
+        Dispatch("draft-document", DraftDocumentJob),
+        Dispatch("legal-review", LegalReviewJob),
+        AwaitApproval(
+            "legal-approval",
+            requiredGrant: "legal.approve",
+            timeout: TimeSpan.FromDays(2),
+            onRejected: [Dispatch("escalate-to-manager", EscalateToManagerJob)]),
+        Dispatch("publish-document", PublishDocumentJob),
+        Dispatch("notify-stakeholders", NotifyStakeholdersJob),
+        Finish("completed"),
+    ];
+}
 ```
 
 **Parallel Execution (Fork/Join):**
 
 ```csharp
-Workflow<AnalysisState>
-    .Create("comprehensive-analysis")
-    .StartWith<GatherData>()
-    .Fork(
-        flow => flow.Then<FinancialAnalysis>(),
-        flow => flow.Then<TechnicalAnalysis>(),
-        flow => flow.Then<MarketAnalysis>())
-    .Join<SynthesizeResults>()
-    .Finally<GenerateReport>();
+[Workflow("comprehensive-analysis", 1, "analysis/state/v1")]
+public sealed class ComprehensiveAnalysisWorkflow : ServiceWorkflow<AnalysisState>
+{
+    public override ServicePlan<AnalysisState> Flow =>
+    [
+        Dispatch("gather-data", GatherDataJob),
+        Parallel(
+            "analyze",
+            joinReducer: MergeAnalyses,
+            [Dispatch("financial-analysis", FinancialAnalysisJob)],
+            [Dispatch("technical-analysis", TechnicalAnalysisJob)],
+            [Dispatch("market-analysis", MarketAnalysisJob)]),
+        Dispatch("synthesize-results", SynthesizeResultsJob),
+        Dispatch("generate-report", GenerateReportJob),
+        Finish("completed"),
+    ];
+}
 ```
 
 **Iteration:**
 
 ```csharp
-Workflow<RefinementState>
-    .Create("iterative-refinement")
-    .StartWith<GenerateDraft>()
-    .RepeatUntil(
-        condition: state => state.QualityScore >= 0.9m,
-        maxIterations: 5,
-        body: flow => flow
-            .Then<Critique>()
-            .Then<Refine>())
-    .Finally<Publish>();
+[Workflow("iterative-refinement", 1, "refinement/state/v1")]
+public sealed class IterativeRefinementWorkflow : ServiceWorkflow<RefinementState>
+{
+    public override ServicePlan<RefinementState> Flow =>
+    [
+        Dispatch("generate-draft", GenerateDraftJob),
+        Repeat(
+            "refine-loop",
+            until: state => state.QualityScore >= 0.9m,
+            maxIterations: 5,
+            body:
+            [
+                Dispatch("critique", CritiqueJob),
+                Dispatch("refine", RefineJob),
+            ]),
+        Dispatch("publish", PublishJob),
+        Finish("completed"),
+    ];
+}
 ```
 
 **Error Handling and Compensation:**
 
 ```csharp
-Workflow<OrderState>
-    .Create("process-order")
-    .StartWith<ValidateOrder>()
-    .Then<ChargePayment>()
-        .Compensate<RefundPayment>()
-    .Then<ReserveInventory>()
-        .Compensate<ReleaseInventory>()
-    .Then<ShipOrder>()
-    .Finally<Confirm>()
-    .OnFailure(flow => flow.Then<NotifyFailure>());
+[Workflow("process-order", 1, "orders/state/v1")]
+public sealed class CompensatedOrderWorkflow : ServiceWorkflow<OrderState>
+{
+    public override ServicePlan<OrderState> Flow =>
+    [
+        Dispatch("validate-order", ValidateOrderJob),
+        Dispatch("charge-payment", ChargePaymentJob, compensation: RefundPaymentCompensation),
+        Dispatch("reserve-inventory", ReserveInventoryJob, compensation: ReleaseInventoryCompensation),
+        Dispatch("ship-order", ShipOrderJob),
+        Finish("confirmed"),
+    ];
+}
 ```
 
 If `ShipOrder` fails, compensation runs in reverse: `ReleaseInventory`, then `RefundPayment`.
@@ -902,16 +926,25 @@ Without instance names, duplicate step types trigger the AGWF003 compile-time er
 For this workflow definition:
 
 ```csharp
-var workflow = Workflow<ClaimState>
-    .Create("ProcessClaim")
-    .StartWith<GatherContext>()
-    .Then<AssessClaim>(step => step.RequireConfidence(0.85m))
-    .Branch(state => state.ClaimType,
-        when: ClaimType.Auto, then: flow => flow.Then<AutoProcess>(),
-        when: ClaimType.Manual, then: flow => flow
-            .AwaitApproval<ClaimsAdjuster>()
-            .Then<ManualProcess>())
-    .Finally<NotifyClaimant>();
+[Workflow("process-claim", 1, "claims/state/v1")]
+public sealed class ProcessClaimWorkflow : ServiceWorkflow<ClaimState>
+{
+    public override ServicePlan<ClaimState> Flow =>
+    [
+        Dispatch("gather-context", GatherContextJob),
+        Dispatch("assess-claim", AssessClaimJob),
+        Branch(
+            "route-claim",
+            When(state => state.ClaimType == ClaimType.Auto, [Dispatch("auto-process", AutoProcessJob)]),
+            Otherwise(
+            [
+                AwaitApproval("claims-adjuster", "claims.adjust"),
+                Dispatch("manual-process", ManualProcessJob),
+            ])),
+        Dispatch("notify-claimant", NotifyClaimantJob),
+        Finish("completed"),
+    ];
+}
 ```
 
 The source generator produces the following artifacts (condensed for illustration):
@@ -1116,7 +1149,7 @@ flowchart TB
 
 | Stage | Component | Details |
 |-------|-----------|---------|
-| Developer Experience | Fluent DSL | `Workflow<ClaimState>.Create("ProcessClaim").StartWith<GatherContext>().Then<AssessClaim>().Branch(...).Finally<Notify>()` |
+| Developer Experience | Declarative Flow DSL | `ServiceWorkflow<ClaimState>` (`Flow => [Dispatch(...), Branch(...), Finish(...)]`) |
 | Generated Artifacts | Phase Enum | State machine phases |
 | | Transitions | Valid phase transition table |
 | | Saga Class | `WorkflowSaga<ClaimState, ProcessClaimPhase>` |
@@ -2230,13 +2263,17 @@ The ThinkStep (&sect;3.6, step 2) uses `IOntologyQuery` to resolve the task's `O
 Workflows optionally declare their ontological input/output types:
 
 ```csharp
-Workflow<TradeExecutionState>
-    .Create("execute-trade")
-    .Consumes<Position>()       // Ontology input type
-    .Produces<TradeOrder>()     // Ontology output type
-    .StartWith<ValidateOrder>()
-    .Then<RouteToExchange>()
-    .Finally<UpdatePosition>();
+[Workflow("execute-trade", 1, "trading/state/v1")]
+public sealed class ExecuteTradeWorkflow : ServiceWorkflow<TradeExecutionState>
+{
+    public override ServicePlan<TradeExecutionState> Flow =>
+    [
+        Dispatch("validate-order", ValidateOrderJob),
+        Dispatch("route-to-exchange", RouteToExchangeJob),
+        Dispatch("update-position", UpdatePositionJob),
+        Finish("completed"),
+    ];
+}
 ```
 
 `Consumes<T>` and `Produces<T>` are metadata -- they don't affect workflow execution. They enable:

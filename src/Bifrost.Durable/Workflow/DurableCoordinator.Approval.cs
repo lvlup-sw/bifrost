@@ -125,7 +125,7 @@ public sealed partial class DurableCoordinator
     {
         var replacement = Guid.NewGuid();
         context.Documents.Store(ticket with { WakeToken = replacement });
-        await context.Outbox.ScheduleAsync(new DurableApprovalTimeout(ticket.Run, ticket.Id, replacement), due);
+        await context.ScheduleTracedAsync(new DurableApprovalTimeout(ticket.Run, ticket.Id, replacement), due);
         await context.ObserveWriteAsync("approval-retry", cancellationToken);
     }
 
@@ -141,7 +141,7 @@ public sealed partial class DurableCoordinator
         context.Documents.Insert(new WorkflowApprovalDocument(cursorId, run, node.Key, now, deadline, token));
         if (deadline is { } due && token is { } wake)
         {
-            await context.Outbox.ScheduleAsync(new DurableApprovalTimeout(run, cursorId, wake), due);
+            await context.ScheduleTracedAsync(new DurableApprovalTimeout(run, cursorId, wake), due);
         }
 
         await context.ObserveWriteAsync("workflow-approval", cancellationToken);

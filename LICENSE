@@ -2,10 +2,10 @@
 
 > **Free in Production Forever Inside Your Apps — No License Keys**
 >
-> - **Allowed for free:** Embed Bifrost in your internal or commercial customer-facing applications at any scale, in development, CI, and production, with zero fees and zero runtime license keys.
-> - **Wire contracts & client SDK (`LevelUp.Bifrost.Contracts`, `@lvlup-sw/bifrost-contracts`, `LevelUp.Bifrost.Client`):** Permissively licensed under [Apache License, Version 2.0](LICENSE-APACHE.md) today.
+> - **Allowed for free:** Reference Bifrost via NuGet or internal package feeds, link it in internal shared libraries, and embed it in your internal or commercial customer-facing applications at any scale, in development, CI, and production, with zero fees and zero runtime license keys.
+> - **Wire contracts, client SDK & Aspire integration (`LevelUp.Bifrost.Contracts`, `@lvlup-sw/bifrost-contracts`, `LevelUp.Bifrost.Client`, `LevelUp.Bifrost.Aspire`):** Permissively licensed under [Apache License, Version 2.0](LICENSE-APACHE.md) today.
 > - **Enterprise operational modules (`/enterprise`, e.g., `LevelUp.Bifrost.Inspector`):** Governed separately by the [Levelup Software Enterprise License](LICENSE-ENTERPRISE.md).
-> - **Not allowed without a commercial agreement:** Redistributing Bifrost as a standalone SDK/framework/package, or offering Bifrost to third parties as a hosted or managed workflow, job scheduling, or agent orchestration service.
+> - **Not allowed without a commercial agreement:** Repackaging or redistributing Bifrost to unaffiliated third parties as a standalone or competing SDK/framework/package, or offering Bifrost to third parties as a hosted or managed workflow, job scheduling, or agent orchestration service.
 > - **Open-source guarantee:** Each version automatically converts to [Apache License, Version 2.0](LICENSE-APACHE.md) four (4) years after publication.
 
 ---
@@ -16,7 +16,7 @@ License text Copyright (c) 2017 MariaDB Corporation Ab, All Rights Reserved. "Bu
 
 - **Licensor:** Levelup Software
 - **Licensed Work:** LevelUp Bifrost Core Runtime, Compiler, Durable Dispatcher, Agents, Knowledge Ontology, and MCP Server Packages (Version 4.0 and later)
-- **Additional Use Grant:** You may use, modify, and link the Licensed Work in development, testing, and commercial production as an embedded component of your own internal or customer-facing applications, at any scale and with no fee or license key. You may NOT distribute, publish, or make available the Licensed Work (or any derivative work) to third parties as a standalone library, SDK, NuGet/package distribution, developer framework, or workflow/job orchestration runtime. You may NOT offer the Licensed Work (or any derivative work) to third parties as a hosted or managed workflow, job scheduling, or agent orchestration service.
+- **Additional Use Grant:** You may use, modify, reference via NuGet or internal package feeds, and link or bundle the Licensed Work in development, testing, internal shared libraries, and commercial production as an embedded component of your own internal or customer-facing applications, at any scale and with no fee or license key. You may NOT repackage, re-publish, or market the Licensed Work (or a derivative work whose primary purpose is exposing the Licensed Work's capabilities) to unaffiliated third parties as a standalone or competing library, SDK, NuGet/package distribution, developer framework, or workflow/job orchestration runtime. You may NOT offer the Licensed Work (or any derivative work) to third parties as a hosted or managed workflow, job scheduling, or agent orchestration service.
 - **Change Date:** Four (4) years from the date each version of the Licensed Work is first published.
 - **Change License:** Apache License, Version 2.0
 

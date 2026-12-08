@@ -57,6 +57,16 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     /// <remarks>Publish and schedule durable routes. The transaction boundary owns flushing.</remarks>
     public MessageContext Outbox { get; }
 
+    internal ValueTask SendTracedAsync<T>(T message) =>
+        this.Outbox.SendAsync(message, DurableTracing.CreateOutboxOptions());
+
+    internal ValueTask ScheduleTracedAsync<T>(T message, DateTimeOffset executionTime)
+    {
+        var options = DurableTracing.CreateOutboxOptions();
+        options.ScheduledTime = executionTime;
+        return this.Outbox.SendAsync(message, options);
+    }
+
     /// <summary>Lets the optional observer interrupt execution after staging a named write.</summary>
     /// <param name="name">The stable name of a staged write.</param>
     /// <param name="cancellationToken">Cancellation from the executing host.</param>

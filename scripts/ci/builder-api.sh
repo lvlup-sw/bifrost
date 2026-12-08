@@ -5,5 +5,15 @@ source "$(dirname "$0")/lib.sh"
 
 full_history
 bash scripts/check-builder-api-stability.sh src/Bifrost/Bifrost.csproj \
-  src/Bifrost.Ontology/Bifrost.Ontology.csproj
+  src/Bifrost.Ontology/Bifrost.Ontology.csproj \
+  src/Bifrost.Durable/Bifrost.Durable.csproj \
+  src/Bifrost.Durable.Redis/Bifrost.Durable.Redis.csproj \
+  src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj \
+  src/Bifrost.Client/Bifrost.Client.csproj \
+  src/Bifrost.Aspire/Bifrost.Aspire.csproj \
+  src/Bifrost.Agents/Bifrost.Agents.csproj \
+  src/Bifrost.Quartz/Bifrost.Quartz.csproj \
+  src/Bifrost.Schema/Bifrost.Schema.csproj \
+  src/Bifrost.Testing/Bifrost.Testing.csproj \
+  src/Bifrost.Caching.Fusion/Bifrost.Caching.Fusion.csproj
 bash scripts/check-unshipped-against-tag.sh

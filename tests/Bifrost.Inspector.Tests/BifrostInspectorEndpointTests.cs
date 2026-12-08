@@ -239,6 +239,161 @@ public sealed class BifrostInspectorEndpointTests
     }
 
     [Test]
+    public async Task ProductionWithOptInAndNoPolicyStillFailsClosedOnReadAndProbeRoutes()
+    {
+        await using var host = await StartHostAsync(
+            Environments.Production,
+            configureInspector: options =>
+            {
+                options.AllowProductionHosting = true;
+                options.BurstProbeHandler = (_, _) => ValueTask.FromResult("executed");
+            },
+            enableTestAuth: true);
+
+        using var anonymous = new HttpClient { BaseAddress = host.BaseAddress };
+        foreach (var path in new[]
+        {
+            "/bifrost",
+            "/bifrost/api/overview",
+            "/bifrost/api/workflows",
+            "/bifrost/api/pools",
+            "/bifrost/api/approvals",
+            "/bifrost/api/events",
+        })
+        {
+            var response = await anonymous.GetAsync(path);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+        }
+
+        var anonymousProbe = await anonymous.PostAsync("/bifrost/api/commands/burst-probe", content: null);
+        await Assert.That(anonymousProbe.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+        using var authenticated = new HttpClient { BaseAddress = host.BaseAddress };
+        authenticated.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test", "viewer");
+        var okOverview = await authenticated.GetAsync("/bifrost/api/overview");
+        await Assert.That(okOverview.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var okProbe = await authenticated.PostAsync("/bifrost/api/commands/burst-probe", content: null);
+        await Assert.That(okProbe.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    [Test]
+    public async Task ProductionWithOptInAndNoAuthServicesThrowsAtStartupUnlessAnonymousExplicitlyAllowed()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var _ = await StartHostAsync(
+                Environments.Production,
+                configureInspector: options => options.AllowProductionHosting = true,
+                enableTestAuth: false);
+        });
+
+        await using var explicitAnonHost = await StartHostAsync(
+            Environments.Production,
+            configureInspector: options =>
+            {
+                options.AllowProductionHosting = true;
+                options.AllowAnonymousInProduction = true;
+            },
+            enableTestAuth: false);
+
+        using var anonymous = new HttpClient { BaseAddress = explicitAnonHost.BaseAddress };
+        var overview = await anonymous.GetAsync("/bifrost/api/overview");
+        await Assert.That(overview.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    [Test]
+    public async Task DurableInspectorStateProviderAutoSelectsAndEnforcesTenantGrantApprovalDecisions()
+    {
+        var compiled = OrderFulfillmentCatalog.CompiledService;
+        var workflow = new VersionedKey(FulfillOrder.WorkflowId, 1);
+        var runId = Guid.NewGuid();
+        var cursorId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var fakeSource = new FakeWorkflowInspectionSource(
+            runs:
+            [
+                new WorkflowInspectedRun(
+                    runId,
+                    workflow,
+                    "tenant-b",
+                    "ord-500",
+                    1,
+                    "approve-high-value",
+                    null,
+                    now.AddMinutes(-2),
+                    now,
+                    ["validate-and-price", "approve-high-value"]),
+            ],
+            pools: new WorkflowInspectedPoolStore(
+                new Dictionary<string, WorkflowInspectedPoolConfig>(StringComparer.Ordinal)
+                {
+                    ["keyed-relaxed"] = new(128, 8, 16),
+                },
+                [
+                    new WorkflowInspectedPoolSlice("keyed-relaxed", "tenant-b", "cust-vip", 2, 3, 19, 1),
+                ]),
+            approval: new WorkflowInspectedApproval(
+                cursorId,
+                runId,
+                workflow,
+                "approve-high-value",
+                "tenant-b",
+                "ord-500",
+                1,
+                now.AddMinutes(-1),
+                "Pending"));
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IWorkflowInspectionSource>(fakeSource);
+        services.AddBifrostInspector(compiled);
+        await using var provider = services.BuildServiceProvider();
+
+        var resolvedProvider = provider.GetRequiredService<IBifrostInspectorStateProvider>();
+        await Assert.That(resolvedProvider).IsTypeOf<DurableInspectorStateProvider>();
+
+        var runtime = await resolvedProvider.GetWorkflowRuntimeAsync(workflow);
+        await Assert.That(runtime.ActiveRuns).HasSingleItem();
+        await Assert.That(runtime.ActiveRuns[0].Status).IsEqualTo("WaitingApproval");
+        await Assert.That(runtime.NodeCounts["approve-high-value"].ParkedCount).IsEqualTo(1);
+
+        var pools = await resolvedProvider.GetPoolsAsync();
+        await Assert.That(pools).HasSingleItem();
+        await Assert.That(pools[0].PendingCapacity).IsEqualTo(128);
+        await Assert.That(pools[0].RelaxedStripes).IsEqualTo(16);
+        await Assert.That(pools[0].Slices[0].Completed).IsEqualTo(19);
+
+        var approvals = await resolvedProvider.GetApprovalsAsync();
+        await Assert.That(approvals).HasSingleItem();
+        await Assert.That(approvals[0].ApprovalId).IsEqualTo(cursorId.ToString("N"));
+
+        var wrongTenantPrincipal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.Name, "approver"),
+            new Claim("grant", OrderFulfillmentCatalog.HighValueGrant),
+            new Claim("bifrost:tenant", "tenant-other"),
+        ], "Test"));
+        var wrongTenantResult = await resolvedProvider.DecideApprovalAsync(
+            cursorId.ToString("N"),
+            new InspectorApprovalDecisionRequest("Approved"),
+            wrongTenantPrincipal);
+        await Assert.That(wrongTenantResult.Disposition).IsEqualTo(InspectorApprovalDisposition.Forbidden);
+
+        var matchingPrincipal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.Name, "approver"),
+            new Claim("grant", OrderFulfillmentCatalog.HighValueGrant),
+            new Claim("bifrost:tenant", "tenant-b"),
+        ], "Test"));
+        var committedResult = await resolvedProvider.DecideApprovalAsync(
+            cursorId.ToString("N"),
+            new InspectorApprovalDecisionRequest("Approved", Reason: "CFO verified"),
+            matchingPrincipal);
+        await Assert.That(committedResult.Disposition).IsEqualTo(InspectorApprovalDisposition.Committed);
+        await Assert.That(committedResult.Receipt!.Outcome).IsEqualTo("Approved");
+        await Assert.That(committedResult.Receipt.NextNode).IsEqualTo("fulfilled");
+    }
+
+    [Test]
     public async Task OperatorCommandsAndBurstLeapfrogAndRejectionTransitionWorkEndToEnd()
     {
         var completionOrder = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -493,6 +648,64 @@ public sealed class BifrostInspectorEndpointTests
 
             var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, "Test"));
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, "Test")));
+        }
+    }
+
+    private sealed class FakeWorkflowInspectionSource(
+        IReadOnlyList<WorkflowInspectedRun> runs,
+        WorkflowInspectedPoolStore pools,
+        WorkflowInspectedApproval approval) : IWorkflowInspectionSource
+    {
+        private WorkflowInspectedApproval current = approval;
+
+        public ValueTask<IReadOnlyList<WorkflowInspectedRun>> ReadWorkflowRunsAsync(
+            VersionedKey workflow,
+            int maxRuns,
+            CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<IReadOnlyList<WorkflowInspectedRun>>(
+                runs.Where(item => item.Workflow == workflow).Take(maxRuns).ToArray());
+
+        public ValueTask<WorkflowInspectedPoolStore> ReadPoolStoreAsync(
+            CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(pools);
+
+        public ValueTask<IReadOnlyList<WorkflowInspectedApproval>> ReadApprovalsAsync(
+            bool includeResolved,
+            int maxApprovals,
+            CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<IReadOnlyList<WorkflowInspectedApproval>>(
+                includeResolved || this.current.Status == "Pending" ? [this.current] : []);
+
+        public ValueTask<WorkflowInspectedApproval?> FindApprovalAsync(
+            Guid cursorId,
+            CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(this.current.CursorId == cursorId ? this.current : null);
+
+        public ValueTask<WorkflowInspectedApproval?> DecideApprovalAsync(
+            Guid cursorId,
+            Guid decisionId,
+            string actor,
+            bool approved,
+            IReadOnlySet<string> grants,
+            CancellationToken cancellationToken = default)
+        {
+            if (this.current.CursorId != cursorId)
+            {
+                return ValueTask.FromResult<WorkflowInspectedApproval?>(null);
+            }
+
+            if (this.current.Status == "Pending")
+            {
+                this.current = this.current with
+                {
+                    Status = approved ? "Approved" : "Rejected",
+                    DecisionId = decisionId,
+                    Actor = actor,
+                    DecidedAt = DateTimeOffset.UtcNow,
+                };
+            }
+
+            return ValueTask.FromResult<WorkflowInspectedApproval?>(this.current);
         }
     }
 }

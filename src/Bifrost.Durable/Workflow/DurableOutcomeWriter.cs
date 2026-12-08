@@ -319,7 +319,7 @@ public sealed class DurableOutcomeWriter(
         }
 
         var notice = new OutcomeNotification(address, workId, receipt.Revision);
-        await context.Outbox.SendAsync(new DurableOutcomeMessage(notice));
+        await context.SendTracedAsync(new DurableOutcomeMessage(notice));
         await context.ObserveWriteAsync("outcome-notice", ct);
         if (transactions.FastPathEnabled && transactions.EagerBridge?.CanEagerResume(intent.Run) == true)
         {

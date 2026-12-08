@@ -125,11 +125,10 @@ public sealed class WorkflowActivationCatalog
 
     /// <summary>Registers the active coordinator and the older executables explicitly retained for continuation.</summary>
     public WorkflowActivationCatalog(
-        WorkflowActivation current, IEnumerable<WorkflowActivation>? retained = null, bool allowLegacyDrain = false)
+        WorkflowActivation current, IEnumerable<WorkflowActivation>? retained = null)
     {
         ArgumentNullException.ThrowIfNull(current);
         Current = current;
-        AllowLegacyDrain = allowLegacyDrain;
         var registrations = (retained ?? []).Append(current).ToArray();
         if (registrations.Any(entry => entry.Manifest.Service != current.Manifest.Service) ||
             registrations.Select(entry => entry.Manifest.Identity).Distinct(StringComparer.Ordinal).Count() != registrations.Length)
@@ -145,9 +144,6 @@ public sealed class WorkflowActivationCatalog
 
     /// <summary>The activation selected for new requests.</summary>
     public WorkflowActivation Current { get; }
-
-    /// <summary>Whether the separately provided legacy executable may drain records that predate activation pinning.</summary>
-    public bool AllowLegacyDrain { get; }
 
     /// <summary>Finds a retained executable by exact immutable activation identity.</summary>
     public WorkflowActivation? Find(string activationId) => entries.GetValueOrDefault(activationId);

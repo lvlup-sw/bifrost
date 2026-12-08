@@ -62,6 +62,7 @@ public sealed partial class WorkflowTransactions
         }
 
         ValidateCallerTransaction(transaction);
+        using var transactionActivity = DurableTracing.StartTransaction(step, invocationId, incoming: null);
         if (this.observer is not null)
         {
             await this.observer.ReachAsync(new TransactionCheckpoint(

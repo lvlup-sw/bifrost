@@ -1,0 +1,449 @@
+#nullable enable
+Bifrost.Quartz.IPortableScheduleTransferAuthority
+Bifrost.Quartz.IPortableScheduleTransferAuthority.AuthorizesAsync(Bifrost.Quartz.PortableScheduleTransfer! transfer, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+Bifrost.Quartz.IPortableScheduleTransferAuthority.CoversAsync(Bifrost.Quartz.PortableScheduleTransfer! transfer, Bifrost.Quartz.PortableScheduleHandoverSnapshot! snapshot, Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+Bifrost.Quartz.LegacyQuartzAdmissionCursor
+Bifrost.Quartz.LegacyQuartzAdmissionCursor.LegacyQuartzAdmissionCursor(Bifrost.Quartz.LegacyQuartzAdmissionScope! Scope, string! RequestId) -> void
+Bifrost.Quartz.LegacyQuartzAdmissionCursor.RequestId.get -> string!
+Bifrost.Quartz.LegacyQuartzAdmissionCursor.RequestId.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionCursor.Scope.get -> Bifrost.Quartz.LegacyQuartzAdmissionScope!
+Bifrost.Quartz.LegacyQuartzAdmissionCursor.Scope.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.LastAdmitAt.get -> System.DateTimeOffset?
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.LastAdmitAt.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.LegacyQuartzAdmissionEvidence(string! RequestId, System.Guid WorkId, System.DateTimeOffset? ScheduledAt, System.DateTimeOffset? LastAdmitAt, Bifrost.Quartz.LegacyQuartzInboxWorkState WorkState, long? OutboxOccurrenceId, Bifrost.Quartz.LegacyQuartzAdmissionLink Link) -> void
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.Link.get -> Bifrost.Quartz.LegacyQuartzAdmissionLink
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.Link.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.OutboxOccurrenceId.get -> long?
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.OutboxOccurrenceId.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.RequestId.get -> string!
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.RequestId.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.ScheduledAt.get -> System.DateTimeOffset?
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.ScheduledAt.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.WorkId.get -> System.Guid
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.WorkId.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.WorkState.get -> Bifrost.Quartz.LegacyQuartzInboxWorkState
+Bifrost.Quartz.LegacyQuartzAdmissionEvidence.WorkState.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionLink
+Bifrost.Quartz.LegacyQuartzAdmissionLink.BoundedOutboxMissing = 4 -> Bifrost.Quartz.LegacyQuartzAdmissionLink
+Bifrost.Quartz.LegacyQuartzAdmissionLink.Conflict = 5 -> Bifrost.Quartz.LegacyQuartzAdmissionLink
+Bifrost.Quartz.LegacyQuartzAdmissionLink.MatchedDelivery = 1 -> Bifrost.Quartz.LegacyQuartzAdmissionLink
+Bifrost.Quartz.LegacyQuartzAdmissionLink.OutboxPending = 2 -> Bifrost.Quartz.LegacyQuartzAdmissionLink
+Bifrost.Quartz.LegacyQuartzAdmissionLink.UnboundedInboxOnly = 3 -> Bifrost.Quartz.LegacyQuartzAdmissionLink
+Bifrost.Quartz.LegacyQuartzAdmissionLink.Unknown = 0 -> Bifrost.Quartz.LegacyQuartzAdmissionLink
+Bifrost.Quartz.LegacyQuartzAdmissionPage
+Bifrost.Quartz.LegacyQuartzAdmissionPage.Admissions.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Quartz.LegacyQuartzAdmissionEvidence!>!
+Bifrost.Quartz.LegacyQuartzAdmissionPage.Admissions.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionPage.InboxKnown.get -> bool
+Bifrost.Quartz.LegacyQuartzAdmissionPage.InboxKnown.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionPage.LegacyQuartzAdmissionPage(Bifrost.Quartz.LegacyQuartzAdmissionScope! Scope, bool InboxKnown, bool OutboxKnown, System.Collections.Generic.IReadOnlyList<Bifrost.Quartz.LegacyQuartzAdmissionEvidence!>! Admissions, Bifrost.Quartz.LegacyQuartzAdmissionCursor? Next) -> void
+Bifrost.Quartz.LegacyQuartzAdmissionPage.Next.get -> Bifrost.Quartz.LegacyQuartzAdmissionCursor?
+Bifrost.Quartz.LegacyQuartzAdmissionPage.Next.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionPage.OutboxKnown.get -> bool
+Bifrost.Quartz.LegacyQuartzAdmissionPage.OutboxKnown.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionPage.Scope.get -> Bifrost.Quartz.LegacyQuartzAdmissionScope!
+Bifrost.Quartz.LegacyQuartzAdmissionPage.Scope.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionReader
+Bifrost.Quartz.LegacyQuartzAdmissionReader.LegacyQuartzAdmissionReader(Npgsql.NpgsqlDataSource! inbox, Npgsql.NpgsqlDataSource! outbox) -> void
+Bifrost.Quartz.LegacyQuartzAdmissionReader.ReadAsync(Bifrost.Quartz.LegacyQuartzAdmissionScope! scope, Bifrost.Quartz.LegacyQuartzAdmissionCursor? after = null, int limit = 100, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Quartz.LegacyQuartzAdmissionPage!>!
+Bifrost.Quartz.LegacyQuartzAdmissionScope
+Bifrost.Quartz.LegacyQuartzAdmissionScope.Generation.get -> System.Guid
+Bifrost.Quartz.LegacyQuartzAdmissionScope.Generation.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionScope.LegacyQuartzAdmissionScope(string! SchedulerName, string! Tenant, string! Pool, string! ScheduleId, System.Guid Generation) -> void
+Bifrost.Quartz.LegacyQuartzAdmissionScope.Pool.get -> string!
+Bifrost.Quartz.LegacyQuartzAdmissionScope.Pool.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionScope.ScheduleId.get -> string!
+Bifrost.Quartz.LegacyQuartzAdmissionScope.ScheduleId.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionScope.SchedulerName.get -> string!
+Bifrost.Quartz.LegacyQuartzAdmissionScope.SchedulerName.init -> void
+Bifrost.Quartz.LegacyQuartzAdmissionScope.Tenant.get -> string!
+Bifrost.Quartz.LegacyQuartzAdmissionScope.Tenant.init -> void
+Bifrost.Quartz.LegacyQuartzBridgeMaintenance
+Bifrost.Quartz.LegacyQuartzBridgeMaintenance.CloseReviewAsync(Bifrost.Quartz.LegacyQuartzMaintenanceScope! scope, Bifrost.Quartz.LegacyQuartzOccurrence! occurrence, string! actor, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Bifrost.Quartz.LegacyQuartzBridgeMaintenance.CompactAsync(Bifrost.Quartz.LegacyQuartzMaintenanceScope! scope, int limit = 100, bool dryRun = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Quartz.LegacyQuartzCompactionResult!>!
+Bifrost.Quartz.LegacyQuartzBridgeMaintenance.LegacyQuartzBridgeMaintenance(Npgsql.NpgsqlDataSource! source) -> void
+Bifrost.Quartz.LegacyQuartzBridgeReader
+Bifrost.Quartz.LegacyQuartzBridgeReader.LegacyQuartzBridgeReader(Npgsql.NpgsqlDataSource! source) -> void
+Bifrost.Quartz.LegacyQuartzBridgeReader.ReadAsync(string! schedulerName, long afterId = 0, int limit = 100, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Quartz.LegacyQuartzBridgeSnapshot!>!
+Bifrost.Quartz.LegacyQuartzBridgeSnapshot
+Bifrost.Quartz.LegacyQuartzBridgeSnapshot.Delivery.get -> Bifrost.Quartz.LegacyQuartzDeliveryStatus?
+Bifrost.Quartz.LegacyQuartzBridgeSnapshot.Delivery.init -> void
+Bifrost.Quartz.LegacyQuartzBridgeSnapshot.DrainState.get -> Bifrost.Quartz.LegacyQuartzDrainState
+Bifrost.Quartz.LegacyQuartzBridgeSnapshot.DrainState.init -> void
+Bifrost.Quartz.LegacyQuartzBridgeSnapshot.LegacyQuartzBridgeSnapshot(string! SchedulerName, Bifrost.Quartz.LegacyQuartzDrainState DrainState, Bifrost.Quartz.LegacyQuartzDeliveryStatus? Delivery, System.Collections.Generic.IReadOnlyList<Bifrost.Quartz.LegacyQuartzOccurrence!>! Occurrences, long? NextAfterId) -> void
+Bifrost.Quartz.LegacyQuartzBridgeSnapshot.NextAfterId.get -> long?
+Bifrost.Quartz.LegacyQuartzBridgeSnapshot.NextAfterId.init -> void
+Bifrost.Quartz.LegacyQuartzBridgeSnapshot.Occurrences.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Quartz.LegacyQuartzOccurrence!>!
+Bifrost.Quartz.LegacyQuartzBridgeSnapshot.Occurrences.init -> void
+Bifrost.Quartz.LegacyQuartzBridgeSnapshot.SchedulerName.get -> string!
+Bifrost.Quartz.LegacyQuartzBridgeSnapshot.SchedulerName.init -> void
+Bifrost.Quartz.LegacyQuartzCompactionMarker
+Bifrost.Quartz.LegacyQuartzCompactionMarker.AdmissionDeadline.get -> System.DateTimeOffset
+Bifrost.Quartz.LegacyQuartzCompactionMarker.AdmissionDeadline.init -> void
+Bifrost.Quartz.LegacyQuartzCompactionMarker.Generation.get -> System.Guid
+Bifrost.Quartz.LegacyQuartzCompactionMarker.Generation.init -> void
+Bifrost.Quartz.LegacyQuartzCompactionMarker.Id.get -> long
+Bifrost.Quartz.LegacyQuartzCompactionMarker.Id.init -> void
+Bifrost.Quartz.LegacyQuartzCompactionMarker.LegacyQuartzCompactionMarker(long Id, string! ScheduleId, System.Guid Generation, System.DateTimeOffset ScheduledAt, System.Guid? WorkId, System.DateTimeOffset AdmissionDeadline) -> void
+Bifrost.Quartz.LegacyQuartzCompactionMarker.ScheduleId.get -> string!
+Bifrost.Quartz.LegacyQuartzCompactionMarker.ScheduleId.init -> void
+Bifrost.Quartz.LegacyQuartzCompactionMarker.ScheduledAt.get -> System.DateTimeOffset
+Bifrost.Quartz.LegacyQuartzCompactionMarker.ScheduledAt.init -> void
+Bifrost.Quartz.LegacyQuartzCompactionMarker.WorkId.get -> System.Guid?
+Bifrost.Quartz.LegacyQuartzCompactionMarker.WorkId.init -> void
+Bifrost.Quartz.LegacyQuartzCompactionResult
+Bifrost.Quartz.LegacyQuartzCompactionResult.LegacyQuartzCompactionResult(Bifrost.Quartz.LegacyQuartzMaintenanceScope! Scope, bool ScopeKnown, bool Preview, System.Collections.Generic.IReadOnlyList<Bifrost.Quartz.LegacyQuartzCompactionMarker!>! Markers) -> void
+Bifrost.Quartz.LegacyQuartzCompactionResult.Markers.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Quartz.LegacyQuartzCompactionMarker!>!
+Bifrost.Quartz.LegacyQuartzCompactionResult.Markers.init -> void
+Bifrost.Quartz.LegacyQuartzCompactionResult.Preview.get -> bool
+Bifrost.Quartz.LegacyQuartzCompactionResult.Preview.init -> void
+Bifrost.Quartz.LegacyQuartzCompactionResult.Scope.get -> Bifrost.Quartz.LegacyQuartzMaintenanceScope!
+Bifrost.Quartz.LegacyQuartzCompactionResult.Scope.init -> void
+Bifrost.Quartz.LegacyQuartzCompactionResult.ScopeKnown.get -> bool
+Bifrost.Quartz.LegacyQuartzCompactionResult.ScopeKnown.init -> void
+Bifrost.Quartz.LegacyQuartzDeliveryStatus
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.ActiveSchedules.get -> long
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.ActiveSchedules.init -> void
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.Delivered.get -> long
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.Delivered.init -> void
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.LegacyQuartzDeliveryStatus(long Pending, long Rejected, long Delivered, long Reviewed, long Unclassified, System.DateTimeOffset? OldestPendingAt, long ActiveSchedules) -> void
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.OldestPendingAt.get -> System.DateTimeOffset?
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.OldestPendingAt.init -> void
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.Pending.get -> long
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.Pending.init -> void
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.Rejected.get -> long
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.Rejected.init -> void
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.Reviewed.get -> long
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.Reviewed.init -> void
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.Unclassified.get -> long
+Bifrost.Quartz.LegacyQuartzDeliveryStatus.Unclassified.init -> void
+Bifrost.Quartz.LegacyQuartzDrainState
+Bifrost.Quartz.LegacyQuartzDrainState.NoOutstanding = 2 -> Bifrost.Quartz.LegacyQuartzDrainState
+Bifrost.Quartz.LegacyQuartzDrainState.Outstanding = 1 -> Bifrost.Quartz.LegacyQuartzDrainState
+Bifrost.Quartz.LegacyQuartzDrainState.Unknown = 0 -> Bifrost.Quartz.LegacyQuartzDrainState
+Bifrost.Quartz.LegacyQuartzInboxWorkState
+Bifrost.Quartz.LegacyQuartzInboxWorkState.Cancelled = 6 -> Bifrost.Quartz.LegacyQuartzInboxWorkState
+Bifrost.Quartz.LegacyQuartzInboxWorkState.Failed = 4 -> Bifrost.Quartz.LegacyQuartzInboxWorkState
+Bifrost.Quartz.LegacyQuartzInboxWorkState.NeedsReview = 5 -> Bifrost.Quartz.LegacyQuartzInboxWorkState
+Bifrost.Quartz.LegacyQuartzInboxWorkState.Pending = 0 -> Bifrost.Quartz.LegacyQuartzInboxWorkState
+Bifrost.Quartz.LegacyQuartzInboxWorkState.RetryDue = 2 -> Bifrost.Quartz.LegacyQuartzInboxWorkState
+Bifrost.Quartz.LegacyQuartzInboxWorkState.Running = 1 -> Bifrost.Quartz.LegacyQuartzInboxWorkState
+Bifrost.Quartz.LegacyQuartzInboxWorkState.Succeeded = 3 -> Bifrost.Quartz.LegacyQuartzInboxWorkState
+Bifrost.Quartz.LegacyQuartzInboxWorkState.Unknown = -1 -> Bifrost.Quartz.LegacyQuartzInboxWorkState
+Bifrost.Quartz.LegacyQuartzMaintenanceScope
+Bifrost.Quartz.LegacyQuartzMaintenanceScope.LegacyQuartzMaintenanceScope(string! SchedulerName, string! Tenant, string! Pool) -> void
+Bifrost.Quartz.LegacyQuartzMaintenanceScope.Pool.get -> string!
+Bifrost.Quartz.LegacyQuartzMaintenanceScope.Pool.init -> void
+Bifrost.Quartz.LegacyQuartzMaintenanceScope.SchedulerName.get -> string!
+Bifrost.Quartz.LegacyQuartzMaintenanceScope.SchedulerName.init -> void
+Bifrost.Quartz.LegacyQuartzMaintenanceScope.Tenant.get -> string!
+Bifrost.Quartz.LegacyQuartzMaintenanceScope.Tenant.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence
+Bifrost.Quartz.LegacyQuartzOccurrence.DeliveryAttempts.get -> long
+Bifrost.Quartz.LegacyQuartzOccurrence.DeliveryAttempts.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.Generation.get -> System.Guid
+Bifrost.Quartz.LegacyQuartzOccurrence.Generation.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.Id.get -> long
+Bifrost.Quartz.LegacyQuartzOccurrence.Id.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.LastError.get -> string?
+Bifrost.Quartz.LegacyQuartzOccurrence.LastError.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.LegacyQuartzOccurrence(long Id, string! SchedulerName, string! Tenant, string! ScheduleId, System.Guid Generation, System.DateTimeOffset ScheduledAt, string! Pool, Bifrost.Quartz.LegacyQuartzOccurrenceState State, System.Guid? WorkId, long DeliveryAttempts, System.DateTimeOffset NextAttemptAt, string? LastError, System.DateTimeOffset? ReviewedAt) -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.NextAttemptAt.get -> System.DateTimeOffset
+Bifrost.Quartz.LegacyQuartzOccurrence.NextAttemptAt.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.Pool.get -> string!
+Bifrost.Quartz.LegacyQuartzOccurrence.Pool.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.RequestId.get -> string!
+Bifrost.Quartz.LegacyQuartzOccurrence.ReviewedAt.get -> System.DateTimeOffset?
+Bifrost.Quartz.LegacyQuartzOccurrence.ReviewedAt.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.ScheduleId.get -> string!
+Bifrost.Quartz.LegacyQuartzOccurrence.ScheduleId.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.ScheduledAt.get -> System.DateTimeOffset
+Bifrost.Quartz.LegacyQuartzOccurrence.ScheduledAt.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.SchedulerName.get -> string!
+Bifrost.Quartz.LegacyQuartzOccurrence.SchedulerName.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.State.get -> Bifrost.Quartz.LegacyQuartzOccurrenceState
+Bifrost.Quartz.LegacyQuartzOccurrence.State.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.Tenant.get -> string!
+Bifrost.Quartz.LegacyQuartzOccurrence.Tenant.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrence.WorkId.get -> System.Guid?
+Bifrost.Quartz.LegacyQuartzOccurrence.WorkId.init -> void
+Bifrost.Quartz.LegacyQuartzOccurrenceState
+Bifrost.Quartz.LegacyQuartzOccurrenceState.Delivered = 3 -> Bifrost.Quartz.LegacyQuartzOccurrenceState
+Bifrost.Quartz.LegacyQuartzOccurrenceState.Pending = 1 -> Bifrost.Quartz.LegacyQuartzOccurrenceState
+Bifrost.Quartz.LegacyQuartzOccurrenceState.Rejected = 2 -> Bifrost.Quartz.LegacyQuartzOccurrenceState
+Bifrost.Quartz.LegacyQuartzOccurrenceState.Reviewed = 4 -> Bifrost.Quartz.LegacyQuartzOccurrenceState
+Bifrost.Quartz.LegacyQuartzOccurrenceState.Unknown = 0 -> Bifrost.Quartz.LegacyQuartzOccurrenceState
+Bifrost.Quartz.PortableScheduleCompatibility
+Bifrost.Quartz.PortableScheduleCompatibility.EquivalentTiming = 0 -> Bifrost.Quartz.PortableScheduleCompatibility
+Bifrost.Quartz.PortableScheduleCompatibility.Incompatible = 1 -> Bifrost.Quartz.PortableScheduleCompatibility
+Bifrost.Quartz.PortableScheduleCompatibility.NoSourceWake = 3 -> Bifrost.Quartz.PortableScheduleCompatibility
+Bifrost.Quartz.PortableScheduleCompatibility.Unresolved = 2 -> Bifrost.Quartz.PortableScheduleCompatibility
+Bifrost.Quartz.PortableScheduleCursor
+Bifrost.Quartz.PortableScheduleCursor.DueAt.get -> System.DateTimeOffset
+Bifrost.Quartz.PortableScheduleCursor.DueAt.init -> void
+Bifrost.Quartz.PortableScheduleCursor.NominalAt.get -> System.DateTimeOffset
+Bifrost.Quartz.PortableScheduleCursor.NominalAt.init -> void
+Bifrost.Quartz.PortableScheduleCursor.Ordinal.get -> long
+Bifrost.Quartz.PortableScheduleCursor.Ordinal.init -> void
+Bifrost.Quartz.PortableScheduleCursor.PortableScheduleCursor(System.DateTimeOffset NominalAt, System.DateTimeOffset DueAt, long Ordinal) -> void
+Bifrost.Quartz.PortableScheduleDeliveryCursor
+Bifrost.Quartz.PortableScheduleDeliveryCursor.OccurrenceId.get -> string!
+Bifrost.Quartz.PortableScheduleDeliveryCursor.OccurrenceId.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryCursor.PortableScheduleDeliveryCursor(Bifrost.Quartz.PortableScheduleSource! Source, string! OccurrenceId) -> void
+Bifrost.Quartz.PortableScheduleDeliveryCursor.Source.get -> Bifrost.Quartz.PortableScheduleSource!
+Bifrost.Quartz.PortableScheduleDeliveryCursor.Source.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.AdmissionDeadline.get -> System.DateTimeOffset
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.AdmissionDeadline.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.ArchivedManualReceipt.get -> bool
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.ArchivedManualReceipt.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.DeliveryLeaseUntil.get -> System.DateTimeOffset?
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.DeliveryLeaseUntil.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.DueAt.get -> System.DateTimeOffset?
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.DueAt.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.Inbox.get -> Bifrost.Quartz.PortableScheduleInboxEvidence?
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.Inbox.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.Link.get -> Bifrost.Quartz.PortableScheduleDeliveryLink
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.Link.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.ManualRequestId.get -> string?
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.ManualRequestId.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.NominalAt.get -> System.DateTimeOffset?
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.NominalAt.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.OccurrenceId.get -> string!
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.OccurrenceId.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.Pin.get -> Bifrost.Quartz.PortableScheduleDeliveryPin?
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.Pin.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.Pool.get -> string!
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.Pool.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.PortableScheduleDeliveryEvidence(string! OccurrenceId, string! Pool, string? ManualRequestId, bool ArchivedManualReceipt, System.DateTimeOffset? NominalAt, System.DateTimeOffset? DueAt, System.DateTimeOffset RecordedAt, System.DateTimeOffset AdmissionDeadline, Bifrost.Quartz.PortableScheduleDeliveryState State, System.Guid? SettledWorkId, System.DateTimeOffset? DeliveryLeaseUntil, Bifrost.Quartz.PortableScheduleDeliveryPin? Pin, Bifrost.Quartz.PortableScheduleInboxEvidence? Inbox, Bifrost.Quartz.PortableScheduleDeliveryLink Link) -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.RecordedAt.get -> System.DateTimeOffset
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.RecordedAt.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.Rejection.get -> Bifrost.Quartz.PortableScheduleRejectionEvidence?
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.Rejection.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.SettledWorkId.get -> System.Guid?
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.SettledWorkId.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.SettlementReason.get -> string?
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.SettlementReason.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.State.get -> Bifrost.Quartz.PortableScheduleDeliveryState
+Bifrost.Quartz.PortableScheduleDeliveryEvidence.State.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryLink
+Bifrost.Quartz.PortableScheduleDeliveryLink.AdmissionEvidenceUnavailable = 4 -> Bifrost.Quartz.PortableScheduleDeliveryLink
+Bifrost.Quartz.PortableScheduleDeliveryLink.AwaitingAdmission = 0 -> Bifrost.Quartz.PortableScheduleDeliveryLink
+Bifrost.Quartz.PortableScheduleDeliveryLink.Inconsistent = 6 -> Bifrost.Quartz.PortableScheduleDeliveryLink
+Bifrost.Quartz.PortableScheduleDeliveryLink.PinnedAdmission = 1 -> Bifrost.Quartz.PortableScheduleDeliveryLink
+Bifrost.Quartz.PortableScheduleDeliveryLink.PinnedRejection = 2 -> Bifrost.Quartz.PortableScheduleDeliveryLink
+Bifrost.Quartz.PortableScheduleDeliveryLink.RecordedWithoutAdmission = 5 -> Bifrost.Quartz.PortableScheduleDeliveryLink
+Bifrost.Quartz.PortableScheduleDeliveryLink.RejectionEvidenceUnavailable = 8 -> Bifrost.Quartz.PortableScheduleDeliveryLink
+Bifrost.Quartz.PortableScheduleDeliveryLink.SettledAdmission = 3 -> Bifrost.Quartz.PortableScheduleDeliveryLink
+Bifrost.Quartz.PortableScheduleDeliveryLink.SettledRejection = 7 -> Bifrost.Quartz.PortableScheduleDeliveryLink
+Bifrost.Quartz.PortableScheduleDeliveryPage
+Bifrost.Quartz.PortableScheduleDeliveryPage.Deliveries.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Quartz.PortableScheduleDeliveryEvidence!>!
+Bifrost.Quartz.PortableScheduleDeliveryPage.Deliveries.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryPage.Next.get -> Bifrost.Quartz.PortableScheduleDeliveryCursor?
+Bifrost.Quartz.PortableScheduleDeliveryPage.Next.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryPage.ObservedAt.get -> System.DateTimeOffset?
+Bifrost.Quartz.PortableScheduleDeliveryPage.ObservedAt.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryPage.PortableScheduleDeliveryPage(Bifrost.Quartz.PortableScheduleSource! Source, bool SourceKnown, System.DateTimeOffset? ObservedAt, System.Collections.Generic.IReadOnlyList<Bifrost.Quartz.PortableScheduleDeliveryEvidence!>! Deliveries, Bifrost.Quartz.PortableScheduleDeliveryCursor? Next) -> void
+Bifrost.Quartz.PortableScheduleDeliveryPage.Source.get -> Bifrost.Quartz.PortableScheduleSource!
+Bifrost.Quartz.PortableScheduleDeliveryPage.Source.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryPage.SourceKnown.get -> bool
+Bifrost.Quartz.PortableScheduleDeliveryPage.SourceKnown.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryPin
+Bifrost.Quartz.PortableScheduleDeliveryPin.PortableScheduleDeliveryPin(System.Guid? WorkId, string? RejectionCode, System.DateTimeOffset RecordedAt) -> void
+Bifrost.Quartz.PortableScheduleDeliveryPin.RecordedAt.get -> System.DateTimeOffset
+Bifrost.Quartz.PortableScheduleDeliveryPin.RecordedAt.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryPin.RejectionCode.get -> string?
+Bifrost.Quartz.PortableScheduleDeliveryPin.RejectionCode.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryPin.WorkId.get -> System.Guid?
+Bifrost.Quartz.PortableScheduleDeliveryPin.WorkId.init -> void
+Bifrost.Quartz.PortableScheduleDeliveryReader
+Bifrost.Quartz.PortableScheduleDeliveryReader.PortableScheduleDeliveryReader(Npgsql.NpgsqlDataSource! source) -> void
+Bifrost.Quartz.PortableScheduleDeliveryReader.ReadAsync(Bifrost.Quartz.PortableScheduleSource! identity, Bifrost.Quartz.PortableScheduleDeliveryCursor? after = null, int limit = 100, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Quartz.PortableScheduleDeliveryPage!>!
+Bifrost.Quartz.PortableScheduleDeliveryState
+Bifrost.Quartz.PortableScheduleDeliveryState.Admitted = 1 -> Bifrost.Quartz.PortableScheduleDeliveryState
+Bifrost.Quartz.PortableScheduleDeliveryState.ExpiredNeedsReview = 4 -> Bifrost.Quartz.PortableScheduleDeliveryState
+Bifrost.Quartz.PortableScheduleDeliveryState.Pending = 0 -> Bifrost.Quartz.PortableScheduleDeliveryState
+Bifrost.Quartz.PortableScheduleDeliveryState.Rejected = 2 -> Bifrost.Quartz.PortableScheduleDeliveryState
+Bifrost.Quartz.PortableScheduleDeliveryState.Throttled = 3 -> Bifrost.Quartz.PortableScheduleDeliveryState
+Bifrost.Quartz.PortableScheduleHandoverCheck
+Bifrost.Quartz.PortableScheduleHandoverCheck.Compatibility.get -> Bifrost.Quartz.PortableScheduleCompatibility
+Bifrost.Quartz.PortableScheduleHandoverCheck.Compatibility.init -> void
+Bifrost.Quartz.PortableScheduleHandoverCheck.EquivalentNextDueAt.get -> System.DateTimeOffset?
+Bifrost.Quartz.PortableScheduleHandoverCheck.EquivalentNextDueAt.init -> void
+Bifrost.Quartz.PortableScheduleHandoverCheck.LateRangeEvidence.get -> Bifrost.Quartz.PortableScheduleLateRangeEvidence?
+Bifrost.Quartz.PortableScheduleHandoverCheck.LateRangeEvidence.init -> void
+Bifrost.Quartz.PortableScheduleHandoverCheck.PortableScheduleHandoverCheck(Bifrost.Quartz.PortableScheduleSource! SourceIdentity, Bifrost.Quartz.PortableScheduleSourceSettings! SourceSettings, Bifrost.Services.Scheduling.WorkflowSchedule! Target, Bifrost.Quartz.PortableScheduleObservation? Source, Bifrost.Quartz.PortableScheduleCompatibility Compatibility, string! Reason) -> void
+Bifrost.Quartz.PortableScheduleHandoverCheck.Reason.get -> string!
+Bifrost.Quartz.PortableScheduleHandoverCheck.Reason.init -> void
+Bifrost.Quartz.PortableScheduleHandoverCheck.Source.get -> Bifrost.Quartz.PortableScheduleObservation?
+Bifrost.Quartz.PortableScheduleHandoverCheck.Source.init -> void
+Bifrost.Quartz.PortableScheduleHandoverCheck.SourceIdentity.get -> Bifrost.Quartz.PortableScheduleSource!
+Bifrost.Quartz.PortableScheduleHandoverCheck.SourceIdentity.init -> void
+Bifrost.Quartz.PortableScheduleHandoverCheck.SourceOccurrenceId.get -> string?
+Bifrost.Quartz.PortableScheduleHandoverCheck.SourceOccurrenceId.init -> void
+Bifrost.Quartz.PortableScheduleHandoverCheck.SourceSettings.get -> Bifrost.Quartz.PortableScheduleSourceSettings!
+Bifrost.Quartz.PortableScheduleHandoverCheck.SourceSettings.init -> void
+Bifrost.Quartz.PortableScheduleHandoverCheck.Target.get -> Bifrost.Services.Scheduling.WorkflowSchedule!
+Bifrost.Quartz.PortableScheduleHandoverCheck.Target.init -> void
+Bifrost.Quartz.PortableScheduleHandoverCheck.TargetInitialDueAt.get -> System.DateTimeOffset?
+Bifrost.Quartz.PortableScheduleHandoverCheck.TargetInitialDueAt.init -> void
+Bifrost.Quartz.PortableScheduleHandoverInstaller
+Bifrost.Quartz.PortableScheduleHandoverInstaller.ApplyAsync(Bifrost.Quartz.PortableScheduleTransfer! transfer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Services.Scheduling.ScheduleRegistrationOutcome>!
+Bifrost.Quartz.PortableScheduleHandoverInstaller.PortableScheduleHandoverInstaller(Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal! destination, Bifrost.Quartz.IPortableScheduleTransferAuthority! authority) -> void
+Bifrost.Quartz.PortableScheduleHandoverReader
+Bifrost.Quartz.PortableScheduleHandoverReader.CheckAsync(Bifrost.Quartz.PortableScheduleSource! identity, Bifrost.Quartz.PortableScheduleSourceSettings! settings, Bifrost.Services.Scheduling.WorkflowSchedule! target, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Quartz.PortableScheduleHandoverCheck!>!
+Bifrost.Quartz.PortableScheduleHandoverReader.PortableScheduleHandoverReader(Npgsql.NpgsqlDataSource! source) -> void
+Bifrost.Quartz.PortableScheduleHandoverSnapshot
+Bifrost.Quartz.PortableScheduleHandoverSnapshot.Coverage.get -> Bifrost.Quartz.PortableScheduleSnapshotCoverage
+Bifrost.Quartz.PortableScheduleHandoverSnapshot.Coverage.init -> void
+Bifrost.Quartz.PortableScheduleHandoverSnapshot.Deliveries.get -> Bifrost.Quartz.PortableScheduleDeliveryPage?
+Bifrost.Quartz.PortableScheduleHandoverSnapshot.Deliveries.init -> void
+Bifrost.Quartz.PortableScheduleHandoverSnapshot.PortableScheduleHandoverSnapshot(Bifrost.Quartz.PortableScheduleHandoverCheck! Timing, Bifrost.Quartz.PortableScheduleDeliveryPage? Deliveries, System.Collections.Generic.IReadOnlyList<Bifrost.Quartz.PortableScheduleRevision!>! Revisions, Bifrost.Quartz.PortableScheduleSnapshotCoverage Coverage) -> void
+Bifrost.Quartz.PortableScheduleHandoverSnapshot.Revisions.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Quartz.PortableScheduleRevision!>!
+Bifrost.Quartz.PortableScheduleHandoverSnapshot.Revisions.init -> void
+Bifrost.Quartz.PortableScheduleHandoverSnapshot.Timing.get -> Bifrost.Quartz.PortableScheduleHandoverCheck!
+Bifrost.Quartz.PortableScheduleHandoverSnapshot.Timing.init -> void
+Bifrost.Quartz.PortableScheduleHandoverSnapshotReader
+Bifrost.Quartz.PortableScheduleHandoverSnapshotReader.CaptureAsync(Bifrost.Quartz.PortableScheduleSource! identity, Bifrost.Quartz.PortableScheduleSourceSettings! settings, Bifrost.Services.Scheduling.WorkflowSchedule! target, int limit = 100, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Quartz.PortableScheduleHandoverSnapshot!>!
+Bifrost.Quartz.PortableScheduleHandoverSnapshotReader.PortableScheduleHandoverSnapshotReader(Npgsql.NpgsqlDataSource! source) -> void
+Bifrost.Quartz.PortableScheduleInboxEvidence
+Bifrost.Quartz.PortableScheduleInboxEvidence.AdmissionDeadline.get -> System.DateTimeOffset?
+Bifrost.Quartz.PortableScheduleInboxEvidence.AdmissionDeadline.init -> void
+Bifrost.Quartz.PortableScheduleInboxEvidence.PortableScheduleInboxEvidence(System.Guid WorkId, System.DateTimeOffset? AdmissionDeadline, Bifrost.Quartz.PortableScheduleInboxWorkState? WorkState) -> void
+Bifrost.Quartz.PortableScheduleInboxEvidence.WorkId.get -> System.Guid
+Bifrost.Quartz.PortableScheduleInboxEvidence.WorkId.init -> void
+Bifrost.Quartz.PortableScheduleInboxEvidence.WorkState.get -> Bifrost.Quartz.PortableScheduleInboxWorkState?
+Bifrost.Quartz.PortableScheduleInboxEvidence.WorkState.init -> void
+Bifrost.Quartz.PortableScheduleInboxWorkState
+Bifrost.Quartz.PortableScheduleInboxWorkState.Cancelled = 6 -> Bifrost.Quartz.PortableScheduleInboxWorkState
+Bifrost.Quartz.PortableScheduleInboxWorkState.Failed = 4 -> Bifrost.Quartz.PortableScheduleInboxWorkState
+Bifrost.Quartz.PortableScheduleInboxWorkState.NeedsReview = 5 -> Bifrost.Quartz.PortableScheduleInboxWorkState
+Bifrost.Quartz.PortableScheduleInboxWorkState.Pending = 0 -> Bifrost.Quartz.PortableScheduleInboxWorkState
+Bifrost.Quartz.PortableScheduleInboxWorkState.RetryDue = 2 -> Bifrost.Quartz.PortableScheduleInboxWorkState
+Bifrost.Quartz.PortableScheduleInboxWorkState.Running = 1 -> Bifrost.Quartz.PortableScheduleInboxWorkState
+Bifrost.Quartz.PortableScheduleInboxWorkState.Succeeded = 3 -> Bifrost.Quartz.PortableScheduleInboxWorkState
+Bifrost.Quartz.PortableScheduleInboxWorkState.Waiting = 7 -> Bifrost.Quartz.PortableScheduleInboxWorkState
+Bifrost.Quartz.PortableScheduleLateRange
+Bifrost.Quartz.PortableScheduleLateRange.Count.get -> long
+Bifrost.Quartz.PortableScheduleLateRange.Count.init -> void
+Bifrost.Quartz.PortableScheduleLateRange.Cutoff.get -> System.DateTimeOffset
+Bifrost.Quartz.PortableScheduleLateRange.Cutoff.init -> void
+Bifrost.Quartz.PortableScheduleLateRange.Latest.get -> Bifrost.Quartz.PortableScheduleCursor!
+Bifrost.Quartz.PortableScheduleLateRange.Latest.init -> void
+Bifrost.Quartz.PortableScheduleLateRange.PortableScheduleLateRange(System.DateTimeOffset Cutoff, long Count, Bifrost.Quartz.PortableScheduleCursor! Latest) -> void
+Bifrost.Quartz.PortableScheduleLateRangeEvidence
+Bifrost.Quartz.PortableScheduleLateRangeEvidence.FirstScannedOrdinal.get -> long
+Bifrost.Quartz.PortableScheduleLateRangeEvidence.FirstScannedOrdinal.init -> void
+Bifrost.Quartz.PortableScheduleLateRangeEvidence.PortableScheduleLateRangeEvidence(Bifrost.Services.Scheduling.ScheduleSweepWindow! ProposedWindow, long FirstScannedOrdinal, System.Collections.Generic.IReadOnlyList<string!>! SourceReplayOccurrenceIds) -> void
+Bifrost.Quartz.PortableScheduleLateRangeEvidence.ProposedWindow.get -> Bifrost.Services.Scheduling.ScheduleSweepWindow!
+Bifrost.Quartz.PortableScheduleLateRangeEvidence.ProposedWindow.init -> void
+Bifrost.Quartz.PortableScheduleLateRangeEvidence.SourceReplayOccurrenceIds.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Quartz.PortableScheduleLateRangeEvidence.SourceReplayOccurrenceIds.init -> void
+Bifrost.Quartz.PortableScheduleLifecycle
+Bifrost.Quartz.PortableScheduleLifecycle.Active = 0 -> Bifrost.Quartz.PortableScheduleLifecycle
+Bifrost.Quartz.PortableScheduleLifecycle.Finished = 2 -> Bifrost.Quartz.PortableScheduleLifecycle
+Bifrost.Quartz.PortableScheduleLifecycle.Paused = 1 -> Bifrost.Quartz.PortableScheduleLifecycle
+Bifrost.Quartz.PortableScheduleLifecycle.Removed = 3 -> Bifrost.Quartz.PortableScheduleLifecycle
+Bifrost.Quartz.PortableScheduleObservation
+Bifrost.Quartz.PortableScheduleObservation.Anchor.get -> System.DateTimeOffset
+Bifrost.Quartz.PortableScheduleObservation.Anchor.init -> void
+Bifrost.Quartz.PortableScheduleObservation.Cursor.get -> Bifrost.Quartz.PortableScheduleCursor?
+Bifrost.Quartz.PortableScheduleObservation.Cursor.init -> void
+Bifrost.Quartz.PortableScheduleObservation.Identity.get -> Bifrost.Quartz.PortableScheduleSource!
+Bifrost.Quartz.PortableScheduleObservation.Identity.init -> void
+Bifrost.Quartz.PortableScheduleObservation.JitterSeed.get -> System.Guid
+Bifrost.Quartz.PortableScheduleObservation.JitterSeed.init -> void
+Bifrost.Quartz.PortableScheduleObservation.LateRange.get -> Bifrost.Quartz.PortableScheduleLateRange?
+Bifrost.Quartz.PortableScheduleObservation.LateRange.init -> void
+Bifrost.Quartz.PortableScheduleObservation.Lifecycle.get -> Bifrost.Quartz.PortableScheduleLifecycle
+Bifrost.Quartz.PortableScheduleObservation.Lifecycle.init -> void
+Bifrost.Quartz.PortableScheduleObservation.ObservedAt.get -> System.DateTimeOffset
+Bifrost.Quartz.PortableScheduleObservation.ObservedAt.init -> void
+Bifrost.Quartz.PortableScheduleObservation.PortableScheduleObservation(Bifrost.Quartz.PortableScheduleSource! Identity, Bifrost.Quartz.PortableScheduleLifecycle Lifecycle, System.DateTimeOffset Anchor, System.Guid JitterSeed, System.Guid WakeRevision, Bifrost.Quartz.PortableScheduleCursor? Cursor, Bifrost.Quartz.PortableScheduleLateRange? LateRange, string? SourcePool, System.Text.Json.JsonElement? SourceDefinition, System.DateTimeOffset ObservedAt) -> void
+Bifrost.Quartz.PortableScheduleObservation.SourceDefinition.get -> System.Text.Json.JsonElement?
+Bifrost.Quartz.PortableScheduleObservation.SourceDefinition.init -> void
+Bifrost.Quartz.PortableScheduleObservation.SourcePool.get -> string?
+Bifrost.Quartz.PortableScheduleObservation.SourcePool.init -> void
+Bifrost.Quartz.PortableScheduleObservation.WakeRevision.get -> System.Guid
+Bifrost.Quartz.PortableScheduleObservation.WakeRevision.init -> void
+Bifrost.Quartz.PortableScheduleRejectionEvidence
+Bifrost.Quartz.PortableScheduleRejectionEvidence.InputMatches.get -> bool
+Bifrost.Quartz.PortableScheduleRejectionEvidence.InputMatches.init -> void
+Bifrost.Quartz.PortableScheduleRejectionEvidence.Outcome.get -> Bifrost.Quartz.PortableScheduleRejectionOutcome
+Bifrost.Quartz.PortableScheduleRejectionEvidence.Outcome.init -> void
+Bifrost.Quartz.PortableScheduleRejectionEvidence.PortableScheduleRejectionEvidence(Bifrost.Quartz.PortableScheduleRejectionOutcome Outcome, bool InputMatches) -> void
+Bifrost.Quartz.PortableScheduleRejectionOutcome
+Bifrost.Quartz.PortableScheduleRejectionOutcome.DeadlineElapsed = 5 -> Bifrost.Quartz.PortableScheduleRejectionOutcome
+Bifrost.Quartz.PortableScheduleRejectionOutcome.Full = 4 -> Bifrost.Quartz.PortableScheduleRejectionOutcome
+Bifrost.Quartz.PortableScheduleRevision
+Bifrost.Quartz.PortableScheduleRevision.CreatedAt.get -> System.DateTimeOffset
+Bifrost.Quartz.PortableScheduleRevision.CreatedAt.init -> void
+Bifrost.Quartz.PortableScheduleRevision.Identity.get -> Bifrost.Quartz.PortableScheduleSource!
+Bifrost.Quartz.PortableScheduleRevision.Identity.init -> void
+Bifrost.Quartz.PortableScheduleRevision.Pool.get -> string!
+Bifrost.Quartz.PortableScheduleRevision.Pool.init -> void
+Bifrost.Quartz.PortableScheduleRevision.PortableScheduleRevision(Bifrost.Quartz.PortableScheduleSource! Identity, string! Pool, System.DateTimeOffset CreatedAt) -> void
+Bifrost.Quartz.PortableScheduleSnapshotCoverage
+Bifrost.Quartz.PortableScheduleSnapshotCoverage.RetainedCurrentRevision = 2 -> Bifrost.Quartz.PortableScheduleSnapshotCoverage
+Bifrost.Quartz.PortableScheduleSnapshotCoverage.Truncated = 1 -> Bifrost.Quartz.PortableScheduleSnapshotCoverage
+Bifrost.Quartz.PortableScheduleSnapshotCoverage.Unknown = 0 -> Bifrost.Quartz.PortableScheduleSnapshotCoverage
+Bifrost.Quartz.PortableScheduleSource
+Bifrost.Quartz.PortableScheduleSource.Generation.get -> System.Guid
+Bifrost.Quartz.PortableScheduleSource.Generation.init -> void
+Bifrost.Quartz.PortableScheduleSource.PortableScheduleSource(string! RuntimeNamespace, System.Guid RuntimeGeneration, string! Tenant, string! ScheduleId, System.Guid Generation, long Version) -> void
+Bifrost.Quartz.PortableScheduleSource.RuntimeGeneration.get -> System.Guid
+Bifrost.Quartz.PortableScheduleSource.RuntimeGeneration.init -> void
+Bifrost.Quartz.PortableScheduleSource.RuntimeNamespace.get -> string!
+Bifrost.Quartz.PortableScheduleSource.RuntimeNamespace.init -> void
+Bifrost.Quartz.PortableScheduleSource.ScheduleId.get -> string!
+Bifrost.Quartz.PortableScheduleSource.ScheduleId.init -> void
+Bifrost.Quartz.PortableScheduleSource.Tenant.get -> string!
+Bifrost.Quartz.PortableScheduleSource.Tenant.init -> void
+Bifrost.Quartz.PortableScheduleSource.Version.get -> long
+Bifrost.Quartz.PortableScheduleSource.Version.init -> void
+Bifrost.Quartz.PortableScheduleSourceSettings
+Bifrost.Quartz.PortableScheduleSourceSettings.DefaultAdmissionWindow.get -> System.TimeSpan
+Bifrost.Quartz.PortableScheduleSourceSettings.DefaultAdmissionWindow.init -> void
+Bifrost.Quartz.PortableScheduleSourceSettings.LateThreshold.get -> System.TimeSpan
+Bifrost.Quartz.PortableScheduleSourceSettings.LateThreshold.init -> void
+Bifrost.Quartz.PortableScheduleSourceSettings.MinimumCadence.get -> System.TimeSpan
+Bifrost.Quartz.PortableScheduleSourceSettings.MinimumCadence.init -> void
+Bifrost.Quartz.PortableScheduleSourceSettings.PortableScheduleSourceSettings(System.TimeSpan MinimumCadence, System.TimeSpan LateThreshold, System.TimeSpan DefaultAdmissionWindow) -> void
+Bifrost.Quartz.PortableScheduleTransfer
+Bifrost.Quartz.PortableScheduleTransfer.Decision.get -> System.Guid
+Bifrost.Quartz.PortableScheduleTransfer.Decision.init -> void
+Bifrost.Quartz.PortableScheduleTransfer.EvidenceId.get -> string!
+Bifrost.Quartz.PortableScheduleTransfer.EvidenceId.init -> void
+Bifrost.Quartz.PortableScheduleTransfer.PortableScheduleTransfer(System.Guid Decision, Bifrost.Quartz.PortableScheduleSource! Source, System.Guid WakeRevision, Bifrost.Quartz.PortableScheduleSourceSettings! Settings, Bifrost.Services.Scheduling.WorkflowSchedule! Target, string! EvidenceId, System.Collections.Immutable.ImmutableArray<string!> PreviousWriterRoles) -> void
+Bifrost.Quartz.PortableScheduleTransfer.PreviousWriterRoles.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Quartz.PortableScheduleTransfer.PreviousWriterRoles.init -> void
+Bifrost.Quartz.PortableScheduleTransfer.Settings.get -> Bifrost.Quartz.PortableScheduleSourceSettings!
+Bifrost.Quartz.PortableScheduleTransfer.Settings.init -> void
+Bifrost.Quartz.PortableScheduleTransfer.Source.get -> Bifrost.Quartz.PortableScheduleSource!
+Bifrost.Quartz.PortableScheduleTransfer.Source.init -> void
+Bifrost.Quartz.PortableScheduleTransfer.Target.get -> Bifrost.Services.Scheduling.WorkflowSchedule!
+Bifrost.Quartz.PortableScheduleTransfer.Target.init -> void
+Bifrost.Quartz.PortableScheduleTransfer.WakeRevision.get -> System.Guid
+Bifrost.Quartz.PortableScheduleTransfer.WakeRevision.init -> void
+Bifrost.Quartz.PostgresQuartzRecoveryFence
+Bifrost.Quartz.QuartzWakeOptions
+Bifrost.Quartz.QuartzWakeOptions.CalendarClock.get -> System.TimeProvider?
+Bifrost.Quartz.QuartzWakeOptions.CalendarClock.init -> void
+Bifrost.Quartz.QuartzWakeOptions.ConnectionString.get -> string!
+Bifrost.Quartz.QuartzWakeOptions.IdleWaitTime.get -> System.TimeSpan
+Bifrost.Quartz.QuartzWakeOptions.IdleWaitTime.init -> void
+Bifrost.Quartz.QuartzWakeOptions.ProvisionQuartzSchema.get -> bool
+Bifrost.Quartz.QuartzWakeOptions.ProvisionQuartzSchema.init -> void
+Bifrost.Quartz.QuartzWakeOptions.QuartzWakeOptions(string! service, string! connectionString) -> void
+Bifrost.Quartz.QuartzWakeOptions.Service.get -> string!
+Bifrost.Quartz.QuartzWakeOptions.TablePrefix.get -> string!
+Bifrost.Quartz.QuartzWakeOptions.TablePrefix.init -> void
+Bifrost.Quartz.QuartzWakeOptions.UseRecoveryFence.get -> bool
+Bifrost.Quartz.QuartzWakeOptions.UseRecoveryFence.init -> void
+Bifrost.Quartz.QuartzWakeOptions.WakeInterval.get -> System.TimeSpan
+Bifrost.Quartz.QuartzWakeOptions.WakeInterval.init -> void
+Bifrost.Quartz.QuartzWakeOptions.WakeLimit.get -> int
+Bifrost.Quartz.QuartzWakeOptions.WakeLimit.init -> void
+Bifrost.Quartz.QuartzWakeRegistration
+static Bifrost.Quartz.PostgresQuartzRecoveryFence.EnrollAsync(Bifrost.Durable.Workflow.Recovery.PostgresRecoveryRuntimeGate! recovery, Npgsql.NpgsqlDataSource! owner, string! tablePrefix, Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, string! login, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Bifrost.Quartz.QuartzWakeRegistration.AddBifrostQuartzWake(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Quartz.QuartzWakeOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

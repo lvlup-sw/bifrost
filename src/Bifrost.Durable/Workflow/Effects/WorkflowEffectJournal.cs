@@ -43,51 +43,54 @@ public sealed partial class WorkflowEffectJournal(
 
     /// <summary>Commits the first send intent or grants one repeat after verified exclusion of the prior send.</summary>
     /// <remarks>Only SendAuthorized permits one external send. Send with the case ID and respect the original replay horizon.</remarks>
-    public async Task<WorkflowEffectResult> AuthorizeExternalAsync(
+    public Task<WorkflowEffectResult> AuthorizeExternalAsync(
         WorkflowEffectClaim claim, WorkflowEffectIntent intent, CancellationToken cancellationToken = default)
     {
         Validate(claim, intent);
-        if (protections.Find(claim.Address.Tenant, intent) is null)
+        return DurableTracing.TraceEffectAsync(DurableTracing.EffectAuthorize, claim, async () =>
         {
-            return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
-        }
-
-        var result = await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
-            new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
-        {
-            var (owned, visit) = await this.OwnsAsync(context, claim, ct);
-            if (!owned)
+            if (protections.Find(claim.Address.Tenant, intent) is null)
             {
                 return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
             }
 
-            const string savepoint = "effect_grant";
-            await context.Transaction.SaveAsync(savepoint, ct);
-            var transfer = visit!.EffectTransfer;
-            if (transfer is not null && (transfer.Intent != intent || (await ReadAsync(context.Transaction.Connection!,
-                context.Transaction, transfer.Original, transfer.CaseId, true, ct))?.Case.WorkId != transfer.OriginalWorkId))
+            var result = await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
+                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
             {
-                return new(WorkflowEffectDisposition.Ineligible);
+                var (owned, visit) = await this.OwnsAsync(context, claim, ct);
+                if (!owned)
+                {
+                    return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
+                }
+
+                const string savepoint = "effect_grant";
+                await context.Transaction.SaveAsync(savepoint, ct);
+                var transfer = visit!.EffectTransfer;
+                if (transfer is not null && (transfer.Intent != intent || (await ReadAsync(context.Transaction.Connection!,
+                    context.Transaction, transfer.Original, transfer.CaseId, true, ct))?.Case.WorkId != transfer.OriginalWorkId))
+                {
+                    return new(WorkflowEffectDisposition.Ineligible);
+                }
+
+                var granted = await ReserveAsync(context, transfer?.Original ?? claim.Address, transfer?.OriginalWorkId ?? claim.WorkId,
+                    claim.LeaseId, intent, External, ct);
+                if (granted.Disposition == WorkflowEffectDisposition.SendAuthorized &&
+                    !(await this.OwnsAsync(context, claim, ct)).Owned)
+                {
+                    await context.Transaction.RollbackAsync(savepoint, ct);
+                    return new(WorkflowEffectDisposition.Ineligible);
+                }
+
+                return granted;
+            }, cancellationToken);
+
+            if (result.Disposition == WorkflowEffectDisposition.SendAuthorized)
+            {
+                await transactions.RecordExternalEffectSendAsync(result.Case!, cancellationToken);
             }
 
-            var granted = await ReserveAsync(context, transfer?.Original ?? claim.Address, transfer?.OriginalWorkId ?? claim.WorkId,
-                claim.LeaseId, intent, External, ct);
-            if (granted.Disposition == WorkflowEffectDisposition.SendAuthorized &&
-                !(await this.OwnsAsync(context, claim, ct)).Owned)
-            {
-                await context.Transaction.RollbackAsync(savepoint, ct);
-                return new(WorkflowEffectDisposition.Ineligible);
-            }
-
-            return granted;
-        }, cancellationToken);
-
-        if (result.Disposition == WorkflowEffectDisposition.SendAuthorized)
-        {
-            await transactions.RecordExternalEffectSendAsync(result.Case!, cancellationToken);
-        }
-
-        return result;
+            return result;
+        });
     }
 
     /// <summary>Records one observation for the exact case revision while the worker has authority.</summary>
@@ -99,49 +102,52 @@ public sealed partial class WorkflowEffectJournal(
         ArgumentOutOfRangeException.ThrowIfEqual(caseId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedRevision);
         _ = Encode(observation);
-        return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
-            new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
-        {
-            var (owned, visit) = await this.OwnsAsync(context, claim, ct);
-            if (!owned)
+        return DurableTracing.TraceEffectAsync(
+            DurableTracing.EffectObserve,
+            claim,
+            () => transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
+                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
             {
-                return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
-            }
+                var (owned, visit) = await this.OwnsAsync(context, claim, ct);
+                if (!owned)
+                {
+                    return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
+                }
 
-            var transfer = visit!.EffectTransfer;
-            if (transfer is not null && transfer.CaseId != caseId)
-            {
-                return new(WorkflowEffectDisposition.Ineligible);
-            }
+                var transfer = visit!.EffectTransfer;
+                if (transfer is not null && transfer.CaseId != caseId)
+                {
+                    return new(WorkflowEffectDisposition.Ineligible);
+                }
 
-            var existing = await ReadAsync(context.Transaction.Connection!, context.Transaction, transfer?.Original ?? claim.Address, caseId, true, ct);
-            if (existing is null || existing.Kind != External || existing.Case.WorkId != (transfer?.OriginalWorkId ?? claim.WorkId))
-            {
-                return new(WorkflowEffectDisposition.Ineligible);
-            }
+                var existing = await ReadAsync(context.Transaction.Connection!, context.Transaction, transfer?.Original ?? claim.Address, caseId, true, ct);
+                if (existing is null || existing.Kind != External || existing.Case.WorkId != (transfer?.OriginalWorkId ?? claim.WorkId))
+                {
+                    return new(WorkflowEffectDisposition.Ineligible);
+                }
 
-            if (existing.Case.Revision != expectedRevision ||
-                existing.Case.Observation is not (null or WorkflowEffectObservation.Unknown))
-            {
-                return new(WorkflowEffectDisposition.Conflict, existing.Case);
-            }
+                if (existing.Case.Revision != expectedRevision ||
+                    existing.Case.Observation is not (null or WorkflowEffectObservation.Unknown))
+                {
+                    return new(WorkflowEffectDisposition.Conflict, existing.Case);
+                }
 
-            if (!this.Accepts(existing.Case, observation))
-            {
-                return new(WorkflowEffectDisposition.Ineligible);
-            }
+                if (!this.Accepts(existing.Case, observation))
+                {
+                    return new(WorkflowEffectDisposition.Ineligible);
+                }
 
-            const string savepoint = "effect_observation";
-            await context.Transaction.SaveAsync(savepoint, ct);
-            var recorded = await RecordAsync(context, existing.Case, observation, claim.LeaseId, existing.Case.Owner, ct);
-            if (!(await this.OwnsAsync(context, claim, ct)).Owned)
-            {
-                await context.Transaction.RollbackAsync(savepoint, ct);
-                return new(WorkflowEffectDisposition.Ineligible);
-            }
+                const string savepoint = "effect_observation";
+                await context.Transaction.SaveAsync(savepoint, ct);
+                var recorded = await RecordAsync(context, existing.Case, observation, claim.LeaseId, existing.Case.Owner, ct);
+                if (!(await this.OwnsAsync(context, claim, ct)).Owned)
+                {
+                    await context.Transaction.RollbackAsync(savepoint, ct);
+                    return new(WorkflowEffectDisposition.Ineligible);
+                }
 
-            return new(WorkflowEffectDisposition.Recorded, recorded);
-        }, cancellationToken);
+                return new(WorkflowEffectDisposition.Recorded, recorded);
+            }, cancellationToken));
     }
 
     /// <summary>Stages one same-database effect and its receipt in the workflow PostgreSQL transaction.</summary>
@@ -158,35 +164,38 @@ public sealed partial class WorkflowEffectJournal(
             throw new ArgumentException("A same-database effect has no external replay window.", nameof(intent));
         }
 
-        return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
-            new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
-        {
-            var (owned, visit) = await this.OwnsAsync(context, claim, ct);
-            if (!owned || visit!.EffectTransfer is not null)
+        return DurableTracing.TraceEffectAsync(
+            DurableTracing.EffectTransactional,
+            claim,
+            () => transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
+                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
             {
-                return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
-            }
+                var (owned, visit) = await this.OwnsAsync(context, claim, ct);
+                if (!owned || visit!.EffectTransfer is not null)
+                {
+                    return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
+                }
 
-            const string savepoint = "effect_transactional";
-            await context.Transaction.SaveAsync(savepoint, ct);
-            var reserved = await ReserveAsync(context, claim.Address, claim.WorkId, claim.LeaseId, intent, Transactional, ct);
-            if (reserved.Disposition != WorkflowEffectDisposition.SendAuthorized)
-            {
-                return reserved;
-            }
+                const string savepoint = "effect_transactional";
+                await context.Transaction.SaveAsync(savepoint, ct);
+                var reserved = await ReserveAsync(context, claim.Address, claim.WorkId, claim.LeaseId, intent, Transactional, ct);
+                if (reserved.Disposition != WorkflowEffectDisposition.SendAuthorized)
+                {
+                    return reserved;
+                }
 
-            var effect = reserved.Case!;
-            var receipt = await write(context.Transaction, effect.Id, ct);
-            await context.ObserveWriteAsync("effect-destination", ct);
-            var completed = await RecordAsync(context, effect, receipt, claim.LeaseId, effect.Owner, ct);
-            if (!(await this.OwnsAsync(context, claim, ct)).Owned)
-            {
-                await context.Transaction.RollbackAsync(savepoint, ct);
-                return new(WorkflowEffectDisposition.Ineligible);
-            }
+                var effect = reserved.Case!;
+                var receipt = await write(context.Transaction, effect.Id, ct);
+                await context.ObserveWriteAsync("effect-destination", ct);
+                var completed = await RecordAsync(context, effect, receipt, claim.LeaseId, effect.Owner, ct);
+                if (!(await this.OwnsAsync(context, claim, ct)).Owned)
+                {
+                    await context.Transaction.RollbackAsync(savepoint, ct);
+                    return new(WorkflowEffectDisposition.Ineligible);
+                }
 
-            return new(WorkflowEffectDisposition.Recorded, completed);
-        }, cancellationToken);
+                return new(WorkflowEffectDisposition.Recorded, completed);
+            }, cancellationToken));
     }
 
     /// <summary>Finds one case in the authorized visit.</summary>

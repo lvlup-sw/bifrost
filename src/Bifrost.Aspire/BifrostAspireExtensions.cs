@@ -34,8 +34,8 @@ public static class BifrostAspireExtensions
     /// <summary>The meters Bifrost emits: local execution, durable dispatch, durable scaling, scheduling and step telemetry.</summary>
     public const string MeterNames = "Bifrost.Execution,Bifrost.Dispatch.PostgreSql,Bifrost.Durable,Bifrost.Scheduling,Bifrost.Steps";
 
-    /// <summary>The activity sources Bifrost emits: durable admission and supervision, and step execution.</summary>
-    public const string ActivitySourceNames = "Bifrost.Durable,Bifrost.Steps";
+    /// <summary>The activity sources Bifrost emits across HTTP transport, client, durable execution, and step execution.</summary>
+    public const string ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Steps";
 
     /// <summary>The command name registered for triggering a sample or burst probe.</summary>
     public const string BurstProbeCommandName = "bifrost-burst-probe";

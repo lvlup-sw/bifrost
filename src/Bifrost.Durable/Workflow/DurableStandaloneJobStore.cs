@@ -296,7 +296,7 @@ public sealed class DurableStandaloneJobStore(
                         throw new AdmissionRejected(rejected);
                     }
 
-                    await context.Outbox.SendAsync(wake);
+                    await context.SendTracedAsync(wake);
                     await context.ObserveWriteAsync("standalone-admission", ct);
                     return new JobStartResult.Accepted(producerReceipt, false);
                 }, cancellationToken);

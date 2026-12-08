@@ -66,8 +66,9 @@ public static class DurableProducerRegistration
         ArgumentNullException.ThrowIfNull(serializers);
         services.TryAddSingleton<DurableProducerPreflight.WorkflowIngress>();
         services.AddHostedService<DurableProducerPreflight>();
-        services.TryAddScoped<IWorkflowClient>(sp => new DurableWorkflowClient(sp.GetRequiredService<DurableCoordinator>(),
+        services.TryAddScoped(sp => new DurableWorkflowClient(sp.GetRequiredService<DurableCoordinator>(),
             sp.GetRequiredService<IDurableWorkflowStartPolicy>(), sp.GetRequiredService<RemoteJobPrincipal>(), serializers));
+        services.TryAddScoped<IWorkflowClient>(sp => sp.GetRequiredService<DurableWorkflowClient>());
         return services;
     }
 }

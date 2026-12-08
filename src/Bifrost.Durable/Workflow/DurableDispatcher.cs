@@ -391,7 +391,7 @@ public sealed class DurableDispatcher(
         var due = retryDelay < deadline - now ? now.Add(retryDelay) : deadline;
         var token = Guid.NewGuid();
         context.Documents.Store(document with { WakeAt = due, WakeToken = token, CapacityRetry = capacityRetry });
-        await context.Outbox.ScheduleAsync(message with { WakeAt = due, WakeToken = token }, due);
+        await context.ScheduleTracedAsync(message with { WakeAt = due, WakeToken = token }, due);
         await context.ObserveWriteAsync("admission-retry", cancellationToken);
     }
 }

@@ -107,6 +107,60 @@ public sealed class DurableTracingTests
         await Assert.That(span.GetTagItem(DurableTracing.LeaseIdTag)).IsEqualTo(claim.LeaseId.ToString("D"));
     }
 
+    [Test]
+    public async Task WorkflowStartResumeAndEffectSpansPropagateW3CEnvelopeTraceContextWithoutLeakingTenant()
+    {
+        using var capture = new Capture();
+        var runId = Guid.NewGuid();
+        var address = new DispatchAddress("tenant-secret", "scope-secret", 2, Guid.NewGuid());
+        var workId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        string? capturedTraceParent = null;
+        await DurableTracing.TraceWorkflowStartAsync("fulfill-order", 1, 2, runId, () =>
+        {
+            var options = DurableTracing.CreateOutboxOptions();
+            options.Headers.TryGetValue(DurableTracing.TraceParentHeader, out capturedTraceParent);
+            return Task.FromResult(42);
+        });
+
+        await Assert.That(capturedTraceParent).IsNotNull();
+        var startSpan = capture.Single(DurableTracing.WorkflowStart);
+        await Assert.That(startSpan.GetTagItem(DurableTracing.WorkflowTag)).IsEqualTo("fulfill-order@1");
+        await Assert.That(startSpan.TagObjects.Any(tag => tag.Value is string text && text.Contains("secret", StringComparison.Ordinal))).IsFalse();
+
+        var incoming = new global::Wolverine.Envelope
+        {
+            Headers =
+            {
+                [DurableTracing.TraceParentHeader] = capturedTraceParent,
+            },
+        };
+        var notice = new OutcomeNotification(address, workId, 1);
+        var decision = await DurableTracing.TraceWorkflowResumeAsync(
+            notice,
+            incoming,
+            () => Task.FromResult(new ContinuationDecision(ContinuationDisposition.Ignored)));
+
+        await Assert.That(decision.Disposition).IsEqualTo(ContinuationDisposition.Ignored);
+        var resumeSpan = capture.Single(DurableTracing.WorkflowResume);
+        await Assert.That(resumeSpan.TraceId).IsEqualTo(startSpan.TraceId);
+        await Assert.That(resumeSpan.ParentSpanId).IsEqualTo(startSpan.SpanId);
+        await Assert.That(resumeSpan.TagObjects.Any(tag => tag.Value is string text && text.Contains("secret", StringComparison.Ordinal))).IsFalse();
+
+        var effectClaim = new Bifrost.Durable.Workflow.Effects.WorkflowEffectClaim(address, workId, leaseId);
+        var effectResult = await DurableTracing.TraceEffectAsync(
+            DurableTracing.EffectTransactional,
+            effectClaim,
+            () => Task.FromResult(new Bifrost.Durable.Workflow.Effects.WorkflowEffectResult(
+                Bifrost.Durable.Workflow.Effects.WorkflowEffectDisposition.Recorded)));
+
+        await Assert.That(effectResult.Disposition).IsEqualTo(Bifrost.Durable.Workflow.Effects.WorkflowEffectDisposition.Recorded);
+        var effectSpan = capture.Single(DurableTracing.EffectTransactional);
+        await Assert.That(effectSpan.GetTagItem(DurableTracing.EffectDispositionTag)).IsEqualTo("Recorded");
+        await Assert.That(effectSpan.TagObjects.Any(tag => tag.Value is string text && text.Contains("secret", StringComparison.Ordinal))).IsFalse();
+    }
+
     private static WorkflowSupervisorLaunch NewLaunch()
     {
         var launchId = Guid.NewGuid();

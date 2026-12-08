@@ -56,7 +56,7 @@ internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> regi
             }
         }
 
-        await context.Outbox.SendAsync(new DurableAdmissionMessage(address) { ReleasedWorkId = workId });
+        await context.SendTracedAsync(new DurableAdmissionMessage(address) { ReleasedWorkId = workId });
         await context.ObserveWriteAsync("capacity-wake", cancellationToken);
     }
 }
