@@ -109,6 +109,8 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
         }
     }
 
+    /// <inheritdoc/>
+    /// <remarks>An open still in flight is awaited, so a late success is disposed and not leaked.</remarks>
     public async ValueTask DisposeAsync()
     {
         if (TakeOwnedConnection() is not { } connection)
@@ -119,7 +121,6 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
         IConnectionMultiplexer multiplexer;
         try
         {
-            // An open still in flight is awaited, so a late success is disposed and not leaked.
             multiplexer = await connection;
         }
         catch (Exception ex) when (ex is RedisException or OperationCanceledException or ObjectDisposedException)
@@ -130,6 +131,12 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
         await multiplexer.DisposeAsync();
     }
 
+    /// <inheritdoc/>
+    /// <remarks>An open still in flight disposes its multiplexer when it completes.</remarks>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Usage",
+        "VSTHRD002:Synchronously waiting on tasks or awaiters",
+        Justification = "Result is read only after IsCompletedSuccessfully, so it does not block.")]
     public void Dispose()
     {
         if (TakeOwnedConnection() is not { } connection)
@@ -139,13 +146,10 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
 
         if (connection.IsCompletedSuccessfully)
         {
-#pragma warning disable VSTHRD002 // The task has completed successfully, so reading it does not block.
             connection.Result.Dispose();
-#pragma warning restore VSTHRD002
             return;
         }
 
-        // An open still in flight disposes its multiplexer when it completes.
         _ = connection.ContinueWith(
             static completed => completed.Result.Dispose(),
             CancellationToken.None,

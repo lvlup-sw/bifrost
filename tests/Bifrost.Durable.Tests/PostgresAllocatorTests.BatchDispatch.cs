@@ -494,6 +494,7 @@ public sealed partial class PostgresAllocatorTests
         ]);
     }
 
+    /// <remarks>A short grant used to commit again and return no leases. One grant command is the claim.</remarks>
     [Test]
     public async Task KeyedExactDrainSkipsTheEmptyFollowUpGrant()
     {
@@ -589,7 +590,6 @@ public sealed partial class PostgresAllocatorTests
 
         await Assert.That(drained).IsEqualTo(jobs);
 
-        // A short grant used to commit again and return no leases. One grant command is the claim.
         await Assert.That(grants).IsEqualTo(1);
         await Assert.That(handoffs).IsGreaterThan(0);
     }

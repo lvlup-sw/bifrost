@@ -48,6 +48,15 @@ public static class FusionCacheServiceCollectionExtensions
     /// jittered TTLs, optional Redis pub/sub backplane invalidation and an optional Redis distributed
     /// locker. The L2 cache, backplane and locker share one <c>IConnectionMultiplexer</c>.
     /// </summary>
+    /// <remarks>
+    /// One options snapshot drives both the registration-time decisions and
+    /// <c>IOptions&lt;BifrostFusionCacheOptions&gt;</c>, so the two can never diverge. Each consumer
+    /// resolves its connection from the container, never from a captured instance, so the container
+    /// owns the connection and disposes it at shutdown even when nothing else resolves it. With
+    /// RedisCache's force-reconnect switch on, RedisCache must be able to replace its multiplexer, so
+    /// it gets a connection of its own that it opens and disposes; the backplane and the locker keep
+    /// the shared connection.
+    /// </remarks>
     /// <exception cref="InvalidOperationException">Thrown when the configured options are inconsistent.</exception>
     /// <param name="services">The service collection.</param>
     /// <param name="configure">
@@ -67,8 +76,6 @@ public static class FusionCacheServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        // One snapshot drives both the registration-time decisions and IOptions<>, so the two can
-        // never diverge: the delegate runs once, the result is validated, then registered as is.
         var options = new BifrostFusionCacheOptions();
         configure?.Invoke(options);
         options.Validate();
@@ -87,9 +94,6 @@ public static class FusionCacheServiceCollectionExtensions
             services.AddMemoryCache();
         }
 
-        // Each consumer resolves its connection from the container, never from a captured
-        // instance, so the container owns the connection and disposes it at shutdown even when
-        // nothing else resolves it.
         object? cacheConnectionKey = null;
         if (options.HasRedisL2)
         {
@@ -109,9 +113,6 @@ public static class FusionCacheServiceCollectionExtensions
             });
             if (options.ConnectionMultiplexerFactory is null && IsRedisCacheForceReconnectEnabled())
             {
-                // With RedisCache's force-reconnect switch on, RedisCache must be able to replace
-                // its multiplexer, so it gets a connection of its own that it opens and disposes.
-                // The backplane and the locker keep the shared connection.
                 var l2Configuration = SharedRedisConnection.BuildConfiguration(options.RedisConnectionString!, options, "cache");
                 services.AddOptions<RedisCacheOptions>().Configure(redis =>
                     redis.ConnectionMultiplexerFactory = async () => await ConnectionMultiplexer.ConnectAsync(l2Configuration));

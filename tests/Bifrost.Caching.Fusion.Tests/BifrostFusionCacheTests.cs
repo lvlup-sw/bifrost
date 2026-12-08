@@ -180,6 +180,10 @@ public sealed class BifrostFusionCacheTests
         await Assert.That(provider.GetService<IFusionCacheDistributedLocker>()).IsTypeOf<RedisDistributedLocker>();
     }
 
+    /// <remarks>
+    /// Consumers close or dispose what their factory returned (RedisCache on dispose and forced
+    /// reconnect, the backplane on disconnect); the view they receive must not pass that on.
+    /// </remarks>
     [Test]
     public async Task AddBifrostFusionCache_HostSuppliedMultiplexer_IsNotDisposedWithTheContainer()
     {
@@ -192,8 +196,6 @@ public sealed class BifrostFusionCacheTests
 
         var provider = services.BuildServiceProvider();
 
-        // Consumers close or dispose what their factory returned (RedisCache on dispose and forced
-        // reconnect, the backplane on disconnect); the view they receive must not pass that on.
         var redis = provider.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
         var backplane = provider.GetRequiredService<IOptions<RedisBackplaneOptions>>().Value;
         var fromCache = await redis.ConnectionMultiplexerFactory!();
@@ -232,13 +234,15 @@ public sealed class BifrostFusionCacheTests
     [Test]
     [Arguments(true)]
     [Arguments(false)]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Usage",
+        "VSTHRD003:Avoid awaiting foreign Tasks",
+        Justification = "The test completes this open itself, after disposal starts.")]
     public async Task SharedRedisConnection_DisposesAnOpenThatCompletesAfterDisposal(bool asynchronous)
     {
         var multiplexer = Substitute.For<IConnectionMultiplexer>();
         var open = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
-#pragma warning disable VSTHRD003 // The test completes this open itself, after disposal starts.
         var connection = new SharedRedisConnection(() => open.Task, owned: true);
-#pragma warning restore VSTHRD003
         var pending = connection.GetAsync();
 
         var disposal = asynchronous ? connection.DisposeAsync().AsTask() : Task.Run(connection.Dispose);

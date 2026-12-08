@@ -142,9 +142,9 @@ internal static class Program
         }
     }
 
+    /// <remarks>The Inspector ships under the BSL like the rest of the runtime; the enterprise license is gone.</remarks>
     private static void VerifyInspectorLicenseGate()
     {
-        // The Inspector ships under the BSL like the rest of the runtime; the enterprise license is gone.
         const string Id = "LevelUp.Bifrost.Inspector";
         var temp = Directory.CreateTempSubdirectory();
         try

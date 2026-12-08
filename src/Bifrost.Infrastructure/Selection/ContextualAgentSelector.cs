@@ -103,6 +103,7 @@ public sealed class ContextualAgentSelector : IAgentSelector
     }
 
     /// <inheritdoc/>
+    /// <remarks>The belief store decides how to apply the credit; <c>PostgresBeliefStore</c> does it as one atomic increment.</remarks>
     public async Task<Result<Unit>> RecordOutcomeAsync(
         string agentId,
         string taskCategory,
@@ -113,7 +114,6 @@ public sealed class ContextualAgentSelector : IAgentSelector
         ArgumentNullException.ThrowIfNull(taskCategory, nameof(taskCategory));
         ArgumentNullException.ThrowIfNull(outcome, nameof(outcome));
 
-        // The store decides how to apply the credit; PostgresBeliefStore does it as one atomic increment.
         return await _beliefStore.ApplyOutcomeAsync(agentId, taskCategory, outcome, cancellationToken);
     }
 

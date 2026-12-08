@@ -53,6 +53,7 @@ public sealed class PostgresBeliefStoreTests
         await Assert.That(belief.ObservationCount).IsEqualTo(Workers * UpdatesPerWorker);
     }
 
+    /// <remarks>The credits 0.25 and 0.75 are exact in binary, so the sums compare exactly.</remarks>
     [Test]
     public async Task ConcurrentPartialCreditOutcomesFromSeveralNodesAreNeverLost()
     {
@@ -64,7 +65,6 @@ public sealed class PostgresBeliefStoreTests
         const int OutcomesPerWorker = 25;
         const int Outcomes = Workers * OutcomesPerWorker;
 
-        // 0.25 and 0.75 are exact in binary, so the sums compare exactly.
         await Task.WhenAll(Enumerable.Range(0, Workers).Select(worker => Task.Run(async () =>
         {
             var store = stores[worker % 2];

@@ -126,6 +126,7 @@ public sealed class HybridBeliefStoreTests
         await Assert.That(hybridSp.GetRequiredService<IBeliefStore>()).IsTypeOf<HybridBeliefStore>();
     }
 
+    /// <remarks>Each call makes two index writes and one belief write; none may fall back to the cache default.</remarks>
     [Test]
     public async Task HybridBeliefStore_WritesBeliefsAndIndexesWithAnExplicitLongExpiration()
     {
@@ -138,17 +139,18 @@ public sealed class HybridBeliefStoreTests
         await store.UpdateBeliefAsync("agent-ttl", "Planning", success: true);
         await store.SaveBeliefAsync(new AgentBelief { AgentId = "agent-ttl", TaskCategory = "Review", Alpha = 3, Beta = 4 });
 
-        // Two index writes and one belief write per call; none may fall back to the cache default.
         await Assert.That(recording.Writes.Count).IsEqualTo(6);
         await Assert.That(recording.Writes.All(static w => w.Options?.Expiration == HybridBeliefStore.EntryExpiration)).IsTrue();
         await Assert.That(HybridBeliefStore.EntryExpiration).IsGreaterThanOrEqualTo(TimeSpan.FromDays(365));
     }
 
+    /// <remarks>
+    /// The documented guarantee: updates are exact when one instance owns all writes. Across
+    /// instances they are last-writer-wins (see the class remarks and <c>PostgresBeliefStore</c>).
+    /// </remarks>
     [Test]
     public async Task HybridBeliefStore_ConcurrentUpdatesThroughOneInstance_AreExact()
     {
-        // The documented guarantee: updates are exact when one instance owns all writes. Across
-        // instances they are last-writer-wins (see the class remarks and PostgresBeliefStore).
         var services = new ServiceCollection();
         services.AddHybridCache();
         using var sp = services.BuildServiceProvider();

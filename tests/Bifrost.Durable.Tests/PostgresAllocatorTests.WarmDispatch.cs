@@ -10,6 +10,7 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
+    /// <remarks>The warmed sessions belong to one run; a second drain opens its own and finds nothing left.</remarks>
     [Test]
     [Arguments("Relaxed")]
     [Arguments("KeyedRelaxed")]
@@ -44,7 +45,6 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(seen.Distinct().Count()).IsEqualTo(totalJobs);
         await AssertPoolSettledAsync(connection, pool, totalJobs);
 
-        // The warmed sessions belong to one run; a second drain opens its own and finds nothing left.
         await Assert.That(await dispatcher.DrainAsync()).IsEqualTo(0L);
     }
 
@@ -64,6 +64,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(await dispatcher.DrainAsync()).IsEqualTo(0L);
     }
 
+    /// <remarks>The data source is unpooled, so a released session closes its backend and leaves pg_stat_activity.</remarks>
     [Test]
     public async Task UnusedWarmSessionsAreReleasedOnDispose()
     {
@@ -73,7 +74,6 @@ public sealed partial class PostgresAllocatorTests
         var limits = WarmLimits("Relaxed");
         await this.SeedWarmPoolAsync(connection, pool, limits, 8, keyed: false);
 
-        // Unpooled, so a released session closes its backend and leaves pg_stat_activity.
         string application = $"warm-dispose-{Guid.NewGuid():N}"[..40];
         var builder = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(DatabaseVariable))
         {
@@ -95,6 +95,10 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(afterDispose).IsEqualTo(0L);
     }
 
+    /// <remarks>
+    /// With <paramref name="waitForNone"/>, polls for a while: a closed backend leaves pg_stat_activity a
+    /// moment after the client hangs up.
+    /// </remarks>
     private static async Task<long> CountBackendsAsync(NpgsqlConnection connection, string application, bool waitForNone = false)
     {
         for (int attempt = 0; ; attempt++)
@@ -104,8 +108,6 @@ public sealed partial class PostgresAllocatorTests
                 connection);
             count.Parameters.AddWithValue(application);
             long backends = (long)(await count.ExecuteScalarAsync())!;
-
-            // A closed backend leaves pg_stat_activity a moment after the client hangs up.
             if (!waitForNone || backends == 0 || attempt >= 40)
             {
                 return backends;
@@ -115,6 +117,7 @@ public sealed partial class PostgresAllocatorTests
         }
     }
 
+    /// <remarks>Every job is piled onto one stripe so the other shards find nothing of their own and only stealing reaches the rest.</remarks>
     [Test]
     [Arguments(1)]
     [Arguments(3)]
@@ -128,7 +131,6 @@ public sealed partial class PostgresAllocatorTests
         var limits = new AllocationLimits(32, 32) { RelaxedPriority = new(4, 16) };
         await this.SeedWarmPoolAsync(connection, pool, limits, totalJobs, keyed: false);
 
-        // Pile every job onto one stripe so the other shards find nothing of their own and only stealing reaches the rest.
         await using (var skew = new NpgsqlCommand(
             "UPDATE bifrost_allocation.workflow_pending SET dispatch_stripe = 0 WHERE pool = $1",
             connection))

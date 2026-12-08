@@ -78,6 +78,18 @@ internal static class Program
         }
     }
 
+    /// <remarks>
+    /// <para>
+    /// A warm cell matches Restate's clock, which starts with its deployment registered and its HTTP/2
+    /// connections warm: the timed drain reuses the warmed pool instead of opening cold connections, and the
+    /// dispatcher opens and prepares its sessions before any work arrives, as a hosted dispatcher does at start-up.
+    /// </para>
+    /// <para>
+    /// Pooled backends report their transaction counters to pg_stat_database only after they idle for about a
+    /// second, so the cell waits for the warm-up's counters to land before the "before" snapshot. Closing the
+    /// pooled connections makes each backend flush its counters before the "after" snapshot.
+    /// </para>
+    /// </remarks>
     private static async Task<string> RunCellAsync(string host, string monitorConn, string mode, string policy, int jobs)
     {
         int seq = Interlocked.Increment(ref databaseSequence);
@@ -93,8 +105,6 @@ internal static class Program
             await SeedAndWarmAsync(warmDataSource, harnessConn, mode, policy, jobs);
             if (!cold)
             {
-                // Restate's clock starts with its deployment registered and its HTTP/2 connections warm.
-                // Match that: the timed drain reuses the warmed pool instead of opening cold connections.
                 await PrewarmConnectionsAsync(warmDataSource, connections: 3);
             }
 
@@ -126,12 +136,9 @@ internal static class Program
 
                 if (!cold)
                 {
-                    // A hosted dispatcher opens and prepares its sessions at start-up, before any work arrives.
                     await dispatcher.WarmAsync();
                 }
 
-                // Pooled backends report their transaction counters to pg_stat_database only after they idle for
-                // about a second. Let the warm-up's counters land before the "before" snapshot.
                 await Task.Delay(TimeSpan.FromMilliseconds(1200));
                 await ResetCountersAsync(monitorConn);
                 before = await ReadCountersAsync(monitorConn, dbName);
@@ -153,7 +160,6 @@ internal static class Program
                 }
             }
 
-            // Closing the pooled connections makes each backend flush its counters before the "after" snapshot.
             warmDataSource.Clear();
             await Task.Delay(TimeSpan.FromMilliseconds(300));
 

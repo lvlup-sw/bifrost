@@ -274,6 +274,12 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     /// <summary>Takes the warmed sessions, if any, so exactly one run uses them.</summary>
     private WarmSessions? TakeWarmSessions() => Interlocked.Exchange(ref this.warmSessions, null);
 
+    /// <summary>Runs the dispatch loop on the batch or sharded path until it drains, meets its target or is cancelled.</summary>
+    /// <remarks>
+    /// A grant that returns fewer leases than it asked for has no further eligible rows, so the loop
+    /// waits for a completion before it grants again: another grant before then returns nothing and
+    /// still commits.
+    /// </remarks>
     private async Task<long> RunCoreAsync(bool stopWhenDrained, long? expectedCompletions, CancellationToken cancellationToken)
     {
         if (this.topology is not null)
@@ -435,8 +441,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                                 workChannel.Writer.TryWrite(granted);
                             }
 
-                            // A short result has no further eligible rows. Another grant
-                            // before a completion returns nothing and still commits.
                             if (grantBuffer.Count == wanted)
                             {
                                 continue;
@@ -855,6 +859,22 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         }
     }
 
+    /// <summary>Runs one shard's pump: it flushes completions, hands off and grants leases for its stripe.</summary>
+    /// <remarks>
+    /// <para>
+    /// <c>shortProbeEpoch</c> is the activity epoch right after a grant or handoff that granted fewer
+    /// leases than it asked for. While draining and nothing has changed since, another grant would only
+    /// repeat that answer, so the pump waits instead.
+    /// </para>
+    /// <para>
+    /// A handoff that completes the run's only outstanding leases and finds nothing to grant answers the
+    /// same question as the empty grant the drain would otherwise issue next, so it may end the drain.
+    /// </para>
+    /// <para>
+    /// A drain re-probes at once instead of waiting a poll delay: the next empty grant either finds work
+    /// or ends the drain, so a poll delay would only add its length to the drain's tail.
+    /// </para>
+    /// </remarks>
     private async Task RunShardPumpAsync(
         int shardIndex,
         int shardWindow,
@@ -871,8 +891,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         var grantBuffer = new List<ShardedWorkItem>(shardWindow);
         bool acceptingNewWork = true;
 
-        // Activity epoch right after a grant or handoff that granted fewer leases than it asked for. While draining
-        // and nothing has changed since, another grant would only repeat that answer, so the pump waits instead.
         long shortProbeEpoch = -1;
 
         while (true)
@@ -932,8 +950,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 grantBuffer.Clear();
                 int appliedNow;
 
-                // A handoff that completes the run's only outstanding leases and finds nothing to grant answers the
-                // same question as the empty grant the drain would otherwise issue next, so it may end the drain.
                 bool soleOutstanding = stopWhenDrained &&
                     Volatile.Read(ref state.TotalOutstandingLeases) == finishedNow &&
                     Volatile.Read(ref state.ActiveGrantCalls) == 0;
@@ -1191,8 +1207,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
                 else
                 {
-                    // A drain re-probes at once: the next empty grant either finds work or ends the drain,
-                    // so a poll delay here would only add its length to the drain's tail.
                     await Task.Yield();
                 }
             }

@@ -32,6 +32,7 @@ internal static class RestateBenchRunner
         "restate-live-send",
     ];
 
+    /// <remarks>The container binds IPv4 explicitly: the image's default "[::]" listeners fail on hosts without IPv6.</remarks>
     public static async Task<string> RunCellInFreshContainerAsync(
         string containerEngine,
         string restateImage,
@@ -54,8 +55,6 @@ internal static class RestateBenchRunner
                 "--add-host=host.containers.internal:host-gateway",
                 "-e",
                 "RESTATE_WORKER__RULE_BOOK_POLL_INTERVAL=5ms",
-
-                // Bind IPv4 explicitly: the image's default "[::]" listeners fail on hosts without IPv6.
                 "-e",
                 "RESTATE_BIND_ADDRESS=0.0.0.0:5122",
                 "-e",

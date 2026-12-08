@@ -54,6 +54,10 @@ public abstract class RedisBackendTests
         await Assert.That(await resp2.GetDatabase().PingAsync()).IsLessThan(TimeSpan.FromSeconds(1));
     }
 
+    /// <remarks>
+    /// The backplane's pub/sub runs on the same multiplexer; RESP3 carries it on the interactive
+    /// connection, RESP2 needs a second socket from the same multiplexer, so one or two clients carry the name.
+    /// </remarks>
     [Test]
     public async Task OneRegistration_OpensOneConnectionForL2BackplaneAndLocker()
     {
@@ -66,12 +70,11 @@ public abstract class RedisBackendTests
         await using var admin = await ConnectAdminAsync();
         var named = await CountClientsAsync(admin, $"bifrost:{service}:cache");
 
-        // The backplane's pub/sub runs on the same multiplexer; RESP3 carries it on the interactive
-        // connection, RESP2 needs a second socket from the same multiplexer.
         await Assert.That(named).IsGreaterThanOrEqualTo(1);
         await Assert.That(named).IsLessThanOrEqualTo(2);
     }
 
+    /// <remarks>RedisCache disposes the multiplexer its factory returned; the backplane on node A shares it.</remarks>
     [Test]
     public async Task DisposingOneConsumer_LeavesTheSharedConnectionOpenForTheOthers()
     {
@@ -84,7 +87,6 @@ public abstract class RedisBackendTests
         var shared = await first.GetRequiredKeyedService<SharedRedisConnection>(FusionCacheServiceCollectionExtensions.CacheConnectionKey).GetAsync();
         await Assert.That(await WaitUntilAsync(() => Task.FromResult(shared.IsConnected))).IsTrue();
 
-        // RedisCache disposes the multiplexer its factory returned; the backplane on node A shares it.
         var l2 = first.GetRequiredService<Microsoft.Extensions.Caching.Distributed.IDistributedCache>();
         await l2.GetAsync("touch");
         ((IDisposable)l2).Dispose();
@@ -94,6 +96,7 @@ public abstract class RedisBackendTests
         await Assert.That(await WaitUntilAsync(async () => await b.TryGetAsync<string>("survivor") is { HasValue: true, Value: "v1" })).IsTrue();
     }
 
+    /// <remarks>The test never resolves the connection itself: only the cache, backplane and locker do.</remarks>
     [Test]
     public async Task DisposingTheContainer_ClosesTheConnectionItOpened()
     {
@@ -101,7 +104,6 @@ public abstract class RedisBackendTests
         await using var admin = await ConnectAdminAsync();
         var name = $"bifrost:{service}:cache";
 
-        // The test never resolves the connection itself: only the cache, backplane and locker do.
         var node = BuildNode(service, options => options.EnableDistributedLocker = true);
         await node.GetRequiredService<HybridCache>().SetAsync("owned", "value");
         await Assert.That(await WaitUntilAsync(async () => await CountClientsAsync(admin, name) > 0)).IsTrue();
@@ -111,6 +113,7 @@ public abstract class RedisBackendTests
         await Assert.That(await WaitUntilAsync(async () => await CountClientsAsync(admin, name) == 0)).IsTrue();
     }
 
+    /// <remarks>RedisCache's forced reconnect closes the multiplexer and calls the factory again.</remarks>
     [Test]
     public async Task ForceReconnectSwitch_GivesRedisCacheAReplaceableConnection_AndKeepsTheBackplaneShared()
     {
@@ -131,7 +134,6 @@ public abstract class RedisBackendTests
             var redis = node.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.Extensions.Caching.StackExchangeRedis.RedisCacheOptions>>().Value;
             var backplane = node.GetRequiredService<Microsoft.Extensions.Options.IOptions<ZiggyCreatures.Caching.Fusion.Backplane.StackExchangeRedis.RedisBackplaneOptions>>().Value;
 
-            // RedisCache's forced reconnect closes the multiplexer and calls the factory again.
             await using var first = await redis.ConnectionMultiplexerFactory!();
             first.Close();
             await using var second = await redis.ConnectionMultiplexerFactory!();
@@ -144,6 +146,10 @@ public abstract class RedisBackendTests
         }
     }
 
+    /// <remarks>
+    /// With fail-safe on, FusionCache keeps the entry physically until FailSafeMaxDuration so it can
+    /// serve it stale; it is logically expired after Expiration either way.
+    /// </remarks>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -171,8 +177,6 @@ public abstract class RedisBackendTests
         await Assert.That(await db.HashExistsAsync(redisKey.Value, "data")).IsTrue();
         await Assert.That(ttl).IsNotNull();
 
-        // With fail-safe on, FusionCache keeps the entry physically until FailSafeMaxDuration so it can
-        // serve it stale; it is logically expired after Expiration either way.
         var physical = failSafe ? TimeSpan.FromHours(1) : TimeSpan.FromMinutes(10);
         await Assert.That(ttl!.Value).IsGreaterThan(physical - TimeSpan.FromMinutes(1));
         await Assert.That(ttl.Value).IsLessThanOrEqualTo(physical + TimeSpan.FromSeconds(10));
@@ -213,6 +217,10 @@ public abstract class RedisBackendTests
         await Assert.That(await WaitUntilAsync(async () => await b.TryGetAsync<string>("shared") is { HasValue: true, Value: "v2" })).IsTrue();
     }
 
+    /// <remarks>
+    /// Background L2 operations are off: the second node re-reads L2 after it gets the lock, so the
+    /// first node's write must have landed before it releases the lock.
+    /// </remarks>
     [Test]
     public async Task DistributedLocker_RunsOneFactoryAcrossNodes()
     {
@@ -238,13 +246,11 @@ public abstract class RedisBackendTests
         static void Locked(BifrostFusionCacheOptions options)
         {
             options.EnableDistributedLocker = true;
-
-            // The second node re-reads L2 after it gets the lock, so the first node's write must have
-            // landed before it releases the lock.
             options.AllowBackgroundDistributedCacheOperations = false;
         }
     }
 
+    /// <remarks>Drops the connections with the legacy <c>CLIENT KILL ip:port</c> form, which every RESP server here supports.</remarks>
     [Test]
     public async Task DroppedConnections_RecoverL2AndBackplane()
     {
@@ -258,7 +264,6 @@ public abstract class RedisBackendTests
 
         await using (var admin = await ConnectAdminAsync())
         {
-            // The legacy CLIENT KILL ip:port form, which every RESP server here supports.
             foreach (var address in await ClientsAsync(admin, $"bifrost:{service}:cache", "addr"))
             {
                 await admin.GetServers()[0].ExecuteAsync("CLIENT", "KILL", address);
@@ -301,6 +306,7 @@ public abstract class RedisBackendTests
         return ids;
     }
 
+    /// <remarks>A <see cref="RedisException"/> means the connection is still recovering, so the condition is retried.</remarks>
     private static async Task<bool> WaitUntilAsync(Func<Task<bool>> condition)
     {
         var deadline = DateTime.UtcNow + Eventually;
@@ -315,7 +321,6 @@ public abstract class RedisBackendTests
             }
             catch (RedisException)
             {
-                // The connection is still recovering.
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(100));
@@ -348,6 +353,7 @@ public abstract class RedisBackendTests
         return found;
     }
 
+    /// <remarks>Generous L2 timeouts keep a slow CI host from turning a test into a timeout test.</remarks>
     private ServiceProvider BuildNode(string service, Action<BifrostFusionCacheOptions>? configure = null)
     {
         var services = new ServiceCollection();
@@ -358,8 +364,6 @@ public abstract class RedisBackendTests
             options.ServiceName = service;
             options.CacheKeyPrefix = service + ":";
             options.JitterMaxDuration = TimeSpan.Zero;
-
-            // Generous L2 timeouts keep a slow CI host from turning a test into a timeout test.
             options.DistributedCacheSoftTimeout = TimeSpan.FromSeconds(2);
             options.DistributedCacheHardTimeout = TimeSpan.FromSeconds(5);
             configure?.Invoke(options);
