@@ -86,11 +86,6 @@ To satisfy the gate:
 3. Adding a member is a **minor** bump; renaming or removing one is a **major**
    bump (the diagnostic IDs and builder surface are public contract, INV-5).
 
-On push to `main`, `.github/workflows/public-api-drift.yml` diffs the shipped
-baseline against the previous tag and (if the `EXARCHOS_ISSUES_PAT` secret is
-present) opens a tracking issue on `lvlup-sw/exarchos` so the downstream mirror
-can re-baseline deliberately.
-
 ## Pull Request Process
 
 1. **Fork the repository** and create a feature branch from `main`
