@@ -1,0 +1,227 @@
+// =============================================================================
+// <copyright file="DurableAgentRunner.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Frozen;
+using System.Diagnostics;
+using System.Text.Json;
+
+using Bifrost.Agents.Workers;
+using Bifrost.Execution;
+using Bifrost.Services.Compilation;
+
+using Microsoft.Agents.AI;
+
+namespace Bifrost.Agents.AgentFramework;
+
+/// <summary>
+/// Options controlling how <see cref="DurableAgentRunner"/> manages session persistence, tool authorization,
+/// and per-attempt resource budgets when executing a Microsoft Agent Framework <see cref="AIAgent"/> turn.
+/// </summary>
+public sealed class DurableAgentRunnerOptions
+{
+    /// <summary>Gets or sets the optional external single-writer session store used when <see cref="AgentTurnEnvelope.SerializedSession"/> is <see langword="null"/>.</summary>
+    public IDurableAgentSessionStore? SessionStore { get; set; }
+
+    /// <summary>Gets or sets the optional JSON serializer options forwarded to <see cref="AIAgent.SerializeSessionAsync"/> and <see cref="AIAgent.DeserializeSessionAsync"/>.</summary>
+    public JsonSerializerOptions? SessionSerializerOptions { get; set; }
+
+    /// <summary>Gets or sets the optional Bifrost <see cref="AgentTool"/> set exposed through <see cref="BifrostAgentToolBridge"/>.</summary>
+    public IReadOnlyList<AgentTool> AuthorizedTools { get; set; } = [];
+
+    /// <summary>Gets or sets the per-attempt tool call and payload byte limits enforced when <see cref="AuthorizedTools"/> are configured.</summary>
+    public AgentLimits ToolLimits { get; set; } = new(evidenceItems: 0, evidenceBytes: 0, toolCalls: 16);
+
+    /// <summary>Gets or sets the live grant authorizer consulted before each <see cref="AgentTool"/> execution.</summary>
+    public IAgentToolAuthorizer? ToolAuthorizer { get; set; }
+
+    /// <summary>Gets or sets the optional audit sink recording allow and deny tool authorization decisions.</summary>
+    public IAgentToolAudit? ToolAudit { get; set; }
+
+    /// <summary>Gets or sets an optional factory deriving trusted <see cref="AgentAuthority"/> from the active <see cref="JobAttemptContext"/> and <see cref="AgentTurnEnvelope"/>.</summary>
+    public Func<JobAttemptContext, AgentTurnEnvelope, AgentAuthority>? AuthorityFactory { get; set; }
+
+    /// <summary>Gets or sets the logical job identity recorded on <see cref="AgentAttempt"/> stamps for tool authorization.</summary>
+    public CompiledJobIdentity JobIdentity { get; set; } = new("agent-framework", "agent-turn", 1);
+}
+
+/// <summary>
+/// Executes Microsoft Agent Framework <see cref="AIAgent"/> turns inside Bifrost local or PostgreSQL durable job attempts
+/// with automatic sub-step memoization, single-writer session continuity, cancellation-safe session commits, and OpenTelemetry spans.
+/// </summary>
+public sealed class DurableAgentRunner
+{
+    private readonly AIAgent agent;
+    private readonly DurableAgentRunnerOptions options;
+    private readonly FrozenDictionary<string, AgentTool> toolsByName;
+    private readonly AgentTool[] sortedTools;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DurableAgentRunner"/> class.
+    /// </summary>
+    /// <param name="agent">The Microsoft Agent Framework <see cref="AIAgent"/> to host.</param>
+    /// <param name="options">Optional session store, tool authorization, and serialization settings.</param>
+    public DurableAgentRunner(AIAgent agent, DurableAgentRunnerOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(agent);
+        this.agent = agent;
+        this.options = options ?? new DurableAgentRunnerOptions();
+        if (this.options.AuthorizedTools.Count == 0)
+        {
+            this.toolsByName = FrozenDictionary<string, AgentTool>.Empty;
+            this.sortedTools = [];
+        }
+        else
+        {
+            this.sortedTools = [.. this.options.AuthorizedTools.OrderBy(tool => tool.Name, StringComparer.Ordinal)];
+            this.toolsByName = this.sortedTools.ToFrozenDictionary(tool => tool.Name, StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>Gets the hosted Microsoft Agent Framework <see cref="AIAgent"/>.</summary>
+    public AIAgent Agent => this.agent;
+
+    /// <summary>
+    /// Runs one <see cref="AIAgent"/> turn within <paramref name="context"/>, replaying any memoized model or tool sub-steps
+    /// for <see cref="JobAttemptContext.EffectId"/> and committing updated session state only when the turn succeeds without cancellation.
+    /// </summary>
+    /// <param name="context">The active Bifrost job attempt context supplying tenant, effect scope, and step memoizer.</param>
+    /// <param name="turn">The immutable turn input carrying session identity, prompt, and optional inline session snapshot.</param>
+    /// <param name="cancellationToken">Attempt cancellation token linking worker shutdown and attempt timeout deadlines.</param>
+    /// <returns>The immutable turn outcome containing assistant reply text, updated session JSON, and replay counters.</returns>
+    public async ValueTask<AgentTurnOutcome> RunTurnAsync(
+        JobAttemptContext context,
+        AgentTurnEnvelope turn,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(turn);
+        ArgumentException.ThrowIfNullOrWhiteSpace(turn.SessionId);
+        ArgumentNullException.ThrowIfNull(turn.Prompt);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        using var activity = AgentFrameworkTelemetry.StartTurn(context, turn.SessionId, this.agent.Name);
+        AgentSessionLease? lease = null;
+        AgentToolSession? toolSession = this.CreateToolSession(context, turn, cancellationToken);
+        var memoScope = new AttemptStepMemoScope(context, turn.SessionId, toolSession);
+        try
+        {
+            JsonElement? priorState = turn.SerializedSession;
+            if (priorState is null && this.options.SessionStore is { } store)
+            {
+                var identity = new AgentSessionIdentity(context.Tenant, turn.SessionId).Validate();
+                lease = await store.CheckOutAsync(identity, cancellationToken);
+                priorState = lease.SerializedSession;
+            }
+
+            AgentSession session;
+            if (priorState is { } existing && existing.ValueKind != JsonValueKind.Undefined && existing.ValueKind != JsonValueKind.Null)
+            {
+                session = await this.agent.DeserializeSessionAsync(
+                    existing,
+                    this.options.SessionSerializerOptions,
+                    cancellationToken);
+            }
+            else
+            {
+                session = await this.agent.CreateSessionAsync(cancellationToken);
+            }
+
+            AgentResponse response;
+            using (AttemptStepMemoScope.Push(memoScope))
+            {
+                response = await this.agent.RunAsync(turn.Prompt, session, cancellationToken: cancellationToken);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var updatedSession = await this.agent.SerializeSessionAsync(
+                session,
+                this.options.SessionSerializerOptions,
+                cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (lease is not null && this.options.SessionStore is { } commitStore)
+            {
+                await commitStore.CommitAsync(lease, updatedSession, cancellationToken);
+            }
+
+            activity?.SetTag("bifrost.agent.chat_calls", memoScope.ChatCallCount);
+            activity?.SetTag("bifrost.agent.replayed_chat_calls", memoScope.ReplayedChatCallCount);
+            activity?.SetTag("bifrost.agent.tool_calls", memoScope.ToolCallCount);
+            activity?.SetTag("bifrost.agent.replayed_tool_calls", memoScope.ReplayedToolCallCount);
+
+            return new AgentTurnOutcome(
+                turn.SessionId,
+                response.Text ?? string.Empty,
+                updatedSession.Clone(),
+                memoScope.ChatCallCount,
+                memoScope.ReplayedChatCallCount,
+                memoScope.ToolCallCount,
+                memoScope.ReplayedToolCallCount);
+        }
+        catch (Exception ex)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+            throw;
+        }
+        finally
+        {
+            if (toolSession is not null)
+            {
+                await toolSession.CloseAsync();
+            }
+
+            if (lease is not null && this.options.SessionStore is { } releaseStore)
+            {
+                await releaseStore.ReleaseAsync(lease, CancellationToken.None);
+            }
+        }
+    }
+
+    private AgentToolSession? CreateToolSession(
+        JobAttemptContext context,
+        AgentTurnEnvelope turn,
+        CancellationToken cancellationToken)
+    {
+        if (this.sortedTools.Length == 0)
+        {
+            return null;
+        }
+
+        var authority = this.options.AuthorityFactory is { } factory
+            ? factory(context, turn)
+            : new AgentAuthority(
+                context.Tenant,
+                string.IsNullOrWhiteSpace(turn.Actor) ? "agent-framework" : turn.Actor,
+                turn.Grants.IsDefault ? [] : turn.Grants);
+        var attempt = new AgentAttempt(
+            this.options.JobIdentity,
+            authority,
+            context.InvocationId.ToString("N"),
+            generation: 1,
+            attempt: Guid.NewGuid().ToString("N"),
+            effect: context.EffectId.ToString("N"))
+        {
+            StepMemoizer = context.StepMemoizer,
+        };
+
+        return new AgentToolSession(
+            attempt,
+            this.toolsByName,
+            this.sortedTools,
+            this.options.ToolLimits,
+            this.options.ToolAuthorizer ?? AllowGrantedToolAuthorizer.Instance,
+            this.options.ToolAudit,
+            cancellationToken);
+    }
+
+    private sealed class AllowGrantedToolAuthorizer : IAgentToolAuthorizer
+    {
+        internal static readonly AllowGrantedToolAuthorizer Instance = new();
+
+        public ValueTask<bool> IsAllowedAsync(AgentAttempt attempt, string requiredGrant, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(attempt.Authority.Grants.Contains(requiredGrant));
+    }
+}

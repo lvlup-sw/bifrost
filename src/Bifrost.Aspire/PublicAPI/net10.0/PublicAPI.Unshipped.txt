@@ -8,7 +8,7 @@ Bifrost.Aspire.BifrostInspectorAnnotation.EndpointName.get -> string?
 Bifrost.Aspire.BifrostInspectorAnnotation.EndpointName.init -> void
 Bifrost.Aspire.BifrostInspectorAnnotation.Path.get -> string!
 Bifrost.Aspire.BifrostInspectorAnnotation.Path.init -> void
-const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Steps" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps" -> string!
 const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourcesVariable = "BIFROST_OTEL_ACTIVITY_SOURCES" -> string!
 const Bifrost.Aspire.BifrostAspireExtensions.BurstProbeCommandName = "bifrost-burst-probe" -> string!
 const Bifrost.Aspire.BifrostAspireExtensions.MeterNames = "Bifrost.Execution,Bifrost.Dispatch.PostgreSql,Bifrost.Durable,Bifrost.Scheduling,Bifrost.Steps" -> string!
