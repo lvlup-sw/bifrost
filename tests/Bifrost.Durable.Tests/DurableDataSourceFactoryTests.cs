@@ -226,6 +226,11 @@ public sealed class DurableDataSourceFactoryDatabaseTests
     private const string NoticeQueue = "factory_db_notice";
 
     /// <summary>
+    /// The provider's password when the test database has none. A trust-authenticated server, as in CI, ignores it.
+    /// </summary>
+    private const string TrustAuthenticationPassword = "trust-authentication";
+
+    /// <summary>
     /// Verifies that migration, Marten, the allocator and a Wolverine queue round trip all run on a data source whose
     /// connection string carries no password, as with a Microsoft Entra token refreshed by the caller.
     /// </summary>
@@ -236,8 +241,7 @@ public sealed class DurableDataSourceFactoryDatabaseTests
         var shutdown = timeout.Token;
         await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(shutdown);
         var credentials = new NpgsqlConnectionStringBuilder(database.ConnectionString);
-        string password = credentials.Password
-            ?? throw new InvalidOperationException("The test database connection string needs a password.");
+        string password = credentials.Password ?? TrustAuthenticationPassword;
         credentials.Password = null;
         string passwordless = credentials.ConnectionString;
         int tokenRequests = 0;
