@@ -202,7 +202,9 @@ public sealed class DurableStandaloneJobStore(
                         if (prior.Origin?.Key != key || prior.Visit.Intent.Run.Tenant != principal.TenantId ||
                             prior.Visit.Intent.InputSchema != start.InputSchema ||
                             (!priorBytes.SequenceEqual(inputBytes) &&
-                             !JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(priorBytes), start.Input)))
+                             !JsonElement.DeepEquals(
+                                 JsonSerializer.Deserialize(priorBytes, DurableDefaultJsonContext.Default.JsonElement),
+                                 start.Input)))
                         {
                             return new JobStartResult.Rejected(JobStartFailure.Conflict);
                         }
@@ -294,7 +296,7 @@ public sealed class DurableStandaloneJobStore(
                         throw new AdmissionRejected(rejected);
                     }
 
-                    await context.Outbox.SendAsync(wake);
+                    await context.SendTracedAsync(wake);
                     await context.ObserveWriteAsync("standalone-admission", ct);
                     return new JobStartResult.Accepted(producerReceipt, false);
                 }, cancellationToken);
@@ -386,7 +388,8 @@ public sealed class DurableStandaloneJobStore(
         }
 
         return new(1, job, principal.TenantId, receipt.InvocationId, receipt.WorkId, receipt.Generation,
-            status.Revision, kind.Value, stored?.Schema, stored is null ? default : JsonSerializer.Deserialize<JsonElement>(stored.Json),
+            status.Revision, kind.Value, stored?.Schema,
+            stored is null ? default : JsonSerializer.Deserialize(stored.Json, DurableDefaultJsonContext.Default.JsonElement),
             evidence?.Artifact?.Reference);
     }
 

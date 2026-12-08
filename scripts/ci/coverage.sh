@@ -32,6 +32,10 @@ fi
 coverage_gate=(dotnet "$coverage_dll")
 
 THRESHOLD=80
+# Cost guards: one test project may run at most PROJECT_TIMEOUT before the
+# platform aborts it, and the first failing lane stops the others, so a hung or
+# failing suite ends the step in minutes instead of running to the step limit.
+PROJECT_TIMEOUT=${BIFROST_COVERAGE_PROJECT_TIMEOUT:-10m}
 SOLUTION=bifrost.slnx
 ASSEMBLY_FILTERS='-*Tests;-JasperFx*;-Wolverine*;-Marten*;-Weasel*;-Npgsql*'
 PG_PORT=55432
@@ -49,15 +53,16 @@ fi
 # and Contracts.Tests runs in the contracts step.
 PROJECTS=(
   tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj
+  tests/Bifrost.Agents.AgentFramework.Tests/Bifrost.Agents.AgentFramework.Tests.csproj
   tests/Bifrost.Agents.Mcp.Tests/Bifrost.Agents.Mcp.Tests.csproj
   tests/Bifrost.Agents.Tests/Bifrost.Agents.Tests.csproj
   tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests.csproj
+  tests/Bifrost.Caching.Fusion.Tests/Bifrost.Caching.Fusion.Tests.csproj
   tests/Bifrost.Transport.Tests/Bifrost.Transport.Tests.csproj
   tests/Bifrost.Durable.Tests/Bifrost.Durable.Tests.csproj
+  tests/Bifrost.Durable.Redis.Tests/Bifrost.Durable.Redis.Tests.csproj
   tests/Bifrost.EnumJson.SourceGeneration.Tests/Bifrost.EnumJson.SourceGeneration.Tests.csproj
-  tests/Bifrost.Generators.Behavioral.Tests/Bifrost.Generators.Behavioral.Tests.csproj
   tests/Bifrost.Generators.Tests/Bifrost.Generators.Tests.csproj
-  tests/Bifrost.Identity.Abstractions.Tests/Bifrost.Identity.Abstractions.Tests.csproj
   tests/Bifrost.Inspector.Tests/Bifrost.Inspector.Tests.csproj
   tests/Bifrost.Infrastructure.Tests/Bifrost.Infrastructure.Tests.csproj
   tests/Bifrost.Ontology.Embeddings.Tests/Bifrost.Ontology.Embeddings.Tests.csproj
@@ -175,7 +180,8 @@ run_project() {
   dotnet "$assembly" \
     --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
     --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
-    --report-trx --report-trx-filename tests.trx --results-directory "$output" "${parallel[@]}"
+    --report-trx --report-trx-filename tests.trx --results-directory "$output" \
+    --timeout "$PROJECT_TIMEOUT" --fail-fast "${parallel[@]}"
 }
 
 # Each lane runs its projects in order and stops at the first failure. Lanes
@@ -214,8 +220,8 @@ project_index() {
 SOLO=(Bifrost.Concurrency.Tests Bifrost.Transport.Tests)
 LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Quartz.Tests)
 LANE_ROSLYN=(Bifrost.Generators.Tests)
-LANE_BEHAVIORAL=(Bifrost.Generators.Behavioral.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
-  Bifrost.Architecture.Tests Bifrost.EnumJson.SourceGeneration.Tests Bifrost.Identity.Abstractions.Tests
+LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
+  Bifrost.Architecture.Tests Bifrost.Caching.Fusion.Tests Bifrost.Durable.Redis.Tests Bifrost.EnumJson.SourceGeneration.Tests
   Bifrost.Inspector.Tests Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests Bifrost.Rag.Tests Bifrost.Testing.Tests)
 LANE_CORE=(Bifrost.Tests Bifrost.Services.Tests Bifrost.Ontology.Tests Bifrost.Ontology.Generators.Tests
   Bifrost.Ontology.MCP.Hosting.Tests Bifrost.Ontology.MCP.Tests Bifrost.Ontology.Npgsql.Tests Bifrost.SampleCatalogs.Tests)
@@ -244,13 +250,38 @@ run_tests() {
   run_lane core "$results" "${LANE_CORE[@]}" >"$results/lane-core.log" 2>&1 &
   pids[core]=$!
 
-  local lane status=0
-  for lane in durable roslyn behavioral core; do
-    wait "${pids[$lane]}" || status=1
+  local lane finished pid status=0 lane_status
+  while (( ${#pids[@]} > 0 )); do
+    lane_status=0
+    wait -n -p finished "${pids[@]}" || lane_status=$?
+    for lane in "${!pids[@]}"; do
+      [[ "${pids[$lane]}" == "$finished" ]] && break
+    done
+    unset 'pids[$lane]'
     echo "--- Lane $lane"
     cat "$results/lane-$lane.log"
+    if (( lane_status != 0 )); then
+      status=1
+      for pid in "${pids[@]}"; do
+        kill_tree "$pid"
+      done
+      for lane in "${!pids[@]}"; do
+        wait "${pids[$lane]}" 2>/dev/null || true
+        echo "--- Lane $lane (stopped after another lane failed)"
+        cat "$results/lane-$lane.log"
+      done
+      pids=()
+    fi
   done
   return "$status"
+}
+
+kill_tree() {
+  local child
+  for child in $(pgrep -P "$1" || true); do
+    kill_tree "$child"
+  done
+  kill "$1" 2>/dev/null || true
 }
 
 main() {

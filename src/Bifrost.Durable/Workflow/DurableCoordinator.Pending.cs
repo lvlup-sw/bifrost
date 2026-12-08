@@ -185,7 +185,7 @@ public sealed partial class DurableCoordinator
                 PendingOverloaded = false,
             });
             context.Documents.Store(reconciliation with { RecoveredBy = actor, RecoveredAt = now });
-            await context.Outbox.SendAsync(new DurableAdmissionMessage(visit.Visit.Intent.Address, WakeToken: token));
+            await context.SendTracedAsync(new DurableAdmissionMessage(visit.Visit.Intent.Address, WakeToken: token));
         }
 
         await context.ObserveWriteAsync("pending-admission-recovered", cancellationToken);

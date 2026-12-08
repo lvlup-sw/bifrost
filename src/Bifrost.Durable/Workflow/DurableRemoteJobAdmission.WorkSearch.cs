@@ -5,6 +5,7 @@ using Bifrost.Contracts;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
+using Bifrost.Transport;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -31,9 +32,9 @@ internal sealed partial class DurableRemoteJobAdmission
         if (string.IsNullOrWhiteSpace(query.Scope) || query.Scope.Contains('\0') ||
             Encoding.UTF8.GetByteCount(query.Scope) > 512 || query.Generation <= 0 || query.Limit is < 1 or > 100 ||
             query.AdmittedFrom.Offset != TimeSpan.Zero || query.AdmittedBefore.Offset != TimeSpan.Zero ||
-            query.AdmittedBefore <= query.AdmittedFrom || query.AdmittedBefore - query.AdmittedFrom > TimeSpan.FromDays(1))
+            query.AdmittedBefore <= query.AdmittedFrom || query.AdmittedBefore - query.AdmittedFrom > WorkSearchWindow.Maximum)
         {
-            throw new ArgumentException("Work search requires an exact scope, an admission window of at most one day, and a bounded page.", nameof(query));
+            throw new ArgumentException("Work search requires an exact scope, an admission window of " + WorkSearchWindow.Description + ", and a bounded page.", nameof(query));
         }
 
         if (searchAccess is null || query.Job.Service != activations.Current.Manifest.Service ||

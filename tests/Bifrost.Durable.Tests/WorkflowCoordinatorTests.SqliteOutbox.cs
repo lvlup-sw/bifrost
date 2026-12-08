@@ -29,7 +29,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task SqliteOutboxRollsBackAndReplaysTheExactAuthenticatedRemoteReceipt()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        using var timeout = new CancellationTokenSource(ProducerProcessDeadline);
         var ct = timeout.Token;
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled);

@@ -1,0 +1,92 @@
+using System.Data;
+
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Schema;
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+
+using Npgsql;
+
+namespace Bifrost.Durable.Hosting;
+
+/// <summary>Registers the health check for a host that runs the durable PostgreSQL runtime.</summary>
+public static class DurableHealthChecks
+{
+    /// <summary>Adds a check of storage reachability, pending store migrations and the wake listener.</summary>
+    /// <remarks>
+    /// Unreachable storage or a store that needs operator migration reports Unhealthy. A started wake listener that is
+    /// reconnecting reports Degraded, because dispatchers fall back to polling until it returns.
+    /// </remarks>
+    public static IHealthChecksBuilder AddBifrostDurableHealth(this IHealthChecksBuilder checks, string name = "bifrost.durable",
+        TimeSpan? timeout = null, IEnumerable<string>? tags = null)
+    {
+        ArgumentNullException.ThrowIfNull(checks);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        var limit = timeout ?? TimeSpan.FromSeconds(5);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(limit, TimeSpan.Zero, nameof(timeout));
+        return checks.Add(new HealthCheckRegistration(name,
+            provider => new DurableHealthCheck(DurableWorkflowRegistration.DataSource(provider),
+                provider.GetServices<DurableSchemaPreflight.RequiredStore>().Select(store => store.Name),
+                provider.GetService<PostgresWakeNotifier>()),
+            HealthStatus.Unhealthy, tags, limit));
+    }
+}
+
+internal sealed class DurableHealthCheck(NpgsqlDataSource database, IEnumerable<string> stores, PostgresWakeNotifier? notifier) : IHealthCheck
+{
+    private readonly string[] stores = stores.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+
+    public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
+    {
+        var data = new Dictionary<string, object>(StringComparer.Ordinal);
+        try
+        {
+            await using var connection = await database.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction))
+            {
+                await readOnly.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            data["storage"] = "reachable";
+            var pending = new List<string>();
+            foreach (var store in this.stores)
+            {
+                var plan = await SchemaMigrator.PlanAsync(store, transaction, cancellationToken);
+                data["store." + store] = plan.State;
+                if (plan.State != "current")
+                {
+                    pending.Add(store);
+                }
+            }
+
+            await transaction.RollbackAsync(cancellationToken);
+            if (pending.Count > 0)
+            {
+                return HealthCheckResult.Unhealthy($"Stores need operator migration: {string.Join(", ", pending)}.", data: data);
+            }
+        }
+        catch (Exception error) when (error is NpgsqlException or InvalidOperationException or TimeoutException)
+        {
+            data["storage"] = "unavailable";
+            return HealthCheckResult.Unhealthy("Durable storage is unavailable or its schema is not recognized.", error, data);
+        }
+
+        if (notifier is { ListenerStarted: true })
+        {
+            data["listener"] = notifier.IsListening ? "listening" : "reconnecting";
+            if (!notifier.IsListening)
+            {
+                return HealthCheckResult.Degraded("The pool wake listener is reconnecting; dispatchers poll until it returns.", data: data);
+            }
+        }
+        else
+        {
+            data["listener"] = "not-started";
+        }
+
+        return HealthCheckResult.Healthy("Durable storage is reachable and its stores are current.", data);
+    }
+}

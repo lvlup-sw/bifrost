@@ -45,6 +45,22 @@ public sealed partial class DurableCoordinator
         WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunIdentity run, long revision, Cursor cursor, Guid? cursorId,
         DispatchIntent? projected, DateTimeOffset recordedAt, CancellationToken cancellationToken)
     {
+        var signals = new SignalEntryScope();
+        var entry = await this.EnterCursorCoreAsync(
+            context, execution, run, revision, cursor, cursorId, projected, recordedAt, signals, cancellationToken);
+
+        foreach (var receipt in signals.Receipts)
+        {
+            context.Documents.Insert(receipt with { SuccessorInvocation = entry.FirstIntent?.InvocationId });
+        }
+
+        return entry;
+    }
+
+    private async Task<CursorEntry> EnterCursorCoreAsync(
+        WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunIdentity run, long revision, Cursor cursor, Guid? cursorId,
+        DispatchIntent? projected, DateTimeOffset recordedAt, SignalEntryScope signals, CancellationToken cancellationToken)
+    {
         var armTerminals = ImmutableArray.CreateBuilder<Cursor>();
         while (cursor.Node is { } node)
         {
@@ -56,6 +72,21 @@ public sealed partial class DurableCoordinator
             }
 
             var id = cursorId ?? Guid.NewGuid();
+            if (execution.Table.Nodes[node] is { Kind: NodeKind.Signal } signalNode)
+            {
+                var nextAfterBuffered = await TryConsumeBufferedOrStageSignalAsync(
+                    context, execution, run, id, signalNode, cursor, signals, cancellationToken);
+                if (nextAfterBuffered is { } consumedCursor)
+                {
+                    cursor = consumedCursor;
+                    cursorId = null;
+                    projected = null;
+                    continue;
+                }
+
+                return new CursorEntry(cursor, id, ArmTerminals: armTerminals.ToImmutable());
+            }
+
             if (execution.Table.Nodes[node].Kind != NodeKind.Fork)
             {
                 var intent = projected ?? Prepare(execution, run, cursor, id);
@@ -67,6 +98,10 @@ public sealed partial class DurableCoordinator
                 if (execution.Table.Nodes[node] is { Kind: NodeKind.Approval } approval)
                 {
                     await StageApprovalAsync(context, run, id, approval, cancellationToken);
+                }
+                else if (execution.Table.Nodes[node] is { Kind: NodeKind.Sleep } sleep)
+                {
+                    await StageSleepAsync(context, execution, run, id, sleep, cursor.State, cancellationToken);
                 }
 
                 return new CursorEntry(cursor, id, intent, intent, armTerminals.ToImmutable());
@@ -172,6 +207,93 @@ public sealed partial class DurableCoordinator
             context.Documents.Store(run with { Revision = checked(run.Revision + 1) });
             await context.ObserveWriteAsync("workflow-fork-arm", cancellationToken);
             return result;
+        }
+
+        run = await this.TryRecordCompletedVisitAsync(
+            context, run, document, execution, outcome, receipt.Revision, cancellationToken, address);
+
+        if (run.Rollback is { QuiescingForkId: var quiescingId } activeRollback && quiescingId == frame.Id)
+        {
+            var settledArm = new WorkflowForkArmState(
+                arm.Label, mutation.State, arm.Iterations, null, null, null, OutcomeName(outcome.Kind));
+            frame = frame with { Arms = frame.Arms.SetItem(address.Index, settledArm) };
+            if (HasPendingArm(frame.Arms))
+            {
+                context.Documents.Store(frame);
+                context.Documents.Store(run with { Revision = checked(run.Revision + 1) });
+                await context.ObserveWriteAsync("workflow-fork-quiesce", cancellationToken);
+                return result with
+                {
+                    Mutation = mutation with { NextNode = null, NextCursorId = null, NextIntent = null },
+                };
+            }
+
+            context.Documents.Store(frame with { Joined = true });
+            var readyRun = run with
+            {
+                Revision = checked(run.Revision + 1),
+                Rollback = activeRollback with { QuiescingForkId = null },
+            };
+            var (unwound, compIntent) = await this.AdvanceRollbackAsync(
+                context, readyRun, execution, receipt.RecordedAt, cancellationToken, lastTerminalInvocation: document.Id);
+            return result with
+            {
+                Mutation = mutation with
+                {
+                    State = unwound.State,
+                    NextNode = unwound.NextNode,
+                    NextCursorId = unwound.CursorId,
+                    NextIntent = compIntent,
+                },
+            };
+        }
+
+        if (outcome.Kind == EdgeKind.Failure && mutation.NextNode is null &&
+            (HasPendingCompensations(run) || HasOtherInFlightCompensableArm(execution.Table, frame.Arms, address.Index)))
+        {
+            var failedArm = new WorkflowForkArmState(
+                arm.Label, mutation.State, arm.Iterations, null, null, null, OutcomeName(outcome.Kind));
+            frame = frame with { Arms = frame.Arms.SetItem(address.Index, failedArm) };
+            bool stillQuiescing = HasPendingArm(frame.Arms);
+            var rollback = new WorkflowRollbackState(
+                Guid.NewGuid(),
+                outcome.Detail ?? outcome.FailureCode ?? "unhandled-fork-arm-failure",
+                Actor: null,
+                FinalOutcome: EdgeKind.Failure,
+                QuiescingForkId: stillQuiescing ? frame.Id : null);
+            if (stillQuiescing)
+            {
+                context.Documents.Store(frame);
+                context.Documents.Store(run with
+                {
+                    Revision = checked(run.Revision + 1),
+                    Rollback = rollback,
+                });
+                await context.ObserveWriteAsync("workflow-fork-quiesce", cancellationToken);
+                return result with
+                {
+                    Mutation = mutation with { NextNode = null, NextCursorId = null, NextIntent = null },
+                };
+            }
+
+            context.Documents.Store(frame with { Joined = true });
+            var (unwound, compIntent) = await this.AdvanceRollbackAsync(
+                context,
+                run with { Revision = checked(run.Revision + 1), Rollback = rollback },
+                execution,
+                receipt.RecordedAt,
+                cancellationToken,
+                lastTerminalInvocation: document.Id);
+            return result with
+            {
+                Mutation = mutation with
+                {
+                    State = unwound.State,
+                    NextNode = unwound.NextNode,
+                    NextCursorId = unwound.CursorId,
+                    NextIntent = compIntent,
+                },
+            };
         }
 
         var cursor = ResolveCursor(execution, mutation.NextNode, mutation.State, arm.Iterations, stateAlreadyCloned: true);
@@ -333,8 +455,8 @@ public sealed partial class DurableCoordinator
 
     private static string OutcomeName(EdgeKind outcome) => outcome switch
     {
-        EdgeKind.Success => "succeeded",
-        EdgeKind.Failure => "failed",
+        EdgeKind.Success or EdgeKind.Signaled => "succeeded",
+        EdgeKind.Failure or EdgeKind.TimedOut => "failed",
         EdgeKind.Cancelled => "cancelled",
         EdgeKind.Superseded => "superseded",
         EdgeKind.ReviewRequired => "reviewRequired",

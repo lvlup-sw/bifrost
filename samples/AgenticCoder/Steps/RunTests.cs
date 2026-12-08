@@ -4,8 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using AgenticCoder.Services;
 using AgenticCoder.State;
 
@@ -14,7 +13,7 @@ namespace AgenticCoder.Steps;
 /// <summary>
 /// Runs tests against the latest generated code.
 /// </summary>
-public sealed class RunTests : IWorkflowStep<CoderState>
+public sealed class RunTests : IJobHandler<CoderState, CoderState>
 {
     private readonly ITestRunner _runner;
 
@@ -33,9 +32,9 @@ public sealed class RunTests : IWorkflowStep<CoderState>
     // Run tests
 
     /// <inheritdoc/>
-    public async Task<StepResult<CoderState>> ExecuteAsync(
+    public async ValueTask<CoderState> HandleAsync(
         CoderState state,
-        StepContext context,
+        JobAttemptContext context,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state, nameof(state));
@@ -50,6 +49,6 @@ public sealed class RunTests : IWorkflowStep<CoderState>
         var results = await _runner.RunTestsAsync(latestCode, state.TaskDescription, cancellationToken);
 
         var updatedState = state with { LatestTestResults = results };
-        return StepResult<CoderState>.FromState(updatedState);
+        return updatedState;
     }
 }

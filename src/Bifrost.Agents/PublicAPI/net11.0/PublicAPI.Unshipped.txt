@@ -1,0 +1,528 @@
+#nullable enable
+Bifrost.Agents.Abstractions.AgentToolAttribute
+Bifrost.Agents.Abstractions.AgentToolAttribute.AgentToolAttribute() -> void
+Bifrost.Agents.Abstractions.AgentToolAttribute.Name.get -> string?
+Bifrost.Agents.Abstractions.AgentToolAttribute.Name.init -> void
+Bifrost.Agents.Abstractions.IAgentStep<TState, TResult>
+Bifrost.Agents.Abstractions.IContextAssembler<TState>
+Bifrost.Agents.Abstractions.IContextAssembler<TState>.AssembleAsync(TState! state, Bifrost.Steps.StepContext! stepContext, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Bifrost.Agents.Models.AssembledContext!>!
+Bifrost.Agents.Abstractions.IContextAwareStep
+Bifrost.Agents.Abstractions.IContextAwareStep.ReceiveContext(Bifrost.Agents.Models.AssembledContext! context) -> void
+Bifrost.Agents.Abstractions.IConversationThreadManager
+Bifrost.Agents.Abstractions.IConversationThreadManager.CreateAgentWithThreadAsync(string! agentType, string? serializedThread, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.IChatClient!>!
+Bifrost.Agents.Abstractions.IConversationThreadManager.SerializeThreadAsync(string! agentType, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Bifrost.Agents.Abstractions.IConversationalState
+Bifrost.Agents.Abstractions.IConversationalState.SerializedThreads.get -> System.Collections.Immutable.ImmutableDictionary<string!, string!>!
+Bifrost.Agents.Abstractions.IConversationalState.WithSerializedThread(string! agentType, string! serializedThread) -> Bifrost.Agents.Abstractions.IConversationalState!
+Bifrost.Agents.Abstractions.IProgressEvent
+Bifrost.Agents.Abstractions.IProgressEvent.Timestamp.get -> System.DateTimeOffset
+Bifrost.Agents.Abstractions.IProgressEvent.WorkflowId.get -> System.Guid
+Bifrost.Agents.Abstractions.IProgressEventStore
+Bifrost.Agents.Abstractions.IProgressEventStore.AppendEventAsync(Bifrost.Agents.Abstractions.IProgressEvent! evt, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Agents.Abstractions.IProgressEventStore.AppendEventsAsync(System.Guid workflowId, System.Collections.Generic.IEnumerable<Bifrost.Agents.Abstractions.IProgressEvent!>! events, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Agents.Abstractions.IProgressEventStore.GetEventsAsync(System.Guid workflowId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Abstractions.IProgressEvent!>!>!
+Bifrost.Agents.Abstractions.ISpecialistAgent
+Bifrost.Agents.Abstractions.ISpecialistAgent.AgentVersion.get -> string!
+Bifrost.Agents.Abstractions.ISpecialistAgent.CurrentState.get -> Bifrost.Agents.Models.SpecialistState
+Bifrost.Agents.Abstractions.ISpecialistAgent.ExecuteAsync(string! taskDescription, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Primitives.Result<Bifrost.Agents.Models.SpecialistSignal!>>!
+Bifrost.Agents.Abstractions.ISpecialistAgent.ExecutionMode.get -> Bifrost.Agents.Models.StreamingExecutionMode
+Bifrost.Agents.Abstractions.ISpecialistAgent.ExecutionMode.set -> void
+Bifrost.Agents.Abstractions.ISpecialistAgent.ModelUsed.get -> string?
+Bifrost.Agents.Abstractions.ISpecialistAgent.SpecialistType.get -> Bifrost.Agents.Models.SpecialistType
+Bifrost.Agents.Abstractions.ISpecialistAgent.StateHistory.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Models.StateTransition!>!
+Bifrost.Agents.Abstractions.ISpecialistAgent.TaskId.get -> string!
+Bifrost.Agents.Abstractions.ISpecialistAgent.TaskId.set -> void
+Bifrost.Agents.Abstractions.ISpecialistAgent.WithEventStore(Bifrost.Agents.Abstractions.IProgressEventStore! eventStore) -> Bifrost.Agents.Abstractions.ISpecialistAgent!
+Bifrost.Agents.Abstractions.ISpecialistAgent.WithStreamingHandler(Bifrost.Agents.Abstractions.IStreamingHandler! handler) -> Bifrost.Agents.Abstractions.ISpecialistAgent!
+Bifrost.Agents.Abstractions.ISpecialistAgent.WorkflowId.get -> System.Guid
+Bifrost.Agents.Abstractions.ISpecialistAgent.WorkflowId.set -> void
+Bifrost.Agents.Abstractions.ISpecialistAgentFactory
+Bifrost.Agents.Abstractions.ISpecialistAgentFactory.Create(Bifrost.Agents.Models.SpecialistPersona! persona) -> Bifrost.Agents.Abstractions.ISpecialistAgent!
+Bifrost.Agents.Abstractions.ISpecialistAgentFactory.Create(Bifrost.Agents.Models.SpecialistType type) -> Bifrost.Agents.Abstractions.ISpecialistAgent!
+Bifrost.Agents.Abstractions.ISpecialistAgentFactory.GetPersona(Bifrost.Agents.Models.SpecialistType type) -> Bifrost.Agents.Models.SpecialistPersona?
+Bifrost.Agents.Abstractions.IStreamingCallback
+Bifrost.Agents.Abstractions.IStreamingCallback.OnResponseCompletedAsync(string! fullResponse, System.Guid workflowId, string! stepName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Agents.Abstractions.IStreamingCallback.OnTokenReceivedAsync(string! token, System.Guid workflowId, string! stepName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Agents.Abstractions.IStreamingHandler
+Bifrost.Agents.Abstractions.IStreamingHandler.OnResponseCompletedAsync(string! fullResponse, System.Guid workflowId, string! stepName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Agents.Abstractions.IStreamingHandler.OnTokenReceivedAsync(string! token, System.Guid workflowId, string! stepName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Agents.Abstractions.IToolSource
+Bifrost.Agents.Abstractions.IToolSource.GetToolsAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Microsoft.Extensions.AI.AIFunction!>!>!
+Bifrost.Agents.Abstractions.IVectorSearchAdapter
+Bifrost.Agents.Abstractions.IVectorSearchAdapter.SearchAsync(string! query, int topK = 5, double minRelevance = 0.7, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Abstractions.VectorSearchResult!>!>!
+Bifrost.Agents.Abstractions.IWorkflowAgentFactory
+Bifrost.Agents.Abstractions.IWorkflowAgentFactory.CreateAgentWithThreadAsync(Bifrost.Agents.Models.SpecialistType specialistType, string? serializedThreadJson, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Agents.Models.WorkflowAgentContext!>!
+Bifrost.Agents.Abstractions.IWorkflowAgentFactory.SerializeThreadAsync(System.Collections.Generic.IReadOnlyList<Microsoft.Extensions.AI.ChatMessage!>! messages, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Bifrost.Agents.Abstractions.VectorSearchResult
+Bifrost.Agents.Abstractions.VectorSearchResult.Content.get -> string!
+Bifrost.Agents.Abstractions.VectorSearchResult.Content.init -> void
+Bifrost.Agents.Abstractions.VectorSearchResult.Id.get -> string?
+Bifrost.Agents.Abstractions.VectorSearchResult.Id.init -> void
+Bifrost.Agents.Abstractions.VectorSearchResult.Metadata.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>!
+Bifrost.Agents.Abstractions.VectorSearchResult.Metadata.init -> void
+Bifrost.Agents.Abstractions.VectorSearchResult.Score.get -> double
+Bifrost.Agents.Abstractions.VectorSearchResult.Score.init -> void
+Bifrost.Agents.AgentStepBase<TState, TResult>
+Bifrost.Agents.AgentStepBase<TState, TResult>.ExecuteAsync(TState! state, Bifrost.Steps.StepContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Bifrost.Steps.StepResult<TState!>!>!
+Bifrost.Agents.AgentStepBuilder<TState, TResult>
+Bifrost.Agents.AgentStepBuilder<TState, TResult>.AgentStepBuilder() -> void
+Bifrost.Agents.AgentStepBuilder<TState, TResult>.Build(Microsoft.Extensions.AI.IChatClient! chatClient) -> Bifrost.Agents.Abstractions.IAgentStep<TState!, TResult>!
+Bifrost.Agents.AgentStepBuilder<TState, TResult>.ConfigureChatClient(System.Action<Microsoft.Extensions.AI.ChatClientBuilder!>! configurator) -> Bifrost.Agents.AgentStepBuilder<TState!, TResult>!
+Bifrost.Agents.AgentStepBuilder<TState, TResult>.WithApplyResult(System.Func<TState!, TResult, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bifrost.Steps.StepResult<TState!>!>!>! applyResult) -> Bifrost.Agents.AgentStepBuilder<TState!, TResult>!
+Bifrost.Agents.AgentStepBuilder<TState, TResult>.WithChatOptions(Microsoft.Extensions.AI.ChatOptions! options) -> Bifrost.Agents.AgentStepBuilder<TState!, TResult>!
+Bifrost.Agents.AgentStepBuilder<TState, TResult>.WithMaxToolIterations(int max) -> Bifrost.Agents.AgentStepBuilder<TState!, TResult>!
+Bifrost.Agents.AgentStepBuilder<TState, TResult>.WithStreaming(Bifrost.Agents.Abstractions.IStreamingHandler! handler) -> Bifrost.Agents.AgentStepBuilder<TState!, TResult>!
+Bifrost.Agents.AgentStepBuilder<TState, TResult>.WithSystemPrompt(System.Func<TState!, string!>! systemPrompt) -> Bifrost.Agents.AgentStepBuilder<TState!, TResult>!
+Bifrost.Agents.AgentStepBuilder<TState, TResult>.WithTool(Microsoft.Extensions.AI.AIFunction! tool) -> Bifrost.Agents.AgentStepBuilder<TState!, TResult>!
+Bifrost.Agents.AgentStepBuilder<TState, TResult>.WithToolSource(Bifrost.Agents.Abstractions.IToolSource! source) -> Bifrost.Agents.AgentStepBuilder<TState!, TResult>!
+Bifrost.Agents.AgentStepBuilder<TState, TResult>.WithUserPrompt(System.Func<TState!, string!>! userPrompt) -> Bifrost.Agents.AgentStepBuilder<TState!, TResult>!
+Bifrost.Agents.AgentToolSource
+Bifrost.Agents.AgentToolSource.GetToolsAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Microsoft.Extensions.AI.AIFunction!>!>!
+Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>
+Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>.ApplyResult.get -> System.Func<TState!, TResult, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bifrost.Steps.StepResult<TState!>!>!>!
+Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>.ChatOptions.get -> Microsoft.Extensions.AI.ChatOptions?
+Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>.MaxToolIterations.get -> int?
+Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>.StreamingHandler.get -> Bifrost.Agents.Abstractions.IStreamingHandler?
+Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>.SystemPrompt.get -> System.Func<TState!, string!>!
+Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>.ToolSources.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Abstractions.IToolSource!>!
+Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>.Tools.get -> System.Collections.Generic.IReadOnlyList<Microsoft.Extensions.AI.AIFunction!>!
+Bifrost.Agents.Configuration.AgentStepConfiguration<TState, TResult>.UserPrompt.get -> System.Func<TState!, string!>!
+Bifrost.Agents.Configuration.RagConfiguration
+Bifrost.Agents.Configuration.RagConfiguration.IncludeMetadata.get -> bool
+Bifrost.Agents.Configuration.RagConfiguration.IncludeMetadata.set -> void
+Bifrost.Agents.Configuration.RagConfiguration.MinRelevance.get -> double
+Bifrost.Agents.Configuration.RagConfiguration.MinRelevance.set -> void
+Bifrost.Agents.Configuration.RagConfiguration.RagConfiguration() -> void
+Bifrost.Agents.Configuration.RagConfiguration.ResultFormat.get -> string!
+Bifrost.Agents.Configuration.RagConfiguration.ResultFormat.set -> void
+Bifrost.Agents.Configuration.RagConfiguration.SectionHeader.get -> string!
+Bifrost.Agents.Configuration.RagConfiguration.SectionHeader.set -> void
+Bifrost.Agents.Configuration.RagConfiguration.TopK.get -> int
+Bifrost.Agents.Configuration.RagConfiguration.TopK.set -> void
+Bifrost.Agents.Diagnostics.AgentDiagnostics
+Bifrost.Agents.Events.ChatMessageRecorded
+Bifrost.Agents.Events.ChatMessageRecorded.ChatMessageRecorded(System.Guid WorkflowId, string! TaskId, Bifrost.Agents.Models.SpecialistType SpecialistType, Bifrost.Agents.Models.MessageRole Role, string! Content, System.DateTimeOffset Timestamp) -> void
+Bifrost.Agents.Events.ChatMessageRecorded.Content.get -> string!
+Bifrost.Agents.Events.ChatMessageRecorded.Content.init -> void
+Bifrost.Agents.Events.ChatMessageRecorded.Role.get -> Bifrost.Agents.Models.MessageRole
+Bifrost.Agents.Events.ChatMessageRecorded.Role.init -> void
+Bifrost.Agents.Events.ChatMessageRecorded.SpecialistType.get -> Bifrost.Agents.Models.SpecialistType
+Bifrost.Agents.Events.ChatMessageRecorded.SpecialistType.init -> void
+Bifrost.Agents.Events.ChatMessageRecorded.TaskId.get -> string!
+Bifrost.Agents.Events.ChatMessageRecorded.TaskId.init -> void
+Bifrost.Agents.Events.ChatMessageRecorded.Timestamp.get -> System.DateTimeOffset
+Bifrost.Agents.Events.ChatMessageRecorded.Timestamp.init -> void
+Bifrost.Agents.Events.ChatMessageRecorded.WorkflowId.get -> System.Guid
+Bifrost.Agents.Events.ChatMessageRecorded.WorkflowId.init -> void
+Bifrost.Agents.Events.StreamingTokenReceived
+Bifrost.Agents.Events.StreamingTokenReceived.SpecialistType.get -> Bifrost.Agents.Models.SpecialistType
+Bifrost.Agents.Events.StreamingTokenReceived.SpecialistType.init -> void
+Bifrost.Agents.Events.StreamingTokenReceived.StreamingTokenReceived(System.Guid WorkflowId, string! TaskId, Bifrost.Agents.Models.SpecialistType SpecialistType, string! Token, int TokenIndex, System.DateTimeOffset Timestamp) -> void
+Bifrost.Agents.Events.StreamingTokenReceived.TaskId.get -> string!
+Bifrost.Agents.Events.StreamingTokenReceived.TaskId.init -> void
+Bifrost.Agents.Events.StreamingTokenReceived.Timestamp.get -> System.DateTimeOffset
+Bifrost.Agents.Events.StreamingTokenReceived.Timestamp.init -> void
+Bifrost.Agents.Events.StreamingTokenReceived.Token.get -> string!
+Bifrost.Agents.Events.StreamingTokenReceived.Token.init -> void
+Bifrost.Agents.Events.StreamingTokenReceived.TokenIndex.get -> int
+Bifrost.Agents.Events.StreamingTokenReceived.TokenIndex.init -> void
+Bifrost.Agents.Events.StreamingTokenReceived.WorkflowId.get -> System.Guid
+Bifrost.Agents.Events.StreamingTokenReceived.WorkflowId.init -> void
+Bifrost.Agents.Exceptions.AgentBuilderValidationException
+Bifrost.Agents.Exceptions.AgentBuilderValidationException.AgentBuilderValidationException(string! missingHook) -> void
+Bifrost.Agents.Exceptions.AgentBuilderValidationException.MissingHook.get -> string!
+Bifrost.Agents.Exceptions.AgentChatResponseException
+Bifrost.Agents.Exceptions.AgentChatResponseException.AgentChatResponseException(string! message) -> void
+Bifrost.Agents.Exceptions.AgentDuplicateToolException
+Bifrost.Agents.Exceptions.AgentDuplicateToolException.AgentDuplicateToolException(string! toolName) -> void
+Bifrost.Agents.Exceptions.AgentDuplicateToolException.ToolName.get -> string!
+Bifrost.Agents.Exceptions.AgentException
+Bifrost.Agents.Exceptions.AgentException.AgentException(string! message) -> void
+Bifrost.Agents.Exceptions.AgentException.AgentException(string! message, System.Exception! innerException) -> void
+Bifrost.Agents.Exceptions.AgentMcpException
+Bifrost.Agents.Exceptions.AgentMcpException.AgentMcpException(string! message) -> void
+Bifrost.Agents.Exceptions.AgentMcpException.AgentMcpException(string! message, string? redactedEndpoint) -> void
+Bifrost.Agents.Exceptions.AgentMcpException.AgentMcpException(string! message, string? redactedEndpoint, System.Exception! innerException) -> void
+Bifrost.Agents.Exceptions.AgentMcpException.RedactedEndpoint.get -> string?
+Bifrost.Agents.Exceptions.AgentStreamingException
+Bifrost.Agents.Exceptions.AgentStreamingException.AgentStreamingException(string! message) -> void
+Bifrost.Agents.Exceptions.AgentStreamingException.AgentStreamingException(string! message, System.Exception! innerException) -> void
+Bifrost.Agents.Exceptions.AgentStructuredOutputException
+Bifrost.Agents.Exceptions.AgentStructuredOutputException.AgentStructuredOutputException(string? rawPayload) -> void
+Bifrost.Agents.Exceptions.AgentStructuredOutputException.AgentStructuredOutputException(string? rawPayload, System.Exception! innerException) -> void
+Bifrost.Agents.Exceptions.AgentStructuredOutputException.RawPayload.get -> string?
+Bifrost.Agents.Exceptions.AgentToolLoopException
+Bifrost.Agents.Exceptions.AgentToolLoopException.AgentToolLoopException(int maxIterations, System.Collections.Generic.IReadOnlyList<Microsoft.Extensions.AI.ChatMessage!>! partialTrace) -> void
+Bifrost.Agents.Exceptions.AgentToolLoopException.MaxIterations.get -> int
+Bifrost.Agents.Exceptions.AgentToolLoopException.PartialTrace.get -> System.Collections.Generic.IReadOnlyList<Microsoft.Extensions.AI.ChatMessage!>!
+Bifrost.Agents.Exceptions.AgentToolSourceException
+Bifrost.Agents.Exceptions.AgentToolSourceException.AgentToolSourceException(string! message, string? sourceType) -> void
+Bifrost.Agents.Exceptions.AgentToolSourceException.AgentToolSourceException(string! message, string? sourceType, System.Exception! innerException) -> void
+Bifrost.Agents.Exceptions.AgentToolSourceException.SourceType.get -> string?
+Bifrost.Agents.Extensions.ServiceExtensions
+Bifrost.Agents.Models.AgentStepContext
+Bifrost.Agents.Models.AgentStepContext.AgentStepContext(Microsoft.Extensions.AI.IChatClient! ChatClient, System.Guid WorkflowId, string! StepName, System.Guid StepExecutionId, Bifrost.Agents.Abstractions.IStreamingCallback? StreamingCallback = null, Bifrost.Agents.Abstractions.IConversationThreadManager? ConversationThreadManager = null) -> void
+Bifrost.Agents.Models.AgentStepContext.ChatClient.get -> Microsoft.Extensions.AI.IChatClient!
+Bifrost.Agents.Models.AgentStepContext.ChatClient.init -> void
+Bifrost.Agents.Models.AgentStepContext.ConversationThreadManager.get -> Bifrost.Agents.Abstractions.IConversationThreadManager?
+Bifrost.Agents.Models.AgentStepContext.ConversationThreadManager.init -> void
+Bifrost.Agents.Models.AgentStepContext.StepExecutionId.get -> System.Guid
+Bifrost.Agents.Models.AgentStepContext.StepExecutionId.init -> void
+Bifrost.Agents.Models.AgentStepContext.StepName.get -> string!
+Bifrost.Agents.Models.AgentStepContext.StepName.init -> void
+Bifrost.Agents.Models.AgentStepContext.StreamingCallback.get -> Bifrost.Agents.Abstractions.IStreamingCallback?
+Bifrost.Agents.Models.AgentStepContext.StreamingCallback.init -> void
+Bifrost.Agents.Models.AgentStepContext.WorkflowId.get -> System.Guid
+Bifrost.Agents.Models.AgentStepContext.WorkflowId.init -> void
+Bifrost.Agents.Models.AssembledContext
+Bifrost.Agents.Models.AssembledContext.AssembledContext(System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Models.ContextSegment!>! segments) -> void
+Bifrost.Agents.Models.AssembledContext.IsEmpty.get -> bool
+Bifrost.Agents.Models.AssembledContext.Segments.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Models.ContextSegment!>!
+Bifrost.Agents.Models.AssembledContext.ToPromptString() -> string!
+Bifrost.Agents.Models.AssembledContextBuilder
+Bifrost.Agents.Models.AssembledContextBuilder.AddLiteralContext(string! value) -> Bifrost.Agents.Models.AssembledContextBuilder!
+Bifrost.Agents.Models.AssembledContextBuilder.AddRetrievalContext(string! collectionName, System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Models.RetrievalResult!>! results) -> Bifrost.Agents.Models.AssembledContextBuilder!
+Bifrost.Agents.Models.AssembledContextBuilder.AddStateContext(string! name, object? value) -> Bifrost.Agents.Models.AssembledContextBuilder!
+Bifrost.Agents.Models.AssembledContextBuilder.AssembledContextBuilder() -> void
+Bifrost.Agents.Models.AssembledContextBuilder.Build() -> Bifrost.Agents.Models.AssembledContext!
+Bifrost.Agents.Models.BlockerType
+Bifrost.Agents.Models.BlockerType.AmbiguousGoal = 2 -> Bifrost.Agents.Models.BlockerType
+Bifrost.Agents.Models.BlockerType.CapabilityMismatch = 1 -> Bifrost.Agents.Models.BlockerType
+Bifrost.Agents.Models.BlockerType.ExternalDependency = 3 -> Bifrost.Agents.Models.BlockerType
+Bifrost.Agents.Models.BlockerType.InsufficientData = 0 -> Bifrost.Agents.Models.BlockerType
+Bifrost.Agents.Models.BlockerType.ResourceExhausted = 4 -> Bifrost.Agents.Models.BlockerType
+Bifrost.Agents.Models.BlockerType.UnexpectedState = 5 -> Bifrost.Agents.Models.BlockerType
+Bifrost.Agents.Models.ContextSegment
+Bifrost.Agents.Models.FailureSignalData
+Bifrost.Agents.Models.FailureSignalData.PartialResult.get -> string?
+Bifrost.Agents.Models.FailureSignalData.PartialResult.init -> void
+Bifrost.Agents.Models.FailureSignalData.Reason.get -> string!
+Bifrost.Agents.Models.FailureSignalData.Reason.init -> void
+Bifrost.Agents.Models.FailureSignalData.RecoveryHints.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Agents.Models.FailureSignalData.RecoveryHints.init -> void
+Bifrost.Agents.Models.FailureSignalData.ShouldRetry.get -> bool
+Bifrost.Agents.Models.FailureSignalData.ShouldRetry.init -> void
+Bifrost.Agents.Models.HelpNeededSignalData
+Bifrost.Agents.Models.HelpNeededSignalData.Blocker.get -> Bifrost.Agents.Models.BlockerType
+Bifrost.Agents.Models.HelpNeededSignalData.Blocker.init -> void
+Bifrost.Agents.Models.HelpNeededSignalData.CanProceedPartial.get -> bool
+Bifrost.Agents.Models.HelpNeededSignalData.CanProceedPartial.init -> void
+Bifrost.Agents.Models.HelpNeededSignalData.Context.get -> string!
+Bifrost.Agents.Models.HelpNeededSignalData.Context.init -> void
+Bifrost.Agents.Models.HelpNeededSignalData.Suggestions.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Agents.Models.HelpNeededSignalData.Suggestions.init -> void
+Bifrost.Agents.Models.LiteralContextSegment
+Bifrost.Agents.Models.LiteralContextSegment.LiteralContextSegment(string! Value) -> void
+Bifrost.Agents.Models.LiteralContextSegment.Value.get -> string!
+Bifrost.Agents.Models.LiteralContextSegment.Value.init -> void
+Bifrost.Agents.Models.MessageRole
+Bifrost.Agents.Models.MessageRole.Assistant = 2 -> Bifrost.Agents.Models.MessageRole
+Bifrost.Agents.Models.MessageRole.System = 0 -> Bifrost.Agents.Models.MessageRole
+Bifrost.Agents.Models.MessageRole.Tool = 3 -> Bifrost.Agents.Models.MessageRole
+Bifrost.Agents.Models.MessageRole.User = 1 -> Bifrost.Agents.Models.MessageRole
+Bifrost.Agents.Models.RetrievalContextSegment
+Bifrost.Agents.Models.RetrievalContextSegment.CollectionName.get -> string!
+Bifrost.Agents.Models.RetrievalContextSegment.CollectionName.init -> void
+Bifrost.Agents.Models.RetrievalContextSegment.Results.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Models.RetrievalResult!>!
+Bifrost.Agents.Models.RetrievalContextSegment.Results.init -> void
+Bifrost.Agents.Models.RetrievalContextSegment.RetrievalContextSegment(string! CollectionName, System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Models.RetrievalResult!>! Results) -> void
+Bifrost.Agents.Models.RetrievalResult
+Bifrost.Agents.Models.RetrievalResult.Content.get -> string!
+Bifrost.Agents.Models.RetrievalResult.Content.init -> void
+Bifrost.Agents.Models.RetrievalResult.Metadata.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>?
+Bifrost.Agents.Models.RetrievalResult.Metadata.init -> void
+Bifrost.Agents.Models.RetrievalResult.RetrievalResult(string! Content, double Score, string? SourceId = null, System.Collections.Generic.IReadOnlyDictionary<string!, object?>? Metadata = null) -> void
+Bifrost.Agents.Models.RetrievalResult.Score.get -> double
+Bifrost.Agents.Models.RetrievalResult.Score.init -> void
+Bifrost.Agents.Models.RetrievalResult.SourceId.get -> string?
+Bifrost.Agents.Models.RetrievalResult.SourceId.init -> void
+Bifrost.Agents.Models.SignalType
+Bifrost.Agents.Models.SignalType.Failure = 1 -> Bifrost.Agents.Models.SignalType
+Bifrost.Agents.Models.SignalType.HelpNeeded = 2 -> Bifrost.Agents.Models.SignalType
+Bifrost.Agents.Models.SignalType.Success = 0 -> Bifrost.Agents.Models.SignalType
+Bifrost.Agents.Models.SpecialistPersona
+Bifrost.Agents.Models.SpecialistPersona.SpecialistPersona(Bifrost.Agents.Models.SpecialistType Type, string! SystemPrompt, double SuccessConfidence = 0.9) -> void
+Bifrost.Agents.Models.SpecialistPersona.SuccessConfidence.get -> double
+Bifrost.Agents.Models.SpecialistPersona.SuccessConfidence.init -> void
+Bifrost.Agents.Models.SpecialistPersona.SystemPrompt.get -> string!
+Bifrost.Agents.Models.SpecialistPersona.SystemPrompt.init -> void
+Bifrost.Agents.Models.SpecialistPersona.Type.get -> Bifrost.Agents.Models.SpecialistType
+Bifrost.Agents.Models.SpecialistPersona.Type.init -> void
+Bifrost.Agents.Models.SpecialistPersona.Validate() -> void
+Bifrost.Agents.Models.SpecialistSignal
+Bifrost.Agents.Models.SpecialistSignal.FailureData.get -> Bifrost.Agents.Models.FailureSignalData?
+Bifrost.Agents.Models.SpecialistSignal.FailureData.init -> void
+Bifrost.Agents.Models.SpecialistSignal.HelpNeededData.get -> Bifrost.Agents.Models.HelpNeededSignalData?
+Bifrost.Agents.Models.SpecialistSignal.HelpNeededData.init -> void
+Bifrost.Agents.Models.SpecialistSignal.Specialist.get -> Bifrost.Agents.Models.SpecialistType
+Bifrost.Agents.Models.SpecialistSignal.Specialist.init -> void
+Bifrost.Agents.Models.SpecialistSignal.SuccessData.get -> Bifrost.Agents.Models.SuccessSignalData?
+Bifrost.Agents.Models.SpecialistSignal.SuccessData.init -> void
+Bifrost.Agents.Models.SpecialistSignal.Timestamp.get -> System.DateTimeOffset
+Bifrost.Agents.Models.SpecialistSignal.Timestamp.init -> void
+Bifrost.Agents.Models.SpecialistSignal.Type.get -> Bifrost.Agents.Models.SignalType
+Bifrost.Agents.Models.SpecialistSignal.Type.init -> void
+Bifrost.Agents.Models.SpecialistSignal.Usage.get -> Bifrost.Agents.Models.UsageMetrics?
+Bifrost.Agents.Models.SpecialistSignal.Usage.init -> void
+Bifrost.Agents.Models.SpecialistState
+Bifrost.Agents.Models.SpecialistState.Executing = 3 -> Bifrost.Agents.Models.SpecialistState
+Bifrost.Agents.Models.SpecialistState.Generating = 2 -> Bifrost.Agents.Models.SpecialistState
+Bifrost.Agents.Models.SpecialistState.Interpreting = 5 -> Bifrost.Agents.Models.SpecialistState
+Bifrost.Agents.Models.SpecialistState.Reasoning = 1 -> Bifrost.Agents.Models.SpecialistState
+Bifrost.Agents.Models.SpecialistState.Receiving = 0 -> Bifrost.Agents.Models.SpecialistState
+Bifrost.Agents.Models.SpecialistState.Signaling = 6 -> Bifrost.Agents.Models.SpecialistState
+Bifrost.Agents.Models.SpecialistState.Waiting = 4 -> Bifrost.Agents.Models.SpecialistState
+Bifrost.Agents.Models.SpecialistType
+Bifrost.Agents.Models.SpecialistType.Analyst = 1 -> Bifrost.Agents.Models.SpecialistType
+Bifrost.Agents.Models.SpecialistType.Coder = 2 -> Bifrost.Agents.Models.SpecialistType
+Bifrost.Agents.Models.SpecialistType.FileSurfer = 3 -> Bifrost.Agents.Models.SpecialistType
+Bifrost.Agents.Models.SpecialistType.WebSurfer = 0 -> Bifrost.Agents.Models.SpecialistType
+Bifrost.Agents.Models.StateContextSegment
+Bifrost.Agents.Models.StateContextSegment.Name.get -> string!
+Bifrost.Agents.Models.StateContextSegment.Name.init -> void
+Bifrost.Agents.Models.StateContextSegment.StateContextSegment(string! Name, object? Value) -> void
+Bifrost.Agents.Models.StateContextSegment.Value.get -> object?
+Bifrost.Agents.Models.StateContextSegment.Value.init -> void
+Bifrost.Agents.Models.StateTransition
+Bifrost.Agents.Models.StateTransition.From.get -> Bifrost.Agents.Models.SpecialistState
+Bifrost.Agents.Models.StateTransition.From.init -> void
+Bifrost.Agents.Models.StateTransition.StateTransition(Bifrost.Agents.Models.SpecialistState From, Bifrost.Agents.Models.SpecialistState To, System.DateTimeOffset Timestamp) -> void
+Bifrost.Agents.Models.StateTransition.Timestamp.get -> System.DateTimeOffset
+Bifrost.Agents.Models.StateTransition.Timestamp.init -> void
+Bifrost.Agents.Models.StateTransition.To.get -> Bifrost.Agents.Models.SpecialistState
+Bifrost.Agents.Models.StateTransition.To.init -> void
+Bifrost.Agents.Models.StreamingExecutionMode
+Bifrost.Agents.Models.StreamingExecutionMode.Buffered = 0 -> Bifrost.Agents.Models.StreamingExecutionMode
+Bifrost.Agents.Models.StreamingExecutionMode.Streaming = 1 -> Bifrost.Agents.Models.StreamingExecutionMode
+Bifrost.Agents.Models.SuccessSignalData
+Bifrost.Agents.Models.SuccessSignalData.Artifacts.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Agents.Models.SuccessSignalData.Artifacts.init -> void
+Bifrost.Agents.Models.SuccessSignalData.Confidence.get -> double
+Bifrost.Agents.Models.SuccessSignalData.Confidence.init -> void
+Bifrost.Agents.Models.SuccessSignalData.NextSuggestion.get -> string?
+Bifrost.Agents.Models.SuccessSignalData.NextSuggestion.init -> void
+Bifrost.Agents.Models.SuccessSignalData.Result.get -> string!
+Bifrost.Agents.Models.SuccessSignalData.Result.init -> void
+Bifrost.Agents.Models.UsageMetrics
+Bifrost.Agents.Models.UsageMetrics.Duration.get -> System.TimeSpan
+Bifrost.Agents.Models.UsageMetrics.Duration.init -> void
+Bifrost.Agents.Models.UsageMetrics.ExecutionsPerformed.get -> long
+Bifrost.Agents.Models.UsageMetrics.ExecutionsPerformed.init -> void
+Bifrost.Agents.Models.UsageMetrics.TokensConsumed.get -> long
+Bifrost.Agents.Models.UsageMetrics.TokensConsumed.init -> void
+Bifrost.Agents.Models.UsageMetrics.ToolCallsMade.get -> long
+Bifrost.Agents.Models.UsageMetrics.ToolCallsMade.init -> void
+Bifrost.Agents.Models.UsageMetrics.UsageMetrics(long TokensConsumed, long ExecutionsPerformed, long ToolCallsMade, System.TimeSpan Duration) -> void
+Bifrost.Agents.Models.WorkflowAgentContext
+Bifrost.Agents.Models.WorkflowAgentContext.ChatClient.get -> Microsoft.Extensions.AI.IChatClient!
+Bifrost.Agents.Models.WorkflowAgentContext.ChatClient.init -> void
+Bifrost.Agents.Models.WorkflowAgentContext.Messages.get -> System.Collections.Generic.IList<Microsoft.Extensions.AI.ChatMessage!>!
+Bifrost.Agents.Models.WorkflowAgentContext.Messages.init -> void
+Bifrost.Agents.Models.WorkflowAgentContext.WorkflowAgentContext(Microsoft.Extensions.AI.IChatClient! ChatClient, System.Collections.Generic.IList<Microsoft.Extensions.AI.ChatMessage!>! Messages) -> void
+Bifrost.Agents.Telemetry.WorkflowTelemetry
+Bifrost.Agents.Telemetry.WorkflowTelemetry.Attributes
+Bifrost.Agents.Workers.AgentAttempt
+Bifrost.Agents.Workers.AgentAttempt.AgentAttempt(Bifrost.Services.Compilation.CompiledJobIdentity! job, Bifrost.Agents.Workers.AgentAuthority! authority, string! invocation, long generation, string! attempt, string? effect = null) -> void
+Bifrost.Agents.Workers.AgentAttempt.Attempt.get -> string!
+Bifrost.Agents.Workers.AgentAttempt.Authority.get -> Bifrost.Agents.Workers.AgentAuthority!
+Bifrost.Agents.Workers.AgentAttempt.Effect.get -> string!
+Bifrost.Agents.Workers.AgentAttempt.Generation.get -> long
+Bifrost.Agents.Workers.AgentAttempt.Invocation.get -> string!
+Bifrost.Agents.Workers.AgentAttempt.Job.get -> Bifrost.Services.Compilation.CompiledJobIdentity!
+Bifrost.Agents.Workers.AgentAttempt.RunStepAsync<T>(string! stepKey, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>! typeInfo, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<T>>! action, string? schemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T>
+Bifrost.Agents.Workers.AgentAttempt.StepMemoizer.get -> Bifrost.Execution.IAttemptStepMemoizer?
+Bifrost.Agents.Workers.AgentAttempt.StepMemoizer.init -> void
+Bifrost.Agents.Workers.AgentAuthority
+Bifrost.Agents.Workers.AgentAuthority.Actor.get -> string!
+Bifrost.Agents.Workers.AgentAuthority.AgentAuthority(string! tenant, string! actor, System.Collections.Generic.IEnumerable<string!>! grants) -> void
+Bifrost.Agents.Workers.AgentAuthority.Grants.get -> System.Collections.Immutable.ImmutableHashSet<string!>!
+Bifrost.Agents.Workers.AgentAuthority.Tenant.get -> string!
+Bifrost.Agents.Workers.AgentCommitStatus
+Bifrost.Agents.Workers.AgentCommitStatus.Committed = 0 -> Bifrost.Agents.Workers.AgentCommitStatus
+Bifrost.Agents.Workers.AgentCommitStatus.Duplicate = 1 -> Bifrost.Agents.Workers.AgentCommitStatus
+Bifrost.Agents.Workers.AgentCommitStatus.Stale = 2 -> Bifrost.Agents.Workers.AgentCommitStatus
+Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>
+Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>.AgentContext(TRequest Input, System.Collections.Immutable.ImmutableArray<Bifrost.Agents.Workers.AgentEvidence<TEvidence>!> Evidence, Bifrost.Agents.Workers.AgentToolSession! Tools) -> void
+Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>.Evidence.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Agents.Workers.AgentEvidence<TEvidence>!>
+Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>.Evidence.init -> void
+Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>.Input.get -> TRequest
+Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>.Input.init -> void
+Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>.Tools.get -> Bifrost.Agents.Workers.AgentToolSession!
+Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>.Tools.init -> void
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.AgentEvidence(TEvidence Value, string! Source, string! Revision, string? IndexVersion = null, string? RetrievalProfile = null, string? RetrievalModel = null) -> void
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.IndexVersion.get -> string?
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.IndexVersion.init -> void
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.RetrievalModel.get -> string?
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.RetrievalModel.init -> void
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.RetrievalProfile.get -> string?
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.RetrievalProfile.init -> void
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.Revision.get -> string!
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.Revision.init -> void
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.Source.get -> string!
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.Source.init -> void
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.Value.get -> TEvidence
+Bifrost.Agents.Workers.AgentEvidence<TEvidence>.Value.init -> void
+Bifrost.Agents.Workers.AgentEvidenceReference
+Bifrost.Agents.Workers.AgentEvidenceReference.AgentEvidenceReference(string! Source, string! Revision, string! Sha256, string? IndexVersion, string? RetrievalProfile, string? RetrievalModel) -> void
+Bifrost.Agents.Workers.AgentEvidenceReference.IndexVersion.get -> string?
+Bifrost.Agents.Workers.AgentEvidenceReference.IndexVersion.init -> void
+Bifrost.Agents.Workers.AgentEvidenceReference.RetrievalModel.get -> string?
+Bifrost.Agents.Workers.AgentEvidenceReference.RetrievalModel.init -> void
+Bifrost.Agents.Workers.AgentEvidenceReference.RetrievalProfile.get -> string?
+Bifrost.Agents.Workers.AgentEvidenceReference.RetrievalProfile.init -> void
+Bifrost.Agents.Workers.AgentEvidenceReference.Revision.get -> string!
+Bifrost.Agents.Workers.AgentEvidenceReference.Revision.init -> void
+Bifrost.Agents.Workers.AgentEvidenceReference.Sha256.get -> string!
+Bifrost.Agents.Workers.AgentEvidenceReference.Sha256.init -> void
+Bifrost.Agents.Workers.AgentEvidenceReference.Source.get -> string!
+Bifrost.Agents.Workers.AgentEvidenceReference.Source.init -> void
+Bifrost.Agents.Workers.AgentEvidenceRequest<TRequest>
+Bifrost.Agents.Workers.AgentEvidenceRequest<TRequest>.AgentEvidenceRequest(TRequest Input, Bifrost.Agents.Workers.AgentAttempt! Attempt, int MaximumItems, int MaximumBytes) -> void
+Bifrost.Agents.Workers.AgentEvidenceRequest<TRequest>.Attempt.get -> Bifrost.Agents.Workers.AgentAttempt!
+Bifrost.Agents.Workers.AgentEvidenceRequest<TRequest>.Attempt.init -> void
+Bifrost.Agents.Workers.AgentEvidenceRequest<TRequest>.Authority.get -> Bifrost.Agents.Workers.AgentAuthority!
+Bifrost.Agents.Workers.AgentEvidenceRequest<TRequest>.Input.get -> TRequest
+Bifrost.Agents.Workers.AgentEvidenceRequest<TRequest>.Input.init -> void
+Bifrost.Agents.Workers.AgentEvidenceRequest<TRequest>.MaximumBytes.get -> int
+Bifrost.Agents.Workers.AgentEvidenceRequest<TRequest>.MaximumBytes.init -> void
+Bifrost.Agents.Workers.AgentEvidenceRequest<TRequest>.MaximumItems.get -> int
+Bifrost.Agents.Workers.AgentEvidenceRequest<TRequest>.MaximumItems.init -> void
+Bifrost.Agents.Workers.AgentFinal<TResult>
+Bifrost.Agents.Workers.AgentFinal<TResult>.AgentFinal(TResult Output) -> void
+Bifrost.Agents.Workers.AgentFinal<TResult>.Output.get -> TResult
+Bifrost.Agents.Workers.AgentFinal<TResult>.Output.init -> void
+Bifrost.Agents.Workers.AgentFinalCandidate<TResult>
+Bifrost.Agents.Workers.AgentFinalCandidate<TResult>.Attempt.get -> Bifrost.Agents.Workers.AgentAttempt!
+Bifrost.Agents.Workers.AgentFinalCandidate<TResult>.Evidence.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Agents.Workers.AgentEvidenceReference!>
+Bifrost.Agents.Workers.AgentFinalCandidate<TResult>.ModelId.get -> string!
+Bifrost.Agents.Workers.AgentFinalCandidate<TResult>.Output.get -> System.Text.Json.JsonElement
+Bifrost.Agents.Workers.AgentFinalCandidate<TResult>.ReadOutput(System.Text.Json.Serialization.Metadata.JsonTypeInfo<TResult>! serializer) -> TResult?
+Bifrost.Agents.Workers.AgentFinalOutputConnector<TResult>
+Bifrost.Agents.Workers.AgentFinalOutputConnector<TResult>.AgentFinalOutputConnector(Bifrost.Agents.Workers.AgentAttempt! attempt, System.Func<Bifrost.Execution.WorkerInferenceCandidate!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Bifrost.Execution.WorkerInferenceCommitStatus>>! publish) -> void
+Bifrost.Agents.Workers.AgentFinalOutputConnector<TResult>.CommitFinalAsync(Bifrost.Agents.Workers.AgentFinalCandidate<TResult>! candidate, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Agents.Workers.AgentCommitStatus>
+Bifrost.Agents.Workers.AgentIncomplete<TResult>
+Bifrost.Agents.Workers.AgentIncomplete<TResult>.AgentIncomplete(string! Reason) -> void
+Bifrost.Agents.Workers.AgentIncomplete<TResult>.Reason.get -> string!
+Bifrost.Agents.Workers.AgentIncomplete<TResult>.Reason.init -> void
+Bifrost.Agents.Workers.AgentInferenceResult<TResult>
+Bifrost.Agents.Workers.AgentLimits
+Bifrost.Agents.Workers.AgentLimits.AgentLimits(int evidenceItems, int evidenceBytes, int toolCalls, int toolInputBytes = 16384, int toolOutputBytes = 65536) -> void
+Bifrost.Agents.Workers.AgentLimits.EvidenceBytes.get -> int
+Bifrost.Agents.Workers.AgentLimits.EvidenceItems.get -> int
+Bifrost.Agents.Workers.AgentLimits.ToolCalls.get -> int
+Bifrost.Agents.Workers.AgentLimits.ToolInputBytes.get -> int
+Bifrost.Agents.Workers.AgentLimits.ToolOutputBytes.get -> int
+Bifrost.Agents.Workers.AgentRegistration
+Bifrost.Agents.Workers.AgentTool
+Bifrost.Agents.Workers.AgentTool.InputSchema.get -> System.Text.Json.JsonElement
+Bifrost.Agents.Workers.AgentTool.Name.get -> string!
+Bifrost.Agents.Workers.AgentTool.RequiredGrant.get -> string!
+Bifrost.Agents.Workers.AgentToolCall
+Bifrost.Agents.Workers.AgentToolCall.AgentToolCall(Bifrost.Agents.Workers.AgentToolStatus Status, System.Text.Json.JsonElement? Output = null) -> void
+Bifrost.Agents.Workers.AgentToolCall.Output.get -> System.Text.Json.JsonElement?
+Bifrost.Agents.Workers.AgentToolCall.Output.init -> void
+Bifrost.Agents.Workers.AgentToolCall.Status.get -> Bifrost.Agents.Workers.AgentToolStatus
+Bifrost.Agents.Workers.AgentToolCall.Status.init -> void
+Bifrost.Agents.Workers.AgentToolDecision
+Bifrost.Agents.Workers.AgentToolDecision.Actor.get -> string!
+Bifrost.Agents.Workers.AgentToolDecision.Actor.init -> void
+Bifrost.Agents.Workers.AgentToolDecision.AgentToolDecision(string! Tenant, string! Actor, string! Invocation, string! Attempt, string? Tool, Bifrost.Agents.Workers.AgentToolStatus Status) -> void
+Bifrost.Agents.Workers.AgentToolDecision.Attempt.get -> string!
+Bifrost.Agents.Workers.AgentToolDecision.Attempt.init -> void
+Bifrost.Agents.Workers.AgentToolDecision.Invocation.get -> string!
+Bifrost.Agents.Workers.AgentToolDecision.Invocation.init -> void
+Bifrost.Agents.Workers.AgentToolDecision.Status.get -> Bifrost.Agents.Workers.AgentToolStatus
+Bifrost.Agents.Workers.AgentToolDecision.Status.init -> void
+Bifrost.Agents.Workers.AgentToolDecision.Tenant.get -> string!
+Bifrost.Agents.Workers.AgentToolDecision.Tenant.init -> void
+Bifrost.Agents.Workers.AgentToolDecision.Tool.get -> string?
+Bifrost.Agents.Workers.AgentToolDecision.Tool.init -> void
+Bifrost.Agents.Workers.AgentToolSession
+Bifrost.Agents.Workers.AgentToolSession.Available.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Agents.Workers.AgentToolSession.InvokeAsync(string! name, System.Text.Json.JsonElement arguments, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Agents.Workers.AgentToolCall!>
+Bifrost.Agents.Workers.AgentToolStatus
+Bifrost.Agents.Workers.AgentToolStatus.Allowed = 0 -> Bifrost.Agents.Workers.AgentToolStatus
+Bifrost.Agents.Workers.AgentToolStatus.BudgetExceeded = 2 -> Bifrost.Agents.Workers.AgentToolStatus
+Bifrost.Agents.Workers.AgentToolStatus.Closed = 4 -> Bifrost.Agents.Workers.AgentToolStatus
+Bifrost.Agents.Workers.AgentToolStatus.Denied = 1 -> Bifrost.Agents.Workers.AgentToolStatus
+Bifrost.Agents.Workers.AgentToolStatus.OutputLimitExceeded = 3 -> Bifrost.Agents.Workers.AgentToolStatus
+Bifrost.Agents.Workers.AgentWorker<TRequest, TEvidence, TResult>
+Bifrost.Agents.Workers.AgentWorker<TRequest, TEvidence, TResult>.AgentWorker(Bifrost.Agents.Workers.AgentWorkerBinding! binding, Bifrost.Agents.Workers.IAgentProvider<TRequest, TEvidence, TResult>! provider, Bifrost.Agents.Workers.AgentLimits! limits, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TEvidence>! evidenceJson, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TResult>! outputJson, System.Collections.Generic.IEnumerable<Bifrost.Agents.Workers.IAgentEvidenceSource<TRequest, TEvidence>!>? sources = null, System.Collections.Generic.IEnumerable<Bifrost.Agents.Workers.AgentTool!>? tools = null, Bifrost.Agents.Workers.IAgentToolAuthorizer? authorizer = null, Bifrost.Agents.Workers.IAgentToolAudit? audit = null) -> void
+Bifrost.Agents.Workers.AgentWorker<TRequest, TEvidence, TResult>.Binding.get -> Bifrost.Agents.Workers.AgentWorkerBinding!
+Bifrost.Agents.Workers.AgentWorker<TRequest, TEvidence, TResult>.RunAndCommitAsync(TRequest input, Bifrost.Agents.Workers.AgentAttempt! attempt, Bifrost.Agents.Workers.IAgentFinalOutputStore<TResult>! store, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Agents.Workers.AgentCommitStatus?>
+Bifrost.Agents.Workers.AgentWorker<TRequest, TEvidence, TResult>.RunAsync(TRequest input, Bifrost.Agents.Workers.AgentAttempt! attempt, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Agents.Workers.AgentFinalCandidate<TResult>?>
+Bifrost.Agents.Workers.AgentWorkerBinding
+Bifrost.Agents.Workers.AgentWorkerBinding.Handler.get -> string!
+Bifrost.Agents.Workers.AgentWorkerBinding.Identity.get -> Bifrost.Services.Compilation.CompiledJobIdentity!
+Bifrost.Agents.Workers.AgentWorkerBinding.InputSchema.get -> string!
+Bifrost.Agents.Workers.AgentWorkerBinding.ResultSchema.get -> string!
+Bifrost.Agents.Workers.ChatAgentProvider<TRequest, TEvidence, TResult>
+Bifrost.Agents.Workers.ChatAgentProvider<TRequest, TEvidence, TResult>.ChatAgentProvider(Microsoft.Extensions.AI.IChatClient! client, string! modelId, System.Func<Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>!, System.Collections.Generic.IEnumerable<Microsoft.Extensions.AI.ChatMessage!>!>! messages, System.Func<Microsoft.Extensions.AI.ChatResponse!, TResult>! readOutput, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TResult>? resultTypeInfo = null) -> void
+Bifrost.Agents.Workers.ChatAgentProvider<TRequest, TEvidence, TResult>.InferAsync(Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Agents.Workers.AgentInferenceResult<TResult>!>
+Bifrost.Agents.Workers.ChatAgentProvider<TRequest, TEvidence, TResult>.ModelId.get -> string!
+Bifrost.Agents.Workers.IAgentEvidenceSource<TRequest, TEvidence>
+Bifrost.Agents.Workers.IAgentEvidenceSource<TRequest, TEvidence>.ReadAsync(Bifrost.Agents.Workers.AgentEvidenceRequest<TRequest>! request, System.Threading.CancellationToken cancellationToken) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Agents.Workers.AgentEvidence<TEvidence>!>!
+Bifrost.Agents.Workers.IAgentFinalOutputStore<TResult>
+Bifrost.Agents.Workers.IAgentFinalOutputStore<TResult>.CommitFinalAsync(Bifrost.Agents.Workers.AgentFinalCandidate<TResult>! candidate, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Agents.Workers.AgentCommitStatus>
+Bifrost.Agents.Workers.IAgentProvider<TRequest, TEvidence, TResult>
+Bifrost.Agents.Workers.IAgentProvider<TRequest, TEvidence, TResult>.InferAsync(Bifrost.Agents.Workers.AgentContext<TRequest, TEvidence>! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Agents.Workers.AgentInferenceResult<TResult>!>
+Bifrost.Agents.Workers.IAgentProvider<TRequest, TEvidence, TResult>.ModelId.get -> string!
+Bifrost.Agents.Workers.IAgentToolAudit
+Bifrost.Agents.Workers.IAgentToolAudit.RecordAsync(Bifrost.Agents.Workers.AgentToolDecision! decision, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+Bifrost.Agents.Workers.IAgentToolAuthorizer
+Bifrost.Agents.Workers.IAgentToolAuthorizer.IsAllowedAsync(Bifrost.Agents.Workers.AgentAttempt! attempt, string! requiredGrant, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+abstract Bifrost.Agents.Exceptions.AgentException.Diagnostic.get -> string!
+abstract Bifrost.Agents.Models.ContextSegment.ToPromptString() -> string!
+const Bifrost.Agents.AgentStepBase<TState, TResult>.DefaultMaxToolIterations = 8 -> int
+const Bifrost.Agents.Diagnostics.AgentDiagnostics.AGAG001 = "AGAG001" -> string!
+const Bifrost.Agents.Diagnostics.AgentDiagnostics.AGAG002 = "AGAG002" -> string!
+const Bifrost.Agents.Diagnostics.AgentDiagnostics.AGAG003 = "AGAG003" -> string!
+const Bifrost.Agents.Diagnostics.AgentDiagnostics.AGAG004 = "AGAG004" -> string!
+const Bifrost.Agents.Diagnostics.AgentDiagnostics.AGAG005 = "AGAG005" -> string!
+const Bifrost.Agents.Diagnostics.AgentDiagnostics.AGAG006 = "AGAG006" -> string!
+const Bifrost.Agents.Diagnostics.AgentDiagnostics.AGAG007 = "AGAG007" -> string!
+const Bifrost.Agents.Diagnostics.AgentDiagnostics.AGAG009 = "AGAG009" -> string!
+const Bifrost.Agents.Telemetry.WorkflowTelemetry.Attributes.ErrorMessage = "error.message" -> string!
+const Bifrost.Agents.Telemetry.WorkflowTelemetry.Attributes.ErrorType = "error.type" -> string!
+const Bifrost.Agents.Telemetry.WorkflowTelemetry.Attributes.StepConfidence = "step.confidence" -> string!
+const Bifrost.Agents.Telemetry.WorkflowTelemetry.Attributes.StepDurationMs = "step.duration_ms" -> string!
+const Bifrost.Agents.Telemetry.WorkflowTelemetry.Attributes.StepExecutionId = "step.execution_id" -> string!
+const Bifrost.Agents.Telemetry.WorkflowTelemetry.Attributes.StepName = "step.name" -> string!
+const Bifrost.Agents.Telemetry.WorkflowTelemetry.Attributes.WorkflowId = "workflow.id" -> string!
+const Bifrost.Agents.Telemetry.WorkflowTelemetry.MeterName = "Bifrost.Steps" -> string!
+const Bifrost.Agents.Telemetry.WorkflowTelemetry.SourceName = "Bifrost.Steps" -> string!
+override Bifrost.Agents.Exceptions.AgentBuilderValidationException.Diagnostic.get -> string!
+override Bifrost.Agents.Exceptions.AgentChatResponseException.Diagnostic.get -> string!
+override Bifrost.Agents.Exceptions.AgentDuplicateToolException.Diagnostic.get -> string!
+override Bifrost.Agents.Exceptions.AgentMcpException.Diagnostic.get -> string!
+override Bifrost.Agents.Exceptions.AgentStreamingException.Diagnostic.get -> string!
+override Bifrost.Agents.Exceptions.AgentStructuredOutputException.Diagnostic.get -> string!
+override Bifrost.Agents.Exceptions.AgentToolLoopException.Diagnostic.get -> string!
+override Bifrost.Agents.Exceptions.AgentToolSourceException.Diagnostic.get -> string!
+override Bifrost.Agents.Models.LiteralContextSegment.ToPromptString() -> string!
+override Bifrost.Agents.Models.RetrievalContextSegment.ToPromptString() -> string!
+override Bifrost.Agents.Models.StateContextSegment.ToPromptString() -> string!
+static Bifrost.Agents.AgentToolSource.FromDelegates(params System.Delegate![]! delegates) -> Bifrost.Agents.AgentToolSource!
+static Bifrost.Agents.AgentToolSource.FromObject(object! instance) -> Bifrost.Agents.AgentToolSource!
+static Bifrost.Agents.Extensions.ServiceExtensions.AddConversationThreadManager<TManager>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Agents.Extensions.ServiceExtensions.AddStreamingCallback<TCallback>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Agents.Models.SpecialistPersona.Analyst.get -> Bifrost.Agents.Models.SpecialistPersona!
+static Bifrost.Agents.Models.SpecialistPersona.Coder.get -> Bifrost.Agents.Models.SpecialistPersona!
+static Bifrost.Agents.Models.SpecialistSignal.Failure(Bifrost.Agents.Models.SpecialistType specialist, string! reason, string? partialResult = null, System.Collections.Generic.IReadOnlyList<string!>? recoveryHints = null, bool shouldRetry = false, Bifrost.Agents.Models.UsageMetrics? usage = null) -> Bifrost.Agents.Models.SpecialistSignal!
+static Bifrost.Agents.Models.SpecialistSignal.HelpNeeded(Bifrost.Agents.Models.SpecialistType specialist, Bifrost.Agents.Models.BlockerType blocker, string! context, System.Collections.Generic.IReadOnlyList<string!>? suggestions = null, bool canProceedPartial = false) -> Bifrost.Agents.Models.SpecialistSignal!
+static Bifrost.Agents.Models.SpecialistSignal.Success(Bifrost.Agents.Models.SpecialistType specialist, string! result, double confidence, System.Collections.Generic.IReadOnlyList<string!>? artifacts = null, string? nextSuggestion = null, Bifrost.Agents.Models.UsageMetrics? usage = null) -> Bifrost.Agents.Models.SpecialistSignal!
+static Bifrost.Agents.Models.UsageMetrics.Zero.get -> Bifrost.Agents.Models.UsageMetrics!
+static Bifrost.Agents.Models.UsageMetrics.operator +(Bifrost.Agents.Models.UsageMetrics! left, Bifrost.Agents.Models.UsageMetrics! right) -> Bifrost.Agents.Models.UsageMetrics!
+static Bifrost.Agents.Telemetry.WorkflowTelemetry.RecordStepCompletion(string! stepName, bool success, double durationMs, double? confidence = null) -> void
+static Bifrost.Agents.Telemetry.WorkflowTelemetry.RecordStepFailure(string! stepName, string! errorType, double durationMs) -> void
+static Bifrost.Agents.Telemetry.WorkflowTelemetry.StartStepSpan(string! stepName, System.Guid workflowId, System.Diagnostics.ActivityKind kind = System.Diagnostics.ActivityKind.Internal) -> System.Diagnostics.Activity?
+static Bifrost.Agents.Workers.AgentRegistration.AddInferenceWorker<TRequest, TEvidence, TResult>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Agents.Workers.AgentWorkerBinding! binding, Bifrost.Agents.Workers.AgentLimits! limits, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TEvidence>! evidence, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TResult>! output, System.Func<System.IServiceProvider!, Bifrost.Agents.Workers.IAgentProvider<TRequest, TEvidence, TResult>!>! provider, System.Func<System.IServiceProvider!, System.Collections.Generic.IEnumerable<Bifrost.Agents.Workers.IAgentEvidenceSource<TRequest, TEvidence>!>!>? sources = null, System.Func<System.IServiceProvider!, System.Collections.Generic.IEnumerable<Bifrost.Agents.Workers.AgentTool!>!>? tools = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Agents.Workers.AgentTool.Create<TInput, TOutput>(string! name, string! requiredGrant, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TInput>! input, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TOutput>! output, System.Func<Bifrost.Agents.Workers.AgentAttempt!, TInput, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<TOutput>>! tool) -> Bifrost.Agents.Workers.AgentTool!
+static Bifrost.Agents.Workers.AgentWorkerBinding.FromManifest(Bifrost.Services.Compilation.WorkerManifest! manifest, Bifrost.Services.VersionedKey! job) -> Bifrost.Agents.Workers.AgentWorkerBinding!
+static readonly Bifrost.Agents.Models.AssembledContext.Empty -> Bifrost.Agents.Models.AssembledContext!
+static readonly Bifrost.Agents.Telemetry.WorkflowTelemetry.StepCompletedCounter -> System.Diagnostics.Metrics.Counter<long>!
+static readonly Bifrost.Agents.Telemetry.WorkflowTelemetry.StepDurationHistogram -> System.Diagnostics.Metrics.Histogram<double>!
+static readonly Bifrost.Agents.Telemetry.WorkflowTelemetry.StepFailureCounter -> System.Diagnostics.Metrics.Counter<long>!
+static readonly Bifrost.Agents.Telemetry.WorkflowTelemetry.StepMeter -> System.Diagnostics.Metrics.Meter!
+static readonly Bifrost.Agents.Telemetry.WorkflowTelemetry.StepSource -> System.Diagnostics.ActivitySource!

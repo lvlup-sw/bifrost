@@ -237,12 +237,12 @@ internal static partial class Program
 
         if (id == "LevelUp.Bifrost.Inspector" || id.StartsWith("LevelUp.Bifrost.Enterprise", StringComparison.Ordinal))
         {
-            CheckEmbeddedLicenseFile(archive, type, value, "LICENSE-ENTERPRISE.md", "Levelup Software Enterprise License", id);
+            CheckEmbeddedLicenseFile(archive, type, value, "LICENSE-ENTERPRISE", "Levelup Software Enterprise License", id);
             return;
         }
 
         Require(id.StartsWith("LevelUp.Bifrost", StringComparison.Ordinal), $"Unexpected NuGet package identity {id}.");
-        CheckEmbeddedLicenseFile(archive, type, value, "LICENSE.md", "Business Source License 1.1", id);
+        CheckEmbeddedLicenseFile(archive, type, value, "LICENSE", "Business Source License 1.1", id);
     }
 
     private static void CheckEmbeddedLicenseFile(ZipArchive archive, string? type, string? value, string expectedFile, string expectedMarker, string id)

@@ -25,7 +25,7 @@ internal static partial class ServiceDeclarationPipeline
     private static readonly object OutputMemoSync = new();
     private static ServiceOutputMemoEntry? s_lastOutputMemo;
 
-    internal static void Register(IncrementalGeneratorInitializationContext context)
+    internal static IncrementalValueProvider<EquatableArray<WorkflowProofModel>> Register(IncrementalGeneratorInitializationContext context)
     {
         var declarations = context.SyntaxProvider.ForAttributeWithMetadataName(
             "Bifrost.Services.ServiceAttribute",
@@ -76,6 +76,8 @@ internal static partial class ServiceDeclarationPipeline
                 output.ReportDiagnostic(diagnostic.ToDiagnostic());
             }
         });
+
+        return pipelineOutputs.Select(static (result, _) => result.WorkflowProofs);
     }
 
     private static ServiceAdditionalFile? ReadServiceFile(
@@ -108,7 +110,8 @@ internal static partial class ServiceDeclarationPipeline
             return new ServicePipelineOutput(
                 EquatableArray<(string HintName, string Source)>.Empty,
                 EquatableDiagnostic.FromDiagnostics(
-                    [CreateDiagnostic(Location.None, new("BF102", "role", "Use Coordinator, Dispatcher, or Worker as BifrostServiceRole."))]));
+                    [CreateDiagnostic(Location.None, new("BF102", "role", "Use Coordinator, Dispatcher, or Worker as BifrostServiceRole."))]),
+                EquatableArray<WorkflowProofModel>.Empty);
         }
 
         var schema = options.SchemaOption;
@@ -117,7 +120,8 @@ internal static partial class ServiceDeclarationPipeline
             return new ServicePipelineOutput(
                 EquatableArray<(string HintName, string Source)>.Empty,
                 EquatableDiagnostic.FromDiagnostics(
-                    [CreateDiagnostic(Location.None, new("BF102", "role", "Unsupported BifrostServiceSchemaVersion."))]));
+                    [CreateDiagnostic(Location.None, new("BF102", "role", "Unsupported BifrostServiceSchemaVersion."))]),
+                EquatableArray<WorkflowProofModel>.Empty);
         }
 
         if (declarations.IsEmpty && additionalFiles.IsEmpty)
@@ -141,6 +145,7 @@ internal static partial class ServiceDeclarationPipeline
 
         var diagnostics = new List<Diagnostic>();
         var sources = new List<(string HintName, string Source)>();
+        var workflowProofs = new List<WorkflowProofModel>();
         var modules = ReadModules(diagnostics, additionalFiles, ct);
         var declaredKeys = new HashSet<string>(StringComparer.Ordinal);
         var emitted = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -206,7 +211,17 @@ internal static partial class ServiceDeclarationPipeline
                     }
                 }
 
-                var service = CompileRoutes(diagnostics, compilation, catalog, includes, modules, ct, out var handleTypes, out var offsets, out var reviews);
+                var service = CompileRoutes(
+                    diagnostics,
+                    workflowProofs,
+                    compilation,
+                    catalog,
+                    includes,
+                    modules,
+                    ct,
+                    out var handleTypes,
+                    out var offsets,
+                    out var reviews);
 
                 if (service is not null && EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0) &&
                     hasJobHandleType)
@@ -235,6 +250,16 @@ internal static partial class ServiceDeclarationPipeline
 
             if (result.Service is { } service)
             {
+                var eqLoc = EquatableLocation.FromLocation(location);
+                foreach (var wf in service.Graph.Workflows)
+                {
+                    workflowProofs.Add(WorkflowProofModel.FromDefinition(
+                        service.Graph.ServiceKey,
+                        wf,
+                        eqLoc,
+                        isImportedPortableJson: true));
+                }
+
                 EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location);
             }
         }
@@ -244,11 +269,12 @@ internal static partial class ServiceDeclarationPipeline
             sources.Add(("BifrostServiceCatalog.g.cs", EmitCatalog(emitted, role)));
         }
 
-        var output = sources.Count == 0 && diagnostics.Count == 0
+        var output = sources.Count == 0 && diagnostics.Count == 0 && workflowProofs.Count == 0
             ? ServicePipelineOutput.Empty
             : new ServicePipelineOutput(
                 EquatableArray<(string HintName, string Source)>.FromList(sources),
-                EquatableDiagnostic.FromDiagnostics(diagnostics));
+                EquatableDiagnostic.FromDiagnostics(diagnostics),
+                EquatableArray<WorkflowProofModel>.FromList(workflowProofs));
 
         if (output.Diagnostics.IsEmpty)
         {
@@ -312,6 +338,7 @@ internal static partial class ServiceDeclarationPipeline
 
     private static CompiledService? CompileRoutes(
         List<Diagnostic> diagnostics,
+        List<WorkflowProofModel> workflowProofs,
         Compilation compilation,
         INamedTypeSymbol catalog,
         AttributeData[] includes,
@@ -326,26 +353,83 @@ internal static partial class ServiceDeclarationPipeline
         reviews = binder.ApprovalReviews;
         offsets = binder.InstallationOffsets;
         var location = catalog.Locations[0];
+        string? failureReason = null;
         try
         {
             var result = binder.CompileRoutes(catalog, includes, modules);
             foreach (var diagnostic in result.Diagnostics)
             {
                 Report(diagnostics, binder.Locate(diagnostic.Path) ?? location, diagnostic);
+                failureReason ??= diagnostic.Message;
             }
 
-            return result.Service;
+            if (result.Service is { } compiled)
+            {
+                foreach (var wf in compiled.Graph.Workflows)
+                {
+                    binder.WorkflowLocations.TryGetValue(wf.Key, out var wfLoc);
+                    binder.WorkflowNodeActions.TryGetValue(wf.Key, out var nodeActions);
+                    binder.WorkflowNodeLocations.TryGetValue(wf.Key, out var nodeLocs);
+                    workflowProofs.Add(WorkflowProofModel.FromDefinition(
+                        compiled.Graph.ServiceKey,
+                        wf,
+                        wfLoc,
+                        nodeActions,
+                        nodeLocs));
+                }
+
+                return compiled;
+            }
         }
         catch (DeclarationException error)
         {
             Report(diagnostics, error.Location ?? location, error.Diagnostic);
+            failureReason = error.Diagnostic.Message;
         }
         catch (Exception error) when (error is ArgumentException or OverflowException)
         {
             Report(diagnostics, binder.LastInvocation ?? location, new("BF103", catalog.Name, error.Message));
+            failureReason = error.Message;
+        }
+
+        if (failureReason is not null)
+        {
+            RecordUnclosedIncludedWorkflows(workflowProofs, compilation, catalog, includes, failureReason);
         }
 
         return null;
+    }
+
+    private static void RecordUnclosedIncludedWorkflows(
+        List<WorkflowProofModel> workflowProofs,
+        Compilation compilation,
+        INamedTypeSymbol catalog,
+        AttributeData[] includes,
+        string failureReason)
+    {
+        var serviceAttr = catalog.GetAttributes().FirstOrDefault(static a =>
+            a.AttributeClass?.Name == "ServiceAttribute" && a.ConstructorArguments.Length == 1);
+        var serviceKey = serviceAttr?.ConstructorArguments[0].Value as string ?? catalog.Name;
+        var wfAttrType = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.WorkflowAttribute");
+        foreach (var include in includes)
+        {
+            var includedSymbol = include.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } genericInclude
+                ? genericInclude.TypeArguments[0] as INamedTypeSymbol
+                : include.ConstructorArguments.FirstOrDefault().Value as INamedTypeSymbol;
+            if (includedSymbol is null)
+            {
+                continue;
+            }
+
+            var wfAttr = includedSymbol.GetAttributes().FirstOrDefault(a =>
+                AuthoringSymbols.Is(a.AttributeClass, wfAttrType) && a.ConstructorArguments.Length == 3);
+            if (wfAttr?.ConstructorArguments[0].Value is string wfName && !string.IsNullOrWhiteSpace(wfName))
+            {
+                var version = wfAttr.ConstructorArguments[1].Value is int v ? v : 1;
+                var loc = EquatableLocation.FromLocation(includedSymbol.Locations.FirstOrDefault() ?? Location.None);
+                workflowProofs.Add(WorkflowProofModel.Unclosed(serviceKey, wfName, version, loc, failureReason));
+            }
+        }
     }
 
     private static bool IsRootService(string path) =>
@@ -535,11 +619,13 @@ internal static partial class ServiceDeclarationPipeline
 
     private sealed record ServicePipelineOutput(
         EquatableArray<(string HintName, string Source)> Sources,
-        EquatableArray<EquatableDiagnostic> Diagnostics)
+        EquatableArray<EquatableDiagnostic> Diagnostics,
+        EquatableArray<WorkflowProofModel> WorkflowProofs)
     {
         public static ServicePipelineOutput Empty { get; } = new(
             EquatableArray<(string HintName, string Source)>.Empty,
-            EquatableArray<EquatableDiagnostic>.Empty);
+            EquatableArray<EquatableDiagnostic>.Empty,
+            EquatableArray<WorkflowProofModel>.Empty);
     }
 
     private sealed record ServiceOutputMemoEntry(

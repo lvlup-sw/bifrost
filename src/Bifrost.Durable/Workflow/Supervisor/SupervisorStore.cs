@@ -224,7 +224,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 Guid id = Guid.NewGuid();
                 var effect = last?.Request.EffectId ?? visit.InheritedEffectId ?? Guid.NewGuid();
-                var input = JsonSerializer.Deserialize<JsonElement>(intent.InputBytes.AsSpan());
+                var input = JsonSerializer.Deserialize(
+                    intent.InputBytes.AsSpan(), DurableDefaultJsonContext.Default.JsonElement);
                 var run = await context.Documents.LoadAsync<WorkflowRunDocument>(
                     WorkflowRunDocument.Key(intent.Run), ct);
                 if (visit.Origin is null && run?.Run != intent.Run)
@@ -479,6 +480,24 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
     internal Task<DateTimeOffset?> ClockAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address),
             (context, ct) => RenewAsync(context, claim, null, ct), cancellationToken);
+
+    internal Task<WorkflowSupervisorLaunch?> RecordExternalReferenceAsync(
+        SupervisedClaim claim, Guid launchId, string reference, CancellationToken cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, ct) =>
+        {
+            var now = await RenewAsync(context, claim, null, ct);
+            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct);
+            if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed ||
+                launch.ExternalReference is not null)
+            {
+                return launch;
+            }
+
+            var recorded = launch with { ExternalReference = reference };
+            context.Documents.Store(recorded);
+            await context.ObserveWriteAsync("supervisor-external-reference", ct);
+            return recorded;
+        }, cancellationToken);
 
     internal sealed record CompletedYield(long Spend, WorkerResultArtifact Artifact, RecoveryArtifactRegistration? Registration);
 

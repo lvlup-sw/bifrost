@@ -4,42 +4,54 @@
 // </copyright>
 // =============================================================================
 
+using System.Text.Json.Serialization;
+
 using MultiModelRouter.Services;
 using MultiModelRouter.State;
 using MultiModelRouter.Steps;
 
 using Bifrost.Abstractions;
 using Bifrost.Execution;
-using Bifrost.Steps;
+using Bifrost.Selection;
 
 namespace MultiModelRouter;
 
 internal sealed record RouterAnswer(RouterState State, decimal SelectionConfidence);
 
-internal sealed class RouterJobs(IAgentSelector selector, IModelProvider provider)
+/// <summary>Typed handler of the <c>answer</c> job: classify, select a model, then generate.</summary>
+/// <remarks>
+/// Each sub-step runs through <see cref="JobAttemptContext.RunAsync{T}"/>. When an attempt fails after the model
+/// was chosen, the retry replays the recorded classification and selection instead of drawing a new Thompson sample,
+/// and it replays a completed model response instead of paying for a second call.
+/// </remarks>
+internal sealed class AnswerQuery(IAgentSelector selector, IModelProvider provider) : IJobHandler<string, RouterAnswer>
 {
+    internal const string ClassifyStepKey = "classify";
+    internal const string SelectStepKey = "select-model";
+    internal const string GenerateStepKey = "generate";
+
     private readonly ClassifyQuery classifier = new();
     private readonly SelectModel select = new(selector, confidenceThreshold: 0.3m);
     private readonly GenerateResponse generate = new(provider);
-    private readonly RecordFeedback feedback = new(selector);
 
-    internal async ValueTask<RouterAnswer> AnswerAsync(JobAttemptContext attempt, string query, CancellationToken cancellationToken)
+    public async ValueTask<RouterAnswer> HandleAsync(string query, JobAttemptContext context, CancellationToken cancellationToken)
     {
-        var workflowId = attempt.InvocationId;
-        var state = new RouterState { WorkflowId = workflowId, UserQuery = query };
-        var classified = await this.classifier.ExecuteAsync(state,
-            StepContext.Create(workflowId, nameof(ClassifyQuery), "Classify"), cancellationToken);
-        var selected = await this.select.ExecuteAsync(classified.UpdatedState,
-            StepContext.Create(workflowId, nameof(SelectModel), "Select"), cancellationToken);
-        var generated = await this.generate.ExecuteAsync(selected.UpdatedState,
-            StepContext.Create(workflowId, nameof(GenerateResponse), "Generate"), cancellationToken);
-        return new(generated.UpdatedState, selected.UpdatedState.Confidence);
-    }
+        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+        ArgumentNullException.ThrowIfNull(context);
 
-    internal async ValueTask<RouterState> FeedbackAsync(JobAttemptContext _, RouterState state, CancellationToken cancellationToken)
-    {
-        var result = await this.feedback.ExecuteAsync(state,
-            StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record"), cancellationToken);
-        return result.UpdatedState;
+        var state = new RouterState { WorkflowId = context.InvocationId, UserQuery = query };
+        var classified = await context.RunAsync(ClassifyStepKey, RouterJson.Default.RouterState,
+            ct => this.classifier.ExecuteAsync(state, ct), cancellationToken: cancellationToken);
+        var selected = await context.RunAsync(SelectStepKey, RouterJson.Default.RouterState,
+            ct => this.select.ExecuteAsync(classified, ct), cancellationToken: cancellationToken);
+        var generated = await context.RunAsync(GenerateStepKey, RouterJson.Default.RouterState,
+            ct => this.generate.ExecuteAsync(selected, ct), cancellationToken: cancellationToken);
+        return new(generated, selected.Confidence);
     }
 }
+
+/// <summary>Source-generated serializers for the router jobs and their memoized sub-steps.</summary>
+[JsonSerializable(typeof(string))]
+[JsonSerializable(typeof(RouterState))]
+[JsonSerializable(typeof(RouterAnswer))]
+internal sealed partial class RouterJson : JsonSerializerContext;

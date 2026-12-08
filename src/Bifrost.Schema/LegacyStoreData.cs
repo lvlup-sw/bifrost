@@ -40,8 +40,8 @@ internal static class LegacyStoreData
 
         if (store.Name == "allocator" && store.History.Take(versionCount).Any(step => step.Id == "20261204000014_LeaseProvenance"))
         {
-            checks.Add(("positive-lease-provenance", """
-                SELECT EXISTS (SELECT 1 FROM bifrost_allocation.intent WHERE lease_id IS NOT NULL AND ever_leased IS FALSE)
+            checks.Add(("positive-lease-provenance", $"""
+                SELECT EXISTS (SELECT 1 FROM {store.Schema}.intent WHERE lease_id IS NOT NULL AND ever_leased IS FALSE)
                 """));
         }
 

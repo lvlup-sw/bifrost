@@ -17,6 +17,11 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 public static class SupervisorRegistration
 {
     /// <summary>Enables supervision for an existing durable dispatcher and validates its adapters before listeners start.</summary>
+    /// <remarks>
+    /// A supervisor host never also runs the worker role, because the supervisor holds launch authority that untrusted step
+    /// code must not reach. The smallest deployment is therefore two replica sets built from one image: a dispatcher with
+    /// supervision, and a worker.
+    /// </remarks>
     public static WolverineOptions UseBifrostWorkflowSupervisor(this WolverineOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -36,6 +41,30 @@ public static class SupervisorRegistration
         options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SupervisorStartup>());
         return options;
     }
+
+    /// <summary>Routes isolated launches of one job name to its own launcher instead of the host's default launcher.</summary>
+    /// <remarks>Every routed launcher must enforce launch authority, and the recovery epoch when a recovery session is configured.</remarks>
+    public static IServiceCollection AddBifrostIsolatedWorkerLauncher(
+        this IServiceCollection services, string job, Func<IServiceProvider, IIsolatedWorkerLauncher> factory)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentException.ThrowIfNullOrWhiteSpace(job);
+        ArgumentNullException.ThrowIfNull(factory);
+        if (services.Any(service => service.ImplementationInstance is IsolatedWorkerLauncherRoute route && route.Job == job))
+        {
+            throw new InvalidOperationException($"Register one isolated worker launcher for job {job}.");
+        }
+
+        services.AddSingleton(new IsolatedWorkerLauncherRoute(job, factory));
+        services.TryAddSingleton(provider => new IsolatedWorkerLaunchers(provider.GetServices<IsolatedWorkerLauncherRoute>()
+            .ToDictionary(route => route.Job, route => route.Factory(provider), StringComparer.Ordinal)));
+        return services;
+    }
+
+    /// <summary>Routes isolated launches of one job name to a launcher created from the service provider.</summary>
+    public static IServiceCollection AddBifrostIsolatedWorkerLauncher<TLauncher>(this IServiceCollection services, string job)
+        where TLauncher : class, IIsolatedWorkerLauncher =>
+        services.AddBifrostIsolatedWorkerLauncher(job, provider => ActivatorUtilities.CreateInstance<TLauncher>(provider));
 
     /// <summary>Enables bounded automatic polling of eligible work in the registered dispatcher pools.</summary>
     public static WolverineOptions UseBifrostWorkflowSupervisor(this WolverineOptions options, SupervisorPollingPolicy polling)
@@ -109,3 +138,5 @@ public static class SupervisorRegistration
         public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }
+
+internal sealed record IsolatedWorkerLauncherRoute(string Job, Func<IServiceProvider, IIsolatedWorkerLauncher> Factory);

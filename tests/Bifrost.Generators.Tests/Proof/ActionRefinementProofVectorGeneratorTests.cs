@@ -118,16 +118,12 @@ public sealed class ActionRefinementProofVectorGeneratorTests
 
         return $$"""
             using System;
-            using System.Threading;
-            using System.Threading.Tasks;
-            using Bifrost.Abstractions;
-            using Bifrost.Attributes;
-            using Bifrost.Builders;
             using Bifrost.Definitions;
             using Bifrost.Ontology;
             using Bifrost.Ontology.Builder;
             using Bifrost.Ontology.Descriptors;
-            using Bifrost.Steps;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
 
             namespace SharedRefinementProof;
 
@@ -161,39 +157,35 @@ public sealed class ActionRefinementProofVectorGeneratorTests
                 }
             }
 
-            [WorkflowState]
-            public sealed record FlowState : IWorkflowState
+            public sealed record FlowState(int Stage);
+
+            [Service("publication-service")]
+            [IncludesWorkflow<RefinementFlow>]
+            internal static partial class PublicationService
             {
-                public Guid WorkflowId { get; init; }
+                public static Pool Main { get; } = new("main");
             }
 
-            public class TestStep : IWorkflowStep<FlowState>
+            [Workflow("refinement-flow", 1, "publication.state.v1")]
+            internal sealed class RefinementFlow : Workflow<FlowState>
             {
-                public Task<StepResult<FlowState>> ExecuteAsync(
-                    FlowState state,
-                    StepContext context,
-                    CancellationToken cancellationToken) =>
-                    Task.FromResult(StepResult<FlowState>.FromState(state));
-            }
+                public override WorkflowPlan<FlowState> Flow =>
+                [
+                    Step(
+                        "RequirementStep",
+                        Identity,
+                        policy: new VisitPolicy<FlowState>(
+                            Action: new WorkflowActionReference("publication", "Document", "requirement-guard"))),
+                    Step(
+                        "ImplementationStep",
+                        Identity,
+                        policy: new VisitPolicy<FlowState>(
+                            Action: new WorkflowActionReference("publication", "{{implementationObjectType}}", "implementation"))),
+                    Finish("done"),
+                ];
 
-            public sealed class RequirementStep : TestStep { }
-            public sealed class ImplementationStep : TestStep { }
-
-            [Workflow("refinement-flow")]
-            public static partial class RefinementFlowWorkflowDefinition
-            {
-                public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                    .Create("refinement-flow")
-                    .StartWith<RequirementStep>(step => step.Performs(
-                        new WorkflowActionReference(
-                            "publication",
-                            "Document",
-                            "requirement-guard")))
-                    .Finally<ImplementationStep>(step => step.Performs(
-                        new WorkflowActionReference(
-                            "publication",
-                            "{{implementationObjectType}}",
-                            "implementation")));
+                [Binding("pub.identity")]
+                private static FlowState Identity(FlowState state) => state;
             }
             """;
     }

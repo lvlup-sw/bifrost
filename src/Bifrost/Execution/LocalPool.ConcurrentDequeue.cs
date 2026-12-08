@@ -806,6 +806,7 @@ internal sealed partial class LocalPool
                     ActivationId = req.ActivationId,
                     Executable = req.Executable,
                     ResultSnapshot = req.ResultSnapshot,
+                    StepMemoizer = pool.StepMemoizer,
                 };
                 var pendingTask = fn(context, req.Input, abort);
                 if (!pendingTask.IsCompletedSuccessfully)

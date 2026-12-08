@@ -1,0 +1,115 @@
+using System;
+using Bifrost.Definitions;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
+using Routes = Bifrost.Services.Routes;
+
+internal sealed class ReserveOrder
+{
+    public int Stage { get; set; }
+}
+
+internal sealed class ReserveOrdersOntology : DomainOntology
+{
+    public override string DomainName => "orders";
+
+    protected override void Define(IOntologyBuilder builder)
+    {
+        builder.Object<ReserveOrder>("Order", obj =>
+        {
+            obj.Action("reserve-flow")
+                .Requires(order => order.Stage == 0)
+                .Ensures(order => order.Stage == 1)
+                .Modifies(order => order.Stage)
+                .BoundToWorkflow("reserve-process");
+
+            obj.Action("reserve")
+                .Requires(order => order.Stage == 0)
+                .Ensures(order => order.Stage == 1)
+                .Modifies(order => order.Stage);
+
+            obj.Action("release")
+                .Requires(order => order.Stage == 1)
+                .Ensures(order => order.Stage == 0)
+                .Modifies(order => order.Stage);
+        });
+    }
+}
+
+[Service("compensation-dispatch")]
+[IncludesWorkflow(typeof(ReserveProcess))]
+internal static partial class CompensationCatalog
+{
+    public static ServiceOptions Options { get; } = new() { NormalizationVersion = 2 };
+
+    public static Pool Reservations { get; } = new("reservations");
+
+    public static Job<int, int> Reserve { get; } = new("reserve", 1, "reserve.v1", "reserve.v1")
+    {
+        Pool = Reservations,
+        HandlerKey = "reserve.apply",
+    };
+
+    public static Job<int, int> Release { get; } = new("release", 1, "reserve.v1", "reserve.v1")
+    {
+        Pool = Reservations,
+        HandlerKey = "reserve.release",
+    };
+}
+
+[Workflow("reserve-process", 1, "reserve.v1")]
+internal sealed class ReserveProcess : Routes.WorkflowDefinition<int>
+{
+    public override void Define(WorkflowRoute<int> flow)
+    {
+        flow.StartWith(ReserveStep).FinishWith(Done);
+    }
+
+    [Node("reserve-step")]
+    public Dispatch<int, int, int> ReserveStep { get; } = new()
+    {
+        Job = CompensationCatalog.Reserve,
+        Request = ReserveBindings.ProjectRequest,
+        AdmissionDeadline = ReserveBindings.SelectDeadline,
+        OnSuccess = ReserveBindings.ApplyResult,
+        Action = new WorkflowActionReference("orders", "Order", "reserve"),
+        Compensation = Compensation<int>.FromJob(
+            "release-reservation",
+            CompensationCatalog.Release,
+            ReserveBindings.ProjectCompRequest,
+            onSuccess: ReserveBindings.ApplyCompResult,
+            operationKey: ReserveBindings.ProjectCompOperation,
+            admissionDeadline: ReserveBindings.SelectCompDeadline,
+            retry: new RetryPolicy(2, TimeSpan.FromSeconds(5)),
+            inverseAction: new WorkflowActionReference("orders", "Order", "release")),
+    };
+
+    [Node("done")]
+    public End<int> Done { get; } = new();
+}
+
+internal static class ReserveBindings
+{
+    [Binding("reserve.request")]
+    public static int ProjectRequest(int state) => state;
+
+    [Binding("reserve.deadline")]
+    public static DateTimeOffset SelectDeadline(int state) => DateTimeOffset.UnixEpoch;
+
+    [Binding("reserve.on-success")]
+    public static int ApplyResult(int state, int delta) => state + delta;
+
+    [Binding("reserve.comp.request")]
+    public static int ProjectCompRequest(int state, CompensationContext context) => state;
+
+    [Binding("reserve.comp.operation")]
+    public static OperationKey ProjectCompOperation(int state, CompensationContext context) => new("undo:" + context.InvocationId);
+
+    [Binding("reserve.comp.deadline")]
+    public static DateTimeOffset SelectCompDeadline(int state, CompensationContext context) => DateTimeOffset.UnixEpoch;
+
+    [Binding("reserve.comp.on-success")]
+    public static int ApplyCompResult(int state, int delta) => state - delta;
+}

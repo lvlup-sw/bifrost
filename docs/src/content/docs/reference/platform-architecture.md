@@ -285,55 +285,44 @@ graph TD
 The complete orchestration logic is expressed declaratively:
 
 ```csharp
-public static class PhronesisWorkflowDefinition
+[Workflow("phronesis-orchestrator", 1, "phronesis/state/v1")]
+public sealed class PhronesisWorkflow : Workflow<PhronesisState>
 {
     public const int MaxIterations = 25;
 
-    public static IWorkflow<PhronesisState> Create() =>
-        Workflow<PhronesisState>
-            .Create("phronesis-orchestrator")
-
-            .StartWith<DecomposeRequest>(step => step
-                .ValidateState(state =>
-                    !string.IsNullOrEmpty(state.OriginalRequest)
-                        ? ValidationResult.Success
-                        : ValidationResult.Failure("Request is required")))
-
-            .RepeatUntil(
-                condition: state => state.TaskLedger.IsComplete
-                                 || state.Budget.Scarcity == ScarcityLevel.Critical,
-                loopName: "Execution",
-                maxIterations: MaxIterations,
-                body: loop => loop
-                    .Then<ThinkStep>(step => step
-                        .ValidateState(state =>
-                            state.Budget.StepsRemaining > 0
-                                ? ValidationResult.Success
-                                : ValidationResult.Failure("Budget exhausted")))
-                    .Then<ActStep>()
-                    .Then<ObserveStep>()
-                    .Then<ReflectStep>()
-                    .Branch(state => state.ReflectionOutcome,
-                        when: ReflectionOutcome.Continue, then: flow => flow
-                            .Then<AdvanceTask>(),
-                        when: ReflectionOutcome.Retry, then: flow => flow
-                            .Then<AdaptStrategy>()
-                                .Compensate<RollbackAdaptation>(),
-                        when: ReflectionOutcome.Escalate, then: flow => flow
-                            .AwaitApproval<HumanReviewer>(options => options
-                                .WithTimeout(TimeSpan.FromMinutes(30))
-                                .OnTimeout(t => t.Then<GracefulDegrade>())),
-                        otherwise: flow => flow
-                            .Then<AdvanceTask>()))
-
-            .Then<SynthesizeResults>()
-            .Finally<EmitCompletionMetrics>()
-
-            .OnFailure(flow => flow
-                .Then<NotifyFailure>()
-                .Then<ArchiveForAnalysis>());
+    public override WorkflowPlan<PhronesisState> Flow =>
+    [
+        Dispatch("decompose-request", Phronesis.Decompose, Flow.DecomposeRequest, Flow.Deadline, Flow.AttachTasks),
+        RepeatWhile("execution", MaxIterations, Flow.HasWorkAndBudget,
+        [
+            Dispatch("think", Phronesis.Think, Flow.ThinkRequest, Flow.Deadline, Flow.AttachThought),
+            Dispatch("act", Phronesis.Act, Flow.ActRequest, Flow.Deadline, Flow.AttachAction),
+            Dispatch("observe", Phronesis.Observe, Flow.ObserveRequest, Flow.Deadline, Flow.AttachObservation),
+            Dispatch("reflect", Phronesis.Reflect, Flow.ReflectRequest, Flow.Deadline, Flow.AttachReflection),
+            Switch(
+                "route-reflection",
+                [
+                    When("retry", Flow.ShouldRetry,
+                        [Dispatch("adapt-strategy", Phronesis.Adapt, Flow.AdaptRequest, Flow.Deadline, Flow.AttachStrategy)]),
+                    When("escalate", Flow.ShouldEscalate,
+                    [
+                        Approve("human-review", "phronesis.review", TimeSpan.FromMinutes(30),
+                            onRejectedOrTimedOut:
+                            [
+                                Dispatch("graceful-degrade", Phronesis.Degrade, Flow.DegradeRequest, Flow.Deadline, Flow.AttachDegraded),
+                                Finish("degraded"),
+                            ]),
+                    ]),
+                ],
+                otherwise: [Dispatch("advance-task", Phronesis.Advance, Flow.AdvanceRequest, Flow.Deadline, Flow.AttachAdvance)]),
+        ]),
+        Dispatch("synthesize-results", Phronesis.Synthesize, Flow.SynthesizeRequest, Flow.Deadline, Flow.AttachSynthesis),
+        Finish("completed"),
+    ];
 }
 ```
+
+`Phronesis` is the job catalog. `Flow` is a static binding class: each member projects a request, the admission deadline, a loop or branch guard, or a state reducer. The service compiler requires static method groups, so the bindings stay inspectable at build time.
 
 ### 3.5 Phronesis State Machine
 
@@ -603,93 +592,145 @@ A **workflow** is a defined sequence of steps that transforms an initial state i
 
 ### 4.4 Syntax Patterns
 
+The examples below follow one convention. A static catalog class (`Orders`, `Claims`, `Documents`, `Analysis`, `Drafts`) declares the jobs, and a static `Flow` class holds the request, deadline, guard and reducer bindings.
+
 **Basic Linear Workflow:**
 
 ```csharp
-Workflow<OrderState>
-    .Create("process-order")
-    .StartWith<ValidateOrder>()
-    .Then<ProcessPayment>()
-    .Then<FulfillOrder>()
-    .Finally<SendConfirmation>();
+[Workflow("process-order", 1, "orders/state/v1")]
+public sealed class ProcessOrderWorkflow : Workflow<OrderState>
+{
+    public override WorkflowPlan<OrderState> Flow =>
+    [
+        Dispatch("validate-order", Orders.Validate, Flow.ValidateRequest, Flow.Deadline, Flow.AttachValidation),
+        Dispatch("process-payment", Orders.Charge, Flow.ChargeRequest, Flow.Deadline, Flow.AttachPayment),
+        Dispatch("fulfill-order", Orders.Fulfill, Flow.FulfillRequest, Flow.Deadline, Flow.AttachShipment),
+        Dispatch("send-confirmation", Orders.Confirm, Flow.ConfirmRequest, Flow.Deadline, Flow.AttachConfirmation),
+        Finish("completed"),
+    ];
+}
 ```
 
 **Conditional Branching:**
 
 ```csharp
-Workflow<ClaimState>
-    .Create("process-claim")
-    .StartWith<AssessClaim>()
-    .Branch(state => state.ClaimType,
-        when: ClaimType.Auto, then: flow => flow
-            .Then<AutoClaimProcessor>(),
-        when: ClaimType.Property, then: flow => flow
-            .Then<PropertyInspection>()
-            .Then<PropertyClaimProcessor>(),
-        otherwise: flow => flow
-            .Then<ManualReview>())
-    .Finally<NotifyClaimant>();
+[Workflow("process-claim", 1, "claims/state/v1")]
+public sealed class ProcessClaimWorkflow : Workflow<ClaimState>
+{
+    public override WorkflowPlan<ClaimState> Flow =>
+    [
+        Dispatch("assess-claim", Claims.Assess, Flow.AssessRequest, Flow.Deadline, Flow.AttachAssessment),
+        Switch(
+            "route-claim",
+            [
+                When("auto", Flow.IsAuto,
+                    [Dispatch("auto-claim", Claims.ProcessAuto, Flow.ClaimRequest, Flow.Deadline, Flow.AttachDecision)]),
+                When("property", Flow.IsProperty,
+                [
+                    Dispatch("property-inspection", Claims.Inspect, Flow.InspectionRequest, Flow.Deadline, Flow.AttachInspection),
+                    Dispatch("property-claim", Claims.ProcessProperty, Flow.ClaimRequest, Flow.Deadline, Flow.AttachDecision),
+                ]),
+            ],
+            otherwise: [Dispatch("manual-review", Claims.Review, Flow.ClaimRequest, Flow.Deadline, Flow.AttachDecision)]),
+        Dispatch("notify-claimant", Claims.Notify, Flow.NotifyRequest, Flow.Deadline, Flow.AttachNotice),
+        Finish("completed"),
+    ];
+}
 ```
 
 **Human-in-the-Loop:**
 
 ```csharp
-Workflow<DocumentState>
-    .Create("document-approval")
-    .StartWith<DraftDocument>()
-    .Then<LegalReview>()
-    .AwaitApproval<LegalTeam>(options => options
-        .WithTimeout(TimeSpan.FromDays(2))
-        .OnTimeout(flow => flow.Then<EscalateToManager>()))
-    .Then<PublishDocument>()
-    .Finally<NotifyStakeholders>();
+[Workflow("document-approval", 1, "documents/state/v1")]
+public sealed class DocumentApprovalWorkflow : Workflow<DocumentState>
+{
+    public override WorkflowPlan<DocumentState> Flow =>
+    [
+        Dispatch("draft-document", Documents.Draft, Flow.DraftRequest, Flow.Deadline, Flow.AttachDraft),
+        Dispatch("legal-review", Documents.Review, Flow.ReviewRequest, Flow.Deadline, Flow.AttachReview),
+        Approve(
+            "legal-approval",
+            "legal.approve",
+            TimeSpan.FromDays(2),
+            onRejectedOrTimedOut:
+            [
+                Dispatch("escalate-to-manager", Documents.Escalate, Flow.EscalationRequest, Flow.Deadline, Flow.AttachEscalation),
+                Finish("escalated"),
+            ]),
+        Dispatch("publish-document", Documents.Publish, Flow.PublishRequest, Flow.Deadline, Flow.AttachPublication),
+        Dispatch("notify-stakeholders", Documents.Notify, Flow.NotifyRequest, Flow.Deadline, Flow.AttachNotice),
+        Finish("completed"),
+    ];
+}
 ```
 
 **Parallel Execution (Fork/Join):**
 
 ```csharp
-Workflow<AnalysisState>
-    .Create("comprehensive-analysis")
-    .StartWith<GatherData>()
-    .Fork(
-        flow => flow.Then<FinancialAnalysis>(),
-        flow => flow.Then<TechnicalAnalysis>(),
-        flow => flow.Then<MarketAnalysis>())
-    .Join<SynthesizeResults>()
-    .Finally<GenerateReport>();
+[Workflow("comprehensive-analysis", 1, "analysis/state/v1")]
+public sealed class ComprehensiveAnalysisWorkflow : Workflow<AnalysisState>
+{
+    public override WorkflowPlan<AnalysisState> Flow =>
+    [
+        Dispatch("gather-data", Analysis.Gather, Flow.GatherRequest, Flow.Deadline, Flow.AttachData),
+        Parallel(
+            "analyze",
+            "merge-analyses",
+            [
+                Arm("financial", [Dispatch("financial-analysis", Analysis.Financial, Flow.AnalysisRequest, Flow.Deadline, Flow.AttachFinancial)]),
+                Arm("technical", [Dispatch("technical-analysis", Analysis.Technical, Flow.AnalysisRequest, Flow.Deadline, Flow.AttachTechnical)]),
+                Arm("market", [Dispatch("market-analysis", Analysis.Market, Flow.AnalysisRequest, Flow.Deadline, Flow.AttachMarket)]),
+            ],
+            Flow.MergeAnalyses),
+        Dispatch("synthesize-results", Analysis.Synthesize, Flow.SynthesisRequest, Flow.Deadline, Flow.AttachSynthesis),
+        Dispatch("generate-report", Analysis.Report, Flow.ReportRequest, Flow.Deadline, Flow.AttachReport),
+        Finish("completed"),
+    ];
+}
 ```
 
 **Iteration:**
 
 ```csharp
-Workflow<RefinementState>
-    .Create("iterative-refinement")
-    .StartWith<GenerateDraft>()
-    .RepeatUntil(
-        condition: state => state.QualityScore >= 0.9m,
-        maxIterations: 5,
-        body: flow => flow
-            .Then<Critique>()
-            .Then<Refine>())
-    .Finally<Publish>();
+[Workflow("iterative-refinement", 1, "refinement/state/v1")]
+public sealed class IterativeRefinementWorkflow : Workflow<RefinementState>
+{
+    public override WorkflowPlan<RefinementState> Flow =>
+    [
+        Dispatch("generate-draft", Drafts.Generate, Flow.DraftRequest, Flow.Deadline, Flow.AttachDraft),
+        RepeatWhile("refine-loop", 5, Flow.BelowQualityBar,
+        [
+            Dispatch("critique", Drafts.Critique, Flow.CritiqueRequest, Flow.Deadline, Flow.AttachCritique),
+            Dispatch("refine", Drafts.Refine, Flow.RefineRequest, Flow.Deadline, Flow.AttachRefinement),
+        ]),
+        Dispatch("publish", Drafts.Publish, Flow.PublishRequest, Flow.Deadline, Flow.AttachPublication),
+        Finish("completed"),
+    ];
+}
 ```
+
+`RepeatWhile` runs the body while its guard holds, up to the iteration limit. Here `BelowQualityBar` returns `state.QualityScore < 0.9m`.
 
 **Error Handling and Compensation:**
 
 ```csharp
-Workflow<OrderState>
-    .Create("process-order")
-    .StartWith<ValidateOrder>()
-    .Then<ChargePayment>()
-        .Compensate<RefundPayment>()
-    .Then<ReserveInventory>()
-        .Compensate<ReleaseInventory>()
-    .Then<ShipOrder>()
-    .Finally<Confirm>()
-    .OnFailure(flow => flow.Then<NotifyFailure>());
+[Workflow("process-order", 1, "orders/state/v1")]
+public sealed class CompensatedOrderWorkflow : Workflow<OrderState>
+{
+    public override WorkflowPlan<OrderState> Flow =>
+    [
+        Dispatch("validate-order", Orders.Validate, Flow.ValidateRequest, Flow.Deadline, Flow.AttachValidation),
+        Dispatch("charge-payment", Orders.Charge, Flow.ChargeRequest, Flow.Deadline, Flow.AttachPayment,
+            policy: new(Compensation: CompensateJob("refund-payment", Orders.Refund, Flow.RefundRequest))),
+        Dispatch("reserve-inventory", Orders.Reserve, Flow.ReserveRequest, Flow.Deadline, Flow.AttachReservation,
+            policy: new(Compensation: CompensateJob("release-inventory", Orders.Release, Flow.ReleaseRequest))),
+        Dispatch("ship-order", Orders.Ship, Flow.ShipRequest, Flow.Deadline, Flow.AttachShipment),
+        Finish("confirmed"),
+    ];
+}
 ```
 
-If `ShipOrder` fails, compensation runs in reverse: `ReleaseInventory`, then `RefundPayment`.
+If `ship-order` fails, compensation runs in reverse: `release-inventory`, then `refund-payment`.
 
 ### 4.5 Step Implementation Patterns
 
@@ -902,16 +943,25 @@ Without instance names, duplicate step types trigger the AGWF003 compile-time er
 For this workflow definition:
 
 ```csharp
-var workflow = Workflow<ClaimState>
-    .Create("ProcessClaim")
-    .StartWith<GatherContext>()
-    .Then<AssessClaim>(step => step.RequireConfidence(0.85m))
-    .Branch(state => state.ClaimType,
-        when: ClaimType.Auto, then: flow => flow.Then<AutoProcess>(),
-        when: ClaimType.Manual, then: flow => flow
-            .AwaitApproval<ClaimsAdjuster>()
-            .Then<ManualProcess>())
-    .Finally<NotifyClaimant>();
+[Workflow("process-claim", 1, "claims/state/v1")]
+public sealed class ProcessClaimWorkflow : Workflow<ClaimState>
+{
+    public override WorkflowPlan<ClaimState> Flow =>
+    [
+        Dispatch("gather-context", Claims.Gather, Flow.GatherRequest, Flow.Deadline, Flow.AttachContext),
+        Dispatch("assess-claim", Claims.Assess, Flow.AssessRequest, Flow.Deadline, Flow.AttachAssessment),
+        Switch(
+            "route-claim",
+            [When("auto", Flow.IsAuto, [Dispatch("auto-process", Claims.ProcessAuto, Flow.ClaimRequest, Flow.Deadline, Flow.AttachDecision)])],
+            otherwise:
+            [
+                Approve("claims-adjuster", "claims.adjust"),
+                Dispatch("manual-process", Claims.ProcessManual, Flow.ClaimRequest, Flow.Deadline, Flow.AttachDecision),
+            ]),
+        Dispatch("notify-claimant", Claims.Notify, Flow.NotifyRequest, Flow.Deadline, Flow.AttachNotice),
+        Finish("completed"),
+    ];
+}
 ```
 
 The source generator produces the following artifacts (condensed for illustration):
@@ -984,7 +1034,7 @@ public partial class ProcessClaimSaga : Saga
         return new ExecuteAssessClaimCommand(WorkflowId);
     }
 
-    // ── Branch Handler (AssessClaim -> Auto/Manual) ───────────────
+    // ── Branch Handler (AssessClaim -> Auto/otherwise) ────────────
     public async Task<object> Handle(
         ExecuteAssessClaimCommand command,
         AssessClaim step,
@@ -1002,10 +1052,8 @@ public partial class ProcessClaimSaga : Saga
                 new ExecuteAutoProcessCommand(WorkflowId),
                 session, time),
 
-            ClaimType.Manual => RequestApproval<ClaimsAdjuster>(
+            _ => RequestApproval<ClaimsAdjuster>(
                 session, time),
-
-            _ => throw new InvalidWorkflowBranchException(State.ClaimType.ToString())
         };
     }
 
@@ -1079,82 +1127,84 @@ This example demonstrates the key patterns: saga lifecycle management, command c
 
 ### 4.9 Compilation Pipeline
 
-Workflow definitions are compiled into executable artifacts through a 4-stage pipeline:
+Service declarations compile into portable graphs and role manifests in four stages:
 
-**Stage 1: DSL Parsing** -- The fluent DSL calls are captured into an intermediate workflow definition structure representing steps, transitions, and configuration.
+**Stage 1: Interpretation** -- `DeclarationInterpreter` reads each `[Service]` catalog and its `Workflow<TState>` flows from the Roslyn semantic model. A portable `*.service.json` file enters the same path. Both produce one `ServiceDefinition` graph with a stable graph digest.
 
-**Stage 2: Validation** -- The workflow definition is validated for structural correctness: unreachable steps, missing transitions, invalid branch targets, cycle detection. Validation errors are reported as compiler diagnostics (AGWF001-AGWF014).
+**Stage 2: Validation** -- The service compiler checks the graph for unreachable nodes, missing transitions, invalid routes and unsupported bindings. Failures are compiler diagnostics with stable `AGWF*` ids.
 
-**Stage 3: Source Generation** -- Roslyn incremental source generators produce compile-time artifacts: phase enumeration, transition table, command types, event types, state reducers, and saga class with handlers.
+**Stage 3: Proof** -- `WorkflowBindingProofAnalyzer` checks the declared action contracts over `WorkflowProofModel`, and `ProofCatalogExport` publishes the portable proof catalog.
 
-**Stage 4: Registration** -- At application startup, compiled workflows are registered with the dependency injection container and the Wolverine message router via the generated `AddXxxWorkflow()` extension methods.
+**Stage 4: Emission** -- `ServiceDeclarationPipeline` emits the manifest of the role named by `BifrostServiceRole` (`CoordinatorManifest`, `DispatcherManifest` or `WorkerManifest`), its requirements, its job catalog and typed handles. Hosts read them through `Bifrost.Generated.ServiceCatalog.For("service-key")`.
 
 ### 4.10 Runtime Architecture
 
 ```mermaid
 flowchart TB
     subgraph DX["Developer Experience"]
-        DSL["Fluent DSL Definition"]
+        DSL["[Service] catalog + Workflow#lt;TState#gt;"]
     end
 
     subgraph Gen["Generated Artifacts"]
-        Phase["Phase Enum"]
-        Trans["Transitions"]
-        Saga["Saga Class"]
-        Cmds["Commands"]
-        Events["Events"]
+        Graph["ServiceDefinition graph"]
+        Manifest["Role manifest"]
+        Handles["Typed handles + job catalog"]
     end
 
-    subgraph Runtime["Wolverine / Marten"]
-        W["Wolverine"]
-        M["Marten"]
+    subgraph Runtime["Bifrost.Durable on PostgreSQL"]
+        Coord["DurableCoordinator"]
+        Disp["DurableDispatcher"]
+        PG["PostgreSQL: Marten documents, allocation, Wolverine outbox"]
     end
 
-    DSL -- "Source Generator (Compile Time)" --> Gen
-    Gen -- "Runtime Execution" --> Runtime
+    DSL -- "Source generator (compile time)" --> Gen
+    Gen -- "Host registration" --> Runtime
+    Coord --> PG
+    Disp --> PG
 ```
 
 | Stage | Component | Details |
 |-------|-----------|---------|
-| Developer Experience | Fluent DSL | `Workflow<ClaimState>.Create("ProcessClaim").StartWith<GatherContext>().Then<AssessClaim>().Branch(...).Finally<Notify>()` |
-| Generated Artifacts | Phase Enum | State machine phases |
-| | Transitions | Valid phase transition table |
-| | Saga Class | `WorkflowSaga<ClaimState, ProcessClaimPhase>` |
-| | Commands | Wolverine messages |
-| | Events | Marten events |
-| Runtime | Wolverine | Routes commands to saga, message retry, saga lifecycle, transactional outbox |
-| | Marten | Persists saga state, stores event stream, projects read models, enables time-travel |
+| Developer Experience | Declarative flow | `Workflow<ClaimState>` (`Flow => [Dispatch(...), Switch(...), Approve(...), Finish(...)]`) |
+| Generated Artifacts | `ServiceDefinition` | Portable graph with each `WorkflowDefinition` and its `WorkflowTransitionTable` |
+| | Role manifest | Coordinator, dispatcher or worker contract for one host |
+| | Typed handles | Job catalog and typed submission handles |
+| Runtime | `DurableCoordinator` | Starts runs, resumes on outcomes, forks, approvals, child calls and rollback |
+| | `DurableDispatcher` | Admits work into bounded pools, leases it to workers and records outcomes |
+| | PostgreSQL | Marten run documents, transactional allocation and the Wolverine outbox in one transaction |
 
 **Execution Model:**
 
-1. A `StartWorkflow` command initiates execution
-2. The saga handles the command, initializes state, and cascades to the first step
-3. Each step handler executes the step logic, updates state, and cascades to the next step
-4. At branch points, the handler evaluates conditions and cascades to the appropriate path
-5. At pause points (human approval), no cascade occurs -- the saga waits for input
-6. On completion, the saga marks itself complete and emits final events
+1. `DurableCoordinator.StartAsync` writes the `WorkflowRunDocument` and the first `DispatchIntent`.
+2. `DurableDispatcher` admits the intent into its pool, and a worker runs the typed job handler under a lease.
+3. `DurableOutcomeWriter` records the outcome and stages an `OutcomeNotification`.
+4. `DurableCoordinator.ResumeAsync` applies the success or failure reducer, and `ContinuationPlanner` selects the next node.
+5. At an approval the run parks until a decision or timeout. No dispatch is issued meanwhile.
+6. `Finish(key)` records the terminal outcome. `RollbackWorkflowAsync` unwinds completed visits in reverse.
+
+`LocalWorkflowRunner` runs the same transitions in memory.
 
 **Durability Guarantees:**
 
-- State is persisted after every step via PostgreSQL
-- Transactional outbox pattern -- state update and next-step message are atomic
-- Process crash recovery resumes from last committed state
+- Run state, allocation intent and outbox messages commit in one PostgreSQL transaction
+- Process crash recovery resumes from the last committed transition
+- Leases fence a worker that lost its authority
 - Optimistic concurrency prevents conflicting updates
 
 ### 4.11 Infrastructure Integration Mapping
 
-| Workflow Concept | Generated Artifact | Wolverine/Marten Primitive |
-|------------------|-------------------|---------------------------|
-| `Workflow<T>` | `XxxSaga` class | `Saga` base class |
-| Workflow instance | Saga instance | Document with `[Identity]` |
-| Current position | `CurrentPhase` property | Saga state (persisted) |
-| Step execution | Handler method | `Handle(XxxCommand)` |
-| Step transition | Command cascade | `return new NextCommand()` |
-| Branch decision | Router in handler | Conditional return |
-| State change | Event append | `session.Events.Append()` |
-| Checkpoint | Event version | Marten stream version |
-| Human-in-loop | Saga pause | No cascade + await message |
-| Compensation | Compensation handlers | Reverse event application |
+| Workflow Concept | Runtime Artifact | PostgreSQL / Marten / Wolverine Primitive |
+|------------------|------------------|-------------------------------------------|
+| `Workflow<T>` | `WorkflowDefinition` in the service graph | Compiled at build time |
+| Workflow instance | `WorkflowRunDocument` | Marten document |
+| Current position | `NextNode` and cursor on the run document | Marten document revision |
+| Dispatch | `DispatchIntent` | Allocation intent row |
+| Step execution | Typed job handler | Leased work item |
+| Transition | `ContinuationPlanner` decision | Same transaction as the outcome |
+| Branch decision | `Switch` case guard | Evaluated during resume |
+| Human-in-loop | `Approve` cursor | `WorkflowApprovalDocument` |
+| Message delivery | Outcome notification | Wolverine transactional outbox |
+| Compensation | `CompensateJob` per visit | Reverse unwind of completed visits |
 
 ### 4.12 Comparison with Existing Frameworks
 
@@ -2230,13 +2280,21 @@ The ThinkStep (&sect;3.6, step 2) uses `IOntologyQuery` to resolve the task's `O
 Workflows optionally declare their ontological input/output types:
 
 ```csharp
-Workflow<TradeExecutionState>
-    .Create("execute-trade")
-    .Consumes<Position>()       // Ontology input type
-    .Produces<TradeOrder>()     // Ontology output type
-    .StartWith<ValidateOrder>()
-    .Then<RouteToExchange>()
-    .Finally<UpdatePosition>();
+[Workflow("execute-trade", 1, "trading/state/v1")]
+public sealed class ExecuteTradeWorkflow : Workflow<TradeExecutionState>
+{
+    public override WorkflowPlan<TradeExecutionState> Flow =>
+    [
+        Dispatch("validate-order", Trading.Validate, Flow.ValidateRequest, Flow.Deadline, Flow.AttachValidation),
+        Dispatch("route-to-exchange", Trading.Route, Flow.RouteRequest, Flow.Deadline, Flow.AttachFill),
+        Dispatch("update-position", Trading.UpdatePosition, Flow.PositionRequest, Flow.Deadline, Flow.AttachPosition),
+        Finish("completed"),
+    ];
+}
+
+services.AddOntology(options => options.AddWorkflow(
+    "execute-trade",
+    workflow => workflow.InDomain("trading").Consumes<Position>().Produces<TradeOrder>()));
 ```
 
 `Consumes<T>` and `Produces<T>` are metadata -- they don't affect workflow execution. They enable:
@@ -2318,7 +2376,7 @@ graph TD
     end
 
     subgraph "Data Tier"
-        PG[(PostgreSQL<br/>Marten Events + Saga State)]
+        PG[(PostgreSQL<br/>Marten documents + workflow runs)]
     end
 
     %% Network Flow

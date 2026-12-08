@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -12,9 +14,13 @@ namespace Bifrost.Client;
 /// <summary>Submits typed jobs and reads retained receipts or status using an authenticated HTTP transport.</summary>
 public sealed partial class BifrostClient
 {
+    /// <summary>The OpenTelemetry activity source name emitted by the Bifrost HTTP client.</summary>
+    public const string ActivitySourceName = "Bifrost.Client";
+
     private const int MaxReceiptBytes = 16 * 1024;
     private const int MaxHistoryBytes = 64 * 1024;
     private const int MaxSearchPageBytes = 384 * 1024;
+    private static readonly ActivitySource Source = new(ActivitySourceName, "1.0.0");
     private readonly HttpClient httpClient;
 
     /// <summary>Initializes a client with the host's transport and credentials.</summary>
@@ -203,7 +209,7 @@ public sealed partial class BifrostClient
         ArgumentNullException.ThrowIfNull(query);
         if (!JobHttpProtocol.IsValid(query))
         {
-            throw new ArgumentException("Scope search requires a bounded admission window of at most one day.", nameof(query));
+            throw new ArgumentException("Scope search requires a bounded admission window of " + WorkSearchWindow.Description + ".", nameof(query));
         }
 
         using var request = new HttpRequestMessage(HttpMethod.Post, JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.ScopeSearch)
@@ -287,7 +293,7 @@ public sealed partial class BifrostClient
         ArgumentNullException.ThrowIfNull(query);
         if (!JobHttpProtocol.IsValid(query))
         {
-            throw new ArgumentException("Pool search requires a bounded admission window of at most one day.", nameof(query));
+            throw new ArgumentException("Pool search requires a bounded admission window of " + WorkSearchWindow.Description + ".", nameof(query));
         }
 
         using var request = new HttpRequestMessage(HttpMethod.Post, JobHttpProtocol.Prefix.TrimStart('/') + path)
@@ -391,13 +397,54 @@ public sealed partial class BifrostClient
     private async Task<HttpResponseMessage> SendRequestAsync(
         string route, JobRequestV1 job, byte[] body, CancellationToken cancellationToken)
     {
+        using var activity = Source.StartActivity("bifrost.client.request", ActivityKind.Client);
+        activity?.SetTag("bifrost.job", $"{job.Job.Service}/{job.Job.Job}@{job.Job.Version}");
+        activity?.SetTag("bifrost.invocation.id", job.InvocationId);
         using var request = new HttpRequestMessage(HttpMethod.Post, JobHttpProtocol.Prefix.TrimStart('/') + route)
         {
             Content = new ByteArrayContent(body),
         };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.Add(JobHttpProtocol.OperationHeader, job.OperationKey);
-        return await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        InjectTraceHeaders(request, activity ?? Activity.Current);
+        try
+        {
+            var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            activity?.SetTag("http.response.status_code", (int)response.StatusCode);
+            if ((int)response.StatusCode >= 500)
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
+            }
+
+            return response;
+        }
+        catch (Exception error)
+        {
+            if (activity is not null)
+            {
+                activity.SetStatus(ActivityStatusCode.Error, error.GetType().Name);
+                activity.AddException(error);
+            }
+
+            throw;
+        }
+    }
+
+    internal static void InjectTraceHeaders(HttpRequestMessage request, Activity? activity)
+    {
+        if (activity is not { IdFormat: ActivityIdFormat.W3C, Id: { Length: > 0 } traceParent })
+        {
+            return;
+        }
+
+        if (!request.Headers.Contains("traceparent"))
+        {
+            request.Headers.TryAddWithoutValidation("traceparent", traceParent);
+            if (!string.IsNullOrWhiteSpace(activity.TraceStateString))
+            {
+                request.Headers.TryAddWithoutValidation("tracestate", activity.TraceStateString);
+            }
+        }
     }
 
     private static bool HasJsonContent(HttpContent content) =>

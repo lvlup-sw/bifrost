@@ -717,7 +717,25 @@ public sealed partial class WorkflowCoordinatorTests
         public WorkerResultArtifact? VerifiedArtifact { get; private set; }
 
         public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(this.launches.TryGetValue(launchId, out var entry) ? entry.Observation : new(IsolatedWorkerState.Missing));
+            ValueTask.FromResult(this.launches.TryGetValue(launchId, out var entry)
+                ? entry.Observation with { ExternalReference = this.ReportedReference } : new(IsolatedWorkerState.Missing));
+
+        public string? ReportedReference { get; init; }
+
+        public ConcurrentQueue<(string Call, string? Reference)> ReceivedReferences { get; } = new();
+
+        public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, string? externalReference, CancellationToken cancellationToken)
+        {
+            this.ReceivedReferences.Enqueue(("lookup", externalReference));
+            return this.LookupAsync(launchId, cancellationToken);
+        }
+
+        public ValueTask<IsolatedWorkerObservation> StopAsync(
+            Guid launchId, string? externalReference, SupervisedClaim authority, CancellationToken cancellationToken)
+        {
+            this.ReceivedReferences.Enqueue(("stop", externalReference));
+            return this.StopAsync(launchId, authority, cancellationToken);
+        }
 
         public async ValueTask<IsolatedWorkerObservation> StartAsync(
             IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken)
@@ -741,7 +759,7 @@ public sealed partial class WorkflowCoordinatorTests
                 throw new WorkerLaunchUncertainException("The start response was lost after the provider committed.");
             }
 
-            return this.launches[request.LaunchId].Observation;
+            return this.launches[request.LaunchId].Observation with { ExternalReference = this.ReportedReference };
         }
 
         public ValueTask<IsolatedWorkerObservation> StopAsync(Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken) =>

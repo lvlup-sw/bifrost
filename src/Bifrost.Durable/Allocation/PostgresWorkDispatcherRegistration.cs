@@ -46,6 +46,12 @@ public static partial class PostgresWorkDispatcherRegistration
             var dataSource = DurableWorkflowRegistration.TryGetDataSource(provider)
                 ?? provider.GetRequiredService<NpgsqlDataSource>();
             var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+            var effectiveOptions = resolved;
+            if (effectiveOptions.WakeNotifier is null && provider.GetService<IPoolWakeNotifier>() is { } registeredWakeNotifier)
+            {
+                effectiveOptions = effectiveOptions with { WakeNotifier = registeredWakeNotifier };
+            }
+
             return new PostgresWorkDispatcher(
                 dataSource,
                 pool,
@@ -55,7 +61,7 @@ public static partial class PostgresWorkDispatcherRegistration
                     await using var scope = scopeFactory.CreateAsyncScope();
                     return await handler(scope.ServiceProvider, grant, ct);
                 },
-                resolved);
+                effectiveOptions);
         });
         services.AddSingleton<IHostedService>(provider => new HostedPostgresWorkDispatcher(
             pool,

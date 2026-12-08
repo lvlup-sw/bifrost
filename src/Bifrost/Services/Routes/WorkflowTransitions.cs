@@ -13,10 +13,14 @@ public abstract partial class WorkflowRoute<TState>
     public LoopRoute StartWith(Loop<TState> loop) => throw new NotSupportedException();
     /// <summary>Starts at a join.</summary>
     public JoinRoute<TState> StartWith(Join join) => throw new NotSupportedException();
-    /// <summary>Declares the successor of a step or child call.</summary>
+    /// <summary>Starts at an external signal wait.</summary>
+    public SignalRoute<TState> StartWith<TPayload>(Signal<TState, TPayload> signal) => throw new NotSupportedException();
+    /// <summary>Declares the successor of a step, sleep, or child call.</summary>
     public SuccessRoute<TState> From(WorkflowNode node) => throw new NotSupportedException();
     /// <summary>Declares the approved and rejected paths.</summary>
     public ApprovalRoute<TState> From(Approval approval) => throw new NotSupportedException();
+    /// <summary>Declares the signaled and optional timed-out paths.</summary>
+    public SignalRoute<TState> From<TPayload>(Signal<TState, TPayload> signal) => throw new NotSupportedException();
     /// <summary>Declares job outcome destinations.</summary>
     public DispatchRoute<TState> From<TRequest, TResult>(Dispatch<TState, TRequest, TResult> dispatch) => throw new NotSupportedException();
     /// <summary>Declares the fork's arms in order.</summary>
@@ -41,10 +45,19 @@ public abstract partial class SuccessRoute<TState>
 {
     /// <summary>Continues to a named node. The default label follows the source node's disposition.</summary>
     public SuccessRoute<TState> Then(WorkflowNode target, string? label = null) => throw new NotSupportedException();
+    /// <summary>Continues to an external signal wait.</summary>
+    public SignalRoute<TState> Then<TPayload>(Signal<TState, TPayload> signal, string? label = null) => throw new NotSupportedException();
     /// <summary>Enters an explicit terminal through a named edge.</summary>
     public void FinishWith(End<TState> end, string label) => throw new NotSupportedException();
     /// <summary>Completes the selected path directly with a null target.</summary>
     public void Complete(string? label = null) => throw new NotSupportedException();
+}
+
+/// <summary>Declares the optional timeout destination before continuing the signaled path.</summary>
+public abstract class SignalRoute<TState> : SuccessRoute<TState>
+{
+    /// <summary>Sets a named or implicit timeout destination with an optional portable edge label.</summary>
+    public SignalRoute<TState> IfTimedOut(WorkflowNode? target = null, string label = "timed-out") => throw new NotSupportedException();
 }
 
 /// <summary>Declares optional dispatch outcome destinations before the success destination.</summary>

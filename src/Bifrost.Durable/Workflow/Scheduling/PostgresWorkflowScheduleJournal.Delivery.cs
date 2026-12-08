@@ -194,7 +194,11 @@ public sealed partial class PostgresWorkflowScheduleJournal
 
             visit = await VisitIssuer!.PrepareAsync(session, transaction, occurrence, binding!, id, cancellationToken);
             if (visit is not null && payload.ValueKind != JsonValueKind.Undefined &&
-                !JsonElement.DeepEquals(payload, JsonSerializer.Deserialize<JsonElement>(visit.Visit.Intent.InputBytes.AsSpan())))
+                !JsonElement.DeepEquals(
+                    payload,
+                    JsonSerializer.Deserialize(
+                        visit.Visit.Intent.InputBytes.AsSpan(),
+                        DurableDefaultJsonContext.Default.JsonElement)))
             {
                 await RecordNoMutationAsync(permit);
                 return new(AdmissionStatus.Conflict);

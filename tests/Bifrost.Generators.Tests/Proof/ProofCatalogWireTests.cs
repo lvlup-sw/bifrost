@@ -9,7 +9,6 @@ using System.Collections.Immutable;
 using Bifrost.Analyzers.Proof;
 using Bifrost.Generators.Proof;
 using Bifrost.Generators.Tests.Fixtures;
-using Bifrost.Generators.Tests.Import;
 
 namespace Bifrost.Generators.Tests.Proof;
 
@@ -41,7 +40,7 @@ public sealed class ProofCatalogWireTests
         var json = ExportCatalog(RichOntology);
 
         var schema = await NJsonSchema.JsonSchema.FromFileAsync(
-            Path.Combine(ContractsSchemaPaths.SchemaDir, "ProofCatalogV1.json"));
+            Path.Combine(FindSchemaDir(), "ProofCatalogV1.json"));
         var errors = schema.Validate(json);
 
         await Assert.That(errors).IsEmpty()
@@ -170,6 +169,22 @@ public sealed class ProofCatalogWireTests
         var local = BuildLocalCatalog(source);
         var document = ProofCatalogDocument.FromLocalCatalog("WireProbe", local, out _);
         return ProofCatalogWriter.WriteStamped(document).Json;
+    }
+
+    private static string FindSchemaDir()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "bifrost.slnx")))
+            {
+                return Path.Combine(dir.FullName, "src", "Bifrost.Platform.Contracts", "schemas", "json-schema");
+            }
+
+            dir = dir.Parent;
+        }
+
+        throw new InvalidOperationException("Could not find solution root.");
     }
 
     private static OntologyActionCatalog BuildLocalCatalog(string source)

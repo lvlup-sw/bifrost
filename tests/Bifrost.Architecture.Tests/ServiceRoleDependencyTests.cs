@@ -24,8 +24,14 @@ public sealed class ServiceRoleDependencyTests
     {
         var server = ReadClosure("src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj");
         var agents = ReadClosure("src/Bifrost.Agents/Bifrost.Agents.csproj");
+        var agentFramework = ReadClosure("src/Bifrost.Agents.AgentFramework/Bifrost.Agents.AgentFramework.csproj");
+        var ontology = ReadClosure("src/Bifrost.Ontology/Bifrost.Ontology.csproj");
         await Assert.That(FindDependencies(server, StorageDependencies)).IsEmpty();
-        await Assert.That(FindDependencies(agents, [.. StorageDependencies, "Bifrost.Ontology", "ModelContextProtocol", "Bifrost.Agents.Mcp"]))
+        await Assert.That(FindDependencies(agents, [.. StorageDependencies, "Bifrost.Ontology", "ModelContextProtocol", "Bifrost.Agents.Mcp", "Microsoft.Agents.AI", "Bifrost.Agents.AgentFramework"]))
+            .IsEmpty();
+        await Assert.That(FindDependencies(agentFramework, [.. StorageDependencies, "Bifrost.Ontology", "ModelContextProtocol", "Bifrost.Agents.Mcp"]))
+            .IsEmpty();
+        await Assert.That(FindDependencies(ontology, [.. StorageDependencies, "Microsoft.Agents.AI", "Bifrost.Agents"]))
             .IsEmpty();
         await Assert.That(server.Libraries).Contains("Microsoft.AspNetCore.App");
     }
@@ -57,7 +63,9 @@ public sealed class ServiceRoleDependencyTests
             foreach (var reference in project.Descendants().Where(element =>
                 element.Name.LocalName is "PackageReference" or "FrameworkReference"))
             {
-                if (reference.Attribute("PrivateAssets")?.Value is not "all" && reference.Attribute("Include") is { } name)
+                bool isPrivateAll = string.Equals(reference.Attribute("PrivateAssets")?.Value, "all", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(reference.Element(reference.Name.Namespace + "PrivateAssets")?.Value, "all", StringComparison.OrdinalIgnoreCase);
+                if (!isPrivateAll && reference.Attribute("Include") is { } name)
                 {
                     libraries.Add(name.Value);
                 }

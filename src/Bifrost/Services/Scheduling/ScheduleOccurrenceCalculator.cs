@@ -6,7 +6,6 @@
 
 #if !BIFROST_ANALYZER
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 #endif
 using System.Collections.Immutable;
@@ -14,6 +13,12 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+
+#if !BIFROST_ANALYZER
+using BitFaster.Caching;
+using BitFaster.Caching.Lfu;
+using BitFaster.Caching.Scheduler;
+#endif
 
 #if BIFROST_ANALYZER
 using Bifrost.Generators.ServiceModel;
@@ -38,16 +43,33 @@ public static class ScheduleOccurrenceCalculator
     private static readonly Encoding ManualRequestEncoding = new UTF8Encoding(false, true);
 
 #if !BIFROST_ANALYZER
-    private const int MaxCachedExpressions = 4096;
+    internal const int MaxCachedExpressions = 4096;
     private const int MaxPooledFingerprintBytes = 16_384;
-    private static readonly ConcurrentDictionary<string, TimeZoneInfo> TimeZoneCache = new(StringComparer.Ordinal);
-    private static readonly ConcurrentDictionary<string, CachedCron> CronCache = new(StringComparer.Ordinal);
+    private static readonly ICache<string, TimeZoneInfo> TimeZoneCache =
+        new ConcurrentLfuBuilder<string, TimeZoneInfo>()
+            .WithConcurrencyLevel(Environment.ProcessorCount)
+            .WithCapacity(MaxCachedExpressions)
+            .WithScheduler(new ForegroundScheduler())
+            .WithKeyComparer(StringComparer.Ordinal)
+            .Build();
+
+    private static readonly ICache<string, CachedCron> CronCache =
+        new ConcurrentLfuBuilder<string, CachedCron>()
+            .WithConcurrencyLevel(Environment.ProcessorCount)
+            .WithCapacity(MaxCachedExpressions)
+            .WithScheduler(new ForegroundScheduler())
+            .WithKeyComparer(StringComparer.Ordinal)
+            .Build();
 
     [ThreadStatic]
     private static ArrayBufferWriter<byte>? t_fingerprintBuffer;
 
     [ThreadStatic]
     private static Utf8JsonWriter? t_fingerprintWriter;
+
+    internal static int CachedCronCount => CronCache.Count;
+
+    internal static int CachedTimeZoneCount => TimeZoneCache.Count;
 #endif
 
     /// <summary>Checks the compiled cadence, timezone, generation and missed-occurrence policy.</summary>
@@ -573,7 +595,7 @@ public static class ScheduleOccurrenceCalculator
         }
 
 #if !BIFROST_ANALYZER
-        if (TimeZoneCache.TryGetValue(definition.TimeZone, out var cachedZone))
+        if (TimeZoneCache.TryGet(definition.TimeZone, out var cachedZone))
         {
             return cachedZone;
         }
@@ -586,10 +608,7 @@ public static class ScheduleOccurrenceCalculator
 
         var resolved = TimeZoneInfo.FindSystemTimeZoneById(definition.TimeZone);
 #if !BIFROST_ANALYZER
-        if (TimeZoneCache.Count < MaxCachedExpressions)
-        {
-            TimeZoneCache.TryAdd(definition.TimeZone, resolved);
-        }
+        TimeZoneCache.AddOrUpdate(definition.TimeZone, resolved);
 #endif
         return resolved;
     }
@@ -597,7 +616,7 @@ public static class ScheduleOccurrenceCalculator
     private static PreparedCadence PrepareCron(string expression, TimeZoneInfo zone, ScheduleDefinition definition)
     {
 #if !BIFROST_ANALYZER
-        if (CronCache.TryGetValue(expression, out var cached))
+        if (CronCache.TryGet(expression, out var cached))
         {
             return new PreparedCadence(cached.Expression, zone, cached.UtcExactPeriod);
         }
@@ -610,10 +629,7 @@ public static class ScheduleOccurrenceCalculator
 
         var parsed = CronExpression.Parse(expression, CronFormat.Standard);
 #if !BIFROST_ANALYZER
-        if (CronCache.Count < MaxCachedExpressions)
-        {
-            CronCache.TryAdd(expression, new CachedCron(parsed, utcPeriod));
-        }
+        CronCache.AddOrUpdate(expression, new CachedCron(parsed, utcPeriod));
 #endif
         return new PreparedCadence(parsed, zone, utcPeriod);
     }

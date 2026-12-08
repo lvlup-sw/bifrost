@@ -10,11 +10,26 @@
     <None Include="README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
     <Compile Include="../Shared/BifrostTransport/JobHttpProtocol.cs" Link="JobHttpProtocol.cs" />
+    <Compile Include="../Shared/BifrostTransport/WorkSearchWindow.cs" Link="WorkSearchWindow.cs" />
     <Compile Include="../Shared/BifrostTransport/RerunLineageHttpProtocol.cs" Link="RerunLineageHttpProtocol.cs" />
     <Compile Include="../Shared/BifrostTransport/WorkActionAuditHttpProtocol.cs" Link="WorkActionAuditHttpProtocol.cs" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
     <InternalsVisibleTo Include="Bifrost.Transport.Tests" />
     <ProjectReference Include="../Bifrost/Bifrost.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);RS0026;RS0027</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <AdditionalFiles Include="PublicAPI/net10.0/PublicAPI.Shipped.txt" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <AdditionalFiles Include="PublicAPI/net10.0/PublicAPI.Unshipped.txt" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <AdditionalFiles Include="PublicAPI/net11.0/PublicAPI.Shipped.txt" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <AdditionalFiles Include="PublicAPI/net11.0/PublicAPI.Unshipped.txt" Condition="'$(TargetFramework)' == 'net11.0'" />
   </ItemGroup>
 </Project>

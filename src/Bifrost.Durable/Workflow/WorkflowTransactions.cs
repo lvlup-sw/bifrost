@@ -37,7 +37,9 @@ public sealed partial class WorkflowTransactions
 
     internal DurableEagerCoordinatorBridge? EagerBridge => this.runtime.Services.GetService<DurableEagerCoordinatorBridge>();
 
-    internal PostgresWakeNotifier? WakeNotifier => this.runtime.Services.GetService<PostgresWakeNotifier>();
+    internal IPoolWakeNotifier? WakeNotifier =>
+        this.runtime.Services.GetService<IPoolWakeNotifier>()
+        ?? this.runtime.Services.GetService<PostgresWakeNotifier>();
 
     internal bool FastPathEnabled => this.observer is null && this.recovery is null;
 
@@ -150,6 +152,7 @@ public sealed partial class WorkflowTransactions
             throw new InvalidOperationException("An inbound workflow envelope must already belong to this durable inbox.");
         }
 
+        using var transactionActivity = new DurableTracing.QuietScope(DurableTracing.StartTransaction(step, invocationId, incoming));
         if (this.observer is not null)
         {
             await this.observer.ReachAsync(new TransactionCheckpoint(
@@ -223,6 +226,13 @@ public sealed partial class WorkflowTransactions
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
         }
 
+        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes);
+        return result;
+    }
+
+    private async Task CompleteCommittedAsync(ExecutionTransaction step, Guid invocationId, MessageContext outbox,
+        List<AdmissionResult>? stagedAdmissions, HashSet<string>? stagedPoolWakes, List<OutcomeNotification>? stagedOutcomeResumes)
+    {
         try
         {
             await outbox.FlushOutgoingMessagesAsync();
@@ -260,8 +270,6 @@ public sealed partial class WorkflowTransactions
         {
             await eagerBridge.ResumeOutcomesAsync(stagedOutcomeResumes);
         }
-
-        return result;
     }
 
     [LoggerMessage(EventId = 1201, Level = LogLevel.Warning,

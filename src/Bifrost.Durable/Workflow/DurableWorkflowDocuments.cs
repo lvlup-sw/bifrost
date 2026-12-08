@@ -44,6 +44,12 @@ public sealed record WorkflowRunDocument(
     /// <summary>The last dispatch whose committed outcome ended this workflow.</summary>
     public Guid? LastTerminalInvocation { get; init; }
 
+    /// <summary>Ordered journal of completed compensable forward visits in this workflow generation.</summary>
+    public ImmutableArray<CompletedVisitEntry> CompletedVisits { get; init; } = [];
+
+    /// <summary>Active or completed multi-visit rollback state when unwinding compensations.</summary>
+    public WorkflowRollbackState? Rollback { get; init; }
+
     /// <summary>Computes the persistent document key for the original workflow generation.</summary>
     public static Guid Key(WorkflowRunIdentity run)
     {
@@ -117,7 +123,43 @@ public sealed record WorkflowVisitDocument(
 
     /// <summary>The operator decision that stopped this exact work item.</summary>
     public Guid? StopDecisionId { get; init; }
+
+    /// <summary>Identifies the forward completed visit when this visit executes an asynchronous compensating job.</summary>
+    public WorkflowCompensationTarget? CompensationOf { get; init; }
 }
+
+/// <summary>One completed compensable forward visit recorded in execution order.</summary>
+public sealed record CompletedVisitEntry(
+    long Sequence,
+    string Node,
+    Guid InvocationId,
+    Guid WorkId,
+    long Revision,
+    string EffectId,
+    Guid? ForkId = null,
+    int? ArmIndex = null,
+    bool RolledBack = false);
+
+/// <summary>Active or completed multi-visit rollback state for a workflow generation.</summary>
+public sealed record WorkflowRollbackState(
+    Guid RollbackId,
+    string Reason,
+    string? Actor,
+    EdgeKind FinalOutcome,
+    Guid? QuiescingForkId = null,
+    long? ActiveSequence = null,
+    Guid? ActiveCompensationInvocationId = null,
+    int ActiveAttempt = 0,
+    bool Completed = false);
+
+/// <summary>Links a compensating dispatch visit back to the forward completed visit it unwinds.</summary>
+public sealed record WorkflowCompensationTarget(
+    Guid RollbackId,
+    long Sequence,
+    Guid ForwardInvocationId,
+    string Node,
+    string CompensationKey,
+    int Attempt = 1);
 
 /// <summary>Immutable workflow state and loop positions at the cancelled dispatch.</summary>
 public sealed record WorkflowStoppedCursor(JsonElement State, ImmutableDictionary<string, int> LoopIterations);
@@ -183,6 +225,10 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowChildCallDocument>();
         options.Schema.For<WorkflowChildTerminalDocument>();
         options.Schema.For<WorkflowApprovalDocument>();
+        options.Schema.For<WorkflowSleepDocument>();
+        options.Schema.For<WorkflowSignalCursorDocument>();
+        options.Schema.For<WorkflowBufferedSignalDocument>();
+        options.Schema.For<WorkflowSignalMailboxDocument>();
         options.Schema.For<WorkflowEmissionReceipt>();
         options.Schema.For<WorkflowCompensationDocument>();
         options.Schema.For<WorkflowCompensationDecisionDocument>();

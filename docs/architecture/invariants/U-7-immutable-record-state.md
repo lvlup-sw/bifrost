@@ -18,9 +18,7 @@ This is load-bearing for event-sourcing correctness:
 ## Repo-grounded checks
 
 - `src/Bifrost/Abstractions/IWorkflowState.cs:17-27` — docstring mandates `{ get; init; }` records
-- `src/Bifrost/Abstractions/IWorkflowStep.cs:44` — explicit "Not mutate the input state - return new state via StepResult"
-- `src/Bifrost/Steps/StepResult.cs:26-30` — `sealed record StepResult<TState>(TState UpdatedState, ...)`
-- `src/Bifrost.Generators/StateReducerIncrementalGenerator.cs` + `Emitters/StateReducerEmitter.cs` — SG emits a reducer that applies events to produce new state (event-sourcing compatibility)
+- `src/Bifrost/Services/Workflow.cs` — pure functional `Step` and `Dispatch` state reducers (`Func<TState, TState>`, `Func<TState, TResult, TState>`) returning new state instances without mutating inputs
 
 ## Cross-cutting overlap
 

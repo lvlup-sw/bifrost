@@ -4,65 +4,98 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps.Declarations;
-using Bifrost.Definitions;
-using Bifrost.Steps;
+using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 using BenchmarkDotNet.Attributes;
+
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 namespace Bifrost.Benchmarks.Integration;
 
 /// <summary>
-/// Benchmarks for concurrent workflow execution throughput.
+/// Benchmarks for concurrent canonical workflow execution throughput via <see cref="LocalWorkflowRunner"/>.
 /// </summary>
-/// <remarks>
-/// <para>
-/// Measures workflow throughput under load:
-/// <list type="bullet">
-///   <item><description>Concurrent workflow execution scalability</description></item>
-///   <item><description>Throughput (workflows per second)</description></item>
-///   <item><description>Memory efficiency under parallel load</description></item>
-/// </list>
-/// </para>
-/// <para>
-/// Target throughput: >500 workflows/second.
-/// </para>
-/// </remarks>
 [MemoryDiagnoser]
-public class ConcurrentWorkflowBenchmarks
+public partial class ConcurrentWorkflowBenchmarks
 {
-    private WorkflowDefinition<ConcurrentWorkflowState> _workflow = null!;
+    private const string StateSchemaId = "bench.concurrent.state.v1";
+    private static readonly VersionedKey WorkflowKey = new("concurrent-workflow", 1);
 
-    // Create a simple 3-step workflow for throughput testing
+    private LocalDispatcher _dispatcher = null!;
+    private LocalWorkflowRunner _runner = null!;
+
+    [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+    [JsonSerializable(typeof(ConcurrentWorkflowState))]
+    internal sealed partial class ConcurrentBenchJsonContext : JsonSerializerContext;
 
     /// <summary>
-    /// Sets up test workflow before benchmarks run.
+    /// Sets up canonical compiled workflow and runner before benchmarks run.
     /// </summary>
     [GlobalSetup]
     public void Setup()
     {
-        _workflow = new StepPlan<ConcurrentWorkflowState>
-        {
-            Steps =
+        var fastBinding = new BindingReference("bench.fast", [StateSchemaId], StateSchemaId);
+        var definition = new ServiceDefinition(
+            "benchmark-concurrent-workflows",
+            FormatVersion: 1,
+            Pools: [new PoolDefinition("main", PoolOrdering.TenantRotation, 256, 128, 1, 256)],
+            Jobs: [],
+            Workflows:
             [
-                new RunStep<ConcurrentWorkflowState, FastStep>(),
-                new RunStep<ConcurrentWorkflowState, FastStep> { InstanceName = "step2" },
-                new RunStep<ConcurrentWorkflowState, FastStep>(),
+                new WorkflowDefinition(
+                    WorkflowKey,
+                    StateSchemaId,
+                    "step-1",
+                    [
+                        new NodeDefinition("step-1", NodeKind.Step, [new EdgeDefinition(EdgeKind.Next, "next", "step-2")], Function: fastBinding),
+                        new NodeDefinition("step-2", NodeKind.Step, [new EdgeDefinition(EdgeKind.Next, "next", "step-3")], Function: fastBinding),
+                        new NodeDefinition("step-3", NodeKind.Step, [new EdgeDefinition(EdgeKind.Next, "next", "done")], Function: fastBinding),
+                        new NodeDefinition("done", NodeKind.End, []),
+                    ]),
             ],
-        }.Compile("concurrent-workflow");
+            Schedules: [],
+            RequiredCapabilities: [],
+            RoleContracts: [],
+            Imports: [])
+        {
+            NormalizationVersion = 2,
+        };
+
+        var compiled = ServiceCompiler.Compile(definition).Service!;
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Build();
+        _dispatcher = new LocalDispatcher(
+            compiled.Dispatcher,
+            worker,
+            compiled.Digest,
+            new Dictionary<string, LocalPoolLimits>
+            {
+                ["main"] = new(256, 256, 128, TimeSpan.Zero),
+            });
+        _runner = new LocalWorkflowRunner(compiled, new ConcurrentContinuationBindings(), _dispatcher, new LocalWorkflowJobs());
+    }
+
+    /// <summary>
+    /// Disposes the underlying local dispatcher after benchmarks complete.
+    /// </summary>
+    [GlobalCleanup]
+    public async Task CleanupAsync()
+    {
+        await _dispatcher.DisposeAsync();
     }
 
     /// <summary>
     /// Benchmarks concurrent execution of 10 workflows.
     /// </summary>
-    /// <returns>The total number of completed workflows.</returns>
     [Benchmark(Baseline = true)]
     public async Task<int> ExecuteWorkflows_Concurrent_10()
     {
         const int workflowCount = 10;
         var tasks = new Task<ConcurrentWorkflowState>[workflowCount];
-
         for (int i = 0; i < workflowCount; i++)
         {
             tasks[i] = ExecuteSingleWorkflowAsync();
@@ -75,18 +108,11 @@ public class ConcurrentWorkflowBenchmarks
     /// <summary>
     /// Benchmarks concurrent execution of 100 workflows.
     /// </summary>
-    /// <returns>The total number of completed workflows.</returns>
-    /// <remarks>
-    /// This benchmark validates throughput target of >500 workflows/second.
-    /// With proper async implementation, 100 concurrent workflows should complete
-    /// in well under 200ms.
-    /// </remarks>
     [Benchmark]
     public async Task<int> ExecuteWorkflows_Concurrent_100()
     {
         const int workflowCount = 100;
         var tasks = new Task<ConcurrentWorkflowState>[workflowCount];
-
         for (int i = 0; i < workflowCount; i++)
         {
             tasks[i] = ExecuteSingleWorkflowAsync();
@@ -96,62 +122,31 @@ public class ConcurrentWorkflowBenchmarks
         return results.Length;
     }
 
-    // Execute each step in sequence
-
-    /// <summary>
-    /// Executes a single workflow through all steps.
-    /// </summary>
-    /// <returns>The final workflow state.</returns>
     private async Task<ConcurrentWorkflowState> ExecuteSingleWorkflowAsync()
     {
-        var state = new ConcurrentWorkflowState
-        {
-            WorkflowId = Guid.NewGuid(),
-            ProcessedSteps = 0,
-        };
-
-        var context = StepContext.Create(state.WorkflowId, "concurrent-benchmark", "execute");
-        var stepInstance = new FastStep();
-
-        foreach (var step in _workflow.Steps)
-        {
-            var result = await stepInstance.ExecuteAsync(state, context, CancellationToken.None);
-            state = result.UpdatedState;
-        }
-
-        return state;
+        var id = Guid.NewGuid();
+        var initial = new ConcurrentWorkflowState(id, 0);
+        var result = await _runner.RunAsync(
+            WorkflowKey,
+            "bench-tenant",
+            id.ToString("N"),
+            initial,
+            ConcurrentBenchJsonContext.Default.ConcurrentWorkflowState);
+        return result.State;
     }
-}
 
-/// <summary>
-/// State for concurrent workflow benchmarks.
-/// </summary>
-public sealed record ConcurrentWorkflowState : IWorkflowState
-{
-    /// <inheritdoc/>
-    public required Guid WorkflowId { get; init; }
-
-    /// <summary>
-    /// Gets the number of steps processed in this workflow.
-    /// </summary>
-    public int ProcessedSteps { get; init; }
-}
-
-/// <summary>
-/// A fast, minimal step for throughput testing.
-/// </summary>
-/// <remarks>
-/// This step performs minimal work to measure pure workflow infrastructure overhead.
-/// </remarks>
-public sealed class FastStep : IWorkflowStep<ConcurrentWorkflowState>
-{
-    /// <inheritdoc/>
-    public Task<StepResult<ConcurrentWorkflowState>> ExecuteAsync(
-        ConcurrentWorkflowState state,
-        StepContext context,
-        CancellationToken cancellationToken)
+    private sealed class ConcurrentContinuationBindings : IContinuationBindings
     {
-        var newState = state with { ProcessedSteps = state.ProcessedSteps + 1 };
-        return Task.FromResult(StepResult<ConcurrentWorkflowState>.FromState(newState));
+        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        {
+            var state = arguments[0].Deserialize(ConcurrentBenchJsonContext.Default.ConcurrentWorkflowState)!;
+            var updated = state with { ProcessedSteps = state.ProcessedSteps + 1 };
+            return JsonSerializer.SerializeToElement(updated, ConcurrentBenchJsonContext.Default.ConcurrentWorkflowState);
+        }
     }
 }
+
+/// <summary>
+/// State for concurrent canonical workflow benchmarks.
+/// </summary>
+public sealed record ConcurrentWorkflowState(Guid WorkflowId, int ProcessedSteps);

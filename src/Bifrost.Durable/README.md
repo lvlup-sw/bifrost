@@ -25,7 +25,7 @@ Call `MigrateBifrostWorkflowStorageAsync` before starting listeners. The request
 
 ### Native allocation pool discovery
 
-Use `AddBifrostDurablePoolWorkSearch<TAccess>` to opt in to in-process discovery for one exact physical allocation pool. The application's separate discovery grant must authorize the authenticated actor, tenant, versioned job and a bounded pool census. Each returned visit also requires its current visit grant. The port checks a one-day admission window, returns at most 100 visible receipts per page and fails closed if the bounded scan cannot finish. Keep its in-process continuation with the original actor and filters. The existing exact-scope HTTP search has its own registration and continuation.
+Use `AddBifrostDurablePoolWorkSearch<TAccess>` to opt in to in-process discovery for one exact physical allocation pool. The application's separate discovery grant must authorize the authenticated actor, tenant, versioned job and a bounded pool census. Each returned visit also requires its current visit grant. The port checks an admission window of at most 31 days, returns at most 100 visible receipts per page and fails closed if the bounded scan cannot finish. Keep its in-process continuation with the original actor and filters. The existing exact-scope HTTP search has its own registration and continuation.
 
 ### Inference completion
 
@@ -74,7 +74,11 @@ cursors.
 
 Create one versioned input declaration with `RemoteJobInput.Create(jobKey, schemaId, jsonTypeInfo, validate)`. Register it with `AddBifrostTypedJobAdmission(input)` in a worker host. Resolve `GetRequiredKeyedService<IRemoteJobAdmission>(jobKey)` and submit the original request from `IssueWorkflowJobAsync` with a trusted tenant and actor. An HTTP host can pass the same declaration to `AddBifrostHttpJob(input, authorize)`. Both carriers check the input before admitting. When a validator changes, an authorized exact receipt lookup can still recover already committed work.
 
+To commit a receipt together with an application record, resolve `GetRequiredKeyedService<IPostgresRemoteJobAdmission>(jobKey)` and call `SubmitAsync(transaction, principal, request)` with an open read-committed `NpgsqlTransaction` on the durable store's database. Bifrost runs the same input check, visit grant, payload equality, capacity and receipt rules on that transaction and never commits, rolls back or disposes it. A rollback leaves no receipt or work; a commit makes both records visible together. After the commit succeeds, call `result.Commit.AfterCommitAsync()` to deliver durable messages and wake dispatchers at once; if it is skipped, Wolverine still recovers the committed outbox. Hosts protected by an independent recovery session reject this path, and the raw `PostgresAllocator.RecordIntentAsync` and `AdmitAsync` calls apply no job input contract.
+
 Set `WorkflowPendingLimits.RoutePerTenant` on a batch job route to reserve admission headroom for interactive routes in the same physical pool. The threshold applies to all pending reservations for this tenant, including interactive work. Local dispatch has the same behavior through `LocalPoolLimits.BatchPendingPerTenant`. The shared pool and tenant ceilings continue to apply.
+
+Set `WorkflowPendingLimits.ClassWatermarks` to reject lower classes pool-wide before the pending pool is full, as `LocalPoolLimits.PriorityAdmission` does locally. With the defaults, batch work is refused once 90% of `Pool` is reserved and ordinary work at 95%, while interactive work can use the whole pool. The class comes from the route's `WorkClass`, and a refused request returns `Full`. The fractions are not stored with the pool, so every dispatcher admitting to the same physical pool must configure the same watermarks.
 
 Register `AddBifrostDurableTenantCounts<TAccess>()` only for principals authorized to read the entire tenant's counts across jobs in that physical pool. The in-process `IRemoteTenantCounts` and HTTP `BifrostClient.ReadTenantCountsAsync` use the same snapshot. `ReservedPending` counts unallocated reservations used by admission. The remaining fields count retained, allocated work once by its current status. Waiting includes provider-polled and timed external waits. A supervised retry moves from scheduled to due using the database clock. After a schema upgrade, unclassified counts unfinished allocations whose prior supervisor state cannot yet be established. An absent breakdown means the producer predates these fields. The producer classifies new work after all supervisor writers are upgraded. A retry of an older launch recovers the earliest recorded wait deadline for the same work and scope. A read does not reserve capacity.
 
@@ -104,6 +108,35 @@ A trusted host can choose the external policy separately for each work item of t
 Enable `SupervisorLimits.IncludeHandlerProgress` after every runner serving that budget can deserialize `IsolatedWorkerRequest.DurableProgress`. Each newly issued handler receives its allocator grant ordinal, prior failed launches, committed external observations and original external horizon through `JobAttemptContext.DurableProgress`. An earlier execution cutoff still governs the launch. A reclaimed lease can inspect the same live provider operation. Only a new authorized provider launch invokes the handler again.
 
 The workflow storage migration owner provisions the dependency transition journal before supervisors start. The authenticated `dependency-history` route returns receipt-scoped current ownership and stored transitions in revision order. Old work reports whether recording covered its first launch.
+
+### Minimum topology with supervision
+
+`UseBifrostWorkflowSupervisor` refuses a host that also registers the worker role. The supervisor holds launch and stop authority over isolated workers, and step code running in the same process could reach it. The smallest supervised deployment is two replica sets built from one image, selected by configuration:
+
+| Replica set | Roles | Replicas |
+|---|---|---|
+| Dispatcher | Dispatcher (durable) with `UseBifrostWorkflowSupervisor`, plus the coordinator and schedule roles if wanted | 1 or more |
+| Worker | Worker | 1 or more |
+
+Both sets use the same PostgreSQL connection and run `MigrateBifrostWorkflowStorageAsync` from one of them, or from a separate migration job, before either set starts listeners. Without isolated supervision a single host may run every role.
+
+### Health checks
+
+`AddBifrostDurableHealth` on an `IHealthChecksBuilder` registers one check named `bifrost.durable` by default. It opens a read-only transaction and reports:
+
+- `storage`: `reachable`, or `unavailable` with status Unhealthy when PostgreSQL cannot be reached or a store schema is not recognized.
+- `store.<name>`: the migration state of each store the host requires. Any state other than `current` is Unhealthy, because the host refuses to start until an operator migrates.
+- `listener`: `listening`, `reconnecting` (Degraded: dispatchers fall back to polling until it returns), or `not-started`.
+
+The check never writes and takes only shared advisory locks. While an operator migration holds a store lock, the check waits and reports Unhealthy when its timeout (5 seconds by default) elapses.
+
+### Isolated worker launchers
+
+A launcher reports `IsolatedWorkerObservation.ExternalReference` (at most 512 UTF-8 bytes) from `StartAsync` or a lookup when its provider assigns its own job ID. The supervisor stores the first reference with the launch and passes it to every later `LookupAsync`, `StopAsync` and `StopRetiredAsync` through the overloads that take `externalReference`, including after a dispatcher takeover. Their default implementations ignore it, so existing launchers keep working and a launcher no longer needs its own launch-to-job table.
+
+A dispatcher host can route jobs to different launchers with `services.AddBifrostIsolatedWorkerLauncher(jobName, factory)` (or the generic `AddBifrostIsolatedWorkerLauncher<TLauncher>(jobName)`). A launch uses the launcher registered for `Executable.Job.Name` and otherwise the host's default `IIsolatedWorkerLauncher`. Each routed launcher must enforce launch authority, and the recovery epoch on a recovery-protected host.
+
+A launcher chooses between `Failed` and `Unknown` as follows. `Unknown` keeps the reservation and looks again later, until the external deadline. At the deadline the supervisor stops the launch whatever it last observed, and if the stop is not confirmed the work ends `ReviewRequired`. `Failed` makes the supervisor stop the launch; once the stop is confirmed with its actual spend, the worker effect reconciler decides. When it reports the effects safe to retry, the attempt fails and a new launch with the same effect identity starts after the authored delay while attempts remain and before the external deadline, and the last attempt ends the work `Failed`. Otherwise the work ends `ReviewRequired`.
 
 A job can declare a standalone retry limit with `RetryDurableStandaloneAttempts(maxAttempts, delay)`. The limit includes the first attempt. The dispatcher pins it with the invocation. The supervisor requires confirmed termination and application evidence that the previous effect can safely be retried. An unknown effect goes to review. Existing standalone declarations execute once, and workflow dispatch nodes keep their authored policies.
 

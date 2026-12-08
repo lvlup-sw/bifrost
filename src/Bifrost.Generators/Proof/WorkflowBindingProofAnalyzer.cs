@@ -1,57 +1,34 @@
-// -----------------------------------------------------------------------
+// =============================================================================
 // <copyright file="WorkflowBindingProofAnalyzer.cs" company="Levelup Software">
 // Copyright (c) Levelup Software. All rights reserved.
 // </copyright>
-// -----------------------------------------------------------------------
+// =============================================================================
 
 using System.Globalization;
-
-using Microsoft.CodeAnalysis.CSharp.Syntax;
-
 using Bifrost.Analyzers.Proof;
 using Bifrost.Generators.Diagnostics;
 using Bifrost.Generators.Models;
+using Bifrost.Generators.ServiceModel;
 using Bifrost.Ontology.ActionLogic;
 using Bifrost.Ontology.Generators.Analyzers;
 
 namespace Bifrost.Generators.Proof;
 
-/// <summary>Proves compilation-local workflow action refinements.</summary>
+/// <summary>Proves compilation-local workflow action refinements over compiled portable workflow definitions.</summary>
 internal static class WorkflowBindingProofAnalyzer
 {
+    private const string BindingMethodName = "BoundToWorkflow";
+    private const string CompletedTarget = "__completed__";
+
     /// <summary>
-    /// Test-only fault seam. When set, it runs before the proof with the compilation under
-    /// analysis so a test can prove that an internal failure of the proof itself is reported
-    /// as a build error rather than as the Roslyn generator-crash warning. The delegate
-    /// receives the compilation so a test can throw only for its own fixture: the seam is a
-    /// process-wide static, and other generator tests run concurrently. Production never
-    /// assigns it.
+    /// Test-only fault seam executed before proof evaluation when non-null.
     /// </summary>
     internal static Action<Compilation>? ProofFaultInjection { get; set; }
 
-    /// <summary>
-    /// Runs <see cref="Analyze"/> and converts any internal failure into one
-    /// <see cref="WorkflowDiagnostics.WorkflowContractUnprovable"/> error.
-    /// </summary>
-    /// <remarks>
-    /// Roslyn reports an exception escaping a source-output node as CS8785, a warning, and
-    /// discards every diagnostic the node would have produced. For a proof whose entire value
-    /// is that a refuted binding fails the build, that path would turn "could not prove" into
-    /// "nothing to report". The catch keeps the fail-closed contract: an unproved binding is an
-    /// error whether the analyzer refuted it or could not run.
-    /// </remarks>
-    /// <summary>
-    /// The builder method whose textual presence marks a compilation as one that binds; used
-    /// only on the fail-closed path, where the semantic binding set is unavailable.
-    /// </summary>
-    private const string BindingMethodName = "BoundToWorkflow";
-
-    // An internal failure is an Error only for a compilation that has something to
-    // prove. A compilation with nothing to prove keeps building.
     internal static void AnalyzeFailClosed(
         SourceProductionContext context,
         EquatableOntologyProofInputs proofInputs,
-        ImmutableArray<WorkflowModel> workflows,
+        ImmutableArray<WorkflowProofModel> workflows,
         bool requireLocalBindings = false)
     {
         if (proofInputs.FaultInjectionCompilation is { } faultCompilation)
@@ -93,7 +70,7 @@ internal static class WorkflowBindingProofAnalyzer
     internal static void AnalyzeFailClosed(
         SourceProductionContext context,
         Compilation compilation,
-        ImmutableArray<WorkflowModel> workflows,
+        ImmutableArray<WorkflowProofModel> workflows,
         bool requireLocalBindings = false)
     {
         try
@@ -121,9 +98,28 @@ internal static class WorkflowBindingProofAnalyzer
         }
     }
 
+    internal static void Analyze(
+        SourceProductionContext context,
+        Compilation compilation,
+        ImmutableArray<WorkflowProofModel> workflows,
+        bool requireLocalBindings = false)
+    {
+        var localCatalog = HasAnyLocalOntologyCatalogSyntax(compilation, context.CancellationToken)
+            ? OntologyActionCatalog.Build(compilation, context.CancellationToken)
+            : OntologyActionCatalog.Build(compilation.RemoveAllSyntaxTrees(), context.CancellationToken);
+        var referencedEntries = ProofCatalogExport.ReadReferencedEntries(compilation, context.CancellationToken);
+        AnalyzeCore(
+            context,
+            compilation.AssemblyName,
+            localCatalog,
+            referencedEntries,
+            workflows,
+            requireLocalBindings);
+    }
+
     private static bool HasSomethingToProveFromSnapshot(
         EquatableOntologyProofInputs proofInputs,
-        ImmutableArray<WorkflowModel> workflows)
+        ImmutableArray<WorkflowProofModel> workflows)
     {
         if (proofInputs.HasOntologySyntax
             || proofInputs.LocalCatalog.Actions.Any(static action => action.HasWorkflowBinding))
@@ -133,11 +129,10 @@ internal static class WorkflowBindingProofAnalyzer
 
         try
         {
-            return workflows.Any(workflow =>
-                BuildOccurrenceMap(workflow).Values.Any(DeclaresTypedOrDynamicCompensation)
-                || workflow.Forks?.SelectMany(fork => fork.Paths)
-                    .SelectMany(path => EnumerateForkPathOccurrences(path.Steps))
-                    .Any(step => step.ActionResolution == WorkflowActionReferenceResolution.Resolved) == true);
+            return workflows.Any(static workflow =>
+                workflow.Nodes.AsImmutableArray().Any(DeclaresTypedOrDynamicCompensation)
+                || (!workflow.Forks.IsEmpty
+                    && workflow.Nodes.AsImmutableArray().Any(static n => n.ActionResolution == WorkflowActionReferenceResolution.Resolved)));
         }
         catch (OperationCanceledException)
         {
@@ -149,25 +144,9 @@ internal static class WorkflowBindingProofAnalyzer
         }
     }
 
-    // If the model walk fails too, assume the obligation exists: silence is the wrong default.
-
-    /// <summary>
-    /// Decides whether a compilation whose proof failed internally has an obligation the proof
-    /// would otherwise have discharged.
-    /// </summary>
-    /// <remarks>
-    /// If catalog construction failed, the proof has no semantic binding set. Look for
-    /// textual workflow-binding calls as a conservative approximation, then scan the
-    /// workflow models for typed compensation or statically bound fork occurrences.
-    /// Both kinds of typed step can carry obligations without an aggregate ontology binding.
-    /// </remarks>
-    /// <param name="compilation">The compilation under analysis.</param>
-    /// <param name="workflows">The workflow models the failed proof was given.</param>
-    /// <param name="cancellationToken">Cancels the scan.</param>
-    /// <returns><see langword="true"/> when an internal failure must fail the build.</returns>
     private static bool HasSomethingToProve(
         Compilation compilation,
-        ImmutableArray<WorkflowModel> workflows,
+        ImmutableArray<WorkflowProofModel> workflows,
         CancellationToken cancellationToken)
     {
         if (MentionsWorkflowBinding(compilation, cancellationToken))
@@ -177,11 +156,10 @@ internal static class WorkflowBindingProofAnalyzer
 
         try
         {
-            return workflows.Any(workflow =>
-                BuildOccurrenceMap(workflow).Values.Any(DeclaresTypedOrDynamicCompensation)
-                || workflow.Forks?.SelectMany(fork => fork.Paths)
-                    .SelectMany(path => EnumerateForkPathOccurrences(path.Steps))
-                    .Any(step => step.ActionResolution == WorkflowActionReferenceResolution.Resolved) == true);
+            return workflows.Any(static workflow =>
+                workflow.Nodes.AsImmutableArray().Any(DeclaresTypedOrDynamicCompensation)
+                || (!workflow.Forks.IsEmpty
+                    && workflow.Nodes.AsImmutableArray().Any(static n => n.ActionResolution == WorkflowActionReferenceResolution.Resolved)));
         }
         catch (OperationCanceledException)
         {
@@ -193,20 +171,12 @@ internal static class WorkflowBindingProofAnalyzer
         }
     }
 
-    /// <summary>
-    /// Identifies a step occurrence whose compensation carries a typed or dynamic inverse, the
-    /// obligation <see cref="ReportTypedCompensationBindingBoundaries"/> discharges.
-    /// </summary>
-    /// <param name="step">The step occurrence to classify.</param>
-    /// <returns><see langword="true"/> when the occurrence declares such a compensation.</returns>
-    private static bool DeclaresTypedOrDynamicCompensation(StepModel step) =>
-        step.Compensation is { } compensation
-        && (compensation.HasTypedOrDynamicDeclaration
-            || compensation.InverseActionResolution
-                is WorkflowActionReferenceResolution.Resolved
-                or WorkflowActionReferenceResolution.DynamicOrInvalid);
+    private static bool DeclaresTypedOrDynamicCompensation(WorkflowProofNode node) =>
+        node.Compensation is { } compensation
+        && compensation.InverseActionResolution
+            is WorkflowActionReferenceResolution.Resolved
+            or WorkflowActionReferenceResolution.DynamicOrInvalid;
 
-    // If even the text scan fails, assume the compilation binds: silence is the wrong default.
     private static bool MentionsWorkflowBinding(Compilation compilation, CancellationToken cancellationToken)
     {
         try
@@ -224,94 +194,60 @@ internal static class WorkflowBindingProofAnalyzer
         }
     }
 
-    // #204 — the cross-assembly seam, in the order the two halves depend on each
-    // other. Export first, because whether this assembly exports decides what an
-    // unresolved LOCAL binding means: with a catalog it is deferred to whoever
-    // lowers the workflow, without one it is unprovable anywhere.
-    //
-    // An IMPORTED binding whose workflow is not here is not this
-    // compilation's obligation. A referenced assembly's contracts travel to
-    // every compilation that references it, and only the one that lowers
-    // the workflow can discharge the binding — reporting it in all the
-    // others would make a package reference fail builds that own nothing.
-    //
-    // A LOCAL binding whose workflow is not here is deferred exactly when
-    // THIS action's contract was exported, because then a referencing
-    // compilation can read it and prove the binding. An action the export
-    // refused is one nobody downstream can read, so its binding is still
-    // unresolved here and is reported — alongside the export-incomplete
-    // diagnostic that says why it could not be exported.
-    internal static void Analyze(
-        SourceProductionContext context,
-        Compilation compilation,
-        ImmutableArray<WorkflowModel> workflows,
-        bool requireLocalBindings = false)
-    {
-        var localCatalog = HasAnyLocalOntologyCatalogSyntax(compilation, context.CancellationToken)
-            ? OntologyActionCatalog.Build(compilation, context.CancellationToken)
-            : OntologyActionCatalog.Build(compilation.RemoveAllSyntaxTrees(), context.CancellationToken);
-        var referencedEntries = ProofCatalogExport.ReadReferencedEntries(compilation, context.CancellationToken);
-        AnalyzeCore(
-            context,
-            compilation.AssemblyName,
-            localCatalog,
-            referencedEntries,
-            workflows,
-            requireLocalBindings);
-    }
-
     private static void AnalyzeCore(
         SourceProductionContext context,
         string? assemblyName,
         OntologyActionCatalog localCatalog,
         ImmutableArray<ReferencedProofCatalogEntry> referencedCatalogs,
-        ImmutableArray<WorkflowModel> workflows,
+        ImmutableArray<WorkflowProofModel> workflows,
         bool requireLocalBindings)
     {
-        var localWorkflowNames = workflows.IsEmpty
+        var localWorkflowNames = workflows.IsDefaultOrEmpty
             ? ImmutableHashSet<string>.Empty
-            : workflows.Select(model => model.WorkflowName).ToImmutableHashSet(StringComparer.Ordinal);
+            : workflows.Select(static model => model.WorkflowName).ToImmutableHashSet(StringComparer.Ordinal);
         var exportedIdentities = ProofCatalogExport.Emit(
             context, assemblyName, localCatalog, localWorkflowNames);
         var imported = ImportReferencedCatalogs(context, assemblyName, referencedCatalogs, localCatalog);
         var catalog = localCatalog.WithImported(imported.Actions, imported.Lattices);
-        if (catalog.Actions.IsEmpty && workflows.IsEmpty)
+        if (catalog.Actions.IsEmpty && workflows.IsDefaultOrEmpty)
         {
             return;
         }
 
-        var occurrenceCache = new Dictionary<WorkflowModel, Dictionary<string, StepModel>>();
         var proofCache = new Dictionary<OntologyActionContract, (bool Success, ProvenContract? Proof, string? Failure)>();
+        var safeWorkflows = workflows.IsDefault ? ImmutableArray<WorkflowProofModel>.Empty : workflows;
 
-        ReportEmissionIdentityCollisions(context, catalog, workflows);
-        ReportForkFrameConflicts(context, catalog, workflows);
-        var workflowGroups = workflows
-            .OrderBy(model => model.WorkflowName, StringComparer.Ordinal)
-            .GroupBy(model => model.WorkflowName, StringComparer.Ordinal)
+        ReportForkFrameConflicts(context, catalog, safeWorkflows);
+
+        var workflowGroups = safeWorkflows
+            .OrderBy(static model => model.WorkflowName, StringComparer.Ordinal)
+            .GroupBy(static model => model.WorkflowName, StringComparer.Ordinal)
             .ToDictionary(
-                group => group.Key,
-                group => group.ToImmutableArray(),
+                static group => group.Key,
+                static group => group.ToImmutableArray(),
                 StringComparer.Ordinal);
+
         var typedCompensationBoundaryFailures = ReportTypedCompensationBindingBoundaries(
             context,
             catalog,
             workflowGroups,
-            occurrenceCache,
             proofCache);
+
         var boundRollbackClaims = catalog.Actions
-            .Where(action => action.HasWorkflowBinding
+            .Where(static action => action.HasWorkflowBinding
                 && action.BoundWorkflowName is not null
                 && action.CompensatingActionName is not null)
-            .Select(action => action.BoundWorkflowName!)
+            .Select(static action => action.BoundWorkflowName!)
             .ToImmutableHashSet(StringComparer.Ordinal);
+
         var compensationProofResults = new Dictionary<string, bool>(StringComparer.Ordinal);
-        var cycleReasons = FindRecursiveBindings(catalog, workflowGroups, occurrenceCache, context.CancellationToken);
+        var cycleReasons = FindRecursiveBindings(catalog, workflowGroups, context.CancellationToken);
 
         foreach (var boundAction in catalog.Actions
-            .Where(action => action.HasWorkflowBinding)
-            .OrderBy(action => action.Identity.DomainName, StringComparer.Ordinal)
-            .ThenBy(action => action.Identity.ObjectTypeName, StringComparer.Ordinal)
-            .ThenBy(action => action.Identity.ActionName, StringComparer.Ordinal))
+            .Where(static action => action.HasWorkflowBinding)
+            .OrderBy(static action => action.Identity.DomainName, StringComparer.Ordinal)
+            .ThenBy(static action => action.Identity.ObjectTypeName, StringComparer.Ordinal)
+            .ThenBy(static action => action.Identity.ActionName, StringComparer.Ordinal))
         {
             context.CancellationToken.ThrowIfCancellationRequested();
             if (boundAction.BoundWorkflowName is null)
@@ -344,7 +280,7 @@ internal static class WorkflowBindingProofAnalyzer
 
             var matches = workflowGroups.TryGetValue(workflowName, out var named)
                 ? named
-                : ImmutableArray<WorkflowModel>.Empty;
+                : ImmutableArray<WorkflowProofModel>.Empty;
             if (matches.Length != 1)
             {
                 if (imported.Identities.Contains(boundAction.Identity))
@@ -375,7 +311,6 @@ internal static class WorkflowBindingProofAnalyzer
                 matches[0],
                 boundRollbackClaims.Contains(workflowName),
                 compensationProofResults,
-                occurrenceCache,
                 proofCache);
         }
     }
@@ -436,19 +371,6 @@ internal static class WorkflowBindingProofAnalyzer
         return false;
     }
 
-    private static Dictionary<string, StepModel> GetOccurrenceMap(
-        WorkflowModel workflow,
-        Dictionary<WorkflowModel, Dictionary<string, StepModel>> cache)
-    {
-        if (!cache.TryGetValue(workflow, out var map))
-        {
-            map = BuildOccurrenceMap(workflow);
-            cache.Add(workflow, map);
-        }
-
-        return map;
-    }
-
     private static bool TryProveContractMemoized(
         OntologyActionContract action,
         Dictionary<OntologyActionContract, (bool Success, ProvenContract? Proof, string? Failure)> cache,
@@ -468,51 +390,6 @@ internal static class WorkflowBindingProofAnalyzer
         return success;
     }
 
-    /// <summary>
-    /// The contracts, lattices and identities read from referenced assemblies' proof
-    /// catalogs (#204).
-    /// </summary>
-    private readonly struct ImportedCatalogs
-    {
-        internal ImportedCatalogs(
-            ImmutableArray<OntologyActionContract> actions,
-            ImmutableArray<OntologyAuthorityLattice> lattices,
-            ImmutableHashSet<ActionIdentity> identities)
-        {
-            Actions = actions;
-            Lattices = lattices;
-            Identities = identities;
-        }
-
-        internal ImmutableArray<OntologyActionContract> Actions { get; }
-
-        internal ImmutableArray<OntologyAuthorityLattice> Lattices { get; }
-
-        internal ImmutableHashSet<ActionIdentity> Identities { get; }
-
-        internal static ImportedCatalogs Empty { get; } = new(
-            ImmutableArray<OntologyActionContract>.Empty,
-            ImmutableArray<OntologyAuthorityLattice>.Empty,
-            ImmutableHashSet<ActionIdentity>.Empty);
-    }
-
-    /// <summary>
-    /// Reads every referenced assembly's proof catalog and merges it, refusing rather
-    /// than skipping anything it cannot trust (#204).
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// An unreadable catalog produces the unreadable-catalog diagnostic and contributes nothing. It does NOT
-    /// abandon the other catalogs: each is an independent claim, and one bad
-    /// reference should not hide a duplicate identity between two good ones.
-    /// </para>
-    /// <para>
-    /// A duplicate identity — between two catalogs, or between a catalog and this
-    /// compilation — produces the duplicate-identity diagnostic and the duplicate is dropped. There is no
-    /// tie-break to apply: preferring either side would make the proved contract
-    /// depend on reference order.
-    /// </para>
-    /// </remarks>
     private static ImportedCatalogs ImportReferencedCatalogs(
         SourceProductionContext context,
         string? localAssemblyName,
@@ -590,18 +467,22 @@ internal static class WorkflowBindingProofAnalyzer
     private static ImmutableHashSet<string> ReportTypedCompensationBindingBoundaries(
         SourceProductionContext context,
         OntologyActionCatalog catalog,
-        IReadOnlyDictionary<string, ImmutableArray<WorkflowModel>> workflowGroups,
-        Dictionary<WorkflowModel, Dictionary<string, StepModel>> occurrenceCache,
+        IReadOnlyDictionary<string, ImmutableArray<WorkflowProofModel>> workflowGroups,
         Dictionary<OntologyActionContract, (bool Success, ProvenContract? Proof, string? Failure)> proofCache)
     {
         var failures = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
-        foreach (var workflowGroup in workflowGroups.OrderBy(item => item.Key, StringComparer.Ordinal))
+        foreach (var workflowGroup in workflowGroups.OrderBy(static item => item.Key, StringComparer.Ordinal))
         {
             context.CancellationToken.ThrowIfCancellationRequested();
+            if (catalog.Actions.IsEmpty && workflowGroup.Value.All(static wf => wf.IsImportedPortableJson))
+            {
+                continue;
+            }
+
             var typedOccurrences = workflowGroup.Value
-                .SelectMany(workflow => GetOccurrenceMap(workflow, occurrenceCache))
-                .Where(item => DeclaresTypedOrDynamicCompensation(item.Value))
-                .OrderBy(item => item.Key, StringComparer.Ordinal)
+                .SelectMany(static workflow => workflow.Nodes.AsImmutableArray())
+                .Where(DeclaresTypedOrDynamicCompensation)
+                .OrderBy(static node => node.Key, StringComparer.Ordinal)
                 .ToImmutableArray();
             if (typedOccurrences.IsEmpty)
             {
@@ -610,29 +491,23 @@ internal static class WorkflowBindingProofAnalyzer
 
             var boundMatches = catalog.Actions
                 .Where(action => action.HasWorkflowBinding
-                    && string.Equals(
-                        action.BoundWorkflowName,
-                        workflowGroup.Key,
-                        StringComparison.Ordinal))
-                .OrderBy(action => action.Identity.DomainName, StringComparer.Ordinal)
-                .ThenBy(action => action.Identity.ObjectTypeName, StringComparer.Ordinal)
-                .ThenBy(action => action.Identity.ActionName, StringComparer.Ordinal)
-                .ThenBy(action => action.Location.SourceSpan.Start)
+                    && string.Equals(action.BoundWorkflowName, workflowGroup.Key, StringComparison.Ordinal))
+                .OrderBy(static action => action.Identity.DomainName, StringComparer.Ordinal)
+                .ThenBy(static action => action.Identity.ObjectTypeName, StringComparer.Ordinal)
+                .ThenBy(static action => action.Identity.ActionName, StringComparer.Ordinal)
+                .ThenBy(static action => action.Location.SourceSpan.Start)
                 .ToImmutableArray();
 
             var closureFailures = workflowGroup.Value
-                .SelectMany(static workflow => workflow.TopologyClosureFailures)
+                .SelectMany(static workflow => workflow.ClosureFailures.AsImmutableArray())
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(static failure => failure, StringComparer.Ordinal)
                 .ToImmutableArray();
+
             string? reason = !closureFailures.IsEmpty
-                ? "the authored workflow topology is not statically closed: "
-                    + string.Join("; ", closureFailures)
-                : workflowGroup.Value.Any(static workflow => workflow.IsEventSourced)
-                    ? "typed derived compensation is not supported for EventSourced persistence: "
-                    + "the generated rollback event cannot guarantee that a consumer-defined "
-                    + "ApplyEvent fold applies UpdatedState during live handling and Marten replay"
-                    : null;
+                ? "the authored workflow topology is not statically closed: " + string.Join("; ", closureFailures)
+                : null;
+
             if (reason is null && boundMatches.IsEmpty)
             {
                 reason = "typed compensation requires at least one closed BoundToWorkflow action, but no declaration binds this workflow";
@@ -641,30 +516,23 @@ internal static class WorkflowBindingProofAnalyzer
             {
                 foreach (var boundMatch in boundMatches)
                 {
-                    if (TryProveContractMemoized(
-                        boundMatch,
-                        proofCache,
-                        context.CancellationToken,
-                        out _,
-                        out var proofFailure))
+                    if (!TryProveContractMemoized(boundMatch, proofCache, context.CancellationToken, out _, out var proofFailure))
                     {
-                        continue;
+                        reason = $"BoundToWorkflow action '{boundMatch.Identity}' is not a closed, provable contract: "
+                            + (proofFailure ?? "unknown proof failure");
+                        break;
                     }
-
-                    reason = $"BoundToWorkflow action '{boundMatch.Identity}' is not a closed, provable contract: "
-                        + (proofFailure ?? "unknown proof failure");
-                    break;
                 }
 
                 var subjects = boundMatches
-                    .Select(match => Subject(match.Identity))
+                    .Select(static match => Subject(match.Identity))
                     .Distinct(StringComparer.Ordinal)
-                    .OrderBy(subject => subject, StringComparer.Ordinal)
+                    .OrderBy(static subject => subject, StringComparer.Ordinal)
                     .ToImmutableArray();
                 if (reason is null && subjects.Length != 1)
                 {
                     reason = "BoundToWorkflow actions do not share one ontology subject: "
-                        + string.Join(", ", subjects.Select(subject => $"'{subject}'"));
+                        + string.Join(", ", subjects.Select(static subject => $"'{subject}'"));
                 }
             }
 
@@ -678,7 +546,7 @@ internal static class WorkflowBindingProofAnalyzer
             ReportNonCompensableScope(
                 context,
                 workflow,
-                boundMatches.IsEmpty ? Location.None : boundMatches[0].Location,
+                boundMatches.IsEmpty ? workflow.Location.ToLocation() : boundMatches[0].Location,
                 "workflow:" + workflow.WorkflowName,
                 typedOccurrences[0].Key,
                 reason);
@@ -687,79 +555,36 @@ internal static class WorkflowBindingProofAnalyzer
         return failures.ToImmutable();
     }
 
-    // The binding lookup below reports the more specific ambiguity diagnostic.
-    private static void ReportEmissionIdentityCollisions(
-        SourceProductionContext context,
-        OntologyActionCatalog catalog,
-        ImmutableArray<WorkflowModel> workflows)
-    {
-        foreach (var collision in workflows
-            .GroupBy(workflow => workflow.PascalName, StringComparer.Ordinal)
-            .Where(group => group.Skip(1).Any())
-            .OrderBy(group => group.Key, StringComparer.Ordinal))
-        {
-            context.CancellationToken.ThrowIfCancellationRequested();
-            var names = collision.Select(workflow => workflow.WorkflowName)
-                .Distinct(StringComparer.Ordinal)
-                .OrderBy(name => name, StringComparer.Ordinal)
-                .ToImmutableArray();
-            var exactBoundDuplicate = names.Length == 1
-                && catalog.Actions.Any(action => action.HasWorkflowBinding
-                    && string.Equals(
-                        action.BoundWorkflowName,
-                        names[0],
-                        StringComparison.Ordinal));
-            if (exactBoundDuplicate)
-            {
-                continue;
-            }
-
-            context.ReportDiagnostic(Diagnostic.Create(
-                WorkflowDiagnostics.WorkflowEmissionIdentityCollision,
-                Location.None,
-                string.Join(", ", names.Select(name => $"'{name}'")),
-                collision.Key));
-        }
-    }
-
     private static Dictionary<OntologyActionContract, string> FindRecursiveBindings(
         OntologyActionCatalog catalog,
-        IReadOnlyDictionary<string, ImmutableArray<WorkflowModel>> workflowGroups,
-        Dictionary<WorkflowModel, Dictionary<string, StepModel>> occurrenceCache,
+        IReadOnlyDictionary<string, ImmutableArray<WorkflowProofModel>> workflowGroups,
         CancellationToken cancellationToken)
     {
         var boundActions = catalog.Actions
-            .Where(action => action.HasWorkflowBinding && action.BoundWorkflowName is not null)
+            .Where(static action => action.HasWorkflowBinding && action.BoundWorkflowName is not null)
             .ToImmutableArray();
         var dependencies = new Dictionary<OntologyActionContract, ImmutableArray<OntologyActionContract>>();
         foreach (var action in boundActions)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!workflowGroups.TryGetValue(action.BoundWorkflowName!, out var workflows)
-                || workflows.Length != 1)
+            if (!workflowGroups.TryGetValue(action.BoundWorkflowName!, out var workflows) || workflows.Length != 1)
             {
                 dependencies.Add(action, ImmutableArray<OntologyActionContract>.Empty);
                 continue;
             }
 
-            var occurrenceMap = GetOccurrenceMap(workflows[0], occurrenceCache);
-            var targets = occurrenceMap.Values
-                .Where(step => step.ActionResolution == WorkflowActionReferenceResolution.Resolved)
-                .Select(step => step.Action)
-                .Where(reference => reference is not null)
-                .Select(reference => new ActionIdentity(
-                    reference!.DomainName,
-                    reference.ObjectTypeName,
-                    reference.ActionName))
-                .Select(identity => catalog.Resolve(identity))
-                .Where(matches => matches.Length == 1)
-                .Select(matches => matches[0])
-                .Where(candidate => candidate.HasWorkflowBinding)
+            var targets = workflows[0].Nodes.AsImmutableArray()
+                .Where(static node => node.ActionResolution == WorkflowActionReferenceResolution.Resolved && node.Action is not null)
+                .Select(static node => new ActionIdentity(node.Action!.DomainName, node.Action.ObjectTypeName, node.Action.ActionName))
+                .Select(catalog.Resolve)
+                .Where(static matches => matches.Length == 1)
+                .Select(static matches => matches[0])
+                .Where(static candidate => candidate.HasWorkflowBinding)
                 .Distinct()
-                .OrderBy(candidate => candidate.Identity.DomainName, StringComparer.Ordinal)
-                .ThenBy(candidate => candidate.Identity.ObjectTypeName, StringComparer.Ordinal)
-                .ThenBy(candidate => candidate.Identity.ActionName, StringComparer.Ordinal)
-                .ThenBy(candidate => candidate.Location.SourceSpan.Start)
+                .OrderBy(static candidate => candidate.Identity.DomainName, StringComparer.Ordinal)
+                .ThenBy(static candidate => candidate.Identity.ObjectTypeName, StringComparer.Ordinal)
+                .ThenBy(static candidate => candidate.Identity.ActionName, StringComparer.Ordinal)
+                .ThenBy(static candidate => candidate.Location.SourceSpan.Start)
                 .ToImmutableArray();
             dependencies.Add(action, targets);
         }
@@ -773,7 +598,7 @@ internal static class WorkflowBindingProofAnalyzer
                 result.Add(
                     start,
                     "recursive workflow binding cycle: "
-                        + string.Join(" -> ", cycle.Select(action => action.Identity.ToString())));
+                        + string.Join(" -> ", cycle.Select(static action => action.Identity.ToString())));
             }
         }
 
@@ -809,13 +634,7 @@ internal static class WorkflowBindingProofAnalyzer
             }
 
             path.Add(next);
-            if (TryFindBindingCycle(
-                    start,
-                    next,
-                    dependencies,
-                    path,
-                    cancellationToken,
-                    out cycle))
+            if (TryFindBindingCycle(start, next, dependencies, path, cancellationToken, out cycle))
             {
                 return true;
             }
@@ -831,21 +650,20 @@ internal static class WorkflowBindingProofAnalyzer
         SourceProductionContext context,
         OntologyActionCatalog catalog,
         OntologyActionContract boundAction,
-        WorkflowModel workflow,
+        WorkflowProofModel workflow,
         bool hasBoundRollbackClaim,
         IDictionary<string, bool> compensationProofResults,
-        Dictionary<WorkflowModel, Dictionary<string, StepModel>> occurrenceCache,
         Dictionary<OntologyActionContract, (bool Success, ProvenContract? Proof, string? Failure)> proofCache)
     {
         var cancellationToken = context.CancellationToken;
-        if (!workflow.TopologyClosureFailures.IsDefaultOrEmpty)
+        if (!workflow.ClosureFailures.IsEmpty)
         {
             ReportUnprovable(
                 context,
                 workflow,
                 boundAction,
                 "the authored workflow topology is not statically closed: "
-                    + string.Join("; ", workflow.TopologyClosureFailures));
+                    + string.Join("; ", workflow.ClosureFailures.AsImmutableArray()));
             return;
         }
 
@@ -855,59 +673,29 @@ internal static class WorkflowBindingProofAnalyzer
             return;
         }
 
-        var occurrenceModels = GetOccurrenceMap(workflow, occurrenceCache);
+        var nodes = workflow.Nodes.AsImmutableArray();
+        var nodesByKey = nodes.ToDictionary(static n => n.Key, StringComparer.Ordinal);
         var resolved = new Dictionary<string, ProvenOccurrence>(StringComparer.Ordinal);
         var hasReferenceFailure = false;
-        foreach (var phaseName in workflow.StepNames.Distinct(StringComparer.Ordinal))
+
+        foreach (var node in nodes.Where(static n => n.IsActionOccurrence).OrderBy(static n => n.Key, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!occurrenceModels.TryGetValue(phaseName, out var step))
+            if (node.ActionResolution == WorkflowActionReferenceResolution.Missing)
             {
-                ReportInvalidReference(
-                    context,
-                    workflow,
-                    boundAction,
-                    phaseName,
-                    "no executable StepModel occurrence");
+                ReportInvalidReference(context, workflow, boundAction, node.Key, "no action reference");
                 hasReferenceFailure = true;
                 continue;
             }
 
-            if (step.ActionResolution == WorkflowActionReferenceResolution.Missing)
+            if (node.ActionResolution == WorkflowActionReferenceResolution.DynamicOrInvalid || node.Action is null)
             {
-                ReportInvalidReference(context, workflow, boundAction, phaseName, "no action reference");
+                ReportInvalidReference(context, workflow, boundAction, node.Key, "a dynamic or invalid action reference");
                 hasReferenceFailure = true;
                 continue;
             }
 
-            if (step.ActionResolution == WorkflowActionReferenceResolution.DynamicOrInvalid)
-            {
-                ReportInvalidReference(
-                    context,
-                    workflow,
-                    boundAction,
-                    phaseName,
-                    "a dynamic or invalid action reference");
-                hasReferenceFailure = true;
-                continue;
-            }
-
-            if (step.Action is null)
-            {
-                ReportInvalidReference(
-                    context,
-                    workflow,
-                    boundAction,
-                    phaseName,
-                    "a resolved marker without a three-part action identity");
-                hasReferenceFailure = true;
-                continue;
-            }
-
-            var identity = new ActionIdentity(
-                step.Action.DomainName,
-                step.Action.ObjectTypeName,
-                step.Action.ActionName);
+            var identity = new ActionIdentity(node.Action.DomainName, node.Action.ObjectTypeName, node.Action.ActionName);
             var actionMatches = catalog.Resolve(identity);
             if (actionMatches.Length != 1)
             {
@@ -915,29 +703,20 @@ internal static class WorkflowBindingProofAnalyzer
                     context,
                     workflow,
                     boundAction,
-                    phaseName,
+                    node.Key,
                     $"action reference '{identity}' resolving to {actionMatches.Length.ToString(CultureInfo.InvariantCulture)} declarations");
                 hasReferenceFailure = true;
                 continue;
             }
 
-            if (!TryProveContractMemoized(
-                actionMatches[0],
-                proofCache,
-                cancellationToken,
-                out var actionProof,
-                out failure))
+            if (!TryProveContractMemoized(actionMatches[0], proofCache, cancellationToken, out var actionProof, out failure))
             {
-                ReportUnprovable(
-                    context,
-                    workflow,
-                    boundAction,
-                    $"step '{phaseName}' action '{identity}' {failure}");
+                ReportUnprovable(context, workflow, boundAction, $"step '{node.Key}' action '{identity}' {failure}");
                 hasReferenceFailure = true;
                 continue;
             }
 
-            resolved.Add(phaseName, new ProvenOccurrence(step, actionMatches[0], actionProof));
+            resolved.Add(node.Key, new ProvenOccurrence(node, actionMatches[0], actionProof));
         }
 
         if (hasReferenceFailure)
@@ -945,44 +724,7 @@ internal static class WorkflowBindingProofAnalyzer
             return;
         }
 
-        var unsupportedForkFailure = workflow.Forks?
-            .SelectMany(fork => fork.Paths.Select(path => (fork, path)))
-            .FirstOrDefault(item => item.path.HasFailureHandler);
-        if (unsupportedForkFailure is { } unsupported
-            && unsupported.path is not null
-            && unsupported.path.HasFailureHandler)
-        {
-            ReportUnprovable(
-                context,
-                workflow,
-                boundAction,
-                $"fork '{unsupported.fork.ForkId}' path {unsupported.path.PathIndex.ToString(CultureInfo.InvariantCulture)} declares OnFailure, but fork-path failure handlers are not emitted by the current runtime lowering");
-            return;
-        }
-
-        var unresolvedBranch = EnumerateBranches(workflow)
-            .FirstOrDefault(branch => branch.HasUnresolvedCases);
-        if (unresolvedBranch is not null)
-        {
-            ReportUnprovable(
-                context,
-                workflow,
-                boundAction,
-                $"branch '{unresolvedBranch.BranchId}' contains a case outside the statically closed branch grammar");
-            return;
-        }
-
-        if (resolved.Count == 0 && workflow.StepNames.Count != 0)
-        {
-            ReportUnprovable(
-                context,
-                workflow,
-                boundAction,
-                "the topology contains no executable StepModel occurrences");
-            return;
-        }
-
-        var subjectMismatch = resolved.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+        var subjectMismatch = resolved.OrderBy(static pair => pair.Key, StringComparer.Ordinal)
             .FirstOrDefault(pair => !SameSubject(pair.Value.Action.Identity, boundAction.Identity));
         if (!string.IsNullOrEmpty(subjectMismatch.Key))
         {
@@ -1012,18 +754,11 @@ internal static class WorkflowBindingProofAnalyzer
             return;
         }
 
-        var graph = PhaseGraph.Build(workflow);
-        if (!ProveEntry(context, workflow, boundAction, boundProof, graph, resolved)
-            || !ProveGraphSeams(context, workflow, boundAction, graph, resolved)
-            || !ProveFailureAndApprovalIngress(
-                context,
-                workflow,
-                boundAction,
-                resolved,
-                cancellationToken)
+        if (!ProveEntry(context, workflow, boundAction, boundProof, nodesByKey, resolved)
+            || !ProveGraphSeams(context, workflow, boundAction, nodesByKey, resolved)
             || !ProveFrame(context, workflow, boundAction, resolved.Values)
             || !ProveAuthority(context, catalog, workflow, boundAction, resolved.Values)
-            || !ProveForkNoninterference(context, workflow, boundAction, resolved))
+            || !ProveForkNoninterference(context, workflow, boundAction, nodesByKey, resolved))
         {
             return;
         }
@@ -1031,39 +766,40 @@ internal static class WorkflowBindingProofAnalyzer
 
     private static bool ProveEntry(
         SourceProductionContext context,
-        WorkflowModel workflow,
+        WorkflowProofModel workflow,
         OntologyActionContract boundAction,
         ProvenContract boundProof,
-        PhaseGraph graph,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
         IReadOnlyDictionary<string, ProvenOccurrence> resolved)
     {
-        foreach (var target in ExpandTransparentTarget(graph.EntryPhaseName, graph, resolved))
+        if (string.IsNullOrEmpty(workflow.EntryNodeKey))
         {
-            var consequent = target == PhaseGraph.CompletedPhase
+            return CheckImplication(
+                context,
+                workflow,
+                boundAction,
+                boundProof.Requirement,
+                boundAction.Guarantee.Formula,
+                "empty workflow entry does not establish the bound guarantee");
+        }
+
+        foreach (var (target, _) in ExpandNormalTargets(workflow.EntryNodeKey!, nodesByKey, resolved))
+        {
+            var consequent = target == CompletedTarget
                 ? boundAction.Guarantee.Formula
                 : resolved.TryGetValue(target, out var entry)
                     ? entry.Proof.Requirement
                     : null;
             if (consequent is null)
             {
-                ReportUnprovable(
-                    context,
-                    workflow,
-                    boundAction,
-                    $"entry topology target '{target}' has no StepModel contract");
+                ReportUnprovable(context, workflow, boundAction, $"entry topology target '{target}' has no action contract");
                 return false;
             }
 
-            var obligation = target == PhaseGraph.CompletedPhase
+            var obligation = target == CompletedTarget
                 ? "empty workflow entry does not establish the bound guarantee"
                 : $"bound requirement does not imply entry step '{target}' requirement";
-            if (!CheckImplication(
-                context,
-                workflow,
-                boundAction,
-                boundProof.Requirement,
-                consequent,
-                obligation))
+            if (!CheckImplication(context, workflow, boundAction, boundProof.Requirement, consequent, obligation))
             {
                 return false;
             }
@@ -1072,177 +808,344 @@ internal static class WorkflowBindingProofAnalyzer
         return true;
     }
 
-    private static bool TryProveContract(
-        OntologyActionContract action,
-        CancellationToken cancellationToken,
-        out ProvenContract proof,
-        out string? failureReason)
+    private static bool ProveGraphSeams(
+        SourceProductionContext context,
+        WorkflowProofModel workflow,
+        OntologyActionContract boundAction,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        failureReason = action.InvalidReason
-            ?? action.Requirement.InvalidReason
-            ?? action.Guarantee.InvalidReason;
-        if (failureReason is not null)
+        var forkTailEdges = ForkTailEdges(workflow);
+        foreach (var source in resolved.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
         {
-            proof = null!;
-            return false;
+            var node = source.Value.Node;
+            foreach (var edge in node.Edges.AsImmutableArray())
+            {
+                if (edge.Kind is EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded)
+                {
+                    if (edge.Target is null)
+                    {
+                        continue;
+                    }
+
+                    foreach (var recoveryTarget in ExpandFailureTargets(edge.Target, nodesByKey, resolved))
+                    {
+                        if (!resolved.TryGetValue(recoveryTarget, out var recovery))
+                        {
+                            continue;
+                        }
+
+                        if (!CheckImplication(
+                            context,
+                            workflow,
+                            boundAction,
+                            source.Value.Proof.FailureGuarantee,
+                            recovery.Proof.Requirement,
+                            $"failure ingress from '{source.Key}' to '{recoveryTarget}' is not composable"))
+                        {
+                            return false;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (edge.Kind == EdgeKind.ReviewRequired)
+                {
+                    continue;
+                }
+
+                if (edge.Target is { } immediateTarget
+                    && forkTailEdges.Contains(source.Key + "\u001f" + immediateTarget))
+                {
+                    continue;
+                }
+
+                var targets = edge.Target is null
+                    ? [(Target: CompletedTarget, ViaApprovalRejection: (string?)null)]
+                    : ExpandNormalTargets(edge.Target, nodesByKey, resolved).ToArray();
+
+                foreach (var (target, viaApprovalRejection) in targets)
+                {
+                    var consequent = target == CompletedTarget
+                        ? boundAction.Guarantee.Formula
+                        : resolved.TryGetValue(target, out var downstream)
+                            ? downstream.Proof.Requirement
+                            : null;
+                    if (consequent is null)
+                    {
+                        ReportUnprovable(
+                            context,
+                            workflow,
+                            boundAction,
+                            $"transition from '{source.Key}' to '{target}' has no downstream action contract");
+                        return false;
+                    }
+
+                    var obligation = target == CompletedTarget
+                        ? $"successful completion after '{source.Key}' does not establish the bound guarantee"
+                        : viaApprovalRejection is not null
+                            ? $"approval '{viaApprovalRejection}' rejection ingress to '{target}' is not composable"
+                            : $"internal seam '{source.Key}' -> '{target}' is not composable";
+
+                    if (!CheckImplication(
+                        context,
+                        workflow,
+                        boundAction,
+                        source.Value.Proof.EffectiveGuarantee,
+                        consequent,
+                        obligation))
+                    {
+                        return false;
+                    }
+                }
+            }
         }
 
-        if (!FiniteDomainSolver.TryValidateResourceDomains(
-                [action.Requirement.Formula, action.Guarantee.Formula],
-                out failureReason,
-                cancellationToken))
+        return ProveForkJoins(context, workflow, boundAction, boundAction.Requirement.Formula, nodesByKey, resolved);
+    }
+
+    private static IEnumerable<(string Target, string? ViaApprovalRejection)> ExpandNormalTargets(
+        string startTarget,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
+    {
+        var pending = new Queue<(string Key, string? RejectionApproval)>();
+        var visited = new HashSet<(string Key, string? RejectionApproval)>();
+        var results = new List<(string Target, string? ViaApprovalRejection)>();
+        pending.Enqueue((startTarget, null));
+
+        while (pending.Count > 0)
         {
-            proof = null!;
-            failureReason ??= "uses inconsistent predicate resource domains";
-            return false;
+            var (current, rejectionApproval) = pending.Dequeue();
+            if (!visited.Add((current, rejectionApproval)))
+            {
+                continue;
+            }
+
+            if (resolved.ContainsKey(current))
+            {
+                results.Add((current, rejectionApproval));
+                continue;
+            }
+
+            if (!nodesByKey.TryGetValue(current, out var node))
+            {
+                continue;
+            }
+
+            if (node.Kind == NodeKind.End)
+            {
+                if (rejectionApproval is null)
+                {
+                    results.Add((CompletedTarget, null));
+                }
+
+                continue;
+            }
+
+            foreach (var edge in node.Edges.AsImmutableArray())
+            {
+                if (edge.Kind is EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded or EdgeKind.ReviewRequired)
+                {
+                    continue;
+                }
+
+                if (node.Kind == NodeKind.Signal && edge.Kind == EdgeKind.TimedOut)
+                {
+                    if (edge.Target is not null)
+                    {
+                        pending.Enqueue((edge.Target, rejectionApproval));
+                    }
+
+                    continue;
+                }
+
+                if (node.Kind == NodeKind.Approval && edge.Kind == EdgeKind.Rejected)
+                {
+                    if (edge.Target is not null)
+                    {
+                        pending.Enqueue((edge.Target, node.Key));
+                    }
+
+                    continue;
+                }
+
+                if (edge.Target is null)
+                {
+                    if (rejectionApproval is null)
+                    {
+                        results.Add((CompletedTarget, null));
+                    }
+                }
+                else
+                {
+                    pending.Enqueue((edge.Target, rejectionApproval));
+                }
+            }
         }
 
-        var opaqueKeys = action.Requirement.OpaqueKeys
-            .Concat(action.Guarantee.OpaqueKeys)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(key => key, StringComparer.Ordinal)
-            .ToImmutableArray();
-        if (!opaqueKeys.IsEmpty)
+        return results
+            .Distinct()
+            .OrderBy(static item => item.Target, StringComparer.Ordinal)
+            .ThenBy(static item => item.ViaApprovalRejection, StringComparer.Ordinal);
+    }
+
+    private static IEnumerable<string> ExpandFailureTargets(
+        string startTarget,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
+    {
+        var pending = new Queue<string>();
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var results = new SortedSet<string>(StringComparer.Ordinal);
+        pending.Enqueue(startTarget);
+
+        while (pending.Count > 0)
         {
-            proof = null!;
-            failureReason = "contains opaque custom predicate(s): "
-                + string.Join(", ", opaqueKeys);
-            return false;
+            var current = pending.Dequeue();
+            if (!visited.Add(current))
+            {
+                continue;
+            }
+
+            if (resolved.ContainsKey(current))
+            {
+                results.Add(current);
+                continue;
+            }
+
+            if (!nodesByKey.TryGetValue(current, out var node) || node.Kind == NodeKind.End)
+            {
+                continue;
+            }
+
+            foreach (var edge in node.Edges.AsImmutableArray())
+            {
+                if (edge.Target is not null
+                    && edge.Kind is not (EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded or EdgeKind.ReviewRequired))
+                {
+                    pending.Enqueue(edge.Target);
+                }
+            }
         }
 
-        var requirementDecision = ActionCompositionAnalyzer.FastIsSatisfiableValidated(
-            action.Requirement.Formula,
-            cancellationToken);
-        if (requirementDecision.Kind != LogicDecisionKind.Satisfiable)
+        return results;
+    }
+
+    private static HashSet<string> ForkTailEdges(WorkflowProofModel workflow)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var fork in workflow.Forks.AsImmutableArray())
         {
-            proof = null!;
-            failureReason = requirementDecision.Kind == LogicDecisionKind.Unsatisfiable
-                ? "has contradictory hard requirements"
-                : requirementDecision.Reason ?? "has invalid hard requirements";
-            return false;
+            foreach (var arm in fork.Arms.AsImmutableArray())
+            {
+                if (arm.TailActionKey is { } tail)
+                {
+                    result.Add(tail + "\u001f" + fork.JoinKey);
+                }
+            }
         }
 
-        var guaranteeDecision = ActionCompositionAnalyzer.FastIsSatisfiableValidated(
-            action.Guarantee.Formula,
-            cancellationToken);
-        if (guaranteeDecision.Kind != LogicDecisionKind.Satisfiable)
+        return result;
+    }
+
+    private static bool ProveForkJoins(
+        SourceProductionContext context,
+        WorkflowProofModel workflow,
+        OntologyActionContract boundAction,
+        LogicFormula entryFormula,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
+    {
+        foreach (var fork in workflow.Forks.AsImmutableArray().OrderBy(static item => item.ForkKey, StringComparer.Ordinal))
         {
-            proof = null!;
-            failureReason = guaranteeDecision.Kind == LogicDecisionKind.Unsatisfiable
-                ? "has contradictory guarantees"
-                : guaranteeDecision.Reason ?? "has invalid guarantees";
-            return false;
+            var arms = fork.Arms.AsImmutableArray();
+            var tailGuarantees = new List<LogicFormula>(arms.Length);
+            foreach (var arm in arms)
+            {
+                if (arm.TailActionKey is null || !resolved.TryGetValue(arm.TailActionKey, out var tail))
+                {
+                    tailGuarantees.Add(entryFormula);
+                }
+                else
+                {
+                    tailGuarantees.Add(tail.Proof.EffectiveGuarantee);
+                }
+            }
+
+            var jointGuarantee = LogicFormula.All(tailGuarantees);
+            if (resolved.TryGetValue(fork.JoinKey, out var joinAction))
+            {
+                if (!CheckImplication(
+                    context,
+                    workflow,
+                    boundAction,
+                    jointGuarantee,
+                    joinAction.Proof.Requirement,
+                    $"parallel join for fork '{fork.ForkKey}' does not establish '{fork.JoinKey}' requirement"))
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            foreach (var (target, _) in ExpandNormalTargets(fork.JoinKey, nodesByKey, resolved))
+            {
+                var consequent = target == CompletedTarget
+                    ? boundAction.Guarantee.Formula
+                    : resolved.TryGetValue(target, out var downstream)
+                        ? downstream.Proof.Requirement
+                        : null;
+                if (consequent is null)
+                {
+                    ReportUnprovable(
+                        context,
+                        workflow,
+                        boundAction,
+                        $"fork '{fork.ForkKey}' join '{fork.JoinKey}' transition to '{target}' has no downstream action contract");
+                    return false;
+                }
+
+                var obligation = target == CompletedTarget
+                    ? $"parallel join for fork '{fork.ForkKey}' does not establish the bound guarantee"
+                    : $"parallel join for fork '{fork.ForkKey}' does not establish '{target}' requirement";
+                if (!CheckImplication(context, workflow, boundAction, jointGuarantee, consequent, obligation))
+                {
+                    return false;
+                }
+            }
         }
 
-        var frame = action.Frame.ToImmutableHashSet(StringComparer.Ordinal);
-        var writtenProofResources = action.Requirement.AtomReads
-            .Concat(action.Guarantee.AtomReads)
-            .Where(pair => pair.Value.Any(frame.Contains))
-            .Select(pair => pair.Key)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(key => key, StringComparer.Ordinal)
-            .ToImmutableArray();
-
-        if (!ActionCompositionAnalyzer.FastTryForgetValidated(
-                action.Guarantee.Formula,
-                writtenProofResources,
-                knownSatisfiable: true,
-                out var realizableGuarantee,
-                out failureReason,
-                cancellationToken))
-        {
-            proof = null!;
-            failureReason ??= "could not project its guarantee through the declared frame";
-            return false;
-        }
-
-        var frameDecision = ActionCompositionAnalyzer.FastImpliesValidated(
-            action.Requirement.Formula,
-            realizableGuarantee,
-            validateDomains: false,
-            cancellationToken);
-        if (frameDecision.Kind != LogicDecisionKind.Unsatisfiable)
-        {
-            proof = null!;
-            failureReason = frameDecision.Kind == LogicDecisionKind.Satisfiable
-                ? "has an unrealizable frame: its guarantee constrains untouched state; counterexample: "
-                    + FormatWitness(frameDecision)
-                : frameDecision.Reason ?? "has a frame that could not be classified";
-            return false;
-        }
-
-        if (!ActionCompositionAnalyzer.FastTryForgetValidated(
-                action.Requirement.Formula,
-                writtenProofResources,
-                knownSatisfiable: true,
-                out var preservedRequirement,
-                out failureReason,
-                cancellationToken))
-        {
-            proof = null!;
-            failureReason ??= "could not project its requirements through the declared frame";
-            return false;
-        }
-
-        var reads = EnumerateStateReads(action)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(resource => resource, StringComparer.Ordinal)
-            .ToImmutableArray();
-        proof = new ProvenContract(
-            action.Requirement.Formula,
-            LogicFormula.All(action.Guarantee.Formula, preservedRequirement),
-            preservedRequirement,
-            action.Frame,
-            reads);
-        failureReason = null;
         return true;
     }
 
-    // Validate every compensation an author explicitly supplied before checking scope
-    // completeness. This keeps the authored-inverse disagreement witness stable even when an
-    // earlier sibling in the same scope is wholly uncompensated.
     private static bool ProveCompensationContracts(
         SourceProductionContext context,
         OntologyActionCatalog catalog,
-        WorkflowModel workflow,
+        WorkflowProofModel workflow,
         OntologyActionContract boundAction,
         IReadOnlyDictionary<string, ProvenOccurrence> occurrences,
         bool hasBoundRollbackClaim,
         CancellationToken cancellationToken)
     {
         var orderedOccurrences = occurrences
-            .OrderBy(item => item.Key, StringComparer.Ordinal)
+            .OrderBy(static item => item.Key, StringComparer.Ordinal)
             .ToImmutableArray();
 
-        foreach (var pair in orderedOccurrences.Where(item => item.Value.Step.Compensation is not null))
+        foreach (var pair in orderedOccurrences.Where(static item => item.Value.Node.Compensation is not null))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var occurrence = pair.Value;
-            var compensation = occurrence.Step.Compensation!;
-
-            if (!compensation.RequiredOnFailure
-                && compensation.InverseActionResolution
-                    is WorkflowActionReferenceResolution.Resolved
-                    or WorkflowActionReferenceResolution.DynamicOrInvalid)
-            {
-                ReportInverseDisagreement(
-                    context,
-                    workflow,
-                    occurrence.Action,
-                    pair.Key,
-                    compensation.InverseIdentity ?? "<unresolved>",
-                    "typed compensation is a mandatory rollback program and cannot set RequiredOnFailure to false");
-                return false;
-            }
+            var compensation = occurrence.Node.Compensation!;
 
             if (compensation.InverseActionResolution != WorkflowActionReferenceResolution.Resolved
                 || compensation.InverseAction is null)
             {
-                var reason = compensation.InverseActionResolution
-                    == WorkflowActionReferenceResolution.Missing
-                        ? "the legacy Compensate<T>() form has no typed inverse identity"
-                        : "the inverse action identity is dynamic or invalid";
+                var reason = compensation.InverseActionResolution == WorkflowActionReferenceResolution.Missing
+                    ? "the compensation declaration has no typed inverse action identity"
+                    : "the inverse action identity is dynamic or invalid";
                 ReportInverseDisagreement(
                     context,
                     workflow,
@@ -1304,81 +1207,17 @@ internal static class WorkflowBindingProofAnalyzer
         }
 
         var hasRollbackClaim = hasBoundRollbackClaim
-            || orderedOccurrences.Any(item => item.Value.Step.Compensation is not null);
+            || orderedOccurrences.Any(static item => item.Value.Node.Compensation is not null);
         if (!hasRollbackClaim)
         {
             return true;
-        }
-
-        var topology = CompensationTopology.Build(workflow);
-        var hasTypedProgram = orderedOccurrences.Any(item =>
-            item.Value.Step.Compensation is not null);
-        if (hasTypedProgram && !topology.IsClosed)
-        {
-            var issue = topology.Issues
-                .OrderBy(value => value, StringComparer.Ordinal)
-                .FirstOrDefault() ?? "unknown compensation topology ambiguity";
-            var phaseName = orderedOccurrences
-                .First(item => item.Value.Step.Compensation is not null)
-                .Key;
-            ReportNonCompensableScope(
-                context,
-                workflow,
-                boundAction.Location,
-                "workflow:" + workflow.WorkflowName,
-                phaseName,
-                "the typed compensation topology is not closed: " + issue);
-            return false;
-        }
-
-        if (hasTypedProgram)
-        {
-            var journaledPhases = topology.Occurrences
-                .Select(static occurrence => occurrence.PhaseName)
-                .ToImmutableHashSet(StringComparer.Ordinal);
-            var unjournaledOccurrence = orderedOccurrences
-                .FirstOrDefault(item => !journaledPhases.Contains(item.Key));
-            if (!string.IsNullOrEmpty(unjournaledOccurrence.Key))
-            {
-                ReportNonCompensableScope(
-                    context,
-                    workflow,
-                    boundAction.Location,
-                    "workflow:" + workflow.WorkflowName,
-                    unjournaledOccurrence.Key,
-                    "the executable action occurrence is outside the closed compensation topology; "
-                    + "its failure metadata cannot identify a journal or rollback scope");
-                return false;
-            }
-
-            foreach (var approval in EnumerateApprovals(workflow.ApprovalPoints)
-                .Where(static candidate => !candidate.HasRejection || !candidate.HasEscalation)
-                .OrderBy(static candidate => candidate.ApprovalPointName, StringComparer.Ordinal)
-                .ThenBy(static candidate => candidate.PrecedingStepName, StringComparer.Ordinal))
-            {
-                var reason = FindTerminalApprovalAnchorFailure(topology, approval);
-                if (reason is null)
-                {
-                    continue;
-                }
-
-                ReportNonCompensableScope(
-                    context,
-                    workflow,
-                    boundAction.Location,
-                    "workflow:" + workflow.WorkflowName,
-                    approval.PhaseName,
-                    reason);
-                return false;
-            }
         }
 
         foreach (var pair in orderedOccurrences)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var occurrence = pair.Value;
-            if (occurrence.Action.Frame.Length == 0
-                || occurrence.Step.Compensation is not null)
+            if (occurrence.Action.Frame.Length == 0 || occurrence.Node.Compensation is not null)
             {
                 continue;
             }
@@ -1387,7 +1226,7 @@ internal static class WorkflowBindingProofAnalyzer
                 context,
                 workflow,
                 boundAction.Location,
-                CompensationScopeFor(topology, workflow, pair.Key),
+                "workflow:" + workflow.WorkflowName,
                 pair.Key,
                 "no compensation step or inverse action is declared");
             return false;
@@ -1396,46 +1235,130 @@ internal static class WorkflowBindingProofAnalyzer
         return true;
     }
 
-    internal static string? FindTerminalApprovalAnchorFailure(
-        CompensationTopology topology,
-        ApprovalModel approval)
+    private static bool TryProveContract(
+        OntologyActionContract action,
+        CancellationToken cancellationToken,
+        out ProvenContract proof,
+        out string? failureReason)
     {
-        var anchors = topology.Occurrences
-            .Where(occurrence => string.Equals(
-                occurrence.PhaseName,
-                approval.PrecedingStepName,
-                StringComparison.Ordinal))
+        cancellationToken.ThrowIfCancellationRequested();
+        failureReason = action.InvalidReason
+            ?? action.Requirement.InvalidReason
+            ?? action.Guarantee.InvalidReason;
+        if (failureReason is not null)
+        {
+            proof = null!;
+            return false;
+        }
+
+        if (!FiniteDomainSolver.TryValidateResourceDomains(
+                [action.Requirement.Formula, action.Guarantee.Formula],
+                out failureReason,
+                cancellationToken))
+        {
+            proof = null!;
+            failureReason ??= "uses inconsistent predicate resource domains";
+            return false;
+        }
+
+        var opaqueKeys = action.Requirement.OpaqueKeys
+            .Concat(action.Guarantee.OpaqueKeys)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static key => key, StringComparer.Ordinal)
             .ToImmutableArray();
-        if (anchors.Length != 1)
+        if (!opaqueKeys.IsEmpty)
         {
-            return "terminal approval failure cannot select one compensation anchor: "
-                + $"preceding phase '{approval.PrecedingStepName}' maps to "
-                + $"{anchors.Length.ToString(CultureInfo.InvariantCulture)} compiled occurrences";
+            proof = null!;
+            failureReason = "contains opaque custom predicate(s): " + string.Join(", ", opaqueKeys);
+            return false;
         }
 
-        return anchors[0].Scope.Kind == CompensationScopeKind.Fork
-            ? "terminal approval failure is anchored inside a fork scope, but approval "
-                + "resume messages carry neither the fork occurrence identity nor an "
-                + "authoritative per-lane phase"
-            : null;
-    }
-
-    private static IEnumerable<ApprovalModel> EnumerateApprovals(
-        IEnumerable<ApprovalModel>? approvals)
-    {
-        if (approvals is null)
+        var requirementDecision = ActionCompositionAnalyzer.FastIsSatisfiableValidated(
+            action.Requirement.Formula,
+            cancellationToken);
+        if (requirementDecision.Kind != LogicDecisionKind.Satisfiable)
         {
-            yield break;
+            proof = null!;
+            failureReason = requirementDecision.Kind == LogicDecisionKind.Unsatisfiable
+                ? "has contradictory hard requirements"
+                : requirementDecision.Reason ?? "has invalid hard requirements";
+            return false;
         }
 
-        foreach (var approval in approvals)
+        var guaranteeDecision = ActionCompositionAnalyzer.FastIsSatisfiableValidated(
+            action.Guarantee.Formula,
+            cancellationToken);
+        if (guaranteeDecision.Kind != LogicDecisionKind.Satisfiable)
         {
-            yield return approval;
-            foreach (var nested in EnumerateApprovals(approval.NestedEscalationApprovals))
-            {
-                yield return nested;
-            }
+            proof = null!;
+            failureReason = guaranteeDecision.Kind == LogicDecisionKind.Unsatisfiable
+                ? "has contradictory guarantees"
+                : guaranteeDecision.Reason ?? "has invalid guarantees";
+            return false;
         }
+
+        var frame = action.Frame.ToImmutableHashSet(StringComparer.Ordinal);
+        var writtenProofResources = action.Requirement.AtomReads
+            .Concat(action.Guarantee.AtomReads)
+            .Where(pair => pair.Value.Any(frame.Contains))
+            .Select(static pair => pair.Key)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static key => key, StringComparer.Ordinal)
+            .ToImmutableArray();
+
+        if (!ActionCompositionAnalyzer.FastTryForgetValidated(
+                action.Guarantee.Formula,
+                writtenProofResources,
+                knownSatisfiable: true,
+                out var realizableGuarantee,
+                out failureReason,
+                cancellationToken))
+        {
+            proof = null!;
+            failureReason ??= "could not project its guarantee through the declared frame";
+            return false;
+        }
+
+        var frameDecision = ActionCompositionAnalyzer.FastImpliesValidated(
+            action.Requirement.Formula,
+            realizableGuarantee,
+            validateDomains: false,
+            cancellationToken);
+        if (frameDecision.Kind != LogicDecisionKind.Unsatisfiable)
+        {
+            proof = null!;
+            failureReason = frameDecision.Kind == LogicDecisionKind.Satisfiable
+                ? "has an unrealizable frame: its guarantee constrains untouched state; counterexample: "
+                    + FormatWitness(frameDecision)
+                : frameDecision.Reason ?? "has a frame that could not be classified";
+            return false;
+        }
+
+        if (!ActionCompositionAnalyzer.FastTryForgetValidated(
+                action.Requirement.Formula,
+                writtenProofResources,
+                knownSatisfiable: true,
+                out var preservedRequirement,
+                out failureReason,
+                cancellationToken))
+        {
+            proof = null!;
+            failureReason ??= "could not project its requirements through the declared frame";
+            return false;
+        }
+
+        var reads = EnumerateStateReads(action)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(static resource => resource, StringComparer.Ordinal)
+            .ToImmutableArray();
+        proof = new ProvenContract(
+            action.Requirement.Formula,
+            LogicFormula.All(action.Guarantee.Formula, preservedRequirement),
+            preservedRequirement,
+            action.Frame,
+            reads);
+        failureReason = null;
+        return true;
     }
 
     private static string? FindInverseDisagreement(
@@ -1452,16 +1375,12 @@ internal static class WorkflowBindingProofAnalyzer
         }
 
         if (forward.CompensatingActionName is not null
-            && !string.Equals(
-                forward.CompensatingActionName,
-                inverse.Identity.ActionName,
-                StringComparison.Ordinal))
+            && !string.Equals(forward.CompensatingActionName, inverse.Identity.ActionName, StringComparison.Ordinal))
         {
             return $"the forward contract names '{forward.CompensatingActionName}' as its compensating action";
         }
 
-        if (!forward.Frame.ToImmutableHashSet(StringComparer.Ordinal)
-            .SetEquals(inverse.Frame))
+        if (!forward.Frame.ToImmutableHashSet(StringComparer.Ordinal).SetEquals(inverse.Frame))
         {
             return "the inverse frame differs from the forward frame";
         }
@@ -1508,20 +1427,12 @@ internal static class WorkflowBindingProofAnalyzer
         }
 
         var lattice = lattices[0];
-        if (!lattice.TryJoinAtMost(
-                [forward.RequiredAuthority],
-                inverse.RequiredAuthority,
-                out var forwardAtMostInverse,
-                out var failureReason))
+        if (!lattice.TryJoinAtMost([forward.RequiredAuthority], inverse.RequiredAuthority, out var forwardAtMostInverse, out var failureReason))
         {
             return failureReason ?? "forward-to-inverse authority equivalence could not be resolved";
         }
 
-        if (!lattice.TryJoinAtMost(
-                [inverse.RequiredAuthority],
-                forward.RequiredAuthority,
-                out var inverseAtMostForward,
-                out failureReason))
+        if (!lattice.TryJoinAtMost([inverse.RequiredAuthority], forward.RequiredAuthority, out var inverseAtMostForward, out failureReason))
         {
             return failureReason ?? "inverse-to-forward authority equivalence could not be resolved";
         }
@@ -1529,24 +1440,6 @@ internal static class WorkflowBindingProofAnalyzer
         return forwardAtMostInverse && inverseAtMostForward
             ? null
             : $"required authority differs semantically (forward={forward.RequiredAuthority ?? "<none>"}, inverse={inverse.RequiredAuthority ?? "<none>"})";
-    }
-
-    private static string CompensationScopeFor(
-        CompensationTopology topology,
-        WorkflowModel workflow,
-        string phaseName)
-    {
-        var scopes = topology.Occurrences
-            .Where(occurrence => string.Equals(
-                occurrence.PhaseName,
-                phaseName,
-                StringComparison.Ordinal))
-            .Select(occurrence => occurrence.Scope)
-            .Distinct()
-            .ToImmutableArray();
-        return scopes.Length == 1 && scopes[0].Kind != CompensationScopeKind.Root
-            ? scopes[0].TemplateKey
-            : "workflow:" + workflow.WorkflowName;
     }
 
     private static string? FindFormulaInequivalence(
@@ -1575,397 +1468,18 @@ internal static class WorkflowBindingProofAnalyzer
         return null;
     }
 
-    private static void ReportInverseDisagreement(
-        SourceProductionContext context,
-        WorkflowModel workflow,
-        OntologyActionContract forward,
-        string phaseName,
-        string inverseIdentity,
-        string reason) => context.ReportDiagnostic(Diagnostic.Create(
-            WorkflowDiagnostics.AuthoredInverseDisagrees,
-            forward.Location,
-            phaseName,
-            workflow.WorkflowName,
-            inverseIdentity,
-            forward.Identity.ToString(),
-            reason));
-
-    private static void ReportNonCompensableScope(
-        SourceProductionContext context,
-        WorkflowModel workflow,
-        Location location,
-        string scopeName,
-        string phaseName,
-        string reason) => context.ReportDiagnostic(Diagnostic.Create(
-            WorkflowDiagnostics.CompensationScopeNotDerivable,
-            location,
-            workflow.WorkflowName,
-            scopeName,
-            phaseName,
-            reason));
-
-    private static Dictionary<string, StepModel> BuildOccurrenceMap(WorkflowModel workflow)
-    {
-        var phaseNames = workflow.StepNames.ToImmutableHashSet(StringComparer.Ordinal);
-        var occurrences = new List<StepModel>();
-
-        void Add(IEnumerable<StepModel>? steps)
-        {
-            if (steps is null)
-            {
-                return;
-            }
-
-            foreach (var step in steps)
-            {
-                if (phaseNames.Contains(step.PhaseName))
-                {
-                    occurrences.Add(step);
-                }
-
-                Add(step.Confidence?.OnLowConfidenceHandlerChain?.Steps);
-            }
-        }
-
-        void AddApprovals(IEnumerable<ApprovalModel>? approvals)
-        {
-            if (approvals is null)
-            {
-                return;
-            }
-
-            foreach (var approval in approvals)
-            {
-                Add(approval.RejectionSteps);
-                Add(approval.EscalationSteps);
-                AddApprovals(approval.NestedEscalationApprovals);
-            }
-        }
-
-        Add(workflow.Steps);
-        if (workflow.Loops is not null)
-        {
-            foreach (var loop in workflow.Loops)
-            {
-                Add(loop.BodySteps);
-            }
-        }
-
-        if (workflow.Forks is not null)
-        {
-            foreach (var path in workflow.Forks.SelectMany(fork => fork.Paths))
-            {
-                Add(path.Steps);
-            }
-        }
-
-        if (workflow.FailureHandlers is not null)
-        {
-            foreach (var handler in workflow.FailureHandlers)
-            {
-                Add(handler.Steps);
-            }
-        }
-
-        AddApprovals(workflow.ApprovalPoints);
-
-        var result = new Dictionary<string, StepModel>(StringComparer.Ordinal);
-        foreach (var group in occurrences.GroupBy(step => step.PhaseName, StringComparer.Ordinal))
-        {
-            var first = group.First();
-            var hasConflictingIdentity = group.Skip(1).Any(step =>
-                step.ActionResolution != first.ActionResolution
-                || !Equals(step.Action, first.Action));
-            result.Add(
-                group.Key,
-                hasConflictingIdentity
-                    ? first with
-                    {
-                        Action = null,
-                        ActionResolution = WorkflowActionReferenceResolution.DynamicOrInvalid,
-                    }
-                    : first);
-        }
-
-        return result;
-    }
-
-    private static IEnumerable<string> ExpandTransparentTarget(
-        string target,
-        PhaseGraph graph,
-        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
-    {
-        var pending = new Queue<string>();
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        var terminals = new SortedSet<string>(StringComparer.Ordinal);
-        pending.Enqueue(target);
-
-        while (pending.Count != 0)
-        {
-            var current = pending.Dequeue();
-            if (!visited.Add(current))
-            {
-                continue;
-            }
-
-            if (current == PhaseGraph.CompletedPhase
-                || current == PhaseGraph.FailedPhase
-                || resolved.ContainsKey(current))
-            {
-                terminals.Add(current);
-                continue;
-            }
-
-            var successors = graph.SuccessorsOf(current);
-            if (successors.Count == 0)
-            {
-                terminals.Add(current);
-                continue;
-            }
-
-            foreach (var successor in successors.OrderBy(value => value, StringComparer.Ordinal))
-            {
-                pending.Enqueue(successor);
-            }
-        }
-
-        return terminals;
-    }
-
-    private static bool ProveFailureAndApprovalIngress(
-        SourceProductionContext context,
-        WorkflowModel workflow,
-        OntologyActionContract boundAction,
-        IReadOnlyDictionary<string, ProvenOccurrence> resolved,
-        CancellationToken cancellationToken)
-    {
-        if (!ProveFailureHandlerIngress(
-                context,
-                workflow,
-                boundAction,
-                resolved,
-                cancellationToken))
-        {
-            return false;
-        }
-
-        if (workflow.ApprovalPoints is null)
-        {
-            return true;
-        }
-
-        foreach (var approval in workflow.ApprovalPoints)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!resolved.TryGetValue(approval.PrecedingStepName, out var source))
-            {
-                ReportUnprovable(
-                    context,
-                    workflow,
-                    boundAction,
-                    $"approval '{approval.ApprovalPointName}' has no proven preceding action '{approval.PrecedingStepName}'");
-                return false;
-            }
-
-            if (!ProveApprovalIngress(
-                    context,
-                    workflow,
-                    boundAction,
-                    approval,
-                    source.Proof.EffectiveGuarantee,
-                    resolved,
-                    cancellationToken))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool ProveFailureHandlerIngress(
-        SourceProductionContext context,
-        WorkflowModel workflow,
-        OntologyActionContract boundAction,
-        IReadOnlyDictionary<string, ProvenOccurrence> resolved,
-        CancellationToken cancellationToken)
-    {
-        if (workflow.FailureHandlers is null)
-        {
-            return true;
-        }
-
-        var handlerSteps = workflow.FailureHandlers
-            .SelectMany(handler => handler.StepPhaseNames)
-            .ToImmutableHashSet(StringComparer.Ordinal);
-        var workflowSources = resolved
-            .Where(pair => !handlerSteps.Contains(pair.Key))
-            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-            .Select(pair => pair.Value)
-            .ToImmutableArray();
-
-        foreach (var handler in workflow.FailureHandlers
-            .OrderBy(item => item.HandlerId, StringComparer.Ordinal))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (handler.StepPhaseNames.Count == 0
-                || !resolved.TryGetValue(handler.FirstStepPhaseName, out var entry))
-            {
-                ReportUnprovable(
-                    context,
-                    workflow,
-                    boundAction,
-                    $"failure handler '{handler.HandlerId}' has no proven entry action");
-                return false;
-            }
-
-            ImmutableArray<ProvenOccurrence> sources;
-            if (handler.IsWorkflowScoped)
-            {
-                sources = workflowSources;
-            }
-            else if (handler.TriggerStepName is not null
-                && resolved.TryGetValue(handler.TriggerStepName, out var trigger))
-            {
-                sources = [trigger];
-            }
-            else
-            {
-                ReportUnprovable(
-                    context,
-                    workflow,
-                    boundAction,
-                    $"step-scoped failure handler '{handler.HandlerId}' has no proven trigger action '{handler.TriggerStepName ?? "<missing>"}'");
-                return false;
-            }
-
-            foreach (var source in sources)
-            {
-                if (!CheckImplication(
-                        context,
-                        workflow,
-                        boundAction,
-                        source.Proof.FailureGuarantee,
-                        entry.Proof.Requirement,
-                        $"failure ingress from '{source.Step.PhaseName}' to handler '{handler.HandlerId}' entry '{entry.Step.PhaseName}' is not composable"))
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    // The emitted timeout handler chooses authored escalation steps before a
-    // nested approval. A nested chain is reachable only when that path is empty.
-    private static bool ProveApprovalIngress(
-        SourceProductionContext context,
-        WorkflowModel workflow,
-        OntologyActionContract boundAction,
-        ApprovalModel approval,
-        LogicFormula sourceGuarantee,
-        IReadOnlyDictionary<string, ProvenOccurrence> resolved,
-        CancellationToken cancellationToken)
-    {
-        if (!ProveApprovalPathIngress(
-                context,
-                workflow,
-                boundAction,
-                approval,
-                "rejection",
-                approval.RejectionSteps,
-                sourceGuarantee,
-                resolved)
-            || !ProveApprovalPathIngress(
-                context,
-                workflow,
-                boundAction,
-                approval,
-                "escalation",
-                approval.EscalationSteps,
-                sourceGuarantee,
-                resolved))
-        {
-            return false;
-        }
-
-        if (approval.EscalationSteps is not null && approval.EscalationSteps.Count != 0)
-        {
-            return true;
-        }
-
-        if (approval.NestedEscalationApprovals is null)
-        {
-            return true;
-        }
-
-        foreach (var nested in approval.NestedEscalationApprovals)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!ProveApprovalIngress(
-                    context,
-                    workflow,
-                    boundAction,
-                    nested,
-                    sourceGuarantee,
-                    resolved,
-                    cancellationToken))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool ProveApprovalPathIngress(
-        SourceProductionContext context,
-        WorkflowModel workflow,
-        OntologyActionContract boundAction,
-        ApprovalModel approval,
-        string pathKind,
-        IReadOnlyList<StepModel>? path,
-        LogicFormula sourceGuarantee,
-        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
-    {
-        if (path is null || path.Count == 0)
-        {
-            return true;
-        }
-
-        var firstPhase = path[0].PhaseName;
-        if (!resolved.TryGetValue(firstPhase, out var entry))
-        {
-            ReportUnprovable(
-                context,
-                workflow,
-                boundAction,
-                $"approval '{approval.ApprovalPointName}' {pathKind} path has no proven entry action '{firstPhase}'");
-            return false;
-        }
-
-        return CheckImplication(
-            context,
-            workflow,
-            boundAction,
-            sourceGuarantee,
-            entry.Proof.Requirement,
-            $"approval '{approval.ApprovalPointName}' {pathKind} ingress to '{firstPhase}' is not composable");
-    }
-
     private static bool ProveFrame(
         SourceProductionContext context,
-        WorkflowModel workflow,
+        WorkflowProofModel workflow,
         OntologyActionContract boundAction,
         IEnumerable<ProvenOccurrence> occurrences)
     {
         var allowed = boundAction.Frame.ToImmutableHashSet(StringComparer.Ordinal);
         var escaped = occurrences
-            .SelectMany(occurrence => occurrence.Proof.Frame)
+            .SelectMany(static occurrence => occurrence.Proof.Frame)
             .Where(resource => !allowed.Contains(resource))
             .Distinct(StringComparer.Ordinal)
-            .OrderBy(resource => resource, StringComparer.Ordinal)
+            .OrderBy(static resource => resource, StringComparer.Ordinal)
             .ToImmutableArray();
         if (escaped.IsEmpty)
         {
@@ -1983,14 +1497,14 @@ internal static class WorkflowBindingProofAnalyzer
     private static bool ProveAuthority(
         SourceProductionContext context,
         OntologyActionCatalog catalog,
-        WorkflowModel workflow,
+        WorkflowProofModel workflow,
         OntologyActionContract boundAction,
         IEnumerable<ProvenOccurrence> occurrences)
     {
         var candidates = occurrences
-            .Select(occurrence => occurrence.Action.RequiredAuthority)
+            .Select(static occurrence => occurrence.Action.RequiredAuthority)
             .ToImmutableArray();
-        if (boundAction.RequiredAuthority is null && candidates.All(candidate => candidate is null))
+        if (boundAction.RequiredAuthority is null && candidates.All(static candidate => candidate is null))
         {
             return true;
         }
@@ -2006,17 +1520,9 @@ internal static class WorkflowBindingProofAnalyzer
             return false;
         }
 
-        if (!lattices[0].TryJoinAtMost(
-                candidates,
-                boundAction.RequiredAuthority,
-                out var isAtMost,
-                out var failureReason))
+        if (!lattices[0].TryJoinAtMost(candidates, boundAction.RequiredAuthority, out var isAtMost, out var failureReason))
         {
-            ReportUnprovable(
-                context,
-                workflow,
-                boundAction,
-                failureReason ?? "the authority join could not be resolved");
+            ReportUnprovable(context, workflow, boundAction, failureReason ?? "the authority join could not be resolved");
             return false;
         }
 
@@ -2026,10 +1532,10 @@ internal static class WorkflowBindingProofAnalyzer
         }
 
         var joinedNames = candidates
-            .Where(candidate => candidate is not null)
+            .Where(static candidate => candidate is not null)
             .Cast<string>()
             .Distinct(StringComparer.Ordinal)
-            .OrderBy(candidate => candidate, StringComparer.Ordinal);
+            .OrderBy(static candidate => candidate, StringComparer.Ordinal);
         ReportRefinementFailure(
             context,
             workflow,
@@ -2045,29 +1551,30 @@ internal static class WorkflowBindingProofAnalyzer
     private static void ReportForkFrameConflicts(
         SourceProductionContext context,
         OntologyActionCatalog catalog,
-        ImmutableArray<WorkflowModel> workflows)
+        ImmutableArray<WorkflowProofModel> workflows)
     {
         foreach (var workflow in workflows)
         {
-            if (workflow.Forks is null)
+            if (workflow.Forks.IsEmpty)
             {
                 continue;
             }
 
-            foreach (var fork in workflow.Forks)
+            var nodesByKey = workflow.Nodes.AsImmutableArray().ToDictionary(static n => n.Key, StringComparer.Ordinal);
+            foreach (var fork in workflow.Forks.AsImmutableArray())
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
-                var paths = fork.Paths
-                    .OrderBy(path => path.PathIndex)
-                    .Select(path => BuildDeclaredForkFootprint(catalog, path))
+                var paths = fork.Arms.AsImmutableArray()
+                    .OrderBy(static arm => arm.ArmIndex)
+                    .Select(arm => BuildDeclaredForkFootprint(catalog, arm, nodesByKey))
                     .ToImmutableArray();
                 foreach (var (left, right, conflicts) in FindForkConflicts(paths))
                 {
                     context.ReportDiagnostic(Diagnostic.Create(
                         WorkflowDiagnostics.ForkFrameConflict,
-                        fork.SourceLocation ?? Location.None,
+                        fork.Location.ToLocation(),
                         workflow.WorkflowName,
-                        fork.ForkId,
+                        fork.ForkKey,
                         left.PathIndex,
                         right.PathIndex,
                         FormatForkConflicts(left, right, conflicts)));
@@ -2078,67 +1585,49 @@ internal static class WorkflowBindingProofAnalyzer
 
     private static ForkFootprint BuildDeclaredForkFootprint(
         OntologyActionCatalog catalog,
-        ForkPathModel path)
+        WorkflowProofForkArm arm,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey)
     {
         var writes = ImmutableHashSet.CreateBuilder<ForkResource>();
         var reads = ImmutableHashSet.CreateBuilder<ForkResource>();
-        foreach (var step in EnumerateForkPathOccurrences(path.Steps))
+        foreach (var nodeKey in arm.NodeKeys.AsImmutableArray())
         {
-            if (step.ActionResolution != WorkflowActionReferenceResolution.Resolved || step.Action is not { } reference)
+            if (!nodesByKey.TryGetValue(nodeKey, out var node)
+                || node.ActionResolution != WorkflowActionReferenceResolution.Resolved
+                || node.Action is not { } reference)
             {
                 continue;
             }
 
-            var matches = catalog.Resolve(new ActionIdentity(
-                reference.DomainName,
-                reference.ObjectTypeName,
-                reference.ActionName));
+            var matches = catalog.Resolve(new ActionIdentity(reference.DomainName, reference.ObjectTypeName, reference.ActionName));
             if (matches.Length == 1)
             {
                 var action = matches[0];
                 writes.UnionWith(action.Frame.Select(resource => ScopeForkResource(action.Identity, resource)));
-                reads.UnionWith(EnumerateStateReads(action)
-                    .Select(resource => ScopeForkResource(action.Identity, resource)));
+                reads.UnionWith(EnumerateStateReads(action).Select(resource => ScopeForkResource(action.Identity, resource)));
             }
         }
 
-        return new ForkFootprint(path.PathIndex, writes.ToImmutable(), reads.ToImmutable());
+        return new ForkFootprint(arm.ArmIndex, writes.ToImmutable(), reads.ToImmutable());
     }
 
-    // Properties and links are local to the action subject. Events and external
-    // resources can interfere across subjects.
-    private static ForkResource ScopeForkResource(ActionIdentity action, string resource) =>
-        IsStateResource(resource)
-            ? new ForkResource(resource, action.DomainName, action.ObjectTypeName)
-            : new ForkResource(resource);
-
-    private static IEnumerable<string> EnumerateStateReads(OntologyActionContract action) =>
-        action.Requirement.AtomReads.Values.Concat(action.Guarantee.AtomReads.Values)
-            .SelectMany(resources => resources)
-            .Where(IsStateResource);
-
-    // A workflow-level OnFailure chain is a reachable diversion of every fork path:
-    // each path worker publishes the root failure trigger on terminal failure while its
-    // sibling workers may still be running. Include that chain in every path footprint so
-    // recovery work cannot race a sibling path (or a second concurrently failing path)
-    // behind an otherwise-disjoint fork proof.
     private static bool ProveForkNoninterference(
         SourceProductionContext context,
-        WorkflowModel workflow,
+        WorkflowProofModel workflow,
         OntologyActionContract boundAction,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
         IReadOnlyDictionary<string, ProvenOccurrence> resolved)
     {
-        if (workflow.Forks is null)
+        if (workflow.Forks.IsEmpty)
         {
             return true;
         }
 
-        var rootFailureDiversions = BuildRootFailureDiversions(workflow, resolved);
-        foreach (var fork in workflow.Forks.OrderBy(item => item.ForkId, StringComparer.Ordinal))
+        foreach (var fork in workflow.Forks.AsImmutableArray().OrderBy(static item => item.ForkKey, StringComparer.Ordinal))
         {
-            var paths = fork.Paths
-                .OrderBy(path => path.PathIndex)
-                .Select(path => BuildForkFootprint(path, resolved, rootFailureDiversions))
+            var paths = fork.Arms.AsImmutableArray()
+                .OrderBy(static arm => arm.ArmIndex)
+                .Select(arm => BuildProvenForkFootprint(arm, nodesByKey, resolved))
                 .ToImmutableArray();
 
             foreach (var (left, right, conflicts) in FindForkConflicts(paths))
@@ -2147,7 +1636,7 @@ internal static class WorkflowBindingProofAnalyzer
                     context,
                     workflow,
                     boundAction,
-                    $"fork '{fork.ForkId}' paths {left.PathIndex} and {right.PathIndex} interfere: "
+                    $"fork '{fork.ForkKey}' paths {left.PathIndex} and {right.PathIndex} interfere: "
                         + FormatForkConflicts(left, right, conflicts));
                 return false;
             }
@@ -2155,6 +1644,51 @@ internal static class WorkflowBindingProofAnalyzer
 
         return true;
     }
+
+    private static ForkFootprint BuildProvenForkFootprint(
+        WorkflowProofForkArm arm,
+        IReadOnlyDictionary<string, WorkflowProofNode> nodesByKey,
+        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
+    {
+        var occurrences = new List<ProvenOccurrence>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var nodeKey in arm.NodeKeys.AsImmutableArray())
+        {
+            if (resolved.TryGetValue(nodeKey, out var occ) && seen.Add(nodeKey))
+            {
+                occurrences.Add(occ);
+                foreach (var edge in occ.Node.Edges.AsImmutableArray())
+                {
+                    if (edge.Target is not null
+                        && edge.Kind is EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded)
+                    {
+                        foreach (var recoveryKey in ExpandFailureTargets(edge.Target, nodesByKey, resolved))
+                        {
+                            if (resolved.TryGetValue(recoveryKey, out var rec) && seen.Add(recoveryKey))
+                            {
+                                occurrences.Add(rec);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return new ForkFootprint(
+            arm.ArmIndex,
+            occurrences.SelectMany(static o => o.Proof.Frame).Select(static r => new ForkResource(r)).ToImmutableHashSet(),
+            occurrences.SelectMany(static o => o.Proof.Reads).Select(static r => new ForkResource(r)).ToImmutableHashSet());
+    }
+
+    private static ForkResource ScopeForkResource(ActionIdentity action, string resource) =>
+        IsStateResource(resource)
+            ? new ForkResource(resource, action.DomainName, action.ObjectTypeName)
+            : new ForkResource(resource);
+
+    private static IEnumerable<string> EnumerateStateReads(OntologyActionContract action) =>
+        action.Requirement.AtomReads.Values.Concat(action.Guarantee.AtomReads.Values)
+            .SelectMany(static resources => resources)
+            .Where(IsStateResource);
 
     private static IEnumerable<(
         ForkFootprint Left,
@@ -2168,14 +1702,10 @@ internal static class WorkflowBindingProofAnalyzer
             for (var rightIndex = leftIndex + 1; rightIndex < paths.Length; rightIndex++)
             {
                 var right = paths[rightIndex];
-                var conflicts = ActionFrameConflicts.Find(
-                    left.Writes,
-                    left.Reads,
-                    right.Writes,
-                    right.Reads)
-                    .OrderBy(conflict => conflict.Resource.Name, StringComparer.Ordinal)
-                    .ThenBy(conflict => conflict.Resource.Domain, StringComparer.Ordinal)
-                    .ThenBy(conflict => conflict.Resource.ObjectType, StringComparer.Ordinal)
+                var conflicts = ActionFrameConflicts.Find(left.Writes, left.Reads, right.Writes, right.Reads)
+                    .OrderBy(static conflict => conflict.Resource.Name, StringComparer.Ordinal)
+                    .ThenBy(static conflict => conflict.Resource.Domain, StringComparer.Ordinal)
+                    .ThenBy(static conflict => conflict.Resource.ObjectType, StringComparer.Ordinal)
                     .ToImmutableArray();
                 if (!conflicts.IsEmpty)
                 {
@@ -2190,11 +1720,11 @@ internal static class WorkflowBindingProofAnalyzer
         ForkFootprint right,
         ImmutableArray<(ForkResource Resource, bool IsWriteWrite, bool LeftIsWriter)> conflicts)
     {
-        var writeWrite = conflicts.Where(conflict => conflict.IsWriteWrite).Select(conflict => conflict.Resource);
-        var leftWritesRightReads = conflicts.Where(conflict => !conflict.IsWriteWrite && conflict.LeftIsWriter)
-            .Select(conflict => conflict.Resource);
-        var rightWritesLeftReads = conflicts.Where(conflict => !conflict.IsWriteWrite && !conflict.LeftIsWriter)
-            .Select(conflict => conflict.Resource);
+        var writeWrite = conflicts.Where(static conflict => conflict.IsWriteWrite).Select(static conflict => conflict.Resource);
+        var leftWritesRightReads = conflicts.Where(static conflict => !conflict.IsWriteWrite && conflict.LeftIsWriter)
+            .Select(static conflict => conflict.Resource);
+        var rightWritesLeftReads = conflicts.Where(static conflict => !conflict.IsWriteWrite && !conflict.LeftIsWriter)
+            .Select(static conflict => conflict.Resource);
         var messages = new List<string>();
         Add("write/write", writeWrite);
         Add($"path {left.PathIndex} write/path {right.PathIndex} read", leftWritesRightReads);
@@ -2203,7 +1733,7 @@ internal static class WorkflowBindingProofAnalyzer
 
         void Add(string label, IEnumerable<ForkResource> resources)
         {
-            var joined = string.Join(",", resources.Select(resource => resource.Domain is null
+            var joined = string.Join(",", resources.Select(static resource => resource.Domain is null
                 ? resource.Name
                 : $"{resource.Name} ({resource.Domain}/{resource.ObjectType})"));
             if (joined.Length > 0)
@@ -2213,80 +1743,9 @@ internal static class WorkflowBindingProofAnalyzer
         }
     }
 
-    private static ForkFootprint BuildForkFootprint(
-        ForkPathModel path,
-        IReadOnlyDictionary<string, ProvenOccurrence> resolved,
-        ImmutableArray<ProvenOccurrence> rootFailureDiversions)
-    {
-        var occurrences = EnumerateForkPathOccurrences(path.Steps)
-            .Select(step => step.PhaseName)
-            .Distinct(StringComparer.Ordinal)
-            .Where(resolved.ContainsKey)
-            .Select(phaseName => resolved[phaseName])
-            .Concat(rootFailureDiversions)
-            .ToImmutableArray();
-
-        return new ForkFootprint(
-            path.PathIndex,
-            occurrences
-                .SelectMany(occurrence => occurrence.Proof.Frame)
-                .Select(resource => new ForkResource(resource))
-                .ToImmutableHashSet(),
-            occurrences
-                .SelectMany(occurrence => occurrence.Proof.Reads)
-                .Select(resource => new ForkResource(resource))
-                .ToImmutableHashSet());
-    }
-
-    private static ImmutableArray<ProvenOccurrence> BuildRootFailureDiversions(
-        WorkflowModel workflow,
-        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
-    {
-        if (workflow.FailureHandlers is null)
-        {
-            return ImmutableArray<ProvenOccurrence>.Empty;
-        }
-
-        return workflow.FailureHandlers
-            .Where(handler => handler.IsWorkflowScoped)
-            .SelectMany(handler => handler.StepPhaseNames)
-            .Distinct(StringComparer.Ordinal)
-            .Where(resolved.ContainsKey)
-            .Select(phaseName => resolved[phaseName])
-            .ToImmutableArray();
-    }
-
-    private static IEnumerable<StepModel> EnumerateForkPathOccurrences(
-        IReadOnlyList<StepModel> pathSteps)
-    {
-        var pending = new Queue<StepModel>(pathSteps);
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        while (pending.Count != 0)
-        {
-            var step = pending.Dequeue();
-            if (!visited.Add(step.PhaseName))
-            {
-                continue;
-            }
-
-            yield return step;
-
-            var handlerChain = step.Confidence?.OnLowConfidenceHandlerChain;
-            if (handlerChain is null)
-            {
-                continue;
-            }
-
-            foreach (var handlerStep in handlerChain.Steps)
-            {
-                pending.Enqueue(handlerStep);
-            }
-        }
-    }
-
     private static bool CheckImplication(
         SourceProductionContext context,
-        WorkflowModel workflow,
+        WorkflowProofModel workflow,
         OntologyActionContract boundAction,
         LogicFormula antecedent,
         LogicFormula consequent,
@@ -2322,7 +1781,7 @@ internal static class WorkflowBindingProofAnalyzer
 
     private static string FormatWitness(LogicDecision decision) => decision.Witness.IsEmpty
         ? "<empty state>"
-        : string.Join(", ", decision.Witness.Select(pair => pair.Key + "=" + pair.Value));
+        : string.Join(", ", decision.Witness.Select(static pair => pair.Key + "=" + pair.Value));
 
     private static bool SameSubject(ActionIdentity left, ActionIdentity right) =>
         string.Equals(left.DomainName, right.DomainName, StringComparison.Ordinal)
@@ -2335,43 +1794,9 @@ internal static class WorkflowBindingProofAnalyzer
         resource.StartsWith("property|", StringComparison.Ordinal)
         || resource.StartsWith("link|", StringComparison.Ordinal);
 
-    private static IEnumerable<BranchModel> EnumerateBranches(WorkflowModel workflow)
-    {
-        static IEnumerable<BranchModel> Chain(BranchModel? branch)
-        {
-            while (branch is not null)
-            {
-                yield return branch;
-                branch = branch.NextConsecutiveBranch;
-            }
-        }
-
-        if (workflow.Branches is not null)
-        {
-            foreach (var branch in workflow.Branches)
-            {
-                foreach (var item in Chain(branch))
-                {
-                    yield return item;
-                }
-            }
-        }
-
-        if (workflow.Loops is not null)
-        {
-            foreach (var loop in workflow.Loops)
-            {
-                foreach (var item in Chain(loop.BranchOnExit))
-                {
-                    yield return item;
-                }
-            }
-        }
-    }
-
     private static void ReportInvalidReference(
         SourceProductionContext context,
-        WorkflowModel workflow,
+        WorkflowProofModel workflow,
         OntologyActionContract boundAction,
         string phaseName,
         string description) => context.ReportDiagnostic(Diagnostic.Create(
@@ -2383,7 +1808,7 @@ internal static class WorkflowBindingProofAnalyzer
 
     private static void ReportRefinementFailure(
         SourceProductionContext context,
-        WorkflowModel workflow,
+        WorkflowProofModel workflow,
         OntologyActionContract boundAction,
         string reason) => context.ReportDiagnostic(Diagnostic.Create(
             WorkflowDiagnostics.WorkflowBindingRefinementFailed,
@@ -2394,7 +1819,7 @@ internal static class WorkflowBindingProofAnalyzer
 
     private static void ReportUnprovable(
         SourceProductionContext context,
-        WorkflowModel workflow,
+        WorkflowProofModel workflow,
         OntologyActionContract boundAction,
         string reason) => context.ReportDiagnostic(Diagnostic.Create(
             WorkflowDiagnostics.WorkflowContractUnprovable,
@@ -2402,6 +1827,59 @@ internal static class WorkflowBindingProofAnalyzer
             workflow.WorkflowName,
             boundAction.Identity.ToString(),
             reason));
+
+    private static void ReportInverseDisagreement(
+        SourceProductionContext context,
+        WorkflowProofModel workflow,
+        OntologyActionContract forward,
+        string phaseName,
+        string inverseIdentity,
+        string reason) => context.ReportDiagnostic(Diagnostic.Create(
+            WorkflowDiagnostics.AuthoredInverseDisagrees,
+            forward.Location,
+            phaseName,
+            workflow.WorkflowName,
+            inverseIdentity,
+            forward.Identity.ToString(),
+            reason));
+
+    private static void ReportNonCompensableScope(
+        SourceProductionContext context,
+        WorkflowProofModel workflow,
+        Location location,
+        string scopeName,
+        string phaseName,
+        string reason) => context.ReportDiagnostic(Diagnostic.Create(
+            WorkflowDiagnostics.CompensationScopeNotDerivable,
+            location,
+            workflow.WorkflowName,
+            scopeName,
+            phaseName,
+            reason));
+
+    private readonly struct ImportedCatalogs
+    {
+        internal ImportedCatalogs(
+            ImmutableArray<OntologyActionContract> actions,
+            ImmutableArray<OntologyAuthorityLattice> lattices,
+            ImmutableHashSet<ActionIdentity> identities)
+        {
+            Actions = actions;
+            Lattices = lattices;
+            Identities = identities;
+        }
+
+        internal ImmutableArray<OntologyActionContract> Actions { get; }
+
+        internal ImmutableArray<OntologyAuthorityLattice> Lattices { get; }
+
+        internal ImmutableHashSet<ActionIdentity> Identities { get; }
+
+        internal static ImportedCatalogs Empty { get; } = new(
+            ImmutableArray<OntologyActionContract>.Empty,
+            ImmutableArray<OntologyAuthorityLattice>.Empty,
+            ImmutableHashSet<ActionIdentity>.Empty);
+    }
 
     private sealed record ProvenContract(
         LogicFormula Requirement,
@@ -2411,7 +1889,7 @@ internal static class WorkflowBindingProofAnalyzer
         ImmutableArray<string> Reads);
 
     private sealed record ProvenOccurrence(
-        StepModel Step,
+        WorkflowProofNode Node,
         OntologyActionContract Action,
         ProvenContract Proof);
 
@@ -2421,122 +1899,4 @@ internal static class WorkflowBindingProofAnalyzer
         ImmutableHashSet<ForkResource> Reads);
 
     private readonly record struct ForkResource(string Name, string? Domain = null, string? ObjectType = null);
-
-    private static bool ProveGraphSeams(
-        SourceProductionContext context,
-        WorkflowModel workflow,
-        OntologyActionContract boundAction,
-        PhaseGraph graph,
-        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
-    {
-        var forkTailEdges = ForkTailEdges(workflow);
-        foreach (var source in resolved.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-        {
-            foreach (var immediateTarget in graph.SuccessorsOf(source.Key)
-                .Where(target => target != PhaseGraph.FailedPhase))
-            {
-                if (forkTailEdges.Contains(source.Key + "\u001f" + immediateTarget))
-                {
-                    continue;
-                }
-
-                foreach (var target in ExpandTransparentTarget(immediateTarget, graph, resolved))
-                {
-                    var consequent = target == PhaseGraph.CompletedPhase
-                        ? boundAction.Guarantee.Formula
-                        : resolved.TryGetValue(target, out var downstream)
-                            ? downstream.Proof.Requirement
-                            : null;
-                    if (consequent is null)
-                    {
-                        ReportUnprovable(
-                            context,
-                            workflow,
-                            boundAction,
-                            $"transition from '{source.Key}' to '{target}' has no downstream step contract");
-                        return false;
-                    }
-
-                    var obligation = target == PhaseGraph.CompletedPhase
-                        ? $"successful completion after '{source.Key}' does not establish the bound guarantee"
-                        : $"internal seam '{source.Key}' -> '{target}' is not composable";
-                    if (!CheckImplication(
-                        context,
-                        workflow,
-                        boundAction,
-                        source.Value.Proof.EffectiveGuarantee,
-                        consequent,
-                        obligation))
-                    {
-                        return false;
-                    }
-                }
-            }
-        }
-
-        return ProveForkJoins(context, workflow, boundAction, resolved);
-    }
-
-    private static HashSet<string> ForkTailEdges(WorkflowModel workflow)
-    {
-        var result = new HashSet<string>(StringComparer.Ordinal);
-        if (workflow.Forks is null)
-        {
-            return result;
-        }
-
-        foreach (var fork in workflow.Forks)
-        {
-            foreach (var path in fork.Paths.Where(path => path.Steps.Count > 0))
-            {
-                result.Add(path.LastStepName + "\u001f" + fork.JoinStepName);
-            }
-        }
-
-        return result;
-    }
-
-    private static bool ProveForkJoins(
-        SourceProductionContext context,
-        WorkflowModel workflow,
-        OntologyActionContract boundAction,
-        IReadOnlyDictionary<string, ProvenOccurrence> resolved)
-    {
-        if (workflow.Forks is null)
-        {
-            return true;
-        }
-
-        foreach (var fork in workflow.Forks.OrderBy(item => item.ForkId, StringComparer.Ordinal))
-        {
-            var tails = fork.Paths
-                .Where(path => path.Steps.Count > 0)
-                .Select(path => resolved.TryGetValue(path.LastStepName, out var tail) ? tail : null)
-                .ToImmutableArray();
-            if (tails.Any(tail => tail is null)
-                || !resolved.TryGetValue(fork.JoinStepName, out var join))
-            {
-                ReportUnprovable(
-                    context,
-                    workflow,
-                    boundAction,
-                    $"fork '{fork.ForkId}' has a path tail or join without a StepModel contract");
-                return false;
-            }
-
-            var jointGuarantee = LogicFormula.All(tails.Select(tail => tail!.Proof.EffectiveGuarantee));
-            if (!CheckImplication(
-                context,
-                workflow,
-                boundAction,
-                jointGuarantee,
-                join.Proof.Requirement,
-                $"parallel join for fork '{fork.ForkId}' does not establish '{fork.JoinStepName}' requirement"))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
 }

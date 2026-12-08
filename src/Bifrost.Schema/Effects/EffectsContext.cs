@@ -13,6 +13,8 @@ internal partial class EffectsContext : DbContext
     {
     }
 
+    public virtual DbSet<AttemptStepMemo> AttemptStepMemos { get; set; }
+
     public virtual DbSet<Decision> Decisions { get; set; }
 
     public virtual DbSet<Event> Events { get; set; }
@@ -27,6 +29,26 @@ internal partial class EffectsContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<AttemptStepMemo>(entity =>
+        {
+            entity.HasKey(e => new { e.Tenant, e.EffectScope, e.StepKey }).HasName("attempt_step_memo_pkey");
+
+            entity.ToTable("attempt_step_memo", "bifrost_effects");
+
+            entity.Property(e => e.Tenant)
+                .UseCollation("C")
+                .HasColumnName("tenant");
+            entity.Property(e => e.EffectScope).HasColumnName("effect_scope");
+            entity.Property(e => e.StepKey).HasColumnName("step_key");
+            entity.Property(e => e.SchemaId).HasColumnName("schema_id");
+            entity.Property(e => e.Payload)
+                .HasColumnType("jsonb")
+                .HasColumnName("payload");
+            entity.Property(e => e.RecordedAt)
+                .HasDefaultValueSql("clock_timestamp()")
+                .HasColumnName("recorded_at");
+        });
+
         modelBuilder.Entity<Decision>(entity =>
         {
             entity.HasKey(e => new { e.Tenant, e.DecisionId }).HasName("decision_pkey");

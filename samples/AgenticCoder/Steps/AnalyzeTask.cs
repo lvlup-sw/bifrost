@@ -4,8 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using AgenticCoder.Services;
 using AgenticCoder.State;
 
@@ -14,7 +13,7 @@ namespace AgenticCoder.Steps;
 /// <summary>
 /// Analyzes the coding task to validate and understand requirements.
 /// </summary>
-public sealed class AnalyzeTask : IWorkflowStep<CoderState>
+public sealed class AnalyzeTask : IJobHandler<CoderState, CoderState>
 {
     private readonly ITaskAnalyzer _analyzer;
 
@@ -31,9 +30,9 @@ public sealed class AnalyzeTask : IWorkflowStep<CoderState>
     // State remains unchanged - analysis is used in the next step
 
     /// <inheritdoc/>
-    public async Task<StepResult<CoderState>> ExecuteAsync(
+    public async ValueTask<CoderState> HandleAsync(
         CoderState state,
-        StepContext context,
+        JobAttemptContext context,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state, nameof(state));
@@ -45,6 +44,6 @@ public sealed class AnalyzeTask : IWorkflowStep<CoderState>
             throw new InvalidOperationException($"Task is not valid: {state.TaskDescription}");
         }
 
-        return StepResult<CoderState>.FromState(state);
+        return state;
     }
 }

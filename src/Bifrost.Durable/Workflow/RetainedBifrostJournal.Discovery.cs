@@ -49,7 +49,11 @@ public sealed partial class RetainedBifrostJournal
         query.Parameters.AddWithValue(filter.Limit + 1);
         query.Parameters.AddWithValue(filter.AcceptedFrom.UtcTicks % TimeSpan.TicksPerMicrosecond == 0);
         query.Parameters.AddWithValue(filter.AcceptedBefore.UtcTicks % TimeSpan.TicksPerMicrosecond != 0);
-        var items = new List<ArchivedWorkSummaryV1>();
+#if NET11_0_OR_GREATER
+        List<ArchivedWorkSummaryV1> items = [with(capacity: (int)Math.Min(filter.Limit, 256))];
+#else
+        var items = new List<ArchivedWorkSummaryV1>((int)Math.Min(filter.Limit, 256));
+#endif
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

@@ -4,7 +4,7 @@ using Bifrost.Services.Routes;
 
 namespace Bifrost.PrAssurance;
 
-[Services.Routes.Workflow(AssuranceDefinition.Flow, 1, AssuranceDefinition.StateSchema)]
+[Workflow(AssuranceDefinition.Flow, 1, AssuranceDefinition.StateSchema)]
 internal sealed class ReviewGeneration : Services.Routes.WorkflowDefinition<ReviewState>
 {
     public override void Define(WorkflowRoute<ReviewState> flow) =>

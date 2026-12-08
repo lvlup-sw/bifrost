@@ -5,7 +5,6 @@
 // =============================================================================
 
 using Bifrost.Abstractions;
-using Bifrost.Attributes;
 
 namespace ContentPipeline.State;
 
@@ -28,7 +27,6 @@ namespace ContentPipeline.State;
 /// </list>
 /// </para>
 /// </remarks>
-[WorkflowState]
 public sealed record ContentState : IWorkflowState
 {
     /// <inheritdoc/>
@@ -72,6 +70,5 @@ public sealed record ContentState : IWorkflowState
     /// <summary>
     /// Gets the audit trail of all actions taken on this content.
     /// </summary>
-    [Append]
     public IReadOnlyList<AuditEntry> AuditEntries { get; init; } = [];
 }

@@ -1,0 +1,231 @@
+{
+  "serviceKey": "sleep-signal",
+  "formatVersion": 1,
+  "pools": [
+    {
+      "key": "payments",
+      "ordering": "TenantRotation",
+      "capacity": 64,
+      "perTenantConcurrency": 1,
+      "minimumCapacity": 1,
+      "maximumCapacity": 64
+    }
+  ],
+  "jobs": [
+    {
+      "key": {
+        "name": "authorize",
+        "version": 1
+      },
+      "pool": "payments",
+      "inputSchema": "payment.v1",
+      "resultSchema": "payment.v1",
+      "recovery": "Reconcile",
+      "handler": {
+        "id": "payment.authorize",
+        "inputSchemas": [
+          "payment.v1"
+        ],
+        "outputSchema": "payment.v1"
+      }
+    },
+    {
+      "key": {
+        "name": "capture",
+        "version": 1
+      },
+      "pool": "payments",
+      "inputSchema": "payment.v1",
+      "resultSchema": "payment.v1",
+      "recovery": "Reconcile",
+      "handler": {
+        "id": "payment.capture",
+        "inputSchemas": [
+          "payment.v1"
+        ],
+        "outputSchema": "payment.v1"
+      }
+    }
+  ],
+  "workflows": [
+    {
+      "key": {
+        "name": "settle-payment",
+        "version": 1
+      },
+      "stateSchema": "payment.v1",
+      "entry": "authorize-step",
+      "nodes": [
+        {
+          "key": "authorize-step",
+          "kind": "Dispatch",
+          "edges": [
+            {
+              "kind": "Success",
+              "label": "success",
+              "target": "cooldown-sleep",
+              "function": {
+                "id": "payment.apply",
+                "inputSchemas": [
+                  "payment.v1",
+                  "payment.v1"
+                ],
+                "outputSchema": "payment.v1"
+              }
+            }
+          ],
+          "dispatch": {
+            "job": {
+              "name": "authorize",
+              "version": 1
+            },
+            "request": {
+              "id": "payment.request",
+              "inputSchemas": [
+                "payment.v1"
+              ],
+              "outputSchema": "payment.v1"
+            },
+            "deadline": {
+              "id": "payment.deadline",
+              "inputSchemas": [
+                "payment.v1"
+              ],
+              "outputSchema": "bifrost.instant.v1"
+            }
+          },
+          "action": {
+            "domainName": "payments",
+            "objectTypeName": "PaymentOrder",
+            "actionName": "authorize"
+          },
+          "joinSources": []
+        },
+        {
+          "key": "await-webhook",
+          "kind": "Signal",
+          "edges": [
+            {
+              "kind": "Signaled",
+              "label": "signaled",
+              "target": "dynamic-backoff",
+              "function": {
+                "id": "payment.on-signal",
+                "inputSchemas": [
+                  "payment.v1",
+                  "payment.webhook.v1"
+                ],
+                "outputSchema": "payment.v1"
+              }
+            },
+            {
+              "kind": "TimedOut",
+              "label": "timed-out",
+              "function": {
+                "id": "payment.on-timeout",
+                "inputSchemas": [
+                  "payment.v1"
+                ],
+                "outputSchema": "payment.v1"
+              }
+            }
+          ],
+          "timeout": "00:15:00",
+          "signal": {
+            "signalName": "payment.captured",
+            "payloadSchema": "payment.webhook.v1"
+          },
+          "joinSources": []
+        },
+        {
+          "key": "capture-step",
+          "kind": "Dispatch",
+          "edges": [
+            {
+              "kind": "Success",
+              "label": "success",
+              "target": "done-end",
+              "function": {
+                "id": "payment.apply",
+                "inputSchemas": [
+                  "payment.v1",
+                  "payment.v1"
+                ],
+                "outputSchema": "payment.v1"
+              }
+            }
+          ],
+          "dispatch": {
+            "job": {
+              "name": "capture",
+              "version": 1
+            },
+            "request": {
+              "id": "payment.request",
+              "inputSchemas": [
+                "payment.v1"
+              ],
+              "outputSchema": "payment.v1"
+            },
+            "deadline": {
+              "id": "payment.deadline",
+              "inputSchemas": [
+                "payment.v1"
+              ],
+              "outputSchema": "bifrost.instant.v1"
+            }
+          },
+          "action": {
+            "domainName": "payments",
+            "objectTypeName": "PaymentOrder",
+            "actionName": "capture"
+          },
+          "joinSources": []
+        },
+        {
+          "key": "cooldown-sleep",
+          "kind": "Sleep",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "next",
+              "target": "await-webhook"
+            }
+          ],
+          "timeout": "00:00:30",
+          "joinSources": []
+        },
+        {
+          "key": "done-end",
+          "kind": "End",
+          "edges": [],
+          "joinSources": []
+        },
+        {
+          "key": "dynamic-backoff",
+          "kind": "Sleep",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "next",
+              "target": "capture-step"
+            }
+          ],
+          "function": {
+            "id": "payment.backoff",
+            "inputSchemas": [
+              "payment.v1"
+            ],
+            "outputSchema": "bifrost.duration.v1"
+          },
+          "joinSources": []
+        }
+      ]
+    }
+  ],
+  "schedules": [],
+  "requiredCapabilities": [],
+  "roleContracts": [],
+  "imports": [],
+  "normalizationVersion": 2
+}

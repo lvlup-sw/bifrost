@@ -9,6 +9,7 @@ using System.Text.Json;
 using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -28,8 +29,9 @@ public static class BifrostInspectorExtensions
         "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
     /// <summary>
-    /// Registers Bifrost Inspector services and the default <see cref="InMemoryInspectorStateProvider"/> when no custom
-    /// <see cref="IBifrostInspectorStateProvider"/> has been supplied by the host.
+    /// Registers Bifrost Inspector services. Automatically selects <see cref="DurableInspectorStateProvider"/> when
+    /// a durable <see cref="IWorkflowInspectionSource"/> is registered in DI, falling back to <see cref="InMemoryInspectorStateProvider"/>
+    /// for local hosts.
     /// </summary>
     /// <param name="services">The host service collection.</param>
     /// <param name="service">The compiled Bifrost service graph to inspect.</param>
@@ -54,8 +56,52 @@ public static class BifrostInspectorExtensions
             provider.GetRequiredService<BifrostInspectorCatalog>().Service,
             provider.GetService<LocalDispatcher>(),
             provider.GetService<TimeProvider>()));
-        services.TryAddSingleton<IBifrostInspectorStateProvider>(
-            provider => provider.GetRequiredService<InMemoryInspectorStateProvider>());
+        services.TryAddSingleton<IBifrostInspectorStateProvider>(provider =>
+        {
+            var durableSource = provider.GetService<IWorkflowInspectionSource>();
+            if (durableSource is not null)
+            {
+                return new DurableInspectorStateProvider(
+                    provider.GetRequiredService<BifrostInspectorCatalog>().Service,
+                    durableSource,
+                    provider.GetService<TimeProvider>());
+            }
+
+            return provider.GetRequiredService<InMemoryInspectorStateProvider>();
+        });
+
+        return services;
+    }
+
+    /// <summary>
+    /// Registers Bifrost Inspector explicitly backed by <see cref="DurableInspectorStateProvider"/> over a registered
+    /// <see cref="IWorkflowInspectionSource"/>.
+    /// </summary>
+    /// <param name="services">The host service collection.</param>
+    /// <param name="service">The compiled Bifrost service graph to inspect.</param>
+    /// <param name="configure">Optional callback configuring <see cref="BifrostInspectorOptions"/>.</param>
+    /// <returns>The same service collection for chaining.</returns>
+    public static IServiceCollection AddBifrostDurableInspector(
+        this IServiceCollection services,
+        CompiledService service,
+        Action<BifrostInspectorOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(service);
+
+        services.AddSingleton(new BifrostInspectorCatalog(service));
+        var optionsBuilder = services.AddOptions<BifrostInspectorOptions>();
+        if (configure is not null)
+        {
+            optionsBuilder.Configure(configure);
+        }
+
+        services.AddSingleton(provider => new DurableInspectorStateProvider(
+            provider.GetRequiredService<BifrostInspectorCatalog>().Service,
+            provider.GetRequiredService<IWorkflowInspectionSource>(),
+            provider.GetService<TimeProvider>()));
+        services.AddSingleton<IBifrostInspectorStateProvider>(
+            provider => provider.GetRequiredService<DurableInspectorStateProvider>());
 
         return services;
     }
@@ -79,11 +125,22 @@ public static class BifrostInspectorExtensions
             ?? new BifrostInspectorOptions();
         var environment = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
         bool isAllowed = environment.IsDevelopment() || options.AllowProductionHosting;
+        bool requireAuthenticatedOperator = isAllowed && !environment.IsDevelopment() && !options.AllowAnonymousInProduction;
 
         var group = endpoints.MapGroup(normalizedPrefix);
         if (!string.IsNullOrWhiteSpace(options.AuthorizationPolicy))
         {
             group.RequireAuthorization(options.AuthorizationPolicy);
+        }
+        else if (requireAuthenticatedOperator)
+        {
+            if (endpoints.ServiceProvider.GetService<IAuthorizationService>() is null)
+            {
+                throw new InvalidOperationException(
+                    "Enabling Bifrost Inspector outside Development requires ASP.NET Core authentication and authorization services, or explicit BifrostInspectorOptions.AllowAnonymousInProduction = true.");
+            }
+
+            group.RequireAuthorization();
         }
 
         group.AddEndpointFilter(async (invocationContext, next) =>
@@ -97,6 +154,14 @@ public static class BifrostInspectorExtensions
                     StatusCodes.Status403Forbidden,
                     "Bifrost Inspector is disabled in this environment.",
                     "Set BifrostInspectorOptions.AllowProductionHosting = true to enable Bifrost Inspector outside Development.");
+            }
+
+            if (requireAuthenticatedOperator && !http.User.Identities.Any(identity => identity.IsAuthenticated))
+            {
+                return WriteProblem(
+                    StatusCodes.Status401Unauthorized,
+                    "An authenticated operator is required.",
+                    "Authenticate before accessing Bifrost Inspector outside Development.");
             }
 
             return await next(invocationContext);
@@ -337,6 +402,17 @@ public static class BifrostInspectorExtensions
             if (state is InMemoryInspectorStateProvider inMemory)
             {
                 await foreach (var rev in inMemory.WatchRevisionsAsync(token))
+                {
+                    string payload = string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"id: {rev}\nevent: revision\ndata: {{\"revision\":{rev}}}\n\n");
+                    await http.Response.WriteAsync(payload, token);
+                    await http.Response.Body.FlushAsync(token);
+                }
+            }
+            else if (state is DurableInspectorStateProvider durable)
+            {
+                await foreach (var rev in durable.WatchRevisionsAsync(token))
                 {
                     string payload = string.Create(
                         CultureInfo.InvariantCulture,

@@ -80,6 +80,20 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
 
     /// <summary>
     /// Creates an adapter that opens an HTTP/streamable connection to the given MCP
+    /// endpoint on the first call to <see cref="GetToolsAsync"/>. Non-loopback cleartext
+    /// <c>http://</c> endpoints are rejected unless <see cref="ForHttpEndpoint(Uri, TimeSpan, bool)"/>
+    /// is called with <c>allowInsecureHttp: true</c>.
+    /// </summary>
+    /// <param name="endpoint">The absolute HTTPS (or loopback HTTP) URI of the MCP server. May contain
+    /// user-info credentials, which are stripped before being surfaced on
+    /// <see cref="AgentMcpException.RedactedEndpoint"/>.</param>
+    /// <param name="timeout">Upper bound on the combined handshake + tool-discovery
+    /// duration on each <see cref="GetToolsAsync"/> call.</param>
+    public static McpToolSource ForHttpEndpoint(Uri endpoint, TimeSpan timeout) =>
+        ForHttpEndpoint(endpoint, timeout, allowInsecureHttp: false);
+
+    /// <summary>
+    /// Creates an adapter that opens an HTTP/streamable connection to the given MCP
     /// endpoint on the first call to <see cref="GetToolsAsync"/>.
     /// </summary>
     /// <param name="endpoint">The absolute HTTP/HTTPS URI of the MCP server. May contain
@@ -87,7 +101,10 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
     /// <see cref="AgentMcpException.RedactedEndpoint"/>.</param>
     /// <param name="timeout">Upper bound on the combined handshake + tool-discovery
     /// duration on each <see cref="GetToolsAsync"/> call.</param>
-    public static McpToolSource ForHttpEndpoint(Uri endpoint, TimeSpan timeout)
+    /// <param name="allowInsecureHttp">When <see langword="false"/> (the default), cleartext <c>http://</c>
+    /// is permitted only for loopback hosts, and redirects are not followed, so a loopback endpoint cannot
+    /// redirect the request to a remote cleartext host.</param>
+    public static McpToolSource ForHttpEndpoint(Uri endpoint, TimeSpan timeout, bool allowInsecureHttp)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         if (!endpoint.IsAbsoluteUri)
@@ -103,6 +120,15 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
                 nameof(endpoint));
         }
 
+        if (string.Equals(endpoint.Scheme, Uri.UriSchemeHttp, StringComparison.Ordinal)
+            && !endpoint.IsLoopback
+            && !allowInsecureHttp)
+        {
+            throw new ArgumentException(
+                "Remote cleartext http:// MCP endpoints are rejected by default. Use https:// or pass allowInsecureHttp: true.",
+                nameof(endpoint));
+        }
+
         if (timeout <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "Timeout must be positive.");
@@ -112,7 +138,11 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         return new McpToolSource(
             transportEndpoint.ToString(),
             timeout,
-            _ => new HttpClientTransport(new HttpClientTransportOptions { Endpoint = transportEndpoint }),
+            _ => new HttpClientTransport(
+                new HttpClientTransportOptions { Endpoint = transportEndpoint },
+                new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = allowInsecureHttp }),
+                loggerFactory: null,
+                ownsHttpClient: true),
             access: null);
     }
 

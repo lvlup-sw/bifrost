@@ -6,7 +6,12 @@
 
 using System.Globalization;
 
+using Bifrost.Compression;
+using Bifrost.Configuration;
+
 using BitFaster.Caching.Lru;
+
+using CommunityToolkit.HighPerformance.Buffers;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -35,8 +40,9 @@ namespace Bifrost.Infrastructure.ArtifactStores;
 /// </remarks>
 public sealed class InMemoryArtifactStore : IArtifactStore
 {
-    private readonly ConcurrentLru<string, string> _artifacts;
+    private readonly ConcurrentLru<(string Category, long Id), byte[]> _artifacts;
     private readonly ILogger<InMemoryArtifactStore> _logger;
+    private readonly BlobCompressionOptions _compression;
     private long _counter;
 
     /// <summary>
@@ -66,7 +72,8 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         _logger = logger;
         var storeOptions = options.Value;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(storeOptions.MaxCapacity, nameof(storeOptions.MaxCapacity));
-        _artifacts = new ConcurrentLru<string, string>(storeOptions.MaxCapacity);
+        _compression = VersionedBlobCodec.Snapshot(storeOptions.Compression ?? new BlobCompressionOptions());
+        _artifacts = new ConcurrentLru<(string Category, long Id), byte[]>(storeOptions.MaxCapacity);
     }
 
     /// <inheritdoc/>
@@ -84,8 +91,21 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         ArtifactCategory.ThrowIfInvalid(category, nameof(category));
 
         var id = Interlocked.Increment(ref _counter);
-        var key = FormatKey(category, id);
-        var json = JsonSerializer.Serialize(artifact);
+        byte[] storedBytes;
+        if (_compression.Enabled)
+        {
+            using var jsonBuffer = new ArrayPoolBufferWriter<byte>();
+            using (var writer = new Utf8JsonWriter(jsonBuffer))
+            {
+                JsonSerializer.Serialize(writer, artifact);
+            }
+
+            storedBytes = VersionedBlobCodec.Encode(jsonBuffer.WrittenSpan, _compression);
+        }
+        else
+        {
+            storedBytes = JsonSerializer.SerializeToUtf8Bytes(artifact);
+        }
 
         if (_artifacts.Count >= _artifacts.Capacity)
         {
@@ -94,9 +114,9 @@ public sealed class InMemoryArtifactStore : IArtifactStore
                 _artifacts.Capacity);
         }
 
-        _artifacts.AddOrUpdate(key, json);
+        _artifacts.AddOrUpdate((category, id), storedBytes);
 
-        var uri = new Uri($"memory://artifacts/{key}");
+        var uri = new Uri(string.Create(CultureInfo.InvariantCulture, $"memory://artifacts/{category}/{id}"));
         return new ValueTask<Uri>(uri);
     }
 
@@ -112,15 +132,56 @@ public sealed class InMemoryArtifactStore : IArtifactStore
     {
         ArgumentNullException.ThrowIfNull(reference, nameof(reference));
 
-        if (!TryGetKey(reference, out var key) || !_artifacts.TryGet(key, out var json))
+        if (!TryGetKey(reference, out var key) || !_artifacts.TryGet(key, out var storedBytes))
         {
             throw new KeyNotFoundException($"Artifact not found: {reference}");
         }
 
-        var artifact = JsonSerializer.Deserialize<T>(json)
-            ?? throw new InvalidOperationException($"Failed to deserialize artifact: {reference}");
+        T? artifact;
+        if (_compression.Enabled && storedBytes.Length > 0 && storedBytes[0] == (byte)BlobCompressionCodecKind.Raw)
+        {
+            using var noScratch = new ArrayPoolBufferWriter<byte>(1);
+            artifact = JsonSerializer.Deserialize<T>(VersionedBlobCodec.DecodeToSpan(storedBytes, noScratch, _compression));
+        }
+        else if (_compression.Enabled)
+        {
+            using var scratch = new ArrayPoolBufferWriter<byte>(Math.Max(256, storedBytes.Length * 2));
+            var jsonSpan = VersionedBlobCodec.DecodeToSpan(storedBytes, scratch, _compression);
+            artifact = JsonSerializer.Deserialize<T>(jsonSpan);
+        }
+        else
+        {
+            artifact = JsonSerializer.Deserialize<T>(storedBytes);
+        }
+
+        if (artifact is null)
+        {
+            throw new InvalidOperationException($"Failed to deserialize artifact: {reference}");
+        }
 
         return new ValueTask<T>(artifact);
+    }
+
+    internal bool TryGetStoredBytes(Uri reference, out byte[] storedBytes)
+    {
+        ArgumentNullException.ThrowIfNull(reference, nameof(reference));
+        if (!TryGetKey(reference, out var key))
+        {
+            storedBytes = [];
+            return false;
+        }
+
+        return _artifacts.TryGet(key, out storedBytes!);
+    }
+
+    internal Uri StorePreEncodedBlob(string category, byte[] encodedBlob)
+    {
+        ArtifactCategory.ThrowIfInvalid(category, nameof(category));
+        ArgumentNullException.ThrowIfNull(encodedBlob, nameof(encodedBlob));
+
+        var id = Interlocked.Increment(ref _counter);
+        _artifacts.AddOrUpdate((category, id), encodedBlob);
+        return new Uri(string.Create(CultureInfo.InvariantCulture, $"memory://artifacts/{category}/{id}"));
     }
 
     /// <inheritdoc/>
@@ -142,9 +203,6 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         return ValueTask.CompletedTask;
     }
 
-    private static string FormatKey(string category, long id)
-        => $"{category}/{id.ToString(CultureInfo.InvariantCulture)}";
-
     /// <summary>
     /// Maps a reference back to the key <see cref="StoreAsync{T}"/> stored it under.
     /// </summary>
@@ -153,9 +211,9 @@ public sealed class InMemoryArtifactStore : IArtifactStore
     /// reference may carry no query or fragment. Anything else resolves to no artifact, so URI parsing
     /// never picks a key other than the one the reference was issued for.
     /// </remarks>
-    private static bool TryGetKey(Uri reference, out string key)
+    private static bool TryGetKey(Uri reference, out (string Category, long Id) key)
     {
-        key = string.Empty;
+        key = default;
 
         if (!reference.IsAbsoluteUri
             || reference.Query.Length != 0
@@ -165,20 +223,32 @@ public sealed class InMemoryArtifactStore : IArtifactStore
             return false;
         }
 
-        var segments = reference.AbsolutePath.Split('/');
-        if (segments.Length != 3 || segments[0].Length != 0 || !ArtifactCategory.IsValid(segments[1]))
+        var path = reference.AbsolutePath.AsSpan();
+        if (path.Length < 4 || path[0] != '/')
         {
             return false;
         }
 
-        if (!long.TryParse(segments[2], NumberStyles.None, CultureInfo.InvariantCulture, out var id)
-            || id <= 0
-            || !string.Equals(segments[2], id.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
+        var rest = path[1..];
+        var slashIndex = rest.IndexOf('/');
+        if (slashIndex <= 0)
         {
             return false;
         }
 
-        key = FormatKey(segments[1], id);
+        var categorySpan = rest[..slashIndex];
+        var idSpan = rest[(slashIndex + 1)..];
+        if (idSpan.IsEmpty
+            || idSpan.IndexOf('/') >= 0
+            || idSpan[0] is < '1' or > '9'
+            || !ArtifactCategory.IsValid(categorySpan)
+            || !long.TryParse(idSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+            || id <= 0)
+        {
+            return false;
+        }
+
+        key = (categorySpan.ToString(), id);
         return true;
     }
 }

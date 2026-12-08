@@ -34,7 +34,7 @@
     "emit:zod": "node scripts/emit-zod.mjs",
     "check:zod": "tsc --project tsconfig.typecheck.json",
     "build:package": "tsc --project tsconfig.build.json && node scripts/pack-design-units.mjs",
-    "prepack": "npm run build:package && node -e \"require('node:fs').copyFileSync('../../LICENSE', 'dist/LICENSE')\"",
+    "prepack": "npm run build:package && node -e \"require('node:fs').copyFileSync('../../LICENSE-APACHE', 'dist/LICENSE')\"",
     "check:invariants": "npm run build:package && node scripts/verify-invariant-conformance.mjs",
     "check:design-units": "npm run build:package && node scripts/verify-design-unit-conformance.mjs && node scripts/verify-published-data.mjs",
     "check:design-units:package": "node scripts/verify-design-unit-package.mjs"

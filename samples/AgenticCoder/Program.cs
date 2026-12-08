@@ -38,8 +38,7 @@ try
     Console.WriteLine($"Workflow ID: {state.WorkflowId}");
     Console.WriteLine($"Task: {state.TaskDescription}");
     var result = await CoderSession.RunAsync(host.Services.GetRequiredService<LocalDispatcher>(),
-        state, TimeProvider.System, reviewer, ChooseAsync,
-        node => Console.WriteLine($"Visit: {node}"), host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping);
+        state, TimeProvider.System, reviewer, ChooseAsync, host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping);
 
     Console.WriteLine("Audit trail:");
     foreach (var attempt in result.Attempts)

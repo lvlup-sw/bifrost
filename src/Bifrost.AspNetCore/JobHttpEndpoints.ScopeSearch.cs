@@ -106,6 +106,12 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The job store returned invalid scoped work search results.");
         }
 
+        if (AcceptsNdjson(context.Request))
+        {
+            await WriteNdjsonAsync(response, result.Items, WireJsonContext.Default.JobStatusV1, result.Cursor, context.RequestAborted);
+            return;
+        }
+
         await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(result), context.RequestAborted);
     }
 }

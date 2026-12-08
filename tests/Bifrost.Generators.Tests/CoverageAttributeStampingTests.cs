@@ -40,33 +40,83 @@ public sealed class CoverageAttributeStampingTests
     private const string ExcludeFromCoverageAttribute = "ExcludeFromCodeCoverage";
     private const string ExpectedToolName = "LevelUp.Bifrost";
 
-    /// <summary>
-    /// Representative workflow definitions that, between them, exercise the full emitter set
-    /// (phase enum, commands, events interface + records, transitions, saga, worker handlers,
-    /// DI extensions, mermaid diagram) plus fork, validation, and failure-handler variants.
-    /// </summary>
-    private static readonly string[] WorkflowSources =
-    [
-        SourceTexts.LinearWorkflow,
-        SourceTexts.WorkflowWithFork,
-        SourceTexts.WorkflowWithValidation,
-        SourceTexts.WorkflowWithOnFailure,
-    ];
+    private const string RepresentativeServiceAndOntologySource = """
+        using System;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
 
-    // The state-reducer generator emits into consumer assemblies too.
+        namespace StampingProbe;
+
+        public sealed class Order { public int Stage { get; set; } }
+
+        public sealed class OrdersOntology : DomainOntology
+        {
+            public override string DomainName => "orders";
+
+            protected override void Define(IOntologyBuilder builder)
+            {
+                builder.Object<Order>("Order", obj =>
+                {
+                    obj.Action("fulfill")
+                        .Requires(o => o.Stage == 0)
+                        .Ensures(o => o.Stage == 1)
+                        .Modifies(o => o.Stage)
+                        .BoundToWorkflow("order-flow");
+
+                    obj.Action("charge")
+                        .Requires(o => o.Stage == 0)
+                        .Ensures(o => o.Stage == 1)
+                        .Modifies(o => o.Stage);
+                });
+            }
+        }
+
+        [Service("order-service")]
+        [IncludesWorkflow<OrderWorkflow>]
+        internal static partial class OrderService
+        {
+            public static Pool Main { get; } = new("main");
+
+            public static Job<int, int> Charge { get; } =
+                new("charge-job", 1, "req.v1", "res.v1") { Pool = Main, HandlerKey = "worker.charge" };
+        }
+
+        [Workflow("order-flow", 1, "order.state.v1")]
+        internal sealed class OrderWorkflow : Workflow<int>
+        {
+            public override WorkflowPlan<int> Flow =>
+            [
+                Dispatch(
+                    "charge-step",
+                    OrderService.Charge,
+                    ProjectReq,
+                    SelectDeadline,
+                    ApplyResult,
+                    policy: new VisitPolicy<int>(Action: new WorkflowActionReference("orders", "Order", "charge"))),
+                Finish("done"),
+            ];
+
+            [Binding("coord.req")]
+            private static int ProjectReq(int state) => state;
+
+            [Binding("coord.dl")]
+            private static DateTimeOffset SelectDeadline(int _) => DateTimeOffset.UnixEpoch;
+
+            [Binding("coord.apply")]
+            private static int ApplyResult(int state, int result) => state + result;
+        }
+        """;
+
     [Test]
     public async Task Stamping_EveryEmittedTopLevelType_HasBothAttributes()
     {
-        var sawAnyType = false;
-
-        foreach (var workflowSource in WorkflowSources)
-        {
-            var result = GeneratorTestHelper.RunGenerator(workflowSource);
-            sawAnyType |= await AssertEveryTopLevelTypeStamped(result);
-        }
-
-        var stateResult = GeneratorTestHelper.RunStateReducerGenerator(SourceTexts.StateWithMixedProperties);
-        sawAnyType |= await AssertEveryTopLevelTypeStamped(stateResult);
+        var result = GeneratorTestHelper.RunGeneratorWithProperties(
+            RepresentativeServiceAndOntologySource,
+            new Dictionary<string, string> { ["BifrostServiceRole"] = "Coordinator" });
+        bool sawAnyType = await AssertEveryTopLevelTypeStamped(result);
 
         await Assert.That(sawAnyType)
             .IsTrue()

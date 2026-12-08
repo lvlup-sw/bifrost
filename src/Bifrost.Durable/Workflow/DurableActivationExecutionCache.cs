@@ -57,6 +57,17 @@ internal static class DurableActivationExecutionCache
             planner.Prepare(bindings, run, node, cursorId, state);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public DispatchIntent PrepareCompensation(
+            WorkflowRunIdentity run,
+            string node,
+            Guid cursorId,
+            JsonElement state,
+            CompensationContext context,
+            DateTimeOffset defaultDeadline,
+            int attempt = 1) =>
+            planner.PrepareCompensation(bindings, run, node, cursorId, state, context, defaultDeadline, attempt);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ContinuationDecision Plan(OutcomeNotification notice, ContinuationObservation observation) =>
             planner.Plan(bindings, notice, observation);
     }
@@ -78,6 +89,27 @@ internal static class DurableActivationExecutionCache
             try
             {
                 return this.planner.Prepare(run, node, cursorId, state);
+            }
+            finally
+            {
+                this.proxy.Pop(previous);
+            }
+        }
+
+        public DispatchIntent PrepareCompensation(
+            IContinuationBindings bindings,
+            WorkflowRunIdentity run,
+            string node,
+            Guid cursorId,
+            JsonElement state,
+            CompensationContext context,
+            DateTimeOffset defaultDeadline,
+            int attempt)
+        {
+            var previous = this.proxy.Push(bindings);
+            try
+            {
+                return this.planner.PrepareCompensation(run, node, cursorId, state, context, defaultDeadline, attempt);
             }
             finally
             {

@@ -140,7 +140,7 @@ internal sealed partial class DurableRemoteJobAdmission
         }
         else
         {
-            await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, workId, stopReceipt.Revision)));
+            await context.SendTracedAsync(new DurableOutcomeMessage(new(address, workId, stopReceipt.Revision)));
         }
 
         context.Documents.Store(visit with { StopDecisionId = decisionId, StoppedCursor = cursor, Visit = stoppedVisit });

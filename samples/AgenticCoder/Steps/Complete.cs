@@ -4,8 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using AgenticCoder.State;
 
 namespace AgenticCoder.Steps;
@@ -13,18 +12,18 @@ namespace AgenticCoder.Steps;
 /// <summary>
 /// Terminal step that completes the workflow.
 /// </summary>
-public sealed class Complete : IWorkflowStep<CoderState>
+public sealed class Complete : IJobHandler<CoderState, CoderState>
 {
     // Terminal step - workflow is complete
 
     /// <inheritdoc/>
-    public Task<StepResult<CoderState>> ExecuteAsync(
+    public ValueTask<CoderState> HandleAsync(
         CoderState state,
-        StepContext context,
+        JobAttemptContext context,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state, nameof(state));
 
-        return Task.FromResult(StepResult<CoderState>.FromState(state));
+        return ValueTask.FromResult(state);
     }
 }

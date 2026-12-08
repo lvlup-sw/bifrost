@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Steps;
+using Bifrost.Execution;
 using AgenticCoder.State;
 using AgenticCoder.Steps;
 
@@ -35,12 +35,12 @@ public class ReviewResultsTests
             TaskDescription = "Test task",
             LatestTestResults = new TestResults(true, []),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(ReviewResults), "Reviewing");
+        var context = TestAttempt.Create();
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState).IsNotNull();
-        await Assert.That(result.UpdatedState.LatestTestResults!.Passed).IsTrue();
+        await Assert.That(result).IsNotNull();
+        await Assert.That(result.LatestTestResults!.Passed).IsTrue();
     }
 
     // Arrange
@@ -62,10 +62,10 @@ public class ReviewResultsTests
             TaskDescription = "Test task",
             LatestTestResults = new TestResults(false, ["Error 1"]),
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(ReviewResults), "Reviewing");
+        var context = TestAttempt.Create();
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.LatestTestResults!.Passed).IsFalse();
+        await Assert.That(result.LatestTestResults!.Passed).IsFalse();
     }
 }

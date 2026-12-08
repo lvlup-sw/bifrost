@@ -82,7 +82,13 @@ public sealed partial class WorkflowCoordinatorTests
         await RefusedAsync(producer, poolPath, continuation with { State = JobStateV1.Pending }, HttpStatusCode.BadRequest);
         await RefusedAsync(producer, poolPath, continuation with { AdmittedFrom = query.AdmittedFrom.AddSeconds(1) }, HttpStatusCode.BadRequest);
         await RefusedAsync(producer, poolPath, continuation with { Cursor = "tampered" }, HttpStatusCode.BadRequest);
-        await RefusedAsync(producer, poolPath, query with { AdmittedBefore = now.AddDays(2) }, HttpStatusCode.BadRequest);
+        await RefusedAsync(producer, poolPath, query with { AdmittedBefore = now.AddDays(32) }, HttpStatusCode.BadRequest);
+        var month = query with { AdmittedBefore = query.AdmittedFrom.AddDays(30) };
+        await Assert.That((await client.SearchPoolAsync(month))!.Items.Single()).IsEqualTo(firstPage.Items.Single());
+        var monthScope = new JobScopeSearchV1(1, job, firstRun.Tenant, firstRun.Scope, firstRun.Generation,
+            month.AdmittedFrom, month.AdmittedBefore, 1);
+        await Assert.That((await client.SearchScopeAsync(monthScope))!.Items.Single().Receipt.WorkId)
+            .IsEqualTo(firstReceipt.WorkId.ToString("N"));
         await RefusedAsync(producer, poolPath, query with { Job = job with { Version = job.Version + 1 } }, HttpStatusCode.NotFound);
         await RefusedAsync(foreign, poolPath, query, HttpStatusCode.NotFound);
         await RefusedAsync(foreign, poolPath, continuation with { TenantId = "tenant-other" }, HttpStatusCode.BadRequest);

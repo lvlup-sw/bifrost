@@ -43,23 +43,14 @@ public sealed class CoderWorkflowTests
     [Arguments(2, "approve", 2, true, true)]
     [Arguments(3, "reject", 3, true, false)]
     [Arguments(4, "reject", 3, false, false)]
-    public async Task CompiledWorkflowDispatchesTheExpectedVisits(
+    public async Task CompiledWorkflowRefinesUntilTestsPassThenAsksForOneReview(
         int passOnAttempt, string decision, int attempts, bool passed, bool approved)
     {
-        var visits = new List<string>();
-        var state = await RunAsync(passOnAttempt, decision, "coder.review", visits);
+        var reviews = new List<CoderState>();
+        var state = await RunAsync(passOnAttempt, decision, "coder.review", reviews);
 
-        var expected = new List<string> { "analyze", "plan" };
-        for (var i = 0; i < attempts; i++)
-        {
-            expected.AddRange(["refinement", "generate", "test", "review"]);
-        }
-
-        expected.AddRange(["refinement", "human-review"]);
-        expected.Add(approved ? "record-approval" : "record-rejection");
-
-        expected.AddRange(["complete", "done"]);
-        await Assert.That(visits).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(reviews.Count).IsEqualTo(1);
+        await Assert.That(reviews[0].Attempts.Count).IsEqualTo(attempts);
         await Assert.That(state.HumanApproved).IsEqualTo(approved);
         await Assert.That(state.LatestTestResults!.Passed).IsEqualTo(passed);
         await Assert.That(state.Attempts.Count).IsEqualTo(attempts);
@@ -76,20 +67,20 @@ public sealed class CoderWorkflowTests
     [Test]
     public async Task UnprivilegedReviewerCannotComplete()
     {
-        var visits = new List<string>();
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => RunAsync(1, "approve", "coder.read", visits));
-        await Assert.That(visits.Last()).IsEqualTo("human-review");
+        var reviews = new List<CoderState>();
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => RunAsync(1, "approve", "coder.read", reviews));
+        await Assert.That(reviews).IsEmpty();
     }
 
     [Test]
     public async Task UnknownOptionCannotComplete()
     {
-        var visits = new List<string>();
-        await Assert.ThrowsAsync<ArgumentException>(() => RunAsync(1, "unknown", "coder.review", visits));
-        await Assert.That(visits.Last()).IsEqualTo("human-review");
+        var reviews = new List<CoderState>();
+        await Assert.ThrowsAsync<ArgumentException>(() => RunAsync(1, "unknown", "coder.review", reviews));
+        await Assert.That(reviews.Count).IsEqualTo(1);
     }
 
-    private static async Task<CoderState> RunAsync(int passOnAttempt, string decision, string grant, List<string> visits, bool initiallyApproved = false)
+    private static async Task<CoderState> RunAsync(int passOnAttempt, string decision, string grant, List<CoderState> reviews, bool initiallyApproved = false)
     {
         var clock = new ReviewClock();
         var builder = Host.CreateApplicationBuilder();
@@ -106,11 +97,12 @@ public sealed class CoderWorkflowTests
             var reviewer = new ClaimsPrincipal(new ClaimsIdentity([new Claim("grant", grant)], "sample"));
             return await CoderSession.RunAsync(host.Services.GetRequiredService<LocalDispatcher>(),
                 new() { WorkflowId = Guid.NewGuid(), TaskDescription = "Implement FizzBuzz", HumanApproved = initiallyApproved },
-                clock, reviewer, (_, _, _) =>
+                clock, reviewer, (_, reviewed, _) =>
                 {
+                    reviews.Add(reviewed);
                     clock.FinishReview();
                     return ValueTask.FromResult(decision);
-                }, visits.Add, CancellationToken.None);
+                }, CancellationToken.None);
         }
         finally
         {

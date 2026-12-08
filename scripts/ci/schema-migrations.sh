@@ -160,6 +160,42 @@ legacy_pids=()
 cat "$legacy_logs/allocator.log" "$legacy_logs/other.log"
 (( legacy_status == 0 )) || exit "$legacy_status"
 
+# A v4.0.0 database keeps its strategos_* schemas. Apply renames each store, rewrites routine bodies that name it,
+# and must reproduce the current fingerprint. Effects waits for the allocator because its routines name it.
+v4_fixture="$root/tests/Bifrost.Durable.Tests/Fixtures/SchemaV4/v4.0.0.sql"
+create "$candidate_db"
+sql "$candidate_db" --single-transaction -f - <"$v4_fixture"
+for store in allocator effects scheduler control catalog runner; do
+    run_tool plan "$store" | jq -e '.Plan.State=="rename" and (.Plan.RenameFrom|startswith("strategos_")) and (.Plan.Adopt|length)==0' >/dev/null
+done
+reject run_tool apply effects "$(target_for effects)"
+[[ $(sql "$candidate_db" -c "SELECT to_regnamespace('strategos_effects') IS NOT NULL AND to_regnamespace('bifrost_effects') IS NULL") == t ]]
+for store in allocator effects scheduler control catalog runner; do
+    run_tool apply "$store" "$(target_for "$store")"
+    assert_current "$store"
+done
+[[ $(sql "$candidate_db" -c "SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'strategos%'") == 0 ]]
+[[ $(sql "$candidate_db" -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname LIKE 'bifrost%' AND p.prosrc LIKE '%strategos%'") == 0 ]]
+[[ $(sql "$candidate_db" -c "SELECT payload='original' FROM bifrost_allocation.intent") == t ]]
+[[ $(sql "$candidate_db" -c "SELECT revision=1 FROM bifrost_effects.review_case") == t ]]
+[[ $(sql "$candidate_db" -c "SELECT epoch=7 AND phase=2 FROM bifrost_recovery_control.installation") == t ]]
+[[ $(sql "$candidate_db" -c "SELECT encode(payload,'hex')='b0' FROM bifrost_recovery.point") == t ]]
+[[ $(sql "$candidate_db" -c "SELECT NOT stopping FROM bifrost_worker_runner.launch") == t ]]
+sql "$candidate_db" -c "INSERT INTO bifrost_schedule.schedule(service,tenant,schedule_key,generation,fingerprint,body) VALUES('svc','tenant','renamed',1,'digest','{}')"
+[[ $(sql "$candidate_db" -c "SELECT count(*) FROM bifrost_schedule.calendar_change WHERE schedule_key='renamed'") == 1 ]]
+drop "$candidate_db"
+create "$candidate_db"
+sql "$candidate_db" --single-transaction -f - <"$v4_fixture"
+run_tool apply runner "$(target_for runner)"
+sql "$candidate_db" -c "CREATE SCHEMA strategos_worker_runner"
+if dual=$(run_tool plan runner 2>&1); then
+    echo "Expected failure: plan runner with both schemas" >&2
+    exit 1
+fi
+grep -Fq "Both strategos_worker_runner (v4.0.0) and bifrost_worker_runner exist" <<<"$dual"
+drop "$candidate_db"
+echo "Renamed every v4.0.0 store and retained its data"
+
 # Pre-v10 rejections contain no recorded cause. A generic rejection must survive the scheduler upgrade as unknown.
 create "$candidate_db"
 run_tool apply scheduler 20261204000009_CleanupFence

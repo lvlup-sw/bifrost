@@ -124,6 +124,72 @@ public sealed class ContinuationPlanner
         };
     }
 
+    /// <summary>Projects an immutable request for a compensating job dispatch associated with a completed visit.</summary>
+    /// <param name="run">The workflow and generation already selected by the trusted host.</param>
+    /// <param name="node">The forward dispatch node key being compensated.</param>
+    /// <param name="cursorId">The stable identity of the compensation cursor in that generation.</param>
+    /// <param name="state">The current workflow state.</param>
+    /// <param name="context">The compensation context identifying the original visit, effect, and rollback sequence.</param>
+    /// <param name="defaultDeadline">Fallback admission deadline when the compensation omits a deadline binding.</param>
+    /// <param name="attempt">The 1-based compensation attempt index for retry operation-key disambiguation.</param>
+    /// <returns>An intent ready to persist together with its admission message.</returns>
+    public DispatchIntent PrepareCompensation(
+        WorkflowRunIdentity run,
+        string node,
+        Guid cursorId,
+        JsonElement state,
+        CompensationContext context,
+        DateTimeOffset defaultDeadline,
+        int attempt = 1)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentException.ThrowIfNullOrWhiteSpace(node);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);
+        _ = new OperationKey(run.Tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(run.Scope);
+        if (!this.Matches(run) || run.Generation is < 1 or > MaxWireInteger
+            || (run.Scope.Length > 128 && Encoding.UTF8.GetByteCount(run.Scope) > 512)
+            || cursorId == Guid.Empty || state.ValueKind == JsonValueKind.Undefined)
+        {
+            throw new ArgumentException("The visit must match the pinned workflow, generation and cursor.", nameof(run));
+        }
+
+        if (!this.transitions.Nodes.TryGetValue(node, out var definition)
+            || definition.Compensation?.Dispatch is not { } compDispatch
+            || !this.jobs.TryGetValue(compDispatch.Job, out var job))
+        {
+            throw new ArgumentException("The node must declare a compiled compensating job contract.", nameof(node));
+        }
+
+        var contextJson = JsonSerializer.SerializeToElement(context, ContinuationJsonContext.Default.CompensationContext);
+        ImmutableArray<JsonElement> arguments = [state, contextJson];
+        JsonElement request = this.bindings.Invoke(compDispatch.Request!, arguments);
+        if (request.ValueKind == JsonValueKind.Undefined)
+        {
+            throw new InvalidOperationException("The compensation request binding did not return its declared JSON value.");
+        }
+
+        var invocationId = this.CreateId();
+        string baseKey = compDispatch.Operation is { } operation
+            ? new OperationKey(this.bindings.Invoke(operation, arguments).GetString()!).Value
+            : invocationId.ToString("N");
+        string operationKey = attempt == 1
+            ? baseKey
+            : new OperationKey($"{baseKey}:attempt-{attempt}").Value;
+        var deadline = compDispatch.Deadline is { } deadlineBinding
+            ? this.bindings.Invoke(deadlineBinding, arguments).GetDateTimeOffset().ToUniversalTime()
+            : defaultDeadline.ToUniversalTime();
+
+        byte[] rawBytes = JsonMarshal.GetRawUtf8Value(request).ToArray();
+        return new DispatchIntent(run, node, cursorId, invocationId, job.Key, job.InputSchema, job.ResultSchema,
+            operationKey, deadline, ImmutableCollectionsMarshal.AsImmutableArray(rawBytes))
+        {
+            Executable = this.activation?.GetExecutable(job.Key),
+            AuthoredRetry = compDispatch.Retry,
+        };
+    }
+
     /// <summary>Plans a transition for the exact latest committed outcome and visit.</summary>
     /// <param name="notification">The untrusted notice address and revision.</param>
     /// <param name="observation">The corresponding snapshot from guarded storage.</param>

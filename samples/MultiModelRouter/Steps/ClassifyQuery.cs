@@ -4,8 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
 using MultiModelRouter.State;
 
 namespace MultiModelRouter.Steps;
@@ -25,7 +23,7 @@ namespace MultiModelRouter.Steps;
 /// </list>
 /// </para>
 /// </remarks>
-public sealed class ClassifyQuery : IWorkflowStep<RouterState>
+public sealed class ClassifyQuery
 {
     private static readonly string[] FactualKeywords =
     [
@@ -51,14 +49,10 @@ public sealed class ClassifyQuery : IWorkflowStep<RouterState>
         "good evening", "nice to meet", "today",
     ];
 
-    /// <inheritdoc/>
-    public Task<StepResult<RouterState>> ExecuteAsync(
-        RouterState state,
-        StepContext context,
-        CancellationToken cancellationToken)
+    /// <summary>Runs the sub-step and returns the updated state.</summary>
+    public ValueTask<RouterState> ExecuteAsync(RouterState state, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state);
-        ArgumentNullException.ThrowIfNull(context);
 
         if (string.IsNullOrWhiteSpace(state.UserQuery))
         {
@@ -69,7 +63,7 @@ public sealed class ClassifyQuery : IWorkflowStep<RouterState>
         var category = ClassifyByKeywords(query);
 
         var updatedState = state with { Category = category };
-        return Task.FromResult(StepResult<RouterState>.FromState(updatedState));
+        return ValueTask.FromResult(updatedState);
     }
 
     // Check conversational first (most specific greeting patterns)

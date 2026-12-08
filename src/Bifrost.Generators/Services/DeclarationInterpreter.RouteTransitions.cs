@@ -51,6 +51,7 @@ internal sealed partial class DeclarationInterpreter
         var (kind, defaultLabel) = name switch
         {
             "IfRejectedOrTimedOut" when node.Kind == NodeKind.Approval => (EdgeKind.Rejected, "rejected"),
+            "IfTimedOut" when node.Kind == NodeKind.Signal => (EdgeKind.TimedOut, "timed-out"),
             "IfFailed" when node.Kind == NodeKind.Dispatch => (EdgeKind.Failure, "failure"),
             "IfCancelled" when node.Kind == NodeKind.Dispatch => (EdgeKind.Cancelled, "cancelled"),
             "IfSuperseded" when node.Kind == NodeKind.Dispatch => (EdgeKind.Superseded, "superseded"),
@@ -61,8 +62,9 @@ internal sealed partial class DeclarationInterpreter
             "Then" or "Complete" or "FinishWith" => node.Kind switch
             {
                 NodeKind.Approval => (EdgeKind.Approved, "approved"),
+                NodeKind.Signal => (EdgeKind.Signaled, "signaled"),
                 NodeKind.Dispatch => (EdgeKind.Success, "success"),
-                NodeKind.Join or NodeKind.Step or NodeKind.Subworkflow => (EdgeKind.Next, "next"),
+                NodeKind.Join or NodeKind.Step or NodeKind.Subworkflow or NodeKind.Sleep => (EdgeKind.Next, "next"),
                 _ => throw Unsupported(call, "This node kind does not have a success or next destination."),
             },
             _ => throw Unsupported(call, "This transition does not apply to the source node."),
@@ -74,7 +76,7 @@ internal sealed partial class DeclarationInterpreter
         }
 
         var targetValue = name == "Complete" ? null : Arg(call, 0);
-        var nullableDestination = kind is EdgeKind.Rejected or EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded or EdgeKind.ReviewRequired;
+        var nullableDestination = kind is EdgeKind.Rejected or EdgeKind.TimedOut or EdgeKind.Failure or EdgeKind.Cancelled or EdgeKind.Superseded or EdgeKind.ReviewRequired;
         var destination = targetValue is null || (nullableDestination && IsAbsent(targetValue))
             ? null : NodeReference(targetValue, nodes);
         var labelValue = call.Arguments.FirstOrDefault(a => a.Parameter?.Name == "label")?.Value;

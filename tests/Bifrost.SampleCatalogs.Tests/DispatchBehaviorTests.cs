@@ -13,7 +13,7 @@ public sealed class DispatchBehaviorTests
         var output = await RunSampleAsync(typeof(CoderState), "--decision", "reject");
         await Assert.That(output).Contains("Tests Passed: True");
         await Assert.That(output).Contains("Human Approved: False");
-        await Assert.That(output).Contains("Visit: complete");
+        await Assert.That(output).Contains("Total Attempts: 3");
     }
 
     [Test]

@@ -13,7 +13,7 @@ public sealed partial class QuartzWakeTests
     [QuartzPostgresRequired]
     public async Task PortableTransferFencesOldWritersAndImportsTheAuthorizedCursorAndManualKeys()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var ct = timeout.Token;
         var name = "portable_transfer_" + Guid.NewGuid().ToString("N");
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);

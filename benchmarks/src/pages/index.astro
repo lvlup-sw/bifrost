@@ -1,5 +1,6 @@
 ---
 import Layout from '../layouts/Layout.astro';
+import EngineComparisonPanel from '../components/EngineComparisonPanel.astro';
 import MigrationReplayChart from '../components/MigrationReplayChart.astro';
 import MicrobenchmarkChart from '../components/MicrobenchmarkChart.astro';
 import SchedulingProbeChart from '../components/SchedulingProbeChart.astro';
@@ -54,6 +55,7 @@ const soakTotalCount = latestRun.campaigns.soak?.runs.length ?? 0;
     </div>
   </section>
 
+  <EngineComparisonPanel replay={migrationReplay} />
   <MigrationReplayChart replay={migrationReplay} />
   <MicrobenchmarkChart run={latestRun} />
   <SchedulingProbeChart probe={latestRun.campaigns.schedulingOverhead} />

@@ -19,7 +19,7 @@ namespace Bifrost.Generators.Tests.Services;
 
 /// <summary>
 /// Verifies byte-for-byte <see cref="CompiledService.PortableJson"/>, <see cref="CompiledService.Digest"/>,
-/// role manifest, approval review parity, and live runtime AST fidelity for <see cref="ServiceWorkflow{TState}"/>.
+/// role manifest, approval review parity, and live runtime AST fidelity for <see cref="Workflow{TState}"/>.
 /// </summary>
 public sealed class UnifiedFlowParityTests
 {
@@ -32,9 +32,9 @@ public sealed class UnifiedFlowParityTests
         const string source = """
             using Bifrost.Services;
 
-            internal sealed class MissingMerge : ServiceWorkflow<int>
+            internal sealed class MissingMerge : Workflow<int>
             {
-                public override ServicePlan<int> Flow =>
+                public override WorkflowPlan<int> Flow =>
                 [
                     Parallel("fork", "join", [[Step("left", Copy)], [Step("right", Copy)]]),
                     Finish("done"),
@@ -182,10 +182,10 @@ public sealed class UnifiedFlowParityTests
                     Diagnostic: "count.diagnostic");
             }
 
-            [ServiceWorkflow("process", 1, "count.v1")]
-            internal sealed class CountWorkflow : ServiceWorkflow<int>
+            [Workflow("process", 1, "count.v1")]
+            internal sealed class CountWorkflow : Workflow<int>
             {
-                private ServiceTerminalTarget<int> FailedEnd { get; } = Finish("failed-end");
+                private WorkflowTerminalTarget<int> FailedEnd { get; } = Finish("failed-end");
 
                 private static VisitPolicy<int> JoinVisitPolicy { get; } = new()
                 {
@@ -193,7 +193,7 @@ public sealed class UnifiedFlowParityTests
                     Diagnostic = "join.diagnostic",
                 };
 
-                public override ServicePlan<int> Flow =>
+                public override WorkflowPlan<int> Flow =>
                 [
                     Parallel(
                         "fork",
@@ -271,12 +271,12 @@ public sealed class UnifiedFlowParityTests
     }
 
     [Test]
-    public async Task LegacyRoutesWorkflowAttributeOnServiceWorkflowReportsDeclarationDiagnostic()
+    public async Task MissingWorkflowAttributeOnWorkflowReportsDeclarationDiagnostic()
     {
         var invalid = BuildUnifiedAssuranceSource(emit: false, includeReview: false)
             .Replace(
-                "[ServiceWorkflow(\"review-generation\", 1, \"assurance.evaluation.v1\")]",
                 "[Workflow(\"review-generation\", 1, \"assurance.evaluation.v1\")]",
+                string.Empty,
                 StringComparison.Ordinal);
 
         var result = RunForRole("Worker", invalid);
@@ -292,37 +292,37 @@ public sealed class UnifiedFlowParityTests
 
         await Assert.That(plan.Count).IsEqualTo(6);
 
-        var parallel = (ServiceParallelItem<int>)plan[0];
+        var parallel = (WorkflowParallelItem<int>)plan[0];
         await Assert.That(parallel.Key).IsEqualTo("fork");
         await Assert.That(parallel.JoinKey).IsEqualTo("join");
         await Assert.That(parallel.Arms.Length).IsEqualTo(2);
         await Assert.That(parallel.Arms[0].Label).IsNull();
-        await Assert.That(((ServiceStepItem<int>)parallel.Arms[0].Flow[0]).Key).IsEqualTo("arm-a");
+        await Assert.That(((WorkflowStepItem<int>)parallel.Arms[0].Flow[0]).Key).IsEqualTo("arm-a");
         await Assert.That(parallel.Arms[1].Label).IsEqualTo("custom-b");
         await Assert.That(parallel.JoinPolicy!.Timeout).IsEqualTo(TimeSpan.FromSeconds(20));
 
-        var call = (ServiceCallItem<int, int, RuntimeAstChildWorkflow>)plan[1];
+        var call = (WorkflowCallItem<int, int, RuntimeAstChildWorkflow>)plan[1];
         await Assert.That(call.WorkflowType).IsEqualTo(typeof(RuntimeAstChildWorkflow));
         await Assert.That(call.Input(4)).IsEqualTo(5);
         await Assert.That(call.OnCompleted(4, 10)).IsEqualTo(14);
 
-        var loop = (ServiceRepeatItem<int>)plan[2];
+        var loop = (WorkflowRepeatItem<int>)plan[2];
         await Assert.That(loop.MaxIterations).IsEqualTo(3);
         await Assert.That(loop.Condition(2)).IsTrue();
         await Assert.That(loop.Body.Count).IsEqualTo(1);
 
-        var sw = (ServiceSwitchItem<int>)plan[3];
+        var sw = (WorkflowSwitchItem<int>)plan[3];
         await Assert.That(sw.Cases.Length).IsEqualTo(1);
         await Assert.That(sw.Cases[0].Label).IsEqualTo("positive");
         await Assert.That(sw.Cases[0].Guard(1)).IsTrue();
         await Assert.That(sw.Otherwise!.Count).IsEqualTo(1);
 
-        var approval = (ServiceApprovalItem<int>)plan[4];
+        var approval = (WorkflowApprovalItem<int>)plan[4];
         await Assert.That(approval.Grant).IsEqualTo("orders.approve");
         await Assert.That(approval.Timeout).IsEqualTo(TimeSpan.FromHours(2));
         await Assert.That(approval.OnRejectedOrTimedOut!.Count).IsEqualTo(1);
 
-        var terminal = (ServiceTerminalTarget<int>)plan[5];
+        var terminal = (WorkflowTerminalTarget<int>)plan[5];
         await Assert.That(terminal.Key).IsEqualTo("emitted");
         await Assert.That(terminal.MessageSchema).IsEqualTo("orders.done.v1");
         await Assert.That(terminal.MessageVersion).IsEqualTo(1);
@@ -426,10 +426,10 @@ public sealed class UnifiedFlowParityTests
                     { Pool = Repairs, HandlerKey = "assurance.repair.run" };
             }
 
-            [ServiceWorkflow("review-generation", 1, "assurance.evaluation.v1")]
-            internal sealed class ReviewGeneration : ServiceWorkflow<ReviewState>
+            [Workflow("review-generation", 1, "assurance.evaluation.v1")]
+            internal sealed class ReviewGeneration : Workflow<ReviewState>
             {
-                public override ServicePlan<ReviewState> Flow =>
+                public override WorkflowPlan<ReviewState> Flow =>
                 [
                     Dispatch(
                         "review",
@@ -442,12 +442,12 @@ public sealed class UnifiedFlowParityTests
                 ];
             }
 
-            [ServiceWorkflow("repair-finding", 1, "assurance.repair-state.v1")]
-            internal sealed class RepairFinding : ServiceWorkflow<RepairState>
+            [Workflow("repair-finding", 1, "assurance.repair-state.v1")]
+            internal sealed class RepairFinding : Workflow<RepairState>
             {
-                private ServiceTerminalTarget<RepairState> Closed { get; } = {{closedTerminal}};
+                private WorkflowTerminalTarget<RepairState> Closed { get; } = {{closedTerminal}};
 
-                public override ServicePlan<RepairState> Flow =>
+                public override WorkflowPlan<RepairState> Flow =>
                 [
                     Approve(
                         "authorize-repair",
@@ -587,12 +587,12 @@ public sealed class UnifiedFlowParityTests
             };
         }
 
-        [ServiceWorkflow("prepare-export", 2, "orders.state.v1")]
-        internal sealed class PrepareExport : ServiceWorkflow<ExportState>
+        [Workflow("prepare-export", 2, "orders.state.v1")]
+        internal sealed class PrepareExport : Workflow<ExportState>
         {
-            private ServiceTerminalTarget<ExportState> Closed { get; } = Finish("closed");
+            private WorkflowTerminalTarget<ExportState> Closed { get; } = Finish("closed");
 
-            public override ServicePlan<ExportState> Flow =>
+            public override WorkflowPlan<ExportState> Flow =>
             [
                 Parallel(
                     "load-metadata",
@@ -632,10 +632,10 @@ public sealed class UnifiedFlowParityTests
             ];
         }
 
-        [ServiceWorkflow("group-orders", 1, "orders.grouping-state.v1")]
-        internal sealed class GroupOrders : ServiceWorkflow<GroupingState>
+        [Workflow("group-orders", 1, "orders.grouping-state.v1")]
+        internal sealed class GroupOrders : Workflow<GroupingState>
         {
-            public override ServicePlan<GroupingState> Flow =>
+            public override WorkflowPlan<GroupingState> Flow =>
             [
                 Finish("grouping-done"),
             ];
@@ -707,18 +707,18 @@ public sealed class UnifiedFlowParityTests
         }
         """;
 
-    private sealed class RuntimeAstChildWorkflow : ServiceWorkflow<int>
+    private sealed class RuntimeAstChildWorkflow : Workflow<int>
     {
-        public override ServicePlan<int> Flow => [Finish("child-done")];
+        public override WorkflowPlan<int> Flow => [Finish("child-done")];
     }
 
-    private sealed class RuntimeAstParentWorkflow : ServiceWorkflow<int>
+    private sealed class RuntimeAstParentWorkflow : Workflow<int>
     {
         private static MessageContract<string> DoneContract { get; } = new("orders.done.v1", 1);
 
-        private ServiceTerminalTarget<int> Rejected { get; } = Finish("rejected");
+        private WorkflowTerminalTarget<int> Rejected { get; } = Finish("rejected");
 
-        public override ServicePlan<int> Flow =>
+        public override WorkflowPlan<int> Flow =>
         [
             Parallel(
                 "fork",

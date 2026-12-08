@@ -1,0 +1,168 @@
+{
+  "serviceKey": "compensation-dispatch",
+  "formatVersion": 1,
+  "pools": [
+    {
+      "key": "reservations",
+      "ordering": "TenantRotation",
+      "capacity": 64,
+      "perTenantConcurrency": 1,
+      "minimumCapacity": 1,
+      "maximumCapacity": 64
+    }
+  ],
+  "jobs": [
+    {
+      "key": {
+        "name": "release",
+        "version": 1
+      },
+      "pool": "reservations",
+      "inputSchema": "reserve.v1",
+      "resultSchema": "reserve.v1",
+      "recovery": "Reconcile",
+      "handler": {
+        "id": "reserve.release",
+        "inputSchemas": [
+          "reserve.v1"
+        ],
+        "outputSchema": "reserve.v1"
+      }
+    },
+    {
+      "key": {
+        "name": "reserve",
+        "version": 1
+      },
+      "pool": "reservations",
+      "inputSchema": "reserve.v1",
+      "resultSchema": "reserve.v1",
+      "recovery": "Reconcile",
+      "handler": {
+        "id": "reserve.apply",
+        "inputSchemas": [
+          "reserve.v1"
+        ],
+        "outputSchema": "reserve.v1"
+      }
+    }
+  ],
+  "workflows": [
+    {
+      "key": {
+        "name": "reserve-process",
+        "version": 1
+      },
+      "stateSchema": "reserve.v1",
+      "entry": "reserve-step",
+      "nodes": [
+        {
+          "key": "done",
+          "kind": "End",
+          "edges": [],
+          "joinSources": []
+        },
+        {
+          "key": "reserve-step",
+          "kind": "Dispatch",
+          "edges": [
+            {
+              "kind": "Success",
+              "label": "success",
+              "target": "done",
+              "function": {
+                "id": "reserve.on-success",
+                "inputSchemas": [
+                  "reserve.v1",
+                  "reserve.v1"
+                ],
+                "outputSchema": "reserve.v1"
+              }
+            }
+          ],
+          "dispatch": {
+            "job": {
+              "name": "reserve",
+              "version": 1
+            },
+            "request": {
+              "id": "reserve.request",
+              "inputSchemas": [
+                "reserve.v1"
+              ],
+              "outputSchema": "reserve.v1"
+            },
+            "deadline": {
+              "id": "reserve.deadline",
+              "inputSchemas": [
+                "reserve.v1"
+              ],
+              "outputSchema": "bifrost.instant.v1"
+            }
+          },
+          "compensation": {
+            "key": "release-reservation",
+            "dispatch": {
+              "job": {
+                "name": "release",
+                "version": 1
+              },
+              "request": {
+                "id": "reserve.comp.request",
+                "inputSchemas": [
+                  "reserve.v1",
+                  "bifrost.compensation.v1"
+                ],
+                "outputSchema": "reserve.v1"
+              },
+              "operation": {
+                "id": "reserve.comp.operation",
+                "inputSchemas": [
+                  "reserve.v1",
+                  "bifrost.compensation.v1"
+                ],
+                "outputSchema": "bifrost.operation-key.v1"
+              },
+              "deadline": {
+                "id": "reserve.comp.deadline",
+                "inputSchemas": [
+                  "reserve.v1",
+                  "bifrost.compensation.v1"
+                ],
+                "outputSchema": "bifrost.instant.v1"
+              },
+              "onSuccess": {
+                "id": "reserve.comp.on-success",
+                "inputSchemas": [
+                  "reserve.v1",
+                  "reserve.v1"
+                ],
+                "outputSchema": "reserve.v1"
+              },
+              "retry": {
+                "maxAttempts": 2,
+                "delay": "00:00:05"
+              }
+            },
+            "inverseAction": {
+              "domainName": "orders",
+              "objectTypeName": "Order",
+              "actionName": "release"
+            }
+          },
+          "action": {
+            "domainName": "orders",
+            "objectTypeName": "Order",
+            "actionName": "reserve"
+          },
+          "joinSources": []
+        }
+      ]
+    }
+  ],
+  "schedules": [],
+  "requiredCapabilities": [],
+  "roleContracts": [],
+  "imports": [],
+  "normalizationVersion": 2
+}

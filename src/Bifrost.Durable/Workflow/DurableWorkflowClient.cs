@@ -6,6 +6,7 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow;
 
@@ -63,6 +64,93 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
 
         return await coordinator.StartProducerAsync(principal, job, key, workflow.StateSchema, state, deliveryKey, grant, cancellationToken);
     }
+
+    /// <summary>
+    /// Authorizes and stages a durable workflow start (or idempotent replay lookup) inside an open PostgreSQL
+    /// <see cref="NpgsqlTransaction"/> owned by the caller, without committing or disposing that transaction.
+    /// </summary>
+    /// <typeparam name="TState">The workflow state type.</typeparam>
+    /// <param name="workflow">The compiled workflow handle.</param>
+    /// <param name="initialState">The initial workflow state value.</param>
+    /// <param name="deliveryKey">The producer delivery key.</param>
+    /// <param name="transaction">The caller's open read-committed <see cref="NpgsqlTransaction"/> on the durable database.</param>
+    /// <param name="cancellationToken">Cancels operations prior to the caller's commit.</param>
+    /// <returns>The workflow start result together with a post-commit wake callback.</returns>
+    public async ValueTask<(WorkflowStartResult Result, CallerTransactionCommit Commit)> StartWorkflowAsync<TState>(
+        WorkflowHandle<TState> workflow,
+        TState initialState,
+        string deliveryKey,
+        NpgsqlTransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (string.IsNullOrWhiteSpace(principal.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId))
+        {
+            return (new WorkflowStartResult.Rejected(JobStartFailure.Unauthenticated), CallerTransactionCommit.None);
+        }
+
+        var state = JsonSerializer.SerializeToElement(initialState, serializers);
+        var job = new JobKeyV1(workflow.Service, workflow.Workflow, workflow.Version);
+        try
+        {
+            _ = WireJson.Serialize(new JobStartKeyV1(1, job, deliveryKey));
+        }
+        catch (JsonException)
+        {
+            return (new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest), CallerTransactionCommit.None);
+        }
+
+        var key = new VersionedKey(workflow.Workflow, workflow.Version);
+        var grant = await policy.AuthorizeAsync(principal, workflow.Service, key, workflow.StateSchema, state, deliveryKey, cancellationToken);
+        if (grant.Access != JobStartAccess.Allowed)
+        {
+            var failure = grant.Access == JobStartAccess.Forbidden ? JobStartFailure.Forbidden : JobStartFailure.NotFound;
+            return (new WorkflowStartResult.Rejected(failure), CallerTransactionCommit.None);
+        }
+
+        if (grant.Generation < 1 || grant.Facts.ValueKind == JsonValueKind.Undefined || grant.Scope is { Length: 0 })
+        {
+            return (new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest), CallerTransactionCommit.None);
+        }
+
+        return await coordinator.StartProducerInCallerTransactionAsync(
+            transaction, principal, job, key, workflow.StateSchema, state, deliveryKey, grant, cancellationToken);
+    }
+
+    /// <summary>Serializes and delivers an authenticated typed external signal to a target workflow run within the caller's tenant.</summary>
+    public async ValueTask<DurableSignalDeliveryResult> SendSignalAsync<TPayload>(
+        WorkflowRunIdentity run,
+        string signalName,
+        string payloadSchema,
+        TPayload payload,
+        string deliveryKey,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentException.ThrowIfNullOrWhiteSpace(signalName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(payloadSchema);
+        ArgumentException.ThrowIfNullOrWhiteSpace(deliveryKey);
+        if (string.IsNullOrWhiteSpace(principal.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId))
+        {
+            throw new UnauthorizedAccessException("Signal delivery requires an authenticated principal with tenant and actor identities.");
+        }
+
+        if (!StringComparer.Ordinal.Equals(principal.TenantId, run.Tenant))
+        {
+            throw new UnauthorizedAccessException("Signal delivery cannot cross tenant boundaries.");
+        }
+
+        var payloadJson = JsonSerializer.SerializeToElement(payload, serializers);
+        return await coordinator.DeliverSignalAsync(
+            run,
+            signalName,
+            deliveryKey,
+            payloadSchema,
+            payloadJson,
+            principal.ActorId,
+            cancellationToken);
+    }
 }
 
 public sealed partial class DurableCoordinator
@@ -81,44 +169,86 @@ public sealed partial class DurableCoordinator
         var run = new WorkflowRunIdentity(principal.TenantId, scope, grant.Generation, key, activation.GraphDigest) { ActivationId = activation.Identity };
         var id = WorkflowRunDocument.Key(run);
         var origin = new WorkflowProducerOrigin(deliveryKey, stateSchema);
-        return transactions.ExecuteScopedAsync<WorkflowStartResult>(ExecutionTransaction.Request, delivery, null,
-            new RecoveryScope(principal.TenantId, scope), async (context, token) =>
-            {
-                await using var deliveryLock = new NpgsqlCommand("select pg_advisory_xact_lock(hashtextextended($1, 0))",
-                    context.Transaction.Connection, context.Transaction);
-                deliveryLock.Parameters.AddWithValue($"workflow-delivery-{delivery:N}");
-                await deliveryLock.ExecuteNonQueryAsync(token);
-                var saved = await context.Documents.LoadAsync<WorkflowDeliveryDocument>(delivery, token);
-                if (saved is not null)
-                {
-                    var prior = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(saved.Run), token);
-                    return prior?.ProducerOrigin == origin && saved.Run.Tenant == principal.TenantId && saved.Run.Workflow == key &&
-                        saved.Run.Scope == scope && saved.Run.Generation == grant.Generation &&
-                        saved.Service == job.Service && JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(prior.InitialState), state)
-                        ? new WorkflowStartResult.Accepted(Receipt(saved.Run, saved.Service, prior.FirstInvocation), true)
-                        : new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
-                }
+        return DurableTracing.TraceWorkflowStartAsync(
+            key.Name,
+            key.Version,
+            grant.Generation,
+            delivery,
+            () => transactions.ExecuteScopedAsync<WorkflowStartResult>(ExecutionTransaction.Request, delivery, null,
+                new RecoveryScope(principal.TenantId, scope),
+                (context, token) => this.StageProducerStartAsync(context, principal, job, key, stateSchema, state, deliveryKey, grant, delivery, scope, activation, run, id, origin, token),
+                ct));
+    }
 
-                if (job.Service != activation.Service || !activations.Current.Coordinator.Workflows.Any(flow => flow.Key == key && flow.StateSchema == stateSchema))
-                {
-                    return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
-                }
+    internal Task<(WorkflowStartResult Result, CallerTransactionCommit Commit)> StartProducerInCallerTransactionAsync(
+        NpgsqlTransaction transaction, RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
+        JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, CancellationToken ct)
+    {
+        var delivery = DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey);
+        var scope = grant.Scope ?? $"workflow-start-{delivery:N}";
+        if (scope.StartsWith(ChildScopePrefix, StringComparison.Ordinal) || scope.StartsWith("standalone-", StringComparison.Ordinal))
+        {
+            return Task.FromResult((
+                (WorkflowStartResult)new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest),
+                CallerTransactionCommit.None));
+        }
 
-                var generation = await allocator.AdvanceGenerationAsync(context.Transaction, principal.TenantId, scope, grant.Generation, token);
-                var occupied = await context.Documents.LoadAsync<WorkflowRunDocument>(id, token);
-                if (!generation.Active || occupied is not null)
-                {
-                    return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
-                }
+        var activation = activations.Current.Manifest;
+        var run = new WorkflowRunIdentity(principal.TenantId, scope, grant.Generation, key, activation.GraphDigest) { ActivationId = activation.Identity };
+        var id = WorkflowRunDocument.Key(run);
+        var origin = new WorkflowProducerOrigin(deliveryKey, stateSchema);
+        return DurableTracing.TraceWorkflowStartAsync(
+            key.Name,
+            key.Version,
+            grant.Generation,
+            delivery,
+            () => transactions.ExecuteInCallerTransactionAsync<WorkflowStartResult>(ExecutionTransaction.Request, delivery, transaction,
+                (context, token) => this.StageProducerStartAsync(context, principal, job, key, stateSchema, state, deliveryKey, grant, delivery, scope, activation, run, id, origin, token),
+                ct));
+    }
 
-                await using var clock = new NpgsqlCommand("select clock_timestamp()", context.Transaction.Connection, context.Transaction);
-                var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token))!);
-                var facts = grant.Facts;
-                var first = await this.StartCoreAsync(context, id, run, state, WorkflowActivationInputs.Capture(now, facts),
-                    principal.ActorId, token, origin, generation);
-                context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service));
-                return new WorkflowStartResult.Accepted(Receipt(run, job.Service, first?.InvocationId), false);
-            }, ct);
+    private async Task<WorkflowStartResult> StageProducerStartAsync(
+        WorkflowTransactionContext context, RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
+        JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, Guid delivery, string scope,
+        ActivationManifest activation, WorkflowRunIdentity run, Guid id, WorkflowProducerOrigin origin, CancellationToken token)
+    {
+        await using var deliveryLock = new NpgsqlCommand("select pg_advisory_xact_lock(hashtextextended($1, 0))",
+            context.Transaction.Connection, context.Transaction);
+        deliveryLock.Parameters.AddWithValue($"workflow-delivery-{delivery:N}");
+        await deliveryLock.ExecuteNonQueryAsync(token);
+        var saved = await context.Documents.LoadAsync<WorkflowDeliveryDocument>(delivery, token);
+        if (saved is not null)
+        {
+            var prior = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(saved.Run), token);
+            return prior?.ProducerOrigin == origin && saved.Run.Tenant == principal.TenantId && saved.Run.Workflow == key &&
+                saved.Run.Scope == scope && saved.Run.Generation == grant.Generation &&
+                saved.Service == job.Service &&
+                JsonElement.DeepEquals(
+                    JsonSerializer.Deserialize(prior.InitialState, DurableDefaultJsonContext.Default.JsonElement),
+                    state)
+                ? new WorkflowStartResult.Accepted(Receipt(saved.Run, saved.Service, prior.FirstInvocation), true)
+                : new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+        }
+
+        if (job.Service != activation.Service || !activations.Current.Coordinator.Workflows.Any(flow => flow.Key == key && flow.StateSchema == stateSchema))
+        {
+            return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
+        }
+
+        var generation = await allocator.AdvanceGenerationAsync(context.Transaction, principal.TenantId, scope, grant.Generation, token);
+        var occupied = await context.Documents.LoadAsync<WorkflowRunDocument>(id, token);
+        if (!generation.Active || occupied is not null)
+        {
+            return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+        }
+
+        await using var clock = new NpgsqlCommand("select clock_timestamp()", context.Transaction.Connection, context.Transaction);
+        var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token))!);
+        var facts = grant.Facts;
+        var first = await this.StartCoreAsync(context, id, run, state, WorkflowActivationInputs.Capture(now, facts),
+            principal.ActorId, token, origin, generation);
+        context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service));
+        return new WorkflowStartResult.Accepted(Receipt(run, job.Service, first?.InvocationId), false);
     }
 
     private static WorkflowStartReceipt Receipt(WorkflowRunIdentity run, string service, Guid? firstInvocation) =>

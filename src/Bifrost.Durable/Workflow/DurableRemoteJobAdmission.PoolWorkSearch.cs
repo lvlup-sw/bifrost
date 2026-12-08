@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 using Bifrost.Execution;
+using Bifrost.Transport;
 using Bifrost.Services;
 
 namespace Bifrost.Durable.Workflow;
@@ -43,9 +44,9 @@ internal sealed partial class DurableRemoteJobAdmission
         if (query.Job.Version <= 0 || string.IsNullOrWhiteSpace(query.Job.Job) || query.Limit is < 1 or > 100 ||
             (query.State is { } state && !Enum.IsDefined(state)) || (query.WorkClass is { } workClass && !Enum.IsDefined(workClass)) ||
             query.AdmittedFrom.Offset != TimeSpan.Zero || query.AdmittedBefore.Offset != TimeSpan.Zero ||
-            query.AdmittedBefore <= query.AdmittedFrom || query.AdmittedBefore - query.AdmittedFrom > TimeSpan.FromDays(1))
+            query.AdmittedBefore <= query.AdmittedFrom || query.AdmittedBefore - query.AdmittedFrom > WorkSearchWindow.Maximum)
         {
-            throw new ArgumentException("Pool search requires an exact job, an admission window of at most one day and a bounded page.", nameof(query));
+            throw new ArgumentException("Pool search requires an exact job, an admission window of " + WorkSearchWindow.Description + " and a bounded page.", nameof(query));
         }
 
         var filters = query with { Cursor = null };

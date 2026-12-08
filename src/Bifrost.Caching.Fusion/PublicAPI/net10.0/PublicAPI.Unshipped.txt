@@ -1,0 +1,49 @@
+#nullable enable
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.AllowMemoryDistributedCache.get -> bool
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.AllowMemoryDistributedCache.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BackplaneChannelPrefix.get -> string?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BackplaneChannelPrefix.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BackplaneRedisConnectionString.get -> string?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BackplaneRedisConnectionString.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.BifrostFusionCacheOptions() -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.CacheKeyPrefix.get -> string?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.CacheKeyPrefix.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.ConfigureDefaultEntryOptions.get -> System.Action<ZiggyCreatures.Caching.Fusion.FusionCacheEntryOptions!>?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.ConfigureDefaultEntryOptions.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.ConfigureFusionCache.get -> System.Action<ZiggyCreatures.Caching.Fusion.FusionCacheOptions!>?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.ConfigureFusionCache.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.ConnectionMultiplexerFactory.get -> System.Func<System.Threading.Tasks.Task<StackExchange.Redis.IConnectionMultiplexer!>!>?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.ConnectionMultiplexerFactory.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DefaultDuration.get -> System.TimeSpan
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DefaultDuration.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DistributedCacheHardTimeout.get -> System.TimeSpan?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DistributedCacheHardTimeout.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DistributedCacheSoftTimeout.get -> System.TimeSpan?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.DistributedCacheSoftTimeout.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.EnableFailSafe.get -> bool
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.EnableFailSafe.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.EnableRedisBackplane.get -> bool
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.EnableRedisBackplane.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.FactoryHardTimeout.get -> System.TimeSpan?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.FactoryHardTimeout.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.FactorySoftTimeout.get -> System.TimeSpan?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.FactorySoftTimeout.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.FailSafeMaxDuration.get -> System.TimeSpan
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.FailSafeMaxDuration.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.FailSafeThrottleDuration.get -> System.TimeSpan
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.FailSafeThrottleDuration.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.JitterMaxDuration.get -> System.TimeSpan
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.JitterMaxDuration.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.JsonSerializerOptions.get -> System.Text.Json.JsonSerializerOptions?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.JsonSerializerOptions.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.LocalCacheDuration.get -> System.TimeSpan?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.LocalCacheDuration.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.MemoryCacheSizeLimit.get -> long?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.MemoryCacheSizeLimit.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.RedisConnectionString.get -> string?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.RedisConnectionString.set -> void
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.RedisInstanceName.get -> string?
+Bifrost.Caching.Fusion.BifrostFusionCacheOptions.RedisInstanceName.set -> void
+Bifrost.Caching.Fusion.FusionCacheServiceCollectionExtensions
+static Bifrost.Caching.Fusion.FusionCacheServiceCollectionExtensions.AddBifrostFusionCache(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Bifrost.Caching.Fusion.BifrostFusionCacheOptions!>? configure = null, System.Action<ZiggyCreatures.Caching.Fusion.IFusionCacheBuilder!>? configureBuilder = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

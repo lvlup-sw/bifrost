@@ -79,11 +79,15 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
             route.Priority != binding.Route.Priority || compiled.InputSchema != binding.Projection.Output ||
             !this.inputs.TryGetValue(job, out var input)) return null;
 
-        var payload = oldPayload is null ? binding.Projection.Project(occurrence.Projection) : JsonSerializer.Deserialize<JsonElement>(oldPayload);
+        var payload = oldPayload is null
+            ? binding.Projection.Project(occurrence.Projection)
+            : JsonSerializer.Deserialize(oldPayload, DurableDefaultJsonContext.Default.JsonElement);
         var wire = new JobRequestV1(1, job, scope.Tenant, id.ToString("N"), occurrence.Id, occurrence.Generation,
             compiled.InputSchema, payload, occurrence.AdmissionDeadline);
         if (!input.Accepts(wire)) return null;
-        var bytes = oldPayload is null ? JsonSerializer.SerializeToUtf8Bytes(payload) : System.Text.Encoding.UTF8.GetBytes(oldPayload);
+        var bytes = oldPayload is null
+            ? JsonSerializer.SerializeToUtf8Bytes(payload, DurableDefaultJsonContext.Default.JsonElement)
+            : System.Text.Encoding.UTF8.GetBytes(oldPayload);
         var selected = routes.SelectSubmission(occurrence.GraphDigest, occurrence.Job, compiled.ResultSchema, bytes);
         if (oldPayload is not null && selected is not null) return null;
         var retry = route.StandaloneRetry;

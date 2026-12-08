@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Bifrost.Ontology.Embeddings;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -114,5 +115,38 @@ public class PgVectorServiceCollectionExtensionsTests
         await Assert.That(() => services.AddPgVectorObjectSets(null!))
             .ThrowsException()
             .WithExceptionType(typeof(ArgumentNullException));
+    }
+
+    [Test]
+    [UnconditionalSuppressMessage("AOT", "IL2026:RequiresUnreferencedCode", Justification = "Test code.")]
+    [UnconditionalSuppressMessage("AOT", "IL3050:RequiresDynamicCode", Justification = "Test code.")]
+    public async Task AddPgVectorObjectSets_WithCachingEmbeddingProvider_ResolvesProviderWithCachedEmbeddings()
+    {
+        var services = new ServiceCollection();
+
+        using var ds = CreateDataSource();
+        services.AddSingleton(ds);
+        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+
+        var inner = Substitute.For<IEmbeddingProvider>();
+        inner.Dimensions.Returns(4);
+        services.AddSingleton(inner);
+        services.AddEmbeddingCaching(opts =>
+        {
+            opts.Capacity = 64;
+            opts.Model = "text-embedding-3-small";
+        });
+        services.AddPgVectorObjectSets(opts =>
+        {
+            opts.ConnectionString = "Host=localhost;Database=test";
+        });
+
+        using var sp = services.BuildServiceProvider();
+        var embeddingProvider = sp.GetRequiredService<IEmbeddingProvider>();
+        var objectSetProvider = sp.GetRequiredService<IObjectSetProvider>();
+
+        await Assert.That(embeddingProvider).IsTypeOf<CachingEmbeddingProvider>();
+        await Assert.That(objectSetProvider).IsTypeOf<PgVectorObjectSetProvider>();
     }
 }

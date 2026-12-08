@@ -64,7 +64,7 @@ internal sealed class IsolatedInferenceArtifactReader(IIsolatedInferenceArtifact
             }
 
             using var json = JsonDocument.Parse(bytes.AsMemory(0, length), new JsonDocumentOptions { AllowDuplicateProperties = false });
-            var candidate = json.RootElement.Deserialize<WorkerInferenceCandidate>(JsonSerializerOptions.Web);
+            var candidate = json.RootElement.Deserialize(DurableWebJsonContext.Default.WorkerInferenceCandidate);
             return candidate is not null && candidate.Tenant == request.Address.Tenant && candidate.Actor == request.IngressActor &&
                 candidate.InvocationId == request.Address.InvocationId && candidate.Generation == request.Address.Generation &&
                 candidate.AttemptId == request.LaunchId && candidate.Output.ValueKind != JsonValueKind.Undefined &&

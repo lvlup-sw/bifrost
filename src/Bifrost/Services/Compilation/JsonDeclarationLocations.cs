@@ -90,6 +90,13 @@ internal static class JsonDeclarationLocations
                         locations[$"{nodePath}/{member}"] = $"{nodePointer}/dispatch/{member}";
                     }
                 }
+
+                if (node.Signal is not null)
+                {
+                    locations[$"{nodePath}/signal"] = $"{nodePointer}/signal";
+                    locations[$"{nodePath}/signal/signalName"] = $"{nodePointer}/signal/signalName";
+                    locations[$"{nodePath}/signal/payloadSchema"] = $"{nodePointer}/signal/payloadSchema";
+                }
             }
         }
 

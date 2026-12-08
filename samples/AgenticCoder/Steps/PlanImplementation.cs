@@ -4,8 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using AgenticCoder.Services;
 using AgenticCoder.State;
 
@@ -14,7 +13,7 @@ namespace AgenticCoder.Steps;
 /// <summary>
 /// Creates an implementation plan for the coding task.
 /// </summary>
-public sealed class PlanImplementation : IWorkflowStep<CoderState>
+public sealed class PlanImplementation : IJobHandler<CoderState, CoderState>
 {
     private readonly IPlanner _planner;
     private readonly ITaskAnalyzer _analyzer;
@@ -37,9 +36,9 @@ public sealed class PlanImplementation : IWorkflowStep<CoderState>
     // Create the implementation plan
 
     /// <inheritdoc/>
-    public async Task<StepResult<CoderState>> ExecuteAsync(
+    public async ValueTask<CoderState> HandleAsync(
         CoderState state,
-        StepContext context,
+        JobAttemptContext context,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state, nameof(state));
@@ -52,6 +51,6 @@ public sealed class PlanImplementation : IWorkflowStep<CoderState>
             cancellationToken);
 
         var updatedState = state with { Plan = plan };
-        return StepResult<CoderState>.FromState(updatedState);
+        return updatedState;
     }
 }

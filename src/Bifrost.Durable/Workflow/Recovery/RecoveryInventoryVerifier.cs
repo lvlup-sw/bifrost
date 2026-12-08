@@ -46,6 +46,12 @@ public abstract record RecoveryArtifactRead
 
     /// <summary>The required immutable decryption key version cannot be recovered.</summary>
     public sealed record KeyUnavailable : RecoveryArtifactRead;
+
+#if NET11_0_OR_GREATER
+    /// <summary>Creates a zero-copy <see cref="Available"/> artifact read backed by <see cref="ReadOnlySequenceStream"/>.</summary>
+    public static Available FromSequence(ReadOnlySequence<byte> content, RecoveryArtifactRetention? retention = null) =>
+        new(new ReadOnlySequenceStream(content)) { Retention = retention };
+#endif
 }
 
 /// <summary>A failed recovery check, optionally limited to the scope of an artifact reference.</summary>

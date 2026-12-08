@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Steps;
+using Bifrost.Execution;
 using AgenticCoder.Services;
 using AgenticCoder.State;
 using AgenticCoder.Steps;
@@ -42,12 +42,12 @@ public class RunTestsTests
             TaskDescription = "Test task",
             Attempts = [attempt],
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(RunTests), "Testing");
+        var context = TestAttempt.Create();
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.LatestTestResults).IsNotNull();
-        await Assert.That(result.UpdatedState.LatestTestResults!.Passed).IsTrue();
+        await Assert.That(result.LatestTestResults).IsNotNull();
+        await Assert.That(result.LatestTestResults!.Passed).IsTrue();
     }
 
     // Arrange
@@ -74,12 +74,12 @@ public class RunTestsTests
             TaskDescription = "Test task",
             Attempts = [attempt],
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(RunTests), "Testing");
+        var context = TestAttempt.Create();
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.HandleAsync(state, context, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.LatestTestResults!.Passed).IsFalse();
-        await Assert.That(result.UpdatedState.LatestTestResults.Failures).HasCount().EqualTo(2);
+        await Assert.That(result.LatestTestResults!.Passed).IsFalse();
+        await Assert.That(result.LatestTestResults.Failures).HasCount().EqualTo(2);
     }
 
     // Arrange
@@ -107,9 +107,9 @@ public class RunTestsTests
             TaskDescription = "Test task",
             Attempts = [attempt1, attempt2],
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(RunTests), "Testing");
+        var context = TestAttempt.Create();
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.HandleAsync(state, context, CancellationToken.None);
 
         await runner.Received(1).RunTestsAsync("latest code", "Test task", Arg.Any<CancellationToken>());
     }

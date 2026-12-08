@@ -27,6 +27,15 @@ public sealed class BifrostInspectorOptions
     public string? AuthorizationPolicy { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether anonymous requests are permitted when <see cref="AllowProductionHosting"/>
+    /// is enabled outside the <c>Development</c> environment and <see cref="AuthorizationPolicy"/> is not specified.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <see langword="false"/> so non-Development hosts require an authenticated principal on every Inspector route.
+    /// </remarks>
+    public bool AllowAnonymousInProduction { get; set; }
+
+    /// <summary>
     /// Gets or sets the title displayed in the Inspector header.
     /// </summary>
     public string Title { get; set; } = "Bifrost Inspector";

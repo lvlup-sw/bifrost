@@ -41,8 +41,8 @@ public sealed record PostgresWorkDispatcherOptions
     /// <summary>Enables multiplexed PostgreSQL <c>LISTEN</c>/<c>NOTIFY</c> wakeups before falling back to <see cref="PollDelay"/>.</summary>
     public bool EnableListenNotifyWake { get; init; } = true;
 
-    /// <summary>Optional explicit <see cref="PostgresWakeNotifier"/> instance; defaults to <see cref="PostgresWakeNotifier.SharedFor"/> when enabled.</summary>
-    public PostgresWakeNotifier? WakeNotifier { get; init; }
+    /// <summary>Optional explicit <see cref="IPoolWakeNotifier"/> instance; defaults to <see cref="PostgresWakeNotifier.SharedFor"/> when enabled.</summary>
+    public IPoolWakeNotifier? WakeNotifier { get; init; }
 }
 
 /// <summary>High-throughput PostgreSQL workflow pool dispatcher using prepared set-based grant, completion and handoff batches.</summary>
@@ -55,10 +55,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     private readonly RelaxedDispatchTopology? topology;
     private readonly Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler;
     private readonly PostgresWorkDispatcherOptions options;
-    private readonly PostgresWakeNotifier? wakeNotifier;
+    private readonly IPoolWakeNotifier? wakeNotifier;
     private readonly int targetWindow;
     private readonly int flushThreshold;
     private long completedCount;
+
+    /// <summary>Gets the wake notifier this dispatcher waits through, if any.</summary>
+    internal IPoolWakeNotifier? ActiveWakeNotifier => this.wakeNotifier;
 
     /// <summary>Initializes a dispatcher bound to one physical PostgreSQL pool and policy configuration.</summary>
     /// <param name="dataSource">Data source for the allocator PostgreSQL database.</param>
@@ -136,7 +139,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
         await using var wakeScope = !stopWhenDrained && this.wakeNotifier is not null
             ? this.wakeNotifier.AcquireScope()
-            : default;
+            : null;
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var session = await PreparedBatchSession.CreateAsync(
             connection,
@@ -482,7 +485,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     {
         await using var wakeScope = !stopWhenDrained && this.wakeNotifier is not null
             ? this.wakeNotifier.AcquireScope()
-            : default;
+            : null;
         var primaryConnection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         int desiredShards = Math.Min(this.options.MaxShardSessions, this.targetWindow);
         int actualShards = 0;
@@ -585,11 +588,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 });
             }
 
-            var state = new ShardedPumpState(actualShards);
+            var state = new ShardedPumpState(actualShards, this.options.WorkerCount);
             var workers = new Task[this.options.WorkerCount];
             for (int w = 0; w < workers.Length; w++)
             {
-                workers[w] = this.RunShardedWorkerAsync(workQueue, completionChannels, state);
+                workers[w] = this.RunShardedWorkerAsync(w, workQueue, completionChannels, state);
             }
 
             var pumps = new Task[actualShards];
@@ -625,7 +628,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 {
                     Volatile.Write(ref st.Faulted, 1);
                     Volatile.Write(ref st.DrainedStop, 1);
-                    st.PumpWake.Pulse();
+                    st.PulsePumps();
                     throw;
                 }
             }
@@ -637,7 +640,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             finally
             {
                 Volatile.Write(ref state.WorkersStop, 1);
-                state.WorkerWake.Pulse();
+                state.PulseWorkers();
                 await Task.WhenAll(workers);
 
                 var leftoverBuffer = new List<AllocationCompletionItem>(this.options.CompletionBatchSize);
@@ -816,13 +819,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 if (reservedBudget > grantBuffer.Count)
                 {
                     Interlocked.Add(ref state.BudgetClaimed, -(reservedBudget - grantBuffer.Count));
-                    state.PumpWake.Pulse();
+                    state.PulsePumps();
                 }
 
                 if (appliedNow < finishedNow)
                 {
                     Interlocked.Add(ref state.BudgetClaimed, -(finishedNow - appliedNow));
-                    state.PumpWake.Pulse();
+                    state.PulsePumps();
                 }
 
                 Interlocked.Add(ref state.ShardOutstanding[shardIndex], -finishedNow);
@@ -850,12 +853,12 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     }
 
                     Interlocked.Add(ref state.QueuedForWorkers, handoffGranted.Length);
-                    state.WorkerWake.Pulse();
+                    state.PulseWorkers();
                 }
 
                 if (remainingTotal == 0)
                 {
-                    state.PumpWake.Pulse();
+                    state.PulsePumps();
                 }
 
                 continue;
@@ -867,11 +870,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     Volatile.Read(ref state.ShardOutstanding[shardIndex]) == 0 &&
                     Volatile.Read(ref state.TotalOutstandingLeases) == 0)
                 {
-                    state.PumpWake.Pulse();
+                    state.PulsePumps();
                     break;
                 }
 
-                Task pumpWait = state.PumpWake.PrepareWait();
+                long pumpTicket = state.PumpWakes[shardIndex].PrepareWait();
                 if (completionReader.TryRead(out var immediate))
                 {
                     pendingCompletions.Add(immediate);
@@ -887,7 +890,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
 
                 var waitToken = acceptingNewWork ? cancellationToken : CancellationToken.None;
-                await Task.WhenAny(completionReader.WaitToReadAsync(waitToken).AsTask(), pumpWait);
+                await state.PumpWakes[shardIndex].WaitAsync(pumpTicket, waitToken);
                 if (acceptingNewWork)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -919,7 +922,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         Interlocked.Decrement(ref state.ActiveGrantCalls);
                         Interlocked.Add(ref state.BudgetClaimed, -reserved);
                         acceptingNewWork = false;
-                        state.PumpWake.Pulse();
+                        state.PulsePumps();
                         continue;
                     }
                     catch
@@ -931,7 +934,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     if (reserved > grantBuffer.Count)
                     {
                         Interlocked.Add(ref state.BudgetClaimed, -(reserved - grantBuffer.Count));
-                        state.PumpWake.Pulse();
+                        state.PulsePumps();
                     }
 
                     if (grantBuffer.Count > 0)
@@ -952,7 +955,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         }
 
                         Interlocked.Add(ref state.QueuedForWorkers, grantedItems.Length);
-                        state.WorkerWake.Pulse();
+                        state.PulseWorkers();
                         continue;
                     }
 
@@ -964,7 +967,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         Interlocked.Read(ref state.ActivityEpoch) == epochBefore)
                     {
                         Volatile.Write(ref state.DrainedStop, 1);
-                        state.PumpWake.Pulse();
+                        state.PulsePumps();
                         break;
                     }
                 }
@@ -972,7 +975,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
             try
             {
-                Task pumpWait = state.PumpWake.PrepareWait();
+                long pumpTicket = state.PumpWakes[shardIndex].PrepareWait();
                 if (completionReader.TryRead(out var nextReady))
                 {
                     pendingCompletions.Add(nextReady);
@@ -988,7 +991,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 if (Volatile.Read(ref state.TotalOutstandingLeases) > 0 ||
                     Volatile.Read(ref state.ActiveGrantCalls) > 0)
                 {
-                    await Task.WhenAny(completionReader.WaitToReadAsync(cancellationToken).AsTask(), pumpWait);
+                    await state.PumpWakes[shardIndex].WaitAsync(pumpTicket, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
                 else if (this.options.PollDelay > TimeSpan.Zero)
@@ -1010,7 +1013,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
             {
                 acceptingNewWork = false;
-                state.PumpWake.Pulse();
+                state.PulsePumps();
             }
         }
     }
@@ -1129,10 +1132,12 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     }
 
     private async Task RunShardedWorkerAsync(
+        int workerIndex,
         ConcurrentPriorityQueue<ShardedWorkItem, long> workQueue,
         Channel<AllocationCompletionItem>[] completionChannels,
         ShardedPumpState state)
     {
+        var workerWake = state.WorkerWakes[workerIndex];
         while (true)
         {
             while (workQueue.TryDequeue(out var item, out _))
@@ -1155,10 +1160,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     grant.WorkId,
                     grant.Lease!.LeaseId,
                     outcome));
+                state.PumpWakes[item.AssignedShard].Pulse();
                 Interlocked.Decrement(ref state.ActiveWorkers);
             }
 
-            Task waitTask = state.WorkerWake.PrepareWait();
+            long waitTicket = workerWake.PrepareWait();
             if (workQueue.TryDequeue(out var racedItem, out _))
             {
                 Interlocked.Decrement(ref state.QueuedForWorkers);
@@ -1179,6 +1185,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     grant.WorkId,
                     grant.Lease!.LeaseId,
                     outcome));
+                state.PumpWakes[racedItem.AssignedShard].Pulse();
                 Interlocked.Decrement(ref state.ActiveWorkers);
                 continue;
             }
@@ -1188,7 +1195,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 break;
             }
 
-            await waitTask;
+            await workerWake.WaitAsync(waitTicket);
         }
     }
 
@@ -1321,31 +1328,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         }
     }
 
-    private sealed class AsyncWakeSignal
+    private sealed class ShardedPumpState
     {
-        private TaskCompletionSource<bool> source = CreateSource();
-
-        public Task PrepareWait() => Volatile.Read(ref this.source).Task;
-
-        public void Pulse()
-        {
-            var current = Volatile.Read(ref this.source);
-            if (!current.Task.IsCompleted)
-            {
-                var prior = Interlocked.Exchange(ref this.source, CreateSource());
-                prior.TrySetResult(true);
-            }
-        }
-
-        private static TaskCompletionSource<bool> CreateSource() =>
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
-
-    private sealed class ShardedPumpState(int shardCount)
-    {
-        public readonly int[] ShardOutstanding = new int[shardCount];
-        public readonly AsyncWakeSignal WorkerWake = new();
-        public readonly AsyncWakeSignal PumpWake = new();
+        public readonly int[] ShardOutstanding;
+        public readonly ResettableWakeSignal[] WorkerWakes;
+        public readonly ResettableWakeSignal[] PumpWakes;
         public int TotalOutstandingLeases;
         public int ActiveGrantCalls;
         public int QueuedForWorkers;
@@ -1356,6 +1343,38 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         public long ActivityEpoch;
         public long RunApplied;
         public long BudgetClaimed;
+
+        public ShardedPumpState(int shardCount, int workerCount)
+        {
+            this.ShardOutstanding = new int[shardCount];
+            this.WorkerWakes = new ResettableWakeSignal[workerCount];
+            for (int i = 0; i < workerCount; i++)
+            {
+                this.WorkerWakes[i] = new ResettableWakeSignal();
+            }
+
+            this.PumpWakes = new ResettableWakeSignal[shardCount];
+            for (int i = 0; i < shardCount; i++)
+            {
+                this.PumpWakes[i] = new ResettableWakeSignal();
+            }
+        }
+
+        public void PulseWorkers()
+        {
+            for (int i = 0; i < this.WorkerWakes.Length; i++)
+            {
+                this.WorkerWakes[i].Pulse();
+            }
+        }
+
+        public void PulsePumps()
+        {
+            for (int i = 0; i < this.PumpWakes.Length; i++)
+            {
+                this.PumpWakes[i].Pulse();
+            }
+        }
     }
 
     internal sealed class PreparedShardSession : IAsyncDisposable

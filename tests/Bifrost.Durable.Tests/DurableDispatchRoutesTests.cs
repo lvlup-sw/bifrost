@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution.Scheduling;
@@ -42,6 +43,18 @@ public sealed class DurableDispatchRoutesTests
 
         await Assert.That(workflow!.Message).Contains("must meet the compiled job minimum");
         await Assert.That(scheduled!.Message).IsEqualTo(workflow.Message);
+    }
+
+    [Test]
+    public async Task WorkflowRejectsRouteClassWatermarksThatDecreaseAtRegistration()
+    {
+        var service = Compile(TimeSpan.FromSeconds(30));
+        var route = Route(service, TimeSpan.FromSeconds(30)) with
+        {
+            Pending = new WorkflowPendingLimits(64, 16) { ClassWatermarks = new(Batch: 0.9, Default: 0.5) },
+        };
+
+        await Assert.That(() => new DurableDispatchRoutes([service.Dispatcher], [route])).Throws<ArgumentException>();
     }
 
     [Test]

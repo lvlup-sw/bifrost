@@ -192,7 +192,7 @@ public sealed partial class DurableCoordinator
         }
 
         context.Documents.Insert(new WorkflowChildTerminalDocument(call.Id, child.Run, call.ChildStateSchema, outcome, child.State, recordedAt));
-        await context.Outbox.SendAsync(new DurableChildOutcomeMessage(call.Parent, call.Id));
+        await context.SendTracedAsync(new DurableChildOutcomeMessage(call.Parent, call.Id));
         await context.ObserveWriteAsync("workflow-child-result", cancellationToken);
     }
 }

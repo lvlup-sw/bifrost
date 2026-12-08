@@ -107,7 +107,7 @@ public static class DurableWorkflowRegistration
             connectionString, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure);
         options.Discovery.DisableConventionalDiscovery();
         options.Services.TryAddSingleton<DurableCapacityWakes>();
-        options.Services.TryAddSingleton(services => PostgresWakeNotifier.SharedFor(DataSource(services)));
+        AddDefaultPoolWakeNotifier(options.Services);
         options.Services.TryAddSingleton(services => new DurableEagerCoordinatorBridge(
             services.GetServices<HostActivationCheck>(),
             services.GetRequiredService<IServiceScopeFactory>(),
@@ -118,6 +118,8 @@ public static class DurableWorkflowRegistration
         options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
         options.PublishMessage<DurableChildOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
         options.PublishMessage<DurableApprovalTimeout>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
+        options.PublishMessage<DurableSleepWake>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
+        options.PublishMessage<DurableSignalTimeout>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
 
         foreach (var role in roles)
         {
@@ -131,6 +133,8 @@ public static class DurableWorkflowRegistration
             options.Discovery.IncludeType(typeof(DurableOutcomeHandler));
             options.Discovery.IncludeType(typeof(DurableChildOutcomeHandler));
             options.Discovery.IncludeType(typeof(DurableApprovalTimeoutHandler));
+            options.Discovery.IncludeType(typeof(DurableSleepWakeHandler));
+            options.Discovery.IncludeType(typeof(DurableSignalTimeoutHandler));
             options.ListenToPostgresqlQueue(OutcomeQueue).PollingInterval(DefaultQueuePollingInterval).UseDurableInbox();
         }
 
@@ -191,6 +195,12 @@ public static class DurableWorkflowRegistration
         });
         options.Services.TryAddSingleton(TimeProvider.System);
         options.Services.TryAddSingleton<DurableTerminalMessages>();
+        options.Services.TryAddSingleton<PostgresAttemptStepMemoizer>(services => new PostgresAttemptStepMemoizer(DataSource(services)));
+        options.Services.TryAddSingleton<IAttemptStepMemoizer>(services => services.GetRequiredService<PostgresAttemptStepMemoizer>());
+        options.Services.TryAddSingleton<IWorkflowInspectionSource>(services => new PostgresWorkflowInspectionSource(
+            services.GetRequiredService<IDocumentStore>(),
+            DataSource(services),
+            services.GetRequiredService<IServiceScopeFactory>()));
         options.Services.TryAddSingleton<IWorkerDemandSource>(services => new PostgresWorkerDemandSource(
             DataSource(services), documentSchema, services.GetRequiredService<SupervisorLimits>()));
         options.Services.TryAddScoped(services => new PostgresAllocator(services.GetService<ITransactionObserver>()));
@@ -253,7 +263,19 @@ public static class DurableWorkflowRegistration
             await using var connection = await DataSource(provider).OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
             await provider.GetRequiredService<PostgresAllocator>().InitializeAsync(transaction, cancellationToken);
+            var stepMemoizer = provider.GetService<PostgresAttemptStepMemoizer>();
+            bool sharedMemoizer = stepMemoizer is not null && ReferenceEquals(stepMemoizer.DataSource, DataSource(provider));
+            if (sharedMemoizer)
+            {
+                await stepMemoizer!.InitializeAsync(transaction, cancellationToken);
+            }
+
             await transaction.CommitAsync(cancellationToken);
+
+            if (stepMemoizer is not null && !sharedMemoizer)
+            {
+                await stepMemoizer.InitializeAsync(cancellationToken);
+            }
         }
 
         var documents = services.GetRequiredService<IDocumentStore>();
@@ -307,5 +329,15 @@ public static class DurableWorkflowRegistration
         {
             throw new ArgumentException("Use a PostgreSQL identifier with lowercase ASCII letters, digits, and underscore.", nameof(schema));
         }
+    }
+
+    /// <summary>
+    /// Registers PostgreSQL <c>LISTEN</c>/<c>NOTIFY</c> as the fallback <see cref="IPoolWakeNotifier"/>; a notifier
+    /// registered earlier (for example, the Redis backplane) keeps precedence.
+    /// </summary>
+    internal static void AddDefaultPoolWakeNotifier(IServiceCollection services)
+    {
+        services.TryAddSingleton(provider => PostgresWakeNotifier.SharedFor(DataSource(provider)));
+        services.TryAddSingleton<IPoolWakeNotifier>(provider => provider.GetRequiredService<PostgresWakeNotifier>());
     }
 }

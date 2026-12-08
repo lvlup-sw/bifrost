@@ -31,6 +31,12 @@ public static class BifrostAspireExtensions
     /// <summary>The environment variable listing Bifrost OpenTelemetry activity source names.</summary>
     public const string ActivitySourcesVariable = "BIFROST_OTEL_ACTIVITY_SOURCES";
 
+    /// <summary>The meters Bifrost emits: local execution, durable dispatch, durable scaling, scheduling and step telemetry.</summary>
+    public const string MeterNames = "Bifrost.Execution,Bifrost.Dispatch.PostgreSql,Bifrost.Durable,Bifrost.Scheduling,Bifrost.Steps";
+
+    /// <summary>The activity sources Bifrost emits across HTTP transport, client, durable execution, agent framework hosting, and step execution.</summary>
+    public const string ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps";
+
     /// <summary>The command name registered for triggering a sample or burst probe.</summary>
     public const string BurstProbeCommandName = "bifrost-burst-probe";
 
@@ -101,8 +107,8 @@ public static class BifrostAspireExtensions
 
         return builder
             .WithEnvironment(TelemetryEnabledVariable, "true")
-            .WithEnvironment(MetersVariable, "Bifrost.Execution,Bifrost.Durable,Bifrost.Inspector")
-            .WithEnvironment(ActivitySourcesVariable, "Bifrost.Execution,Bifrost.Durable,Bifrost.Inspector")
+            .WithEnvironment(MetersVariable, MeterNames)
+            .WithEnvironment(ActivitySourcesVariable, ActivitySourceNames)
             .WithEnvironment("OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EXCEPTION_LOG_ATTRIBUTES", "true")
             .WithEnvironment("OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EVENT_LOG_ATTRIBUTES", "true")
             .WithEnvironment("OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY", "in_memory");

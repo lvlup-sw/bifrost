@@ -8,8 +8,6 @@ namespace Bifrost.Durable.Workflow.Supervisor.Runner;
 
 internal sealed class WorkerRunnerLedger(NpgsqlDataSource database)
 {
-    private static readonly JsonSerializerOptions Json = JsonSerializerOptions.Web;
-
     internal static async Task InitializeAsync(NpgsqlDataSource database, CancellationToken cancellationToken)
     {
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
@@ -39,8 +37,10 @@ internal sealed class WorkerRunnerLedger(NpgsqlDataSource database)
             find.Parameters.AddWithValue(id);
             await using var row = await find.ExecuteReaderAsync(cancellationToken);
             entry = await row.ReadAsync(cancellationToken)
-                ? new(JsonSerializer.Deserialize<IsolatedWorkerRequest>(row.GetString(0), Json)!,
-                    await row.IsDBNullAsync(1, cancellationToken) ? null : JsonSerializer.Deserialize<WorkerIsolationDeployment>(row.GetString(1), Json),
+                ? new(JsonSerializer.Deserialize(row.GetString(0), DurableWebJsonContext.Default.IsolatedWorkerRequest)!,
+                    await row.IsDBNullAsync(1, cancellationToken)
+                        ? null
+                        : JsonSerializer.Deserialize(row.GetString(1), DurableWebJsonContext.Default.WorkerIsolationDeployment),
                     row.GetBoolean(2), await row.IsDBNullAsync(3, cancellationToken) ? null : JsonSerializer.Deserialize<IsolatedWorkerObservation>(
                         row.GetString(3), SupervisorWireContext.Default.IsolatedWorkerObservation))
                 : null;
@@ -59,8 +59,10 @@ internal sealed class WorkerRunnerLedger(NpgsqlDataSource database)
             ON CONFLICT (launch_id) DO UPDATE SET stopping = EXCLUDED.stopping, tombstone = EXCLUDED.tombstone
             """, tx.Connection, tx);
         command.Parameters.AddWithValue(entry.Request.LaunchId);
-        command.Parameters.AddWithValue(JsonSerializer.Serialize(entry.Request, Json));
-        command.Parameters.AddWithValue(entry.Deployment is { } deployment ? JsonSerializer.Serialize(deployment, Json) : string.Empty);
+        command.Parameters.AddWithValue(JsonSerializer.Serialize(entry.Request, DurableWebJsonContext.Default.IsolatedWorkerRequest));
+        command.Parameters.AddWithValue(entry.Deployment is { } deployment
+            ? JsonSerializer.Serialize(deployment, DurableWebJsonContext.Default.WorkerIsolationDeployment)
+            : string.Empty);
         command.Parameters.AddWithValue(entry.Stopping);
         command.Parameters.AddWithValue(entry.Tombstone is { } tombstone
             ? JsonSerializer.Serialize(tombstone, SupervisorWireContext.Default.IsolatedWorkerObservation)

@@ -348,6 +348,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     }
 
     /// <summary>Stages an immutable dispatch intent with the caller's request transaction.</summary>
+    /// <remarks>This raw allocator call applies no job input contract. Typed callers use <see cref="Workflow.IPostgresRemoteJobAdmission"/>.</remarks>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
     /// <param name="request">The immutable request to record.</param>
     /// <param name="cancellationToken">Cancellation for the intent write.</param>
@@ -391,6 +392,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     }
 
     /// <summary>Stages a new receipt or recovers the retained receipt for a matching visit.</summary>
+    /// <remarks>This raw allocator call applies no job input contract. Typed callers use <see cref="Workflow.IPostgresRemoteJobAdmission"/>.</remarks>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
     /// <param name="request">The immutable request previously recorded.</param>
     /// <param name="limits">The current limits for the dispatch pool.</param>

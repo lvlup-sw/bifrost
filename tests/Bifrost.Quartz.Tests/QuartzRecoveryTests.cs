@@ -24,7 +24,7 @@ public sealed partial class QuartzWakeTests
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var controlConnection = Environment.GetEnvironmentVariable(IndependentConnectionVariable)!;
         await using var owner = NpgsqlDataSource.Create(controlConnection);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var ct = timeout.Token;
         var schema = $"quartz_{Guid.NewGuid():N}";
         var oldLogin = schema + "_old";

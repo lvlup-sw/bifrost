@@ -35,6 +35,23 @@ public sealed class DurableDispatcher(
         DurableAdmissionMessage message, Envelope? incoming = null, CancellationToken cancellationToken = default) =>
         this.DispatchAsync(message, incoming, null, cancellationToken);
 
+    internal async Task<(AdmissionResult Result, CallerTransactionCommit Commit)> AdmitInTransactionAsync(
+        NpgsqlTransaction transaction, DurableAdmissionMessage message, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        var address = message.Address;
+        ArgumentNullException.ThrowIfNull(address);
+        CallerTransactionCommit? commit = null;
+        var result = await DurableTracing.TraceAdmissionAsync(address, async () =>
+        {
+            var staged = await transactions.ExecuteInCallerTransactionAsync(ExecutionTransaction.Admit, address.InvocationId, transaction,
+                (context, ct) => this.AdmitCoreAsync(context, message, null, ct), cancellationToken);
+            commit = staged.Commit;
+            return staged.Result;
+        });
+        return (result, commit!.Then(() => DurableExecutionTelemetry.RecordAdmission(result)));
+    }
+
     internal Task<AdmissionResult> DispatchNextAsync(DurableAdmissionMessage message, Envelope? incoming, CancellationToken cancellationToken) =>
         this.DispatchAsync(message, incoming, null, cancellationToken, grantNext: true);
 
@@ -54,9 +71,9 @@ public sealed class DurableDispatcher(
         ArgumentNullException.ThrowIfNull(message);
         var address = message.Address;
         ArgumentNullException.ThrowIfNull(address);
-        return DurableExecutionTelemetry.ObserveAdmissionAsync(() => transactions.ExecuteScopedAsync(
+        return DurableTracing.TraceAdmissionAsync(address, () => DurableExecutionTelemetry.ObserveAdmissionAsync(() => transactions.ExecuteScopedAsync(
             ExecutionTransaction.Admit, address.InvocationId, incoming, new RecoveryScope(address.Tenant, address.Scope),
-            (context, ct) => this.AdmitCoreAsync(context, message, pausedRetry, ct, grantNext: grantNext), cancellationToken));
+            (context, ct) => this.AdmitCoreAsync(context, message, pausedRetry, ct, grantNext: grantNext), cancellationToken)));
     }
 
     // A pending scheduled visit may only be admitted together with settlement of its live occurrence claim.
@@ -374,7 +391,7 @@ public sealed class DurableDispatcher(
         var due = retryDelay < deadline - now ? now.Add(retryDelay) : deadline;
         var token = Guid.NewGuid();
         context.Documents.Store(document with { WakeAt = due, WakeToken = token, CapacityRetry = capacityRetry });
-        await context.Outbox.ScheduleAsync(message with { WakeAt = due, WakeToken = token }, due);
+        await context.ScheduleTracedAsync(message with { WakeAt = due, WakeToken = token }, due);
         await context.ObserveWriteAsync("admission-retry", cancellationToken);
     }
 }

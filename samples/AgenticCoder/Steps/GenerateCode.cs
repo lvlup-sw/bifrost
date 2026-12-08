@@ -4,8 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Steps;
+using Bifrost.Execution;
 using AgenticCoder.Services;
 using AgenticCoder.State;
 
@@ -17,8 +16,11 @@ namespace AgenticCoder.Steps;
 /// <remarks>
 /// On subsequent iterations, uses feedback from failed tests to improve the code.
 /// </remarks>
-public sealed class GenerateCode : IWorkflowStep<CoderState>
+public sealed class GenerateCode : IJobHandler<CoderState, CoderState>
 {
+    /// <summary>The memoized sub-step key of the model call.</summary>
+    internal const string GenerateStepKey = "llm.generate";
+
     private readonly ICodeGenerator _generator;
 
     /// <summary>
@@ -31,18 +33,10 @@ public sealed class GenerateCode : IWorkflowStep<CoderState>
         _generator = generator;
     }
 
-    // Get previous attempt and feedback if available
-    //
-    // Generate new code
-    //
-    // Create the new attempt
-    //
-    // Update state with new attempt
-
     /// <inheritdoc/>
-    public async Task<StepResult<CoderState>> ExecuteAsync(
+    public async ValueTask<CoderState> HandleAsync(
         CoderState state,
-        StepContext context,
+        JobAttemptContext context,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state, nameof(state));
@@ -55,14 +49,20 @@ public sealed class GenerateCode : IWorkflowStep<CoderState>
             ? string.Join("\n", state.LatestTestResults.Failures)
             : null;
 
-        var (code, reasoning) = await _generator.GenerateCodeAsync(
-            state.TaskDescription,
-            state.Plan ?? string.Empty,
-            previousAttempt,
-            feedback,
-            cancellationToken);
-
-        var attempt = new CodeAttempt(code, reasoning, DateTimeOffset.UtcNow);
+        var attempt = await context.RunAsync(
+            GenerateStepKey,
+            CoderJson.Default.CodeAttempt,
+            async ct =>
+            {
+                var (code, reasoning) = await _generator.GenerateCodeAsync(
+                    state.TaskDescription,
+                    state.Plan ?? string.Empty,
+                    previousAttempt,
+                    feedback,
+                    ct);
+                return new CodeAttempt(code, reasoning, DateTimeOffset.UtcNow);
+            },
+            cancellationToken: cancellationToken);
 
         var updatedState = state with
         {
@@ -70,6 +70,6 @@ public sealed class GenerateCode : IWorkflowStep<CoderState>
             AttemptCount = state.AttemptCount + 1,
         };
 
-        return StepResult<CoderState>.FromState(updatedState);
+        return updatedState;
     }
 }

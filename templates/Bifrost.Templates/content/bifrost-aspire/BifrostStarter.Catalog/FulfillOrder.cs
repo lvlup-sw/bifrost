@@ -4,16 +4,16 @@ using Bifrost.Services.Routes;
 namespace BifrostStarter.Catalog;
 
 /// <summary>Order fulfillment workflow routing high-value orders through an operator approval gate.</summary>
-[ServiceWorkflow(WorkflowId, 1, OrderFulfillmentCatalog.OrderStateSchema)]
-public sealed class FulfillOrder : ServiceWorkflow<OrderFulfillmentState>
+[Workflow(WorkflowId, 1, OrderFulfillmentCatalog.OrderStateSchema)]
+public sealed class FulfillOrder : Workflow<OrderFulfillmentState>
 {
     public const string WorkflowId = "fulfill-order";
 
-    private ServiceTerminalTarget<OrderFulfillmentState> Fulfilled { get; } = Finish("fulfilled");
+    private WorkflowTerminalTarget<OrderFulfillmentState> Fulfilled { get; } = Finish("fulfilled");
 
-    private ServiceTerminalTarget<OrderFulfillmentState> Rejected { get; } = Finish("rejected");
+    private WorkflowTerminalTarget<OrderFulfillmentState> Rejected { get; } = Finish("rejected");
 
-    public override ServicePlan<OrderFulfillmentState> Flow =>
+    public override WorkflowPlan<OrderFulfillmentState> Flow =>
     [
         Dispatch(
             "validate-and-price",

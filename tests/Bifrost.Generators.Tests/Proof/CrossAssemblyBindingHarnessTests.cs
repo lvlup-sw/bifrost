@@ -100,10 +100,10 @@ public sealed class CrossAssemblyBindingHarnessTests
         await Assert.That(consumer.ErrorIds()).IsEmpty()
             .Because("the workflow refines the imported contract, so the binding is proved.");
 
-        var saga = consumer.RunResult.GeneratedTrees
-            .Where(tree => tree.FilePath.EndsWith("Saga.g.cs", StringComparison.Ordinal))
+        var catalog = consumer.RunResult.GeneratedTrees
+            .Where(tree => tree.FilePath.EndsWith("BifrostServiceCatalog.g.cs", StringComparison.Ordinal))
             .ToArray();
-        await Assert.That(saga).IsNotEmpty()
+        await Assert.That(catalog).IsNotEmpty()
             .Because("a proved binding still lowers; proof and emission are not alternatives.");
     }
 
@@ -506,45 +506,41 @@ public sealed class CrossAssemblyBindingHarnessTests
     /// </summary>
     private const string WorkflowAssembly = """
         using System;
-        using System.Threading;
-        using System.Threading.Tasks;
-        using Bifrost.Abstractions;
-        using Bifrost.Attributes;
-        using Bifrost.Steps.Declarations;
         using Bifrost.Definitions;
-        using Bifrost.Steps;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
 
         namespace CrossAssembly.Flow;
 
-        [WorkflowState]
-        public sealed record FlowState : IWorkflowState
+        public sealed record FlowState(int Stage);
+
+        [Service("orders-service")]
+        [IncludesWorkflow<FulfillOrderWorkflow>]
+        internal static partial class OrdersService
         {
-            public Guid WorkflowId { get; init; }
+            public static Pool Main { get; } = new("main");
         }
 
-        public class TestStep : IWorkflowStep<FlowState>
+        [Workflow("fulfill-order", 1, "orders.flow.v1")]
+        internal sealed class FulfillOrderWorkflow : Workflow<FlowState>
         {
-            public Task<StepResult<FlowState>> ExecuteAsync(
-                FlowState state,
-                StepContext context,
-                CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<FlowState>.FromState(state));
-        }
+            public override WorkflowPlan<FlowState> Flow =>
+            [
+                Step(
+                    "ReceiveStep",
+                    Identity,
+                    policy: new VisitPolicy<FlowState>(
+                        Action: new WorkflowActionReference("orders", "Order", "receive"))),
+                Step(
+                    "CompleteStep",
+                    Identity,
+                    policy: new VisitPolicy<FlowState>(
+                        Action: new WorkflowActionReference("orders", "Order", "complete"))),
+                Finish("done"),
+            ];
 
-        public sealed class ReceiveStep : TestStep { }
-        public sealed class CompleteStep : TestStep { }
-
-        [Workflow("fulfill-order")]
-        public static partial class FulfillOrderWorkflowDefinition
-        {
-            public static StepPlan<FlowState> Plan => new()
-            {
-                Steps =
-                [
-                    new RunStep<FlowState, ReceiveStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "receive") } },
-                    new RunStep<FlowState, CompleteStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "complete") } },
-                ],
-            };
+            [Binding("orders.identity")]
+            private static FlowState Identity(FlowState state) => state;
         }
         """;
 

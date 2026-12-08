@@ -8,7 +8,10 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 
-using Microsoft.Extensions.Logging;
+using BitFaster.Caching;
+using BitFaster.Caching.Lru;
+
+using Microsoft.Extensions.Caching.Hybrid;
 
 using Bifrost.Abstractions;
 using Bifrost.Primitives;
@@ -18,25 +21,46 @@ namespace Bifrost.Infrastructure.Selection;
 
 /// <summary>
 /// In-memory implementation of <see cref="IBeliefStore"/> for testing
-/// and lightweight deployments without persistence requirements.
+/// and lightweight deployments without persistence requirements, with an optional
+/// <see cref="HybridCache"/> L2 backing seam.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Uses a <see cref="ConcurrentDictionary{TKey, TValue}"/> keyed by a value-tuple
+/// Uses BitFaster's bounded <see cref="ConcurrentLru{K, V}"/> by default (or an unbounded
+/// <see cref="ConcurrentDictionary{TKey, TValue}"/> when explicitly opted out) keyed by a value-tuple
 /// <c>(string AgentId, string TaskCategory)</c> with ordinal comparison to avoid
 /// composite string allocations on lookup and update hot paths.
 /// </para>
 /// <para>
 /// Secondary indices provide O(1) lookup by agent or category, avoiding
-/// O(n) scans of all beliefs for common query patterns.
+/// O(n) scans of all beliefs for common query patterns, and are pruned
+/// automatically when entries are evicted.
+/// </para>
+/// <para>
+/// With the optional <see cref="HybridCache"/> seam, point reads and updates are based on the shared
+/// entry, and updates for one key are serialized within this instance (the shared write commits
+/// before the local copy changes). <see cref="HybridCache"/> exposes no compare-and-swap, so
+/// concurrent updates of one key from different instances are last-writer-wins. The list queries
+/// (<see cref="GetBeliefsForAgentAsync"/>, <see cref="GetBeliefsForCategoryAsync"/>) report this
+/// instance's locally cached beliefs; use <see cref="HybridBeliefStore"/> for shared listings.
 /// </para>
 /// </remarks>
 public sealed class InMemoryBeliefStore : IBeliefStore
 {
-    private readonly ILogger<InMemoryBeliefStore> _logger;
+    private const int StripeCount = 64;
 
-    private readonly ConcurrentDictionary<(string AgentId, string TaskCategory), AgentBelief> _beliefs =
-        new(Environment.ProcessorCount, 64, AgentCategoryKeyComparer.Instance);
+    private static readonly HybridCacheEntryOptions ReadOnlyProbeOptions = new()
+    {
+        Flags = HybridCacheEntryFlags.DisableUnderlyingData
+            | HybridCacheEntryFlags.DisableLocalCacheWrite
+            | HybridCacheEntryFlags.DisableDistributedCacheWrite,
+    };
+
+    private readonly ILogger<InMemoryBeliefStore> _logger;
+    private readonly IBeliefCache _beliefs;
+    private readonly Lock[] _updateLocks = CreateStripeLocks();
+    private readonly SemaphoreSlim[]? _sharedUpdateLocks;
+    private readonly HybridCache? _hybridCache;
 
     /// <summary>
     /// Secondary index mapping agent ID to the set of task categories stored for that agent.
@@ -54,17 +78,68 @@ public sealed class InMemoryBeliefStore : IBeliefStore
     private readonly object _categoryLock = new();
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="InMemoryBeliefStore"/> class.
+    /// Initializes a new instance of the <see cref="InMemoryBeliefStore"/> class
+    /// using default bounded cache settings.
     /// </summary>
     /// <param name="logger">The logger instance.</param>
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="logger"/> is null.
     /// </exception>
     public InMemoryBeliefStore(ILogger<InMemoryBeliefStore> logger)
+        : this(logger, null, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="InMemoryBeliefStore"/> class
+    /// with configurable cache options.
+    /// </summary>
+    /// <param name="logger">The logger instance.</param>
+    /// <param name="options">Optional configuration options for bounded cache behavior.</param>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="logger"/> is null.
+    /// </exception>
+    public InMemoryBeliefStore(
+        ILogger<InMemoryBeliefStore> logger,
+        IOptions<InMemoryBeliefStoreOptions>? options)
+        : this(logger, options, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="InMemoryBeliefStore"/> class
+    /// with configurable cache options and an optional <see cref="HybridCache"/> L2 backing seam.
+    /// </summary>
+    /// <param name="logger">The logger instance.</param>
+    /// <param name="options">Optional configuration options for bounded cache behavior.</param>
+    /// <param name="hybridCache">Optional <see cref="HybridCache"/> L2 backing seam.</param>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="logger"/> is null.
+    /// </exception>
+    public InMemoryBeliefStore(
+        ILogger<InMemoryBeliefStore> logger,
+        IOptions<InMemoryBeliefStoreOptions>? options,
+        HybridCache? hybridCache)
     {
         ArgumentNullException.ThrowIfNull(logger, nameof(logger));
         _logger = logger;
+        _hybridCache = hybridCache;
+        if (hybridCache is not null)
+        {
+            _sharedUpdateLocks = new SemaphoreSlim[StripeCount];
+            for (var i = 0; i < _sharedUpdateLocks.Length; i++)
+            {
+                _sharedUpdateLocks[i] = new SemaphoreSlim(1, 1);
+            }
+        }
+
+        var storeOptions = options?.Value ?? new InMemoryBeliefStoreOptions();
+        _beliefs = storeOptions.UseBoundedCache
+            ? new BitFasterBeliefCache(storeOptions.MaxCapacity, OnBeliefRemoved)
+            : new DictionaryBeliefCache();
     }
+
+    internal int CachedBeliefCount => _beliefs.Count;
 
     /// <inheritdoc/>
     public ValueTask<Result<AgentBelief>> GetBeliefAsync(
@@ -76,11 +151,17 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         ArgumentNullException.ThrowIfNull(taskCategory);
 
         var key = (agentId, taskCategory);
-        if (!_beliefs.TryGetValue(key, out var belief))
+        if (_beliefs.TryGet(key, out var belief))
         {
-            belief = GetOrCreateCold(key);
+            return new ValueTask<Result<AgentBelief>>(Result<AgentBelief>.Success(belief));
         }
 
+        if (_hybridCache is not null)
+        {
+            return GetBeliefFromHybridOrCreatePriorAsync(key, cancellationToken);
+        }
+
+        belief = GetOrCreateCold(key);
         return new ValueTask<Result<AgentBelief>>(Result<AgentBelief>.Success(belief));
     }
 
@@ -94,16 +175,14 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         ArgumentNullException.ThrowIfNull(agentId);
         ArgumentNullException.ThrowIfNull(taskCategory);
 
-        _beliefs.AddOrUpdate(
-            (agentId, taskCategory),
-            static (k, state) =>
-            {
-                state.Store.AddToIndices(k.AgentId, k.TaskCategory);
-                return CreateUpdatedPrior(k.AgentId, k.TaskCategory, state.Success);
-            },
-            static (_, existing, state) => state.Success ? existing.WithSuccess() : existing.WithFailure(),
-            (Store: this, Success: success));
+        var key = (agentId, taskCategory);
+        if (_hybridCache is not null)
+        {
+            return UpdateBeliefWithHybridAsync(key, success, cancellationToken);
+        }
 
+        var updated = UpdateInMemory(key, seedBelief: null, success);
+        _ = updated;
         return new ValueTask<Result<Unit>>(Result<Unit>.Success(Unit.Value));
     }
 
@@ -140,7 +219,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
             var beliefs = new List<AgentBelief>(count);
             for (var i = 0; i < count; i++)
             {
-                if (_beliefs.TryGetValue((agentId, rentedCategories[i]), out var belief))
+                if (_beliefs.TryGet((agentId, rentedCategories[i]), out var belief))
                 {
                     beliefs.Add(belief);
                 }
@@ -189,7 +268,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
             var beliefs = new List<AgentBelief>(count);
             for (var i = 0; i < count; i++)
             {
-                if (_beliefs.TryGetValue((rentedAgents[i], taskCategory), out var belief))
+                if (_beliefs.TryGet((rentedAgents[i], taskCategory), out var belief))
                 {
                     beliefs.Add(belief);
                 }
@@ -215,13 +294,12 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         ThrowIfInvalidShape(belief.Beta, "belief.Beta");
 
         var key = (belief.AgentId, belief.TaskCategory);
-        if (!_beliefs.ContainsKey(key))
+        if (_hybridCache is not null)
         {
-            AddToIndices(belief.AgentId, belief.TaskCategory);
+            return SaveToHybridAsync(key, belief, cancellationToken);
         }
 
-        _beliefs[key] = belief;
-
+        SaveInMemory(key, belief);
         return new ValueTask<Result<Unit>>(Result<Unit>.Success(Unit.Value));
     }
 
@@ -235,7 +313,21 @@ public sealed class InMemoryBeliefStore : IBeliefStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryGetBelief(string agentId, string taskCategory, out AgentBelief belief)
     {
-        return _beliefs.TryGetValue((agentId, taskCategory), out belief!);
+        return _beliefs.TryGet((agentId, taskCategory), out belief);
+    }
+
+    private static string FormatHybridKey(string agentId, string taskCategory) =>
+        $"belief:{agentId.Length}:{agentId}:{taskCategory}";
+
+    private static Lock[] CreateStripeLocks()
+    {
+        var locks = new Lock[StripeCount];
+        for (var i = 0; i < locks.Length; i++)
+        {
+            locks[i] = new Lock();
+        }
+
+        return locks;
     }
 
     private static void ThrowIfInvalidShape(double value, string paramName)
@@ -261,35 +353,368 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         };
     }
 
+    private async ValueTask<Result<AgentBelief>> GetBeliefFromHybridOrCreatePriorAsync(
+        (string AgentId, string TaskCategory) key,
+        CancellationToken cancellationToken)
+    {
+        var l2Belief = await _hybridCache!.GetOrCreateAsync<AgentBelief?>(
+            FormatHybridKey(key.AgentId, key.TaskCategory),
+            static _ => ValueTask.FromResult<AgentBelief?>(null),
+            ReadOnlyProbeOptions,
+            cancellationToken: cancellationToken);
+
+        if (l2Belief is not null)
+        {
+            SaveInMemoryIfMissing(key, l2Belief, out var activeBelief);
+            return Result<AgentBelief>.Success(activeBelief);
+        }
+
+        return Result<AgentBelief>.Success(AgentBelief.CreatePrior(key.AgentId, key.TaskCategory));
+    }
+
+    private async ValueTask<Result<Unit>> UpdateBeliefWithHybridAsync(
+        (string AgentId, string TaskCategory) key,
+        bool success,
+        CancellationToken cancellationToken)
+    {
+        var gate = GetSharedStripeLock(key);
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var hybridKey = FormatHybridKey(key.AgentId, key.TaskCategory);
+
+            var current = await _hybridCache!.GetOrCreateAsync<AgentBelief?>(
+                hybridKey,
+                static _ => ValueTask.FromResult<AgentBelief?>(null),
+                ReadOnlyProbeOptions,
+                cancellationToken: cancellationToken);
+
+            if (current is null)
+            {
+                _beliefs.TryGet(key, out current);
+            }
+
+            var updated = current is null
+                ? CreateUpdatedPrior(key.AgentId, key.TaskCategory, success)
+                : success ? current.WithSuccess() : current.WithFailure();
+
+            await _hybridCache.SetAsync(hybridKey, updated, cancellationToken: cancellationToken);
+            SaveInMemory(key, updated);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        return Result<Unit>.Success(Unit.Value);
+    }
+
+    private async ValueTask<Result<Unit>> SaveToHybridAsync(
+        (string AgentId, string TaskCategory) key,
+        AgentBelief belief,
+        CancellationToken cancellationToken)
+    {
+        var gate = GetSharedStripeLock(key);
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            await _hybridCache!.SetAsync(
+                FormatHybridKey(belief.AgentId, belief.TaskCategory),
+                belief,
+                cancellationToken: cancellationToken);
+            SaveInMemory(key, belief);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        return Result<Unit>.Success(Unit.Value);
+    }
+
+    private AgentBelief UpdateInMemory(
+        (string AgentId, string TaskCategory) key,
+        AgentBelief? seedBelief,
+        bool success)
+    {
+        var added = false;
+        AgentBelief updated;
+
+        lock (GetStripeLock(key))
+        {
+            if (_beliefs.TryGet(key, out var existing))
+            {
+                updated = success ? existing.WithSuccess() : existing.WithFailure();
+                if (!_beliefs.TryUpdate(key, updated))
+                {
+                    _beliefs.AddOrUpdate(key, updated);
+                    added = true;
+                }
+            }
+            else if (seedBelief is not null)
+            {
+                updated = success ? seedBelief.WithSuccess() : seedBelief.WithFailure();
+                _beliefs.AddOrUpdate(key, updated);
+                added = true;
+            }
+            else
+            {
+                updated = CreateUpdatedPrior(key.AgentId, key.TaskCategory, success);
+                _beliefs.AddOrUpdate(key, updated);
+                added = true;
+            }
+        }
+
+        if (added)
+        {
+            AddToIndicesTracked(key);
+        }
+
+        return updated;
+    }
+
+    private void SaveInMemory((string AgentId, string TaskCategory) key, AgentBelief belief)
+    {
+        var added = false;
+
+        lock (GetStripeLock(key))
+        {
+            if (!_beliefs.TryUpdate(key, belief))
+            {
+                _beliefs.AddOrUpdate(key, belief);
+                added = true;
+            }
+        }
+
+        if (added)
+        {
+            AddToIndicesTracked(key);
+        }
+    }
+
+    private void SaveInMemoryIfMissing(
+        (string AgentId, string TaskCategory) key,
+        AgentBelief candidate,
+        out AgentBelief activeBelief)
+    {
+        var added = false;
+
+        lock (GetStripeLock(key))
+        {
+            if (_beliefs.TryGet(key, out var existing))
+            {
+                activeBelief = existing;
+            }
+            else
+            {
+                activeBelief = candidate;
+                _beliefs.AddOrUpdate(key, candidate);
+                added = true;
+            }
+        }
+
+        if (added)
+        {
+            AddToIndicesTracked(key);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Lock GetStripeLock((string AgentId, string TaskCategory) key)
+    {
+        var index = (uint)AgentCategoryKeyComparer.Instance.GetHashCode(key) % StripeCount;
+        return _updateLocks[index];
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private AgentBelief GetOrCreateCold((string AgentId, string TaskCategory) key)
     {
-        return _beliefs.GetOrAdd(
-            key,
-            static (k, store) =>
+        AgentBelief belief;
+        var added = false;
+
+        lock (GetStripeLock(key))
+        {
+            if (!_beliefs.TryGet(key, out belief))
             {
-                store.AddToIndices(k.AgentId, k.TaskCategory);
-                return AgentBelief.CreatePrior(k.AgentId, k.TaskCategory);
-            },
-            this);
+                belief = AgentBelief.CreatePrior(key.AgentId, key.TaskCategory);
+                _beliefs.AddOrUpdate(key, belief);
+                added = true;
+            }
+        }
+
+        if (added)
+        {
+            AddToIndicesTracked(key);
+        }
+
+        return belief;
+    }
+
+    private SemaphoreSlim GetSharedStripeLock((string AgentId, string TaskCategory) key)
+    {
+        var index = (uint)AgentCategoryKeyComparer.Instance.GetHashCode(key) % StripeCount;
+        return _sharedUpdateLocks![index];
+    }
+
+    /// <summary>
+    /// Adds index entries for a newly cached belief, then prunes them again if the bounded cache
+    /// evicted the key before the entries were added (the eviction callback found nothing to remove),
+    /// so index membership keeps following cache membership.
+    /// </summary>
+    private void AddToIndicesTracked((string AgentId, string TaskCategory) key)
+    {
+        AddToIndices(key.AgentId, key.TaskCategory);
+        if (!_beliefs.TryGet(key, out _))
+        {
+            OnBeliefRemoved(key);
+        }
     }
 
     private void AddToIndices(string agentId, string taskCategory)
     {
-        var agentCategories = _byAgent.GetOrAdd(
-            agentId,
-            static _ => new HashSet<string>(1, StringComparer.Ordinal));
         lock (_agentLock)
         {
+            var agentCategories = _byAgent.GetOrAdd(
+                agentId,
+                static _ => new HashSet<string>(1, StringComparer.Ordinal));
             agentCategories.Add(taskCategory);
         }
 
-        var categoryAgents = _byCategory.GetOrAdd(
-            taskCategory,
-            static _ => new HashSet<string>(4, StringComparer.Ordinal));
         lock (_categoryLock)
         {
+            var categoryAgents = _byCategory.GetOrAdd(
+                taskCategory,
+                static _ => new HashSet<string>(4, StringComparer.Ordinal));
             categoryAgents.Add(agentId);
+        }
+    }
+
+    private void OnBeliefRemoved((string AgentId, string TaskCategory) key)
+    {
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            _logger.LogDebug(
+                "Evicted belief for agent {AgentId} and category {TaskCategory}",
+                key.AgentId,
+                key.TaskCategory);
+        }
+
+        lock (_agentLock)
+        {
+            if (!_beliefs.TryGet(key, out _)
+                && _byAgent.TryGetValue(key.AgentId, out var agentCategories))
+            {
+                agentCategories.Remove(key.TaskCategory);
+                if (agentCategories.Count == 0)
+                {
+                    _byAgent.TryRemove(key.AgentId, out _);
+                }
+            }
+        }
+
+        lock (_categoryLock)
+        {
+            if (!_beliefs.TryGet(key, out _)
+                && _byCategory.TryGetValue(key.TaskCategory, out var categoryAgents))
+            {
+                categoryAgents.Remove(key.AgentId);
+                if (categoryAgents.Count == 0)
+                {
+                    _byCategory.TryRemove(key.TaskCategory, out _);
+                }
+            }
+        }
+    }
+
+    private interface IBeliefCache
+    {
+        int Count { get; }
+
+        bool TryGet((string AgentId, string TaskCategory) key, out AgentBelief belief);
+
+        bool TryUpdate((string AgentId, string TaskCategory) key, AgentBelief belief);
+
+        void AddOrUpdate((string AgentId, string TaskCategory) key, AgentBelief belief);
+    }
+
+    private sealed class DictionaryBeliefCache : IBeliefCache
+    {
+        private readonly ConcurrentDictionary<(string AgentId, string TaskCategory), AgentBelief> _cache =
+            new(Environment.ProcessorCount, 64, AgentCategoryKeyComparer.Instance);
+
+        public int Count => _cache.Count;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGet((string AgentId, string TaskCategory) key, out AgentBelief belief)
+        {
+            return _cache.TryGetValue(key, out belief!);
+        }
+
+        public bool TryUpdate((string AgentId, string TaskCategory) key, AgentBelief belief)
+        {
+            if (_cache.ContainsKey(key))
+            {
+                _cache[key] = belief;
+                return true;
+            }
+
+            return false;
+        }
+
+        public void AddOrUpdate((string AgentId, string TaskCategory) key, AgentBelief belief)
+        {
+            _cache[key] = belief;
+        }
+    }
+
+    private sealed class BitFasterBeliefCache : IBeliefCache
+    {
+        private readonly ICache<(string AgentId, string TaskCategory), AgentBelief> _cache;
+        private readonly Action<(string AgentId, string TaskCategory)> _onRemoved;
+
+        public BitFasterBeliefCache(int capacity, Action<(string AgentId, string TaskCategory)> onRemoved)
+        {
+            _onRemoved = onRemoved;
+            _cache = new ConcurrentLruBuilder<(string AgentId, string TaskCategory), AgentBelief>()
+                .WithConcurrencyLevel(Environment.ProcessorCount)
+                .WithCapacity(capacity)
+                .WithKeyComparer(AgentCategoryKeyComparer.Instance)
+                .WithMetrics()
+                .Build();
+
+            if (_cache.Events is { HasValue: true, Value: { } events })
+            {
+                events.ItemRemoved += HandleItemRemoved;
+            }
+        }
+
+        public int Count => _cache.Count;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGet((string AgentId, string TaskCategory) key, out AgentBelief belief)
+        {
+            return _cache.TryGet(key, out belief!);
+        }
+
+        public bool TryUpdate((string AgentId, string TaskCategory) key, AgentBelief belief)
+        {
+            return _cache.TryUpdate(key, belief);
+        }
+
+        public void AddOrUpdate((string AgentId, string TaskCategory) key, AgentBelief belief)
+        {
+            _cache.AddOrUpdate(key, belief);
+        }
+
+        private void HandleItemRemoved(object? sender, ItemRemovedEventArgs<(string AgentId, string TaskCategory), AgentBelief> args)
+        {
+            if (args.Reason is ItemRemovedReason.Evicted
+                or ItemRemovedReason.Removed
+                or ItemRemovedReason.Cleared
+                or ItemRemovedReason.Trimmed)
+            {
+                _onRemoved(args.Key);
+            }
         }
     }
 

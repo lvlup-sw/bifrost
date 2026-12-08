@@ -4,239 +4,186 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Abstractions;
-using Bifrost.Benchmarks.Fixtures;
-using Bifrost.Steps.Declarations;
-using Bifrost.Definitions;
-using Bifrost.Steps;
+using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 using BenchmarkDotNet.Attributes;
+
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 namespace Bifrost.Benchmarks.Integration;
 
 /// <summary>
-/// Benchmarks for end-to-end workflow execution performance.
+/// Benchmarks for end-to-end canonical workflow execution performance via <see cref="LocalWorkflowRunner"/>.
 /// </summary>
-/// <remarks>
-/// <para>
-/// Measures full workflow execution including:
-/// <list type="bullet">
-///   <item><description>Workflow definition creation and validation</description></item>
-///   <item><description>Step execution through multiple phases</description></item>
-///   <item><description>State propagation between steps</description></item>
-///   <item><description>Budget constraint checking</description></item>
-/// </list>
-/// </para>
-/// </remarks>
 [MemoryDiagnoser]
-public class WorkflowExecutionBenchmarks
+public partial class WorkflowExecutionBenchmarks
 {
-    private WorkflowDefinition<BenchmarkWorkflowState> _simpleWorkflow = null!;
-    private WorkflowDefinition<BenchmarkWorkflowState> _complexWorkflow = null!;
-    private WorkflowDefinition<BenchmarkWorkflowState> _budgetWorkflow = null!;
+    private const string StateSchemaId = "bench.workflow.state.v1";
+
+    private CompiledService _service = null!;
+    private LocalDispatcher _dispatcher = null!;
+    private LocalWorkflowRunner _runner = null!;
     private BenchmarkWorkflowState _initialState = null!;
 
-    // Simple 3-step workflow
-    //
-    // Complex 10-step workflow
-    //
-    // Workflow with budget constraints (same structure, tested with budget checking)
+    [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+    [JsonSerializable(typeof(BenchmarkWorkflowState))]
+    internal sealed partial class ExecutionBenchJsonContext : JsonSerializerContext;
 
     /// <summary>
-    /// Sets up test workflows and initial state before benchmarks run.
+    /// Sets up canonical compiled workflows and local runner before benchmarks run.
     /// </summary>
     [GlobalSetup]
     public void Setup()
     {
-        _initialState = new BenchmarkWorkflowState { WorkflowId = Guid.NewGuid() };
+        _initialState = new BenchmarkWorkflowState(Guid.NewGuid(), 0, 1000.0);
 
-        _simpleWorkflow = new StepPlan<BenchmarkWorkflowState>
-        {
-            Steps =
-            [
-                new RunStep<BenchmarkWorkflowState, NoOpStep>(),
-                new RunStep<BenchmarkWorkflowState, NoOpStep> { InstanceName = "step2" },
-                new RunStep<BenchmarkWorkflowState, NoOpStep>(),
-            ],
-        }.Compile("simple-workflow");
+        var noopBinding = new BindingReference("bench.noop", [StateSchemaId], StateSchemaId);
+        var incBinding = new BindingReference("bench.increment", [StateSchemaId], StateSchemaId);
+        var budgetBinding = new BindingReference("bench.budget", [StateSchemaId], StateSchemaId);
 
-        _complexWorkflow = new StepPlan<BenchmarkWorkflowState>
-        {
-            Steps =
+        var definition = new ServiceDefinition(
+            "benchmark-workflow-execution",
+            FormatVersion: 1,
+            Pools: [new PoolDefinition("main", PoolOrdering.TenantRotation, 64, 16, 1, 64)],
+            Jobs: [],
+            Workflows:
             [
-                new RunStep<BenchmarkWorkflowState, IncrementStep>(),
-                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step2" },
-                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step3" },
-                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step4" },
-                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step5" },
-                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step6" },
-                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step7" },
-                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step8" },
-                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step9" },
-                new RunStep<BenchmarkWorkflowState, IncrementStep>(),
+                BuildLinearWorkflow("simple-workflow", 3, noopBinding),
+                BuildLinearWorkflow("complex-workflow", 10, incBinding),
+                BuildLinearWorkflow("budget-workflow", 4, budgetBinding),
             ],
-        }.Compile("complex-workflow");
+            Schedules: [],
+            RequiredCapabilities: [],
+            RoleContracts: [],
+            Imports: [])
+        {
+            NormalizationVersion = 2,
+        };
 
-        _budgetWorkflow = new StepPlan<BenchmarkWorkflowState>
-        {
-            Steps =
-            [
-                new RunStep<BenchmarkWorkflowState, BudgetCheckStep>(),
-                new RunStep<BenchmarkWorkflowState, BudgetCheckStep> { InstanceName = "step2" },
-                new RunStep<BenchmarkWorkflowState, BudgetCheckStep> { InstanceName = "step3" },
-                new RunStep<BenchmarkWorkflowState, BudgetCheckStep>(),
-            ],
-        }.Compile("budget-workflow");
+        var compiled = ServiceCompiler.Compile(definition);
+        _service = compiled.Service ?? throw new InvalidOperationException(string.Join("; ", compiled.Diagnostics));
+        var worker = new WorkerBindings(_service.Worker, _service.Digest).Build();
+        _dispatcher = new LocalDispatcher(
+            _service.Dispatcher,
+            worker,
+            _service.Digest,
+            new Dictionary<string, LocalPoolLimits>
+            {
+                ["main"] = new(64, 64, 16, TimeSpan.Zero),
+            });
+        _runner = new LocalWorkflowRunner(_service, new BenchContinuationBindings(), _dispatcher, new LocalWorkflowJobs());
     }
 
-    // Execute each step in sequence
+    /// <summary>
+    /// Disposes the underlying local dispatcher after benchmarks complete.
+    /// </summary>
+    [GlobalCleanup]
+    public async Task CleanupAsync()
+    {
+        await _dispatcher.DisposeAsync();
+    }
 
     /// <summary>
-    /// Benchmarks execution of a minimal 3-step workflow.
+    /// Benchmarks execution of a minimal 3-step canonical workflow.
     /// </summary>
-    /// <returns>The final workflow state after all steps.</returns>
     [Benchmark(Baseline = true)]
     public async Task<BenchmarkWorkflowState> ExecuteWorkflow_Simple_3Steps()
     {
-        var state = _initialState with { WorkflowId = Guid.NewGuid(), Counter = 0 };
-        var context = StepContext.Create(state.WorkflowId, "benchmark", "execute");
-
-        foreach (var step in _simpleWorkflow.Steps)
-        {
-            var stepInstance = new NoOpStep();
-            var result = await stepInstance.ExecuteAsync(state, context, CancellationToken.None);
-            state = result.UpdatedState;
-        }
-
-        return state;
+        var id = Guid.NewGuid();
+        var state = _initialState with { WorkflowId = id, Counter = 0 };
+        var result = await _runner.RunAsync(
+            new VersionedKey("simple-workflow", 1),
+            "bench-tenant",
+            id.ToString("N"),
+            state,
+            ExecutionBenchJsonContext.Default.BenchmarkWorkflowState);
+        return result.State;
     }
 
-    // Execute each step in sequence
-
     /// <summary>
-    /// Benchmarks execution of a 10-step workflow with state accumulation.
+    /// Benchmarks execution of a 10-step canonical workflow with state accumulation.
     /// </summary>
-    /// <returns>The final workflow state after all steps.</returns>
     [Benchmark]
     public async Task<BenchmarkWorkflowState> ExecuteWorkflow_Complex_10Steps()
     {
-        var state = _initialState with { WorkflowId = Guid.NewGuid(), Counter = 0 };
-        var context = StepContext.Create(state.WorkflowId, "benchmark", "execute");
-
-        foreach (var step in _complexWorkflow.Steps)
-        {
-            var stepInstance = new IncrementStep();
-            var result = await stepInstance.ExecuteAsync(state, context, CancellationToken.None);
-            state = result.UpdatedState;
-        }
-
-        return state;
+        var id = Guid.NewGuid();
+        var state = _initialState with { WorkflowId = id, Counter = 0 };
+        var result = await _runner.RunAsync(
+            new VersionedKey("complex-workflow", 1),
+            "bench-tenant",
+            id.ToString("N"),
+            state,
+            ExecutionBenchJsonContext.Default.BenchmarkWorkflowState);
+        return result.State;
     }
 
-    // Execute each step with budget checking
-
     /// <summary>
-    /// Benchmarks execution of a workflow with budget constraint checking.
+    /// Benchmarks execution of a canonical workflow with budget constraint checking.
     /// </summary>
-    /// <returns>The final workflow state after all steps.</returns>
     [Benchmark]
     public async Task<BenchmarkWorkflowState> ExecuteWorkflow_WithBudget()
     {
+        var id = Guid.NewGuid();
         var state = _initialState with
         {
-            WorkflowId = Guid.NewGuid(),
+            WorkflowId = id,
             Counter = 0,
             RemainingBudget = 1000.0,
         };
-        var context = StepContext.Create(state.WorkflowId, "benchmark", "execute");
+        var result = await _runner.RunAsync(
+            new VersionedKey("budget-workflow", 1),
+            "bench-tenant",
+            id.ToString("N"),
+            state,
+            ExecutionBenchJsonContext.Default.BenchmarkWorkflowState);
+        return result.State;
+    }
 
-        foreach (var step in _budgetWorkflow.Steps)
+    private static WorkflowDefinition BuildLinearWorkflow(string name, int stepCount, BindingReference binding)
+    {
+        var nodes = ImmutableArray.CreateBuilder<NodeDefinition>(stepCount + 1);
+        for (var i = 1; i <= stepCount; i++)
         {
-            var stepInstance = new BudgetCheckStep();
-            var result = await stepInstance.ExecuteAsync(state, context, CancellationToken.None);
-            state = result.UpdatedState;
+            var next = i == stepCount ? "done" : $"step-{i + 1}";
+            nodes.Add(new NodeDefinition(
+                $"step-{i}",
+                NodeKind.Step,
+                [new EdgeDefinition(EdgeKind.Next, "next", next)],
+                Function: binding));
         }
 
-        return state;
+        nodes.Add(new NodeDefinition("done", NodeKind.End, []));
+        return new WorkflowDefinition(new VersionedKey(name, 1), StateSchemaId, "step-1", nodes.MoveToImmutable());
     }
-}
 
-/// <summary>
-/// Benchmark workflow state for testing.
-/// </summary>
-public sealed record BenchmarkWorkflowState : IWorkflowState
-{
-    /// <inheritdoc/>
-    public required Guid WorkflowId { get; init; }
-
-    /// <summary>
-    /// Gets the counter value for state accumulation tests.
-    /// </summary>
-    public int Counter { get; init; }
-
-    /// <summary>
-    /// Gets the remaining budget for budget constraint tests.
-    /// </summary>
-    public double RemainingBudget { get; init; } = 1000.0;
-}
-
-/// <summary>
-/// A no-operation step for baseline benchmarks.
-/// </summary>
-public sealed class NoOpStep : IWorkflowStep<BenchmarkWorkflowState>
-{
-    /// <inheritdoc/>
-    public Task<StepResult<BenchmarkWorkflowState>> ExecuteAsync(
-        BenchmarkWorkflowState state,
-        StepContext context,
-        CancellationToken cancellationToken)
+    private sealed class BenchContinuationBindings : IContinuationBindings
     {
-        return Task.FromResult(StepResult<BenchmarkWorkflowState>.FromState(state));
-    }
-}
-
-/// <summary>
-/// A step that increments a counter for state propagation tests.
-/// </summary>
-public sealed class IncrementStep : IWorkflowStep<BenchmarkWorkflowState>
-{
-    /// <inheritdoc/>
-    public Task<StepResult<BenchmarkWorkflowState>> ExecuteAsync(
-        BenchmarkWorkflowState state,
-        StepContext context,
-        CancellationToken cancellationToken)
-    {
-        var newState = state with { Counter = state.Counter + 1 };
-        return Task.FromResult(StepResult<BenchmarkWorkflowState>.FromState(newState));
-    }
-}
-
-/// <summary>
-/// A step that checks and consumes budget for budget constraint tests.
-/// </summary>
-public sealed class BudgetCheckStep : IWorkflowStep<BenchmarkWorkflowState>
-{
-    private const double CostPerStep = 10.0;
-
-    // Check budget before proceeding
-
-    /// <inheritdoc/>
-    public Task<StepResult<BenchmarkWorkflowState>> ExecuteAsync(
-        BenchmarkWorkflowState state,
-        StepContext context,
-        CancellationToken cancellationToken)
-    {
-        if (state.RemainingBudget < CostPerStep)
+        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
         {
-            return Task.FromResult(StepResult<BenchmarkWorkflowState>.FromState(state));
+            var state = arguments[0].Deserialize(ExecutionBenchJsonContext.Default.BenchmarkWorkflowState)!;
+            var updated = binding.Id switch
+            {
+                "bench.noop" => state,
+                "bench.increment" => state with { Counter = state.Counter + 1 },
+                "bench.budget" => state.RemainingBudget < 10.0
+                    ? state
+                    : state with { Counter = state.Counter + 1, RemainingBudget = state.RemainingBudget - 10.0 },
+                _ => throw new InvalidOperationException($"Unknown benchmark binding {binding.Id}."),
+            };
+            return JsonSerializer.SerializeToElement(updated, ExecutionBenchJsonContext.Default.BenchmarkWorkflowState);
         }
-
-        var newState = state with
-        {
-            Counter = state.Counter + 1,
-            RemainingBudget = state.RemainingBudget - CostPerStep,
-        };
-
-        return Task.FromResult(StepResult<BenchmarkWorkflowState>.FromState(newState));
     }
 }
+
+/// <summary>
+/// Benchmark workflow state for canonical execution benchmarks.
+/// </summary>
+public sealed record BenchmarkWorkflowState(
+    Guid WorkflowId,
+    int Counter,
+    double RemainingBudget = 1000.0);

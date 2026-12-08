@@ -5,7 +5,7 @@ using Routes = Bifrost.Services.Routes;
 
 namespace Bifrost.PrAssurance;
 
-[Routes.Workflow("repair-finding", 1, StateSchema)]
+[Workflow("repair-finding", 1, StateSchema)]
 internal sealed class RepairFinding : Routes.WorkflowDefinition<RepairState>
 {
     internal const string SpendGrant = "assurance.repair.spend";

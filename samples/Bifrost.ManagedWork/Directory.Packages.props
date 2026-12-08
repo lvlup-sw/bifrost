@@ -1,7 +1,6 @@
 <Project>
   <Import Project="../../Directory.Packages.props" />
   <ItemGroup>
-    <PackageVersion Include="Microsoft.Agents.AI" Version="1.28.0" />
     <PackageVersion Include="Microsoft.Agents.AI.DurableTask" Version="1.16.0" />
     <PackageVersion Include="Microsoft.DurableTask.Client.AzureManaged" Version="1.28.0" />
     <PackageVersion Include="Microsoft.DurableTask.Worker.AzureManaged" Version="1.28.0" />

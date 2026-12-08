@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Buffers;
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Claims;
 using System.Text.Json;
@@ -14,6 +15,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Primitives;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
@@ -23,7 +25,11 @@ namespace Bifrost.AspNetCore;
 /// <summary>Maps the authorized Bifrost submission, receipt and status routes.</summary>
 public static partial class JobHttpEndpoints
 {
+    /// <summary>The OpenTelemetry activity source name emitted by Bifrost HTTP transport endpoints.</summary>
+    public const string ActivitySourceName = "Bifrost.AspNetCore";
+
     private const int DefaultPooledChunkBytes = 4096;
+    private static readonly ActivitySource Source = new(ActivitySourceName, "1.0.0");
     private static readonly StringValues NoStoreHeaderValue = new("no-store");
 
     /// <summary>Maps the versioned job protocol beneath a host-selected path prefix.</summary>
@@ -35,6 +41,32 @@ public static partial class JobHttpEndpoints
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBodyBytes);
         var group = endpoints.MapGroup(JobHttpProtocol.Prefix).RequireAuthorization();
+        group.AddEndpointFilter(async (invocationContext, next) =>
+        {
+            var http = invocationContext.HttpContext;
+            using var activity = StartHttpActivity(http);
+            try
+            {
+                var result = await next(invocationContext);
+                activity?.SetTag("http.response.status_code", http.Response.StatusCode);
+                if (http.Response.StatusCode >= 500)
+                {
+                    activity?.SetStatus(ActivityStatusCode.Error);
+                }
+
+                return result;
+            }
+            catch (Exception error)
+            {
+                if (activity is not null)
+                {
+                    activity.SetStatus(ActivityStatusCode.Error, error.GetType().Name);
+                    activity.AddException(error);
+                }
+
+                throw;
+            }
+        });
         var registered = endpoints.ServiceProvider.GetService<IServiceProviderIsService>();
         var cachedCatalog = endpoints.ServiceProvider.GetService<JobHttpCatalog>();
 
@@ -169,6 +201,35 @@ public static partial class JobHttpEndpoints
         }
 
         return context.RequestServices.GetRequiredService<IJobHttpPrincipalResolver>().Resolve(user);
+    }
+
+    private static Activity? StartHttpActivity(HttpContext http)
+    {
+        Activity? activity;
+        try
+        {
+            string? traceParent = http.Request.Headers["traceparent"].FirstOrDefault();
+            string? traceState = http.Request.Headers["tracestate"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(traceParent) &&
+                ActivityContext.TryParse(traceParent, traceState, isRemote: true, out var parentContext))
+            {
+                activity = Source.StartActivity("bifrost.http.request", ActivityKind.Server, parentContext);
+            }
+            else
+            {
+                activity = Source.StartActivity("bifrost.http.request", ActivityKind.Server);
+            }
+        }
+        catch (Exception exception)
+        {
+            http.RequestServices.GetService<ILoggerFactory>()?
+                .CreateLogger("Bifrost.AspNetCore.JobHttpEndpoints")
+                .LogWarning(exception, "Bifrost could not start the HTTP request activity; tracing is skipped for this request.");
+            return null;
+        }
+
+        activity?.SetTag("http.request.method", http.Request.Method);
+        return activity;
     }
 
     private static bool HasAuthenticatedIdentity(ClaimsPrincipal user)

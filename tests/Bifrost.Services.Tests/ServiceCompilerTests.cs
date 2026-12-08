@@ -98,7 +98,7 @@ public sealed class ServiceCompilerTests
             await Assert.That(compensation.Compensation).IsEqualTo("release-preview");
             await Assert.That(compensation.Invocation).IsEqualTo("same-visit");
             await Assert.That(compensation.Effect).IsEqualTo("same-effect");
-            await Assert.That(compensation.Function.Id).IsEqualTo("orders.export.release-preview");
+            await Assert.That(compensation.Function!.Id).IsEqualTo("orders.export.release-preview");
             await Assert.That(table.FindCompensation("preview", visit)).IsEqualTo(compensation);
             await Assert.That(table.FindCompensation("preview", visit with { InvocationId = "later-visit" })).IsNotEqualTo(compensation);
             await Assert.That(table.FindCompensation("write", visit)).IsNull();

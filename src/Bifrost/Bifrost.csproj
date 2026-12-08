@@ -5,11 +5,12 @@
     <IsAotCompatible>true</IsAotCompatible>
     <!-- NuGet Package Configuration -->
     <PackageId>LevelUp.Bifrost</PackageId>
-    <Description>Property-based C# declarations for durable agentic workflows with Wolverine sagas and Marten event sourcing. Supports Thompson Sampling agent selection, loop detection, budget enforcement, and fork/join parallelism.</Description>
+    <Description>Portable C# service, job, pool, and workflow declarations for durable agentic workflows. Supports compiled service graphs, local execution, Thompson Sampling agent selection, loop detection, budget enforcement, and fork/join parallelism.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="BitFaster.Caching" />
     <PackageReference Include="Cronos" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
     <None Include="../../eng/packaging/Bifrost/README.md" Pack="true" PackagePath="\" />
@@ -17,6 +18,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+    <InternalsVisibleTo Include="Bifrost.Durable" />
     <InternalsVisibleTo Include="Bifrost.Testing" />
     <!-- Internal graph assembly helpers construct runtime test fixtures without a public fluent API. -->
     <InternalsVisibleTo Include="Bifrost.SampleCatalogs.Tests" />
@@ -26,9 +28,7 @@
     <InternalsVisibleTo Include="Bifrost.Ontology.MCP.Hosting.Tests" />
     <InternalsVisibleTo Include="Bifrost.Quartz.Tests" />
     <InternalsVisibleTo Include="Bifrost.Services.Tests" />
-    <!-- The saga regression fixtures still compile the historical operation grammar. -->
     <InternalsVisibleTo Include="Bifrost.Generators.Tests" />
-    <InternalsVisibleTo Include="Bifrost.Generators.Behavioral.Tests" />
   </ItemGroup>
 
   <!--
@@ -56,13 +56,11 @@
 
   <ItemGroup>
     <PackageReference Include="MemoryPack" />
-    <ProjectReference Include="../Bifrost.Identity.Abstractions/Bifrost.Identity.Abstractions.csproj" PrivateAssets="all" />
     <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
     <ProjectReference Include="..\Bifrost.Platform.Contracts\Bifrost.Platform.Contracts.csproj" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>
-    <BundleProject Include="../Bifrost.Identity.Abstractions/Bifrost.Identity.Abstractions.csproj" />
     <BundleAnalyzer Include="../Bifrost.Generators/Bifrost.Generators.csproj" />
     <None Include="../Bifrost.Generators/LevelUp.Bifrost.Generators.props" Pack="true" PackagePath="buildTransitive/LevelUp.Bifrost.props" />
   </ItemGroup>

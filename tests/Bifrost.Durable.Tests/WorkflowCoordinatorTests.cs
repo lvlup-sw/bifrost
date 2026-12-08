@@ -473,6 +473,13 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobAdmission TypedAdmission(JobKeyV1 job) => scope.ServiceProvider.GetRequiredKeyedService<IRemoteJobAdmission>(job);
 
+        public IPostgresRemoteJobAdmission CallerTransactionAdmission => scope.ServiceProvider.GetRequiredService<IPostgresRemoteJobAdmission>();
+
+        public IPostgresRemoteJobAdmission TypedCallerTransactionAdmission(JobKeyV1 job) =>
+            scope.ServiceProvider.GetRequiredKeyedService<IPostgresRemoteJobAdmission>(job);
+
+        public NpgsqlDataSource Database => inspector;
+
         public IRemoteJobStatus RemoteStatus => scope.ServiceProvider.GetRequiredService<IRemoteJobStatus>();
 
         public IRemoteJobStatusByWorkId RemoteStatusByWorkId => scope.ServiceProvider.GetRequiredService<IRemoteJobStatusByWorkId>();
@@ -504,6 +511,11 @@ public sealed partial class WorkflowCoordinatorTests
         public IDurableExternalWaitHistory ExternalWaitHistory => scope.ServiceProvider.GetRequiredService<IDurableExternalWaitHistory>();
 
         public AttemptSupervisor Supervisor => scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
+
+        public AttemptSupervisor NewRoutedSupervisor(SupervisorRunner runner, SupervisorLimits limits, IsolatedWorkerLaunchers launchers) =>
+            new(null, scope.ServiceProvider.GetRequiredService<WorkflowTransactions>(),
+                scope.ServiceProvider.GetRequiredService<PostgresAllocator>(), this.Documents, this.Writer, runner, runner,
+                scope.ServiceProvider.GetRequiredService<IDurableResultReader>(), runner, limits, launchers: launchers);
 
         public AttemptSupervisor NewSupervisor(SupervisorRunner runner, SupervisorLimits limits) =>
             new(scope.ServiceProvider.GetRequiredService<WorkflowTransactions>(),
@@ -540,13 +552,15 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IDocumentStore Documents => host.Services.GetRequiredService<IDocumentStore>();
 
+        public IServiceProvider Services => host.Services;
+
         public FaultObserver Fault { get; } = fault;
 
         public WorkflowRunIdentity NewRun(string tenant = "tenant-test") =>
             new(tenant, Guid.NewGuid().ToString("N"), 1, new("flow", 1), digest);
 
-        public void ProveEffect(OutcomeNotification notice) =>
-            ((FixtureEvidence)scope.ServiceProvider.GetRequiredService<IDurableCompensationEvidence>()).Proof = notice;
+        public void ProveEffect(OutcomeNotification notice, string effectId = "fixture-effect") =>
+            ((FixtureEvidence)scope.ServiceProvider.GetRequiredService<IDurableCompensationEvidence>()).AddProof(notice, effectId);
 
         public async Task<string?> ReadExactEffectAsync(OutcomeNotification proof)
         {
@@ -671,18 +685,19 @@ public sealed partial class WorkflowCoordinatorTests
             Action<IServiceCollection>? configureProducer = null, string? providerSchema = null,
             Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null,
             Action<WolverineOptions>? configureHost = null, Action<StoreOptions>? configureDocuments = null, string? connectionString = null,
-            string? coordinatorArtifact = null, WorkflowActivation? retained = null)
+            string? coordinatorArtifact = null, WorkflowActivation? retained = null,
+            Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
             string pool = physicalPool ?? Pool + schema;
             var compiled = service ?? Compile(fork, approvalTimeout, supervisedRetry, terminalFirst,
                 keyed: fairnessKey is not null, relaxed: allocationLimits?.RelaxedPriority is not null);
-            var bindings = new FixtureBindings(compiled.Coordinator, coordinatorArtifact);
-            var worker = compiled.Worker.Jobs.Single();
+            var bindings = new FixtureBindings(compiled.Coordinator, coordinatorArtifact, customBindings);
+            var worker = compiled.Worker.Jobs[0];
             var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,
                 bindings.Bindings, bindings.Readers,
-                [new ActivatedJobExecutable(worker.Key, worker.Handler.Id, Digest("worker"), Digest("handler"), Digest("input"), Digest(Schema))],
+                [.. compiled.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id, Digest("worker"), Digest("handler"), Digest("input"), Digest(Schema)))],
                 workerInference ?? JsonSerializer.SerializeToElement(new { }));
             var catalog = new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings), retained is null ? [] : [retained]);
             var fault = new FaultObserver();
@@ -770,7 +785,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
                     [compiled.Dispatcher],
-                    [new(compiled.Digest, worker.Key, pool, allocationLimits ?? (fork ? new(2, 2) : new(1, 1))) { Pending = pending ?? new(64, 16), WorkClass = workClass }],
+                    [.. compiled.Worker.Jobs.Select(job => new DurableJobRoute(compiled.Digest, job.Key, pool, allocationLimits ?? (fork ? new(2, 2) : new(1, 1))) { Pending = pending ?? new(64, 16), WorkClass = workClass })],
                     fairnessKey is null ? [] :
                         [DurableFairnessBinding.Create(compiled.Digest, "logical", "durable.conversation",
                             new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)],
@@ -839,6 +854,8 @@ public sealed partial class WorkflowCoordinatorTests
                     options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue("outcome").UseDurableOutbox();
                     options.PublishMessage<DurableChildOutcomeMessage>().ToPostgresqlQueue("outcome").UseDurableOutbox();
                     options.PublishMessage<DurableApprovalTimeout>().ToPostgresqlQueue("outcome").UseDurableOutbox();
+                    options.PublishMessage<DurableSleepWake>().ToPostgresqlQueue("outcome").UseDurableOutbox();
+                    options.PublishMessage<DurableSignalTimeout>().ToPostgresqlQueue("outcome").UseDurableOutbox();
                 }
 
                 configureHost?.Invoke(options);
@@ -897,7 +914,11 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
-    private sealed class FixtureBindings(CoordinatorManifest coordinator, string? coordinatorArtifact = null) : IActivatedContinuationBindings, IDurableResultReader
+    private sealed class FixtureBindings(
+        CoordinatorManifest coordinator,
+        string? coordinatorArtifact = null,
+        Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customInvoke = null)
+        : IActivatedContinuationBindings, IDurableResultReader
     {
         public string ArtifactDigest { get; } = coordinatorArtifact ?? Digest("coordinator");
 
@@ -907,8 +928,14 @@ public sealed partial class WorkflowCoordinatorTests
         public ImmutableArray<ActivationComponent> Readers { get; } =
             [.. RoleArtifacts.Requirements(coordinator).SchemaIds.Select(schema => new ActivationComponent(schema, Digest(schema)))];
 
-        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> args, WorkflowActivationContext context) =>
-            binding.Id switch
+        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> args, WorkflowActivationContext context)
+        {
+            if (customInvoke is not null)
+            {
+                return customInvoke(binding, args, context);
+            }
+
+            return binding.Id switch
             {
                 "probe.authorize" => JsonSerializer.SerializeToElement(TerminalEmissionProbe.Authorize(args[0].GetString()!,
                     args[1].Deserialize<CompletionReceipt>(JsonSerializerOptions.Web)!)),
@@ -930,6 +957,7 @@ public sealed partial class WorkflowCoordinatorTests
                 "durable.deadline" => context.Facts,
                 _ => throw new InvalidOperationException($"Unknown fixture binding {binding.Id}."),
             };
+        }
 
         public bool Accepts(string schema, string readerDigest, JsonElement result) =>
             schema == Schema && readerDigest == Digest(Schema) && result.TryGetInt32(out _);
@@ -937,11 +965,14 @@ public sealed partial class WorkflowCoordinatorTests
 
     private sealed class FixtureEvidence : IDurableCompensationEvidence
     {
-        public OutcomeNotification? Proof { get; set; }
+        private readonly Dictionary<OutcomeNotification, string> proofs = new();
+
+        public void AddProof(OutcomeNotification proof, string effectId) =>
+            this.proofs[proof] = effectId;
 
         public ValueTask<string?> FindAppliedEffectAsync(
             NpgsqlTransaction transaction, OutcomeNotification proof, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<string?>(proof == this.Proof ? "fixture-effect" : null);
+            ValueTask.FromResult(this.proofs.TryGetValue(proof, out var effectId) ? effectId : null);
     }
 
     private sealed class FaultObserver : ITransactionObserver

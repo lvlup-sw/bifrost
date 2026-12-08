@@ -1,5 +1,4 @@
-using System.Text.Json;
-
+using Bifrost.Agents.AgentFramework;
 using Bifrost.Execution;
 
 namespace Bifrost.AgentFramework;
@@ -30,24 +29,13 @@ internal sealed record TurnRecord(SessionKey Session, int Sequence, string Messa
     internal LocalAdmissionOutcome? Rejection { get; set; }
 }
 
-internal sealed class SessionStore
+internal sealed class SessionStore(InMemoryDurableAgentSessionStore durableSessions)
 {
     private readonly Lock gate = new();
     private readonly Dictionary<Guid, TurnRecord> turns = [];
-    private readonly Dictionary<SessionKey, SessionRecord> sessions = [];
-    private int checkedOut;
-    private int peakCheckedOut;
+    private readonly Dictionary<SessionKey, SessionLedger> sessions = [];
 
-    internal int PeakConcurrentSessions
-    {
-        get
-        {
-            lock (this.gate)
-            {
-                return this.peakCheckedOut;
-            }
-        }
-    }
+    internal int PeakConcurrentSessions => durableSessions.PeakConcurrentSessions;
 
     internal AgentTurn SaveRequest(SessionKey session, string message)
     {
@@ -55,7 +43,7 @@ internal sealed class SessionStore
         {
             if (!this.sessions.TryGetValue(session, out var saved))
             {
-                saved = new SessionRecord();
+                saved = new SessionLedger();
                 this.sessions.Add(session, saved);
             }
 
@@ -74,7 +62,7 @@ internal sealed class SessionStore
         }
     }
 
-    internal (string Message, JsonElement? State) CheckOut(AgentTurn turn, string tenant)
+    internal string ReadPendingPrompt(AgentTurn turn, string tenant)
     {
         lock (this.gate)
         {
@@ -84,27 +72,17 @@ internal sealed class SessionStore
                 throw new InvalidOperationException("The saved turn does not match its admitted tenant and session.");
             }
 
-            var session = this.sessions[request.Session];
-            if (session.CheckedOut)
-            {
-                throw new InvalidOperationException($"Session {request.Session} is already running a turn.");
-            }
-
-            session.CheckedOut = true;
-            this.peakCheckedOut = Math.Max(this.peakCheckedOut, ++this.checkedOut);
-            return (request.Message, session.State);
+            return request.Message;
         }
     }
 
-    internal void SaveResult(AgentTurn turn, JsonElement state, string reply, CancellationToken cancellationToken)
+    internal void RecordCompleted(AgentTurn turn, string reply, CancellationToken cancellationToken)
     {
         lock (this.gate)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var request = this.turns[turn.TurnId];
-            var session = this.sessions[request.Session];
-            session.State = state.Clone();
-            session.Completed.Add(turn.TurnId);
+            this.sessions[request.Session].Completed.Add(turn.TurnId);
             request.Reply = reply;
             request.Status = TurnStatus.Completed;
         }
@@ -115,15 +93,6 @@ internal sealed class SessionStore
         lock (this.gate)
         {
             this.turns[turnId].Status = TurnStatus.TimedOut;
-        }
-    }
-
-    internal void Release(SessionKey session)
-    {
-        lock (this.gate)
-        {
-            this.sessions[session].CheckedOut = false;
-            this.checkedOut--;
         }
     }
 
@@ -148,12 +117,8 @@ internal sealed class SessionStore
         }
     }
 
-    private sealed class SessionRecord
+    private sealed class SessionLedger
     {
-        internal JsonElement? State { get; set; }
-
-        internal bool CheckedOut { get; set; }
-
         internal int Submitted { get; set; }
 
         internal List<Guid> Completed { get; } = [];

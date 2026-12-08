@@ -11,20 +11,20 @@ Bifrost spans three categories that teams usually stitch together from separate 
 
 | Capability | Bifrost | Restate 1.8.1 | DBOS | TickerQ (10.3 / 10.5+) | Temporal | MAF Workflows | LangGraph |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **.NET 10 native** | :white_check_mark: Core | :white_check_mark: SDK (`0.5`) | | :white_check_mark: Core | :white_check_mark: SDK | :white_check_mark: Azure | |
+| **.NET 10 / 11 native** | :white_check_mark: Core | Community SDK (`0.5`) | Community alpha | :white_check_mark: Core | :white_check_mark: Official SDK (`1.22`) | :white_check_mark: Azure / Temporal | |
 | **Python / TS native** | TS contracts | :white_check_mark: | :white_check_mark: | | :white_check_mark: | :white_check_mark: (Python) | :white_check_mark: |
-| **Extra servers beyond Postgres** | **0** (Postgres or RAM) | `restate-server` (Rust Raft + RocksDB) | **0** (Postgres) | **0** (Postgres / EF Core) | Temporal cluster | Azure Functions + DTS | Python host + Postgres/Redis |
-| **20k durable drain (2-vCPU store, 4w)**[^bench] | **14,086.5/s** (`Relaxed`) | 6,693.4/s (`default`) | — | 591.9/s (`strict4`) / 312.9/s (`default` 32w) | — | — | — |
+| **Extra servers beyond Postgres** | **0** (Postgres or RAM) | `restate-server` (Rust Raft + RocksDB) | **0** (Postgres / SQLite) | **0** (Postgres / EF Core) | Temporal cluster | Azure Functions + DTS (or Temporal) | Python host + Postgres/Redis |
+| **20k single-job drain (2-vCPU store, 4w)**[^bench] | **14,086.5/s** (`Relaxed`) | 6,693.4/s (`default`) | — | 591.9/s (`strict4`) / 312.9/s (`default` 32w) | — | — | — |
 | **20k 8-tenant keyed fairness**[^bench] | **13,038.2/s** (`KeyedRelaxed`) | 2,452.7/s (`keyed-rules`) / 668.0/s (`virtual-object`) | — | Not supported | — | — | — |
-| **Durable execution model** | Event-sourced sagas + set-based SQL leases | Journaled RPC over Raft + RocksDB | Decorator step checkpoints in Postgres | Row status updates (`Idle → DueDone`) | Deterministic event-history replay | BSP superstep checkpoints | Graph state checkpoints |
-| **Tenant-fair pacing & backpressure** | :white_check_mark: Bounded pools + keyed turns | Scoped rules / single-writer actors | Queue concurrency limits | Worker cap + job priority | Multi-queue worker routing | Superstep barriers | |
-| **Compile-time verification** | :white_check_mark: Roslyn (`AGWF*`, `AONT*`) | | | Source-gen job registration | | | |
-| **Saga compensation** | :white_check_mark: `StepCompensation` | Manual list in handler | Manual step logic | | :white_check_mark: `Saga` | Manual edges | Manual catch |
-| **Human-in-the-loop approvals** | :white_check_mark: | :white_check_mark: Awakeables | :white_check_mark: `recv` | | :white_check_mark: Signals | :white_check_mark: | :white_check_mark: Interrupts |
-| **AI audit trail, confidence routing & Thompson Sampling** | :white_check_mark: Built-in | | | | | Multi-agent patterns (no bandit/events) | Multi-agent graphs (checkpoints only) |
-| **License & runtime key policy** | **BSL 1.1** core + **Apache-2.0** client/contracts (**no keys**) | **BSL 1.1** server + **Apache-2.0** SDKs (**no keys**) | **MIT** core libraries | `10.3`: MIT; **`10.4` / `10.5+`: mandatory `.tqlicense` runtime gate** | **MIT** Server & SDKs | **MIT** SDK on proprietary Azure DTS | **MIT** library + commercial platform |
+| **Durable execution model** | Cursor + visit checkpoints & set-based SQL leases | Journaled RPC over Raft + RocksDB | Decorator step checkpoints in Postgres | Row status updates (`Idle → DueDone`) | Deterministic event-history replay | BSP superstep checkpoints | Graph state checkpoints |
+| **Tenant-fair pacing & backpressure** | :white_check_mark: Bounded pools, quotas & keyed turns | VQueues concurrency / single-writer actors | Queue concurrency & rate limits | Worker cap + job priority | Multi-queue priority & fairness keys | Superstep barriers | |
+| **Compile-time verification** | :white_check_mark: Roslyn (`BF*`, `AGWF*`, `AONT*`) | | | Source-gen job registration | | | |
+| **Saga compensation** | :white_check_mark: Declarative inverse compensation | Manual list in handler | Manual step logic | | :white_check_mark: `Saga` | Manual edges | Manual catch |
+| **Human-in-the-loop approvals** | :white_check_mark: | :white_check_mark: Awakeables | :white_check_mark: `recv` | | :white_check_mark: Signals / Updates | :white_check_mark: | :white_check_mark: Interrupts |
+| **AI audit trail, confidence routing & Thompson Sampling** | :white_check_mark: Built-in | `@restatedev/harness` (TS) | Agent SDK wrappers | | Official MAF / OpenAI / LangGraph integrations | Multi-agent patterns | Multi-agent graphs |
+| **License & runtime key policy** | **BSL 1.1** core + **Apache-2.0** (`Contracts`, `Client`, `Aspire`) + **Enterprise** (`Inspector`) (**no keys**) | **BSL 1.1** server + **Apache-2.0** official SDKs (**no keys**) | **MIT** core + paid Conductor | `10.3`: MIT; **`10.4` / `10.5+`: mandatory `.tqlicense` runtime gate** | **MIT** Server & SDKs | **MIT** SDK (proprietary Azure DTS) | **MIT** library + commercial platform |
 
-[^bench]: Empirical numbers come from the [5-Engine Postgres Dispatch Benchmark](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-comparison.md) draining 20,000 preloaded durable jobs on Linux x64 (`--cpus=2 --memory=4g` storage/server container, `DOTNET_PROCESSOR_COUNT=4` .NET 10 worker host, `fsync=on` / synchronous WAL). Cells marked `—` were not part of the .NET 10 single-node dispatch harness.
+[^bench]: Empirical single-job dispatch numbers come from the [5-Engine Postgres Dispatch Benchmark](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-comparison.md) draining 20,000 preloaded durable jobs on Linux x64 (`--cpus=2 --memory=4g` single-node storage/server container, `DOTNET_PROCESSOR_COUNT=4` .NET 10 worker host, `fsync=on` / synchronous WAL). Note scope and transport differences: Bifrost exercises `PostgresWorkDispatcher` in-process (`CompletionBatchSize = 128`), whereas Restate dispatches over loopback HTTP/2 to an ASP.NET Core worker using community `Restate.Sdk 0.5.0`; multi-step durable workflow latency and throughput are not measured by this single-job drain harness. Cells marked `—` were not part of the harness.
 
 ---
 
@@ -55,7 +55,7 @@ Under synchronous durability, `XLogFlush` / WAL sync frequency dominates wall-cl
 
 ### Restate.dev (1.8.1)
 
-[Restate](https://restate.dev/) is a durable execution engine written in Rust that journals RPC invocations, promises ("awakeables"), and keyed Virtual Object state in its own Raft log and RocksDB storage engine, calling polyglot worker services (including .NET via `Restate.Sdk`) over HTTP/2.
+[Restate](https://restate.dev/) is a durable execution engine written in Rust that journals RPC invocations, promises ("awakeables"), and keyed Virtual Object state in its own Raft log and RocksDB storage engine, calling polyglot worker services over HTTP/2 (official SDKs for TypeScript, Java/Kotlin, Go, Python, and Rust; .NET support is provided via the third-party community `Restate.Sdk` package).
 
 **Strengths:**
 - **Compact storage engine & strong burst throughput:** Because Restate writes to an embedded Rust Raft log + RocksDB LSM-tree without 8 KB SQL B-tree full-page images, it writes only **`0.79 KB/job`** on drain (`1.84 KB/job` full send + drain) and leads at moderate preloaded depths (`6,208.1/s` at 64 jobs; **`13,415.6/s`** at 2,048 jobs).
@@ -183,7 +183,7 @@ graph = builder.compile(checkpointer=PostgresSaver(...))
 - **BSP execution model:** Bulk Synchronous Parallel superstep barriers (`Superstep N → BARRIER → Checkpoint → Superstep N+1`)
 
 **Limitations:**
-- **Azure lock-in** — Production durability relies on Azure Functions + proprietary Azure Durable Task Scheduler rather than portable PostgreSQL
+- **Azure DTS coupling for native MAF Workflows** — Out-of-the-box Azure serverless durability relies on Azure Functions + proprietary Azure Durable Task Scheduler (though MAF agents can also run on Temporal via Temporal's official MAF integration or on Bifrost's PostgreSQL runtime)
 - **Slowest-branch barrier** — BSP supersteps block until all parallel executors in the superstep finish
 - **No declarative compensation, compile-time graph checks, or Thompson Sampling**
 
@@ -214,9 +214,9 @@ For a comprehensive architectural walkthrough, see [MAF Workflows Deep Dive](/le
 [Temporal](https://temporal.io/) is a battle-tested distributed workflow orchestration platform (`MIT`-licensed Server and SDKs) used at massive scale for mission-critical microservice orchestration.
 
 **Strengths:**
-- **Proven multi-language maturity** — Production-hardened across Go, Java, TypeScript, Python, and .NET
+- **Proven multi-language maturity** — Production-hardened across Go, Java, TypeScript, Python, and .NET (`Temporalio` 1.22), including official integrations for Microsoft Agent Framework (.NET and Python), OpenAI Agents SDK, and LangGraph
 - **First-class saga compensation** — `Saga` helper with LIFO execution
-- **Deterministic event-history replay** and built-in Web UI
+- **Deterministic event-history replay**, Worker Versioning, Data Converter payload encryption, and built-in Web UI
 
 **Limitations:**
 - **Operational footprint** — Self-hosting requires operating a multi-service Temporal cluster (Frontend, History, Matching, Worker services + persistence/visibility stores) or paying per-action for Temporal Cloud, versus pointing Bifrost at your existing PostgreSQL database
@@ -277,10 +277,10 @@ public static partial class ProcessOrderWorkflow
 
 ### Licensing Comparison
 
-| System | Core License | Wire / Client SDK License | Runtime License Key Required? | Production Embedded App Cost |
+| System | Core License | Wire / Client / Tooling License | Runtime License Key Required? | Production Embedded App Cost |
 | --- | --- | --- | :---: | --- |
-| **Bifrost (4.0+)** | **BSL 1.1** → Apache-2.0 after 4 yrs | **Apache-2.0** (`Contracts`, `Client`) | **Never** | **$0 forever** (prohibits competing hosted service / SDK redistribution) |
-| **Restate 1.8.1** | **BSL 1.1** → Apache-2.0 after 4 yrs | **Apache-2.0** (`Restate.Sdk`) | **Never** | **$0** (prohibits competing managed service) |
+| **Bifrost (4.0+)** | **BSL 1.1** → Apache-2.0 after 4 yrs | **Apache-2.0** (`Contracts`, `Client`, `Aspire`) · **Enterprise** (`Inspector` UI outside Dev/CI) | **Never** | **$0 forever** for embedded apps & internal NuGet consumption (commercial license required for production `Inspector` UI hosting, standalone redistribution, or offering Bifrost to third parties as a hosted or managed workflow, scheduling, or agent orchestration service) |
+| **Restate 1.8.1** | **BSL 1.1** → Apache-2.0 after 4 yrs | **Apache-2.0** (official non-.NET SDKs; community `Restate.Sdk` for .NET) | **Never** | **$0** (prohibits competing managed service) |
 | **DBOS** | **MIT** | **MIT** | No | **$0** self-hosted |
 | **TickerQ 10.3 / 10.5+** | `10.3`: MIT · **`10.4` / `10.5+`: Proprietary/Restricted** | Same as core | **Yes in `10.4+` / `10.5+`** (`tickerq.tqlicense`) | Execution disabled at startup in `10.4+` without valid signed license file |
 | **Temporal** | **MIT** | **MIT** | No | **$0** self-hosted (or Temporal Cloud usage pricing) |

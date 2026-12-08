@@ -115,9 +115,14 @@ public sealed partial class DurableCoordinator(
         }
 
         var id = WorkflowRunDocument.Key(run);
-        return transactions.ExecuteScopedAsync(
-            ExecutionTransaction.Request, id, null, new RecoveryScope(run.Tenant, run.Scope),
-            (context, ct) => this.StartCoreAsync(context, id, run, initialState, inputs, ingressActor, ct), cancellationToken);
+        return DurableTracing.TraceWorkflowStartAsync(
+            run.Workflow.Name,
+            run.Workflow.Version,
+            run.Generation,
+            id,
+            () => transactions.ExecuteScopedAsync(
+                ExecutionTransaction.Request, id, null, new RecoveryScope(run.Tenant, run.Scope),
+                (context, ct) => this.StartCoreAsync(context, id, run, initialState, inputs, ingressActor, ct), cancellationToken));
     }
 
     /// <summary>Advances the currently linked visit from its exact committed outcome.</summary>
@@ -131,9 +136,12 @@ public sealed partial class DurableCoordinator(
             return Task.FromResult(new ContinuationDecision(ContinuationDisposition.Reconcile, Reason: "Invalid outcome identity."));
         }
 
-        return transactions.ExecuteScopedAsync(
-            ExecutionTransaction.Resume, invocation, incoming, new RecoveryScope(notice.Address.Tenant, notice.Address.Scope),
-            (context, ct) => this.ResumeCoreAsync(context, notice, ct), cancellationToken);
+        return DurableTracing.TraceWorkflowResumeAsync(
+            notice,
+            incoming,
+            () => transactions.ExecuteScopedAsync(
+                ExecutionTransaction.Resume, invocation, incoming, new RecoveryScope(notice.Address.Tenant, notice.Address.Scope),
+                (context, ct) => this.ResumeCoreAsync(context, notice, ct), cancellationToken));
     }
 
     // All writers acquire the allocator's generation lock before loading mutable documents.
@@ -202,7 +210,7 @@ public sealed partial class DurableCoordinator(
                 Visit = prior.Visit with { Phase = DispatchPhase.Superseded, LastOutcomeRevision = retired.Revision },
                 WakeAt = null,
             });
-            await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, retired.WorkId, retired.Revision)));
+            await context.SendTracedAsync(new DurableOutcomeMessage(new(address, retired.WorkId, retired.Revision)));
             await context.ObserveWriteAsync("superseded-notice", cancellationToken);
         }
 
@@ -260,6 +268,12 @@ public sealed partial class DurableCoordinator(
             await DurableWorkflowDocuments.OpenCaseAsync(context, address, notice.Revision, "missing-or-invalid-result",
                 receipt.RecordedAt, cancellationToken);
             return Reconcile("The committed success result could not be verified.");
+        }
+
+        if (document.CompensationOf is { } compTarget)
+        {
+            return await this.ResumeCompensationVisitAsync(
+                context, run, document, execution, compTarget, outcome, receipt, cancellationToken);
         }
 
         if (document.ForkArm is { } arm)
@@ -367,6 +381,41 @@ public sealed partial class DurableCoordinator(
         ContinuationMutation mutation, CommittedDispatchOutcome outcome, DateTimeOffset recordedAt, CancellationToken cancellationToken)
     {
         bool awaitingReview = mutation.After.Phase == DispatchPhase.AwaitingReview;
+        if (!awaitingReview)
+        {
+            run = await this.TryRecordCompletedVisitAsync(
+                context, run, document, execution, outcome, outcome.Notification.Revision, cancellationToken);
+        }
+
+        if (!awaitingReview && outcome.Kind == EdgeKind.Failure && mutation.NextNode is null && HasPendingCompensations(run))
+        {
+            context.Documents.Store(document with { Visit = mutation.After });
+            var rollback = new WorkflowRollbackState(
+                Guid.NewGuid(),
+                outcome.Detail ?? outcome.FailureCode ?? "unhandled-dispatch-failure",
+                Actor: null,
+                FinalOutcome: EdgeKind.Failure);
+            var (unwound, compIntent) = await this.AdvanceRollbackAsync(
+                context,
+                run with
+                {
+                    State = mutation.State,
+                    Revision = checked(run.Revision + 1),
+                    Rollback = rollback,
+                },
+                execution,
+                recordedAt,
+                cancellationToken,
+                lastTerminalInvocation: document.Id);
+            return mutation with
+            {
+                State = unwound.State,
+                NextNode = unwound.NextNode,
+                NextCursorId = unwound.CursorId,
+                NextIntent = compIntent,
+            };
+        }
+
         var cursor = awaitingReview
             ? new Cursor(run.NextNode, mutation.State, run.LoopIterations)
             : ResolveCursor(execution, mutation.NextNode, mutation.State, run.LoopIterations, stateAlreadyCloned: true);
@@ -466,7 +515,7 @@ public sealed partial class DurableCoordinator(
 
         context.Documents.Insert(reservedVisit);
         context.StagePoolWake(reservedVisit.Route.Pool);
-        await context.Outbox.SendAsync(new DurableAdmissionMessage(document.Visit.Intent.Address));
+        await context.SendTracedAsync(new DurableAdmissionMessage(document.Visit.Intent.Address));
         await context.ObserveWriteAsync("admission-wake", cancellationToken);
     }
 

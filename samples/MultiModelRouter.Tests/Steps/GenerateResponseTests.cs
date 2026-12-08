@@ -4,7 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using Bifrost.Steps;
 using MultiModelRouter.Services;
 using MultiModelRouter.State;
 using MultiModelRouter.Steps;
@@ -43,11 +42,10 @@ public class GenerateResponseTests
             SelectedModel = "gpt-4",
             Confidence = 0.9m,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(GenerateResponse), "Generate");
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.ExecuteAsync(state, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.Response).IsEqualTo("AI is artificial intelligence.");
+        await Assert.That(result.Response).IsEqualTo("AI is artificial intelligence.");
     }
 
     // Arrange
@@ -75,11 +73,10 @@ public class GenerateResponseTests
             SelectedModel = "claude-3",
             Confidence = 0.8m,
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(GenerateResponse), "Generate");
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.ExecuteAsync(state, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.Confidence).IsEqualTo(0.88m);
+        await Assert.That(result.Confidence).IsEqualTo(0.88m);
     }
 
     // Arrange
@@ -107,14 +104,13 @@ public class GenerateResponseTests
             Category = QueryCategory.Technical,
             SelectedModel = "gpt-4",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(GenerateResponse), "Generate");
 
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
+        var result = await step.ExecuteAsync(state, CancellationToken.None);
 
-        await Assert.That(result.UpdatedState.WorkflowId).IsEqualTo(workflowId);
-        await Assert.That(result.UpdatedState.UserQuery).IsEqualTo("Test query");
-        await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Technical);
-        await Assert.That(result.UpdatedState.SelectedModel).IsEqualTo("gpt-4");
+        await Assert.That(result.WorkflowId).IsEqualTo(workflowId);
+        await Assert.That(result.UserQuery).IsEqualTo("Test query");
+        await Assert.That(result.Category).IsEqualTo(QueryCategory.Technical);
+        await Assert.That(result.SelectedModel).IsEqualTo("gpt-4");
     }
 
     // Arrange
@@ -140,9 +136,8 @@ public class GenerateResponseTests
             UserQuery = "What is the meaning of life?",
             SelectedModel = "local-model",
         };
-        var context = StepContext.Create(state.WorkflowId, nameof(GenerateResponse), "Generate");
 
-        await step.ExecuteAsync(state, context, CancellationToken.None);
+        await step.ExecuteAsync(state, CancellationToken.None);
 
         await modelProvider.Received(1).GenerateAsync(
             "local-model",

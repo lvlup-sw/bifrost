@@ -71,4 +71,34 @@ public sealed class McpToolSourceTests
 
         await Assert.That(ex!.ParamName).IsEqualTo("endpoint");
     }
+
+    [Test]
+    public async Task ForHttpEndpoint_RemoteCleartextHttp_ThrowsArgumentExceptionByDefault()
+    {
+        var ex = Assert.Throws<ArgumentException>(() =>
+            McpToolSource.ForHttpEndpoint(new Uri("http://mcp.example.com/v1"), TimeSpan.FromSeconds(2)));
+
+        await Assert.That(ex!.ParamName).IsEqualTo("endpoint");
+    }
+
+    [Test]
+    public async Task ForHttpEndpoint_RemoteCleartextHttp_WithAllowInsecureHttp_Succeeds()
+    {
+        await using var source = McpToolSource.ForHttpEndpoint(
+            new Uri("http://mcp.example.com/v1"),
+            TimeSpan.FromSeconds(2),
+            allowInsecureHttp: true);
+
+        await Assert.That(source).IsNotNull();
+    }
+
+    [Test]
+    public async Task ForHttpEndpoint_RemoteHttps_Succeeds()
+    {
+        await using var source = McpToolSource.ForHttpEndpoint(
+            new Uri("https://mcp.example.com/v1"),
+            TimeSpan.FromSeconds(2));
+
+        await Assert.That(source).IsNotNull();
+    }
 }

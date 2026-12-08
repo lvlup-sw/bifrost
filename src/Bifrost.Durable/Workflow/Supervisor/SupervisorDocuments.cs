@@ -24,6 +24,8 @@ internal sealed record WorkflowSupervisorLaunch(
 {
     public Guid? YieldedLease { get; init; }
 
+    public string? ExternalReference { get; init; }
+
     public bool DependencyHistoryFromFirstLaunch { get; init; }
 
     public long DependencyRevision { get; init; }

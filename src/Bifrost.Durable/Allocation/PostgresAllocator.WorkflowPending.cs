@@ -15,6 +15,41 @@ public readonly record struct WorkflowPendingLimits(int Pool, int PerTenant)
     /// <summary>Optional lower ceiling on all pending work for the tenant when admitting this job route.</summary>
     /// <remarks>Set a lower ceiling on batch job routes to reserve admission headroom for interactive jobs in the same pool.</remarks>
     public int? RoutePerTenant { get; init; }
+
+    /// <summary>Optional per-class fractions of <see cref="Pool"/> that reject lower classes before the pool is full.</summary>
+    /// <remarks>
+    /// The fractions are not stored with the pool, so every dispatcher admitting to one physical pool must configure the same
+    /// watermarks. A rejected request returns the existing Full disposition.
+    /// </remarks>
+    public DurableClassWatermarks? ClassWatermarks { get; init; }
+
+    internal int PoolCeiling(PoolWorkClass workClass) => this.ClassWatermarks?.Ceiling(this.Pool, workClass) ?? this.Pool;
+}
+
+/// <summary>Rejects a work class at or above its fraction of the pool's pending capacity.</summary>
+/// <param name="Batch">Fraction of pending capacity available to batch work.</param>
+/// <param name="Default">Fraction of pending capacity available to ordinary work.</param>
+/// <param name="Interactive">Fraction of pending capacity available to interactive work.</param>
+public sealed record DurableClassWatermarks(double Batch = 0.90, double Default = 0.95, double Interactive = 1.0)
+{
+    internal void Validate()
+    {
+        if (!(this.Batch > 0 && this.Batch <= this.Default && this.Default <= this.Interactive && this.Interactive <= 1))
+        {
+            throw new ArgumentException("Priority watermarks must increase from batch to interactive within (0, 1].");
+        }
+    }
+
+    internal int Ceiling(int pool, PoolWorkClass workClass)
+    {
+        double fraction = workClass switch
+        {
+            PoolWorkClass.Batch => this.Batch,
+            PoolWorkClass.Interactive => this.Interactive,
+            _ => this.Default,
+        };
+        return (int)Math.Clamp(Math.Floor((pool * fraction) + 1e-9), 1, pool);
+    }
 }
 
 internal readonly record struct ScheduledPendingIdentity(string Tenant, string Scope, long Generation, Guid InvocationId, string OperationKey);
@@ -580,6 +615,7 @@ public sealed partial class PostgresAllocator
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.PerTenant);
+        pending.ClassWatermarks?.Validate();
 
         const string savepoint = "bifrost_workflow_pending";
         await transaction.SaveAsync(savepoint, cancellationToken);
@@ -683,7 +719,7 @@ public sealed partial class PostgresAllocator
         AddGuidParam(reserve, request.InvocationId);
         AddTextParam(reserve, request.Pool);
         AddIntParam(reserve, priority);
-        AddIntParam(reserve, pending.Pool);
+        AddIntParam(reserve, pending.PoolCeiling(request.WorkClass));
         AddIntParam(reserve, pending.RoutePerTenant ?? pending.PerTenant);
         AddFairnessKey(reserve, request.FairnessKey);
         AddIntParam(reserve, fairness?.Pending ?? 0);

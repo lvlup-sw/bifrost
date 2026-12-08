@@ -1,0 +1,20 @@
+#nullable enable
+Bifrost.Aspire.BifrostAspireExtensions
+Bifrost.Aspire.BifrostInspectorAnnotation
+Bifrost.Aspire.BifrostInspectorAnnotation.BifrostInspectorAnnotation(string! Path, string! DisplayText, string? EndpointName) -> void
+Bifrost.Aspire.BifrostInspectorAnnotation.DisplayText.get -> string!
+Bifrost.Aspire.BifrostInspectorAnnotation.DisplayText.init -> void
+Bifrost.Aspire.BifrostInspectorAnnotation.EndpointName.get -> string?
+Bifrost.Aspire.BifrostInspectorAnnotation.EndpointName.init -> void
+Bifrost.Aspire.BifrostInspectorAnnotation.Path.get -> string!
+Bifrost.Aspire.BifrostInspectorAnnotation.Path.init -> void
+const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourcesVariable = "BIFROST_OTEL_ACTIVITY_SOURCES" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.BurstProbeCommandName = "bifrost-burst-probe" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.MeterNames = "Bifrost.Execution,Bifrost.Dispatch.PostgreSql,Bifrost.Durable,Bifrost.Scheduling,Bifrost.Steps" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.MetersVariable = "BIFROST_OTEL_METERS" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.RefreshHealthCommandName = "bifrost-refresh-health" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.TelemetryEnabledVariable = "BIFROST_TELEMETRY_ENABLED" -> string!
+static Bifrost.Aspire.BifrostAspireExtensions.WithBifrostInspector<T>(this Aspire.Hosting.ApplicationModel.IResourceBuilder<T>! builder, string! path = "/bifrost", string! displayText = "Workflows & Pools", string? endpointName = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<T>!
+static Bifrost.Aspire.BifrostAspireExtensions.WithBifrostOperatorCommands<T>(this Aspire.Hosting.ApplicationModel.IResourceBuilder<T>! builder, string! basePath = "/bifrost", string? endpointName = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<T>!
+static Bifrost.Aspire.BifrostAspireExtensions.WithBifrostTelemetry<T>(this Aspire.Hosting.ApplicationModel.IResourceBuilder<T>! builder) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<T>!

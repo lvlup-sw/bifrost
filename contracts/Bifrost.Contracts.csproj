@@ -16,6 +16,7 @@
     <InternalsVisibleTo Include="Bifrost" />
     <InternalsVisibleTo Include="Bifrost.Durable" />
     <InternalsVisibleTo Include="Bifrost.AspNetCore" />
+    <InternalsVisibleTo Include="Bifrost.Client" />
     <None Remove="README.md" />
     <None Include="README.md" Pack="true" PackagePath="/" />
     <EmbeddedResource Include="schemas/*.json" LogicalName="Bifrost.Contracts.Schemas.%(Filename)%(Extension)" />

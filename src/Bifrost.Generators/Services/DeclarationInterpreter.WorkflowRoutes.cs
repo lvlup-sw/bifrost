@@ -1,11 +1,43 @@
-using Microsoft.CodeAnalysis.Operations;
+using Bifrost.Generators.Models;
 using Bifrost.Generators.ServiceModel;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Bifrost.Generators.Services;
 
 internal sealed partial class DeclarationInterpreter
 {
     private readonly Dictionary<ISymbol, WorkflowBuilder<object>> routeWorkflows = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<VersionedKey, EquatableLocation> workflowLocations = [];
+    private readonly Dictionary<VersionedKey, Dictionary<string, WorkflowNodeActionInfo>> workflowNodeActions = [];
+    private readonly Dictionary<VersionedKey, Dictionary<string, EquatableLocation>> workflowNodeLocations = [];
+
+    internal IReadOnlyDictionary<VersionedKey, EquatableLocation> WorkflowLocations => this.workflowLocations;
+
+    internal IReadOnlyDictionary<VersionedKey, Dictionary<string, WorkflowNodeActionInfo>> WorkflowNodeActions => this.workflowNodeActions;
+
+    internal IReadOnlyDictionary<VersionedKey, Dictionary<string, EquatableLocation>> WorkflowNodeLocations => this.workflowNodeLocations;
+
+    private void RecordNodeLocation(VersionedKey workflow, string nodeKey, Location location)
+    {
+        if (!this.workflowNodeLocations.TryGetValue(workflow, out var map))
+        {
+            map = new Dictionary<string, EquatableLocation>(StringComparer.Ordinal);
+            this.workflowNodeLocations[workflow] = map;
+        }
+
+        map[nodeKey] = EquatableLocation.FromLocation(location);
+    }
+
+    private void RecordNodeActionInfo(VersionedKey workflow, string nodeKey, WorkflowNodeActionInfo info)
+    {
+        if (!this.workflowNodeActions.TryGetValue(workflow, out var map))
+        {
+            map = new Dictionary<string, WorkflowNodeActionInfo>(StringComparer.Ordinal);
+            this.workflowNodeActions[workflow] = map;
+        }
+
+        map[nodeKey] = info;
+    }
 
     private void WorkflowRoutes(ServiceBuilder service, IReadOnlyList<INamedTypeSymbol> types)
     {
@@ -14,15 +46,16 @@ internal sealed partial class DeclarationInterpreter
         {
             var parent = type.BaseType;
             var isRouteDefinition = parent is not null && this.HasType(parent, "WorkflowDefinition`1");
-            var isServiceFlow = parent is not null && this.HasServiceType(parent, "ServiceWorkflow`1");
+            var isServiceFlow = parent is not null && this.HasServiceType(parent, "Workflow`1");
             if (parent is null || (!isRouteDefinition && !isServiceFlow) || type.Arity != 0 || type.IsAbstract)
             {
-                throw Invalid(type, "Derive a non-generic concrete workflow directly from WorkflowDefinition<TState> or ServiceWorkflow<TState>.");
+                throw Invalid(type, "Derive a non-generic concrete workflow directly from Workflow<TState> or Routes.WorkflowDefinition<TState>.");
             }
 
             RequireInitializerOnly(type);
-            var args = this.WorkflowIdentityArguments(type, isServiceFlow);
+            var args = this.WorkflowIdentityArguments(type);
             var flow = service.Workflow((string)args[0].Value!, (int)args[1].Value!, new Schema<object>((string)args[2].Value!));
+            this.workflowLocations[flow.Key] = EquatableLocation.FromLocation(type.Locations.FirstOrDefault() ?? Location.None);
             this.routeWorkflows[type] = flow;
             this.HandleTypes[("Workflow", flow.Key)] = parent.TypeArguments;
             declarations.Add((type, flow, isServiceFlow));
@@ -41,32 +74,8 @@ internal sealed partial class DeclarationInterpreter
         }
     }
 
-    private ImmutableArray<TypedConstant> WorkflowIdentityArguments(INamedTypeSymbol type, bool isServiceFlow)
-    {
-        var routeAttr = type.GetAttributes().FirstOrDefault(a => a.AttributeClass is { } attr && this.IsType(attr, Routes + "WorkflowAttribute"));
-        var serviceAttr = type.GetAttributes().FirstOrDefault(a => a.AttributeClass is { } attr && this.IsType(attr, "Bifrost.Services.ServiceWorkflowAttribute"));
-        if (routeAttr is not null && serviceAttr is not null)
-        {
-            throw Invalid(type, "Declare a single workflow identity attribute.");
-        }
-
-        if (isServiceFlow)
-        {
-            if (routeAttr is not null)
-            {
-                throw Invalid(type, "Annotate ServiceWorkflow<TState> declarations with [ServiceWorkflow(key, version, stateSchema)].");
-            }
-
-            return this.Attribute(type, "Bifrost.Services.ServiceWorkflowAttribute", 3).ConstructorArguments;
-        }
-
-        if (serviceAttr is not null)
-        {
-            throw Invalid(type, "Annotate WorkflowDefinition<TState> declarations with [Workflow(key, version, stateSchema)].");
-        }
-
-        return this.Attribute(type, Routes + "WorkflowAttribute", 3).ConstructorArguments;
-    }
+    private ImmutableArray<TypedConstant> WorkflowIdentityArguments(INamedTypeSymbol type) =>
+        this.Attribute(type, "Bifrost.Services.WorkflowAttribute", 3).ConstructorArguments;
 
     private void ReadWorkflowRoute(INamedTypeSymbol type, string serviceKey, WorkflowBuilder<object> flow)
     {
@@ -100,6 +109,7 @@ internal sealed partial class DeclarationInterpreter
             var key = (string)this.Attribute(property, Routes + "NodeAttribute", 1).ConstructorArguments[0].Value!;
             nodes.Add(property, new(key, nodeKind.Value, property, this.Initializer(property, isStatic: false)));
             this.locations[$"workflows/{flow.Key.Name}:{flow.Key.Version}/nodes/{key}"] = property.Locations[0];
+            this.RecordNodeLocation(flow.Key, key, property.Locations[0]);
         }
 
         string? entry = null;
@@ -142,7 +152,7 @@ internal sealed partial class DeclarationInterpreter
 
         foreach (var node in nodes.Values)
         {
-            var lowered = this.LowerRouteNode(node, flow.State.Id);
+            var lowered = this.LowerRouteNode(node, flow.Key, type, flow.State.Id);
             if (lowered.Kind == NodeKind.Approval)
             {
                 this.ReadApprovalReview(serviceKey, flow.Key, node, lowered.ApprovalGrant!);
@@ -168,6 +178,8 @@ internal sealed partial class DeclarationInterpreter
             "Join" or "Join`1" => NodeKind.Join,
             "Loop`1" => NodeKind.Loop,
             "Approval" or "Approval`1" => NodeKind.Approval,
+            "Sleep`1" => NodeKind.Sleep,
+            "Signal`2" => NodeKind.Signal,
             "Subworkflow`3" => NodeKind.Subworkflow,
             "End`1" or "End`2" => NodeKind.End,
             _ => null,

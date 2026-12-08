@@ -2,7 +2,7 @@
   <PropertyGroup>
     <PackageId>LevelUp.Bifrost.Inspector</PackageId>
     <Description>Fluent v5 .NET Aspire-themed workflow state flow graph, keyed pool fairness matrix, and approval console for Bifrost services.</Description>
-    <PackageLicenseFile>LICENSE-ENTERPRISE.md</PackageLicenseFile>
+    <PackageLicenseFile>LICENSE-ENTERPRISE</PackageLicenseFile>
     <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
     <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>

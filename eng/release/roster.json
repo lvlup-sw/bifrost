@@ -17,6 +17,14 @@
       "kind": "symbols"
     },
     {
+      "id": "LevelUp.Bifrost.Agents.AgentFramework",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Agents.AgentFramework",
+      "kind": "symbols"
+    },
+    {
       "id": "LevelUp.Bifrost.AspNetCore",
       "kind": "nuget"
     },
@@ -46,6 +54,14 @@
     },
     {
       "id": "LevelUp.Bifrost.Durable",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.Durable.Redis",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Durable.Redis",
       "kind": "symbols"
     },
     {

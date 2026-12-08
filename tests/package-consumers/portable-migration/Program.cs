@@ -1,21 +1,10 @@
 using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Execution;
-#if FLUENT
-using ExportOrders = Bifrost.Services.Tests.OrderExportDeclaration.ExportOrders;
-#else
 using ExportOrders = OrderExport.Design.ExportOrders;
-#endif
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
-#if FLUENT
-var builder = Bifrost.Builders.Service.Create("order-export");
-Bifrost.Services.Tests.OrderExportDeclaration.Define(builder);
-var service = ServiceCompiler.Compile(builder.Build()).Service ?? throw new InvalidOperationException("Invalid fluent catalog.");
-var previewJob = new TypedJob<ExportOrders, ArtifactRefV1>(new("preview-orders", 1), new("orders.request.v1"), new("orders.preview.v1"));
-var writeJob = new TypedJob<ExportOrders, ArtifactRefV1>(new("export-orders", 1), new("orders.request.v1"), new("orders.file.v1"));
-#else
 var service = OrderExport.Design.Orders.CompiledService;
 var previewJob = OrderExport.Design.Orders.Preview.ToTypedJob();
 var writeJob = OrderExport.Design.Orders.Export.ToTypedJob();
@@ -28,7 +17,6 @@ if (leaks.Length != 0)
 {
     throw new InvalidOperationException("Legacy authoring exports: " + string.Join(", ", leaks.Select(t => t.FullName)));
 }
-#endif
 
 var composed = service.Graph with
 {

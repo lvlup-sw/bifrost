@@ -8,9 +8,13 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
+using Bifrost.Abstractions;
+using Bifrost.Contracts;
+
 using MultiModelRouter;
 using MultiModelRouter.Services;
 using MultiModelRouter.State;
+using MultiModelRouter.Steps;
 
 using Bifrost.Execution;
 using Bifrost.Selection;
@@ -46,19 +50,23 @@ agentSelector.BeliefUpdated += (agentId, category, success, alpha, beta) =>
 var compiled = RouterCatalog.CompiledService;
 var answer = RouterCatalog.Answer.ToTypedJob();
 var feedback = RouterCatalog.Feedback.ToTypedJob();
-var jobs = new RouterJobs(agentSelector, modelProvider);
-var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
-    .Bind(answer, RouterCatalog.Answer.HandlerKey, jobs.AnswerAsync)
-    .Bind(feedback, RouterCatalog.Feedback.HandlerKey, jobs.FeedbackAsync)
-    .Build();
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.AddBifrostHostProfile(HostProfile.Development);
-builder.Services.AddBifrostLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
-{
-    [RouterCatalog.Routing.Key] = new(16, 16, 1, TimeSpan.Zero),
-});
+builder.Services.AddSingleton<IAgentSelector>(agentSelector);
+builder.Services.AddSingleton<IModelProvider>(modelProvider);
+builder.Services.AddSingleton<IJobStartPolicy, InProcessStartsOnly>();
+builder.Services.AddScoped<AnswerQuery>();
+builder.Services.AddScoped<RecordFeedback>();
+
+var jobs = builder.Services.AddBifrost(compiled, RouterJson.Default.Options)
+    .UseLocalExecution(new Dictionary<string, LocalPoolLimits>
+    {
+        [RouterCatalog.Routing.Key] = new(16, 16, 1, TimeSpan.Zero) { TerminalHistoryCapacity = 64 },
+    });
+jobs.For(RouterCatalog.Jobs.AnswerV1).Use<AnswerQuery>();
+jobs.For(RouterCatalog.Jobs.FeedbackV1).Use<RecordFeedback>();
 
 var host = builder.Build();
 await using var hostOwner = (IAsyncDisposable)host;
@@ -165,4 +173,11 @@ async Task<TResult> DispatchAsync<TRequest, TResult>(TypedJob<TRequest, TResult>
     var ticket = admission.Ticket
         ?? throw new InvalidOperationException($"The local dispatcher rejected {job.Key}: {admission.Outcome}.");
     return await ticket.Completion.WaitAsync(stopping);
+}
+
+/// <summary>This console starts every job in-process, so it conceals all remote starts.</summary>
+internal sealed class InProcessStartsOnly : IJobStartPolicy
+{
+    public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal principal, JobKeyV1 job, JobStartOperation operation,
+        CancellationToken cancellationToken) => ValueTask.FromResult(JobStartAccess.Concealed);
 }
