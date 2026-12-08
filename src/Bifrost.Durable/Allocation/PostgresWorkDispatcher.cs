@@ -297,10 +297,15 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                                 workChannel.Writer.TryWrite(granted);
                             }
 
-                            continue;
+                            // A short result has no further eligible rows. Another grant
+                            // before a completion returns nothing and still commits.
+                            if (grantBuffer.Count == wanted)
+                            {
+                                continue;
+                            }
                         }
 
-                        if (stopWhenDrained && inFlight == 0)
+                        if (stopWhenDrained && Volatile.Read(ref state.OutstandingLeases) == 0)
                         {
                             break;
                         }
