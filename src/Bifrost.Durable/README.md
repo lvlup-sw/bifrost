@@ -115,7 +115,7 @@ The workflow storage migration owner provisions the dependency transition journa
 
 ### Minimum topology with supervision
 
-`UseBifrostWorkflowSupervisor` refuses a host that also registers the worker role. The supervisor holds launch and stop authority over isolated workers, and step code running in the same process could reach it. The smallest supervised deployment is two replica sets built from one image, selected by configuration:
+By default `UseBifrostWorkflowSupervisor` refuses a host that also registers the worker role. The supervisor holds launch and stop authority over isolated workers, and step code running in the same process could reach it. The smallest supervised deployment is two replica sets built from one image, selected by configuration:
 
 | Replica set | Roles | Replicas |
 |---|---|---|
@@ -123,6 +123,26 @@ The workflow storage migration owner provisions the dependency transition journa
 | Worker | Worker | 1 or more |
 
 Both sets use the same PostgreSQL connection and run `MigrateBifrostWorkflowStorageAsync` from one of them, or from a separate migration job, before either set starts listeners. Without isolated supervision a single host may run every role.
+
+### In-process worker on a trusted host
+
+When every bound handler is trusted to share the supervisor's process, one host can run both roles. Bind the handlers with `AddBifrostDurableWorker`, call `AddBifrostInProcessWorker`, register the worker role, and then call `UseBifrostWorkflowSupervisor`. The supervisor then accepts the worker role. `InProcessWorkerLauncher` replaces the default launcher and artifact verifier:
+
+```csharp
+builder.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, json)
+    .Bind(Jobs.RenderV1, (services, input, attempt, ct) => services.GetRequiredService<Renderer>().RenderAsync(input, attempt, ct));
+builder.Services.AddBifrostInProcessWorker();
+builder.UseWolverine(options =>
+{
+    options.UseBifrostDurableWorkflow(connectionString, "docs", "messages", "queues", coordinator, dispatcher, worker);
+    options.UseBifrostWorkflowSupervisor(polling);
+});
+```
+
+- Each launch runs under its own cancellation. It ends at the request's execution deadline, when the supervisor stops the launch, or at host shutdown.
+- The supervisor still reserves CPU slots, provider permits, spend and any dependency quota of the route for every launch.
+- Launch state is held in memory. After a restart, the supervisor starts a reserved launch again under the same effect ID. Handlers must be idempotent on `JobAttemptContext.EffectId`.
+- Register an `IWorkerEffectReconciler` and an `IDurableResultReader`, as for any supervised host.
 
 ### Health checks
 
