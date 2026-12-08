@@ -1,0 +1,82 @@
+// =============================================================================
+// <copyright file="QuartzWakeTests.DataSource.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using Microsoft.Extensions.DependencyInjection;
+
+using Npgsql;
+using Quartz;
+
+using Bifrost.Durable.Workflow.Scheduling;
+
+namespace Bifrost.Quartz.Tests;
+
+public sealed partial class QuartzWakeTests
+{
+    /// <summary>
+    /// A clustered scheduler signs in through the data source callback when the connection string holds no password.
+    /// A trust-authenticated server, as in CI, never asks for the password, so only a password-authenticated fixture must read it.
+    /// </summary>
+    /// <returns>A task that completes after the scheduler starts on the data source.</returns>
+    [Test]
+    [QuartzWakeTests.QuartzPostgresRequired]
+    public async Task ClusteredPollSignsInThroughTheConfiguredDataSource()
+    {
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var password = settings.Password ?? string.Empty;
+        settings.Password = null;
+        var passwordReads = 0;
+        var configured = 0;
+        bool serverAsksForPassword = password.Length > 0;
+        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var journal = new PostgresWorkflowScheduleJournal(source);
+        await journal.InitializeAsync();
+        var options = new QuartzWakeOptions($"quartz-{Guid.NewGuid():N}", settings.ConnectionString)
+        {
+            ProvisionQuartzSchema = true,
+            ConfigureDataSource = (_, builder) =>
+            {
+                Interlocked.Increment(ref configured);
+                builder.UsePasswordProvider(
+                    _ => password,
+                    (_, _) =>
+                    {
+                        Interlocked.Increment(ref passwordReads);
+                        return ValueTask.FromResult(password);
+                    });
+            },
+        };
+
+        var host = CreateHost(journal, options);
+        await using var owner = (IAsyncDisposable)host;
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await host.StartAsync(time.Token);
+        var scheduler = await host.Services.GetRequiredService<ISchedulerFactory>().GetScheduler(time.Token);
+
+        await Assert.That((await scheduler.GetMetadata(time.Token)).JobStoreClustered).IsTrue();
+        await Assert.That(await scheduler.GetJobDetail(new JobKey("reconcile", "bifrost-workflow-wake"), time.Token)).IsNotNull();
+        await Assert.That(Volatile.Read(ref configured)).IsGreaterThan(0);
+        if (serverAsksForPassword)
+        {
+            await Assert.That(Volatile.Read(ref passwordReads)).IsGreaterThan(0);
+        }
+
+        await host.StopAsync(time.Token);
+    }
+
+    /// <summary>A host cannot both build a data source and take one from a factory.</summary>
+    /// <returns>A task that completes after the registration is refused.</returns>
+    [Test]
+    public async Task WakeOptionsRefuseTwoDataSources()
+    {
+        var options = new QuartzWakeOptions("both", "Host=127.0.0.1;Database=unused")
+        {
+            ConfigureDataSource = (_, _) => { },
+            DataSourceFactory = _ => NpgsqlDataSource.Create("Host=127.0.0.1;Database=unused"),
+        };
+
+        await Assert.That(() => new ServiceCollection().AddBifrostQuartzWake(options)).Throws<ArgumentException>();
+    }
+}

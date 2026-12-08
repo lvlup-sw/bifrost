@@ -138,15 +138,17 @@ public static class FusionCacheServiceCollectionExtensions
         }
 
         if (options.EnableRedisBackplane
-            && (cacheConnectionKey is not null || !string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString)))
+            && (cacheConnectionKey is not null || options.HasSeparateBackplane))
         {
             var backplaneConnectionKey = cacheConnectionKey;
-            if (!string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString))
+            if (options.HasSeparateBackplane)
             {
                 backplaneConnectionKey = BackplaneConnectionKey;
                 services.AddKeyedSingleton(BackplaneConnectionKey, (_, _) =>
-                    SharedRedisConnection.FromConfiguration(
-                        SharedRedisConnection.BuildConfiguration(options.BackplaneRedisConnectionString, options, "backplane")));
+                    options.BackplaneConnectionMultiplexerFactory is { } backplaneFactory
+                        ? new SharedRedisConnection(backplaneFactory, owned: false)
+                        : SharedRedisConnection.FromConfiguration(
+                            SharedRedisConnection.BuildConfiguration(options.BackplaneRedisConnectionString!, options, "backplane")));
             }
 
             services.AddFusionCacheStackExchangeRedisBackplane(_ => { });

@@ -16,7 +16,6 @@ Entry-point reference mapping every named component and concept in `lvlup-sw/bif
 | **`LevelUp.Bifrost.Agents`** | Microsoft.Extensions.AI integration: `IAgentStep<TState, TResult>`, `AgentStepBuilder<TState, TResult>`, `IToolSource`, streaming handlers, conversation threads. | [Packages § Bifrost.Agents](./packages.md#bifrostagents), [Agents API](../src/content/docs/reference/api/agents.md), [MEAI 10.5 design](../designs/2026-05-17-bifrost-agents-meai-10-5.md), [streaming + tool source design](../designs/2026-05-23-bifrost-agents-streaming-toolsource.md) |
 | **`LevelUp.Bifrost.Agents.Mcp`** | `McpToolSource`, an `IToolSource` over the ModelContextProtocol C# SDK; kept apart so the core agents package carries no MCP dependency. | [Packages § Bifrost.Agents.Mcp](./packages.md#bifrostagentsmcp) |
 | **`LevelUp.Bifrost.Rag`** | **Deprecated.** Vector-store adapters (`IVectorSearchAdapter`, `InMemoryVectorSearchAdapter`); superseded by ontology object sets. Still published. | [Packages § Bifrost.Rag](./packages.md#bifrostrag), [RAG API](../src/content/docs/reference/api/rag.md) |
-| **`LevelUp.Bifrost.Identity.Abstractions`** | The identity seam: `WorkflowIdentity`, `AgentIdentity`, `IAgentIdentityProvider`, `IAgentIdentityAccessor`, `IPhaseAwareSaga`. No dependencies; arrives transitively with the core package. | [Packages § Bifrost.Identity.Abstractions](./packages.md#bifrostidentityabstractions), [G1 identity-seam design](../designs/2026-05-16-g1-agent-identity-seam.md) |
 
 ### Packages — ontology line (MinVer-versioned, `v*` train)
 

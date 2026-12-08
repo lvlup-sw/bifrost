@@ -110,6 +110,7 @@ public sealed class LocalWorkflowJobs
             string tenant,
             string scope,
             long generation,
+            PoolWorkClass workClass,
             Guid invocationId,
             OperationKey operation,
             DateTimeOffset deadline,
@@ -134,6 +135,7 @@ public sealed class LocalWorkflowJobs
             string tenant,
             string scope,
             long generation,
+            PoolWorkClass workClass,
             Guid invocationId,
             OperationKey operation,
             DateTimeOffset deadline,
@@ -152,7 +154,7 @@ public sealed class LocalWorkflowJobs
             try
             {
                 return await this.DispatchAttemptsAsync(
-                    dispatcher, tenant, scope, generation, invocationId, operation, deadline, attemptTimeout,
+                    dispatcher, tenant, scope, generation, workClass, invocationId, operation, deadline, attemptTimeout,
                     maxAttempts, retryDelay, effectId, typedInput, clock, cancellationToken);
             }
             finally
@@ -169,6 +171,7 @@ public sealed class LocalWorkflowJobs
             string tenant,
             string scope,
             long generation,
+            PoolWorkClass workClass,
             Guid invocationId,
             OperationKey operation,
             DateTimeOffset deadline,
@@ -194,7 +197,8 @@ public sealed class LocalWorkflowJobs
                     attemptOperation,
                     deadline,
                     typedInput,
-                    EffectId: effectId)
+                    workClass,
+                    effectId)
                 {
                     AttemptTimeout = attemptTimeout,
                     Scope = scope,
@@ -287,19 +291,32 @@ public sealed class LocalWorkflowRunner
             .ToFrozenSet();
     }
 
-    /// <summary>Executes a typed workflow to completion or rollback.</summary>
-    public async Task<LocalWorkflowRunResult<TState>> RunAsync<TState>(
+    /// <summary>Executes a typed workflow to completion or rollback, dispatching its jobs as batch work.</summary>
+    public Task<LocalWorkflowRunResult<TState>> RunAsync<TState>(
         VersionedKey workflow,
         string tenant,
         string scope,
         TState initialState,
         JsonTypeInfo<TState> stateTypeInfo,
         long generation = 1,
+        CancellationToken cancellationToken = default) =>
+        this.RunAsync(workflow, tenant, scope, initialState, stateTypeInfo, PoolWorkClass.Batch, generation, cancellationToken);
+
+    /// <summary>Executes a typed workflow to completion or rollback, dispatching its jobs and fork arms in the given work class.</summary>
+    /// <remarks>Compensating jobs run as batch work, as they do on the durable runtime.</remarks>
+    public async Task<LocalWorkflowRunResult<TState>> RunAsync<TState>(
+        VersionedKey workflow,
+        string tenant,
+        string scope,
+        TState initialState,
+        JsonTypeInfo<TState> stateTypeInfo,
+        PoolWorkClass workClass,
+        long generation = 1,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stateTypeInfo);
         JsonElement initialJson = JsonSerializer.SerializeToElement(initialState, stateTypeInfo);
-        var jsonResult = await this.RunJsonAsync(workflow, tenant, scope, initialJson, generation, cancellationToken);
+        var jsonResult = await this.RunJsonAsync(workflow, tenant, scope, initialJson, workClass, generation, cancellationToken);
         TState finalState = jsonResult.State.Deserialize(stateTypeInfo)
             ?? throw new InvalidOperationException("The final workflow state deserialized to null.");
         return new LocalWorkflowRunResult<TState>(
@@ -309,16 +326,33 @@ public sealed class LocalWorkflowRunner
             jsonResult.RolledBack);
     }
 
-    /// <summary>Executes a JSON-projected workflow to completion or rollback.</summary>
-    public async Task<LocalWorkflowJsonResult> RunJsonAsync(
+    /// <summary>Executes a JSON-projected workflow to completion or rollback, dispatching its jobs as batch work.</summary>
+    public Task<LocalWorkflowJsonResult> RunJsonAsync(
         VersionedKey workflow,
         string tenant,
         string scope,
         JsonElement initialState,
         long generation = 1,
+        CancellationToken cancellationToken = default) =>
+        this.RunJsonAsync(workflow, tenant, scope, initialState, PoolWorkClass.Batch, generation, cancellationToken);
+
+    /// <summary>Executes a JSON-projected workflow to completion or rollback, dispatching its jobs and fork arms in the given work class.</summary>
+    /// <remarks>Compensating jobs run as batch work, as they do on the durable runtime.</remarks>
+    public async Task<LocalWorkflowJsonResult> RunJsonAsync(
+        VersionedKey workflow,
+        string tenant,
+        string scope,
+        JsonElement initialState,
+        PoolWorkClass workClass,
+        long generation = 1,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workflow);
+        if (workClass is not (PoolWorkClass.Batch or PoolWorkClass.Interactive or PoolWorkClass.Default))
+        {
+            throw new ArgumentOutOfRangeException(nameof(workClass), workClass, "Unknown pool work class.");
+        }
+
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(scope);
         if (initialState.ValueKind == JsonValueKind.Undefined)
@@ -331,7 +365,7 @@ public sealed class LocalWorkflowRunner
             throw new ArgumentException($"Workflow '{workflow.Name}@{workflow.Version}' is not part of the compiled service.", nameof(workflow));
         }
 
-        var tracker = new VisitTracker();
+        var tracker = new VisitTracker(workClass);
         return await this.ExecuteTableAsync(table, tenant, scope, generation, initialState.Clone(), tracker, isChild: false, cancellationToken);
     }
 
@@ -470,7 +504,7 @@ public sealed class LocalWorkflowRunner
                     }
 
                     JsonElement childInput = this.bindings.Invoke(sub.Input!, [state]).Clone();
-                    var childTracker = new VisitTracker();
+                    var childTracker = new VisitTracker(tracker.WorkClass);
                     var childResult = await this.ExecuteTableAsync(
                         childTable,
                         tenant,
@@ -620,6 +654,7 @@ public sealed class LocalWorkflowRunner
             tenant,
             scope,
             generation,
+            tracker.WorkClass,
             invocationId,
             opKey,
             deadline,
@@ -820,6 +855,7 @@ public sealed class LocalWorkflowRunner
                     tenant,
                     scope,
                     generation,
+                    PoolWorkClass.Batch,
                     compInvId,
                     opKey,
                     deadline,
@@ -1107,11 +1143,13 @@ public sealed class LocalWorkflowRunner
         public void Trip() => Interlocked.Exchange(ref this.tripped, 1);
     }
 
-    private sealed class VisitTracker
+    private sealed class VisitTracker(PoolWorkClass workClass)
     {
         private readonly Lock gate = new();
         private readonly List<LocalCompletedVisit> visits = [];
         private int unwindCursor = -1;
+
+        public PoolWorkClass WorkClass { get; } = workClass;
 
         public void Record(string node, Guid invocationId, Guid workId)
         {

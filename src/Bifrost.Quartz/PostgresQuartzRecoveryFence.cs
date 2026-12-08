@@ -97,7 +97,8 @@ public static class PostgresQuartzRecoveryFence
         await transaction.CommitAsync(cancellationToken);
     }
 
-    internal static async Task VerifyAsync(QuartzWakeOptions options, RecoveryRuntimeSession recovery, CancellationToken ct)
+    internal static async Task VerifyAsync(
+        QuartzWakeOptions options, RecoveryRuntimeSession recovery, NpgsqlDataSource? dataSource, CancellationToken ct)
     {
         if (recovery.Gate is not PostgresRecoveryRuntimeGate postgres)
         {
@@ -105,7 +106,7 @@ public static class PostgresQuartzRecoveryFence
         }
 
         var schema = RequireSchema(options.TablePrefix);
-        await using var connection = new NpgsqlConnection(options.ConnectionString);
+        await using var connection = dataSource?.CreateConnection() ?? new NpgsqlConnection(options.ConnectionString);
         await connection.OpenAsync(ct);
         await postgres.VerifyControlDatabaseAsync(connection, ct);
         await using var verify = new NpgsqlCommand("""

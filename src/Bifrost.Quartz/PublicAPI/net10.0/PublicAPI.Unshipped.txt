@@ -447,3 +447,7 @@ Bifrost.Quartz.QuartzWakeOptions.WakeLimit.init -> void
 Bifrost.Quartz.QuartzWakeRegistration
 static Bifrost.Quartz.PostgresQuartzRecoveryFence.EnrollAsync(Bifrost.Durable.Workflow.Recovery.PostgresRecoveryRuntimeGate! recovery, Npgsql.NpgsqlDataSource! owner, string! tablePrefix, Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, string! login, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Bifrost.Quartz.QuartzWakeRegistration.AddBifrostQuartzWake(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Quartz.QuartzWakeOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+Bifrost.Quartz.QuartzWakeOptions.ConfigureDataSource.get -> System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>?
+Bifrost.Quartz.QuartzWakeOptions.ConfigureDataSource.init -> void
+Bifrost.Quartz.QuartzWakeOptions.DataSourceFactory.get -> System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>?
+Bifrost.Quartz.QuartzWakeOptions.DataSourceFactory.init -> void

@@ -336,6 +336,14 @@ public sealed class BifrostFusionCacheOptions
     public string? BackplaneRedisConnectionString { get; set; }
 
     /// <summary>
+    /// Gets or sets an optional factory creating a separate <see cref="IConnectionMultiplexer"/> for the backplane.
+    /// It is called once and the package does not dispose what it returns. Use it in place of
+    /// <see cref="BackplaneRedisConnectionString"/> when the backplane endpoint needs token or certificate
+    /// authentication that a connection string cannot carry.
+    /// </summary>
+    public Func<Task<IConnectionMultiplexer>>? BackplaneConnectionMultiplexerFactory { get; set; }
+
+    /// <summary>
     /// Gets or sets an optional channel prefix for backplane pub/sub notifications.
     /// When <c>null</c>, it defaults to <c>bifrost:{service}</c> (see <see cref="ServiceName"/>), so
     /// services that share a Redis server do not receive each other's invalidations. Set the same
@@ -366,6 +374,9 @@ public sealed class BifrostFusionCacheOptions
     /// </summary>
     public Action<FusionCacheEntryOptions>? ConfigureDefaultEntryOptions { get; set; }
 
+    internal bool HasSeparateBackplane =>
+        BackplaneConnectionMultiplexerFactory is not null || !string.IsNullOrWhiteSpace(BackplaneRedisConnectionString);
+
     internal bool HasRedisL2 => !string.IsNullOrWhiteSpace(RedisConnectionString) || ConnectionMultiplexerFactory is not null;
 
     internal string ResolvedServiceName =>
@@ -386,6 +397,12 @@ public sealed class BifrostFusionCacheOptions
         {
             throw new InvalidOperationException(
                 $"{nameof(EnableDistributedLocker)} requires a Redis L2: set {nameof(RedisConnectionString)} or {nameof(ConnectionMultiplexerFactory)}.");
+        }
+
+        if (BackplaneConnectionMultiplexerFactory is not null && !string.IsNullOrWhiteSpace(BackplaneRedisConnectionString))
+        {
+            throw new InvalidOperationException(
+                $"Set {nameof(BackplaneRedisConnectionString)} or {nameof(BackplaneConnectionMultiplexerFactory)}, not both.");
         }
 
         if (LocalCacheDuration is { } local && local > DefaultDuration)

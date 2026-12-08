@@ -48,7 +48,7 @@ services.AddOntology(options =>
 });
 ```
 
-`UsePgVector` registers a `PgVectorObjectSetProvider` against both `IObjectSetProvider` and `IObjectSetWriter`, configures an `NpgsqlDataSource` with the pgvector extension, and binds the connection string to `PgVectorOptions`. For test or in-process scenarios, register `InMemoryObjectSetProvider` instead — when constructed with an `IEmbeddingProvider` it computes cosine similarity in memory and matches the production semantics closely enough to drive unit tests.
+`UsePgVector` registers a `PgVectorObjectSetProvider` against both `IObjectSetProvider` and `IObjectSetWriter`, configures an `NpgsqlDataSource` with the pgvector extension, and binds the connection string to `PgVectorOptions`. To sign in with a rotating password or a managed-identity token, pass a second argument, `(services, builder) => builder.UsePeriodicPasswordProvider(...)`. The builder already maps pgvector when it runs. For test or in-process scenarios, register `InMemoryObjectSetProvider` instead — when constructed with an `IEmbeddingProvider` it computes cosine similarity in memory and matches the production semantics closely enough to drive unit tests.
 
 ## Build a similarity query
 
