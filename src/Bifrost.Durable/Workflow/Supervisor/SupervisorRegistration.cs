@@ -46,7 +46,10 @@ public static class SupervisorRegistration
     }
 
     /// <summary>Routes isolated launches of one job name to its own launcher instead of the host's default launcher.</summary>
-    /// <remarks>Every routed launcher must enforce launch authority, and the recovery epoch when a recovery session is configured.</remarks>
+    /// <remarks>
+    /// Every routed launcher must enforce launch authority, and the recovery epoch when a recovery session is configured. A routed
+    /// launcher that also implements <see cref="IWorkerArtifactVerifier"/> verifies its own results. Otherwise the host's verifier does.
+    /// </remarks>
     public static IServiceCollection AddBifrostIsolatedWorkerLauncher(
         this IServiceCollection services, string job, Func<IServiceProvider, IIsolatedWorkerLauncher> factory)
     {

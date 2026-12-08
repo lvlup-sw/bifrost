@@ -6,6 +6,7 @@ using System.Text.Json;
 using Bifrost.Contracts;
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
 
@@ -226,6 +227,9 @@ public static class InProcessWorkerRegistration
     /// <remarks>
     /// Call it before <c>UseBifrostWorkflowSupervisor</c>, which then accepts the worker role on the same host. Register an
     /// <see cref="IWorkerEffectReconciler"/> and an <see cref="IDurableResultReader"/> as for any supervised host.
+    /// The launcher verifies the launches it runs. A job routed with <c>AddBifrostIsolatedWorkerLauncher</c> is verified by its
+    /// own launcher when that launcher implements <see cref="IWorkerArtifactVerifier"/>, and otherwise by a host verifier that
+    /// you can register before or after this call.
     /// </remarks>
     public static IServiceCollection AddBifrostInProcessWorker(this IServiceCollection services)
     {
@@ -235,15 +239,15 @@ public static class InProcessWorkerRegistration
             return services;
         }
 
-        if (services.Any(service => service.ServiceType == typeof(IIsolatedWorkerLauncher) || service.ServiceType == typeof(IWorkerArtifactVerifier)))
+        if (services.Any(service => service.ServiceType == typeof(IIsolatedWorkerLauncher)))
         {
-            throw new InvalidOperationException("The in-process worker replaces the host's default launcher and artifact verifier. Register only one.");
+            throw new InvalidOperationException("The in-process worker replaces the host's default launcher. Register only one.");
         }
 
         services.AddSingleton(provider => new InProcessWorkerLauncher(provider.GetRequiredService<DurableWorkerHandlers>(),
             provider.GetRequiredService<IServiceScopeFactory>(), provider.GetService<TimeProvider>()));
         services.AddSingleton<IIsolatedWorkerLauncher>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
-        services.AddSingleton<IWorkerArtifactVerifier>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
+        services.TryAddSingleton<IWorkerArtifactVerifier>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
         services.AddSingleton<InProcessWorkerHosting>();
         return services;
     }

@@ -304,7 +304,7 @@ public sealed class AttemptSupervisor
         bool verified = seen.RecoveryEpoch == request.RecoveryEpoch && request.RecoveryEpoch == this.recovery?.Epoch &&
             seen.ActivationId == request.ActivationId && seen.ExecutableDigest == request.Executable.ArtifactDigest &&
             artifact is not null && IsValidArtifact(artifact) && this.IsValidResult(request, seen.Result) &&
-            await this.artifacts.VerifyAsync(request, artifact, seen.Result, cancellationToken);
+            await this.VerifierFor(launch).VerifyAsync(request, artifact, seen.Result, cancellationToken);
         WorkerInferenceCandidate? candidate = null;
         if (verified && this.RequiresInference(launch))
         {
@@ -490,6 +490,10 @@ public sealed class AttemptSupervisor
 
     private IIsolatedWorkerLauncher LauncherFor(WorkflowSupervisorLaunch launch) =>
         this.launchers?.Find(launch.Request.Executable.Job.Name) ?? this.launcher;
+
+    // A launcher that verifies its own results checks the launches it ran. Every other launch uses the host verifier.
+    private IWorkerArtifactVerifier VerifierFor(WorkflowSupervisorLaunch launch) =>
+        this.LauncherFor(launch) as IWorkerArtifactVerifier ?? this.artifacts;
 
     // A reference that is empty or longer than the bound is not stored, so lookups and stops receive the launch ID alone. An oversized reference is recorded as a trace event.
     private async Task<WorkflowSupervisorLaunch?> KeepExternalReferenceAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch,
