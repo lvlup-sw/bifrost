@@ -8,6 +8,17 @@ For a compiled interval, `CadenceDefinition.Every(interval, jitter, minimumSpaci
 
 An application calendar uses `CadenceDefinition.Custom(id, version, payloadJson, minimumSpacing)` with the UTC time zone. Register the exact version with `AddBifrostScheduleCadence` in each process that runs the schedule journal, including the Quartz wake host. The payload text and spacing are part of the compiled graph. Keep each version deterministic and free of external effects because a wake can replay after a rollback. An incompatible binding or an invalid next instant leaves the cursor and occurrence journal unchanged. Applications with the compiled schedule manifest can validate its required bindings with `WorkflowScheduleCadences.Validate` during startup.
 
+## Schedule behavior
+
+In-memory and PostgreSQL modes share one scheduling API. Quartz wakes the scheduler, and Bifrost admits due occurrences into the same bounded pools as on-demand jobs. Apps without schedules can skip Quartz.
+
+- **Cadence.** Five-field cron (UTC by default), intervals, or one-shots.
+- **Missed fires.** After missing 09:01–09:03, skip all three, coalesce to 09:03, or replay each in order (up to 100).
+- **Full queues.** Delivery retries until its admission deadline by default, or rejects immediately when configured.
+- **Tracking.** A manual trigger returns an occurrence ID; once admitted, the work ID tracks execution and receipt recovery.
+
+The [scheduling sample](../../samples/Bifrost.RuntimeParity/README.md) exercises admission, replay, and full-pool rejection in memory and PostgreSQL.
+
 ## Recovery-protected scheduler
 
 Provision the Quartz PostgreSQL tables in a dedicated schema on the independent recovery control database. Use the version of the table definitions that matches the Quartz package. Configure a schema-qualified prefix such as `workflow_wake.qrtz_`. The scheduler login needs `EXECUTE` on `pg_catalog.pg_control_system()` to verify its database. [Quartz PostgreSQL table definitions](https://github.com/quartznet/quartznet/blob/v4.8.1/database/tables/tables_postgres.sql)
