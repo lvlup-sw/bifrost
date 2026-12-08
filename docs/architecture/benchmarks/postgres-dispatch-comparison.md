@@ -128,7 +128,7 @@ Ranked by the size of the gap to the best competitor in the same cell, or to Bif
 |---:|---|---|---:|---:|---:|---|
 | 1 | Strict in-flight limit, ordered | `strict4`, 20k | `Fifo` 397/s, `KeyedRelaxed` 318/s | TickerQ `strict4` 511/s; Restate `strict4` 460/s | −22% / −38% | With 4 in flight and no prefetch every job pays its own grant and completion round trip: `0.39` WAL syncs and `1.9 ms` (`Fifo`) / `2.7 ms` (`KeyedRelaxed`) of server time per job. The ordered head and key-turn locks serialise what little batching remains. |
 | 2 | Continuous loop stability | `hosted`, 20k and 2,048 | `Relaxed` 4,116–8,775/s ‡, `KeyedRelaxed` 2,261–4,885/s ‡ | — (own `default`: 7,244–8,867/s) | up to −50% in slow runs | `RunUntilCompletedAsync` runs bimodal while `DrainAsync` does not. At 64 jobs the hosted loop spends 4.6–5.8 commits per job against 0.27–0.58 for `DrainAsync`, so the idle poll and wake path does work the drain path skips. |
-| 3 | Keyed fairness tax | default, 20k | `KeyedRelaxed` 4,732/s | Warp prefetch (no key limits) 5,506/s | −14% (−39% against own `Relaxed`) | `0.377 ms` server time per job against `0.218` for `Relaxed`: key-turn advisory locks, and the known lock-order deadlock between two handoffs that waits out `deadlock_timeout` before the retry. |
+| 3 | Keyed fairness tax | default, 20k | `KeyedRelaxed` 4,732/s | Warp prefetch (no key limits) 5,506/s | −14% (−39% against own `Relaxed`) | `0.377 ms` server time per job against `0.218` for `Relaxed`: key-turn advisory locks, and, in this session, the key-turn lock-order deadlock that [migration 25](#allocator-migration-25-ordered-key-turn-locks-2026-12-08) has since removed; re-measure before starting on this item. |
 | 4 | Ordered throughput | default, 20k | `Fifo` 4,806/s | Warp prefetch 5,506/s | −13% | A single ordered head per pool; `Fifo` cannot use the striped relaxed shards. |
 | 5 | Server CPU per job | default, 20k | `Relaxed` 0.218 ms | Warp prefetch 0.068 ms | 3.2× | The PL/pgSQL handoff functions (`handoff_relaxed_shard_batch` and the foreign-key and trigger work they fire) per job. |
 | 6 | Write volume | default, 20k | `Relaxed` 2,644 B/job | Restate 803 B/job; Warp 2,001 B/job | 3.3× / 1.3× | `intent`, `outcome` and `attempt_event` rows and their indexes per job, plus B-tree full-page images after each checkpoint. |
@@ -230,7 +230,26 @@ Each sequential row is a separate run at a different time, and host load changed
 
 **Cost.** Index scans replace one-page sequential scans of `pool`, `pool_shard`, `generation` and `workflow_key_turn`. This costs `Relaxed` about 3% in the fast mode (interleaved median `16,013` against `16,506/s`). `KeyedRelaxed` shows no loss.
 
-**Remaining variance.** `KeyedRelaxed` drains of about `7,500/s` (four of 26 with migration 24 and four of 26 without it) are a separate defect. Two handoffs take key-turn advisory locks in different orders across two statements of one transaction. PostgreSQL detects the deadlock after `deadlock_timeout` (1 s), and the dispatcher retries.
+**Remaining variance.** `KeyedRelaxed` drains of about `7,500/s` (four of 26 with migration 24 and four of 26 without it) were a separate defect, a key-turn lock deadlock between handoffs. Migration 23's 25 ms `lock_timeout` on the handoff's steal breaks that cycle; [allocator migration 25](#allocator-migration-25-ordered-key-turn-locks-2026-12-08) makes the cycle impossible on every path.
+
+### Allocator Migration 25: ordered key-turn locks (2026-12-08)
+
+**Cause.** Admission and retirement of a key turn (`workflow_key_turn`) hold the key's transaction-scoped advisory lock until commit. Each statement took its keys' locks in sorted order, but a transaction can retire keys in more than one statement: a relaxed handoff in its own grant and again in its steal, and a direct grant in its own stripes and again in the stripes it steals. Two such transactions could take two keys' locks in opposite orders, and PostgreSQL aborted one after `deadlock_timeout` (1 s). On 2026-12-07 the server log recorded 12 `deadlock detected` errors between `handoff_relaxed_shard_batch` calls in about 60 `KeyedRelaxed` drains. Migration 23 bounded the handoff's steal with a 25 ms `lock_timeout` that rolls the steal back; the other paths kept the full wait.
+
+**Fix.** Migration 25 (`20261204000025_OrderedKeyTurnLocks`) takes every turn lock through `claim_turn_locks`. A transaction waits for a turn lock only when its id is higher than every turn lock it already holds. It tries a lower id instead: admission still waits for it, because a key with pending rows must keep its turn, and retirement skips the busy key and leaves its turn. A wait cycle would need a transaction to wait for a lower id than one it holds, so turn locks cannot deadlock. A turn left without pending rows costs one index probe per grant until a later retirement or the empty-pool sweep removes it. The migration also fixes that sweep, which deleted idle turns without a lock. It could delete the turn of a key that an uncommitted admission was adding work to, which left that work without a turn. The sweep now only tries each lock.
+
+**Tests.** `PostgresAllocatorTests` replays each interleaving with two open transactions. On `main` before this migration, `CrossOrderedPendingRetirementsBothCommit` fails with `40P01: deadlock detected`, and `EmptyPoolSweepKeepsTheTurnOfAKeyBeingAdmitted` loses the turn. Two more tests pin what must not change: a retirement never removes the turn of a key being admitted, and two concurrent retirements of one key still remove its turn.
+
+**Repeated drains** (20,000 jobs, `default` mode, the two builds interleaved drain by drain, 2026-12-08):
+
+| Policy | Build | Drains | Median (/s) | Range (/s) | Deadlocks logged |
+|---|---|---:|---:|---:|---:|
+| `KeyedRelaxed` | Migration 24 | 12 | 14,548 | 10,343–15,093 | 0 |
+| `KeyedRelaxed` | Migration 25 | 12 | 14,363 | 10,512–15,191 | 0 |
+| `Relaxed` | Migration 24 | 12 | 19,268 | 12,309–20,977 | 0 |
+| `Relaxed` | Migration 25 | 12 | 19,738 | 12,944–20,599 | 0 |
+
+The deadlock did not occur in this session with either build, so these rows show that migration 25 costs no throughput, not that it removes the stall. The tests show that.
 
 ## Reproduce
 
