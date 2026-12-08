@@ -192,6 +192,10 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasDefaultValue(false)
                         .HasColumnName("fast_claim");
 
+                    b.Property<Guid?>("FastLeaseId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("fast_lease_id");
+
                     b.Property<long>("Generation")
                         .HasColumnType("bigint")
                         .HasColumnName("generation");

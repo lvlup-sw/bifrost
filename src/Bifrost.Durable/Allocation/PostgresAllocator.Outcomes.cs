@@ -10,7 +10,7 @@ public sealed partial class PostgresAllocator
     private const string ClaimWithTimingSql = """
         WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
         eligible AS MATERIALIZED (
-            SELECT i.lease_id AS prior_lease, timing.now
+            SELECT i.lease_id AS prior_lease, timing.now, i.fast_lease_id, i.admitted_at AS granted_at
             FROM bifrost_allocation.intent i CROSS JOIN timing
             WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $5 AND i.outcome_kind IS NULL
                 AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= timing.now)
@@ -20,17 +20,22 @@ public sealed partial class PostgresAllocator
             UPDATE bifrost_allocation.intent i SET external_recheck_at = NULL, fast_claim = false, lease_id = $3, lease_expires_at = eligible.now + $4
             FROM eligible
             WHERE i.tenant = $1 AND i.work_id = $2
-            RETURNING i.lease_expires_at, i.payload, eligible.prior_lease, eligible.now, i.admitted_at
+            RETURNING i.lease_expires_at, i.payload, eligible.prior_lease, eligible.now, i.admitted_at,
+                eligible.fast_lease_id, eligible.granted_at
         ), tracked AS (
             SELECT c.now, a.lease_fingerprint IS NOT NULL AND a.lease_fingerprint = sha256(uuid_send(c.prior_lease)) AS observed_expiration,
-                coalesce(a.sequence, 0) AS sequence, coalesce(a.attempt, 0) AS attempt
+                coalesce(a.sequence, 0) AS sequence, coalesce(a.attempt, 0) AS attempt,
+                c.fast_lease_id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM bifrost_allocation.attempt_event WHERE tenant = $1 AND work_id = $2) AS virtual_head,
+                c.fast_lease_id, c.granted_at
             FROM claimed c LEFT JOIN LATERAL (
-                SELECT sequence, attempt, lease_fingerprint FROM bifrost_allocation.attempt_event
-                WHERE tenant = $1 AND work_id = $2
+                SELECT sequence, attempt, lease_fingerprint FROM bifrost_allocation.read_attempt_journal($1, $2)
                 ORDER BY sequence DESC LIMIT 1
             ) a ON true
         ), journal AS (
             INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
+            SELECT $1, $2, 1, 1, 1, granted_at, sha256(uuid_send(fast_lease_id)) FROM tracked WHERE virtual_head
+            UNION ALL
             SELECT $1, $2, sequence + 1, attempt, 2, now, NULL::bytea FROM tracked WHERE observed_expiration
             UNION ALL
             SELECT $1, $2, sequence + CASE WHEN observed_expiration THEN 2 ELSE 1 END, attempt + 1, 1, now, sha256(uuid_send($3))
@@ -63,8 +68,8 @@ public sealed partial class PostgresAllocator
     private const string FindStatusSql = """
         SELECT invocation_id, work_id, admitted_at, revision, outcome_kind,
                COALESCE(lease_expires_at > statement_timestamp(), false),
-               CASE WHEN $7 THEN COALESCE((SELECT MAX(attempt) FROM bifrost_allocation.attempt_event a
-                   WHERE a.tenant = i.tenant AND a.work_id = i.work_id), 0) ELSE 0 END,
+               CASE WHEN $7 THEN COALESCE((SELECT MAX(a.attempt)
+                   FROM bifrost_allocation.read_attempt_journal(i.tenant, i.work_id) AS a), 0) ELSE 0 END,
                supervisor_waiting, supervisor_retry_at <= statement_timestamp()
         FROM bifrost_allocation.intent i
         WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4
@@ -88,7 +93,7 @@ public sealed partial class PostgresAllocator
                         AND i.lease_id = $6 AND i.lease_expires_at > timing.now)
                     OR ($7 <> '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = $8
                         AND (($13 AND $3 = 3 AND i.outcome_kind = 3 AND i.ever_leased IS FALSE
-                                AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.attempt_event a WHERE a.tenant = i.tenant AND a.work_id = i.work_id))
+                                AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.read_attempt_journal(i.tenant, i.work_id)))
                             OR ($12 AND i.outcome_kind IS NULL
                                 AND (($3 = 3 AND i.lease_id IS NULL AND i.external_recheck_at IS NULL AND i.ever_leased IS FALSE)
                                     OR ($3 = 4 AND (i.lease_id IS NOT NULL OR i.external_recheck_at IS NOT NULL OR i.ever_leased IS DISTINCT FROM false))))

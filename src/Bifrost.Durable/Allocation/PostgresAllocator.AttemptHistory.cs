@@ -19,10 +19,10 @@ public sealed partial class PostgresAllocator
             SELECT i.invocation_id, i.work_id, i.admitted_at, o.sequence, o.attempt, o.kind, o.recorded_at, o.outcome_revision
             FROM bifrost_allocation.intent i
             LEFT JOIN LATERAL (
-                SELECT sequence, attempt, kind, recorded_at, outcome_revision
-                FROM bifrost_allocation.attempt_event
-                WHERE tenant = i.tenant AND work_id = i.work_id AND sequence > $8 AND ($10 OR kind <> 3)
-                ORDER BY sequence
+                SELECT j.sequence, j.attempt, j.kind, j.recorded_at, j.outcome_revision
+                FROM bifrost_allocation.read_attempt_journal(i.tenant, i.work_id) AS j
+                WHERE j.sequence > $8 AND ($10 OR j.kind <> 3)
+                ORDER BY j.sequence
                 LIMIT ($9 + 1)
             ) o ON true
             WHERE i.tenant = $1 AND i.scope = $2 AND i.generation = $3 AND i.invocation_id = $4
