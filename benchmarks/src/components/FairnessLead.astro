@@ -8,7 +8,13 @@ interface Props {
 const { replay } = Astro.props;
 
 /** Competitor arms that apply key limits; every other competitor arm runs without them. */
-const keyedArms = new Set(['restate-keyed-rules', 'restate-virtual-object']);
+const keyedArms = new Set([
+  'restate-keyed-rules',
+  'restate-virtual-object',
+  'dbos-keyed',
+  'dbos-keyed-poll10',
+  'dbos-keyed-local',
+]);
 const capped = replay.shootoutArms.find((arm) => arm.id === 'bifrost-keyed-relaxed');
 
 const drain = (arm: ShootoutArm) => arm.depths['20000'].drainPerSec ?? 0;
