@@ -64,10 +64,12 @@ const methodologyUrl =
       <dd>{env.postgresVersion}, <code>{env.durabilityFlags}</code></dd>
       <dt>Restate</dt>
       <dd>{env.restateVersion.split(' (')[0]}, with its own Raft log and RocksDB, fsync on</dd>
+      <dt>DBOS</dt>
+      <dd>{env.dbosVersion}, on the same PostgreSQL container</dd>
       <dt>Runtime</dt>
       <dd>{env.runtime}</dd>
       <dt>Transport</dt>
-      <dd>Bifrost workers call PostgreSQL in-process. Restate dispatches each job over loopback HTTP/2.</dd>
+      <dd>Bifrost workers call PostgreSQL in-process. Restate dispatches each job over loopback HTTP/2. DBOS has no official .NET SDK, so its worker is a Go process that calls PostgreSQL directly.</dd>
       <dt>Reproduce</dt>
       <dd><code>{env.reproduceCommand}</code></dd>
     </dl>

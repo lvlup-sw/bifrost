@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run matched durable dispatch benchmarks across Bifrost, Warp, TickerQ, Hangfire, and Restate."""
+"""Run matched durable dispatch benchmarks across Bifrost, Warp, TickerQ, Hangfire, Restate, and DBOS."""
 import argparse
 import csv
 import json
@@ -17,6 +17,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BIFROST_PROJ = HERE / "BifrostBench/BifrostBench.csproj"
 EXTERNAL_PROJ = HERE / "ExternalSchedulersBench/ExternalSchedulersBench.csproj"
+DBOS_DIR = HERE / "DbosBench"
+DBOS_SDK = "dbos-transact-golang v1.10.0"
 WARP_PROJ = Path("src/benchmarks/Warp.Comparison/Warp.Comparison.csproj")
 WARP_DLL = Path("src/benchmarks/Warp.Comparison/bin/Release/net10.0/Warp.Comparison.dll")
 
@@ -40,6 +42,8 @@ def main() -> None:
     parser.add_argument("--bifrost-modes", default="default,strict4", help="Bifrost dispatcher modes (or 'none' to skip).")
     parser.add_argument("--external-modes", default="all", help="TickerQ / Hangfire modes (or 'none' to skip).")
     parser.add_argument("--restate-modes", default="all", help="Restate modes (or 'none' to skip).")
+    parser.add_argument("--dbos-modes", default="all", help="DBOS modes (or 'none' to skip). Needs Go 1.26+.")
+    parser.add_argument("--go", default="go")
     parser.add_argument("--skip-warp", action="store_true", help="Skip cloning and running upstream Warp.Comparison.")
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--engine", default="podman", help="Container runtime (podman or docker).")
@@ -64,6 +68,16 @@ def main() -> None:
         run_build(dotnet, EXTERNAL_PROJ, HERE / "ExternalSchedulersBench", out / "external-build.log", env)
         external_dll = HERE / "ExternalSchedulersBench/bin/Release/net10.0/ExternalSchedulersBench.dll"
 
+    dbos_bin = None
+    if args.dbos_modes.lower() != "none":
+        go = shutil.which(args.go)
+        if not go:
+            raise RuntimeError("Go 1.26+ is required for the DBOS arm (or pass --dbos-modes none)")
+        dbos_bin = out / "dbosbench"
+        with (out / "dbos-build.log").open("w", encoding="utf-8") as log:
+            subprocess.run([go, "build", "-trimpath", "-o", str(dbos_bin), "."], cwd=DBOS_DIR, stdout=log, stderr=subprocess.STDOUT, check=True)
+        go_version = subprocess.check_output([go, "version"], text=True).strip()
+
     with tempfile.TemporaryDirectory() as tmp:
         warp_dir = Path(tmp) / "warp"
         if not args.skip_warp:
@@ -78,11 +92,12 @@ def main() -> None:
         (out / "commits.txt").write_text(
             f"Bifrost {bifrost_commit}\nWarp {WARP_COMMIT if not args.skip_warp else 'skipped'}\n"
             "TickerQ 10.3.0\nHangfire 1.8.25 (Hangfire.PostgreSql 1.21.1)\n"
-            f"Restate {RESTATE_IMAGE if args.restate_modes.lower() != 'none' else 'skipped'} (Restate.Sdk 0.5.0)\n",
+            f"Restate {RESTATE_IMAGE if args.restate_modes.lower() != 'none' else 'skipped'} (Restate.Sdk 0.5.0)\n"
+            f"DBOS {DBOS_SDK + ' (' + go_version + ')' if dbos_bin is not None else 'skipped'}\n",
             encoding="utf-8",
         )
 
-        need_pg = bifrost_dll is not None or args.external_modes.lower() != "none" or not args.skip_warp
+        need_pg = bifrost_dll is not None or args.external_modes.lower() != "none" or not args.skip_warp or dbos_bin is not None
         cid = None
         if need_pg:
             password = secrets.token_hex(20)
@@ -157,6 +172,14 @@ def main() -> None:
                         [dotnet, str(external_dll), host_conn, args.external_modes, args.depths, str(external_csv)],
                         check=True,
                         env=env,
+                    )
+
+                if dbos_bin is not None:
+                    # DBOS runs as a Go process (no official .NET SDK); same container, fresh database per cell.
+                    subprocess.run(
+                        [str(dbos_bin), f"postgres://postgres:{password}@127.0.0.1:{port}", args.dbos_modes, args.depths, str(out / "dbos.csv")],
+                        check=True,
+                        env={**env, "GOMAXPROCS": "4"},
                     )
 
                 warp_out = out / "warp"
@@ -278,7 +301,7 @@ def write_unified_csv(out: Path) -> None:
                         "db_ms_per_job": r["db_ms_per_job"],
                     }
                 )
-    for ext_path in (out / "external.csv", out / "restate.csv"):
+    for ext_path in (out / "external.csv", out / "restate.csv", out / "dbos.csv"):
         if ext_path.exists():
             with ext_path.open(encoding="utf-8") as f:
                 for r in csv.DictReader(f):
@@ -286,6 +309,8 @@ def write_unified_csv(out: Path) -> None:
                         family = "Hangfire"
                     elif r["engine"].startswith("Restate"):
                         family = "Restate"
+                    elif r["engine"].startswith("DBOS"):
+                        family = "DBOS"
                     else:
                         family = "TickerQ"
                     rows.append(
