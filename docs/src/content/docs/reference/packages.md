@@ -22,7 +22,7 @@ Adopt only the tier your service needs. Start with `LevelUp.Bifrost` in a single
 | `LevelUp.Bifrost.AspNetCore` | BSL 1.1 | Maps authenticated HTTP endpoints for job submission, status, lineage, and operator actions. | You host a Bifrost job or workflow service over HTTP. |
 | `LevelUp.Bifrost.Client` | **Apache-2.0** | Submits jobs, recovers receipts, and reads status and results over HTTP. | Your .NET app calls a Bifrost service in another process. |
 | `LevelUp.Bifrost.Aspire` | **Apache-2.0** | Wires Bifrost hosts, OTLP meters/traces, and HTTP operator commands into `.NET Aspire` ([starter template](https://github.com/lvlup-sw/bifrost/blob/main/templates/Bifrost.Templates/content/bifrost-aspire/README.md)). | You orchestrate Bifrost services locally with `.NET Aspire`. |
-| `LevelUp.Bifrost.Inspector` | Enterprise (free in local dev / CI) | Renders an Aspire-matched Fluent v5 workflow SVG state graph, keyed pool matrix, and approval console ([`/enterprise`](https://github.com/lvlup-sw/bifrost/blob/main/enterprise/Bifrost.Inspector/README.md)). | You inspect queues, leases, and approvals locally or in production. |
+| `LevelUp.Bifrost.Inspector` | BSL 1.1 | Renders an Aspire-matched Fluent v5 workflow SVG state graph, keyed pool matrix, and approval console ([`src/Bifrost.Inspector`](https://github.com/lvlup-sw/bifrost/blob/main/src/Bifrost.Inspector/README.md)). | You inspect queues, leases, and approvals locally or in production. |
 
 ## Tier 3: Verified AI Agents, Knowledge Ontology & MCP
 

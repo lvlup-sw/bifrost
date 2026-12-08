@@ -191,7 +191,7 @@ export interface CompetitorReferenceLine {
   engine: string;
 }
 
-/** Per-depth telemetry cell for an engine arm in the 5-engine shootout matrix. */
+/** Per-depth telemetry cell for an engine arm in the 6-engine shootout matrix. */
 export interface ShootoutDepthMetrics {
   drainPerSec: number | null;
   secondaryPerSec: number | null;
@@ -201,12 +201,12 @@ export interface ShootoutDepthMetrics {
   serverMsPerJob: number | null;
 }
 
-/** Engine or policy arm in the symmetric 2-vCPU / 4 GiB 5-engine shootout. */
+/** Engine or policy arm in the symmetric 2-vCPU / 4 GiB 6-engine shootout. */
 export interface ShootoutArm {
   id: string;
   label: string;
   shortLabel: string;
-  engineFamily: 'Bifrost' | 'Restate' | 'Warp' | 'TickerQ' | 'Hangfire';
+  engineFamily: 'Bifrost' | 'Restate' | 'Warp' | 'TickerQ' | 'Hangfire' | 'DBOS';
   mode: string;
   workersLabel: string;
   featuredInChart: boolean;
@@ -240,6 +240,7 @@ export interface MigrationReplayDataset {
     postgresVersion: string;
     durabilityFlags: string;
     restateVersion: string;
+    dbosVersion: string;
     reproduceCommand: string;
   };
   acts: MigrationAct[];

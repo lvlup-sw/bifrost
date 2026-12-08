@@ -187,7 +187,6 @@ PR validation runs on Buildkite: [`.buildkite/pipeline.yml`](../../.buildkite/pi
 | Quality gates | `quality` | AGAG hygiene, catch discipline, prose discipline |
 | Contracts codegen and tests | `contracts` → `scripts/ci/contracts.sh` | Regenerate-and-diff: `schemas/`, `Generated/`, the ontology contract adapter and `docs/diagnostics/` are emitter-owned; then the Contracts tests with the Node toolchain |
 | Contracts schema diff | `schema-diff` → `scripts/ci/schema-diff.sh` | Every BREAKING change must be allowlisted with a version inside the compared window |
-| Public API drift | `api-drift` → `scripts/ci/api-drift.sh` | Advisory diff of the guarded builder surface |
 | Benchmarks | `benchmarks-site`, `benchmarks` (soft fail); [benchmark-full.yml](../../.github/workflows/benchmark-full.yml) (manual) | Performance targets in [PERFORMANCE.md](../architecture/benchmarks/PERFORMANCE.md) |
 
 GitHub Actions keeps only what needs GitHub itself:
@@ -196,7 +195,6 @@ GitHub Actions keeps only what needs GitHub itself:
 |----------|---------|--------------------------------|
 | [publish.yml](../../.github/workflows/publish.yml), [publish-bifrost-contracts.yml](../../.github/workflows/publish-bifrost-contracts.yml) | `workflow_dispatch` from the protected Buildkite release build | nuget.org Trusted Publishing verifies the GitHub OIDC identity of these exact workflow files |
 | [docs.yml](../../.github/workflows/docs.yml) | push to `main` touching `docs/**` | Deploys GitHub Pages |
-| [public-api-drift.yml](../../.github/workflows/public-api-drift.yml) | push to `main` touching the PublicAPI baselines | Files the exarchos re-baseline issue after the change lands; fail-soft without the PAT |
 | [codeql.yml](../../.github/workflows/codeql.yml) | weekly and manual | Buildless CodeQL results feed GitHub code scanning |
 | [project-automation.yml](../../.github/workflows/project-automation.yml), [approve.yml](../../.github/workflows/approve.yml) | issue and comment events | Labels, the project board and the `/approve` command |
 

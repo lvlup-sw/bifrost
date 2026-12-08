@@ -10,9 +10,6 @@ Free in Production Forever Inside Your Apps — No License Keys
   @lvlup-sw/bifrost-contracts, LevelUp.Bifrost.Client,
   LevelUp.Bifrost.Aspire): Permissively licensed under Apache License, Version
   2.0 (LICENSE-APACHE) today.
-- Enterprise operational modules (/enterprise, e.g.,
-  LevelUp.Bifrost.Inspector): Governed separately by the Levelup Software
-  Enterprise License (LICENSE-ENTERPRISE).
 - Not allowed without a commercial agreement: Repackaging or redistributing
   Bifrost to unaffiliated third parties as a standalone or competing
   SDK/framework/package, or offering Bifrost to third parties as a hosted or
@@ -27,7 +24,8 @@ PARAMETERS
 
 - Licensor: Levelup Software
 - Licensed Work: LevelUp Bifrost Core Runtime, Compiler, Durable Dispatcher,
-  Agents, Knowledge Ontology, and MCP Server Packages (Version 4.0 and later)
+  Agents, Knowledge Ontology, MCP Server, and Inspector Packages (Version 4.0
+  and later)
 - Additional Use Grant: You may use, modify, reference via NuGet or internal
   package feeds, and link or bundle the Licensed Work in development, testing,
   internal shared libraries, and commercial production as an embedded

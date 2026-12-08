@@ -6,9 +6,16 @@
 
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Caching.StackExchangeRedis;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+
+using StackExchange.Redis;
 
 using ZiggyCreatures.Caching.Fusion;
+using ZiggyCreatures.Caching.Fusion.Backplane.StackExchangeRedis;
+using ZiggyCreatures.Caching.Fusion.Locking.Distributed.Redis;
 
 namespace Bifrost.Caching.Fusion;
 
@@ -25,20 +32,40 @@ public static class FusionCacheServiceCollectionExtensions
     /// </summary>
     private static readonly object SizeLimitedMemoryCacheKey = new();
 
+    /// <summary>DI key of the shared L2 (and locker, and default backplane) connection.</summary>
+    internal static readonly object CacheConnectionKey = new();
+
+    /// <summary>DI key of the separate backplane connection, when one is configured.</summary>
+    internal static readonly object BackplaneConnectionKey = new();
+
+    /// <summary>The AppContext switch that turns on RedisCache's forced reconnect.</summary>
+    internal const string RedisCacheForceReconnectSwitch = "Microsoft.AspNetCore.Caching.StackExchangeRedis.UseForceReconnect";
+
     /// <summary>
     /// Registers <see cref="IFusionCache"/> and wires it via <c>.AsHybridCache()</c> as the
     /// default <see cref="HybridCache"/> service with L1 memory, optional L2 StackExchange.Redis,
     /// single-flight stampede protection, fail-safe stale-on-error fallback, soft/hard timeouts,
-    /// jittered TTLs, and optional Redis pub/sub backplane invalidation.
+    /// jittered TTLs, optional Redis pub/sub backplane invalidation and an optional Redis distributed
+    /// locker. The L2 cache, backplane and locker share one <c>IConnectionMultiplexer</c>.
     /// </summary>
+    /// <remarks>
+    /// One options snapshot drives both the registration-time decisions and
+    /// <c>IOptions&lt;BifrostFusionCacheOptions&gt;</c>, so the two can never diverge. Each consumer
+    /// resolves its connection from the container, never from a captured instance, so the container
+    /// owns the connection and disposes it at shutdown even when nothing else resolves it. With
+    /// RedisCache's force-reconnect switch on, RedisCache must be able to replace its multiplexer, so
+    /// it gets a connection of its own that it opens and disposes; the backplane and the locker keep
+    /// the shared connection.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Thrown when the configured options are inconsistent.</exception>
     /// <param name="services">The service collection.</param>
     /// <param name="configure">
-    /// Optional action to configure <see cref="BifrostFusionCacheOptions"/>. This delegate is the
-    /// authoritative source for registration-time decisions (L1 size limit, Redis L2 and backplane
-    /// wiring), because those services must be added before the container is built. It is also
-    /// registered with the options pipeline so <c>IOptions&lt;BifrostFusionCacheOptions&gt;</c>
-    /// reflects it; a separate <c>services.Configure</c> or <c>PostConfigure</c> call changes only
-    /// that resolved view and does not add or remove Redis or size-limit registrations.
+    /// Optional action to configure <see cref="BifrostFusionCacheOptions"/>. It runs once, at
+    /// registration, and is the only source of these options: registration-time decisions (L1 size
+    /// limit, Redis L2, backplane and locker wiring) need them before the container is built. The
+    /// validated result is registered as <c>IOptions&lt;BifrostFusionCacheOptions&gt;</c>, so the
+    /// resolved options always equal what the cache was built from; <c>services.Configure</c> or
+    /// <c>PostConfigure</c> calls for this type have no effect.
     /// </param>
     /// <param name="configureBuilder">Optional callback for advanced <see cref="IFusionCacheBuilder"/> customization.</param>
     /// <returns>The service collection for chaining.</returns>
@@ -51,12 +78,8 @@ public static class FusionCacheServiceCollectionExtensions
 
         var options = new BifrostFusionCacheOptions();
         configure?.Invoke(options);
-
-        services.AddOptions<BifrostFusionCacheOptions>();
-        if (configure is not null)
-        {
-            services.Configure(configure);
-        }
+        options.Validate();
+        services.Replace(ServiceDescriptor.Singleton<IOptions<BifrostFusionCacheOptions>>(Options.Create(options)));
 
         if (options.MemoryCacheSizeLimit.HasValue)
         {
@@ -71,53 +94,58 @@ public static class FusionCacheServiceCollectionExtensions
             services.AddMemoryCache();
         }
 
-        var hasRedisL2 = !string.IsNullOrWhiteSpace(options.RedisConnectionString)
-            || options.ConnectionMultiplexerFactory is not null;
-
-        if (hasRedisL2)
+        object? cacheConnectionKey = null;
+        if (options.HasRedisL2)
         {
+            cacheConnectionKey = CacheConnectionKey;
+            services.AddKeyedSingleton(CacheConnectionKey, (_, _) =>
+                options.ConnectionMultiplexerFactory is { } factory
+                    ? new SharedRedisConnection(factory, owned: false)
+                    : SharedRedisConnection.FromConfiguration(
+                        SharedRedisConnection.BuildConfiguration(options.RedisConnectionString!, options, "cache")));
+
             services.AddStackExchangeRedisCache(redis =>
             {
-                if (!string.IsNullOrWhiteSpace(options.RedisConnectionString))
-                {
-                    redis.Configuration = options.RedisConnectionString;
-                }
-
                 if (!string.IsNullOrWhiteSpace(options.RedisInstanceName))
                 {
                     redis.InstanceName = options.RedisInstanceName;
                 }
-
-                if (options.ConnectionMultiplexerFactory is not null)
-                {
-                    redis.ConnectionMultiplexerFactory = options.ConnectionMultiplexerFactory;
-                }
             });
+            if (options.ConnectionMultiplexerFactory is null && IsRedisCacheForceReconnectEnabled())
+            {
+                var l2Configuration = SharedRedisConnection.BuildConfiguration(options.RedisConnectionString!, options, "cache");
+                services.AddOptions<RedisCacheOptions>().Configure(redis =>
+                    redis.ConnectionMultiplexerFactory = async () => await ConnectionMultiplexer.ConnectAsync(l2Configuration));
+            }
+            else
+            {
+                services.AddOptions<RedisCacheOptions>().Configure<IServiceProvider>((redis, sp) =>
+                    redis.ConnectionMultiplexerFactory = ResolveConnection(sp, CacheConnectionKey).GetSharedAsync);
+            }
         }
 
-        var hasBackplaneConfig = !string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString)
-            || hasRedisL2;
-
-        if (options.EnableRedisBackplane && hasBackplaneConfig)
+        if (options.EnableRedisBackplane
+            && (cacheConnectionKey is not null || !string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString)))
         {
-            services.AddFusionCacheStackExchangeRedisBackplane(backplane =>
+            var backplaneConnectionKey = cacheConnectionKey;
+            if (!string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString))
             {
-                if (!string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString))
-                {
-                    backplane.Configuration = options.BackplaneRedisConnectionString;
-                    return;
-                }
+                backplaneConnectionKey = BackplaneConnectionKey;
+                services.AddKeyedSingleton(BackplaneConnectionKey, (_, _) =>
+                    SharedRedisConnection.FromConfiguration(
+                        SharedRedisConnection.BuildConfiguration(options.BackplaneRedisConnectionString, options, "backplane")));
+            }
 
-                if (!string.IsNullOrWhiteSpace(options.RedisConnectionString))
-                {
-                    backplane.Configuration = options.RedisConnectionString;
-                }
+            services.AddFusionCacheStackExchangeRedisBackplane(_ => { });
+            services.AddOptions<RedisBackplaneOptions>().Configure<IServiceProvider>((backplane, sp) =>
+                backplane.ConnectionMultiplexerFactory = ResolveConnection(sp, backplaneConnectionKey!).GetSharedAsync);
+        }
 
-                if (options.ConnectionMultiplexerFactory is not null)
-                {
-                    backplane.ConnectionMultiplexerFactory = options.ConnectionMultiplexerFactory;
-                }
-            });
+        if (options.EnableDistributedLocker)
+        {
+            services.AddFusionCacheRedisDistributedLocker(_ => { });
+            services.AddOptions<RedisDistributedLockerOptions>().Configure<IServiceProvider>((locker, sp) =>
+                locker.ConnectionMultiplexerFactory = ResolveConnection(sp, CacheConnectionKey).GetSharedAsync);
         }
 
         var builder = services.AddFusionCache();
@@ -129,10 +157,9 @@ public static class FusionCacheServiceCollectionExtensions
                     fc.CacheKeyPrefix = options.CacheKeyPrefix;
                 }
 
-                if (!string.IsNullOrWhiteSpace(options.BackplaneChannelPrefix))
-                {
-                    fc.BackplaneChannelPrefix = options.BackplaneChannelPrefix;
-                }
+                fc.BackplaneChannelPrefix = options.ResolvedBackplaneChannelPrefix;
+                fc.EnableAutoRecovery = options.EnableAutoRecovery;
+                fc.WaitForInitialBackplaneSubscribe = options.WaitForInitialBackplaneSubscribe;
 
                 options.ConfigureFusionCache?.Invoke(fc);
             })
@@ -148,6 +175,9 @@ public static class FusionCacheServiceCollectionExtensions
                 entry.FactoryHardTimeout = options.FactoryHardTimeout ?? Timeout.InfiniteTimeSpan;
                 entry.DistributedCacheSoftTimeout = options.DistributedCacheSoftTimeout ?? Timeout.InfiniteTimeSpan;
                 entry.DistributedCacheHardTimeout = options.DistributedCacheHardTimeout ?? Timeout.InfiniteTimeSpan;
+                entry.AllowBackgroundDistributedCacheOperations = options.AllowBackgroundDistributedCacheOperations;
+                entry.AllowBackgroundBackplaneOperations = options.AllowBackgroundBackplaneOperations;
+                entry.DistributedLockTimeout = options.DistributedLockTimeout;
 
                 if (options.MemoryCacheSizeLimit.HasValue)
                 {
@@ -161,6 +191,7 @@ public static class FusionCacheServiceCollectionExtensions
             .TryWithRegisteredMemoryCache()
             .TryWithRegisteredDistributedCache(ignoreMemoryDistributedCache: !options.AllowMemoryDistributedCache)
             .TryWithRegisteredBackplane()
+            .TryWithRegisteredDistributedLocker()
             .AsHybridCache();
 
         if (options.MemoryCacheSizeLimit.HasValue)
@@ -172,4 +203,14 @@ public static class FusionCacheServiceCollectionExtensions
 
         return services;
     }
+
+    /// <summary>
+    /// Whether RedisCache's <c>UseForceReconnect</c> switch is on. With it, RedisCache closes and
+    /// reopens its multiplexer after repeated connection errors.
+    /// </summary>
+    internal static bool IsRedisCacheForceReconnectEnabled() =>
+        AppContext.TryGetSwitch(RedisCacheForceReconnectSwitch, out var enabled) && enabled;
+
+    private static SharedRedisConnection ResolveConnection(IServiceProvider services, object key) =>
+        services.GetRequiredKeyedService<SharedRedisConnection>(key);
 }

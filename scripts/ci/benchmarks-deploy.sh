@@ -116,4 +116,4 @@ CLOUDFLARE_API_TOKEN=$(buildkite-agent secret get BENCHMARKS_CLOUDFLARE_API_TOKE
 CLOUDFLARE_ACCOUNT_ID=$(buildkite-agent secret get BENCHMARKS_CLOUDFLARE_ACCOUNT_ID)
 [[ -n "$CLOUDFLARE_API_TOKEN" && -n "$CLOUDFLARE_ACCOUNT_ID" ]] || fail 'Cloudflare credentials are unavailable'
 export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
-npm run deploy
+npm run deploy -- --tag "$BUILDKITE_COMMIT"

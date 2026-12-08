@@ -2,9 +2,6 @@
   <PropertyGroup>
     <PackageId>LevelUp.Bifrost.Inspector</PackageId>
     <Description>Fluent v5 .NET Aspire-themed workflow state flow graph, keyed pool fairness matrix, and approval console for Bifrost services.</Description>
-    <PackageLicenseFile>LICENSE-ENTERPRISE</PackageLicenseFile>
-    <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
@@ -14,7 +11,7 @@
     <EmbeddedResource Include="Assets/inspector.js" LogicalName="Bifrost.Inspector.Assets.inspector.js" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
-    <ProjectReference Include="../../src/Bifrost/Bifrost.csproj" />
+    <ProjectReference Include="../Bifrost/Bifrost.csproj" />
     <InternalsVisibleTo Include="Bifrost.Inspector.Tests" />
   </ItemGroup>
 </Project>

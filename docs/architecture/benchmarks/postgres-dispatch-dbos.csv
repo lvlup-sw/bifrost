@@ -1,0 +1,161 @@
+run,family,arm,mode,jobs,drain_s,drain_per_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job
+full,Bifrost,Bifrost Fifo,default,64,0.0249,2571.7,2571.7,0.1250,4.562,6592.5,0.469
+full,Bifrost,Bifrost Fifo,default,2048,0.3362,6092.5,6715.0,0.0117,4.177,8417.6,0.464
+full,Bifrost,Bifrost Fifo,default,20000,2.1110,9474.1,9601.4,0.0082,4.158,8566.8,0.277
+full,Bifrost,Bifrost Exact,default,64,0.0301,2126.1,2126.1,0.1250,4.562,6633.7,0.518
+full,Bifrost,Bifrost Exact,default,2048,0.2169,9442.9,10863.1,0.0107,4.161,8049.8,0.274
+full,Bifrost,Bifrost Exact,default,20000,2.0260,9871.5,10003.5,0.0083,4.160,8130.9,0.265
+full,Bifrost,Bifrost Relaxed,default,64,0.0299,2141.5,52074.9,0.2969,6.234,7909.6,1.034
+full,Bifrost,Bifrost Relaxed,default,2048,0.1603,12777.9,15545.5,0.0244,4.306,5772.6,0.275
+full,Bifrost,Bifrost Relaxed,default,20000,1.3948,14339.2,14645.0,0.0166,4.246,5819.9,0.261
+full,Bifrost,Bifrost Keyed,default,64,0.0311,2058.6,2058.6,0.1250,5.766,6803.9,0.574
+full,Bifrost,Bifrost Keyed,default,2048,0.2350,8716.0,9780.4,0.0117,5.200,8277.5,0.291
+full,Bifrost,Bifrost Keyed,default,20000,2.7236,7343.4,7424.8,0.0083,5.183,8375.3,0.365
+full,Bifrost,Bifrost KeyedExact,default,64,0.0253,2525.2,2525.2,0.1250,5.766,6835.8,0.509
+full,Bifrost,Bifrost KeyedExact,default,2048,0.2730,7501.5,8647.9,0.0117,5.200,8352.2,0.327
+full,Bifrost,Bifrost KeyedExact,default,20000,2.5350,7889.4,7988.5,0.0082,5.182,8425.6,0.343
+full,Bifrost,Bifrost KeyedRelaxed,default,64,0.0403,1589.8,53288.9,0.2812,6.750,7344.9,1.572
+full,Bifrost,Bifrost KeyedRelaxed,default,2048,0.2004,10222.0,12783.1,0.0239,4.312,5952.5,0.337
+full,Bifrost,Bifrost KeyedRelaxed,default,20000,5.6249,3555.6,3603.5,0.0166,4.221,5989.6,1.511
+full,Bifrost,Bifrost Fifo,strict4,64,0.0776,824.5,1220.7,0.3438,9.156,8058.7,2.073
+full,Bifrost,Bifrost Fifo,strict4,2048,2.0693,989.7,1002.2,0.3218,10.375,8207.8,2.169
+full,Bifrost,Bifrost Fifo,strict4,20000,29.0904,687.5,688.0,0.2826,9.646,8182.3,4.042
+full,Bifrost,Bifrost Exact,strict4,64,0.0673,951.2,1455.5,0.3438,9.156,8055.1,1.713
+full,Bifrost,Bifrost Exact,strict4,2048,2.1908,934.8,943.6,0.2969,9.884,8236.2,2.436
+full,Bifrost,Bifrost Exact,strict4,20000,24.9217,802.5,803.1,0.2826,9.619,8217.3,3.241
+full,Bifrost,Bifrost Relaxed,strict4,64,0.0695,921.4,1534.0,0.8125,15.234,5901.6,2.782
+full,Bifrost,Bifrost Relaxed,strict4,2048,0.9628,2127.0,2191.5,0.5366,11.704,5992.8,1.150
+full,Bifrost,Bifrost Relaxed,strict4,20000,29.2457,683.9,684.8,0.5368,11.501,5920.3,4.328
+full,Bifrost,Bifrost Keyed,strict4,64,0.1593,401.8,509.9,0.3438,10.922,8489.6,3.513
+full,Bifrost,Bifrost Keyed,strict4,2048,3.9654,516.5,520.3,0.3018,11.579,8739.4,2.441
+full,Bifrost,Bifrost Keyed,strict4,20000,42.6774,468.6,469.2,0.3115,11.882,8757.8,3.003
+full,Bifrost,Bifrost KeyedExact,strict4,64,0.1373,466.0,569.2,0.4062,12.219,8520.0,2.324
+full,Bifrost,Bifrost KeyedExact,strict4,2048,4.1163,497.5,502.0,0.2974,11.770,8704.0,2.570
+full,Bifrost,Bifrost KeyedExact,strict4,20000,41.3262,484.0,484.2,0.3138,11.938,8717.3,2.739
+full,Bifrost,Bifrost KeyedRelaxed,strict4,64,0.1378,464.4,669.3,0.3750,8.297,6205.2,1.961
+full,Bifrost,Bifrost KeyedRelaxed,strict4,2048,4.0470,506.1,512.0,0.3320,8.184,6324.8,1.612
+full,Bifrost,Bifrost KeyedRelaxed,strict4,20000,50.3834,397.0,397.4,0.3222,8.033,6350.5,2.734
+full,TickerQ,tickerq-strict4,TickerQ-10.3.0,64,0.5051,126.7,129.6,8.0469,6.203,1246.9,0.604
+full,TickerQ,tickerq-strict4,TickerQ-10.3.0,2048,8.7616,233.7,239.5,5.9937,5.961,1449.6,5.132
+full,TickerQ,tickerq-strict4,TickerQ-10.3.0,20000,72.4388,276.1,286.1,6.6521,5.996,1424.0,1.598
+full,TickerQ,tickerq-default,TickerQ-10.3.0,64,0.4964,128.9,135.9,7.9844,5.750,1259.9,0.712
+full,TickerQ,tickerq-default,TickerQ-10.3.0,2048,9.5791,213.8,221.9,6.7085,5.959,1432.3,2.842
+full,TickerQ,tickerq-default,TickerQ-10.3.0,20000,77.1522,259.2,267.6,6.7043,5.996,1431.3,1.364
+full,TickerQ,tickerq-tuned64,TickerQ-10.3.0,64,0.2765,231.5,239.3,7.1562,6.109,1226.6,0.394
+full,TickerQ,tickerq-tuned64,TickerQ-10.3.0,2048,3.6386,562.9,622.1,6.2139,5.955,1439.2,1.573
+full,TickerQ,tickerq-tuned64,TickerQ-10.3.0,20000,26.7088,748.8,831.8,6.1890,5.996,1436.6,1.060
+full,TickerQ,tickerq-unpaced64,TickerQ-10.3.0,64,0.3198,200.1,230.5,2.5625,2.578,1360.4,0.938
+full,TickerQ,tickerq-unpaced64,TickerQ-10.3.0,2048,0.8278,2473.9,2499.1,2.0039,2.976,1418.4,1.143
+full,TickerQ,tickerq-unpaced64,TickerQ-10.3.0,20000,4.1118,4864.0,4894.2,2.1446,3.162,1412.8,0.331
+full,Hangfire,hangfire-strict4,Hangfire-1.8.25,64,0.8392,76.3,77.8,23.7188,43.859,4221.0,1.362
+full,Hangfire,hangfire-strict4,Hangfire-1.8.25,2048,20.5673,99.6,99.6,22.8545,42.073,4359.9,1.363
+full,Hangfire,hangfire-strict4,Hangfire-1.8.25,20000,264.2946,75.7,75.7,23.4047,42.023,4377.5,1.495
+full,Hangfire,hangfire-w32,Hangfire-1.8.25,64,0.1326,482.5,541.5,55.0625,45.672,4400.7,3.511
+full,Hangfire,hangfire-w32,Hangfire-1.8.25,2048,3.6497,561.1,562.9,21.1958,42.117,4433.9,2.637
+full,Hangfire,hangfire-w32,Hangfire-1.8.25,20000,48.2621,414.4,414.5,21.0451,42.012,4490.0,5.168
+full,Restate,restate-strict4,Restate-1.8.1,64,0.0375,1706.5,1880.7,0.6250,4.047,904.9,0.625
+full,Restate,restate-strict4,Restate-1.8.1,2048,1.1537,1775.1,1783.9,0.5942,3.691,858.0,0.483
+full,Restate,restate-strict4,Restate-1.8.1,20000,37.5222,533.0,533.3,0.6906,3.747,868.2,0.690
+full,Restate,restate-w128,Restate-1.8.1,64,0.0124,5169.5,8893.7,0.1250,3.500,839.3,0.625
+full,Restate,restate-w128,Restate-1.8.1,2048,0.1798,11388.5,12461.4,0.0635,3.101,787.0,0.122
+full,Restate,restate-w128,Restate-1.8.1,20000,8.0893,2472.4,2479.9,0.1542,3.251,814.2,0.271
+full,Restate,restate-default,Restate-1.8.1,64,0.0109,5877.6,8440.6,0.1250,3.500,838.1,0.469
+full,Restate,restate-default,Restate-1.8.1,2048,0.1598,12817.3,21440.9,0.0381,3.062,782.4,0.127
+full,Restate,restate-default,Restate-1.8.1,20000,1.8681,10706.3,10789.6,0.0597,3.111,803.7,0.120
+full,Restate,restate-keyed-rules,Restate-1.8.1,64,0.0129,4965.9,7949.5,0.1719,3.516,861.3,0.469
+full,Restate,restate-keyed-rules,Restate-1.8.1,2048,0.1623,12616.1,14042.6,0.0488,3.090,800.6,0.107
+full,Restate,restate-keyed-rules,Restate-1.8.1,20000,7.9080,2529.1,2536.9,0.1412,3.229,830.3,0.270
+full,Restate,restate-virtual-object,Restate-1.8.1,64,0.0411,1555.4,1767.2,0.8125,4.375,990.0,1.406
+full,Restate,restate-virtual-object,Restate-1.8.1,2048,1.4252,1437.0,1442.0,1.0396,4.012,904.3,0.796
+full,Restate,restate-virtual-object,Restate-1.8.1,20000,13.1149,1525.0,1526.4,0.9757,4.001,901.0,0.811
+full,Restate,restate-live-send,Restate-1.8.1,64,0.0169,3779.6,6622.9,0.3125,4.922,1881.8,1.094
+full,Restate,restate-live-send,Restate-1.8.1,2048,0.5948,3442.9,3548.7,0.0698,4.974,1885.0,0.586
+full,Restate,restate-live-send,Restate-1.8.1,20000,6.2257,3212.5,3249.3,0.0660,4.966,1884.2,0.622
+full,DBOS,dbos-default,DBOS-Go-1.10.0,64,0.0605,1057.1,3021.2,2.0625,4.703,1319.7,0.590
+full,DBOS,dbos-default,DBOS-Go-1.10.0,2048,0.8476,2416.1,28549.2,1.1909,4.022,1580.4,0.290
+full,DBOS,dbos-default,DBOS-Go-1.10.0,20000,8.2170,2434.0,44721.2,1.0528,4.003,1589.8,0.431
+full,DBOS,dbos-keyed,DBOS-Go-1.10.0,64,0.0841,761.1,1481.7,2.2031,5.516,1445.1,0.577
+full,DBOS,dbos-keyed,DBOS-Go-1.10.0,2048,16.7349,122.4,122.4,1.3857,4.409,1603.8,0.251
+full,DBOS,dbos-keyed,DBOS-Go-1.10.0,20000,166.2078,120.3,120.3,1.1977,4.418,1661.9,0.235
+full,DBOS,dbos-keyed-poll10,DBOS-Go-1.10.0,64,0.0913,701.3,1949.9,2.2344,5.531,1445.3,1.629
+full,DBOS,dbos-keyed-poll10,DBOS-Go-1.10.0,2048,0.4551,4500.6,4572.4,1.2056,4.364,1633.5,0.226
+full,DBOS,dbos-keyed-poll10,DBOS-Go-1.10.0,20000,4.2097,4751.0,4764.6,1.0654,4.358,1704.1,0.201
+full,DBOS,dbos-keyed-local,DBOS-Go-1.10.0,64,0.0568,1127.3,2993.5,2.2188,5.281,1493.8,1.498
+full,DBOS,dbos-keyed-local,DBOS-Go-1.10.0,2048,0.4945,4141.5,4205.3,1.2109,4.211,1676.1,0.428
+full,DBOS,dbos-keyed-local,DBOS-Go-1.10.0,20000,3.7984,5265.3,5280.8,1.0678,4.188,1707.6,0.193
+full,Warp,warp-dispatcher-prefetch-w10,w10,20000,1.8214,10980.4,11706.3,0.0791,0.200,1996.7,0.040
+full,Warp,warp-dispatcher-prefetch-w4,w4,20000,4.4581,4486.2,4604.2,0.2117,0.589,1995.2,0.065
+full,Warp,warp-dispatcher-prefetch-w4,w4,2048,0.6678,3066.9,3545.7,0.2363,0.664,2032.5,0.073
+full,Warp,warp-dispatcher-prefetch-w4,w4,64,0.1516,422.1,3113.1,0.9062,1.797,2128.0,0.175
+full,Warp,warp-dispatcher-w10,w10,20000,3.2511,6151.8,6270.5,0.1563,0.429,1989.8,0.052
+full,Warp,warp-dispatcher-w4,w4,20000,8.4308,2372.2,2402.3,0.4415,1.274,1995.8,0.097
+full,Warp,warp-dispatcher-w4,w4,2048,1.1677,1753.9,1854.6,0.5176,1.502,2045.0,0.109
+full,Warp,warp-dispatcher-w4,w4,64,0.1278,500.9,1857.0,0.8594,2.547,2119.4,0.165
+rep1,Bifrost,Bifrost Fifo,default,2048,0.2975,6884.0,7834.7,0.0112,4.167,8427.0,0.251
+rep1,Bifrost,Bifrost Fifo,default,20000,2.7133,7371.1,7448.0,0.0083,4.159,8552.5,0.291
+rep1,Bifrost,Bifrost Exact,default,2048,0.2687,7622.5,8621.3,0.0107,4.161,8046.9,0.270
+rep1,Bifrost,Bifrost Exact,default,20000,2.4888,8035.9,8136.1,0.0083,4.159,8125.0,0.266
+rep1,Bifrost,Bifrost Relaxed,default,2048,0.2661,7696.6,8962.4,0.0239,4.307,5750.4,0.407
+rep1,Bifrost,Bifrost Relaxed,default,20000,6.1032,3277.0,3314.3,0.0165,4.231,5726.5,1.512
+rep1,Bifrost,Bifrost Keyed,default,2048,0.3542,5781.7,6734.2,0.0107,5.185,8279.6,0.376
+rep1,Bifrost,Bifrost Keyed,default,20000,3.0518,6553.4,6645.6,0.0082,5.183,8373.3,0.345
+rep1,Bifrost,Bifrost KeyedExact,default,2048,0.3273,6256.9,7000.8,0.0117,5.200,8336.5,0.328
+rep1,Bifrost,Bifrost KeyedExact,default,20000,3.1203,6409.7,6482.4,0.0082,5.182,8419.0,0.351
+rep1,Bifrost,Bifrost KeyedRelaxed,default,2048,0.2508,8166.1,9885.0,0.0244,4.327,5948.9,0.332
+rep1,Bifrost,Bifrost KeyedRelaxed,default,20000,2.2408,8925.6,9113.1,0.0165,4.221,6005.8,0.340
+rep1,DBOS,dbos-default,DBOS-Go-1.10.0,2048,0.8829,2319.6,33867.8,1.1934,4.022,1582.1,0.279
+rep1,DBOS,dbos-default,DBOS-Go-1.10.0,20000,8.3020,2409.1,42880.9,1.0527,4.003,1589.7,0.375
+rep1,DBOS,dbos-keyed,DBOS-Go-1.10.0,2048,17.1326,119.5,119.7,1.3242,4.412,1681.2,0.427
+rep1,DBOS,dbos-keyed,DBOS-Go-1.10.0,20000,166.6645,120.0,120.0,1.1610,4.413,1650.8,0.403
+rep1,DBOS,dbos-keyed-poll10,DBOS-Go-1.10.0,2048,1.9586,1045.6,1054.3,1.2085,4.380,1680.5,0.917
+rep1,DBOS,dbos-keyed-poll10,DBOS-Go-1.10.0,20000,8.0868,2473.2,2477.6,1.0676,4.360,1703.0,0.241
+rep1,DBOS,dbos-keyed-local,DBOS-Go-1.10.0,2048,0.8219,2491.7,2515.3,1.1079,4.240,1685.6,0.259
+rep1,DBOS,dbos-keyed-local,DBOS-Go-1.10.0,20000,7.6915,2600.3,2604.5,1.0793,4.211,1704.8,0.217
+rep2,Bifrost,Bifrost Fifo,default,2048,0.2748,7451.7,8565.8,0.0107,4.161,8423.1,0.290
+rep2,Bifrost,Bifrost Fifo,default,20000,2.6139,7651.5,7735.8,0.0083,4.161,8560.5,0.309
+rep2,Bifrost,Bifrost Exact,default,2048,0.2493,8215.4,9458.7,0.0107,4.161,8041.8,0.270
+rep2,Bifrost,Bifrost Exact,default,20000,2.4298,8231.2,8338.1,0.0083,4.159,8129.8,0.296
+rep2,Bifrost,Bifrost Relaxed,default,2048,0.1933,10597.5,13020.3,0.0244,4.323,5743.9,0.264
+rep2,Bifrost,Bifrost Relaxed,default,20000,1.5551,12860.7,13216.5,0.0165,4.235,5750.3,0.253
+rep2,Bifrost,Bifrost Keyed,default,2048,0.2779,7368.4,8544.6,0.0107,5.185,8279.5,0.304
+rep2,Bifrost,Bifrost Keyed,default,20000,2.7873,7175.3,7248.8,0.0082,5.182,8371.0,0.344
+rep2,Bifrost,Bifrost KeyedExact,default,2048,0.2711,7555.3,8536.6,0.0117,5.202,8345.2,0.289
+rep2,Bifrost,Bifrost KeyedExact,default,20000,2.7255,7338.0,7417.4,0.0082,5.182,8420.3,0.336
+rep2,Bifrost,Bifrost KeyedRelaxed,default,2048,0.2268,9031.7,11495.4,0.0249,4.341,5952.9,0.355
+rep2,Bifrost,Bifrost KeyedRelaxed,default,20000,2.0529,9742.2,9963.4,0.0166,4.221,5983.0,0.346
+rep2,DBOS,dbos-default,DBOS-Go-1.10.0,2048,0.5274,3883.5,35420.3,1.0332,4.022,1574.3,0.185
+rep2,DBOS,dbos-default,DBOS-Go-1.10.0,20000,7.7084,2594.6,49860.8,1.0369,4.003,1595.3,0.889
+rep2,DBOS,dbos-keyed,DBOS-Go-1.10.0,2048,17.1953,119.1,119.3,1.3311,4.414,1664.3,0.917
+rep2,DBOS,dbos-keyed,DBOS-Go-1.10.0,20000,168.6756,118.6,118.6,1.1940,4.415,1658.7,0.335
+rep2,DBOS,dbos-keyed-poll10,DBOS-Go-1.10.0,2048,0.5192,3944.5,4007.9,1.2021,4.352,1681.3,0.408
+rep2,DBOS,dbos-keyed-poll10,DBOS-Go-1.10.0,20000,4.2243,4734.6,4751.8,1.0656,4.360,1705.5,0.191
+rep2,DBOS,dbos-keyed-local,DBOS-Go-1.10.0,2048,0.5119,4000.5,4063.2,1.2173,4.211,1683.5,0.263
+rep2,DBOS,dbos-keyed-local,DBOS-Go-1.10.0,20000,4.0711,4912.7,4931.6,1.0693,4.191,1707.6,0.205
+rep3,Bifrost,Bifrost Fifo,default,2048,0.2251,9098.2,10453.1,0.0117,4.174,8421.4,0.264
+rep3,Bifrost,Bifrost Fifo,default,20000,2.1267,9404.3,9536.7,0.0083,4.160,8550.7,0.279
+rep3,Bifrost,Bifrost Exact,default,2048,0.2402,8527.8,9887.1,0.0107,4.161,8058.8,0.297
+rep3,Bifrost,Bifrost Exact,default,20000,2.0049,9975.3,10094.8,0.0082,4.158,8128.4,0.268
+rep3,Bifrost,Bifrost Relaxed,default,2048,0.1499,13664.6,16629.2,0.0239,4.301,5791.9,0.260
+rep3,Bifrost,Bifrost Relaxed,default,20000,5.1312,3897.7,3951.0,0.0167,4.255,5848.1,1.444
+rep3,Bifrost,Bifrost Keyed,default,2048,0.2722,7525.0,8281.8,0.0117,5.200,8280.0,0.330
+rep3,Bifrost,Bifrost Keyed,default,20000,2.5266,7915.8,7990.2,0.0082,5.182,8374.2,0.340
+rep3,Bifrost,Bifrost KeyedExact,default,2048,0.2293,8932.3,10347.1,0.0107,5.185,8336.2,0.276
+rep3,Bifrost,Bifrost KeyedExact,default,20000,2.3353,8564.3,8661.6,0.0082,5.182,8424.1,0.315
+rep3,Bifrost,Bifrost KeyedRelaxed,default,2048,0.1720,11908.9,14062.3,0.0244,4.326,6001.1,0.312
+rep3,Bifrost,Bifrost KeyedRelaxed,default,20000,1.6302,12268.5,12488.1,0.0169,4.239,6098.3,0.316
+rep3,DBOS,dbos-default,DBOS-Go-1.10.0,2048,0.2799,7317.1,35190.6,1.0332,4.022,1588.3,0.168
+rep3,DBOS,dbos-default,DBOS-Go-1.10.0,20000,3.1364,6376.7,51989.9,1.0234,4.003,1598.7,0.373
+rep3,DBOS,dbos-keyed,DBOS-Go-1.10.0,2048,17.5953,116.4,116.4,1.3770,4.419,1631.5,0.306
+rep3,DBOS,dbos-keyed,DBOS-Go-1.10.0,20000,162.1852,123.3,123.3,1.1946,4.417,1659.1,0.245
+rep3,DBOS,dbos-keyed-poll10,DBOS-Go-1.10.0,2048,0.4549,4501.8,4587.7,1.2090,4.353,1639.1,0.218
+rep3,DBOS,dbos-keyed-poll10,DBOS-Go-1.10.0,20000,4.0114,4985.9,5005.1,1.0653,4.359,1685.9,0.185
+rep3,DBOS,dbos-keyed-local,DBOS-Go-1.10.0,2048,0.5923,3457.9,3506.8,1.2183,4.214,1684.5,0.477
+rep3,DBOS,dbos-keyed-local,DBOS-Go-1.10.0,20000,4.1117,4864.1,4885.7,1.0693,4.189,1709.3,0.191
+dbos-only,DBOS,dbos-default,DBOS-Go-1.10.0,2048,0.2588,7912.7,37483.8,1.1768,4.022,1583.8,0.170
+dbos-only,DBOS,dbos-default,DBOS-Go-1.10.0,20000,3.1289,6392.0,54533.9,1.0243,4.003,1602.0,0.457
+dbos-only,DBOS,dbos-keyed,DBOS-Go-1.10.0,2048,16.4870,124.2,124.3,1.3394,4.411,1666.2,0.327
+dbos-only,DBOS,dbos-keyed,DBOS-Go-1.10.0,20000,167.7311,119.2,119.2,1.1914,4.413,1653.9,0.233
+dbos-only,DBOS,dbos-keyed-poll10,DBOS-Go-1.10.0,2048,0.4583,4468.2,4545.3,1.2051,4.363,1678.5,0.238
+dbos-only,DBOS,dbos-keyed-poll10,DBOS-Go-1.10.0,20000,4.2394,4717.7,4736.1,1.0653,4.359,1703.9,0.189
+dbos-only,DBOS,dbos-keyed-local,DBOS-Go-1.10.0,2048,0.4951,4136.7,4198.3,1.2124,4.208,1688.5,0.293
+dbos-only,DBOS,dbos-keyed-local,DBOS-Go-1.10.0,20000,4.0087,4989.2,5006.8,1.0689,4.190,1710.7,0.180

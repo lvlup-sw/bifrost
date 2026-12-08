@@ -18,7 +18,15 @@ public sealed class CachingEmbeddingOptions
     public string Model { get; set; } = string.Empty;
 
     /// <summary>
-    /// Gets or sets the optional expiration applied when writing to an L2 <see cref="Microsoft.Extensions.Caching.Hybrid.HybridCache"/>.
+    /// Gets or sets the expiration applied when writing to an L2 <see cref="Microsoft.Extensions.Caching.Hybrid.HybridCache"/>.
+    /// Defaults to 7 days: keys are content-addressed (model, provider and normalized text), so a
+    /// cached vector never goes stale. Set to <c>null</c> to use the cache's default duration.
     /// </summary>
-    public TimeSpan? L2Expiration { get; set; }
+    /// <remarks>
+    /// <para>
+    /// The HybridCache's own L1 copy is kept for at most one minute whatever this value is, because
+    /// the provider already keeps hot vectors in its own bounded L1.
+    /// </para>
+    /// </remarks>
+    public TimeSpan? L2Expiration { get; set; } = TimeSpan.FromDays(7);
 }

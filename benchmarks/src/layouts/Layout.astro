@@ -5,8 +5,8 @@ interface Props {
 }
 
 const {
-  title = 'Bifrost Benchmarks',
-  description = 'Interactive BenchmarkDotNet latency and allocation suites, scheduling overhead probes, and bounded-pool soak campaigns for Bifrost.',
+  title = 'Bifrost benchmarks',
+  description = 'Bifrost drains durable jobs 2.1x faster than Restate and 33x faster than Hangfire on plain PostgreSQL, with fsync on and matched limits for every engine.',
 } = Astro.props;
 ---
 
@@ -49,12 +49,9 @@ const {
           <span class="brand-pill">BENCHMARKS</span>
         </div>
         <nav class="header-nav" aria-label="Primary navigation">
-          <a href="#migration-replay">14k Dispatch Replay</a>
-          <a href="#microbenchmarks">Microbenchmarks</a>
-          <a href="#scheduling">Scheduling Probe</a>
-          <a href="#soak">Soak Campaigns</a>
-          <a href="#trends">Commit Trends</a>
-          <a href="/api/runs.json">JSON API</a>
+          <a href="/#all-results">Results</a>
+          <a href="/#pacing">Pacing</a>
+          <a href="/#method">Method</a>
           <a href="https://lvlup-sw.github.io/bifrost/" target="_blank" rel="noreferrer">Docs</a>
           <a href="https://github.com/lvlup-sw/bifrost" target="_blank" rel="noreferrer">GitHub</a>
           <button id="theme-toggle" type="button" class="theme-btn" aria-label="Toggle color theme">
@@ -90,10 +87,9 @@ const {
           />
           <span>Level Up Software</span>
         </a>
-        <span class="footer-sep">·</span>
-        <span>Built with Astro 7 &amp; Apache ECharts on Cloudflare Workers</span>
       </div>
       <div class="footer-links">
+        <a href="/engineering/">Engineering detail</a>
         <a href="https://lvlup-sw.github.io/bifrost/" target="_blank" rel="noreferrer">Docs</a>
         <a href="https://github.com/lvlup-sw/bifrost" target="_blank" rel="noreferrer">Repository</a>
         <a href="https://github.com/lvlup-sw/bifrost/blob/main/LICENSE" target="_blank" rel="noreferrer">Apache-2.0</a>
@@ -484,10 +480,6 @@ const {
 
   .studio-link:hover {
     color: var(--ember);
-  }
-
-  .footer-sep {
-    color: var(--border);
   }
 
   .footer-links {

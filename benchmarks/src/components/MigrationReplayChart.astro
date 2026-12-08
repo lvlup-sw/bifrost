@@ -19,8 +19,8 @@ const initialAct = replay.acts[replay.acts.length - 1];
         <span class="pill pill-ok">fsync=on · full_page_writes=on</span>
       </h2>
       <p class="panel-subtitle">
-        Chronological progression across Allocator Migrations 18–22 and symmetric 5-engine shootout against Restate
-        1.8.1, Warp, TickerQ 10.3, and Hangfire 1.8 on <code>{replay.environment.cpu}</code>.
+        Chronological progression across Allocator Migrations 18–22 and symmetric 6-engine shootout against Restate
+        1.8.1, DBOS 1.10 (Go SDK), Warp, TickerQ 10.3, and Hangfire 1.8 on <code>{replay.environment.cpu}</code>.
       </p>
     </div>
 
@@ -224,6 +224,8 @@ const initialAct = replay.acts[replay.acts.length - 1];
         return palette.success;
       case 'Hangfire':
         return palette.danger;
+      case 'DBOS':
+        return palette.neutral;
     }
   }
 
@@ -794,11 +796,6 @@ const initialAct = replay.acts[replay.acts.length - 1];
       syncNarrative(dataset.acts[activeActIndex]);
       setView('shootout');
     });
-
-    // Links elsewhere on the page (the engine comparison panel) open this panel on the shootout view.
-    for (const link of document.querySelectorAll<HTMLAnchorElement>('a[data-open-shootout]')) {
-      link.addEventListener('click', () => viewShootBtn.click());
-    }
 
     logBtn.addEventListener('click', () => {
       useProgressionLog = true;

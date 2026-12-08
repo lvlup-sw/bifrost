@@ -19,7 +19,7 @@ public sealed class TemplateAndBoundaryTests
     public async Task InspectorAndAspirePackagesMaintainStrictStorageRoleSeparation()
     {
         var root = FindRepoRoot();
-        var inspectorClosure = ReadClosure(Path.Combine(root, "enterprise/Bifrost.Inspector/Bifrost.Inspector.csproj"));
+        var inspectorClosure = ReadClosure(Path.Combine(root, "src/Bifrost.Inspector/Bifrost.Inspector.csproj"));
         var aspireClosure = ReadClosure(Path.Combine(root, "src/Bifrost.Aspire/Bifrost.Aspire.csproj"));
 
         await Assert.That(inspectorClosure.Projects).IsEquivalentTo(["Bifrost", "Bifrost.Contracts"]);

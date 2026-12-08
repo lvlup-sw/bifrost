@@ -310,7 +310,7 @@ public class ContextualAgentSelectorTests
         _beliefStore.SaveBeliefAsync(Arg.Any<AgentBelief>(), Arg.Any<CancellationToken>())
             .Returns(Result<Unit>.Success(Unit.Value));
 
-        var selector = new ContextualAgentSelector(_beliefStore, _featureExtractor, _priorFactory, randomSeed: 42);
+        var selector = new ContextualAgentSelector(new DefaultOutcomeStore(_beliefStore), _featureExtractor, _priorFactory, randomSeed: 42);
         var outcome = AgentOutcome.Succeeded(confidence: 0.8);
 
         var result = await selector.RecordOutcomeAsync("agent-1", "CodeGeneration", outcome);
@@ -347,7 +347,7 @@ public class ContextualAgentSelectorTests
         _beliefStore.SaveBeliefAsync(Arg.Any<AgentBelief>(), Arg.Any<CancellationToken>())
             .Returns(Result<Unit>.Success(Unit.Value));
 
-        var selector = new ContextualAgentSelector(_beliefStore, _featureExtractor, _priorFactory, randomSeed: 42);
+        var selector = new ContextualAgentSelector(new DefaultOutcomeStore(_beliefStore), _featureExtractor, _priorFactory, randomSeed: 42);
         var outcome = AgentOutcome.Succeeded();
 
         var result = await selector.RecordOutcomeAsync("agent-1", "General", outcome);
@@ -448,4 +448,45 @@ public class ContextualAgentSelectorTests
         TaskDescription = description,
         AvailableAgents = ["agent-1", "agent-2"],
     };
+
+    /// <summary>
+    /// Verifies that RecordOutcomeAsync hands the outcome to the store, so a store with an atomic
+    /// increment (PostgreSQL) applies it without a read-modify-write.
+    /// </summary>
+    [Test]
+    public async Task RecordOutcomeAsync_DelegatesToTheStoresApplyOutcome()
+    {
+        var outcome = AgentOutcome.Succeeded(confidence: 0.6);
+        _beliefStore.ApplyOutcomeAsync("agent-1", "Analysis", outcome, Arg.Any<CancellationToken>())
+            .Returns(Result<Unit>.Success(Unit.Value));
+
+        var selector = new ContextualAgentSelector(_beliefStore, _featureExtractor, _priorFactory, randomSeed: 42);
+        var result = await selector.RecordOutcomeAsync("agent-1", "Analysis", outcome);
+
+        await Assert.That(result.IsSuccess).IsTrue();
+        _ = _beliefStore.Received(1).ApplyOutcomeAsync("agent-1", "Analysis", outcome, Arg.Any<CancellationToken>());
+        _ = _beliefStore.DidNotReceive().SaveBeliefAsync(Arg.Any<AgentBelief>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>
+    /// Forwards every member to a substitute except <see cref="IBeliefStore.ApplyOutcomeAsync"/>, so the
+    /// interface's default (read, apply, save) implementation runs against it.
+    /// </summary>
+    private sealed class DefaultOutcomeStore(IBeliefStore inner) : IBeliefStore
+    {
+        public ValueTask<Result<AgentBelief>> GetBeliefAsync(string agentId, string taskCategory, CancellationToken cancellationToken = default) =>
+            inner.GetBeliefAsync(agentId, taskCategory, cancellationToken);
+
+        public ValueTask<Result<Unit>> UpdateBeliefAsync(string agentId, string taskCategory, bool success, CancellationToken cancellationToken = default) =>
+            inner.UpdateBeliefAsync(agentId, taskCategory, success, cancellationToken);
+
+        public ValueTask<Result<IReadOnlyList<AgentBelief>>> GetBeliefsForAgentAsync(string agentId, CancellationToken cancellationToken = default) =>
+            inner.GetBeliefsForAgentAsync(agentId, cancellationToken);
+
+        public ValueTask<Result<IReadOnlyList<AgentBelief>>> GetBeliefsForCategoryAsync(string taskCategory, CancellationToken cancellationToken = default) =>
+            inner.GetBeliefsForCategoryAsync(taskCategory, cancellationToken);
+
+        public ValueTask<Result<Unit>> SaveBeliefAsync(AgentBelief belief, CancellationToken cancellationToken = default) =>
+            inner.SaveBeliefAsync(belief, cancellationToken);
+    }
 }

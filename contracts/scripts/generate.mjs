@@ -106,7 +106,21 @@ function bundle(name, schema) {
 }
 
 const serialize = (value) => JSON.stringify(value, null, 2);
-const pascalCase = (value) => value[0].toUpperCase() + value.slice(1);
+const pascalCase = (value) => {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) {
+    throw new Error(`${JSON.stringify(value)} cannot become a generated identifier.`);
+  }
+
+  return value[0].toUpperCase() + value.slice(1);
+};
+
+// Text placed in an XML doc comment: escape markup and fold line terminators, so a
+// description cannot end the comment line and continue as code.
+const xmlDocText = (value) => value
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/[\r\n\u0085\u2028\u2029]+/g, ' ');
 const apiSchemas = [...schemas].filter(([, schema]) => schema.type === 'object' || schema.enum);
 const scalarSchemas = [...schemas].filter(([, schema]) => schema.type !== 'object' && !schema.enum);
 
@@ -139,12 +153,71 @@ for (const [, schema] of schemas) {
   collectPatterns(schema);
 }
 
-function csharpStringLiteral(value) {
-  return JSON.stringify(value);
+// String literals in generated C# and TypeScript are escaped explicitly rather than
+// with JSON.stringify: JSON leaves U+0085, U+2028 and U+2029 raw, and C# treats those
+// as line terminators that end a regular literal. Everything outside printable ASCII
+// becomes \uXXXX (NUL too, so no escape can read as an octal sequence), so a schema
+// value can never close the literal or inject code into the generated source. The
+// output is valid in both languages.
+const csharpSimpleEscapes = new Map([
+  ['"', '\\"'],
+  ['\\', '\\\\'],
+  ['\b', '\\b'],
+  ['\f', '\\f'],
+  ['\n', '\\n'],
+  ['\r', '\\r'],
+  ['\t', '\\t'],
+]);
+
+function codeStringLiteral(value) {
+  if (typeof value !== 'string') {
+    throw new Error(`Expected a string for a code literal, got ${typeof value}.`);
+  }
+
+  let escaped = '';
+  for (let index = 0; index < value.length; index++) {
+    const char = value[index];
+    const code = value.charCodeAt(index);
+    if (csharpSimpleEscapes.has(char)) {
+      escaped += csharpSimpleEscapes.get(char);
+    } else if (code >= 0x20 && code <= 0x7e) {
+      escaped += char;
+    } else {
+      escaped += `\\u${code.toString(16).padStart(4, '0')}`;
+    }
+  }
+
+  return `"${escaped}"`;
 }
 
-function csharpUtf8Literal(value) {
-  return `${JSON.stringify(value)}u8`;
+// Integers are interpolated into C# as long literals, so only a safe integer may pass.
+function integerLiteral(value) {
+  if (!Number.isSafeInteger(value)) {
+    throw new Error(`Expected a safe integer for a code literal, got ${JSON.stringify(value)}.`);
+  }
+
+  return String(value);
+}
+
+// TypeScript literal types: strings are escaped; numbers and booleans are emitted as written.
+function typescriptLiteral(value) {
+  if (typeof value === 'string') {
+    return codeStringLiteral(value);
+  }
+
+  if ((typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean') {
+    return String(value);
+  }
+
+  throw new Error(`Unsupported TypeScript literal ${JSON.stringify(value)}.`);
+}
+
+function codeUtf8Literal(value) {
+  if (!value.isWellFormed()) {
+    throw new Error('A UTF-8 literal cannot carry a lone surrogate.');
+  }
+
+  return `${codeStringLiteral(value)}u8`;
 }
 
 function propertyPresenceExpr(name, field, shape) {
@@ -196,16 +269,16 @@ function emitValidateExpr(valExpr, shape, pathVar, indent) {
   if (shape.type === 'integer' || shape.type === 'number') {
     let code = `${indent}if (${valExpr} is < -9_007_199_254_740_991L or > 9_007_199_254_740_991L)\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "must be a JSON safe integer");\n${indent}}\n`;
     if (shape.const !== undefined) {
-      code += `${indent}if (${valExpr} != ${shape.const}L)\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "specifies an unsupported schema version");\n${indent}}\n`;
+      code += `${indent}if (${valExpr} != ${integerLiteral(shape.const)}L)\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "specifies an unsupported schema version");\n${indent}}\n`;
     }
 
     const bounds = [];
     if (shape.minimum !== undefined) {
-      bounds.push(`${valExpr} < ${shape.minimum}L`);
+      bounds.push(`${valExpr} < ${integerLiteral(shape.minimum)}L`);
     }
 
     if (shape.maximum !== undefined) {
-      bounds.push(`${valExpr} > ${shape.maximum}L`);
+      bounds.push(`${valExpr} > ${integerLiteral(shape.maximum)}L`);
     }
 
     if (bounds.length > 0) {
@@ -218,11 +291,11 @@ function emitValidateExpr(valExpr, shape, pathVar, indent) {
   if (shape.type === 'string') {
     let code = '';
     if (shape.const !== undefined) {
-      code += `${indent}if (${valExpr} != ${csharpStringLiteral(shape.const)})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has an unknown wire value");\n${indent}}\n`;
+      code += `${indent}if (${valExpr} != ${codeStringLiteral(shape.const)})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has an unknown wire value");\n${indent}}\n`;
     }
 
     if (shape.enum) {
-      const checks = shape.enum.map((v) => `${valExpr} == ${csharpStringLiteral(v)}`).join(' || ');
+      const checks = shape.enum.map((v) => `${valExpr} == ${codeStringLiteral(v)}`).join(' || ');
       code += `${indent}if (!(${checks}))\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has an unknown wire value");\n${indent}}\n`;
     }
 
@@ -239,11 +312,11 @@ function emitValidateExpr(valExpr, shape, pathVar, indent) {
       code += `${indent}int length_${pathVar} = WireJson.CountRunes(${valExpr});\n`;
       const lenBounds = [];
       if (shape.minLength !== undefined) {
-        lenBounds.push(`length_${pathVar} < ${shape.minLength}`);
+        lenBounds.push(`length_${pathVar} < ${integerLiteral(shape.minLength)}`);
       }
 
       if (shape.maxLength !== undefined) {
-        lenBounds.push(`length_${pathVar} > ${shape.maxLength}`);
+        lenBounds.push(`length_${pathVar} > ${integerLiteral(shape.maxLength)}`);
       }
 
       code += `${indent}if (${lenBounds.join(' || ')})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has a length outside the declared range");\n${indent}}\n`;
@@ -255,7 +328,7 @@ function emitValidateExpr(valExpr, shape, pathVar, indent) {
   if (shape.type === 'array') {
     let code = '';
     if (shape.maxItems !== undefined) {
-      code += `${indent}if (${valExpr}.Length > ${shape.maxItems})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "exceeds the declared item limit");\n${indent}}\n`;
+      code += `${indent}if (${valExpr}.Length > ${integerLiteral(shape.maxItems)})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "exceeds the declared item limit");\n${indent}}\n`;
     }
 
     const itemType = csharpType(shape.items);
@@ -304,12 +377,12 @@ function emitReadExpr(shape, pathVar) {
   if (shape.type === 'integer' || shape.type === 'number') {
     const args = [`ref reader`, `in ${pathVar}`];
     if (shape.const !== undefined) {
-      return `ReadConstInt64(ref reader, ${pathVar}, ${shape.const}L)`;
+      return `ReadConstInt64(ref reader, ${pathVar}, ${integerLiteral(shape.const)}L)`;
     }
 
     if (shape.minimum !== undefined || shape.maximum !== undefined) {
-      const min = shape.minimum !== undefined ? `${shape.minimum}L` : '-9_007_199_254_740_991L';
-      const max = shape.maximum !== undefined ? `${shape.maximum}L` : '9_007_199_254_740_991L';
+      const min = shape.minimum !== undefined ? `${integerLiteral(shape.minimum)}L` : '-9_007_199_254_740_991L';
+      const max = shape.maximum !== undefined ? `${integerLiteral(shape.maximum)}L` : '9_007_199_254_740_991L';
       return `ReadBoundedInt64(ref reader, ${pathVar}, ${min}, ${max})`;
     }
 
@@ -318,7 +391,7 @@ function emitReadExpr(shape, pathVar) {
 
   if (shape.type === 'string') {
     if (shape.const !== undefined && !shape.pattern && !shape.format && shape.minLength === undefined && shape.maxLength === undefined) {
-      return `ReadConstString(ref reader, ${pathVar}, ${csharpUtf8Literal(shape.const)}, ${csharpStringLiteral(shape.const)})`;
+      return `ReadConstString(ref reader, ${pathVar}, ${codeUtf8Literal(shape.const)}, ${codeStringLiteral(shape.const)})`;
     }
 
     if (!shape.const && !shape.enum && !shape.pattern && !shape.format && shape.minLength === undefined && shape.maxLength === undefined) {
@@ -326,15 +399,15 @@ function emitReadExpr(shape, pathVar) {
     }
 
     if (!shape.const && !shape.enum && !shape.pattern && !shape.format && (shape.minLength !== undefined || shape.maxLength !== undefined)) {
-      const min = shape.minLength ?? 0;
-      const max = shape.maxLength ?? 2147483647;
+      const min = integerLiteral(shape.minLength ?? 0);
+      const max = integerLiteral(shape.maxLength ?? 2147483647);
       return `ReadBoundedString(ref reader, ${pathVar}, ${min}, ${max})`;
     }
 
     if (!shape.const && !shape.enum && shape.pattern && !shape.format) {
       const method = registerPattern(shape.pattern);
-      const min = shape.minLength ?? 0;
-      const max = shape.maxLength ?? 2147483647;
+      const min = integerLiteral(shape.minLength ?? 0);
+      const max = integerLiteral(shape.maxLength ?? 2147483647);
       return `ReadPatternString(ref reader, ${pathVar}, ${method}(), ${min}, ${max})`;
     }
 
@@ -343,7 +416,7 @@ function emitReadExpr(shape, pathVar) {
 
   if (shape.type === 'array') {
     const elemType = csharpType(shape.items);
-    const maxItems = shape.maxItems !== undefined ? shape.maxItems : 2147483647;
+    const maxItems = integerLiteral(shape.maxItems !== undefined ? shape.maxItems : 2147483647);
     const itemRead = emitReadExpr(shape.items, 'itemPath');
     return `ReadArray(ref reader, ${pathVar}, ${maxItems}, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => ${itemRead})`;
   }
@@ -385,7 +458,7 @@ function emitApiValidator([name, shape]) {
     for (let i = 0; i < shape.enum.length; i++) {
       const v = shape.enum[i];
       const kw = i === 0 ? 'if' : 'else if';
-      code += `        ${kw} (reader.ValueTextEquals(${csharpUtf8Literal(v)}))\n        {\n            return ${name}.${pascalCase(v)};\n        }\n`;
+      code += `        ${kw} (reader.ValueTextEquals(${codeUtf8Literal(v)}))\n        {\n            return ${name}.${pascalCase(v)};\n        }\n`;
     }
     code += `\n        throw WireJson.Invalid(path, "has an unknown wire value");\n    }\n`;
     return code;
@@ -407,7 +480,7 @@ function emitApiValidator([name, shape]) {
 
     if (csType === 'JsonElement') {
       if (isRequired) {
-        vCode += `\n        if (value.${propName}.ValueKind == JsonValueKind.Undefined)\n        {\n            throw WireJson.Invalid(path, ${csharpStringLiteral(field)}, "is required");\n        }\n        WireJson.ValidateOpaqueElement(value.${propName});\n`;
+        vCode += `\n        if (value.${propName}.ValueKind == JsonValueKind.Undefined)\n        {\n            throw WireJson.Invalid(path, ${codeStringLiteral(field)}, "is required");\n        }\n        WireJson.ValidateOpaqueElement(value.${propName});\n`;
       } else {
         vCode += `\n        if (value.${propName}.ValueKind != JsonValueKind.Undefined)\n        {\n            WireJson.ValidateOpaqueElement(value.${propName});\n        }\n`;
       }
@@ -417,22 +490,22 @@ function emitApiValidator([name, shape]) {
     if (isRequired) {
       const isNullableRef = csType === 'string' || csType.endsWith('[]') || Boolean(schemas.get(csType)?.type === 'object');
       if (isNullableRef) {
-        vCode += `\n        if (value.${propName} is null)\n        {\n            throw WireJson.Invalid(path, ${csharpStringLiteral(field)}, "is required");\n        }\n`;
+        vCode += `\n        if (value.${propName} is null)\n        {\n            throw WireJson.Invalid(path, ${codeStringLiteral(field)}, "is required");\n        }\n`;
       }
 
       const body = emitValidateExpr(`value.${propName}`, prop, 'childPath', '            ');
       if (body) {
-        vCode += `\n        {\n            var childPath = new WirePath(path, ${csharpStringLiteral(field)});\n${body}        }\n`;
+        vCode += `\n        {\n            var childPath = new WirePath(path, ${codeStringLiteral(field)});\n${body}        }\n`;
       }
     } else if (isNullableValue) {
       const body = emitValidateExpr(`v_${field}`, prop, 'childPath', '            ');
       if (body) {
-        vCode += `\n        if (value.${propName} is { } v_${field})\n        {\n            var childPath = new WirePath(path, ${csharpStringLiteral(field)});\n${body}        }\n`;
+        vCode += `\n        if (value.${propName} is { } v_${field})\n        {\n            var childPath = new WirePath(path, ${codeStringLiteral(field)});\n${body}        }\n`;
       }
     } else {
       const body = emitValidateExpr(`v_${field}`, prop, 'childPath', '            ');
       if (body) {
-        vCode += `\n        if (value.${propName} is { } v_${field})\n        {\n            var childPath = new WirePath(path, ${csharpStringLiteral(field)});\n${body}        }\n`;
+        vCode += `\n        if (value.${propName} is { } v_${field})\n        {\n            var childPath = new WirePath(path, ${codeStringLiteral(field)});\n${body}        }\n`;
       }
     }
   }
@@ -442,7 +515,7 @@ function emitApiValidator([name, shape]) {
       const triggerExpr = propertyPresenceExpr(name, trigger, shape);
       for (const dep of deps) {
         const depExpr = propertyPresenceExpr(name, dep, shape);
-        vCode += `\n        if (${triggerExpr} && !(${depExpr}))\n        {\n            throw WireJson.Invalid(path, ${csharpStringLiteral(dep)}, ${csharpStringLiteral(`is required with ${trigger}`)});\n        }\n`;
+        vCode += `\n        if (${triggerExpr} && !(${depExpr}))\n        {\n            throw WireJson.Invalid(path, ${codeStringLiteral(dep)}, ${codeStringLiteral(`is required with ${trigger}`)});\n        }\n`;
       }
     }
   }
@@ -486,11 +559,11 @@ function emitApiValidator([name, shape]) {
   propEntries.forEach(([field, prop], index) => {
     const kw = index === 0 ? 'if' : 'else if';
     const bitExpr = `1u << ${index}`;
-    rCode += `            ${kw} (reader.ValueTextEquals(${csharpUtf8Literal(field)}))\n            {\n`;
-    rCode += `                if ((seenMask & (${bitExpr})) != 0)\n                {\n                    throw new JsonException(${csharpStringLiteral(`Duplicate JSON property '${field}'.`)});\n                }\n\n`;
+    rCode += `            ${kw} (reader.ValueTextEquals(${codeUtf8Literal(field)}))\n            {\n`;
+    rCode += `                if ((seenMask & (${bitExpr})) != 0)\n                {\n                    throw new JsonException(${codeStringLiteral(`Duplicate JSON property '${field}'.`)});\n                }\n\n`;
     rCode += `                seenMask |= ${bitExpr};\n`;
     rCode += `                if (!reader.Read())\n                {\n                    throw new JsonException("Unexpected end of JSON.");\n                }\n\n`;
-    rCode += `                var childPath = new WirePath(path, ${csharpStringLiteral(field)});\n`;
+    rCode += `                var childPath = new WirePath(path, ${codeStringLiteral(field)});\n`;
     rCode += `                p_${field} = ${emitReadExpr(prop, 'childPath')};\n`;
     rCode += `            }\n`;
   });
@@ -503,7 +576,7 @@ function emitApiValidator([name, shape]) {
     rCode += `\n        if ((seenMask & ${hexMask}) != ${hexMask})\n        {\n`;
     for (const reqField of shape.required) {
       const idx = propBit.get(reqField);
-      rCode += `            if ((seenMask & (1u << ${idx})) == 0)\n            {\n                throw WireJson.Invalid(path, ${csharpStringLiteral(reqField)}, "is required");\n            }\n`;
+      rCode += `            if ((seenMask & (1u << ${idx})) == 0)\n            {\n                throw WireJson.Invalid(path, ${codeStringLiteral(reqField)}, "is required");\n            }\n`;
     }
     rCode += `        }\n`;
   }
@@ -513,7 +586,7 @@ function emitApiValidator([name, shape]) {
       const tIdx = propBit.get(trigger);
       for (const dep of deps) {
         const dIdx = propBit.get(dep);
-        rCode += `\n        if ((seenMask & (1u << ${tIdx})) != 0 && (seenMask & (1u << ${dIdx})) == 0)\n        {\n            throw WireJson.Invalid(path, ${csharpStringLiteral(dep)}, ${csharpStringLiteral(`is required with ${trigger}`)});\n        }\n`;
+        rCode += `\n        if ((seenMask & (1u << ${tIdx})) != 0 && (seenMask & (1u << ${dIdx})) == 0)\n        {\n            throw WireJson.Invalid(path, ${codeStringLiteral(dep)}, ${codeStringLiteral(`is required with ${trigger}`)});\n        }\n`;
       }
     }
   }
@@ -553,10 +626,10 @@ function csharpType(shape) {
 }
 
 function csharpDeclaration([name, shape]) {
-  const docs = shape.description ? `/// <summary>${shape.description}</summary>\n` : '';
+  const docs = shape.description ? `/// <summary>${xmlDocText(shape.description)}</summary>\n` : '';
   if (shape.enum) {
     const members = shape.enum.map((value) =>
-      `    /// <summary>Wire value ${value}.</summary>\n    [JsonStringEnumMemberName("${value}")]\n    ${pascalCase(value)},`);
+      `    /// <summary>Wire value ${xmlDocText(value)}.</summary>\n    [JsonStringEnumMemberName(${codeStringLiteral(value)})]\n    ${pascalCase(value)},`);
     return `${docs}/// <summary>Allowed ${name} wire values.</summary>\npublic enum ${name}\n{\n${members.join('\n')}\n}`;
   }
 
@@ -584,11 +657,11 @@ function typescriptType(shape) {
   }
 
   if (shape.const !== undefined) {
-    return JSON.stringify(shape.const);
+    return typescriptLiteral(shape.const);
   }
 
   if (shape.enum) {
-    return shape.enum.map((value) => JSON.stringify(value)).join(' | ');
+    return shape.enum.map((value) => typescriptLiteral(value)).join(' | ');
   }
 
   if (shape.type === 'string' || shape.type === 'number' || shape.type === 'boolean') {
@@ -656,7 +729,7 @@ if (!utcInstantPattern) {
 const utcInstantMethod = registerPattern(utcInstantPattern);
 
 const regexDeclarations = [...patternIndex.entries()]
-  .map(([pattern, method]) => `    [GeneratedRegex(${csharpStringLiteral(pattern)}, RegexOptions.CultureInvariant)]\n    private static partial Regex ${method}();`)
+  .map(([pattern, method]) => `    [GeneratedRegex(${codeStringLiteral(pattern)}, RegexOptions.CultureInvariant)]\n    private static partial Regex ${method}();`)
   .join('\n\n');
 
 const deserializeBranches = apiSchemas.map(([name], index) => {

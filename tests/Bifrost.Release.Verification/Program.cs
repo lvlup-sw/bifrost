@@ -94,7 +94,7 @@ internal static class Program
             }
         }
 
-        VerifyEnterpriseLicenseGates();
+        VerifyInspectorLicenseGate();
         Require(Release.Program.Main(["version", "product", "contracts-v1.2.3"]) == 1, "Accepted foreign tag.");
         Require(Release.Program.Main(["version", "bifrost-contracts", "bifrost-contracts-v1.2.3-01"]) == 1, "Accepted leading-zero prerelease.");
     }
@@ -142,40 +142,33 @@ internal static class Program
         }
     }
 
-    private static void VerifyEnterpriseLicenseGates()
+    /// <remarks>The Inspector ships under the BSL like the rest of the runtime; the enterprise license is gone.</remarks>
+    private static void VerifyInspectorLicenseGate()
     {
+        const string Id = "LevelUp.Bifrost.Inspector";
         var temp = Directory.CreateTempSubdirectory();
         try
         {
-            foreach (var id in new[] { "LevelUp.Bifrost.Inspector", "LevelUp.Bifrost.Enterprise.Governance" })
+            var valid = WriteNuget(temp, Id, "nuget");
+            using (var stream = File.OpenRead(valid))
             {
-                var valid = WriteNuget(temp, id, "nuget");
-                using (var stream = File.OpenRead(valid))
-                {
-                    Release.Program.CheckNuget(stream, id, "nuget", Version, Revision, schemas: null);
-                }
-
-                var wrongExpression = WriteNuget(temp, id, "nuget", licenseOverride: ("expression", "Apache-2.0"), embeddedLicenseOverride: null);
-                ExpectInvalidData(() =>
-                {
-                    using var stream = File.OpenRead(wrongExpression);
-                    Release.Program.CheckNuget(stream, id, "nuget", Version, Revision, schemas: null);
-                }, $"{id} packed as Apache-2.0 passed CheckNuget.");
-
-                var wrongFile = WriteNuget(temp, id, "nuget", licenseOverride: ("file", "LICENSE"), embeddedLicenseOverride: ("LICENSE", "# Business Source License 1.1"));
-                ExpectInvalidData(() =>
-                {
-                    using var stream = File.OpenRead(wrongFile);
-                    Release.Program.CheckNuget(stream, id, "nuget", Version, Revision, schemas: null);
-                }, $"{id} packed with LICENSE passed CheckNuget.");
-
-                var missingFile = WriteNuget(temp, id, "nuget", licenseOverride: ("file", "LICENSE-ENTERPRISE"), embeddedLicenseOverride: ("", ""));
-                ExpectInvalidData(() =>
-                {
-                    using var stream = File.OpenRead(missingFile);
-                    Release.Program.CheckNuget(stream, id, "nuget", Version, Revision, schemas: null);
-                }, $"{id} missing LICENSE-ENTERPRISE entry passed CheckNuget.");
+                Release.Program.CheckNuget(stream, Id, "nuget", Version, Revision, schemas: null);
             }
+
+            var retiredLicense = WriteNuget(
+                temp, Id, "nuget", licenseOverride: ("file", "LICENSE-ENTERPRISE"), embeddedLicenseOverride: ("LICENSE-ENTERPRISE", "# Levelup Software Enterprise License\n"));
+            ExpectInvalidData(() =>
+            {
+                using var stream = File.OpenRead(retiredLicense);
+                Release.Program.CheckNuget(stream, Id, "nuget", Version, Revision, schemas: null);
+            }, $"{Id} packed with LICENSE-ENTERPRISE passed CheckNuget.");
+
+            var wrongExpression = WriteNuget(temp, Id, "nuget", licenseOverride: ("expression", "Apache-2.0"), embeddedLicenseOverride: null);
+            ExpectInvalidData(() =>
+            {
+                using var stream = File.OpenRead(wrongExpression);
+                Release.Program.CheckNuget(stream, Id, "nuget", Version, Revision, schemas: null);
+            }, $"{Id} packed as Apache-2.0 passed CheckNuget.");
         }
         finally
         {
@@ -247,11 +240,6 @@ internal static class Program
         if (id is "LevelUp.Bifrost.Contracts" or "LevelUp.Bifrost.Client" or "LevelUp.Bifrost.Aspire")
         {
             return (("expression", "Apache-2.0"), null);
-        }
-
-        if (id == "LevelUp.Bifrost.Inspector" || id.StartsWith("LevelUp.Bifrost.Enterprise", StringComparison.Ordinal))
-        {
-            return (("file", "LICENSE-ENTERPRISE"), ("LICENSE-ENTERPRISE", "# Levelup Software Enterprise License\n"));
         }
 
         return (("file", "LICENSE"), ("LICENSE", "# Business Source License 1.1\n"));
