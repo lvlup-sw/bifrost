@@ -451,6 +451,9 @@ public sealed partial class DurableCoordinator(
         };
     }
 
+    private bool ServesBatch(WorkflowTransactionContext context, string pool) =>
+        context.BatchDispatch && routes.GetBatchLimits(pool) is not null;
+
     private async Task StoreIntentAsync(
         WorkflowTransactionContext context, DispatchIntent intent, DateTimeOffset recordedAt, CancellationToken cancellationToken,
         WorkflowForkArmAddress? arm = null)
@@ -458,10 +461,14 @@ public sealed partial class DurableCoordinator(
         var visit = routes.CreateVisit(intent, arm);
         var route = visit.Route;
         var outcome = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
-            route.Pending, route.Priority, route.Limits, cancellationToken);
+            route.Pending, route.Priority, route.Limits, cancellationToken, adoptExisting: false, sharePool: this.ServesBatch(context, route.Pool));
         await this.StageWorkflowVisitAsync(context, visit, outcome, recordedAt, cancellationToken);
     }
 
+    // In a batch-dispatch host the batch grant serves a recorded visit when the pool is pulsed. One timer at the
+    // admission deadline still opens the review case if the visit is never granted, and because it is marked as a
+    // capacity retry a per-visit fallback grant may serve the visit too. Such a visit skips eager admission: its recorder
+    // holds the pool row FOR KEY SHARE, and two recorders upgrading to the grant's FOR UPDATE would deadlock.
     private async Task StageWorkflowVisitAsync(
         WorkflowTransactionContext context, WorkflowVisitDocument document, IntentStatus outcome,
         DateTimeOffset recordedAt, CancellationToken cancellationToken)
@@ -485,7 +492,8 @@ public sealed partial class DurableCoordinator(
         }
 
         var reservedVisit = document with { PendingReserved = true };
-        if (transactions.FastPathEnabled &&
+        bool batch = this.ServesBatch(context, reservedVisit.Route.Pool);
+        if (!batch && transactions.FastPathEnabled &&
             transactions.EagerBridge is { } bridge &&
             bridge.CanEagerAdmit(reservedVisit))
         {
@@ -511,6 +519,17 @@ public sealed partial class DurableCoordinator(
                     return;
                 }
             }
+        }
+
+        if (batch)
+        {
+            var due = reservedVisit.Visit.Intent.AdmissionDeadline;
+            var token = Guid.NewGuid();
+            context.Documents.Insert(reservedVisit with { WakeAt = due, WakeToken = token, CapacityRetry = true });
+            context.StagePoolWake(reservedVisit.Route.Pool);
+            await context.ScheduleTracedAsync(new DurableAdmissionMessage(document.Visit.Intent.Address, due, token), due);
+            await context.ObserveWriteAsync("admission-deadline", cancellationToken);
+            return;
         }
 
         context.Documents.Insert(reservedVisit);

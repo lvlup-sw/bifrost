@@ -47,6 +47,9 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         this.RecordHistory = recordHistory;
     }
 
+    // The host grants its pools in batches: outcomes and recorded visits pulse the pool instead of granting a successor.
+    internal bool BatchDispatch { get; init; }
+
     /// <summary>The active PostgreSQL transaction for immediate Bifrost writes.</summary>
     public NpgsqlTransaction Transaction { get; }
 

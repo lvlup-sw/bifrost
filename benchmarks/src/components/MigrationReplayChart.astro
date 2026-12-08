@@ -19,8 +19,9 @@ const initialAct = replay.acts[replay.acts.length - 1];
         <span class="pill pill-ok">fsync=on · full_page_writes=on</span>
       </h2>
       <p class="panel-subtitle">
-        Chronological progression across Allocator Migrations 18–22 and symmetric 6-engine shootout against Restate
-        1.8.1, DBOS 1.10 (Go SDK), Warp, TickerQ 10.3, and Hangfire 1.8 on <code>{replay.environment.cpu}</code>.
+        Chronological progression across Allocator Migrations 18–22, with its reference lines, from the earlier Intel Core
+        i9-13900K session. The 6-engine shootout against Restate 1.8.1, DBOS 1.10 (Go SDK), Warp, TickerQ 10.3, and
+        Hangfire 1.8 ran on <code>{replay.environment.cpu}</code>; the two views are not comparable.
       </p>
     </div>
 
@@ -130,7 +131,7 @@ const initialAct = replay.acts[replay.acts.length - 1];
           Drain Throughput (/s)
         </button>
         <button type="button" class="control-btn mr-metric-btn" data-metric="commits" aria-pressed="false">
-          Fsync Commits (/job)
+          WAL Syncs (/job)
         </button>
         <button type="button" class="control-btn mr-metric-btn" data-metric="wal" aria-pressed="false">
           Write Amplification (WAL KB/job)
@@ -172,6 +173,8 @@ const initialAct = replay.acts[replay.acts.length - 1];
 
   type ViewMode = 'progression' | 'shootout';
   type ShootoutMetric = 'drain' | 'commits' | 'wal';
+  /** WAL syncs per job where the session recorded them, else the older commits-per-job figure. */
+  const syncsOf = (d: { walSyncsPerJob?: number | null; commitsPerJob: number | null }) => d.walSyncsPerJob ?? d.commitsPerJob;
   type BacklogDepth = '20000' | '2048' | '64';
 
   /** Format throughput numbers with locale separators and /s suffix. */
@@ -251,25 +254,25 @@ const initialAct = replay.acts[replay.acts.length - 1];
     if (metric === 'wal') {
       return (
         '<strong>Write Amplification Physics (N = 20,000):</strong> ' +
-        'Restate’s custom Rust Raft + RocksDB append log writes just <strong>0.79 KB/job</strong>. ' +
-        'On PostgreSQL 16 (<code>full_page_writes=on</code>), Migration 22 (<code>UUIDv7</code> right-edge clustering + ' +
-        'lazy <code>fast_claim</code> history) cut Bifrost WAL by <strong>40%–42%</strong> down to <strong>5.68 KB/job</strong>.'
+        'Restate’s replicated loglet and RocksDB write <strong>0.78 KB/job</strong>. ' +
+        'On PostgreSQL 16 (<code>full_page_writes=on</code>, a checkpoint before every cell), Bifrost <code>Relaxed</code> writes ' +
+        '<strong>2.58 KB/job</strong> and Warp <strong>1.95 KB/job</strong>. Physical WAL bytes per job are where Bifrost has the most headroom.'
       );
     }
     if (metric === 'commits') {
       return (
-        '<strong>Commit Amortization (N = 20,000):</strong> ' +
-        'Single-CTE 128-job batch handoff keeps Bifrost at <strong>0.0082–0.0168 commits/job</strong> ' +
-        '(one measured commit per 60–122 jobs). Restate <code>keyed-rules</code> records <strong>0.1524</strong> WAL fsyncs per job, ' +
-        'PostgreSQL records <strong>6.28</strong> commits per job in TickerQ 4w (376× more), and <strong>21.10</strong> in Hangfire 32w (1,256× more).'
+        '<strong>Durable flushes (N = 20,000):</strong> ' +
+        'Batch handoff keeps Bifrost <code>Relaxed</code> at <strong>0.032 WAL syncs/job</strong> (one flush per ~31 jobs). ' +
+        'Restate <code>default</code> syncs its RocksDB WAL <strong>0.073</strong> times per job, Warp with prefetch <strong>0.072</strong>, ' +
+        'TickerQ <code>live</code> <strong>0.23</strong>, and Hangfire 32w <strong>1.89</strong> (59× Bifrost).'
       );
     }
     return (
       '<strong>Deep Backlog &amp; Multi-Tenant Fairness Regime (N = 20,000):</strong> ' +
-      'RocksDB L0 flushes and 24-partition scheduling settle Restate <code>default</code> to <strong>6,693.4/s</strong> ' +
-      'and <code>keyed-rules</code> to <strong>2,452.7/s</strong>. Bifrost sustains <strong>14,086.5/s</strong> ' +
-      '(<code>Relaxed</code>, <strong>2.10×</strong>) and <strong>13,038.2/s</strong> (<code>KeyedRelaxed</code>, ' +
-      '<strong>5.32×</strong>) directly on PostgreSQL 16.'
+      'Medians of five interleaved rounds: Restate <code>default</code> drains <strong>3,778/s</strong> ' +
+      'and <code>keyed-rules</code> <strong>2,263/s</strong>. Bifrost sustains <strong>7,763/s</strong> ' +
+      '(<code>Relaxed</code>, <strong>2.05×</strong>) and <strong>4,732/s</strong> (<code>KeyedRelaxed</code>, ' +
+      '<strong>2.09×</strong> Restate’s keyed rules) directly on PostgreSQL 16.'
     );
   }
 
@@ -427,7 +430,7 @@ const initialAct = replay.acts[replay.acts.length - 1];
           <th>Engine / Policy</th>
           <th>Configuration Mode</th>
           <th class="num">Drain (${Number(activeDepth).toLocaleString()} jobs)</th>
-          <th class="num">Commits / Job</th>
+          <th class="num">WAL Syncs / Job</th>
           <th class="num">Stmts (Ops) / Job</th>
           <th class="num">WAL KB / Job</th>
           <th class="num">vs. Restate Default</th>
@@ -449,7 +452,7 @@ const initialAct = replay.acts[replay.acts.length - 1];
           { text: arm.label, cls: '' },
           { text: arm.mode, cls: '' },
           { text: formatRate(d.drainPerSec), cls: 'num' },
-          { text: d.commitsPerJob !== null ? d.commitsPerJob.toFixed(4) : '—', cls: 'num' },
+          { text: syncsOf(d) !== null ? syncsOf(d)!.toFixed(4) : '—', cls: 'num' },
           { text: d.stmtsPerJob !== null ? d.stmtsPerJob.toFixed(2) : '—', cls: 'num' },
           { text: d.walKbPerJob !== null ? `${d.walKbPerJob.toFixed(2)} KB` : '—', cls: 'num' },
           { text: ratio, cls: 'num' },
@@ -598,7 +601,7 @@ const initialAct = replay.acts[replay.acts.length - 1];
 
       const metricValue = (arm: ShootoutArm): number => {
         const d = arm.depths[activeDepth];
-        if (activeMetric === 'commits') return d.commitsPerJob ?? 0;
+        if (activeMetric === 'commits') return syncsOf(d) ?? 0;
         if (activeMetric === 'wal') return d.walKbPerJob ?? 0;
         return d.drainPerSec ?? 0;
       };
@@ -622,7 +625,7 @@ const initialAct = replay.acts[replay.acts.length - 1];
 
       const metricTitle =
         activeMetric === 'commits'
-          ? 'PostgreSQL Commits or Restate WAL Fsyncs per Job'
+          ? 'PostgreSQL or Restate WAL Syncs per Job'
           : activeMetric === 'wal'
             ? 'WAL KB per Job (lower is better)'
             : `Persisted Drain Completions / sec at N = ${Number(activeDepth).toLocaleString()} (higher is better)`;
@@ -655,7 +658,7 @@ const initialAct = replay.acts[replay.acts.length - 1];
               `<strong>${arm.label}</strong> <span style="opacity:0.75">(${arm.engineFamily})</span>`,
               `Mode: ${arm.mode}`,
               `Drain (${Number(activeDepth).toLocaleString()} jobs): <strong>${formatRate(d.drainPerSec)}</strong>`,
-              `Commits (Syncs) / Job: <strong>${d.commitsPerJob !== null ? d.commitsPerJob.toFixed(4) : '—'}</strong>`,
+              `WAL Syncs / Job: <strong>${syncsOf(d) !== null ? syncsOf(d)!.toFixed(4) : '—'}</strong>`,
               `WAL KB / Job: <strong>${d.walKbPerJob !== null ? `${d.walKbPerJob.toFixed(2)} KB` : '—'}</strong>`,
               `Server CPU ms / Job: <strong>${d.serverMsPerJob !== null ? `${d.serverMsPerJob.toFixed(3)} ms` : '—'}</strong>`,
             ].join('<br/>');

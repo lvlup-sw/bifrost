@@ -25,6 +25,21 @@ public sealed class BenchJobs
         }
     }
 
+    /// <summary>Waits in-process until every expected handler ran, so the durable poll that follows covers only the tail.</summary>
+    public static async Task WaitHandledAsync(TimeSpan timeout)
+    {
+        long start = Stopwatch.GetTimestamp();
+        while (Volatile.Read(ref completed) < target)
+        {
+            if (Stopwatch.GetElapsedTime(start) > timeout)
+            {
+                throw new TimeoutException($"Timed out waiting for handlers: {Volatile.Read(ref completed)}/{target}.");
+            }
+
+            await Task.Delay(1);
+        }
+    }
+
     public static double ElapsedSecondsFrom(long startTick, double fallback)
     {
         long end = Volatile.Read(ref doneTick);

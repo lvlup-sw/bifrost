@@ -214,6 +214,67 @@ public sealed class DurableDispatcher(
         return null;
     }
 
+    // Grants, leases and links up to `wanted` visits in one workflow transaction through the set-based grant.
+    // Returns null when the pool or host cannot take a batch, or when a granted visit fails authorization: the whole
+    // transaction then rolls back, so the caller falls back to GrantAndClaimAsync and no receipt is left unlinked.
+    internal async Task<IReadOnlyList<SupervisedClaim>?> GrantBatchAndClaimAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
+        TimeSpan duration, int wanted, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(wanted);
+        if (!transactions.BatchDispatchAvailable || transactions.DispatchRoutes?.GetBatchLimits(pool) is not { } limits)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await transactions.ExecuteScopedAsync<IReadOnlyList<SupervisedClaim>>(ExecutionTransaction.Admit, Guid.NewGuid(), null, null,
+                async (context, ct) =>
+                {
+                    var grants = await allocator.GrantBatchAsync(context.Transaction, pool, wanted, limits, duration, ct);
+                    if (grants.Count == 0)
+                    {
+                        return [];
+                    }
+
+                    var visits = await context.Documents.LoadManyAsync<WorkflowVisitDocument>(ct, grants.Select(grant => grant.InvocationId));
+                    var byId = new Dictionary<Guid, WorkflowVisitDocument>(visits.Count);
+                    foreach (var visit in visits)
+                    {
+                        byId[visit.Visit.Intent.Address.InvocationId] = visit;
+                    }
+
+                    var claims = new List<SupervisedClaim>(grants.Count);
+                    foreach (var grant in grants)
+                    {
+                        if (!byId.TryGetValue(grant.InvocationId, out var visit) || visit.Visit.Intent.Address.Tenant != grant.Tenant ||
+                            !IsReserved(visit) || visit.Route.Pool != pool || visit.Route.Limits != limits || visit.ExternalWork is not null ||
+                            !CanDispatch(roles, visit) || grant.Lease is not { } lease)
+                        {
+                            throw new BatchGrantRejectedException();
+                        }
+
+                        context.Documents.Store(visit.LinkReceipt(new(grant.InvocationId, grant.WorkId, grant.AdmittedAt)) with
+                        {
+                            WakeAt = null,
+                            WakeToken = null,
+                            CapacityRetry = false,
+                        });
+                        claims.Add(new(visit.Visit.Intent.Address, grant.WorkId, lease.LeaseId));
+                    }
+
+                    await context.ObserveWriteAsync("workflow-batch-link", ct);
+                    return claims;
+                }, cancellationToken);
+        }
+        catch (BatchGrantRejectedException)
+        {
+            return null;
+        }
+    }
+
+    private sealed class BatchGrantRejectedException : Exception;
+
     internal static bool CanDispatch(IReadOnlyCollection<HostActivationCheck> roles, WorkflowVisitDocument visit)
     {
         var run = visit.Visit.Intent.Run;

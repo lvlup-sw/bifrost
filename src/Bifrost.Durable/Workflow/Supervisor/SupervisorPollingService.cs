@@ -218,6 +218,16 @@ internal sealed partial class SupervisorPollingService(
         foreach (string pool in available)
         {
             int slots = Math.Min(policy.MaxOwned - this.claims.Count, remaining.GetValueOrDefault(pool, policy.MaxOwned));
+            if (slots > 0 && await dispatcher.GrantBatchAndClaimAsync(pool, this.roles, leaseDuration, slots, cancellationToken) is { } batch)
+            {
+                foreach (var claim in batch)
+                {
+                    this.claims.Add(claim.WorkId, (claim, pool));
+                }
+
+                continue;
+            }
+
             for (int slot = 0; slot < slots; slot++)
             {
                 try

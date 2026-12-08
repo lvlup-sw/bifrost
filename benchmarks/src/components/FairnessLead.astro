@@ -15,40 +15,48 @@ const keyedArms = new Set([
   'dbos-keyed-poll10',
   'dbos-keyed-local',
 ]);
+/** Keyed arms whose caps the durable store enforces; DBOS keyed-local caps each worker process instead. */
+const durableKeyedArms = new Set([...keyedArms].filter((id) => id !== 'dbos-keyed-local'));
 const capped = replay.shootoutArms.find((arm) => arm.id === 'bifrost-keyed-relaxed');
 
 const drain = (arm: ShootoutArm) => arm.depths['20000'].drainPerSec ?? 0;
+const best = (arms: ShootoutArm[]) => arms.reduce((top, arm) => (drain(arm) > drain(top) ? arm : top));
 const families = [...new Set(replay.shootoutArms.map((arm) => arm.engineFamily))].filter((f) => f !== 'Bifrost');
-const rivals = families.map((family) =>
-  replay.shootoutArms
-    .filter((arm) => arm.engineFamily === family && !keyedArms.has(arm.id))
-    .reduce((best, arm) => (drain(arm) > drain(best) ? arm : best)),
-);
+/** Each other engine's fastest arm whose key caps its durable store enforces. */
+const keyedRivals = families
+  .map((family) => replay.shootoutArms.filter((arm) => arm.engineFamily === family && durableKeyedArms.has(arm.id)))
+  .filter((arms) => arms.length > 0)
+  .map(best);
+/** The fastest arm of any other engine, with no key limits, shown for scale. */
+const uncapped = best(replay.shootoutArms.filter((arm) => arm.engineFamily !== 'Bifrost' && !keyedArms.has(arm.id)));
 
 if (!capped || drain(capped) === 0) {
   throw new Error("FairnessLead: shootout arm 'bifrost-keyed-relaxed' has no 20,000-job drain result");
 }
-if (rivals.some((arm) => drain(arm) >= drain(capped))) {
-  throw new Error('FairnessLead: the heading claims capped Bifrost beats every uncapped engine, but the data disagrees');
+if (keyedRivals.length === 0 || keyedRivals.some((arm) => drain(arm) >= drain(capped))) {
+  throw new Error('FairnessLead: the heading claims capped Bifrost beats every capped engine, but the data disagrees');
 }
+const lead = drain(capped) / Math.max(...keyedRivals.map(drain));
+const uncappedShare = Math.round((100 * drain(capped)) / drain(uncapped));
 
 const rows = [
   { name: 'Bifrost', note: '8 keys, capped', value: drain(capped), focal: true },
-  ...rivals
+  ...keyedRivals
     .sort((a, b) => drain(b) - drain(a))
-    .map((arm) => ({ name: arm.engineFamily, note: 'No key limits', value: drain(arm), focal: false })),
-];
-const max = rows[0].value;
+    .map((arm) => ({ name: arm.engineFamily, note: '8 keys, capped', value: drain(arm), focal: false })),
+  { name: uncapped.engineFamily, note: 'No key limits', value: drain(uncapped), focal: false },
+].sort((a, b) => b.value - a.value);
+const max = Math.max(...rows.map((row) => row.value));
 const whole = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' });
 ---
 
 <section id="pacing" class="panel pacing-panel" aria-labelledby="pacing-title">
   <div class="pacing-copy">
-    <h2 id="pacing-title">Bifrost with fairness on beats every other engine with it off.</h2>
+    <h2 id="pacing-title">With fairness on, Bifrost drains {lead.toFixed(1)}× faster than any other engine that enforces it.</h2>
     <p>
       Multi-tenant apps cap work per tenant or key, so one noisy tenant cannot starve the rest. Caps usually cost
-      throughput. With 8 keys capped, Bifrost still drains more jobs per second than any other engine we tested running
-      without caps.
+      throughput. With 8 keys capped, Bifrost keeps {uncappedShare}% of the throughput of the fastest other engine we tested
+      running with no caps at all.
     </p>
   </div>
 
@@ -70,7 +78,7 @@ const whole = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundin
       }
     </ol>
     <figcaption>
-      Durable jobs per second at 20,000 jobs. Each other engine shows its fastest configuration without key limits.
+      Durable jobs per second at 20,000 jobs. Capped rows enforce per-key limits in the durable store; the uncapped row is the fastest configuration of any engine, for scale.
     </figcaption>
   </figure>
 </section>

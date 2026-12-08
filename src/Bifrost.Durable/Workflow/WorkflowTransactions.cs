@@ -43,6 +43,12 @@ public sealed partial class WorkflowTransactions
 
     internal bool FastPathEnabled => this.observer is null && this.recovery is null;
 
+    // Batched grants enlist no per-scope recovery permit, so a host with a recovery session keeps the per-visit path. Unset,
+    // the option follows supervisor polling: outcomes on a batch pool no longer refill, so only a polling host may batch.
+    internal bool BatchDispatchAvailable =>
+        this.recovery is null &&
+        (this.EagerBridge?.Options.BatchDispatch ?? this.runtime.Services.GetService<Supervisor.SupervisorPollingPolicy>() is not null);
+
     internal TimeProvider Clock => this.clock;
 
     internal Supervisor.SupervisorRefillSlot? RefillSlot { get; init; }
@@ -179,7 +185,10 @@ public sealed partial class WorkflowTransactions
             outbox = new MessageContext(this.runtime);
             await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
             await using var context = new WorkflowTransactionContext(
-                transaction, session, outbox, step, invocationId, this.observer, this.recovery, this.recordHistory);
+                transaction, session, outbox, step, invocationId, this.observer, this.recovery, this.recordHistory)
+            {
+                BatchDispatch = this.BatchDispatchAvailable,
+            };
 
             result = await work(context, cancellationToken);
             await context.WriteHistoryAsync(cancellationToken);

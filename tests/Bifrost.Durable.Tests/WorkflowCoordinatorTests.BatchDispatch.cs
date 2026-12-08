@@ -1,0 +1,225 @@
+using Microsoft.Extensions.DependencyInjection;
+
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services.Compilation;
+
+namespace Bifrost.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    private static readonly TimeSpan BatchLease = TimeSpan.FromMinutes(1);
+
+    private static Task<Fixture> StartBatchFixtureAsync(AllocationLimits limits, bool batchDispatch = true,
+        Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null, bool eagerAdmission = false) =>
+        Fixture.StartAsync(listen: true, allocationLimits: limits, pending: new(64, 64), externalWork: externalWork, configureProducer: services =>
+            services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = batchDispatch, EnableEagerAdmission = eagerAdmission }));
+
+    private static Task<Fixture> StartPollingFixtureAsync(bool? batchDispatch) =>
+        Fixture.StartAsync(supervisedRunner: new SupervisorRunner(), supervisedLimits: NewSupervisorLimits(),
+            polling: new SupervisorPollingPolicy(TimeSpan.FromMilliseconds(100), maxOwned: 1, scanBatch: 8),
+            configureProducer: batchDispatch is null ? null : services =>
+                services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = batchDispatch }));
+
+    private static HostActivationCheck DispatcherRole() => Fixture.Check(RoleArtifacts.Requirements(Compile().Dispatcher));
+
+    [Test]
+    public async Task BatchGrantLinksEveryVisitWithItsLeaseInOneTransaction()
+    {
+        await using var fixture = await StartBatchFixtureAsync(new(8, 8));
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var started = new List<DispatchIntent>();
+        for (int i = 0; i < 3; i++)
+        {
+            started.Add((await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs))!);
+        }
+
+        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))!;
+
+        await Assert.That(claims.Count).IsEqualTo(3);
+        await Assert.That(claims.Select(claim => claim.Address).ToHashSet().SetEquals(started.Select(intent => intent.Address))).IsTrue();
+        foreach (var claim in claims)
+        {
+            var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!;
+            await Assert.That(visit.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingOutcome);
+            await Assert.That(visit.Visit.WorkId).IsEqualTo(claim.WorkId);
+            await Assert.That(visit.WakeAt).IsNull();
+            await Assert.That(await fixture.ClaimAsync(claim.Address.Tenant, claim.WorkId)).IsNull();
+        }
+
+        var linkCommits = await fixture.ExecuteEffectFixtureSqlAsync(
+            "SELECT count(DISTINCT xmin::text) FROM bifrost_allocation.intent WHERE work_id = ANY($1)",
+            claims.Select(claim => claim.WorkId).ToArray());
+        await Assert.That(linkCommits).IsEqualTo(1L);
+        await Assert.That((await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))!.Count)
+            .IsEqualTo(0);
+
+        var first = claims[0];
+        var result = await fixture.Writer.CompleteAsync(first.Address, first.WorkId, first.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)));
+        await Assert.That(result.Status).IsEqualTo(OutcomeStatus.Applied);
+    }
+
+    [Test]
+    public async Task BatchGrantTakesOnlyTheFreeCapacityAndAnOutcomePulsesInsteadOfRefilling()
+    {
+        await using var fixture = await StartBatchFixtureAsync(new(2, 2));
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var started = new List<DispatchIntent>();
+        for (int i = 0; i < 3; i++)
+        {
+            started.Add((await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs))!);
+        }
+
+        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))!;
+        await Assert.That(claims.Count).IsEqualTo(2);
+        var waiting = started.Single(intent => claims.All(claim => claim.Address != intent.Address));
+
+        var result = await fixture.Writer.CompleteAsync(claims[0].Address, claims[0].WorkId, claims[0].LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)));
+        await Assert.That(result.Status).IsEqualTo(OutcomeStatus.Applied);
+        await Assert.That(await fixture.FindReceiptAsync(waiting)).IsNull();
+
+        var refill = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))!;
+        await Assert.That(refill.Select(claim => claim.Address)).Contains(waiting.Address);
+    }
+
+    [Test]
+    public async Task RejectedBatchRollsBackEveryGrantAndLeavesNoUnlinkedReceipt()
+    {
+        await using var fixture = await StartBatchFixtureAsync(new(4, 4));
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), inputs))!;
+        var second = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs))!;
+
+        var foreign = DispatcherRole() with { ActivationId = "another-activation" };
+        await Assert.That(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [foreign], BatchLease, 4, default)).IsNull();
+        await Assert.That(await fixture.FindReceiptAsync(first)).IsNull();
+        await Assert.That(await fixture.FindReceiptAsync(second)).IsNull();
+
+        fixture.Fault.Cut(ExecutionTransaction.Admit, "workflow-batch-link");
+        await Assert.ThrowsAsync<FixtureFault>(() => fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default));
+        await Assert.That(await fixture.FindReceiptAsync(first)).IsNull();
+        await Assert.That((await fixture.ReadVisitAsync(first.InvocationId))!.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingAdmission);
+
+        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default))!;
+        await Assert.That(claims.Count).IsEqualTo(2);
+    }
+
+    // A per-visit grant can still serve the visit, because its only timer is a capacity retry.
+    [Test]
+    public async Task RecordedVisitInABatchHostWaitsWithOneTimerAtItsAdmissionDeadline()
+    {
+        await using var fixture = await StartBatchFixtureAsync(new(1, 1));
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(deadline)))!;
+
+        var visit = (await fixture.ReadVisitAsync(intent.InvocationId))!;
+        await Assert.That(visit.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingAdmission);
+        await Assert.That(visit.WakeAt).IsEqualTo(intent.AdmissionDeadline);
+        await Assert.That(visit.CapacityRetry).IsTrue();
+        await Assert.That(await fixture.FindReceiptAsync(intent)).IsNull();
+
+        var claim = await fixture.Dispatcher.GrantAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, default);
+        await Assert.That(claim?.Address).IsEqualTo(intent.Address);
+    }
+
+    [Test]
+    public async Task APoolTheBatchCannotServeKeepsThePerVisitPathInABatchHost()
+    {
+        await using var fixture = await StartBatchFixtureAsync(new(1, 1), externalWork: _ => new(TimeSpan.FromMinutes(2)));
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+
+        var visit = (await fixture.ReadVisitAsync(intent.InvocationId))!;
+        await Assert.That(visit.CapacityRetry).IsFalse();
+        await Assert.That(visit.WakeAt).IsNotEqualTo(intent.AdmissionDeadline);
+        await Assert.That(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))
+            .IsNull();
+    }
+
+    [Test]
+    public async Task ABatchHostWithEagerAdmissionRecordsConcurrentVisitsWithoutAGrantInTheirTransaction()
+    {
+        await using var fixture = await StartBatchFixtureAsync(new(4, 4), eagerAdmission: true);
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var started = await Task.WhenAll(Enumerable.Range(0, 16).Select(i => fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs)));
+
+        foreach (var intent in started)
+        {
+            var visit = (await fixture.ReadVisitAsync(intent!.InvocationId))!;
+            await Assert.That(visit.CapacityRetry).IsTrue();
+            await Assert.That(await fixture.FindReceiptAsync(intent)).IsNull();
+        }
+
+        await Assert.That((await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 16, default))!.Count)
+            .IsEqualTo(4);
+    }
+
+    [Test]
+    [Arguments(null, true)]
+    [Arguments(false, false)]
+    [Arguments(true, true)]
+    public async Task BatchDispatchFollowsSupervisorPollingUnlessTheHostSetsIt(bool? configured, bool available)
+    {
+        await using var fixture = await StartPollingFixtureAsync(configured);
+
+        var batch = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
+
+        await Assert.That(batch is not null).IsEqualTo(available);
+    }
+
+    [Test]
+    public async Task AHostThatDoesNotPollKeepsThePerVisitPathByDefault()
+    {
+        await using var fixture = await Fixture.StartAsync(listen: true, allocationLimits: new(4, 4));
+
+        await Assert.That(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default)).IsNull();
+    }
+
+    [Test]
+    public async Task BatchGrantIsUnavailableWhenTheHostTurnsItOff()
+    {
+        await using var fixture = await StartBatchFixtureAsync(new(4, 4), batchDispatch: false);
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+
+        await Assert.That(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default)).IsNull();
+        await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.WakeAt).IsNotEqualTo(intent.AdmissionDeadline);
+    }
+
+    [Test]
+    public async Task AKeyTurnIsRetiredWhenItsLastPendingVisitIsGrantedAndSeededAgainOnTheNextRecord()
+    {
+        await using var fixture = await StartBatchFixtureAsync(new(4, 4));
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), inputs);
+        await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs);
+        const string turns = "SELECT count(*) FROM bifrost_allocation.workflow_key_turn WHERE pool = $1";
+        await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(1L);
+
+        await Assert.That((await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default))!.Count)
+            .IsEqualTo(2);
+        await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(0L);
+
+        await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), inputs);
+        await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(1L);
+    }
+
+    [Test]
+    public async Task APostgresWorkDispatcherRefusesAPoolThatDurableRoutesFeed()
+    {
+        await using var fixture = await StartBatchFixtureAsync(new(4, 4), batchDispatch: false);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(fixture.Database);
+        services.AddSingleton(fixture.Services.GetRequiredService<DurableDispatchRoutes>());
+        services.AddBifrostPostgresWorkDispatcher(fixture.PhysicalPool, new AllocationLimits(4, 4),
+            static (_, _, _) => ValueTask.FromResult(new AllocationOutcome(AllocationOutcomeKind.Succeeded)));
+        await using var provider = services.BuildServiceProvider();
+
+        await Assert.That(() => provider.GetRequiredKeyedService<PostgresWorkDispatcher>(fixture.PhysicalPool))
+            .Throws<InvalidOperationException>();
+    }
+}

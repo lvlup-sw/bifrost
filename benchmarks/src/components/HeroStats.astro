@@ -16,22 +16,22 @@ const engines = [
 
 const results = engines.map((engine) => {
   const metrics = replay.shootoutArms.find((arm) => arm.id === engine.id)?.depths['20000'];
-  if (metrics?.drainPerSec == null || metrics.commitsPerJob == null) {
+  if (metrics?.drainPerSec == null || metrics.walSyncsPerJob == null) {
     throw new Error(`HeroStats: shootout arm '${engine.id}' has no 20,000-job result in migration-replay.json`);
   }
-  return { ...engine, drainPerSec: metrics.drainPerSec, commitsPerJob: metrics.commitsPerJob };
+  return { ...engine, drainPerSec: metrics.drainPerSec, walSyncsPerJob: metrics.walSyncsPerJob };
 });
 const [bifrost, restate, hangfire] = results;
 if (bifrost.drainPerSec <= Math.max(restate.drainPerSec, hangfire.drainPerSec)) {
   throw new Error('HeroStats: the throughput card claims Bifrost leads, but the data disagrees');
 }
-if (bifrost.commitsPerJob >= Math.min(restate.commitsPerJob, hangfire.commitsPerJob)) {
-  throw new Error('HeroStats: the commits card claims Bifrost commits least, but the data disagrees');
+if (bifrost.walSyncsPerJob >= Math.min(restate.walSyncsPerJob, hangfire.walSyncsPerJob)) {
+  throw new Error('HeroStats: the WAL-sync card claims Bifrost syncs least, but the data disagrees');
 }
 
 const whole = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' });
 const multiple = (ratio: number) => `${ratio < 10 ? ratio.toFixed(1) : whole.format(ratio)}×`;
-const commits = (value: number) => (value < 1 ? value.toFixed(3) : value.toFixed(1));
+const syncs = (value: number) => (value < 1 ? value.toFixed(3) : value.toFixed(2));
 
 const cards = [
   {
@@ -42,11 +42,11 @@ const cards = [
     bars: results.map((r) => ({ ...r, amount: r.drainPerSec, shown: whole.format(r.drainPerSec) })),
   },
   {
-    value: multiple(hangfire.commitsPerJob / bifrost.commitsPerJob),
-    claim: 'fewer commits per job than Hangfire',
-    chart: 'Commits per job',
-    max: Math.max(...results.map((r) => r.commitsPerJob)),
-    bars: results.map((r) => ({ ...r, amount: r.commitsPerJob, shown: commits(r.commitsPerJob) })),
+    value: multiple(restate.walSyncsPerJob / bifrost.walSyncsPerJob),
+    claim: 'fewer durable WAL syncs per job than Restate',
+    chart: 'WAL syncs per job',
+    max: Math.max(...results.map((r) => r.walSyncsPerJob)),
+    bars: results.map((r) => ({ ...r, amount: r.walSyncsPerJob, shown: syncs(r.walSyncsPerJob) })),
   },
 ];
 ---
@@ -78,7 +78,7 @@ const cards = [
   }
   <div class="stat-footer">
     <p class="stat-sources">
-      20,000 durable jobs, matched limits, fsync on. <a href="#all-results">All results</a> ·
+      20,000 durable jobs, median of five interleaved rounds, fsync on. <a href="#all-results">All results</a> ·
       <a href="#method">How we measured</a>
     </p>
   </div>

@@ -115,6 +115,18 @@ public sealed partial class PostgresAllocator
         FOR UPDATE
         """;
 
+    // A configured pool only needs to stay configured while a visit is recorded. FOR KEY SHARE does not conflict with
+    // the FOR NO KEY UPDATE a batch grant takes on the pool row, so recording no longer queues behind grants.
+    private const string ShareAndVerifyWorkflowPoolSql = """
+        SELECT workflow_capacity = $2 AND workflow_tenant_capacity = $3
+            AND COALESCE(virtual_policy, '') = $8
+            AND (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($4, $5, $6, $7)
+            AND coalesce(fairness_pending, 0) = $9 AND coalesce(fairness_concurrency, 0) = $10
+        FROM bifrost_allocation.pool
+        WHERE pool = $1
+        FOR KEY SHARE
+        """;
+
     private const string ConfigureWorkflowPoolSql = """
         UPDATE bifrost_allocation.pool
         SET workflow_capacity = $2, workflow_tenant_capacity = $3,
@@ -606,12 +618,12 @@ public sealed partial class PostgresAllocator
 
     internal Task<IntentStatus> RecordWorkflowIntentAsync(
         NpgsqlTransaction transaction, AllocationRequest request, WorkflowPendingLimits pending, int priority,
-        AllocationLimits limits, CancellationToken cancellationToken, bool adoptExisting) =>
-        this.RecordWorkflowIntentCoreAsync(transaction, request, pending, priority, limits, cancellationToken, adoptExisting);
+        AllocationLimits limits, CancellationToken cancellationToken, bool adoptExisting, bool sharePool = false) =>
+        this.RecordWorkflowIntentCoreAsync(transaction, request, pending, priority, limits, cancellationToken, adoptExisting, sharePool);
 
     private async Task<IntentStatus> RecordWorkflowIntentCoreAsync(
         NpgsqlTransaction transaction, AllocationRequest request, WorkflowPendingLimits pending, int priority,
-        AllocationLimits limits, CancellationToken cancellationToken, bool adoptExisting)
+        AllocationLimits limits, CancellationToken cancellationToken, bool adoptExisting, bool sharePool = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.PerTenant);
@@ -649,26 +661,14 @@ public sealed partial class PostgresAllocator
         bool explicitSizing = topology?.ExplicitSizing ?? false;
         int stripeCount = topology?.StripeCount ?? 0;
         string orderingIdentity = limits.OrderingIdentity;
-        bool poolRowExists = false;
-        bool alreadyConfigured = false;
-        await using (var lockVerify = Command(transaction, LockAndVerifyWorkflowPoolSql))
+        var (poolRowExists, alreadyConfigured) = await VerifyWorkflowPoolAsync(
+            transaction, sharePool ? ShareAndVerifyWorkflowPoolSql : LockAndVerifyWorkflowPoolSql, request.Pool, pending,
+            relaxedVersion, sizingInput, explicitSizing, stripeCount, orderingIdentity, fairness, cancellationToken);
+        if (sharePool && !alreadyConfigured)
         {
-            AddTextParam(lockVerify, request.Pool);
-            AddIntParam(lockVerify, pending.Pool);
-            AddIntParam(lockVerify, pending.PerTenant);
-            AddIntParam(lockVerify, relaxedVersion);
-            AddIntParam(lockVerify, sizingInput);
-            AddBoolParam(lockVerify, explicitSizing);
-            AddIntParam(lockVerify, stripeCount);
-            AddTextParam(lockVerify, orderingIdentity);
-            AddIntParam(lockVerify, fairness?.Pending ?? 0);
-            AddIntParam(lockVerify, fairness?.Concurrency ?? 0);
-            await using var reader = await lockVerify.ExecuteReaderAsync(cancellationToken);
-            if (await reader.ReadAsync(cancellationToken))
-            {
-                poolRowExists = true;
-                alreadyConfigured = !await reader.IsDBNullAsync(0, cancellationToken) && reader.GetBoolean(0);
-            }
+            (poolRowExists, alreadyConfigured) = await VerifyWorkflowPoolAsync(
+                transaction, LockAndVerifyWorkflowPoolSql, request.Pool, pending,
+                relaxedVersion, sizingInput, explicitSizing, stripeCount, orderingIdentity, fairness, cancellationToken);
         }
 
         if (!alreadyConfigured)
@@ -741,6 +741,30 @@ public sealed partial class PostgresAllocator
         await this.ObserveWriteAsync(ExecutionTransaction.Request, request.InvocationId,
             "pending-reservation", cancellationToken);
         return recorded;
+    }
+
+    private static async Task<(bool Exists, bool Configured)> VerifyWorkflowPoolAsync(
+        NpgsqlTransaction transaction, string sql, string pool, WorkflowPendingLimits pending, int relaxedVersion, int sizingInput,
+        bool explicitSizing, int stripeCount, string orderingIdentity, DurableFairnessLimits? fairness, CancellationToken cancellationToken)
+    {
+        await using var lockVerify = Command(transaction, sql);
+        AddTextParam(lockVerify, pool);
+        AddIntParam(lockVerify, pending.Pool);
+        AddIntParam(lockVerify, pending.PerTenant);
+        AddIntParam(lockVerify, relaxedVersion);
+        AddIntParam(lockVerify, sizingInput);
+        AddBoolParam(lockVerify, explicitSizing);
+        AddIntParam(lockVerify, stripeCount);
+        AddTextParam(lockVerify, orderingIdentity);
+        AddIntParam(lockVerify, fairness?.Pending ?? 0);
+        AddIntParam(lockVerify, fairness?.Concurrency ?? 0);
+        await using var reader = await lockVerify.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return (false, false);
+        }
+
+        return (true, !await reader.IsDBNullAsync(0, cancellationToken) && reader.GetBoolean(0));
     }
 
     private static async Task<bool> PrecheckPoolFullAsync(

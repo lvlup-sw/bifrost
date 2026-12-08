@@ -467,6 +467,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public AsyncServiceScope OpenEffectScope() => host.Services.CreateAsyncScope();
 
+        public string PhysicalPool => pool;
+
         public IRemoteJobWorkHistory WorkHistory => scope.ServiceProvider.GetRequiredService<IRemoteJobWorkHistory>();
 
         public IRemoteJobAdmission Remote => scope.ServiceProvider.GetRequiredService<IRemoteJobAdmission>();
@@ -686,7 +688,8 @@ public sealed partial class WorkflowCoordinatorTests
             Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null,
             Action<WolverineOptions>? configureHost = null, Action<StoreOptions>? configureDocuments = null, string? connectionString = null,
             string? coordinatorArtifact = null, WorkflowActivation? retained = null,
-            Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null)
+            Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null,
+            bool productionFastPath = false)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -704,7 +707,11 @@ public sealed partial class WorkflowCoordinatorTests
             var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
                 configureProducer?.Invoke(options.Services);
-                options.Services.AddSingleton(transactionObserver ?? fault);
+                if (!productionFastPath)
+                {
+                    options.Services.AddSingleton(transactionObserver ?? fault);
+                }
+
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 if (!exactEvidence)
                 {

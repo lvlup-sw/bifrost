@@ -6,17 +6,24 @@
 // of the .NET 10 worker host the other PostgreSQL arms use. Each cell:
 //
 //  1. creates a fresh database,
-//  2. launches DBOS (migrations, queue registration) and drains a 200-workflow
-//     warmup through the same queue configuration, then shuts DBOS down,
-//  3. preloads N ENQUEUED workflows through the official DBOS client,
-//  4. runs VACUUM ANALYZE, resets pg_stat_statements, reads counters,
-//  5. starts the clock, launches a fresh DBOS executor, and stops the clock once
-//     every preloaded workflow is durably SUCCESS in dbos.workflow_status,
+//  2. launches one DBOS executor (migrations, queue registration) and drains a
+//     200-workflow warmup through the same queue configuration,
+//  3. preloads N ENQUEUED workflows through the official DBOS client onto a
+//     parked queue no executor polls,
+//  4. runs VACUUM ANALYZE, forces a CHECKPOINT, resets pg_stat_statements and
+//     reads counters,
+//  5. moves the backlog onto the bench queue in one committed UPDATE, starting
+//     the clock at that commit, and stops it once every workflow is durably
+//     SUCCESS in dbos.workflow_status,
 //  6. shuts DBOS down and reads counters again.
+//
+// The executor is running and warm when the clock starts, the same contract the
+// Bifrost hosted, TickerQ and Hangfire arms use. Its pgx pool is sized to 128
+// connections, the pool the .NET arms get (the SDK default is 20).
 //
 // Usage:
 //
-//	dbosbench <postgres-base-url> <modes|all> <depths> [out.csv] [repeats]
+//	dbosbench <postgres-base-url> <modes|all> <depths> [out.csv]
 //
 // where postgres-base-url is postgres://user:password@host:port (no database).
 package main
@@ -45,6 +52,7 @@ const (
 	commentPrefix = "/* " + harnessTag + " */ "
 	appName       = "dbos-bench"
 	queueName     = "bench"
+	parkedQueue   = "parked"
 	workflowName  = "noop"
 	warmupJobs    = 200
 	keyCount      = 8
@@ -52,11 +60,13 @@ const (
 )
 
 // allModes lists the arms in output order.
-var allModes = []string{"dbos-default", "dbos-keyed", "dbos-keyed-poll10", "dbos-keyed-local"}
+var allModes = []string{"dbos-default", "dbos-local-w4", "dbos-local-w32", "dbos-keyed-local", "dbos-keyed-poll10", "dbos-keyed"}
 
 // queueOptions maps a mode to its DBOS queue configuration.
 //
 //   - dbos-default: RegisterQueue with no options (unbounded dequeue, 1 s base polling).
+//   - dbos-local-w4, dbos-local-w32: per-executor WithWorkerConcurrency(4 / 32), 10 ms
+//     polling, for the matched in-flight comparison.
 //   - dbos-keyed: 8 partition keys, WithGlobalConcurrency(128) + WithPartitionConcurrency(32),
 //     enforced in PostgreSQL across executors (the guarantee Bifrost Keyed* gives),
 //     with the default 1 s base polling interval.
@@ -68,6 +78,10 @@ func queueOptions(mode string) ([]dbos.QueueOption, bool) {
 	switch mode {
 	case "dbos-default":
 		return nil, false
+	case "dbos-local-w4":
+		return []dbos.QueueOption{dbos.WithWorkerConcurrency(4), dbos.WithQueueBasePollingInterval(10 * time.Millisecond)}, false
+	case "dbos-local-w32":
+		return []dbos.QueueOption{dbos.WithWorkerConcurrency(32), dbos.WithQueueBasePollingInterval(10 * time.Millisecond)}, false
 	case "dbos-keyed":
 		return []dbos.QueueOption{dbos.WithGlobalConcurrency(128), dbos.WithPartitionConcurrency(32)}, true
 	case "dbos-keyed-poll10":
@@ -110,14 +124,10 @@ func main() {
 		return
 	}
 	if len(os.Args) < 4 {
-		fmt.Fprintln(os.Stderr, "usage: dbosbench <postgres-base-url> <modes|all> <depths> [out.csv] [repeats]")
+		fmt.Fprintln(os.Stderr, "usage: dbosbench <postgres-base-url> <modes|all> <depths> [out.csv]")
 		os.Exit(2)
 	}
-	repeats := 1
-	if r := optionalArg(5); r != "" {
-		repeats = max(1, mustAtoi(r))
-	}
-	if err := runSuite(os.Args[1], os.Args[2], os.Args[3], optionalArg(4), repeats); err != nil {
+	if err := runSuite(os.Args[1], os.Args[2], os.Args[3], optionalArg(4)); err != nil {
 		fmt.Fprintln(os.Stderr, "dbosbench failed:", err)
 		os.Exit(1)
 	}
@@ -138,7 +148,7 @@ func mustAtoi(s string) int {
 	return n
 }
 
-func runSuite(baseURL, modeFilter, depthsCSV, outPath string, repeats int) error {
+func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 	var modes []string
 	for _, m := range allModes {
 		if strings.EqualFold(modeFilter, "all") || containsFold(strings.Split(modeFilter, ","), m) {
@@ -161,7 +171,7 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string, repeats int) error
 		defer f.Close()
 		out = io.MultiWriter(os.Stdout, f)
 	}
-	fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,run")
+	fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job")
 
 	self, err := os.Executable()
 	if err != nil {
@@ -170,28 +180,26 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string, repeats int) error
 	seq := 0
 	for _, mode := range modes {
 		for _, jobs := range depths {
-			for run := 1; run <= repeats; run++ {
-				seq++
-				dbName := fmt.Sprintf("dbb_%s_%d_%d", strings.ReplaceAll(mode, "-", "_"), jobs, seq)
-				if err := recreateDatabase(baseURL, dbName); err != nil {
-					return err
-				}
-				cmd := exec.Command(self, "--child", baseURL, dbName, mode, strconv.Itoa(jobs))
-				cmd.Stderr = os.Stderr
-				stdout, err := cmd.Output()
-				dropErr := dropDatabase(baseURL, dbName)
-				if err != nil {
-					return fmt.Errorf("cell %s/%d: %w\n%s", mode, jobs, err, stdout)
-				}
-				if dropErr != nil {
-					return dropErr
-				}
-				row, err := taggedLine(string(stdout), "ROW:")
-				if err != nil {
-					return err
-				}
-				fmt.Fprintf(out, "%s,%d\n", row, run)
+			seq++
+			dbName := fmt.Sprintf("dbb_%s_%d_%d", strings.ReplaceAll(mode, "-", "_"), jobs, seq)
+			if err := recreateDatabase(baseURL, dbName); err != nil {
+				return err
 			}
+			cmd := exec.Command(self, "--child", baseURL, dbName, mode, strconv.Itoa(jobs))
+			cmd.Stderr = os.Stderr
+			stdout, err := cmd.Output()
+			dropErr := dropDatabase(baseURL, dbName)
+			if err != nil {
+				return fmt.Errorf("cell %s/%d: %w\n%s", mode, jobs, err, stdout)
+			}
+			if dropErr != nil {
+				return dropErr
+			}
+			row, err := taggedLine(string(stdout), "ROW:")
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(out, row)
 		}
 	}
 	return nil
@@ -220,6 +228,9 @@ func taggedLine(output, prefix string) (string, error) {
 func dbURL(baseURL, dbName, application string) string {
 	return fmt.Sprintf("%s/%s?application_name=%s", strings.TrimRight(baseURL, "/"), dbName, application)
 }
+
+// workerPoolConns matches the Maximum Pool Size the .NET arms' worker connections use.
+const workerPoolConns = 128
 
 func newDBOS(ctx context.Context, url, mode string) (dbos.Context, dbos.Queue, error) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
@@ -255,27 +266,26 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	}
 	defer harness.Close(ctx)
 
-	// Warmup: migrations, queue registration, application version, plan caches.
-	warm, _, err := newDBOS(ctx, workerURL, mode)
+	// One executor for the whole cell: migrations, queue registration, application
+	// version, plan caches and the warm pool all carry into the measured drain.
+	worker, _, err := newDBOS(ctx, fmt.Sprintf("%s&pool_max_conns=%d", workerURL, workerPoolConns), mode)
 	if err != nil {
 		return err
 	}
 	clockStart = time.Now()
-	if err := dbos.Launch(warm); err != nil {
-		return fmt.Errorf("warmup launch: %w", err)
+	if err := dbos.Launch(worker); err != nil {
+		return fmt.Errorf("launch: %w", err)
 	}
-	if err := preload(ctx, workerURL, "warm", warmupJobs, keyed); err != nil {
+	if err := preload(ctx, workerURL, "warm", queueName, warmupJobs, keyed); err != nil {
 		return fmt.Errorf("warmup preload: %w", err)
 	}
 	if err := waitSucceeded(ctx, harness, "warm-%", warmupJobs, 2*time.Minute); err != nil {
 		return fmt.Errorf("warmup drain: %w", err)
 	}
-	if err := dbos.Shutdown(warm, 10*time.Second); err != nil {
-		return fmt.Errorf("warmup shutdown: %w", err)
-	}
 
-	// Preload the measured backlog through the official client (outside the window).
-	if err := preload(ctx, workerURL, "job", jobs, keyed); err != nil {
+	// Preload the measured backlog through the official client onto a queue no
+	// executor polls (outside the window).
+	if err := preload(ctx, workerURL, "job", parkedQueue, jobs, keyed); err != nil {
 		return fmt.Errorf("preload: %w", err)
 	}
 	if n, err := countStatus(ctx, harness, "job-%", "ENQUEUED"); err != nil || n != int64(jobs) {
@@ -284,17 +294,16 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	if _, err := harness.Exec(ctx, commentPrefix+"VACUUM ANALYZE"); err != nil {
 		return err
 	}
-
-	worker, _, err := newDBOS(ctx, workerURL, mode)
-	if err != nil {
-		return err
-	}
+	time.Sleep(1200 * time.Millisecond)
 
 	monitor, err := pgx.Connect(ctx, monitorURL)
 	if err != nil {
 		return err
 	}
 	defer monitor.Close(ctx)
+	if _, err := monitor.Exec(ctx, "CHECKPOINT"); err != nil {
+		return err
+	}
 	if _, err := monitor.Exec(ctx, "SELECT pg_stat_statements_reset()"); err != nil {
 		return err
 	}
@@ -305,9 +314,17 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 
 	handled.Store(0)
 	lastHandleNs.Store(0)
+	tx, err := harness.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, commentPrefix+"UPDATE dbos.workflow_status SET queue_name = $1 WHERE queue_name = $2", queueName, parkedQueue); err != nil {
+		_ = tx.Rollback(ctx)
+		return err
+	}
 	clockStart = time.Now()
-	if err := dbos.Launch(worker); err != nil {
-		return fmt.Errorf("launch: %w", err)
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	// Wait in-process until every workflow body ran, then confirm durable SUCCESS
 	// rows with a 5 ms poll (the harness polls only the tail of the drain, so its
@@ -353,18 +370,19 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	if eventSpan > 0 {
 		eventRate = n / eventSpan
 	}
-	fmt.Printf("ROW:%s,DBOS-Go-1.10.0,%d,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f,%.4f,%.3f,%.1f,%.3f\n",
+	fmt.Printf("ROW:%s,DBOS-Go-1.10.0,%d,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f,%.4f,%.3f,%.1f,%.3f,%.4f\n",
 		mode, jobs, drain, drainRate, handler, handlerRate, eventSpan, eventRate,
 		float64(max64(0, after.commits-before.commits))/n,
 		float64(max64(0, after.statements-before.statements))/n,
 		float64(max64(0, after.walBytes-before.walBytes))/n,
-		maxf(0, after.dbMs-before.dbMs)/n)
+		maxf(0, after.dbMs-before.dbMs)/n,
+		float64(max64(0, after.walSyncs-before.walSyncs))/n)
 	return nil
 }
 
 // preload enqueues count workflows with IDs "<prefix>-<i>" through the DBOS client,
 // using 16 concurrent enqueuers. Keyed modes spread work over partition keys k0..k7.
-func preload(ctx context.Context, url, prefix string, count int, keyed bool) error {
+func preload(ctx context.Context, url, prefix, queue string, count int, keyed bool) error {
 	client, err := dbos.NewClient(ctx, dbos.ClientConfig{
 		DatabaseURL: url,
 		AppName:     appName,
@@ -394,7 +412,7 @@ func preload(ctx context.Context, url, prefix string, count int, keyed bool) err
 				if keyed {
 					opts = append(opts, dbos.WithEnqueueQueuePartitionKey(fmt.Sprintf("k%d", i%keyCount)))
 				}
-				if _, err := dbos.Enqueue[int](client, queueName, workflowName, i, opts...); err != nil {
+				if _, err := dbos.Enqueue[int](client, queue, workflowName, i, opts...); err != nil {
 					errs <- err
 					return
 				}
@@ -443,6 +461,7 @@ type counters struct {
 	walBytes   int64
 	dbMs       float64
 	commits    int64
+	walSyncs   int64
 }
 
 func readCounters(ctx context.Context, monitor *pgx.Conn, dbName string) (counters, error) {
@@ -458,8 +477,9 @@ func readCounters(ctx context.Context, monitor *pgx.Conn, dbName string) (counte
 		     WHERE d.datname = $1 AND s.query NOT LIKE '%`+harnessTag+`%'),
 		    (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
 		     WHERE d.datname = $1 AND s.query NOT LIKE '%`+harnessTag+`%'),
-		    (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = $1)`, dbName).
-		Scan(&c.statements, &c.walBytes, &c.dbMs, &c.commits)
+		    (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = $1),
+		    (SELECT wal_sync::bigint FROM pg_stat_wal)`, dbName).
+		Scan(&c.statements, &c.walBytes, &c.dbMs, &c.commits, &c.walSyncs)
 	return c, err
 }
 
@@ -510,7 +530,7 @@ func maxf(a, b float64) float64 {
 }
 
 func init() {
-	// Match the .NET worker hosts (DOTNET_PROCESSOR_COUNT=4).
+	// compare.py sets GOMAXPROCS to the worker cpuset size, as it sets DOTNET_PROCESSOR_COUNT.
 	if os.Getenv("GOMAXPROCS") == "" {
 		runtime.GOMAXPROCS(4)
 	}

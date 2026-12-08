@@ -25,53 +25,79 @@ internal static class RestateBenchRunner
     public static string[] AllModes =>
     [
         "restate-strict4",
+        "restate-w32",
         "restate-w128",
         "restate-default",
+        "restate-default-p4",
         "restate-keyed-rules",
         "restate-virtual-object",
         "restate-live-send",
+        "restate-go-default",
+        "restate-go-default-p4",
     ];
 
-    /// <remarks>The container binds IPv4 explicitly: the image's default "[::]" listeners fail on hosts without IPv6.</remarks>
+    /// <summary>Partition count for the tuned arm, which matches the store's two vCPUs better than the 24-partition default.</summary>
+    private const int TunedPartitions = 4;
+
+    /// <summary>Server environment shared by every arm; the tuned arm adds <see cref="ServerEnvironment"/>'s partition override.</summary>
+    /// <remarks>
+    /// The rule-book poll is the one non-default setting. On a single node the scoped arms release their backlog by
+    /// replacing a concurrency-1 hold rule, and the server picks the new rule up on this poll (default 30 s).
+    /// </remarks>
+    public static IReadOnlyList<string> ServerEnvironment(string mode)
+    {
+        var env = new List<string>
+        {
+            "RESTATE_WORKER__RULE_BOOK_POLL_INTERVAL=5ms",
+            "RESTATE_BIND_ADDRESS=0.0.0.0:5122",
+            "RESTATE_INGRESS__BIND_ADDRESS=0.0.0.0:8080",
+            "RESTATE_ADMIN__BIND_ADDRESS=0.0.0.0:9070",
+            "RESTATE_ADMIN__QUERY_ENGINE__PGSQL_BIND_ADDRESS=0.0.0.0:9071",
+        };
+        if (mode.EndsWith("-p4", StringComparison.Ordinal))
+        {
+            env.Add(string.Create(CultureInfo.InvariantCulture, $"RESTATE_DEFAULT_NUM_PARTITIONS={TunedPartitions}"));
+        }
+
+        return env;
+    }
+
+    /// <remarks>
+    /// The container binds IPv4 explicitly: the image's default "[::]" listeners fail on hosts without IPv6. Its data
+    /// directory is a fresh volume, as PostgreSQL's is, so both stores fsync to the same kind of storage rather than
+    /// Restate writing through the container's overlay filesystem.
+    /// </remarks>
     public static async Task<string> RunCellInFreshContainerAsync(
         string containerEngine,
         string restateImage,
         string mode,
-        int jobs)
+        int jobs,
+        string storeCpuset)
     {
         string containerName = string.Create(
             CultureInfo.InvariantCulture,
             $"agy-restate-{mode.Replace("restate-", string.Empty, StringComparison.Ordinal)}-{jobs}-{Environment.ProcessId}");
 
-        string cid = await ExecCaptureAsync(
-            containerEngine,
-            [
-                "run",
-                "-d",
-                "--name",
-                containerName,
-                "--cpus=2",
-                "--memory=4g",
-                "--add-host=host.containers.internal:host-gateway",
-                "-e",
-                "RESTATE_WORKER__RULE_BOOK_POLL_INTERVAL=5ms",
-                "-e",
-                "RESTATE_BIND_ADDRESS=0.0.0.0:5122",
-                "-e",
-                "RESTATE_INGRESS__BIND_ADDRESS=0.0.0.0:8080",
-                "-e",
-                "RESTATE_ADMIN__BIND_ADDRESS=0.0.0.0:9070",
-                "-e",
-                "RESTATE_ADMIN__QUERY_ENGINE__PGSQL_BIND_ADDRESS=0.0.0.0:9071",
-                "-p",
-                "127.0.0.1::8080",
-                "-p",
-                "127.0.0.1::9070",
-                "-p",
-                "127.0.0.1::5122",
-                restateImage,
-            ],
-            TimeSpan.FromMinutes(2));
+        var runArgs = new List<string>
+        {
+            "run",
+            "-d",
+            "--name",
+            containerName,
+            string.IsNullOrEmpty(storeCpuset) ? "--cpus=2" : $"--cpuset-cpus={storeCpuset}",
+            "--memory=4g",
+            "--mount",
+            "type=volume,dst=/restate-data",
+            "--add-host=host.containers.internal:host-gateway",
+        };
+        foreach (string variable in ServerEnvironment(mode))
+        {
+            runArgs.Add("-e");
+            runArgs.Add(variable);
+        }
+
+        runArgs.AddRange(["-p", "127.0.0.1::8080", "-p", "127.0.0.1::9070", "-p", "127.0.0.1::5122", restateImage]);
+        string cid = await ExecCaptureAsync(containerEngine, [.. runArgs], TimeSpan.FromMinutes(2));
         cid = cid.Trim();
 
         try
@@ -93,44 +119,54 @@ internal static class RestateBenchRunner
 
             await WaitClusterReadyAsync(http, adminPort, TimeSpan.FromSeconds(30));
 
-            var builder = WebApplication.CreateSlimBuilder();
-            builder.Logging.ClearProviders();
-            builder.WebHost.ConfigureKestrel(kestrel =>
-            {
-                kestrel.Limits.Http2.MaxStreamsPerConnection = 1024;
-                kestrel.Listen(IPAddress.Any, 0, listen => listen.Protocols = HttpProtocols.Http2);
-            });
-            builder.Services.AddRestate(opts =>
-            {
-                opts.AddService<DispatchBenchService>();
-                opts.AddVirtualObject<DispatchBenchObject>();
-            });
+            bool official = mode.StartsWith("restate-go-", StringComparison.Ordinal);
+            await using RestateGoEndpoint? goEndpoint = official ? await RestateGoEndpoint.StartAsync() : null;
+            IRestateGates gates = goEndpoint is null ? InProcessRestateGates.Instance : goEndpoint;
 
-            await using var app = builder.Build();
-            app.MapRestate();
-            await app.StartAsync();
+            WebApplication? app = null;
+            if (!official)
+            {
+                var builder = WebApplication.CreateSlimBuilder();
+                builder.Logging.ClearProviders();
+                builder.WebHost.ConfigureKestrel(kestrel =>
+                {
+                    kestrel.Limits.Http2.MaxStreamsPerConnection = 1024;
+                    kestrel.Listen(IPAddress.Any, 0, listen => listen.Protocols = HttpProtocols.Http2);
+                });
+                builder.Services.AddRestate(opts =>
+                {
+                    opts.AddService<DispatchBenchService>();
+                    opts.AddVirtualObject<DispatchBenchObject>();
+                });
+
+                app = builder.Build();
+                app.MapRestate();
+                await app.StartAsync();
+            }
+
             try
             {
-                int kestrelPort = GetBoundPort(app);
-                await RegisterDeploymentAsync(http, adminPort, kestrelPort);
+                int endpointPort = goEndpoint?.ServicePort ?? GetBoundPort(app!);
+                await RegisterDeploymentAsync(http, adminPort, endpointPort);
 
                 bool isVirtualObject = mode == "restate-virtual-object";
                 bool isLiveSend = mode == "restate-live-send";
                 bool isKeyedRules = mode == "restate-keyed-rules";
 
-                await WarmupAsync(http, ingressPort, adminPort, isVirtualObject, 200);
+                await WarmupAsync(gates, http, ingressPort, adminPort, isVirtualObject, 200);
 
                 if (isLiveSend)
                 {
-                    return await RunLiveSendAsync(containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
+                    return await RunLiveSendAsync(gates, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
                 }
 
                 if (isVirtualObject)
                 {
-                    return await RunVirtualObjectDrainAsync(containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
+                    return await RunVirtualObjectDrainAsync(gates, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
                 }
 
                 return await RunScopedServiceDrainAsync(
+                    gates,
                     containerEngine,
                     cid,
                     http,
@@ -143,14 +179,18 @@ internal static class RestateBenchRunner
             }
             finally
             {
-                await app.StopAsync();
+                if (app is not null)
+                {
+                    await app.StopAsync();
+                    await app.DisposeAsync();
+                }
             }
         }
         finally
         {
             try
             {
-                await ExecCaptureAsync(containerEngine, ["rm", "-f", cid], TimeSpan.FromSeconds(30));
+                await ExecCaptureAsync(containerEngine, ["rm", "-f", "-v", cid], TimeSpan.FromSeconds(30));
             }
             catch
             {
@@ -159,6 +199,7 @@ internal static class RestateBenchRunner
     }
 
     private static async Task<string> RunScopedServiceDrainAsync(
+        IRestateGates gates,
         string containerEngine,
         string cid,
         HttpClient http,
@@ -187,7 +228,8 @@ internal static class RestateBenchRunner
         await Task.Delay(80);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(8));
-        RestateGates.Reset(expectedJobs: jobs, expectedHolds: 1);
+        long sinceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1;
+        await gates.ResetAsync(expectedJobs: jobs, expectedHolds: 1);
 
         await SendAsync(
             http,
@@ -195,7 +237,7 @@ internal static class RestateBenchRunner
             "0",
             keyedRules ? "hold" : null,
             cts.Token);
-        await RestateGates.WaitHoldsEnteredAsync(cts.Token);
+        await gates.WaitHoldsEnteredAsync(cts.Token);
 
         await SendBatchAsync(
             http,
@@ -210,34 +252,37 @@ internal static class RestateBenchRunner
         string targetRuleJson = mode switch
         {
             "restate-strict4" => """[{"pattern":"bench","limits":{"concurrency":4}}]""",
+            "restate-w32" => """[{"pattern":"bench","limits":{"concurrency":32}}]""",
             "restate-w128" => """[{"pattern":"bench","limits":{"concurrency":128}}]""",
             "restate-keyed-rules" => """[{"pattern":"bench","limits":{"concurrency":128}},{"pattern":"bench/*","limits":{"concurrency":32}}]""",
-            "restate-default" => """[{"pattern":"bench","disabled":true,"limits":{"concurrency":null}}]""",
+            "restate-default" or "restate-default-p4" or "restate-go-default" or "restate-go-default-p4" => """[{"pattern":"bench","disabled":true,"limits":{"concurrency":null}}]""",
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),
         };
 
         long startTick = Stopwatch.GetTimestamp();
         Task ruleTask = PutRulesAsync(http, adminPort, targetRuleJson);
-        RestateGates.ReleaseHolds();
+        await gates.ReleaseHoldsAsync();
         await ruleTask;
 
-        await RestateGates.WaitJobsCompletedAsync(cts.Token);
+        await gates.WaitJobsCompletedAsync(cts.Token);
         double eventSpan = await WaitDurableCompletedAsync(
             http,
             adminPort,
             "DispatchBenchService",
             "Run",
-            expectedCompleted: jobs + 200,
-            cts.Token);
+            expectedCompleted: jobs,
+            cts.Token,
+            sinceMs);
         double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
-        double handlerSeconds = RestateGates.HandlerSecondsFrom(startTick, drainSeconds);
-        double firstToLastHandler = RestateGates.FirstToLastHandlerSeconds(eventSpan > 0 ? eventSpan : handlerSeconds);
+        var (handlerSeconds, handlerSpan) = await gates.ReadHandlerSpanAsync(startTick, drainSeconds);
+        double firstToLastHandler = eventSpan > 0 ? eventSpan : handlerSpan;
 
         var after = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
         return FormatCsvRow(mode, jobs, drainSeconds, handlerSeconds, firstToLastHandler, before, after);
     }
 
     private static async Task<string> RunVirtualObjectDrainAsync(
+        IRestateGates gates,
         string containerEngine,
         string cid,
         HttpClient http,
@@ -248,7 +293,8 @@ internal static class RestateBenchRunner
         int jobs)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(8));
-        RestateGates.Reset(expectedJobs: jobs, expectedHolds: 8);
+        long sinceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1;
+        await gates.ResetAsync(expectedJobs: jobs, expectedHolds: 8);
 
         for (int k = 0; k < 8; k++)
         {
@@ -260,7 +306,7 @@ internal static class RestateBenchRunner
                 cts.Token);
         }
 
-        await RestateGates.WaitHoldsEnteredAsync(cts.Token);
+        await gates.WaitHoldsEnteredAsync(cts.Token);
 
         await SendBatchAsync(
             http,
@@ -271,25 +317,27 @@ internal static class RestateBenchRunner
         var before = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
 
         long startTick = Stopwatch.GetTimestamp();
-        RestateGates.ReleaseHolds();
+        await gates.ReleaseHoldsAsync();
 
-        await RestateGates.WaitJobsCompletedAsync(cts.Token);
+        await gates.WaitJobsCompletedAsync(cts.Token);
         double eventSpan = await WaitDurableCompletedAsync(
             http,
             adminPort,
             "DispatchBenchObject",
             "Run",
-            expectedCompleted: jobs + 200,
-            cts.Token);
+            expectedCompleted: jobs,
+            cts.Token,
+            sinceMs);
         double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
-        double handlerSeconds = RestateGates.HandlerSecondsFrom(startTick, drainSeconds);
-        double firstToLastHandler = RestateGates.FirstToLastHandlerSeconds(eventSpan > 0 ? eventSpan : handlerSeconds);
+        var (handlerSeconds, handlerSpan) = await gates.ReadHandlerSpanAsync(startTick, drainSeconds);
+        double firstToLastHandler = eventSpan > 0 ? eventSpan : handlerSpan;
 
         var after = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
         return FormatCsvRow(mode, jobs, drainSeconds, handlerSeconds, firstToLastHandler, before, after);
     }
 
     private static async Task<string> RunLiveSendAsync(
+        IRestateGates gates,
         string containerEngine,
         string cid,
         HttpClient http,
@@ -300,7 +348,8 @@ internal static class RestateBenchRunner
         int jobs)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(8));
-        RestateGates.Reset(expectedJobs: jobs, expectedHolds: 0);
+        long sinceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1;
+        await gates.ResetAsync(expectedJobs: jobs, expectedHolds: 0);
 
         var before = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
         long startTick = Stopwatch.GetTimestamp();
@@ -311,17 +360,18 @@ internal static class RestateBenchRunner
             _ => ($"http://127.0.0.1:{ingressPort}/restate/send/DispatchBenchService/Run", null),
             cts.Token);
 
-        await RestateGates.WaitJobsCompletedAsync(cts.Token);
+        await gates.WaitJobsCompletedAsync(cts.Token);
         double eventSpan = await WaitDurableCompletedAsync(
             http,
             adminPort,
             "DispatchBenchService",
             "Run",
-            expectedCompleted: jobs + 200,
-            cts.Token);
+            expectedCompleted: jobs,
+            cts.Token,
+            sinceMs);
         double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
-        double handlerSeconds = RestateGates.HandlerSecondsFrom(startTick, drainSeconds);
-        double firstToLastHandler = RestateGates.FirstToLastHandlerSeconds(eventSpan > 0 ? eventSpan : handlerSeconds);
+        var (handlerSeconds, handlerSpan) = await gates.ReadHandlerSpanAsync(startTick, drainSeconds);
+        double firstToLastHandler = eventSpan > 0 ? eventSpan : handlerSpan;
 
         var after = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
         return FormatCsvRow(mode, jobs, drainSeconds, handlerSeconds, firstToLastHandler, before, after);
@@ -347,13 +397,13 @@ internal static class RestateBenchRunner
 
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{mode},Restate-1.8.1,{jobs},{drainSeconds:F4},{drainRate:F1},{handlerSeconds:F4},{handlerRate:F1},{eventSeconds:F4},{eventRate:F1},{(double)syncs / jobs:F4},{(double)records / jobs:F3},{(double)walBytes / jobs:F1},{cpuMs / jobs:F3}");
+            $"{mode},Restate-1.8.1,{jobs},{drainSeconds:F4},{drainRate:F1},{handlerSeconds:F4},{handlerRate:F1},{eventSeconds:F4},{eventRate:F1},,{(double)records / jobs:F3},{(double)walBytes / jobs:F1},{cpuMs / jobs:F3},{(double)syncs / jobs:F4}");
     }
 
-    private static async Task WarmupAsync(HttpClient http, int ingressPort, int adminPort, bool isVirtualObject, int warmJobs)
+    private static async Task WarmupAsync(IRestateGates gates, HttpClient http, int ingressPort, int adminPort, bool isVirtualObject, int warmJobs)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        RestateGates.Reset(expectedJobs: warmJobs, expectedHolds: 0);
+        await gates.ResetAsync(expectedJobs: warmJobs, expectedHolds: 0);
         string serviceName = isVirtualObject ? "DispatchBenchObject" : "DispatchBenchService";
 
         await SendBatchAsync(
@@ -364,7 +414,7 @@ internal static class RestateBenchRunner
                 : ($"http://127.0.0.1:{ingressPort}/restate/scope/warm/send/DispatchBenchService/Run", null),
             cts.Token);
 
-        await RestateGates.WaitJobsCompletedAsync(cts.Token);
+        await gates.WaitJobsCompletedAsync(cts.Token);
         await WaitDurableCompletedAsync(http, adminPort, serviceName, "Run", warmJobs, cts.Token);
     }
 
@@ -489,9 +539,10 @@ internal static class RestateBenchRunner
         string serviceName,
         string handlerName,
         int expectedCompleted,
-        CancellationToken ct)
+        CancellationToken ct,
+        long sinceMs = 0)
     {
-        string sql = $"SELECT count(1) AS done, count(1) FILTER (WHERE status = 'failed') AS failed FROM sys_invocation WHERE target_service_name = '{serviceName}' AND target_handler_name = '{handlerName}' AND status IN ('completed', 'failed')";
+        string sql = $"SELECT count(1) AS done, count(1) FILTER (WHERE status = 'failed') AS failed, CAST(max(completed_at) AS BIGINT) - CAST(min(completed_at) AS BIGINT) AS span_ms FROM sys_invocation WHERE target_service_name = '{serviceName}' AND target_handler_name = '{handlerName}' AND status IN ('completed', 'failed') AND CAST(created_at AS BIGINT) >= {sinceMs}";
         string payload = JsonSerializer.Serialize(new { query = sql });
 
         while (true)
@@ -519,7 +570,9 @@ internal static class RestateBenchRunner
 
                     if (done >= expectedCompleted)
                     {
-                        return 0.0;
+                        return row.TryGetProperty("span_ms", out var span) && span.ValueKind == JsonValueKind.Number
+                            ? span.GetDouble() / 1000.0
+                            : 0.0;
                     }
                 }
             }

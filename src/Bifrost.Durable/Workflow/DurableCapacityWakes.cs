@@ -8,10 +8,12 @@ using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow;
 
-internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> registrations)
+internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> registrations, IEnumerable<DurableDispatchRoutes> routes)
 {
     private const string ExistsPoolPendingSql =
         "SELECT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool=$1)";
+
+    private readonly DurableDispatchRoutes? routes = routes.FirstOrDefault();
 
     private readonly HostActivationCheck[] dispatchers = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
 
@@ -23,6 +25,13 @@ internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> regi
         pending.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = source.Route.Pool });
         if (await pending.ExecuteScalarAsync(cancellationToken) is not true)
         {
+            return;
+        }
+
+        if (context.BatchDispatch && this.routes?.GetBatchLimits(source.Route.Pool) is not null)
+        {
+            context.StagePoolWake(source.Route.Pool);
+            await context.ObserveWriteAsync("capacity-pulse", cancellationToken);
             return;
         }
 

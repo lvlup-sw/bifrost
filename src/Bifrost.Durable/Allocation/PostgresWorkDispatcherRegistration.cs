@@ -43,6 +43,13 @@ public static partial class PostgresWorkDispatcherRegistration
 
         services.AddKeyedSingleton(pool, (provider, _) =>
         {
+            if (provider.GetService<DurableDispatchRoutes>()?.GetPoolCeiling(pool) is not null)
+            {
+                throw new InvalidOperationException(
+                    $"The physical pool '{pool}' is fed by durable workflow routes. A PostgresWorkDispatcher would grant its visits " +
+                    "without linking their workflow documents. Set DurableWorkflowOptions.BatchDispatch to grant durable pools in batches.");
+            }
+
             var dataSource = DurableWorkflowRegistration.TryGetDataSource(provider)
                 ?? provider.GetRequiredService<NpgsqlDataSource>();
             var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
