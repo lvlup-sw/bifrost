@@ -16,7 +16,7 @@
 //
 // Usage:
 //
-//	dbosbench <postgres-base-url> <modes|all> <depths> [out.csv]
+//	dbosbench <postgres-base-url> <modes|all> <depths> [out.csv] [repeats]
 //
 // where postgres-base-url is postgres://user:password@host:port (no database).
 package main
@@ -110,10 +110,14 @@ func main() {
 		return
 	}
 	if len(os.Args) < 4 {
-		fmt.Fprintln(os.Stderr, "usage: dbosbench <postgres-base-url> <modes|all> <depths> [out.csv]")
+		fmt.Fprintln(os.Stderr, "usage: dbosbench <postgres-base-url> <modes|all> <depths> [out.csv] [repeats]")
 		os.Exit(2)
 	}
-	if err := runSuite(os.Args[1], os.Args[2], os.Args[3], optionalArg(4)); err != nil {
+	repeats := 1
+	if r := optionalArg(5); r != "" {
+		repeats = max(1, mustAtoi(r))
+	}
+	if err := runSuite(os.Args[1], os.Args[2], os.Args[3], optionalArg(4), repeats); err != nil {
 		fmt.Fprintln(os.Stderr, "dbosbench failed:", err)
 		os.Exit(1)
 	}
@@ -134,7 +138,7 @@ func mustAtoi(s string) int {
 	return n
 }
 
-func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
+func runSuite(baseURL, modeFilter, depthsCSV, outPath string, repeats int) error {
 	var modes []string
 	for _, m := range allModes {
 		if strings.EqualFold(modeFilter, "all") || containsFold(strings.Split(modeFilter, ","), m) {
@@ -157,7 +161,7 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 		defer f.Close()
 		out = io.MultiWriter(os.Stdout, f)
 	}
-	fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job")
+	fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,run")
 
 	self, err := os.Executable()
 	if err != nil {
@@ -166,26 +170,28 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 	seq := 0
 	for _, mode := range modes {
 		for _, jobs := range depths {
-			seq++
-			dbName := fmt.Sprintf("dbb_%s_%d_%d", strings.ReplaceAll(mode, "-", "_"), jobs, seq)
-			if err := recreateDatabase(baseURL, dbName); err != nil {
-				return err
+			for run := 1; run <= repeats; run++ {
+				seq++
+				dbName := fmt.Sprintf("dbb_%s_%d_%d", strings.ReplaceAll(mode, "-", "_"), jobs, seq)
+				if err := recreateDatabase(baseURL, dbName); err != nil {
+					return err
+				}
+				cmd := exec.Command(self, "--child", baseURL, dbName, mode, strconv.Itoa(jobs))
+				cmd.Stderr = os.Stderr
+				stdout, err := cmd.Output()
+				dropErr := dropDatabase(baseURL, dbName)
+				if err != nil {
+					return fmt.Errorf("cell %s/%d: %w\n%s", mode, jobs, err, stdout)
+				}
+				if dropErr != nil {
+					return dropErr
+				}
+				row, err := taggedLine(string(stdout), "ROW:")
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(out, "%s,%d\n", row, run)
 			}
-			cmd := exec.Command(self, "--child", baseURL, dbName, mode, strconv.Itoa(jobs))
-			cmd.Stderr = os.Stderr
-			stdout, err := cmd.Output()
-			dropErr := dropDatabase(baseURL, dbName)
-			if err != nil {
-				return fmt.Errorf("cell %s/%d: %w\n%s", mode, jobs, err, stdout)
-			}
-			if dropErr != nil {
-				return dropErr
-			}
-			row, err := taggedLine(string(stdout), "ROW:")
-			if err != nil {
-				return err
-			}
-			fmt.Fprintln(out, row)
 		}
 	}
 	return nil

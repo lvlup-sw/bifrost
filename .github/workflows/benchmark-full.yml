@@ -94,7 +94,7 @@ jobs:
             --project "${{ vars.BENCHER_PROJECT }}"
             --branch "${{ github.head_ref || github.ref_name }}"
             --testbed ubuntu-latest
-            --adapter json
+            --adapter json_v0
             --file ./benchmark-results/bencher-bmf.json
           )
           if [ -n "${{ inputs.pr_number }}" ]; then

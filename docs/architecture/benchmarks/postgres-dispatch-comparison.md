@@ -94,7 +94,7 @@ DBOS rows are medians of five runs. For DBOS, `Event / Handler (/s)` is the rate
 
 ## DBOS Transact vs. Bifrost: same-session runs (2026-12-07)
 
-The tables above mix runs from two sessions. For a direct comparison, Bifrost `default` and DBOS ran back to back in the same fresh container, four times on the same host (`full` suite plus `rep1`–`rep3`). DBOS also ran once alone in a fresh container (`dbos-only`). Medians and ranges:
+The tables above mix runs from two sessions. For a direct comparison, Bifrost `default` and DBOS ran back to back in the same fresh container, four times on the same host (`full1` suite plus `rep1`–`rep3`). DBOS also ran once alone in a fresh container (`dbos-only`). Medians and ranges:
 
 | Engine / Arm | Runs | 2,048 jobs (/s), median (min–max) | 20,000 jobs (/s), median (min–max) | Commits / Job | SQL Stmts / Job | WAL KB / Job | Server ms / Job |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -116,15 +116,26 @@ Cost columns are 20,000-job medians.
 - **WAL per job, every arm, every depth.** DBOS writes `1.56–1.67 KB/job` at 20,000 jobs. Bifrost writes `5.65 KB` (`Relaxed`) to `8.36 KB` (`Fifo`).
 - **SQL statements per job.** DBOS `default` (`4.00`) issues fewer statements per job than every Bifrost policy (`4.16–5.18`). DBOS keyed arms (`4.19–4.42`) issue fewer than Bifrost `Keyed` / `KeyedExact` (`5.18`).
 - **PostgreSQL server time per job at 20,000 jobs.** DBOS `keyed-poll10` (`0.191 ms`), `keyed-local` (`0.193 ms`), and `keyed` (`0.245 ms`) use less `pg_stat_statements` execution + planning time per job than any Bifrost policy's median (`0.267–0.853 ms`). At 2,048 jobs, DBOS `default` (`0.185 ms`) is also lower than every Bifrost policy (`0.270–0.335 ms`).
-- **Individual throughput cells.** In two runs a DBOS arm drained faster than a Bifrost policy in the same container: in `full`, DBOS `keyed-local` (`5,265/s`) and `keyed-poll10` (`4,751/s`) beat Bifrost `KeyedRelaxed` (`3,556/s`) at 20,000 jobs; in `rep3`, DBOS `default` (`6,377/s`), `keyed-poll10` (`4,986/s`), and `keyed-local` (`4,864/s`) beat Bifrost `Relaxed` (`3,898/s`). Both Bifrost cells are slow-mode outliers (see below).
+- **Individual throughput cells.** In every run except `rep1` and `rep2`, a DBOS arm drained faster than a Bifrost policy in the same container. In `full1`, DBOS `keyed-local` (`5,265/s`) and `keyed-poll10` (`4,751/s`) beat Bifrost `KeyedRelaxed` (`3,556/s`) at 20,000 jobs; in `rep3`, DBOS `default` (`6,377/s`), `keyed-poll10` (`4,986/s`), and `keyed-local` (`4,864/s`) beat Bifrost `Relaxed` (`3,898/s`). In `full2`, DBOS `keyed-local` (`4,444/s`) and `keyed-poll10` (`4,190/s`) beat Bifrost `Relaxed` (`3,318/s`) at 20,000 jobs, and `keyed-local` (`1,090/s`) beat `Relaxed` (`1,062/s`) at 64. In `full3`, DBOS `default` (`4,503/s`) beat Bifrost `Relaxed` (`3,258/s`) and `KeyedRelaxed` (`3,293/s`) at 20,000 jobs, and `keyed-local` (`925/s`) beat `Keyed` (`884/s`) and `KeyedRelaxed` (`887/s`) at 64. Every 20,000-job Bifrost cell that lost was in its plan-cache slow mode (see below).
 
 **Where Bifrost leads:** median throughput in every pairing at 2,048 and 20,000 jobs, commits per job (`60–145×` fewer), and the 64-job cells (single run: Bifrost `1,590–2,572/s`, DBOS `701–1,127/s`). With matched durable fairness caps at 20,000 jobs, Bifrost `KeyedRelaxed` (`9,333.9/s`) leads DBOS `keyed-poll10` (`4,734.6/s`) by `1.97×`, and Bifrost `Keyed` (`7,259.4/s`) leads by `1.53×`.
 
 ### Run-to-run variance (2026-12-07)
 
-Single cells are noisy on this host. Several arms of both engines are bimodal. Bifrost `Relaxed` at 20,000 jobs measured `14,339`, `3,277`, `12,861`, and `3,898/s`; its slow cells show server time near `1.5 ms/job` against `~0.26 ms/job` in the fast cells. DBOS `default` at 20,000 jobs measured `2,434`, `2,409`, `2,595`, `6,377`, and `6,392/s`. `pg_test_fsync` in the same container image measured `~0.73 ms` per `open_datasync` (consumer NVMe), and the workstation was not otherwise idle. DBOS commits once per job, so it is the most exposed to fsync latency. Read the medians, not single cells.
+Single cells are noisy on this host, and several arms of both engines are bimodal. Every 2026-12-07 run used the harness at `c137654d`, where Bifrost's clock still starts with a cold connection pool (the current `cold` mode).
 
-The full six-engine rerun on 2026-12-07 also moved several original-session numbers well beyond noise at 20,000 jobs: Restate `default` `10,706.3/s` (published `6,693.4/s`), Warp `default` 4w `2,372.2/s` (`687.0/s`), Warp `default` 10w `6,151.8/s` (`2,554.7/s`), and TickerQ `strict4` `276.1/s` (`591.9/s`). Restate `keyed-rules` (`2,529.1/s`), Warp `prefetch` 10w (`10,980.4/s`), TickerQ `unpaced64` (`4,864.0/s`), and Hangfire `w32` (`414.4/s`) stayed within 10%. All rerun cells are in the [DBOS and same-session reruns raw CSV](postgres-dispatch-dbos.csv) (`run` column). The original-session tables above have not been re-baselined against these reruns.
+Bifrost `Relaxed` at 20,000 jobs measured `14,339`, `3,277`, `12,861`, `3,898`, `3,318`, and `3,258/s` across six runs (`full1`, `rep1`–`rep3`, `full2`, `full3`), so the slow mode came up in four of six. Bifrost `KeyedRelaxed` measured `3,556`, `8,926`, `9,742`, `12,268`, `11,617`, and `3,293/s`, slow in two of six. Slow cells show PostgreSQL server time near `1.5 ms/job`, against `~0.26–0.34 ms/job` in fast cells, with the same statement count and WAL per job.
+
+**Cause: the PostgreSQL plan cache, not the host.** Six back-to-back `Relaxed` drains at 20,000 jobs, each in a fresh database in one fresh container, with only `plan_cache_mode` changed:
+
+| Server setting | Drain (/s), six runs |
+|---|---|
+| default (`plan_cache_mode = auto`) | 10,921 · 3,205 · 11,143 · 11,540 · 3,335 · 3,379 |
+| `plan_cache_mode = force_custom_plan` | 8,404 · 7,914 · 8,843 · 8,466 · 8,150 · 7,352 |
+
+Npgsql auto-prepares the dispatcher's statements (`Max Auto Prepare=64`). With `auto`, PostgreSQL can switch a prepared statement to a generic plan after five executions, and some drains get a plan about 3× slower. Forcing custom plans removes the slow mode but plans every call, so it settles near `8,300/s` instead of the `~11,000–14,000/s` fast mode. Which statement flips has not been isolated. DBOS `default` at 20,000 jobs measured `2,434`, `2,409`, `2,595`, `6,377`, `6,392`, `2,421`, and `4,503/s`. That arm commits once per job, so it is the most exposed to fsync latency. `pg_test_fsync` on the PostgreSQL data volume measured `~0.73 ms` per sync early in the session and `2–5 ms` by its end; `full3` ran during that slowdown. Read the medians, not single cells.
+
+The full six-engine rerun on 2026-12-07 also moved several original-session numbers well beyond noise at 20,000 jobs: Restate `default` `10,706.3/s` (published `6,693.4/s`), Warp `default` 4w `2,372.2/s` (`687.0/s`), Warp `default` 10w `6,151.8/s` (`2,554.7/s`), and TickerQ `strict4` `276.1/s` (`591.9/s`). Restate `keyed-rules` (`2,529.1/s`), Warp `prefetch` 10w (`10,980.4/s`), TickerQ `unpaced64` (`4,864.0/s`), and Hangfire `w32` (`414.4/s`) stayed within 10%. All rerun cells, including `full2` and `full3`, are in the [DBOS and same-session reruns raw CSV](postgres-dispatch-dbos.csv) (`run` column). The original-session tables above have not been re-baselined against these reruns.
 
 ## Allocator Migration 22 WAL & throughput impact (20,000 jobs)
 

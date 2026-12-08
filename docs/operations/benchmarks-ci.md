@@ -3,7 +3,7 @@
 Bifrost tracks microbenchmarks, scheduling probes, and concurrency soak campaigns across two surfaces:
 
 1. **Interactive web explorer** (`benchmarks/`), built with Astro 7 and Apache ECharts and deployed to Cloudflare Workers Static Assets via `cf`.
-2. **Automated regression tracking** using `scripts/normalize-benchmarks.mjs` and Bencher (`bencher run --adapter json`), wired into Buildkite and the manual GitHub Actions full benchmark workflow.
+2. **Automated regression tracking** using `scripts/normalize-benchmarks.mjs` and Bencher (`bencher run --adapter json_v0`: the normalizer writes BMF version 0), wired into Buildkite and the manual GitHub Actions full benchmark workflow.
 
 ## Two-Tier Buildkite Architecture
 
