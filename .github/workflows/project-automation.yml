@@ -495,12 +495,14 @@ jobs:
           args: --latest --strip header
 
       - name: Create GitHub Release
-        # publish.yml updates this same release later with the packed artifacts.
-        # Keep the pre-release flags in step with it: a hyphenated tag
-        # (v3.0.0-rc.1) must never be published as a stable "Latest" release
-        # in the window before publish.yml's release step runs.
+        # publish.yml's release step uploads the certified archives and then
+        # publishes this release. It refuses a published release without its
+        # assets, so create a draft here. Keep the pre-release flags in step
+        # with it: a hyphenated tag (v3.0.0-rc.1) must never become a stable
+        # "Latest" release.
         uses: softprops/action-gh-release@v3
         with:
+          draft: true
           body: ${{ steps.changelog.outputs.content }}
           generate_release_notes: false
           prerelease: ${{ contains(github.ref_name, '-') }}
