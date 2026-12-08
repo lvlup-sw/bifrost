@@ -357,17 +357,39 @@ public sealed class GateFailClosedTests
         await Assert.That(output).Contains("baseline files missing for net11.0");
     }
 
-    private static Task<(int ExitCode, string Output)> RunGateAsync(params string[] projects)
+    private static async Task<(int ExitCode, string Output)> RunGateAsync(params string[] projects)
     {
-        return RunScriptAsync(FixturePaths.RepoRoot, GateScriptPath, projects);
+        var probeOut = Directory.CreateTempSubdirectory("bifrost-builder-api-gate-").FullName;
+        try
+        {
+            var env = new Dictionary<string, string>
+            {
+                ["BIFROST_BUILDER_API_TARGET_FRAMEWORK"] = CurrentTfm,
+                ["BIFROST_BUILDER_API_OUTPUT_DIR"] = probeOut,
+            };
+            return await RunScriptWithEnvAsync(FixturePaths.RepoRoot, GateScriptPath, env, projects);
+        }
+        finally
+        {
+            Directory.Delete(probeOut, recursive: true);
+        }
+    }
+
+    private static Task<(int ExitCode, string Output)> RunScriptAsync(
+        string workingDirectory,
+        string scriptPath,
+        params string[] arguments)
+    {
+        return RunScriptWithEnvAsync(workingDirectory, scriptPath, null, arguments);
     }
 
     // Bound the wait so a wedged gate (e.g. a hung `dotnet build`) fails the
     // test deterministically instead of hanging CI. 5 min comfortably covers
     // a cold restore+build while still being a hard ceiling.
-    private static async Task<(int ExitCode, string Output)> RunScriptAsync(
+    private static async Task<(int ExitCode, string Output)> RunScriptWithEnvAsync(
         string workingDirectory,
         string scriptPath,
+        IReadOnlyDictionary<string, string>? environment,
         params string[] arguments)
     {
         var psi = new ProcessStartInfo("bash")
@@ -381,6 +403,14 @@ public sealed class GateFailClosedTests
         foreach (var argument in arguments)
         {
             psi.ArgumentList.Add(argument);
+        }
+
+        if (environment is not null)
+        {
+            foreach (var pair in environment)
+            {
+                psi.Environment[pair.Key] = pair.Value;
+            }
         }
 
         using var proc = Process.Start(psi)!;

@@ -41,10 +41,20 @@ check_project() {
   echo "==> Building ${project} with PublicApiAnalyzers (builder API-stability gate)"
   local build_log
   build_log="$(mktemp)"
+  local build_args=(--configuration Release /warnaserror -m:1)
+  if [ -f "${project%/*}/obj/project.assets.json" ]; then
+    build_args+=(--no-restore)
+  fi
+  if [ -n "${BIFROST_BUILDER_API_TARGET_FRAMEWORK:-}" ]; then
+    build_args+=(--framework "${BIFROST_BUILDER_API_TARGET_FRAMEWORK}")
+  fi
+  if [ -n "${BIFROST_BUILDER_API_OUTPUT_DIR:-}" ]; then
+    build_args+=("-p:OutDir=${BIFROST_BUILDER_API_OUTPUT_DIR}/bin/")
+  fi
   # MSBuild's parallel restore graph intermittently exits 1 without diagnostics in this
   # repository. Keep the fail-closed gate deterministic so an actual PublicApiAnalyzer
   # diagnostic, rather than restore scheduling, controls the result.
-  dotnet build "${project}" --configuration Release /warnaserror -m:1 2>&1 | tee "${build_log}"
+  dotnet build "${project}" "${build_args[@]}" 2>&1 | tee "${build_log}"
   local status="${PIPESTATUS[0]}"
 
   if [ "${status}" -ne 0 ]; then

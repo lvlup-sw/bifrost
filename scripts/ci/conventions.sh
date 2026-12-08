@@ -18,7 +18,12 @@ dotnet tool run lvlup-policy -- check \
   --policy verification/policy/repository.json \
   --baseline verification/policy/comment-baseline.json --report "$report"
 
-npm --prefix contracts ci --ignore-scripts --no-audit --no-fund
 mkdir -p artifacts
-npm --prefix contracts run --silent conventions:comments:all \
-  | tee artifacts/comment-placement-typescript.log
+if git diff --name-only "$base" "$subject" | grep -E '(\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$|^contracts/package(-lock)?\.json$|^tools/conventions/|^scripts/ci/conventions\.sh$)' >/dev/null; then
+  npm --prefix contracts ci --ignore-scripts --no-audit --no-fund
+  npm --prefix contracts run --silent conventions:comments:all \
+    | tee artifacts/comment-placement-typescript.log
+else
+  echo 'Skipped TypeScript comment placement: no JavaScript, TypeScript, or convention inputs changed.' \
+    | tee artifacts/comment-placement-typescript.log
+fi

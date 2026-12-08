@@ -98,20 +98,8 @@ public sealed class CodegenGuardTests
         var tempOut = Directory.CreateTempSubdirectory("contracts-guard-").FullName;
         try
         {
-            var codegenProj = Path.Combine(
-                RepoLayout.RepoRoot, "src", "Bifrost.Contracts.Codegen",
-                "Bifrost.Contracts.Codegen.csproj");
             var schemasDir = Path.Combine(RepoLayout.ContractsProjectDir, "schemas", "json-schema");
-
-            var tfm =
-#if NET11_0_OR_GREATER
-                "net11.0";
-#else
-                "net10.0";
-#endif
-            var run = await Cli.RunAsync(
-                "dotnet",
-                $"run --framework {tfm} --project \"{codegenProj}\" -- \"{schemasDir}\" \"{tempOut}\"");
+            var run = await CodegenToolchain.RunAsync(schemasDir, tempOut);
             await Assert.That(run.ExitCode).IsEqualTo(0).Because(run.Output);
 
             var regenerated = await File.ReadAllTextAsync(
@@ -193,20 +181,7 @@ public sealed class CodegenGuardTests
                 }
                 """);
 
-            var codegenProject = Path.Combine(
-                RepoLayout.RepoRoot,
-                "src",
-                "Bifrost.Contracts.Codegen",
-                "Bifrost.Contracts.Codegen.csproj");
-            var tfm =
-#if NET11_0_OR_GREATER
-                "net11.0";
-#else
-                "net10.0";
-#endif
-            var emit = await Cli.RunAsync(
-                "dotnet",
-                $"run --framework {tfm} --project \"{codegenProject}\" -- \"{schemas}\" \"{generated}\"");
+            var emit = await CodegenToolchain.RunAsync(schemas, generated);
             await Assert.That(emit.ExitCode).IsEqualTo(0).Because(emit.Output);
 
             var emittedPath = Path.Combine(generated, "NonWhitespaceBoundaryFixture.g.cs");
