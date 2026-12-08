@@ -462,7 +462,7 @@ internal static partial class ExportVerification
 
     private static HostActivationCheck Check(RoleRequirements requirements) =>
         new(requirements, new HostRegistration(HostExecutionMode.Durable, requirements.Bindings, requirements.SchemaIds,
-            requirements.Header.RequiredCapabilities, requirements.Resources), requirements.Header.Role,
+            requirements.Header.RequiredCapabilities, []), requirements.Header.Role,
             requirements.Header.GraphDigest, HostConfigurationSource.CSharp("OrderExportDefinition.cs", 1));
 
     private static async Task<Guid> WaitForWorkAsync(IDocumentStore store, Guid id, CancellationToken ct)
