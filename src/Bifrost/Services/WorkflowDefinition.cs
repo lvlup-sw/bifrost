@@ -5,6 +5,9 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+#if !BIFROST_ANALYZER
+using Bifrost.Definitions;
+#endif
 
 #if BIFROST_ANALYZER
 namespace Bifrost.Generators.ServiceModel;
@@ -34,6 +37,9 @@ public sealed record NodeDefinition(
 {
     /// <summary>The optional application message projected at this explicit End.</summary>
     public TerminalEmission? Emit { get; init; }
+
+    /// <summary>The optional ontology action reference performed by this node occurrence.</summary>
+    public WorkflowActionReference? Action { get; init; }
 
     /// <summary>The join inputs, empty for nodes that do not use joins.</summary>
     public ImmutableArray<string> JoinSources { get; init; } = JoinSources.IsDefault ? [] : JoinSources;
@@ -133,8 +139,24 @@ public sealed record SubworkflowDefinition(
 /// <summary>A visit-scoped retry policy.</summary>
 public sealed record RetryPolicy(int MaxAttempts, TimeSpan Delay);
 
+/// <summary>Portable bindings associated with an asynchronous compensating job dispatch.</summary>
+public sealed record CompensationDispatchDefinition(
+    VersionedKey Job,
+    BindingReference? Request,
+    BindingReference? Operation = null,
+    BindingReference? Deadline = null,
+    BindingReference? OnSuccess = null,
+    RetryPolicy? Retry = null);
+
 /// <summary>A named compensation step scoped to the service, workflow version, and node.</summary>
-public sealed record CompensationDefinition(string Key, BindingReference Function);
+public sealed record CompensationDefinition(string Key, BindingReference? Function = null)
+{
+    /// <summary>The optional asynchronous compensating job dispatch.</summary>
+    public CompensationDispatchDefinition? Dispatch { get; init; }
+
+    /// <summary>The optional ontology inverse action reference performed by this compensation.</summary>
+    public WorkflowActionReference? InverseAction { get; init; }
+}
 
 /// <summary>Details passed to a typed failure reducer.</summary>
 public sealed record DispatchFailure(string Code, string? Detail = null);
@@ -148,8 +170,13 @@ public sealed record DispatchSupersession(long Generation);
 /// <summary>Details passed to a reducer when reconciliation is required.</summary>
 public sealed record DispatchReviewRequired(string Code, string? Detail = null);
 
-/// <summary>Identifies the original visit and effect when compensating.</summary>
-public sealed record CompensationContext(string InvocationId, string EffectId);
+/// <summary>Identifies the original visit, effect, and rollback sequence when compensating.</summary>
+public sealed record CompensationContext(
+    string InvocationId,
+    string EffectId,
+    Guid RollbackId = default,
+    long Sequence = 0,
+    string? Node = null);
 
 /// <summary>A terminal arm and its independent state at an ordered all-terminal join.</summary>
 public sealed record JoinedWorkflowArm<TState>(string Arm, string Outcome, TState State);

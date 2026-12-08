@@ -1,6 +1,6 @@
 # Bifrost workflows
 
-Declare new workflows with C# properties. For a versioned service with jobs and workers, start with [portable workflow routes](../../docs/src/content/docs/guide/workflow-routes.md). For a Wolverine saga with typed steps, use a step plan.
+Declare services and workflows with canonical `[Service]` catalogs and `Workflow<TState>` plans (or `Bifrost.Services.Routes.WorkflowDefinition<TState>` route graphs). Start with [portable workflow routes](../../docs/src/content/docs/guide/workflow-routes.md).
 
 ## Installation
 
@@ -8,30 +8,44 @@ Declare new workflows with C# properties. For a versioned service with jobs and 
 dotnet add package LevelUp.Bifrost
 ```
 
-## Typed workflow
+## Canonical workflow
 
-Given an order state and three `IWorkflowStep<OrderState>` implementations, the plan lists the steps in execution order.
+Given an immutable `OrderState` record and `[Binding]`-annotated static reducers, `Workflow<OrderState>` declares the workflow plan directly on `Flow`:
 
 ```csharp
-using Bifrost.Attributes;
-using Bifrost.Steps.Declarations;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
 
-[Workflow("process-order")]
-public static partial class ProcessOrderWorkflowDefinition
+[Service("orders")]
+[IncludesWorkflow<ProcessOrderWorkflow>]
+public static partial class OrdersService
 {
-    public static StepPlan<OrderState> Plan => new()
-    {
-        Steps =
-        [
-            new RunStep<OrderState, ValidateOrder>(),
-            new RunStep<OrderState, ProcessPayment>(),
-            new RunStep<OrderState, SendConfirmation>(),
-        ],
-    };
+    public static Pool Main { get; } = new("main");
+}
+
+[Workflow("process-order", 1, "orders.state.v1")]
+public sealed class ProcessOrderWorkflow : Workflow<OrderState>
+{
+    public override WorkflowPlan<OrderState> Flow =>
+    [
+        Step("validate-order", ValidateOrder),
+        Step("process-payment", ProcessPayment),
+        Step("send-confirmation", SendConfirmation),
+        Finish("done"),
+    ];
+
+    [Binding("orders.validate")]
+    private static OrderState ValidateOrder(OrderState state) => state;
+
+    [Binding("orders.pay")]
+    private static OrderState ProcessPayment(OrderState state) => state;
+
+    [Binding("orders.confirm")]
+    private static OrderState SendConfirmation(OrderState state) => state;
 }
 ```
 
-The package includes the source generator. Version 4.0 uses property declarations for both typed plans and portable catalogs. See [typed step plans](../../docs/src/content/docs/guide/typed-step-plans.md) for branches, loops, parallel paths, human review and migration checks.
+The package includes the Roslyn source generator, which compiles `[Service]` catalogs into portable graphs, role manifests, typed job/workflow handles, and compile-time ontology action-refinement proofs.
 
 ## Documentation
 
@@ -41,7 +55,7 @@ The package includes the source generator. Version 4.0 uses property declaration
 
 ## License
 
-MIT
+BSL 1.1 (converts to Apache 2.0). See [`LICENSE`](../../LICENSE) for terms and the Additional Use Grant.
 
 ### Local schedule fault recovery
 

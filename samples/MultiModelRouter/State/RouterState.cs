@@ -5,7 +5,6 @@
 // =============================================================================
 
 using Bifrost.Abstractions;
-using Bifrost.Attributes;
 
 namespace MultiModelRouter.State;
 
@@ -23,7 +22,6 @@ namespace MultiModelRouter.State;
 /// </list>
 /// </para>
 /// </remarks>
-[WorkflowState]
 public sealed record RouterState : IWorkflowState
 {
     /// <inheritdoc/>

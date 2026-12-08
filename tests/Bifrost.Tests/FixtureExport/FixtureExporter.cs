@@ -106,7 +106,7 @@ internal static class FixtureExporter
             {
                 caseTransform?.Invoke(c);
 
-                var v1 = c.Workflow.ToContract();
+                var v1 = c.Contract;
                 var json = ContractsJson.Serialize(v1);
 
                 var relPath = Path.Combine(c.Tag, c.Name + ".json");

@@ -2,7 +2,7 @@
 
 Typed service authoring, generated roles, and local execution.
 
-The package includes the workflow runtime, identity interfaces, and source generator.
+The package includes the workflow runtime and source generator.
 
 ## Declare, bind and submit
 
@@ -32,7 +32,7 @@ Call `RecoverAsync` with the same handle and delivery key after a lost reply. Wh
 
 ## Declare a workflow
 
-For a portable workflow, add the workflow type to the catalog with `[IncludesWorkflow]`. Declare nodes as properties and connect them in `Define`. For a typed Wolverine saga, put a static `StepPlan<TState>` property on a partial `[Workflow]` class. Applications using fluent builders can keep their declarations. [Portable workflow routes](https://lvlup-sw.github.io/bifrost/guide/workflow-routes/) · [Typed step plans](https://lvlup-sw.github.io/bifrost/guide/typed-step-plans/)
+Add a `Workflow<TState>` (or `Bifrost.Services.Routes.WorkflowDefinition<TState>`) class to the catalog with `[IncludesWorkflow<TWorkflow>]` and `[Workflow(name, version, stateSchema)]`. The generator validates the portable graph, proves ontology action-calculus bindings when present, and emits role manifests and typed handles. [Portable workflow routes](https://lvlup-sw.github.io/bifrost/guide/workflow-routes/)
 
 ## Observe a local pool
 

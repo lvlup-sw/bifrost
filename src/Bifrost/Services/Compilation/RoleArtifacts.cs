@@ -403,6 +403,15 @@ public static class RoleArtifacts
                 }
 
                 TryAddBinding(bindingMap, node.Compensation?.Function);
+                if (node.Compensation?.Dispatch is { } compDispatch)
+                {
+                    keys.Add(compDispatch.Job);
+                    TryAddBinding(bindingMap, compDispatch.Request);
+                    TryAddBinding(bindingMap, compDispatch.Operation);
+                    TryAddBinding(bindingMap, compDispatch.Deadline);
+                    TryAddBinding(bindingMap, compDispatch.OnSuccess);
+                }
+
                 TryAddBinding(bindingMap, node.Emit?.Projection);
                 foreach (var edge in node.Edges)
                 {

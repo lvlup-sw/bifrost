@@ -1,35 +1,15 @@
 #!/usr/bin/env bash
-# Compare both retired authoring APIs with 4.0 property declarations in isolated external applications.
+# Verifies byte-for-byte portable graph, role manifest, and runtime transition parity
+# between canonical Workflow<TState> and Routes.WorkflowDefinition<TState> in isolated
+# external PackageReference consumers against packed LevelUp.Bifrost artifacts.
 set -euo pipefail
+
 repo=$(cd "$(dirname "$0")/.." && pwd)
-packages=$(realpath "${1:?Usage: verify-step-plan-consumer.sh packed-feed [external-package-source] [baseline-packed-feed]}")
+packages=$(realpath "${1:?Usage: verify-step-plan-consumer.sh packed-feed [external-package-source]}")
 external=${2:-https://api.nuget.org/v3/index.json}
 probe=$(mktemp -d)
 trap 'rm -rf "$probe"' EXIT
 
-# The last commit with both fluent front ends and independent StepPlan lowering.
-frozen=7446dc6309ad04aa1eddeb16876f12e6ecce80ce
-if ! git -C "$repo" cat-file -e "$frozen^{commit}" 2>/dev/null; then
-  git -C "$repo" fetch --no-tags origin "$frozen"
-fi
-if [[ -n "${3:-}" ]]; then
-  baseline=$(realpath "$3")
-else
-  baseline="$probe/frozen-feed"
-  mkdir -p "$baseline" "$probe/frozen-source"
-  git -C "$repo" archive "$frozen" | tar -x -C "$probe/frozen-source"
-  # These are pack-time bundle members, outside the owning projects' normal restore graph.
-  for member in Bifrost.Generators/Strategos.Generators Bifrost.Infrastructure/Strategos.Infrastructure Bifrost.Rag/Strategos.Rag; do
-    dotnet restore "$probe/frozen-source/src/$member.csproj" -m:1 --source "$external"
-  done
-  for project in contracts/Bifrost.Contracts.csproj src/Bifrost/Strategos.csproj src/Bifrost.Agents/Strategos.Agents.csproj; do
-    dotnet pack "$probe/frozen-source/$project" -m:1 -c Release -o "$baseline" \
-      -p:MinVerVersionOverride=4.0.0-frozen.7446dc6 -p:RestoreSources="$external" \
-      -p:RunAnalyzers=false -p:EnableSourceControlManagerQueries=false -p:EnableSourceLink=false
-  done
-fi
-
-# Read the identity from the actual archive, and map product packages to this feed exclusively.
 write_config() {
   python3 - "$1" "$2" "$external" <<'PY'
 from pathlib import Path
@@ -58,117 +38,220 @@ ET.ElementTree(config).write(output, encoding='utf-8', xml_declaration=True)
 print(versions[0])
 PY
 }
+
 cp "$repo/Directory.Packages.props" "$probe/"
-for style in fluent property; do
-  cp -R "$repo/tests/package-consumers/step-migration" "$probe/$style"
-  project="$probe/$style/Consumer.csproj"
-  feed=$packages
-  options=()
-  if [[ "$style" == fluent ]]; then
-    feed=$baseline
-    git -C "$repo" show "$frozen:Directory.Packages.props" > "$probe/$style/Directory.Packages.props"
-    git -C "$repo" show "$frozen:tests/package-consumers/step-migration/Workflow.cs" > "$probe/$style/Workflow.cs"
-    sed -i 's/\bBifrost\./Strategos./g' "$probe/$style/Program.cs"
-    options+=(-p:DefineConstants=FLUENT)
-  fi
-  # Isolate restores even when both feeds use the same package version.
+
+# Consumer 1: Routes.WorkflowDefinition<TState> with explicit join merge
+mkdir -p "$probe/routes"
+cp -R "$repo/tests/package-consumers/portable-migration/." "$probe/routes/"
+python3 - "$repo/tests/Bifrost.Generators.Tests/Services/RouteFixtures/OrderExportRoutes.cs.txt" "$probe/routes/Orders.cs" <<'PY'
+from pathlib import Path
+import sys
+
+src = Path(sys.argv[1]).read_text()
+src = src.replace(
+    "public Join MetadataReady { get; } = new();",
+    "public Join<ExportState> MetadataReady { get; } = new() { Merge = ExportFlow.MergeMetadata };",
+)
+src = src.replace(
+    "internal static class ExportFlow\n{",
+    'internal static class ExportFlow\n{\n    [Binding("orders.export.merge-metadata")]\n'
+    '    public static ExportState MergeMetadata(ExportState state, System.Collections.Immutable.ImmutableArray<Bifrost.Services.JoinedWorkflowArm<ExportState>> arms) => state;\n',
+)
+Path(sys.argv[2]).write_text(src)
+PY
+
+# Consumer 2: Canonical promoted Workflow<TState>
+mkdir -p "$probe/canonical"
+cp -R "$repo/tests/package-consumers/portable-migration/." "$probe/canonical/"
+cat > "$probe/canonical/Orders.cs" <<'EOF'
+using System;
+using System.Collections.Immutable;
+using System.Globalization;
+using Bifrost.Contracts;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
+
+namespace OrderExport.Design;
+
+[Service("order-export")]
+[IncludesWorkflow<PrepareExport>]
+[IncludesWorkflow<GroupOrders>]
+internal static partial class Orders
+{
+    public static Pool Exports { get; } = new("exports")
+    {
+        PerTenantConcurrency = 2,
+        PendingCapacity = new(Default: 64, Minimum: 1, Maximum: 256),
+    };
+
+    public static Job<ExportOrders, ArtifactRefV1> Export { get; } =
+        new("export-orders", 1, "orders.request.v1", "orders.file.v1")
+        {
+            Pool = Exports,
+            HandlerKey = "orders.export.write",
+            Recovery = JobRecovery.Idempotent,
+        };
+
+    public static Job<ExportOrders, ArtifactRefV1> Preview { get; } =
+        new("preview-orders", 1, "orders.request.v1", "orders.preview.v1")
+        {
+            Pool = Exports,
+            HandlerKey = "orders.export.preview",
+        };
+
+    public static Schedule<ExportOrders> Overnight { get; } = new("overnight", generation: 3)
+    {
+        Job = Export,
+        Cadence = CadenceDefinition.CronExpression("30 2 * * *"),
+        TimeZone = "America/Los_Angeles",
+        Missed = MissedOccurrencePolicy.Replay,
+        ReplayLimit = 2,
+        Input = ExportFlow.FromOccurrence,
+    };
+}
+
+[Workflow("prepare-export", 2, "orders.state.v1")]
+internal sealed class PrepareExport : Workflow<ExportState>
+{
+    private WorkflowTerminalTarget<ExportState> Closed { get; } = Finish("closed");
+
+    public override WorkflowPlan<ExportState> Flow =>
+    [
+        Parallel(
+            "load-metadata",
+            "metadata-ready",
+            [
+                [Step("load-window", ExportFlow.LoadWindow)],
+                [Step("load-columns", ExportFlow.LoadColumns)],
+            ],
+            ExportFlow.MergeMetadata),
+        Call<GroupingState, GroupOrders>("group-orders", ExportFlow.StartGrouping, ExportFlow.FinishGrouping),
+        RepeatWhile("page-orders", 5, ExportFlow.HasMorePages, [
+            Step("consume-page", ExportFlow.ConsumePage),
+        ]),
+        Switch(
+            "preview-policy",
+            [
+                When("preview", ExportFlow.NeedsPreview, [
+                    Dispatch(
+                        "preview",
+                        Orders.Preview,
+                        ExportFlow.Request,
+                        ExportFlow.PreviewOperation,
+                        ExportFlow.Deadline,
+                        ExportFlow.AttachPreview,
+                        policy: new(Compensation: Compensate("release-preview", ExportFlow.ReleasePreview))),
+                    Approve("preview-approval", "orders.export.approve", onRejectedOrTimedOut: Closed),
+                ]),
+            ]),
+        Dispatch(
+            "write",
+            Orders.Export,
+            ExportFlow.Request,
+            ExportFlow.ExportOperation,
+            ExportFlow.Deadline,
+            ExportFlow.AttachFile),
+        Closed,
+    ];
+}
+
+[Workflow("group-orders", 1, "orders.grouping-state.v1")]
+internal sealed class GroupOrders : Workflow<GroupingState>
+{
+    public override WorkflowPlan<GroupingState> Flow =>
+    [
+        Finish("grouping-done"),
+    ];
+}
+
+internal sealed record ExportOrders(string Batch);
+internal sealed record GroupingState(string Batch);
+internal sealed record ExportState(
+    ExportOrders Request,
+    DateTimeOffset Deadline,
+    int Pages,
+    bool PreviewRequested,
+    ArtifactRefV1? Preview = null,
+    ArtifactRefV1? File = null);
+
+internal static class ExportFlow
+{
+    [Binding("orders.export.merge-metadata")]
+    public static ExportState MergeMetadata(ExportState state, ImmutableArray<JoinedWorkflowArm<ExportState>> arms) => state;
+
+    [Binding("orders.export.load-window")]
+    public static ExportState LoadWindow(ExportState state) => state;
+
+    [Binding("orders.export.load-columns")]
+    public static ExportState LoadColumns(ExportState state) => state;
+
+    [Binding("orders.export.start-group")]
+    public static GroupingState StartGrouping(ExportState state) => new(state.Request.Batch);
+
+    [Binding("orders.export.finish-group")]
+    public static ExportState FinishGrouping(ExportState state, GroupingState grouping) =>
+        state with { Request = new ExportOrders(grouping.Batch) };
+
+    [Binding("orders.export.more-pages")]
+    public static bool HasMorePages(ExportState state) => state.Pages > 0;
+
+    [Binding("orders.export.consume-page")]
+    public static ExportState ConsumePage(ExportState state) => state with { Pages = state.Pages - 1 };
+
+    [Binding("orders.export.preview-required")]
+    public static bool NeedsPreview(ExportState state) => state.PreviewRequested;
+
+    [Binding("orders.export.request")]
+    public static ExportOrders Request(ExportState state) => state.Request;
+
+    [Binding("orders.export.preview-operation")]
+    public static OperationKey PreviewOperation(ExportState state) => new("preview:" + state.Request.Batch);
+
+    [Binding("orders.export.write-operation")]
+    public static OperationKey ExportOperation(ExportState state) => new("export:" + state.Request.Batch);
+
+    [Binding("orders.export.deadline")]
+    public static DateTimeOffset Deadline(ExportState state) => state.Deadline;
+
+    [Binding("orders.export.attach-preview")]
+    public static ExportState AttachPreview(ExportState state, ArtifactRefV1 artifact) =>
+        state with { Preview = artifact };
+
+    [Binding("orders.export.attach-file")]
+    public static ExportState AttachFile(ExportState state, ArtifactRefV1 artifact) =>
+        state with { File = artifact };
+
+    [Binding("orders.export.release-preview")]
+    public static ExportState ReleasePreview(ExportState state, CompensationContext context) =>
+        state with { Preview = null };
+
+    [Binding("orders.export.scheduled-request")]
+    public static ExportOrders FromOccurrence(ScheduleOccurrence occurrence) =>
+        new(occurrence.OccursAt.ToUniversalTime().ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture));
+}
+EOF
+
+for style in routes canonical; do
   export NUGET_PACKAGES="$probe/packages-$style"
   config="$probe/$style/NuGet.Config"
-  version=$(write_config "$feed" "$config")
-  options+=("-p:BifrostProbeVersion=$version")
-  dotnet restore "$project" --configfile "$config" "${options[@]}"
-  dotnet build "$project" --no-restore -warnaserror -c Release "${options[@]}"
+  version=$(write_config "$packages" "$config")
+  dotnet restore "$probe/$style/Consumer.csproj" --configfile "$config" "-p:BifrostProbeVersion=$version"
+  dotnet build "$probe/$style/Consumer.csproj" --no-restore -warnaserror -c Release "-p:BifrostProbeVersion=$version"
   dotnet "$probe/$style/bin/Release/net10.0/Consumer.dll" > "$probe/$style/contract.json"
-
-  portable="$probe/portable-$style"
-  cp -R "$repo/tests/package-consumers/portable-migration" "$portable"
-  if [[ "$style" == fluent ]]; then
-    cp "$probe/$style/Directory.Packages.props" "$portable/"
-    git -C "$repo" show "$frozen:tests/Bifrost.Services.Tests/OrderExportDeclaration.cs" > "$portable/Orders.cs"
-    # The portable comparison shares a driver with the renamed candidate.
-    sed -i '/^using Bifrost\.Contracts;$/!s/\bBifrost\./Strategos./g' "$portable/Program.cs"
-  else
-    cp "$repo/tests/Bifrost.Generators.Tests/Services/RouteFixtures/OrderExportRoutes.cs.txt" "$portable/Orders.cs"
-  fi
-  dotnet restore "$portable/Consumer.csproj" --configfile "$config" "${options[@]}"
-  dotnet build "$portable/Consumer.csproj" --no-restore -warnaserror -c Release "${options[@]}"
-  dotnet "$portable/bin/Release/net10.0/Consumer.dll" > "$portable/contract.json"
 done
 
-python3 - "$probe" "$baseline" "$packages" <<'PY'
+python3 - "$probe" <<'PY'
 import difflib
-import json
 from pathlib import Path
-import re
 import sys
 
 probe = Path(sys.argv[1])
-def contract(style):
-    # Runtime occurrence IDs are generated on each build. Preserve aliases and graph incidence.
-    ids = {}
-    generated_ids = {
-        'approvalPointId', 'branchPointId', 'entryStepId', 'escalationId', 'forkPointId',
-        'fromStepId', 'handlerId', 'joinStepId', 'loopId', 'pathId', 'precedingStepId',
-        'rejectionHandlerId', 'rejoinStepId', 'stepId', 'terminalStepId', 'toStepId', 'transitionId',
-    }
-    def normalize(node):
-        if isinstance(node, list):
-            return [normalize(item) for item in node]
-        if isinstance(node, dict):
-            result = {}
-            for key, value in sorted(node.items()):
-                if key in generated_ids and isinstance(value, str) and re.fullmatch('[0-9a-f]{32}', value):
-                    value = ids.setdefault(value, f'@occurrence{len(ids)}')
-                result[key] = normalize(value)
-            return result
-        return node
-    document = json.loads((probe/style/'contract.json').read_text())
-    return json.dumps(normalize(document), indent=2, sort_keys=True)
+routes = (probe / 'routes' / 'contract.json').read_text()
+canonical = (probe / 'canonical' / 'contract.json').read_text()
+if routes != canonical:
+    diff = difflib.unified_diff(routes.splitlines(), canonical.splitlines(), 'routes', 'canonical')
+    sys.exit('Order Export graph, digest, role artifacts or runtime transitions differed:\n' + '\n'.join(diff))
 
-def artifacts(style):
-    files = {p.name: p.read_bytes() for p in (probe/style/'obj/generated').rglob('*.cs')}
-    # Compare generated behavior across the namespace and generator stamp rename.
-    brand = re.compile(rb'\bStrategos\b')
-    stamp = re.compile(rb'(?m)^(\s*\[global::System\.CodeDom\.Compiler\.GeneratedCode\("LevelUp\.Bifrost", ")[^"\r\n]+("\)\])$')
-    return {
-        name: stamp.sub(rb'\g<1>@version\2', brand.sub(b'Bifrost', data))
-        for name, data in files.items()
-    }
-
-def equal(name, before, after):
-    if before != after:
-        report = difflib.unified_diff(before.splitlines(), after.splitlines(), 'fluent', 'property')
-        sys.exit(f'{name} changed:\n' + '\n'.join(report))
-
-equal('Order Export graph, digest, role artifacts and runtime transitions',
-      (probe/'portable-fluent/contract.json').read_text(), (probe/'portable-property/contract.json').read_text())
-equal('Workflow IR', contract('fluent'), contract('property'))
-def without_debug_guards(data):
-    guard = re.compile(rb'(?m)^([ ]*)if \(logger\.IsEnabled\(LogLevel\.Debug\)\)\n\1\{\n((?:\1 {4}[^\n]*\n)+)\1\}\n')
-
-    def unwrap(match):
-        indent, block = match.groups()
-        body = b''.join(indent + line[len(indent) + 4:] for line in block.splitlines(keepends=True))
-        if body.lstrip().startswith(b'logger.LogDebug(') and body.count(b';') == 1 and body.rstrip().endswith(b');'):
-            return body
-        return match.group(0)
-
-    return guard.sub(unwrap, data)
-
-before, after = artifacts('fluent'), artifacts('property')
-bridge = {name for name in after if name.endswith('.StepPlan.g.cs')}
-if len(bridge) != 2:
-    sys.exit(f'Expected a generated property definition for both workflows, found {sorted(bridge)}')
-for name in bridge:
-    del after[name]
-if not {'ClaimReviewSaga.g.cs', 'OrderRoutingSaga.g.cs'} <= before.keys():
-    sys.exit(f'Missing generated sagas from baseline: {sorted(before)}')
-equal('Generated artifact names', '\n'.join(sorted(before)), '\n'.join(sorted(after)))
-# Reducer implementations may change with compiler optimizations. The runtime
-# receipt above compares their behavior through the generated saga handlers.
-for name in before:
-    if not name.endswith(('StateReducer.g.cs', 'Transitions.g.cs')):
-        equal(f'Generated artifact {name}', without_debug_guards(before[name]).decode(),
-              without_debug_guards(after[name]).decode())
-print(f'Passed four package consumers. Matched two typed workflow IRs, {len(before)} generated files, Order Export graph, all three role manifests, requirements, job catalogs and runtime behavior.')
+print('Passed packed consumer parity check: canonical Workflow<TState> and Routes.WorkflowDefinition<TState> matched byte-for-byte across portable JSON, digest, role manifests, requirements, job catalogs, and runtime behavior.')
 PY

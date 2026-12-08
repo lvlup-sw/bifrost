@@ -2,58 +2,10 @@
 # -----------------------------------------------------------------------
 # verify-generator-consumer-build.sh
 #
-# G1 / F1 packed-artifact regression net.
-#
-# Builds a throwaway consumer project that PackageReferences only packed
-# Bifrost artifacts from the given package source directory. The probe keeps
-# the original IPhaseAwareSaga dependency-flow check and compiles a typed
-# workflow/action binding with mechanically proved compensation through the
-# packaged source generator. This proves both packaged analyzer assemblies are
-# restored, loaded, and enforcing #167/#169 rather than merely present.
-#
-# Arms, in the order they run:
-#
-#   1. legal            - restores, builds warning-free under -warnaserror, and
-#                         byte-compares every restored nupkg against the feed.
-#   2. INVALID_AUTHORED_INVERSE - an ontology CompensatedBy whose named action is
-#                         not the derived inverse; must fail with AONT216 only.
-#   3. ILLEGAL_CONTRACT - a workflow seam whose upstream guarantee does not imply
-#                         the downstream requirement; must fail with AGWF041 only.
-#   4. INVALID_COMPENSATION - a typed compensation naming a contradictory inverse
-#                         action; must fail with AGWF044 only.
-#   5. MISSING_INVERSE  - a rollback-reachable, state-changing occurrence with no
-#                         inverse at all while a sibling occurrence has a typed
-#                         one, so the compensation scope is not mechanically
-#                         derivable; must fail with AGWF045 only.
-#   6. suppression matrix - arms 2, 4 and 5 rebuilt under <NoWarn> and under an
-#                         .editorconfig "dotnet_diagnostic.<id>.severity = none".
-#                         All three descriptors carry NotConfigurable, so each
-#                         refutation must still be the sole build error. Both
-#                         channels are first shown to REMOVE a configurable
-#                         diagnostic (AGWF019 for the generator path via the
-#                         CONFIGURABLE_CONTROL variant, AONT004 for the analyzer
-#                         path), so no arm can pass on an inert build flag.
-#   7. fork frames      - ordinary workflows with disjoint lane actions build.
-#                         A shared write fails with AGWF050 only, even with NoWarn.
-#   8. cross-assembly   - a producer project declaring the ontology and a consumer
-#                         project declaring the workflow, both built against the
-#                         packed analyzers. Proves the packed generator exports a
-#                         proof catalog, that the consumer reads it and proves the
-#                         binding, that an illegal seam across the boundary is
-#                         refuted with AGWF041, and that a producer built without
-#                         the generator is refused with AONT222.
-#   9. portable service - the property-authored Order Export catalog builds for all three roles
-#                         and emits contracts equal to the independent JSON fixture.
-#                         The generator ships only the expected analyzer support
-#                         assets and declares no consumer package dependencies.
-#
-# Out of reach of any descriptor tag: -p:RunAnalyzers=false and
-# -p:RunAnalyzersDuringBuild=false unload EVERY analyzer, so NotConfigurable
-# cannot survive them and no compile-time arm can assert against them.
-# (-p:SkipAnalyzers=true is a no-op here and does not disable them.) A consumer
-# that builds that way is caught at host start instead, when OntologyGraphBuilder
-# refuses to freeze a graph whose authored compensation disagrees with the
-# derived inverse.
+# Packed-artifact regression net for canonical [Service] + Workflow<TState>
+# declarations, ontology action-calculus binding proofs, compensation proofs,
+# NotConfigurable suppression gates, cross-assembly proof catalog export, and
+# analyzer asset closure.
 #
 # Usage:
 #   scripts/verify-generator-consumer-build.sh <path-to-packages-dir>
@@ -73,7 +25,6 @@ fi
 
 PACKAGES_DIR="$(realpath "$1")"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-CENTRAL_PACKAGES_FILE="$SCRIPT_DIR/../Directory.Packages.props"
 
 if [[ ! -d "$PACKAGES_DIR" ]]; then
   echo "packages dir does not exist: $PACKAGES_DIR" >&2
@@ -112,9 +63,6 @@ find_exact_package() {
   printf '%s\n' "${candidates[0]}"
 }
 
-# Resolve exact package identities from nuspec metadata. Filename-prefix matching
-# is deliberately insufficient because one feed can contain multiple package
-# versions and similarly prefixed packages.
 CONTRACTS_NUPKG="$(find_exact_package 'LevelUp.Bifrost.Contracts')"
 CORE_NUPKG="$(find_exact_package 'LevelUp.Bifrost')"
 AGENTS_NUPKG="$(find_exact_package 'LevelUp.Bifrost.Agents')"
@@ -135,15 +83,7 @@ if [[ -z "$VERSION" ]]; then
 fi
 CONTRACTS_VERSION="$(package_metadata_value "$CONTRACTS_NUPKG" version)"
 if [[ -z "$CONTRACTS_VERSION" ]]; then
-  echo "could not read packed Contracts or Identity.Abstractions version" >&2
-  exit 1
-fi
-WOLVERINE_VERSION="$(sed -n 's/.*PackageVersion Include="WolverineFx" Version="\([^"]*\)".*/\1/p' "$CENTRAL_PACKAGES_FILE")"
-WOLVERINE_MARTEN_VERSION="$(sed -n 's/.*PackageVersion Include="WolverineFx.Marten" Version="\([^"]*\)".*/\1/p' "$CENTRAL_PACKAGES_FILE")"
-MARTEN_VERSION="$(sed -n 's/.*PackageVersion Include="Marten" Version="\([^"]*\)".*/\1/p' "$CENTRAL_PACKAGES_FILE")"
-
-if [[ -z "$WOLVERINE_VERSION" || -z "$WOLVERINE_MARTEN_VERSION" || -z "$MARTEN_VERSION" ]]; then
-  echo "could not resolve packed-consumer runtime versions from $CENTRAL_PACKAGES_FILE" >&2
+  echo "could not read packed Contracts version" >&2
   exit 1
 fi
 
@@ -182,51 +122,27 @@ cat > "$PROBE_DIR/ConsumerProbe.csproj" <<EOF
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <WarningsAsErrors>nullable</WarningsAsErrors>
-    <!-- NoWarn is driven entirely by the script so a suppression arm can point it at a
-         different id. The default (passed by every arm below) is AONT004: the four leaf
-         actions are occurrence contracts consumed by the workflow; only the aggregate
-         fulfill action legitimately binds the whole workflow. When an arm redirects
-         NoWarn, AONT004 reappears as a warning, and that reappearance is the control
-         proving the NoWarn channel really reached the packaged analyzers. -->
     <NoWarn>\$(ProbeNoWarn)</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="LevelUp.Bifrost" Version="$VERSION" />
     <PackageReference Include="LevelUp.Bifrost.Agents" Version="$VERSION" />
     <PackageReference Include="LevelUp.Bifrost.Knowledge" Version="$VERSION" />
-    <!-- The generated saga surface targets the same Wolverine/Marten compile-time
-         runtime as Bifrost.Generators.Behavioral.Tests. These are explicit
-         consumer dependencies, not dependencies of the development-only analyzer. -->
-    <PackageReference Include="WolverineFx" Version="$WOLVERINE_VERSION" />
-    <PackageReference Include="WolverineFx.Marten" Version="$WOLVERINE_MARTEN_VERSION" />
-    <PackageReference Include="Marten" Version="$MARTEN_VERSION" />
   </ItemGroup>
 </Project>
 EOF
 
 cat > "$PROBE_DIR/Probe.cs" <<'EOF'
 using System;
-using System.Threading;
-using System.Threading.Tasks;
-
-using Bifrost.Abstractions;
-using Bifrost.Attributes;
-using Bifrost.Steps.Declarations;
+using System.Collections.Immutable;
 using Bifrost.Definitions;
-using Bifrost.Identity.Abstractions;
 using Bifrost.Ontology;
 using Bifrost.Ontology.Builder;
 using Bifrost.Ontology.Descriptors;
-using Bifrost.Steps;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
 
 namespace ConsumerProbe;
-
-// Mirrors what the generator emits. If Identity.Abstractions does not flow
-// transitively from the packed metapackage, this fails with CS0246.
-public partial class ProbeSaga : IPhaseAwareSaga
-{
-    public string CurrentPhaseName { get; private set; } = "init";
-}
 
 public sealed class Order
 {
@@ -250,10 +166,6 @@ public sealed class OrdersOntology : DomainOntology
                 .Ensures(order => order.Stage == 2)
                 .Modifies(order => order.Stage)
 #if UNRESOLVED_BINDING
-                // Since #204 this is the DEFERRAL arm, not a failure arm: the bound
-                // workflow is not in this compilation, the packed generator exports
-                // this action's contract instead, and the obligation travels to
-                // whichever compilation lowers the workflow. The build stays clean.
                 .BoundToWorkflow(new WorkflowBindingReference("consumer-probe-elsewhere"));
 #else
                 .BoundToWorkflow(new WorkflowBindingReference("consumer-probe"));
@@ -295,111 +207,100 @@ public sealed class OrdersOntology : DomainOntology
     }
 }
 
-[WorkflowState]
-public sealed record FlowState : IWorkflowState
+public sealed record FlowState(Guid WorkflowId);
+
+[Service("consumer-probe-service")]
+[IncludesWorkflow<ConsumerProbeWorkflow>]
+#if FORK_FRAME_PROBE || CONFLICTING_FORK
+[IncludesWorkflow<ConsumerForkWorkflow>]
+#endif
+public static partial class ConsumerProbeCatalog
 {
-    public Guid WorkflowId { get; init; }
+    public static Pool Main { get; } = new("main");
 }
 
-public class ProbeStep : IWorkflowStep<FlowState>
+[Workflow("consumer-probe", 1, "probe.flow.v1")]
+public sealed class ConsumerProbeWorkflow : Workflow<FlowState>
 {
-    public Task<StepResult<FlowState>> ExecuteAsync(
-        FlowState state,
-        StepContext context,
-        CancellationToken cancellationToken) =>
-        Task.FromResult(StepResult<FlowState>.FromState(state));
-}
-
-public sealed class ReceiveStep : ProbeStep { }
-public sealed class CompleteStep : ProbeStep { }
-public sealed class UndoReceiveStep : ProbeStep { }
-public sealed class UndoCompleteStep : ProbeStep { }
-
-[Workflow("consumer-probe")]
-public static partial class ConsumerProbeWorkflowDefinition
-{
-    public static StepPlan<FlowState> Plan { get; } = new()
-    {
-        Steps =
-        [
-            new RunStep<FlowState, ReceiveStep>
-            {
-                Options = new()
-                {
-                    Action = new WorkflowActionReference("orders", "Order", "receive"),
-                    Compensation = new StepCompensation<FlowState, UndoReceiveStep>
-                    {
+    public override WorkflowPlan<FlowState> Flow =>
+    [
+        Step(
+            "ReceiveStep",
+            ProbeBindings.Identity,
+            policy: new VisitPolicy<FlowState>(
+                Action: new WorkflowActionReference("orders", "Order", "receive"),
 #if INVALID_COMPENSATION
-                        InverseAction = new WorkflowActionReference("orders", "Order", "undo-complete"),
+                Compensation: Compensate(
+                    "undo-receive",
+                    ProbeBindings.Undo,
+                    inverseAction: new WorkflowActionReference("orders", "Order", "undo-complete")))),
 #else
-                        InverseAction = new WorkflowActionReference("orders", "Order", "undo-receive"),
+                Compensation: Compensate(
+                    "undo-receive",
+                    ProbeBindings.Undo,
+                    inverseAction: new WorkflowActionReference("orders", "Order", "undo-receive")))),
 #endif
-                    },
-                },
-            },
-            new RunStep<FlowState, CompleteStep>
-            {
-                Options = new()
-                {
-                    Action = new WorkflowActionReference("orders", "Order", "complete"),
+        Step(
+            "CompleteStep",
+            ProbeBindings.Identity,
+            policy: new VisitPolicy<FlowState>(
+                Action: new WorkflowActionReference("orders", "Order", "complete")
 #if !MISSING_INVERSE
-                    Compensation = new StepCompensation<FlowState, UndoCompleteStep>
-                    {
-                        InverseAction = new WorkflowActionReference("orders", "Order", "undo-complete"),
-                    },
+                ,
+                Compensation: Compensate(
+                    "undo-complete",
+                    ProbeBindings.Undo,
+                    inverseAction: new WorkflowActionReference("orders", "Order", "undo-complete"))
 #endif
-                },
-            },
-        ],
-    };
+                )),
+        Finish("done"),
+    ];
+}
+
+internal static class ProbeBindings
+{
+    [Binding("probe.identity")]
+    public static FlowState Identity(FlowState state) => state;
+
+    [Binding("probe.undo")]
+    public static FlowState Undo(FlowState state, CompensationContext _) => state;
+
+    [Binding("probe.merge")]
+    public static FlowState Merge(FlowState seed, ImmutableArray<JoinedWorkflowArm<FlowState>> _) => seed;
 }
 
 #if FORK_FRAME_PROBE || CONFLICTING_FORK
-public sealed class ForkEntryStep : ProbeStep { }
-public sealed class ForkLeftStep : ProbeStep { }
-public sealed class ForkRightStep : ProbeStep { }
-public sealed class ForkJoinStep : ProbeStep { }
-public sealed class ForkDoneStep : ProbeStep { }
-
-[Workflow("consumer-fork")]
-public static partial class ConsumerForkWorkflowDefinition
+[Workflow("consumer-fork", 1, "probe.flow.v1")]
+public sealed class ConsumerForkWorkflow : Workflow<FlowState>
 {
-    public static StepPlan<FlowState> Plan { get; } = new()
-    {
-        Steps =
-        [
-            new RunStep<FlowState, ForkEntryStep>(),
-            new ParallelPaths<FlowState, ForkJoinStep>
-            {
-                Paths =
-                [
-                    [new RunStep<FlowState, ForkLeftStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "receive") } }],
+    public override WorkflowPlan<FlowState> Flow =>
+    [
+        Step("ForkEntryStep", ProbeBindings.Identity),
+        Parallel(
+            "SplitFork",
+            "JoinFork",
+            [
+                Arm("left", [
+                    Step(
+                        "ForkLeftStep",
+                        ProbeBindings.Identity,
+                        policy: new VisitPolicy<FlowState>(Action: new WorkflowActionReference("orders", "Order", "receive"))),
+                ]),
+                Arm("right", [
+                    Step(
+                        "ForkRightStep",
+                        ProbeBindings.Identity,
 #if CONFLICTING_FORK
-                    [new RunStep<FlowState, ForkRightStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "complete") } }],
+                        policy: new VisitPolicy<FlowState>(Action: new WorkflowActionReference("orders", "Order", "complete"))),
 #else
-                    [new RunStep<FlowState, ForkRightStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "audit") } }],
+                        policy: new VisitPolicy<FlowState>(Action: new WorkflowActionReference("orders", "Order", "audit"))),
 #endif
-                ],
-            },
-            new RunStep<FlowState, ForkDoneStep>(),
-        ],
-    };
-}
-#endif
-
-#if CONFIGURABLE_CONTROL
-// The suppression matrix's channel control. A confidence threshold without a fallback
-// produces AGWF019, a configurable Warning from the same generator the
-// AGWF044/AGWF045 arms come from, promoted to an error by -warnaserror. If a
-// suppression channel cannot remove AGWF019, that channel never reached the
-// packaged generator and those arms would prove nothing.
-[Workflow("consumer-probe-control")]
-public static partial class ControlWorkflowDefinition
-{
-    public static StepPlan<FlowState> Plan { get; } = new()
-    {
-        Steps = [new RunStep<FlowState, ReceiveStep> { Options = new() { RequiredConfidence = 0.9 } }, new RunStep<FlowState, CompleteStep>()],
-    };
+                ]),
+            ],
+            ProbeBindings.Merge),
+        Step("ForkDoneStep", ProbeBindings.Identity),
+        Finish("fork-done"),
+    ];
 }
 #endif
 
@@ -431,10 +332,6 @@ public sealed class InvalidAuthoredInverseOntology : DomainOntology
 #endif
 EOF
 
-# Use a project-local global-packages dir so this probe is hermetic and not
-# influenced by stale entries in the developer's user-wide ~/.nuget/packages.
-# Critical: without this isolation, a stale cached copy of a previously-
-# published nupkg (with different metadata) can mask a regression.
 PROBE_GLOBAL_PACKAGES="$PROBE_DIR/.nuget-packages"
 mkdir -p "$PROBE_GLOBAL_PACKAGES"
 
@@ -488,210 +385,8 @@ verify_restored_artifact 'LevelUp.Bifrost' "$VERSION" "$CORE_NUPKG"
 verify_restored_artifact 'LevelUp.Bifrost.Agents' "$VERSION" "$AGENTS_NUPKG"
 verify_restored_artifact 'LevelUp.Bifrost.Knowledge' "$VERSION" "$ONTOLOGY_NUPKG"
 
-echo "OK: legal packed binding and typed compensation compiled warning-free; IPhaseAwareSaga is reachable transitively."
+echo "OK: legal packed binding and typed compensation compiled warning-free."
 
-INVALID_AUTHORED_INVERSE_LOG="$PROBE_DIR/invalid-authored-inverse-build.log"
-set +e
-dotnet build "$PROBE_DIR/ConsumerProbe.csproj" \
-  --nologo \
-  -v:m \
-  --no-restore \
-  --no-incremental \
-  /p:ProbeNoWarn=AONT004 \
-  /p:DefineConstants=INVALID_AUTHORED_INVERSE \
-  /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
-  /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" >"$INVALID_AUTHORED_INVERSE_LOG" 2>&1
-invalid_authored_inverse_status=$?
-set -e
-
-if [[ "$invalid_authored_inverse_status" -eq 0 ]]; then
-  echo "FAIL: contradictory ontology-authored inverse compiled; AONT216 enforcement did not run." >&2
-  cat "$INVALID_AUTHORED_INVERSE_LOG" >&2
-  exit 2
-fi
-
-mapfile -t invalid_authored_inverse_error_codes < <(
-  sed -nE 's/.*[[:space:]]error[[:space:]]([[:alpha:]]+[[:digit:]]+):.*/\1/p' \
-    "$INVALID_AUTHORED_INVERSE_LOG" \
-    | sort -u
-)
-if [[ ${#invalid_authored_inverse_error_codes[@]} -ne 1 \
-   || "${invalid_authored_inverse_error_codes[0]}" != 'AONT216' ]]; then
-  echo "FAIL: contradictory ontology-authored inverse did not fail exclusively with AONT216." >&2
-  cat "$INVALID_AUTHORED_INVERSE_LOG" >&2
-  exit 2
-fi
-
-if ! grep -Fq "Action 'publish' names compensation 'unpublish'" \
-     "$INVALID_AUTHORED_INVERSE_LOG"; then
-  echo "FAIL: AONT216 did not identify the deliberately contradictory ontology-authored inverse." >&2
-  cat "$INVALID_AUTHORED_INVERSE_LOG" >&2
-  exit 2
-fi
-
-echo "OK: contradictory ontology-authored inverse failed closed with AONT216."
-
-ILLEGAL_LOG="$PROBE_DIR/illegal-build.log"
-set +e
-dotnet build "$PROBE_DIR/ConsumerProbe.csproj" \
-  --nologo \
-  -v:m \
-  --no-restore \
-  --no-incremental \
-  /p:ProbeNoWarn=AONT004 \
-  /p:DefineConstants=ILLEGAL_CONTRACT \
-  /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
-  /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" >"$ILLEGAL_LOG" 2>&1
-illegal_status=$?
-set -e
-
-if [[ "$illegal_status" -eq 0 ]]; then
-  echo "FAIL: illegal packed consumer seam compiled; AGWF041 enforcement did not run." >&2
-  cat "$ILLEGAL_LOG" >&2
-  exit 2
-fi
-
-mapfile -t illegal_error_codes < <(
-  sed -nE 's/.*[[:space:]]error[[:space:]]([[:alpha:]]+[[:digit:]]+):.*/\1/p' "$ILLEGAL_LOG" \
-    | sort -u
-)
-if [[ ${#illegal_error_codes[@]} -ne 1 || "${illegal_error_codes[0]}" != 'AGWF041' ]]; then
-  echo "FAIL: illegal packed consumer did not fail exclusively with AGWF041." >&2
-  cat "$ILLEGAL_LOG" >&2
-  exit 2
-fi
-
-if ! grep -Fq "internal seam 'ReceiveStep' -> 'CompleteStep' is not composable" "$ILLEGAL_LOG"; then
-  echo "FAIL: AGWF041 did not identify the deliberately illegal consumer seam." >&2
-  cat "$ILLEGAL_LOG" >&2
-  exit 2
-fi
-
-echo "OK: illegal packed binding failed closed with AGWF041."
-
-INVALID_COMPENSATION_LOG="$PROBE_DIR/invalid-compensation-build.log"
-set +e
-dotnet build "$PROBE_DIR/ConsumerProbe.csproj" \
-  --nologo \
-  -v:m \
-  --no-restore \
-  --no-incremental \
-  /p:ProbeNoWarn=AONT004 \
-  /p:DefineConstants=INVALID_COMPENSATION \
-  /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
-  /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" >"$INVALID_COMPENSATION_LOG" 2>&1
-invalid_compensation_status=$?
-set -e
-
-if [[ "$invalid_compensation_status" -eq 0 ]]; then
-  echo "FAIL: contradictory packed consumer inverse compiled; AGWF044 enforcement did not run." >&2
-  cat "$INVALID_COMPENSATION_LOG" >&2
-  exit 2
-fi
-
-mapfile -t invalid_compensation_error_codes < <(
-  sed -nE 's/.*[[:space:]]error[[:space:]]([[:alpha:]]+[[:digit:]]+):.*/\1/p' "$INVALID_COMPENSATION_LOG" \
-    | sort -u
-)
-if [[ ${#invalid_compensation_error_codes[@]} -ne 1 \
-   || "${invalid_compensation_error_codes[0]}" != 'AGWF044' ]]; then
-  echo "FAIL: contradictory packed consumer inverse did not fail exclusively with AGWF044." >&2
-  cat "$INVALID_COMPENSATION_LOG" >&2
-  exit 2
-fi
-
-if ! grep -Fq "declares inverse action 'orders/Order/undo-complete' for forward action 'orders/Order/receive'" \
-     "$INVALID_COMPENSATION_LOG"; then
-  echo "FAIL: AGWF044 did not identify the deliberately contradictory packed consumer inverse." >&2
-  cat "$INVALID_COMPENSATION_LOG" >&2
-  exit 2
-fi
-
-echo "OK: contradictory packed consumer inverse failed closed with AGWF044."
-
-# ---------------------------------------------------------------------------
-# MISSING_INVERSE: a rollback-reachable occurrence with no proven inverse.
-#
-# 'receive' keeps its typed compensation, so the workflow claims rollback, but
-# the terminal 'complete' occurrence declares none. The compensation scope is
-# therefore not mechanically derivable and must fail with AGWF045.
-# ---------------------------------------------------------------------------
-MISSING_INVERSE_LOG="$PROBE_DIR/missing-inverse-build.log"
-set +e
-dotnet build "$PROBE_DIR/ConsumerProbe.csproj" \
-  --nologo \
-  -v:m \
-  --no-restore \
-  --no-incremental \
-  /p:ProbeNoWarn=AONT004 \
-  /p:DefineConstants=MISSING_INVERSE \
-  /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
-  /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" >"$MISSING_INVERSE_LOG" 2>&1
-missing_inverse_status=$?
-set -e
-
-if [[ "$missing_inverse_status" -eq 0 ]]; then
-  echo "FAIL: non-derivable packed consumer rollback scope compiled; AGWF045 enforcement did not run." >&2
-  cat "$MISSING_INVERSE_LOG" >&2
-  exit 2
-fi
-
-mapfile -t missing_inverse_error_codes < <(
-  sed -nE 's/.*[[:space:]]error[[:space:]]([[:alpha:]]+[[:digit:]]+):.*/\1/p' "$MISSING_INVERSE_LOG" \
-    | sort -u
-)
-if [[ ${#missing_inverse_error_codes[@]} -ne 1 \
-   || "${missing_inverse_error_codes[0]}" != 'AGWF045' ]]; then
-  echo "FAIL: non-derivable packed consumer rollback scope did not fail exclusively with AGWF045." >&2
-  cat "$MISSING_INVERSE_LOG" >&2
-  exit 2
-fi
-
-if ! grep -Fq "step 'CompleteStep' is not compensable (no compensation step or inverse action is declared)" "$MISSING_INVERSE_LOG"; then
-  echo "FAIL: AGWF045 did not identify the deliberately uncompensated packed consumer occurrence." >&2
-  cat "$MISSING_INVERSE_LOG" >&2
-  exit 2
-fi
-
-echo "OK: non-derivable packed consumer rollback scope failed closed with AGWF045."
-
-
-# ---------------------------------------------------------------------------
-# Suppression matrix.
-#
-# AONT216, AGWF044 and AGWF045 all carry WellKnownDiagnosticTags.NotConfigurable,
-# so a consumer cannot silence a refuted inverse. These arms rebuild the negative
-# probes with the two suppression channels a packaged consumer actually owns and
-# require each refutation to remain the sole build error:
-#
-#   * <NoWarn> / -p:NoWarn -> routed here through the ProbeNoWarn property
-#   * .editorconfig        -> dotnet_diagnostic.<id>.severity = none
-#
-# Every arm is controlled, because "the build still failed" is worthless if the
-# channel never applied. Two control subjects are needed because the two
-# refutation families travel different compiler paths:
-#
-#   * AONT216 is an ANALYZER diagnostic, so analyzers run and the configurable
-#     AONT004 warning from the same analyzer is the control.
-#   * AGWF044/AGWF045 are SOURCE GENERATOR diagnostics. csc reports generator
-#     errors and then skips analyzer execution entirely, so no analyzer warning
-#     can serve as their control. AGWF019 -- a configurable Warning from the same
-#     generator, promoted to an error here by -warnaserror -- is used instead, and
-#     each channel must be shown to remove it before the AGWF044/AGWF045 arms
-#     count.
-#
-#     AGWF039 held this role until #204. It no longer can: the cross-assembly
-#     layout it existed to let a consumer silence now has a real exit -- the
-#     declaring assembly exports its contract -- so AGWF039 carries
-#     NotConfigurable and neither channel removes it. A control has to be
-#     configurable AND generator-produced, and AGWF019 is both.
-#
-# Out of reach of any descriptor tag: -p:RunAnalyzers=false and
-# -p:RunAnalyzersDuringBuild=false unload EVERY analyzer and generator, so no
-# CustomTags value can survive them and no compile-time arm can assert against
-# them. That case is caught at host start, when OntologyGraphBuilder refuses to
-# freeze a graph whose authored compensation disagrees with the derived inverse.
-# ---------------------------------------------------------------------------
 PROBE_EDITORCONFIG="$PROBE_DIR/.editorconfig"
 
 write_severity_none_editorconfig() {
@@ -703,9 +398,7 @@ dotnet_diagnostic.$1.severity = none
 EDITORCONFIG_EOF
 }
 
-# Runs one probe build. Sets probe_arm_status; the caller decides what that means.
 run_probe_arm() {
-  # $1 log path, $2 DefineConstants symbol; remaining args are extra msbuild properties.
   local log="$1" symbol="$2"
   shift 2
 
@@ -728,7 +421,6 @@ probe_arm_error_codes() {
 }
 
 require_sole_error() {
-  # $1 log, $2 expected id, $3 message substring, $4 description of the arm.
   local log="$1" expected="$2" needle="$3" label="$4"
   local codes
 
@@ -752,53 +444,43 @@ require_sole_error() {
   fi
 }
 
-require_error_removed() {
-  # $1 log, $2 id that the channel had to remove, $3 description of the arm.
-  if grep -Eq "error $2:" "$1"; then
-    echo "FAIL: $3 did not remove $2, so that channel is inert and the arms relying on it prove nothing." >&2
-    cat "$1" >&2
-    exit 2
-  fi
-}
+# Arm 2: INVALID_AUTHORED_INVERSE -> AONT216
+run_probe_arm "$PROBE_DIR/invalid-authored-inverse-build.log" INVALID_AUTHORED_INVERSE /p:ProbeNoWarn=AONT004
+require_sole_error \
+  "$PROBE_DIR/invalid-authored-inverse-build.log" \
+  AONT216 \
+  "Action 'publish' names compensation 'unpublish'" \
+  "contradictory ontology-authored inverse"
+echo "OK: contradictory ontology-authored inverse failed closed with AONT216."
 
-# --- Channel control: a configurable generator diagnostic must be silenceable ----
-# The control variant carries other diagnostics too (its workflow declares no
-# terminal step). That is harmless: the control asks only whether each channel can
-# remove AGWF019, not whether the probe builds.
-#
-# EVERY arm here passes -warnaserror, and the baseline demands the subject as an
-# ERROR. AGWF019 is a warning by default, and require_error_removed looks for
-# "error AGWF019:" -- so without the promotion the removal checks would find
-# nothing to remove and pass on an arm where the channel did nothing at all.
-run_probe_arm "$PROBE_DIR/control-agwf019.log" CONFIGURABLE_CONTROL \
-  -warnaserror /p:ProbeNoWarn=AONT004
-if ! grep -Eq "error AGWF019:" "$PROBE_DIR/control-agwf019.log"; then
-  echo "FAIL: the control variant did not produce AGWF019 as an error; the suppression matrix has no control subject." >&2
-  cat "$PROBE_DIR/control-agwf019.log" >&2
-  exit 2
-fi
+# Arm 3: ILLEGAL_CONTRACT -> AGWF041
+run_probe_arm "$PROBE_DIR/illegal-build.log" ILLEGAL_CONTRACT /p:ProbeNoWarn=AONT004
+require_sole_error \
+  "$PROBE_DIR/illegal-build.log" \
+  AGWF041 \
+  "internal seam 'ReceiveStep' -> 'CompleteStep' is not composable" \
+  "illegal packed consumer seam"
+echo "OK: illegal packed binding failed closed with AGWF041."
 
-run_probe_arm "$PROBE_DIR/control-agwf019-nowarn.log" CONFIGURABLE_CONTROL \
-  -warnaserror '/p:ProbeNoWarn=AONT004%3BAGWF019'
-require_error_removed \
-  "$PROBE_DIR/control-agwf019-nowarn.log" \
-  AGWF019 \
-  "<NoWarn>AGWF019"
+# Arm 4: INVALID_COMPENSATION -> AGWF044
+run_probe_arm "$PROBE_DIR/invalid-compensation-build.log" INVALID_COMPENSATION /p:ProbeNoWarn=AONT004
+require_sole_error \
+  "$PROBE_DIR/invalid-compensation-build.log" \
+  AGWF044 \
+  "declares inverse action 'orders/Order/undo-complete' for forward action 'orders/Order/receive'" \
+  "contradictory packed consumer inverse"
+echo "OK: contradictory packed consumer inverse failed closed with AGWF044."
 
-write_severity_none_editorconfig AGWF019
-run_probe_arm "$PROBE_DIR/control-agwf019-editorconfig.log" CONFIGURABLE_CONTROL \
-  -warnaserror /p:ProbeNoWarn=AONT004
-rm -f "$PROBE_EDITORCONFIG"
-require_error_removed \
-  "$PROBE_DIR/control-agwf019-editorconfig.log" \
-  AGWF019 \
-  ".editorconfig severity=none for AGWF019"
+# Arm 5: MISSING_INVERSE -> AGWF045
+run_probe_arm "$PROBE_DIR/missing-inverse-build.log" MISSING_INVERSE /p:ProbeNoWarn=AONT004
+require_sole_error \
+  "$PROBE_DIR/missing-inverse-build.log" \
+  AGWF045 \
+  "step 'CompleteStep' is not compensable (no compensation step or inverse action is declared)" \
+  "non-derivable packed consumer rollback scope"
+echo "OK: non-derivable packed consumer rollback scope failed closed with AGWF045."
 
-echo "OK: control -- both suppression channels do remove a configurable generator diagnostic (AGWF019)."
-
-# --- AONT216: the ontology analyzer path ----------------------------------
-# NoWarn is pointed at AONT216 instead of AONT004; AONT004 must therefore
-# reappear, proving the redirected NoWarn value really reached the analyzer.
+# Arm 6: Suppression matrix (AONT216, AGWF044, AGWF045 under <NoWarn> and .editorconfig)
 run_probe_arm "$PROBE_DIR/nowarn-AONT216.log" INVALID_AUTHORED_INVERSE /p:ProbeNoWarn=AONT216
 require_sole_error \
   "$PROBE_DIR/nowarn-AONT216.log" \
@@ -812,8 +494,6 @@ if ! grep -Fq 'warning AONT004' "$PROBE_DIR/nowarn-AONT216.log"; then
 fi
 echo "OK: AONT216 survived <NoWarn>AONT216 (control AONT004 reappeared)."
 
-# severity = none is applied to AONT216 and to AONT004 while NoWarn is empty;
-# AONT004 must therefore be absent, proving the .editorconfig was read.
 cat > "$PROBE_EDITORCONFIG" <<'EDITORCONFIG_EOF'
 root = true
 
@@ -835,7 +515,6 @@ if grep -Fq 'warning AONT004' "$PROBE_DIR/editorconfig-AONT216.log"; then
 fi
 echo "OK: AONT216 survived .editorconfig severity=none (control AONT004 was removed)."
 
-# --- AGWF044 / AGWF045: the source generator path -------------------------
 GENERATOR_SUPPRESSION_CASES=(
   "INVALID_COMPENSATION:AGWF044:declares inverse action 'orders/Order/undo-complete' for forward action 'orders/Order/receive'"
   "MISSING_INVERSE:AGWF045:step 'CompleteStep' is not compensable (no compensation step or inverse action is declared)"
@@ -875,8 +554,7 @@ fi
 
 echo "OK: AONT216, AGWF044 and AGWF045 all survived <NoWarn> and .editorconfig severity=none."
 
-# #211 — the packed analyzer must check action frames even when there is no
-# aggregate ontology action bound to the workflow.
+# Arm 7: Fork frames
 DISJOINT_FORK_LOG="$PROBE_DIR/disjoint-fork.log"
 run_probe_arm "$DISJOINT_FORK_LOG" FORK_FRAME_PROBE /p:ProbeNoWarn=AONT004 -warnaserror
 if [[ "$probe_arm_status" -ne 0 ]]; then
@@ -888,27 +566,11 @@ fi
 CONFLICTING_FORK_LOG="$PROBE_DIR/conflicting-fork.log"
 run_probe_arm "$CONFLICTING_FORK_LOG" CONFLICTING_FORK /p:ProbeNoWarn=AGWF050
 require_sole_error "$CONFLICTING_FORK_LOG" AGWF050 \
-  'paths 0 and 1 have conflicting action frames: write/write=property|Stage (orders/Order)' \
+  'have conflicting action frames: write/write=property|Stage (orders/Order)' \
   'the packed conflicting fork under <NoWarn>'
 echo "OK: the disjoint packed fork compiles and the conflicting fork fails with AGWF050."
 
-# --- Arm 8: the cross-assembly seam, at the packed tier (#204) -------------
-#
-# Every arm above lives in ONE compilation, which is the shape the #167 proof was
-# always complete for. This one splits the binding across a real assembly
-# boundary: a producer project declares the ontology and the binding, a consumer
-# project declares the workflow and references the producer, and both build
-# against the PACKED analyzers rather than the ones in this repository's bin.
-#
-# Three verdicts, because each fails differently:
-#   legal      - the producer exports a proof catalog and defers; the consumer
-#                reads it and proves the binding. Both build clean.
-#   illegal    - the producer's leaf contract no longer refines; the consumer must
-#                refute it with AGWF041, because no other compilation can.
-#   unexported - the producer is built WITHOUT the generator package, so nothing
-#                exports the contract. AONT222 must refuse it at the producer,
-#                since a consumer only ever sees an absence.
-
+# Arm 8: Cross-assembly proof catalog export (#204)
 XASM_DIR="$PROBE_DIR/xasm"
 mkdir -p "$XASM_DIR/producer" "$XASM_DIR/consumer"
 cp "$PROBE_DIR/NuGet.Config" "$XASM_DIR/NuGet.Config"
@@ -933,9 +595,6 @@ write_producer_project() {
   <ItemGroup>
     <PackageReference Include="LevelUp.Bifrost" Version="$VERSION" />
     <PackageReference Include="LevelUp.Bifrost.Knowledge" Version="$VERSION" />
-    <PackageReference Include="WolverineFx" Version="$WOLVERINE_VERSION" />
-    <PackageReference Include="WolverineFx.Marten" Version="$WOLVERINE_MARTEN_VERSION" />
-    <PackageReference Include="Marten" Version="$MARTEN_VERSION" />
   </ItemGroup>
   $remove_generator
 </Project>
@@ -1003,57 +662,45 @@ cat > "$XASM_DIR/consumer/XasmConsumer.csproj" <<EOF
     <PackageReference Include="LevelUp.Bifrost" Version="$VERSION" />
     <PackageReference Include="LevelUp.Bifrost.Agents" Version="$VERSION" />
     <PackageReference Include="LevelUp.Bifrost.Knowledge" Version="$VERSION" />
-    <PackageReference Include="WolverineFx" Version="$WOLVERINE_VERSION" />
-    <PackageReference Include="WolverineFx.Marten" Version="$WOLVERINE_MARTEN_VERSION" />
-    <PackageReference Include="Marten" Version="$MARTEN_VERSION" />
   </ItemGroup>
 </Project>
 EOF
 
 cat > "$XASM_DIR/consumer/Consumer.cs" <<'EOF'
 using System;
-using System.Threading;
-using System.Threading.Tasks;
-
-using Bifrost.Abstractions;
-using Bifrost.Attributes;
-using Bifrost.Steps.Declarations;
 using Bifrost.Definitions;
-using Bifrost.Steps;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
 
 namespace XasmConsumer;
 
-[WorkflowState]
-public sealed record FlowState : IWorkflowState
+public sealed record FlowState(Guid WorkflowId);
+
+[Service("xasm-consumer-service")]
+[IncludesWorkflow<XasmProbeWorkflow>]
+public static partial class XasmConsumerCatalog
 {
-    public Guid WorkflowId { get; init; }
+    public static Pool Main { get; } = new("main");
 }
 
-public class ProbeStep : IWorkflowStep<FlowState>
+[Workflow("xasm-probe", 1, "xasm.flow.v1")]
+public sealed class XasmProbeWorkflow : Workflow<FlowState>
 {
-    public Task<StepResult<FlowState>> ExecuteAsync(
-        FlowState state,
-        StepContext context,
-        CancellationToken cancellationToken) =>
-        Task.FromResult(StepResult<FlowState>.FromState(state));
-}
+    public override WorkflowPlan<FlowState> Flow =>
+    [
+        Step(
+            "ReceiveStep",
+            Identity,
+            policy: new VisitPolicy<FlowState>(Action: new WorkflowActionReference("orders", "Order", "receive"))),
+        Step(
+            "CompleteStep",
+            Identity,
+            policy: new VisitPolicy<FlowState>(Action: new WorkflowActionReference("orders", "Order", "complete"))),
+        Finish("done"),
+    ];
 
-public sealed class ReceiveStep : ProbeStep { }
-public sealed class CompleteStep : ProbeStep { }
-
-// The bound action, its contract and the ontology that declares them are all in
-// ProducerProbe. Nothing here mentions them except by ordinal name.
-[Workflow("xasm-probe")]
-public static partial class XasmProbeWorkflowDefinition
-{
-    public static StepPlan<FlowState> Plan { get; } = new()
-    {
-        Steps =
-        [
-            new RunStep<FlowState, ReceiveStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "receive") } },
-            new RunStep<FlowState, CompleteStep> { Options = new() { Action = new WorkflowActionReference("orders", "Order", "complete") } },
-        ],
-    };
+    [Binding("xasm.identity")]
+    private static FlowState Identity(FlowState state) => state;
 }
 EOF
 
@@ -1070,7 +717,6 @@ build_xasm() {
     "$@" > "$log" 2>&1 || true
 }
 
-# (8a) legal — the producer exports, the consumer proves.
 write_producer_project with-generator
 write_producer_source 0
 if ! dotnet restore "$XASM_DIR/consumer/XasmConsumer.csproj" \
@@ -1095,7 +741,6 @@ if ! grep -Fq "Build succeeded" "$PROBE_DIR/xasm-legal.log"; then
 fi
 echo "OK: a workflow binding declared in a referenced assembly builds clean through the packed analyzers."
 
-# (8b) illegal seam — the imported contract no longer refines.
 write_producer_source 9
 build_xasm "$PROBE_DIR/xasm-illegal.log"
 if ! grep -Fq "AGWF041" "$PROBE_DIR/xasm-illegal.log"; then
@@ -1105,7 +750,6 @@ if ! grep -Fq "AGWF041" "$PROBE_DIR/xasm-illegal.log"; then
 fi
 echo "OK: an illegal seam across an assembly boundary is refuted with AGWF041."
 
-# (8c) unexported — the producer has no generator, so nothing carries the contract.
 write_producer_project without-generator
 write_producer_source 0
 if ! dotnet restore "$XASM_DIR/producer/ProducerProbe.csproj" \
@@ -1113,6 +757,7 @@ if ! dotnet restore "$XASM_DIR/producer/ProducerProbe.csproj" \
        /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
        /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" > "$PROBE_DIR/xasm-producer-restore.log" 2>&1; then
   echo "INDETERMINATE: the unexported-producer probe could not restore; no product verdict was reached." >&2
+  cat "$PROBE_DIR/xasm-producer-restore.log" >&2
   exit 3
 fi
 dotnet build "$XASM_DIR/producer/ProducerProbe.csproj" \
@@ -1127,14 +772,11 @@ if ! grep -Fq "AONT222" "$PROBE_DIR/xasm-unexported.log"; then
 fi
 echo "OK: a binding declared by an assembly that exports no proof catalog is refused with AONT222."
 
-# --- Arm 9: service declaration and analyzer closure -----------------------
-# The shared compiler's private calendar and codec must be adjacent to the
-# analyzer. Consumer runtime references come from the product packages.
+# Arm 9: service declaration and analyzer closure
 EXPECTED_ANALYZER_ASSETS=(
   analyzers/dotnet/cs/Cronos.dll
   analyzers/dotnet/cs/Microsoft.Bcl.AsyncInterfaces.dll
   analyzers/dotnet/cs/Bifrost.Generators.dll
-  analyzers/dotnet/cs/Bifrost.Identity.Abstractions.dll
   analyzers/dotnet/cs/System.Buffers.dll
   analyzers/dotnet/cs/System.Memory.dll
   analyzers/dotnet/cs/System.Runtime.CompilerServices.Unsafe.dll

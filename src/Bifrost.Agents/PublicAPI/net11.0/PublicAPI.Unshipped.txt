@@ -14,8 +14,6 @@ Bifrost.Agents.Abstractions.IConversationThreadManager.SerializeThreadAsync(stri
 Bifrost.Agents.Abstractions.IConversationalState
 Bifrost.Agents.Abstractions.IConversationalState.SerializedThreads.get -> System.Collections.Immutable.ImmutableDictionary<string!, string!>!
 Bifrost.Agents.Abstractions.IConversationalState.WithSerializedThread(string! agentType, string! serializedThread) -> Bifrost.Agents.Abstractions.IConversationalState!
-Bifrost.Agents.Abstractions.IEventSourcedState<TState>
-Bifrost.Agents.Abstractions.IEventSourcedState<TState>.ApplyEvent(Bifrost.Agents.Abstractions.IProgressEvent! evt) -> TState
 Bifrost.Agents.Abstractions.IProgressEvent
 Bifrost.Agents.Abstractions.IProgressEvent.Timestamp.get -> System.DateTimeOffset
 Bifrost.Agents.Abstractions.IProgressEvent.WorkflowId.get -> System.Guid

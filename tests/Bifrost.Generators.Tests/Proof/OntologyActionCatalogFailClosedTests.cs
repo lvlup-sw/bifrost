@@ -747,16 +747,12 @@ public sealed class OntologyActionCatalogFailClosedTests
 
         return $$"""
             using System;
-            using System.Threading;
-            using System.Threading.Tasks;
-            using Bifrost.Abstractions;
-            using Bifrost.Attributes;
-            using Bifrost.Builders;
             using Bifrost.Definitions;
             using Bifrost.Ontology;
             using Bifrost.Ontology.Builder;
             using Bifrost.Ontology.Descriptors;
-            using Bifrost.Steps;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
 
             namespace BindingInventory;
 
@@ -787,35 +783,35 @@ public sealed class OntologyActionCatalogFailClosedTests
             {{partialProperty}}
             {{extraDeclaration}}
 
-            [WorkflowState]
-            public sealed record FlowState : IWorkflowState { public Guid WorkflowId { get; init; } }
-            public sealed class Leaf : IWorkflowStep<FlowState>
+            public sealed record FlowState(int Stage);
+
+            [Service("inventory-service")]
+            [IncludesWorkflow<FlowWorkflow>]
+            internal static partial class InventoryService
             {
-                public Task<StepResult<FlowState>> ExecuteAsync(
-                    FlowState state,
-                    StepContext context,
-                    CancellationToken cancellationToken) =>
-                    Task.FromResult(StepResult<FlowState>.FromState(state));
+                public static Pool Main { get; } = new("main");
             }
 
-            public sealed class Done : IWorkflowStep<FlowState>
+            [Workflow("flow", 1, "inventory.flow.v1")]
+            internal sealed class FlowWorkflow : Workflow<FlowState>
             {
-                public Task<StepResult<FlowState>> ExecuteAsync(
-                    FlowState state,
-                    StepContext context,
-                    CancellationToken cancellationToken) =>
-                    Task.FromResult(StepResult<FlowState>.FromState(state));
-            }
+                public override WorkflowPlan<FlowState> Flow =>
+                [
+                    Step(
+                        "Leaf",
+                        Identity,
+                        policy: new VisitPolicy<FlowState>(
+                            Action: new WorkflowActionReference("orders", "{{workflowObjectTypeName}}", "leaf"))),
+                    Step(
+                        "Done",
+                        Identity,
+                        policy: new VisitPolicy<FlowState>(
+                            Action: new WorkflowActionReference("orders", "{{workflowObjectTypeName}}", "done"))),
+                    Finish("done"),
+                ];
 
-            [Workflow("flow")]
-            public static partial class FlowWorkflowDefinition
-            {
-                public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                    .Create("flow")
-                    .StartWith<Leaf>(step => step.Performs(
-                        new WorkflowActionReference("orders", "{{workflowObjectTypeName}}", "leaf")))
-                    .Finally<Done>(step => step.Performs(
-                        new WorkflowActionReference("orders", "{{workflowObjectTypeName}}", "done")));
+                [Binding("inventory.identity")]
+                private static FlowState Identity(FlowState state) => state;
             }
             """;
     }
@@ -909,16 +905,12 @@ public sealed class OntologyActionCatalogFailClosedTests
         using System;
         using System.Collections;
         using System.Collections.Generic;
-        using System.Threading;
-        using System.Threading.Tasks;
-        using Bifrost.Abstractions;
-        using Bifrost.Attributes;
-        using Bifrost.Builders;
         using Bifrost.Definitions;
         using Bifrost.Ontology;
         using Bifrost.Ontology.Builder;
         using Bifrost.Ontology.Descriptors;
-        using Bifrost.Steps;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
 
         namespace BindingInventory;
 
@@ -970,33 +962,35 @@ public sealed class OntologyActionCatalogFailClosedTests
             {{descriptorCaptureMember}}
         }
 
-        [WorkflowState]
-        public sealed record FlowState : IWorkflowState
+        public sealed record FlowState(int Stage);
+
+        [Service("inventory-service")]
+        [IncludesWorkflow<FlowWorkflow>]
+        internal static partial class InventoryService
         {
-            public Guid WorkflowId { get; init; }
+            public static Pool Main { get; } = new("main");
         }
 
-        public class TestStep : IWorkflowStep<FlowState>
+        [Workflow("flow", 1, "inventory.flow.v1")]
+        internal sealed class FlowWorkflow : Workflow<FlowState>
         {
-            public Task<StepResult<FlowState>> ExecuteAsync(
-                FlowState state,
-                StepContext context,
-                CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<FlowState>.FromState(state));
-        }
+            public override WorkflowPlan<FlowState> Flow =>
+            [
+                Step(
+                    "Leaf",
+                    Identity,
+                    policy: new VisitPolicy<FlowState>(
+                        Action: new WorkflowActionReference("orders", "Order", "leaf"))),
+                Step(
+                    "Done",
+                    Identity,
+                    policy: new VisitPolicy<FlowState>(
+                        Action: new WorkflowActionReference("orders", "Order", "done"))),
+                Finish("done"),
+            ];
 
-        public sealed class Leaf : TestStep { }
-        public sealed class Done : TestStep { }
-
-        [Workflow("flow")]
-        public static partial class FlowWorkflowDefinition
-        {
-            public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                .Create("flow")
-                .StartWith<Leaf>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "leaf")))
-                .Finally<Done>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "done")));
+            [Binding("inventory.identity")]
+            private static FlowState Identity(FlowState state) => state;
         }
         """;
     }

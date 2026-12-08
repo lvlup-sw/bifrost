@@ -14,7 +14,7 @@ public sealed class PortableInputCoverageTests
         var expected = new HashSet<string>(StringComparer.Ordinal);
         var witnessed = new HashSet<string>(StringComparer.Ordinal);
         Discover(typeof(ServiceDefinition), expected, new HashSet<Type>());
-        foreach (var name in new[] { "order-export", "workflow-policies", "assurance", "emitting", "catalog" })
+        foreach (var name in new[] { "order-export", "workflow-policies", "compensation-dispatch", "assurance", "emitting", "catalog" })
         {
             using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(
                 AppContext.BaseDirectory, "Services", "RouteFixtures", name + ".service.json")));

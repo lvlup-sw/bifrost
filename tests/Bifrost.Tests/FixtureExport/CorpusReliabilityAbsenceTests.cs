@@ -38,7 +38,7 @@ public sealed class CorpusReliabilityAbsenceTests
         var offenders = new List<string>();
         foreach (var c in cases)
         {
-            var json = ContractsJson.Serialize(c.Workflow.ToContract());
+            var json = ContractsJson.Serialize(c.Contract);
             if (json.Contains("reliability", StringComparison.OrdinalIgnoreCase))
             {
                 offenders.Add(c.Name);

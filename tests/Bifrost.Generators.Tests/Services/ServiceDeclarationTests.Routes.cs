@@ -125,7 +125,7 @@ public sealed partial class ServiceDeclarationTests
     public async Task MovingWorkflowToAnotherFilePreservesArtifactsAndReportsItsOwnErrors()
     {
         var original = Fixture("AssuranceRoutes.cs.txt");
-        var split = original.IndexOf("[Routes.Workflow(\"repair-finding", StringComparison.Ordinal);
+        var split = original.IndexOf("[Workflow(\"repair-finding", StringComparison.Ordinal);
         var repair = original[..original.IndexOf("[Service(", StringComparison.Ordinal)] + original[split..];
         var catalog = original[..split];
         var bindings = Fixture("AssuranceBindings.cs.txt");

@@ -29,7 +29,7 @@ public sealed class ActivationCatalogTests
             public static Job<string, string> Second { get; } = new("second", 1, "request", "result") { Pool = Pool, HandlerKey = "handler-second" };
         }
 
-        [R.Workflow("choose", 1, "state")]
+        [Workflow("choose", 1, "state")]
         sealed class Choose : R.WorkflowDefinition<string>
         {
             public override void Define(WorkflowRoute<string> flow)
@@ -59,7 +59,7 @@ public sealed class ActivationCatalogTests
             [Binding("result-second")] static string SecondResult(string s, string r) => s + r;
         }
 
-        [R.Workflow("fan", 1, "state")]
+        [Workflow("fan", 1, "state")]
         sealed class Fan : R.WorkflowDefinition<string>
         {
             public override void Define(WorkflowRoute<string> flow)
@@ -210,7 +210,7 @@ public sealed class ActivationCatalogTests
     {
         var source = Declaration.Replace("IncludesWorkflow(typeof(Fan))", "IncludesWorkflow(typeof(Fan)), IncludesWorkflow(typeof(Other))", StringComparison.Ordinal) + """
 
-            [R.Workflow("other", 1, "other-state")]
+            [Workflow("other", 1, "other-state")]
             sealed class Other : R.WorkflowDefinition<string>
             {
                 public override void Define(WorkflowRoute<string> flow) => flow.StartWith(Entry).FinishWith(Done);

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Bifrost.Definitions;
 
 namespace Bifrost.Services.Routes;
 
@@ -13,17 +14,129 @@ public abstract class WorkflowNode
     public string? Context { get; init; }
     /// <summary>Gets the named diagnostic policy.</summary>
     public string? Diagnostic { get; init; }
+    /// <summary>Gets the optional ontology action reference bound to this node occurrence.</summary>
+    public WorkflowActionReference? Action { get; init; }
 }
 
-/// <summary>A node with a statically typed compensation reducer.</summary>
+/// <summary>A node with a statically typed compensation reducer or compensating job.</summary>
 public abstract class WorkflowNode<TState> : WorkflowNode
 {
     /// <summary>Gets the visit's compensation declaration.</summary>
     public Compensation<TState>? Compensation { get; init; }
 }
 
-/// <summary>Associates a stable compensation key with a named reducer.</summary>
-public sealed record Compensation<TState>(string Key, Func<TState, CompensationContext, TState> Run);
+/// <summary>Associates a stable compensation key with either a pure state reducer or an asynchronous compensating job.</summary>
+public sealed record Compensation<TState>
+{
+    /// <summary>Initializes a new pure state-reducer <see cref="Compensation{TState}"/> instance.</summary>
+    /// <param name="Key">The stable compensation key.</param>
+    /// <param name="Run">The static state reducer.</param>
+    /// <param name="InverseAction">The optional ontology inverse action reference.</param>
+    public Compensation(
+        string Key,
+        Func<TState, CompensationContext, TState> Run,
+        WorkflowActionReference? InverseAction = null)
+    {
+        this.Key = PortableIdentity.RequireIdentifier(Key);
+        this.Run = Run ?? throw new ArgumentNullException(nameof(Run));
+        this.InverseAction = InverseAction;
+    }
+
+    private Compensation(
+        string key,
+        string jobKey,
+        int jobVersion,
+        string jobInputSchema,
+        string jobResultSchema,
+        object job,
+        Delegate request,
+        Delegate? onSuccess,
+        Delegate? operationKey,
+        Delegate? admissionDeadline,
+        RetryPolicy? retry,
+        WorkflowActionReference? inverseAction)
+    {
+        Key = PortableIdentity.RequireIdentifier(key);
+        JobKey = jobKey;
+        JobVersion = jobVersion;
+        JobInputSchema = jobInputSchema;
+        JobResultSchema = jobResultSchema;
+        Job = job;
+        JobRequest = request;
+        JobOnSuccess = onSuccess;
+        JobOperationKey = operationKey;
+        JobAdmissionDeadline = admissionDeadline;
+        JobRetry = retry;
+        InverseAction = inverseAction;
+    }
+
+    /// <summary>Gets the stable compensation key.</summary>
+    public string Key { get; }
+
+    /// <summary>Gets the pure synchronous compensation reducer when pure compensation is configured.</summary>
+    public Func<TState, CompensationContext, TState>? Run { get; }
+
+    /// <summary>Gets the optional ontology inverse action reference.</summary>
+    public WorkflowActionReference? InverseAction { get; init; }
+
+    /// <summary>Gets the compensating catalog job key when job-backed compensation is configured.</summary>
+    public string? JobKey { get; }
+
+    /// <summary>Gets the compensating catalog job version when job-backed compensation is configured.</summary>
+    public int? JobVersion { get; }
+
+    /// <summary>Gets the compensating job input schema when job-backed compensation is configured.</summary>
+    public string? JobInputSchema { get; }
+
+    /// <summary>Gets the compensating job result schema when job-backed compensation is configured.</summary>
+    public string? JobResultSchema { get; }
+
+    /// <summary>Gets the compensating catalog job declaration when job-backed compensation is configured.</summary>
+    public object? Job { get; }
+
+    /// <summary>Gets the compensating job request projection delegate when job-backed compensation is configured.</summary>
+    public Delegate? JobRequest { get; }
+
+    /// <summary>Gets the optional compensating job result state reducer delegate.</summary>
+    public Delegate? JobOnSuccess { get; }
+
+    /// <summary>Gets the optional compensating job operation-key projection delegate.</summary>
+    public Delegate? JobOperationKey { get; }
+
+    /// <summary>Gets the optional compensating job admission-deadline projection delegate.</summary>
+    public Delegate? JobAdmissionDeadline { get; }
+
+    /// <summary>Gets the optional compensating job retry policy.</summary>
+    public RetryPolicy? JobRetry { get; }
+
+    /// <summary>Creates an asynchronous job-backed compensation declaration.</summary>
+    public static Compensation<TState> FromJob<TRequest, TResult>(
+        string key,
+        Job<TRequest, TResult> job,
+        Func<TState, CompensationContext, TRequest> request,
+        Func<TState, TResult, TState>? onSuccess = null,
+        Func<TState, CompensationContext, OperationKey>? operationKey = null,
+        Func<TState, CompensationContext, DateTimeOffset>? admissionDeadline = null,
+        RetryPolicy? retry = null,
+        WorkflowActionReference? inverseAction = null)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(request);
+        return new(
+            key,
+            job.Key,
+            job.Version,
+            job.InputSchema,
+            job.ResultSchema,
+            job,
+            request,
+            onSuccess,
+            operationKey,
+            admissionDeadline,
+            retry,
+            inverseAction);
+    }
+}
 
 /// <summary>Applies a named reducer to the workflow state.</summary>
 public sealed class Step<TState> : WorkflowNode<TState>

@@ -51,7 +51,6 @@
   <Project Path="src/Bifrost.Durable/Bifrost.Durable.csproj" />
   <Project Path="src/Bifrost.Durable.Redis/Bifrost.Durable.Redis.csproj" />
   <Project Path="src/Bifrost.Generators/Bifrost.Generators.csproj" />
-  <Project Path="src/Bifrost.Identity.Abstractions/Bifrost.Identity.Abstractions.csproj" />
   <Project Path="src/Bifrost.Infrastructure/Bifrost.Infrastructure.csproj" />
   <Project Path="src/Bifrost.Ontology.Embeddings/Bifrost.Ontology.Embeddings.csproj" />
   <Project Path="src/Bifrost.Ontology.Generators/Bifrost.Ontology.Generators.csproj" />
@@ -73,9 +72,7 @@
   <Project Path="tests/Bifrost.Durable.Tests/Bifrost.Durable.Tests.csproj" />
   <Project Path="tests/Bifrost.Durable.Redis.Tests/Bifrost.Durable.Redis.Tests.csproj" />
   <Project Path="tests/Bifrost.EnumJson.SourceGeneration.Tests/Bifrost.EnumJson.SourceGeneration.Tests.csproj" />
-  <Project Path="tests/Bifrost.Generators.Behavioral.Tests/Bifrost.Generators.Behavioral.Tests.csproj" />
   <Project Path="tests/Bifrost.Generators.Tests/Bifrost.Generators.Tests.csproj" />
-  <Project Path="tests/Bifrost.Identity.Abstractions.Tests/Bifrost.Identity.Abstractions.Tests.csproj" />
   <Project Path="tests/Bifrost.Infrastructure.Tests/Bifrost.Infrastructure.Tests.csproj" />
   <Project Path="tests/Bifrost.Ontology.Embeddings.Tests/Bifrost.Ontology.Embeddings.Tests.csproj" />
   <Project Path="tests/Bifrost.Ontology.Generators.Tests/Bifrost.Ontology.Generators.Tests.csproj" />

@@ -4,7 +4,11 @@
 // </copyright>
 // =============================================================================
 
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel;
+#else
 namespace Bifrost.Definitions;
+#endif
 
 /// <summary>
 /// Language-neutral identity of an ontology action performed by one workflow step occurrence.
@@ -20,14 +24,32 @@ public sealed record WorkflowActionReference
     /// <param name="domainName">The ontology domain name.</param>
     /// <param name="objectTypeName">The ontology object type name.</param>
     /// <param name="actionName">The ontology action name.</param>
-    /// <exception cref="ArgumentException">
+    /// <exception cref="System.ArgumentException">
     /// Thrown when any identity component is empty or whitespace.
     /// </exception>
+    [System.Text.Json.Serialization.JsonConstructor]
     public WorkflowActionReference(string domainName, string objectTypeName, string actionName)
     {
+#if BIFROST_ANALYZER
+        if (string.IsNullOrWhiteSpace(domainName))
+        {
+            throw new System.ArgumentException("Value cannot be null or whitespace.", nameof(domainName));
+        }
+
+        if (string.IsNullOrWhiteSpace(objectTypeName))
+        {
+            throw new System.ArgumentException("Value cannot be null or whitespace.", nameof(objectTypeName));
+        }
+
+        if (string.IsNullOrWhiteSpace(actionName))
+        {
+            throw new System.ArgumentException("Value cannot be null or whitespace.", nameof(actionName));
+        }
+#else
         ArgumentException.ThrowIfNullOrWhiteSpace(domainName, nameof(domainName));
         ArgumentException.ThrowIfNullOrWhiteSpace(objectTypeName, nameof(objectTypeName));
         ArgumentException.ThrowIfNullOrWhiteSpace(actionName, nameof(actionName));
+#endif
 
         DomainName = domainName;
         ObjectTypeName = objectTypeName;

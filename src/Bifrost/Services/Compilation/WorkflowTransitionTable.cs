@@ -260,12 +260,12 @@ public sealed class WorkflowTransitionTable
             return null;
         }
 
-        if (compensation.Key is null || compensation.Function is null)
+        if (compensation.Key is null || (compensation.Function is null && compensation.Dispatch is null))
         {
             throw new InvalidOperationException($"Node '{node}' contains an incomplete compensation definition.");
         }
 
-        return new(this.Key, node, compensation.Key, visit.InvocationId, visit.EffectId, compensation.Function);
+        return new(this.Key, node, compensation.Key, visit.InvocationId, visit.EffectId, compensation.Function, compensation.Dispatch);
     }
 
     private NodeDefinition RequireKind(string node, NodeKind kind)
@@ -284,4 +284,5 @@ public sealed record CompensationTransition(
     string Compensation,
     string Invocation,
     string Effect,
-    BindingReference Function);
+    BindingReference? Function = null,
+    CompensationDispatchDefinition? Dispatch = null);

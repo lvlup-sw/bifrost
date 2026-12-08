@@ -141,8 +141,7 @@ public static class TwoAssemblyHarness
         if (runGenerators)
         {
             GeneratorDriver driver = CSharpGeneratorDriver.Create(
-                new WorkflowIncrementalGenerator().AsSourceGenerator(),
-                new StateReducerIncrementalGenerator().AsSourceGenerator());
+                new WorkflowIncrementalGenerator().AsSourceGenerator());
             driver = driver.RunGeneratorsAndUpdateCompilation(
                 compilation,
                 out emitted,
@@ -220,8 +219,7 @@ public static class TwoAssemblyHarness
             "consumer does not compile before generation");
 
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
-            new WorkflowIncrementalGenerator().AsSourceGenerator(),
-            new StateReducerIncrementalGenerator().AsSourceGenerator());
+            new WorkflowIncrementalGenerator().AsSourceGenerator());
         driver = driver.RunGeneratorsAndUpdateCompilation(
             compilation,
             out var output,

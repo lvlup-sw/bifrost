@@ -1,6 +1,7 @@
 using AgenticCoder.State;
 using AgenticCoder.Steps;
 using Bifrost.Models;
+using Bifrost.Services;
 using Bifrost.Services.Routes;
 
 namespace AgenticCoder;

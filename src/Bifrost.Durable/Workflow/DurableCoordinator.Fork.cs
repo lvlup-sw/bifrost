@@ -174,6 +174,93 @@ public sealed partial class DurableCoordinator
             return result;
         }
 
+        run = await this.TryRecordCompletedVisitAsync(
+            context, run, document, execution, outcome, receipt.Revision, cancellationToken, address);
+
+        if (run.Rollback is { QuiescingForkId: var quiescingId } activeRollback && quiescingId == frame.Id)
+        {
+            var settledArm = new WorkflowForkArmState(
+                arm.Label, mutation.State, arm.Iterations, null, null, null, OutcomeName(outcome.Kind));
+            frame = frame with { Arms = frame.Arms.SetItem(address.Index, settledArm) };
+            if (HasPendingArm(frame.Arms))
+            {
+                context.Documents.Store(frame);
+                context.Documents.Store(run with { Revision = checked(run.Revision + 1) });
+                await context.ObserveWriteAsync("workflow-fork-quiesce", cancellationToken);
+                return result with
+                {
+                    Mutation = mutation with { NextNode = null, NextCursorId = null, NextIntent = null },
+                };
+            }
+
+            context.Documents.Store(frame with { Joined = true });
+            var readyRun = run with
+            {
+                Revision = checked(run.Revision + 1),
+                Rollback = activeRollback with { QuiescingForkId = null },
+            };
+            var (unwound, compIntent) = await this.AdvanceRollbackAsync(
+                context, readyRun, execution, receipt.RecordedAt, cancellationToken, lastTerminalInvocation: document.Id);
+            return result with
+            {
+                Mutation = mutation with
+                {
+                    State = unwound.State,
+                    NextNode = unwound.NextNode,
+                    NextCursorId = unwound.CursorId,
+                    NextIntent = compIntent,
+                },
+            };
+        }
+
+        if (outcome.Kind == EdgeKind.Failure && mutation.NextNode is null &&
+            (HasPendingCompensations(run) || HasOtherInFlightCompensableArm(execution.Table, frame.Arms, address.Index)))
+        {
+            var failedArm = new WorkflowForkArmState(
+                arm.Label, mutation.State, arm.Iterations, null, null, null, OutcomeName(outcome.Kind));
+            frame = frame with { Arms = frame.Arms.SetItem(address.Index, failedArm) };
+            bool stillQuiescing = HasPendingArm(frame.Arms);
+            var rollback = new WorkflowRollbackState(
+                Guid.NewGuid(),
+                outcome.Detail ?? outcome.FailureCode ?? "unhandled-fork-arm-failure",
+                Actor: null,
+                FinalOutcome: EdgeKind.Failure,
+                QuiescingForkId: stillQuiescing ? frame.Id : null);
+            if (stillQuiescing)
+            {
+                context.Documents.Store(frame);
+                context.Documents.Store(run with
+                {
+                    Revision = checked(run.Revision + 1),
+                    Rollback = rollback,
+                });
+                await context.ObserveWriteAsync("workflow-fork-quiesce", cancellationToken);
+                return result with
+                {
+                    Mutation = mutation with { NextNode = null, NextCursorId = null, NextIntent = null },
+                };
+            }
+
+            context.Documents.Store(frame with { Joined = true });
+            var (unwound, compIntent) = await this.AdvanceRollbackAsync(
+                context,
+                run with { Revision = checked(run.Revision + 1), Rollback = rollback },
+                execution,
+                receipt.RecordedAt,
+                cancellationToken,
+                lastTerminalInvocation: document.Id);
+            return result with
+            {
+                Mutation = mutation with
+                {
+                    State = unwound.State,
+                    NextNode = unwound.NextNode,
+                    NextCursorId = unwound.CursorId,
+                    NextIntent = compIntent,
+                },
+            };
+        }
+
         var cursor = ResolveCursor(execution, mutation.NextNode, mutation.State, arm.Iterations, stateAlreadyCloned: true);
         var prepared = PrepareArm(execution, run.Run, frame.Join, arm.Label, cursor, OutcomeName(outcome.Kind), mutation.NextIntent);
         if (prepared.Arm.End is { } armEnd)

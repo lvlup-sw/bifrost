@@ -31,7 +31,7 @@ This sentence governs every invariant below. When a candidate constraint doesn't
 
 ## Invariant references
 
-- [**U-1**](../../../docs/architecture/invariants/U-1-workflow-durability-via-wolverine-marten.md) — Workflows lower into Wolverine + Marten via Roslyn SG. **HIGH** · `axiom_overlap: DIM-6` (also DIM-1)
+- [**U-1**](../../../docs/architecture/invariants/U-1-workflow-durability-via-wolverine-marten.md) — Workflows lower into portable service graphs via `Bifrost.Generators` and execute durably via `Bifrost.Durable` (Wolverine + Marten + PostgreSQL). **HIGH** · `axiom_overlap: DIM-6` (also DIM-1)
 - [**U-2**](../../../docs/architecture/invariants/U-2-ontology-analyzer-only-self-contained.md) — Ontology uses Roslyn **analyzers** (not generators) and is self-contained. **HIGH** · `axiom_overlap: DIM-6` (also DIM-3)
 - [**U-3**](../../../docs/architecture/invariants/U-3-mcp-first-class-latest-spec.md) — MCP is first-class and tracks the latest protocol spec (currently 2026-07-28). **MEDIUM** · `axiom_overlap: DIM-3` (also DIM-6)
 - [**U-4**](../../../docs/architecture/invariants/U-4-concrete-dsl-nomenclature.md) — Fluent workflow DSL uses concrete domain nomenclature, never abstract structural terms. **MEDIUM** · `axiom_overlap: DIM-3` (also DIM-8)

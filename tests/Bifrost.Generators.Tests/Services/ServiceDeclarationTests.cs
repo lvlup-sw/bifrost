@@ -45,7 +45,7 @@ public sealed partial class ServiceDeclarationTests
             private static int ScheduledRequest(ScheduleOccurrence occurrence) => 1;
         }
 
-        [R.Workflow("export", 1, "exports.state.v1")]
+        [Workflow("export", 1, "exports.state.v1")]
         internal sealed class Export : R.WorkflowDefinition<int>
         {
             public override void Define(WorkflowRoute<int> route) => route.StartWith(Send).Complete();
@@ -178,6 +178,7 @@ public sealed partial class ServiceDeclarationTests
         var parse = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Append(typeof(ServiceDefinition).Assembly.Location)
+            .Append(typeof(Bifrost.Ontology.DomainOntology).Assembly.Location)
             .Distinct(StringComparer.Ordinal);
         var compilation = CSharpCompilation.Create(
             "Bifrost.ServiceFixture",

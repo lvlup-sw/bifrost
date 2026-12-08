@@ -14,18 +14,6 @@ public sealed class IncludesWorkflowAttribute(Type workflow) : Attribute
     public Type Workflow { get; } = workflow;
 }
 
-/// <summary>Identifies a workflow version and its portable state schema.</summary>
-[AttributeUsage(AttributeTargets.Class)]
-public sealed class WorkflowAttribute(string key, int version, string stateSchema) : Attribute
-{
-    /// <summary>Gets the workflow key.</summary>
-    public string Key { get; } = key;
-    /// <summary>Gets the workflow version.</summary>
-    public int Version { get; } = version;
-    /// <summary>Gets the state schema ID.</summary>
-    public string StateSchema { get; } = stateSchema;
-}
-
 /// <summary>Identifies a durable node independently of its C# property name.</summary>
 [AttributeUsage(AttributeTargets.Property)]
 public sealed class NodeAttribute(string key) : Attribute
@@ -91,7 +79,7 @@ public sealed class Job<TRequest, TResult>(string key, int version, string input
 }
 
 /// <summary>Defines the entry and edges between the workflow's named properties.</summary>
-public abstract class WorkflowDefinition<TState> : IServiceWorkflow<TState>
+public abstract class WorkflowDefinition<TState> : IWorkflow<TState>
 {
     /// <summary>Declares the route inspected by the service generator.</summary>
     public abstract void Define(WorkflowRoute<TState> flow);

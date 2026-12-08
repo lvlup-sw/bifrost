@@ -44,7 +44,7 @@ internal static partial class Orders
     };
 }
 
-[Routes.Workflow("prepare-export", 2, "orders.state.v1")]
+[Workflow("prepare-export", 2, "orders.state.v1")]
 internal sealed class PrepareExport : Routes.WorkflowDefinition<ExportState>
 {
     public override void Define(WorkflowRoute<ExportState> flow)
@@ -126,7 +126,7 @@ internal sealed class PrepareExport : Routes.WorkflowDefinition<ExportState>
     public End<ExportState> Closed { get; } = new();
 }
 
-[Routes.Workflow("group-orders", 1, "orders.grouping-state.v1")]
+[Workflow("group-orders", 1, "orders.grouping-state.v1")]
 internal sealed class GroupOrders : Routes.WorkflowDefinition<GroupingState>
 {
     public override void Define(WorkflowRoute<GroupingState> flow) => flow.StartWith(Done);

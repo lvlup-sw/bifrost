@@ -28,16 +28,12 @@ public sealed class WorkflowBindingProofFailClosedTests
 {
     private const string LegalBindingSource = """
         using System;
-        using System.Threading;
-        using System.Threading.Tasks;
-        using Bifrost.Abstractions;
-        using Bifrost.Attributes;
-        using Bifrost.Builders;
         using Bifrost.Definitions;
         using Bifrost.Ontology;
         using Bifrost.Ontology.Builder;
         using Bifrost.Ontology.Descriptors;
-        using Bifrost.Steps;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
 
         namespace FailClosedProbe;
 
@@ -70,53 +66,46 @@ public sealed class WorkflowBindingProofFailClosedTests
             }
         }
 
-        [WorkflowState]
-        public sealed record FlowState : IWorkflowState { public Guid WorkflowId { get; init; } }
+        public sealed record FlowState(int Stage);
 
-        public sealed class Leaf : IWorkflowStep<FlowState>
+        [Service("failclosed-service")]
+        [IncludesWorkflow<FlowWorkflow>]
+        internal static partial class FailClosedService
         {
-            public Task<StepResult<FlowState>> ExecuteAsync(
-                FlowState state, StepContext context, CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<FlowState>.FromState(state));
+            public static Pool Main { get; } = new("main");
         }
 
-        public sealed class Done : IWorkflowStep<FlowState>
+        [Workflow("flow", 1, "failclosed.flow.v1")]
+        internal sealed class FlowWorkflow : Workflow<FlowState>
         {
-            public Task<StepResult<FlowState>> ExecuteAsync(
-                FlowState state, StepContext context, CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<FlowState>.FromState(state));
-        }
+            public override WorkflowPlan<FlowState> Flow =>
+            [
+                Step(
+                    "Leaf",
+                    Identity,
+                    policy: new VisitPolicy<FlowState>(
+                        Action: new WorkflowActionReference("orders", "Order", "leaf"))),
+                Step(
+                    "Done",
+                    Identity,
+                    policy: new VisitPolicy<FlowState>(
+                        Action: new WorkflowActionReference("orders", "Order", "done"))),
+                Finish("done"),
+            ];
 
-        [Workflow("flow")]
-        public static partial class FlowWorkflowDefinition
-        {
-            public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
-                .Create("flow")
-                .StartWith<Leaf>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "leaf")))
-                .Finally<Done>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "done")));
+            [Binding("fc.identity")]
+            private static FlowState Identity(FlowState state) => state;
         }
         """;
 
-    /// <summary>
-    /// A compilation that has something to prove without containing the literal
-    /// <c>BoundToWorkflow</c> anywhere: the workflow declares typed derived compensation, which
-    /// the proof rejects precisely because no ontology action binds the workflow. The fail-closed
-    /// gate must therefore not be a text scan for the binding builder method.
-    /// </summary>
     private const string TypedCompensationWithoutBindingSource = """
         using System;
-        using System.Threading;
-        using System.Threading.Tasks;
-        using Bifrost.Abstractions;
-        using Bifrost.Attributes;
-        using Bifrost.Builders;
         using Bifrost.Definitions;
         using Bifrost.Ontology;
         using Bifrost.Ontology.Builder;
         using Bifrost.Ontology.Descriptors;
-        using Bifrost.Steps;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
 
         namespace FailClosedTypedProbe;
 
@@ -148,41 +137,56 @@ public sealed class WorkflowBindingProofFailClosedTests
             }
         }
 
-        [WorkflowState]
-        public sealed record TypedState : IWorkflowState { public Guid WorkflowId { get; init; } }
+        public sealed record TypedState(int Stage);
 
-        public sealed class LeafStep : IWorkflowStep<TypedState>
+        [Service("typed-service")]
+        [IncludesWorkflow<TypedFlowWorkflow>]
+        internal static partial class TypedService
         {
-            public Task<StepResult<TypedState>> ExecuteAsync(
-                TypedState state, StepContext context, CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<TypedState>.FromState(state));
+            public static Pool Main { get; } = new("main");
+            public static Job<int, int> Work { get; } =
+                new("work-job", 1, "req.v1", "res.v1") { Pool = Main, HandlerKey = "worker.work" };
         }
 
-        public sealed class UndoLeafStep : IWorkflowStep<TypedState>
+        [Workflow("typed-flow", 1, "typed.flow.v1")]
+        internal sealed class TypedFlowWorkflow : Workflow<TypedState>
         {
-            public Task<StepResult<TypedState>> ExecuteAsync(
-                TypedState state, StepContext context, CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<TypedState>.FromState(state));
-        }
+            public override WorkflowPlan<TypedState> Flow =>
+            [
+                Dispatch(
+                    "LeafStep",
+                    TypedService.Work,
+                    ProjectReq,
+                    SelectDeadline,
+                    ApplyRes,
+                    policy: new VisitPolicy<TypedState>(
+                        Action: new WorkflowActionReference("orders", "Order", "leaf"),
+                        Compensation: Compensate(
+                            "undo-leaf-comp",
+                            UndoState,
+                            inverseAction: new WorkflowActionReference("orders", "Order", "undo-leaf")))),
+                Step(
+                    "DoneStep",
+                    Identity,
+                    policy: new VisitPolicy<TypedState>(
+                        Action: new WorkflowActionReference("orders", "Order", "done"))),
+                Finish("done"),
+            ];
 
-        public sealed class DoneStep : IWorkflowStep<TypedState>
-        {
-            public Task<StepResult<TypedState>> ExecuteAsync(
-                TypedState state, StepContext context, CancellationToken cancellationToken) =>
-                Task.FromResult(StepResult<TypedState>.FromState(state));
-        }
+            [Binding("typed.req")]
+            private static int ProjectReq(TypedState state) => state.Stage;
 
-        [Workflow("typed-flow")]
-        public static partial class TypedFlowWorkflowDefinition
-        {
-            public static WorkflowDefinition<TypedState> Definition => Workflow<TypedState>
-                .Create("typed-flow")
-                .StartWith<LeafStep>(step => step
-                    .Performs(new WorkflowActionReference("orders", "Order", "leaf"))
-                    .Compensate<UndoLeafStep>(new WorkflowActionReference(
-                        "orders", "Order", "undo-leaf")))
-                .Finally<DoneStep>(step => step.Performs(
-                    new WorkflowActionReference("orders", "Order", "done")));
+            [Binding("typed.dl")]
+            private static DateTimeOffset SelectDeadline(TypedState _) => DateTimeOffset.UnixEpoch;
+
+            [Binding("typed.apply")]
+            private static TypedState ApplyRes(TypedState state, int _) => state;
+
+            [Binding("typed.undo")]
+            private static TypedState UndoState(TypedState state, CompensationContext _) => state;
+
+            [Binding("typed.identity")]
+            private static TypedState Identity(TypedState state) => state;
         }
         """;
 
@@ -302,41 +306,32 @@ public sealed class WorkflowBindingProofFailClosedTests
     public async Task InjectedProofFault_InCompilationThatBindsNothing_ReportsNothing()
     {
         const string unboundSource = """
-            using System;
-            using System.Threading;
-            using System.Threading.Tasks;
-            using Bifrost.Abstractions;
-            using Bifrost.Attributes;
-            using Bifrost.Builders;
-            using Bifrost.Definitions;
-            using Bifrost.Steps;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
 
             namespace FailClosedProbe.Unbound;
 
-            [WorkflowState]
-            public sealed record PlainState : IWorkflowState { public Guid WorkflowId { get; init; } }
+            public sealed record PlainState(int Stage);
 
-            public sealed class First : IWorkflowStep<PlainState>
+            [Service("plain-service")]
+            [IncludesWorkflow<PlainWorkflow>]
+            internal static partial class PlainService
             {
-                public Task<StepResult<PlainState>> ExecuteAsync(
-                    PlainState state, StepContext context, CancellationToken cancellationToken) =>
-                    Task.FromResult(StepResult<PlainState>.FromState(state));
+                public static Pool Main { get; } = new("main");
             }
 
-            public sealed class Last : IWorkflowStep<PlainState>
+            [Workflow("plain", 1, "plain.flow.v1")]
+            internal sealed class PlainWorkflow : Workflow<PlainState>
             {
-                public Task<StepResult<PlainState>> ExecuteAsync(
-                    PlainState state, StepContext context, CancellationToken cancellationToken) =>
-                    Task.FromResult(StepResult<PlainState>.FromState(state));
-            }
+                public override WorkflowPlan<PlainState> Flow =>
+                [
+                    Step("First", Identity),
+                    Step("Last", Identity),
+                    Finish("done"),
+                ];
 
-            [Workflow("plain")]
-            public static partial class PlainWorkflowDefinition
-            {
-                public static WorkflowDefinition<PlainState> Definition => Workflow<PlainState>
-                    .Create("plain")
-                    .StartWith<First>()
-                    .Finally<Last>();
+                [Binding("plain.identity")]
+                private static PlainState Identity(PlainState state) => state;
             }
             """;
 

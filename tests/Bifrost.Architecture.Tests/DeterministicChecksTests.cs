@@ -34,8 +34,6 @@ public class DeterministicChecksTests
     [
         "src/Bifrost/Builders",
         "src/Bifrost/Definitions",
-        "src/Bifrost/Steps",
-        "src/Bifrost/Workflows",
         "src/Bifrost.Ontology/Descriptors",
     ];
 

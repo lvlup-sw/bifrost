@@ -393,6 +393,26 @@ Bifrost.Durable.WorkerScalingOptions.WorkerScalingOptions(int minWorkers, int ma
 Bifrost.Durable.Workflow.BifrostDurableTelemetry
 Bifrost.Durable.Workflow.CallerTransactionCommit
 Bifrost.Durable.Workflow.CallerTransactionCommit.AfterCommitAsync() -> System.Threading.Tasks.Task!
+Bifrost.Durable.Workflow.CompletedVisitEntry
+Bifrost.Durable.Workflow.CompletedVisitEntry.ArmIndex.get -> int?
+Bifrost.Durable.Workflow.CompletedVisitEntry.ArmIndex.init -> void
+Bifrost.Durable.Workflow.CompletedVisitEntry.CompletedVisitEntry(long Sequence, string! Node, System.Guid InvocationId, System.Guid WorkId, long Revision, string! EffectId, System.Guid? ForkId = null, int? ArmIndex = null, bool RolledBack = false) -> void
+Bifrost.Durable.Workflow.CompletedVisitEntry.EffectId.get -> string!
+Bifrost.Durable.Workflow.CompletedVisitEntry.EffectId.init -> void
+Bifrost.Durable.Workflow.CompletedVisitEntry.ForkId.get -> System.Guid?
+Bifrost.Durable.Workflow.CompletedVisitEntry.ForkId.init -> void
+Bifrost.Durable.Workflow.CompletedVisitEntry.InvocationId.get -> System.Guid
+Bifrost.Durable.Workflow.CompletedVisitEntry.InvocationId.init -> void
+Bifrost.Durable.Workflow.CompletedVisitEntry.Node.get -> string!
+Bifrost.Durable.Workflow.CompletedVisitEntry.Node.init -> void
+Bifrost.Durable.Workflow.CompletedVisitEntry.Revision.get -> long
+Bifrost.Durable.Workflow.CompletedVisitEntry.Revision.init -> void
+Bifrost.Durable.Workflow.CompletedVisitEntry.RolledBack.get -> bool
+Bifrost.Durable.Workflow.CompletedVisitEntry.RolledBack.init -> void
+Bifrost.Durable.Workflow.CompletedVisitEntry.Sequence.get -> long
+Bifrost.Durable.Workflow.CompletedVisitEntry.Sequence.init -> void
+Bifrost.Durable.Workflow.CompletedVisitEntry.WorkId.get -> System.Guid
+Bifrost.Durable.Workflow.CompletedVisitEntry.WorkId.init -> void
 Bifrost.Durable.Workflow.DurableAdmissionHandler
 Bifrost.Durable.Workflow.DurableAdmissionMessage
 Bifrost.Durable.Workflow.DurableAdmissionMessage.Address.get -> Bifrost.Execution.Continuation.DispatchAddress!
@@ -461,6 +481,7 @@ Bifrost.Durable.Workflow.DurableCoordinator.RecoverApprovalTimeoutAsync(Bifrost.
 Bifrost.Durable.Workflow.DurableCoordinator.RecoverPendingAdmissionAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, Bifrost.Execution.Continuation.DispatchAddress! address, string! actor, System.Collections.Generic.IReadOnlySet<string!>! grants, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.DurablePendingRecovery>!
 Bifrost.Durable.Workflow.DurableCoordinator.ResumeAsync(Bifrost.Execution.Continuation.OutcomeNotification! notice, Wolverine.Envelope? incoming = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.Continuation.ContinuationDecision!>!
 Bifrost.Durable.Workflow.DurableCoordinator.ResumeChildAsync(Bifrost.Durable.Workflow.DurableChildOutcomeMessage! message, Wolverine.Envelope? incoming = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.Continuation.ContinuationDisposition>!
+Bifrost.Durable.Workflow.DurableCoordinator.RollbackWorkflowAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, Bifrost.Durable.Workflow.DurableRollbackRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.DurableRollbackResult!>!
 Bifrost.Durable.Workflow.DurableCoordinator.StartAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, System.Text.Json.JsonElement initialState, Bifrost.Execution.Continuation.WorkflowActivationInputs! inputs, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.Continuation.DispatchIntent?>!
 Bifrost.Durable.Workflow.DurableCoordinator.StartAuthenticatedAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Execution.Continuation.WorkflowRunIdentity! run, System.Text.Json.JsonElement initialState, Bifrost.Execution.Continuation.WorkflowActivationInputs! inputs, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.Continuation.DispatchIntent?>!
 Bifrost.Durable.Workflow.DurableDependencyBinding
@@ -567,6 +588,26 @@ Bifrost.Durable.Workflow.DurableProducerRepeatReviews.ApproveSafeToRepeatAsync(B
 Bifrost.Durable.Workflow.DurableProducerRepeatReviews.DurableProducerRepeatReviews(Bifrost.Durable.Workflow.DurableCoordinator! coordinator, Bifrost.Durable.Workflow.IProducerRepeatReviewAccess! access) -> void
 Bifrost.Durable.Workflow.DurableRemoteJobRegistration
 Bifrost.Durable.Workflow.DurableRerunLineageRegistration
+Bifrost.Durable.Workflow.DurableRollbackRequest
+Bifrost.Durable.Workflow.DurableRollbackRequest.Actor.get -> string!
+Bifrost.Durable.Workflow.DurableRollbackRequest.Actor.init -> void
+Bifrost.Durable.Workflow.DurableRollbackRequest.DecisionId.get -> System.Guid
+Bifrost.Durable.Workflow.DurableRollbackRequest.DecisionId.init -> void
+Bifrost.Durable.Workflow.DurableRollbackRequest.DurableRollbackRequest(System.Guid DecisionId, string! Actor, System.Collections.Generic.IReadOnlySet<string!>! Grants, string! Reason) -> void
+Bifrost.Durable.Workflow.DurableRollbackRequest.Grants.get -> System.Collections.Generic.IReadOnlySet<string!>!
+Bifrost.Durable.Workflow.DurableRollbackRequest.Grants.init -> void
+Bifrost.Durable.Workflow.DurableRollbackRequest.Reason.get -> string!
+Bifrost.Durable.Workflow.DurableRollbackRequest.Reason.init -> void
+Bifrost.Durable.Workflow.DurableRollbackResult
+Bifrost.Durable.Workflow.DurableRollbackResult.Accepted.get -> bool
+Bifrost.Durable.Workflow.DurableRollbackResult.Accepted.init -> void
+Bifrost.Durable.Workflow.DurableRollbackResult.DurableRollbackResult(bool Accepted, Bifrost.Durable.Workflow.WorkflowRollbackState? Rollback = null, Bifrost.Execution.Continuation.DispatchIntent? NextCompensationIntent = null, string? Reason = null) -> void
+Bifrost.Durable.Workflow.DurableRollbackResult.NextCompensationIntent.get -> Bifrost.Execution.Continuation.DispatchIntent?
+Bifrost.Durable.Workflow.DurableRollbackResult.NextCompensationIntent.init -> void
+Bifrost.Durable.Workflow.DurableRollbackResult.Reason.get -> string?
+Bifrost.Durable.Workflow.DurableRollbackResult.Reason.init -> void
+Bifrost.Durable.Workflow.DurableRollbackResult.Rollback.get -> Bifrost.Durable.Workflow.WorkflowRollbackState?
+Bifrost.Durable.Workflow.DurableRollbackResult.Rollback.init -> void
 Bifrost.Durable.Workflow.DurableStandaloneJobStore
 Bifrost.Durable.Workflow.DurableStandaloneJobStore.DurableStandaloneJobStore(Bifrost.Durable.Workflow.WorkflowTransactions! transactions, Bifrost.Durable.Allocation.PostgresAllocator! allocator, Bifrost.Execution.Continuation.WorkflowActivationCatalog! activations, Bifrost.Durable.Workflow.DurableDispatchRoutes! routes, Bifrost.Execution.IJobStartPolicy! policy, System.Collections.Generic.IEnumerable<Bifrost.Execution.RemoteJobInput!>! inputs, Marten.IDocumentStore! documents, Npgsql.NpgsqlDataSource! database, Bifrost.Durable.Workflow.DurableProducerCatalog! catalog, Bifrost.Durable.Workflow.DurableDispatcher! dispatcher, System.TimeSpan admissionWindow) -> void
 Bifrost.Durable.Workflow.DurableStandaloneJobStore.GetResultAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Contracts.JobKeyV1! job, System.Guid workId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.JobResultV1?>
@@ -1815,6 +1856,20 @@ Bifrost.Durable.Workflow.WorkflowCompensationDocument.Run.init -> void
 Bifrost.Durable.Workflow.WorkflowCompensationDocument.State.get -> System.Text.Json.JsonElement
 Bifrost.Durable.Workflow.WorkflowCompensationDocument.State.init -> void
 Bifrost.Durable.Workflow.WorkflowCompensationDocument.WorkflowCompensationDocument(System.Guid Id, System.Guid DecisionId, Bifrost.Execution.Continuation.WorkflowRunIdentity! Run, Bifrost.Execution.Continuation.OutcomeNotification! Proof, string! Effect, string! Compensation, string! Actor, System.Text.Json.JsonElement State, System.DateTimeOffset RecordedAt) -> void
+Bifrost.Durable.Workflow.WorkflowCompensationTarget
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.Attempt.get -> int
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.Attempt.init -> void
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.CompensationKey.get -> string!
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.CompensationKey.init -> void
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.ForwardInvocationId.get -> System.Guid
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.ForwardInvocationId.init -> void
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.Node.get -> string!
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.Node.init -> void
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.RollbackId.get -> System.Guid
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.RollbackId.init -> void
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.Sequence.get -> long
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.Sequence.init -> void
+Bifrost.Durable.Workflow.WorkflowCompensationTarget.WorkflowCompensationTarget(System.Guid RollbackId, long Sequence, System.Guid ForwardInvocationId, string! Node, string! CompensationKey, int Attempt = 1) -> void
 Bifrost.Durable.Workflow.WorkflowDeliveryDocument
 Bifrost.Durable.Workflow.WorkflowDeliveryDocument.DeliveryKey.get -> string!
 Bifrost.Durable.Workflow.WorkflowDeliveryDocument.DeliveryKey.init -> void
@@ -1987,9 +2042,31 @@ Bifrost.Durable.Workflow.WorkflowResultDocument.Json.init -> void
 Bifrost.Durable.Workflow.WorkflowResultDocument.Schema.get -> string!
 Bifrost.Durable.Workflow.WorkflowResultDocument.Schema.init -> void
 Bifrost.Durable.Workflow.WorkflowResultDocument.WorkflowResultDocument(string! Id, Bifrost.Execution.Continuation.DispatchAddress! Address, string! ActivationId, string! Schema, string! Digest, string! Json) -> void
+Bifrost.Durable.Workflow.WorkflowRollbackState
+Bifrost.Durable.Workflow.WorkflowRollbackState.ActiveAttempt.get -> int
+Bifrost.Durable.Workflow.WorkflowRollbackState.ActiveAttempt.init -> void
+Bifrost.Durable.Workflow.WorkflowRollbackState.ActiveCompensationInvocationId.get -> System.Guid?
+Bifrost.Durable.Workflow.WorkflowRollbackState.ActiveCompensationInvocationId.init -> void
+Bifrost.Durable.Workflow.WorkflowRollbackState.ActiveSequence.get -> long?
+Bifrost.Durable.Workflow.WorkflowRollbackState.ActiveSequence.init -> void
+Bifrost.Durable.Workflow.WorkflowRollbackState.Actor.get -> string?
+Bifrost.Durable.Workflow.WorkflowRollbackState.Actor.init -> void
+Bifrost.Durable.Workflow.WorkflowRollbackState.Completed.get -> bool
+Bifrost.Durable.Workflow.WorkflowRollbackState.Completed.init -> void
+Bifrost.Durable.Workflow.WorkflowRollbackState.FinalOutcome.get -> Bifrost.Services.EdgeKind
+Bifrost.Durable.Workflow.WorkflowRollbackState.FinalOutcome.init -> void
+Bifrost.Durable.Workflow.WorkflowRollbackState.QuiescingForkId.get -> System.Guid?
+Bifrost.Durable.Workflow.WorkflowRollbackState.QuiescingForkId.init -> void
+Bifrost.Durable.Workflow.WorkflowRollbackState.Reason.get -> string!
+Bifrost.Durable.Workflow.WorkflowRollbackState.Reason.init -> void
+Bifrost.Durable.Workflow.WorkflowRollbackState.RollbackId.get -> System.Guid
+Bifrost.Durable.Workflow.WorkflowRollbackState.RollbackId.init -> void
+Bifrost.Durable.Workflow.WorkflowRollbackState.WorkflowRollbackState(System.Guid RollbackId, string! Reason, string? Actor, Bifrost.Services.EdgeKind FinalOutcome, System.Guid? QuiescingForkId = null, long? ActiveSequence = null, System.Guid? ActiveCompensationInvocationId = null, int ActiveAttempt = 0, bool Completed = false) -> void
 Bifrost.Durable.Workflow.WorkflowRunDocument
 Bifrost.Durable.Workflow.WorkflowRunDocument.ActivationManifest.get -> string!
 Bifrost.Durable.Workflow.WorkflowRunDocument.ActivationManifest.init -> void
+Bifrost.Durable.Workflow.WorkflowRunDocument.CompletedVisits.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Durable.Workflow.CompletedVisitEntry!>
+Bifrost.Durable.Workflow.WorkflowRunDocument.CompletedVisits.init -> void
 Bifrost.Durable.Workflow.WorkflowRunDocument.CurrentInvocation.get -> System.Guid?
 Bifrost.Durable.Workflow.WorkflowRunDocument.CurrentInvocation.init -> void
 Bifrost.Durable.Workflow.WorkflowRunDocument.CursorId.get -> System.Guid?
@@ -2016,6 +2093,8 @@ Bifrost.Durable.Workflow.WorkflowRunDocument.ProducerOrigin.get -> Bifrost.Durab
 Bifrost.Durable.Workflow.WorkflowRunDocument.ProducerOrigin.init -> void
 Bifrost.Durable.Workflow.WorkflowRunDocument.Revision.get -> long
 Bifrost.Durable.Workflow.WorkflowRunDocument.Revision.init -> void
+Bifrost.Durable.Workflow.WorkflowRunDocument.Rollback.get -> Bifrost.Durable.Workflow.WorkflowRollbackState?
+Bifrost.Durable.Workflow.WorkflowRunDocument.Rollback.init -> void
 Bifrost.Durable.Workflow.WorkflowRunDocument.Run.get -> Bifrost.Execution.Continuation.WorkflowRunIdentity!
 Bifrost.Durable.Workflow.WorkflowRunDocument.Run.init -> void
 Bifrost.Durable.Workflow.WorkflowRunDocument.State.get -> System.Text.Json.JsonElement
@@ -2042,6 +2121,8 @@ Bifrost.Durable.Workflow.WorkflowTransactions.WorkflowTransactions(Npgsql.Npgsql
 Bifrost.Durable.Workflow.WorkflowVisitDocument
 Bifrost.Durable.Workflow.WorkflowVisitDocument.CapacityRetry.get -> bool
 Bifrost.Durable.Workflow.WorkflowVisitDocument.CapacityRetry.init -> void
+Bifrost.Durable.Workflow.WorkflowVisitDocument.CompensationOf.get -> Bifrost.Durable.Workflow.WorkflowCompensationTarget?
+Bifrost.Durable.Workflow.WorkflowVisitDocument.CompensationOf.init -> void
 Bifrost.Durable.Workflow.WorkflowVisitDocument.EffectTransfer.get -> Bifrost.Durable.Workflow.WorkflowEffectTransfer?
 Bifrost.Durable.Workflow.WorkflowVisitDocument.EffectTransfer.init -> void
 Bifrost.Durable.Workflow.WorkflowVisitDocument.ExternalDeadline.get -> System.DateTimeOffset?

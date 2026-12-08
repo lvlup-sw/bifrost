@@ -177,7 +177,7 @@ internal sealed partial class DeclarationInterpreter
     {
         if (!this.resolvedTypes.TryGetValue(metadataName, out var expected))
         {
-            expected = metadataName.StartsWith("Bifrost.Services.", StringComparison.Ordinal)
+            expected = metadataName.StartsWith("Bifrost.", StringComparison.Ordinal)
                 ? (this.authoringAssembly?.GetTypeByMetadataName(metadataName)
                     ?? AuthoringSymbols.GetAuthoringType(this.compilation, metadataName))
                 : this.coreAssembly.GetTypeByMetadataName(metadataName);

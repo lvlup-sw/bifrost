@@ -1,6 +1,6 @@
 # U-6: Sealed-by-default for DSL and descriptor types
 
-DSL types (`Bifrost/Builders/`, `Bifrost/Definitions/`, `Bifrost/Steps/`) and descriptor types (`Bifrost.Ontology/Descriptors/`) are `sealed record` or `sealed class` by default. The source generator targets *concrete* types when emitting Wolverine sagas and Marten event stores; a subclass with overridden behavior would be bypassed at the generated-code boundary, causing silent runtime divergence from author intent.
+DSL types (`Bifrost/Builders/`, `Bifrost/Definitions/`) and descriptor types (`Bifrost.Ontology/Descriptors/`) are `sealed record` or `sealed class` by default. The source generator targets *concrete* types when lowering declarations into portable service graphs; a subclass with overridden behavior would be bypassed at the generated-code boundary, causing silent runtime divergence from author intent.
 
 Extension is expressed through composition — interfaces, fluent extension methods, `IOntologySource` — not subclassing.
 

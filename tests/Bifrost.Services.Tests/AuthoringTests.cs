@@ -95,7 +95,7 @@ public sealed class AuthoringTests
         await Assert.That(child.Workflow).IsEqualTo(new VersionedKey("group-orders", 1));
         await Assert.That(child.Input.OutputSchema).IsEqualTo(child.Completion.InputSchemas[1]);
         await Assert.That(compensation.Key).IsEqualTo("release-preview");
-        await Assert.That(compensation.Function.InputSchemas[1]).IsEqualTo(PlatformSchemas.Compensation);
+        await Assert.That(compensation.Function!.InputSchemas[1]).IsEqualTo(PlatformSchemas.Compensation);
         await Assert.That(schedule.Generation).IsEqualTo(3);
         await Assert.That(schedule.TimeZone).IsEqualTo("America/Los_Angeles");
         await Assert.That(schedule.Missed).IsEqualTo(MissedOccurrencePolicy.Replay);
