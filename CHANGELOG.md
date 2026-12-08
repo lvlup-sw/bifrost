@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `WorkflowPendingLimits.ClassWatermarks` refuses lower work classes at a fraction of the pool's pending capacity.
 - Durable scope and pool search accept an admission window of up to 31 days.
 - A supervisor host still refuses the worker role; the minimum supervised topology is documented as two replica sets from one image.
+- Allocator migration 23 (`IndexPinnedRelaxedPlans`) fixes the bimodal throughput of `Relaxed` and `KeyedRelaxed` dispatch. On a new or small `outcome` table, PostgreSQL cached a sequential-scan plan for the `attempt_event_outcome` foreign-key check and kept it while the table grew, so each completion scanned the whole table (about 3,500 instead of about 12,500 jobs/s at 20,000 jobs in roughly half of the runs on a fresh database). The four relaxed shard functions now run with `enable_seqscan = off`, so their cached plans and the checks they fire use indexes at every table size (#394).
 
 ### Agent beliefs and caching
 

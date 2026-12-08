@@ -1,6 +1,6 @@
 # Durable Dispatch Comparison Suite
 
-Reproducible durable dispatch benchmark driver comparing Bifrost `PostgresWorkDispatcher` (allocator migration 22) against **Restate 1.8.1** (`docker.io/restatedev/restate:1.8.1` + `Restate.Sdk` 0.5.0), upstream **Warp** (`Warp.Comparison`), **TickerQ 10.3.0** (`TickerQ.EntityFrameworkCore`), **Hangfire 1.8.25** (`Hangfire.PostgreSql` 1.21.1), and **DBOS Transact** (official Go SDK `dbos-transact-golang` v1.10.0) under matched server container constraints (`--cpus=2 --memory=4g`, `fsync=on`, `DOTNET_PROCESSOR_COUNT=4` / `GOMAXPROCS=4`).
+Reproducible durable dispatch benchmark driver comparing Bifrost `PostgresWorkDispatcher` (allocator migration 23) against **Restate 1.8.1** (`docker.io/restatedev/restate:1.8.1` + `Restate.Sdk` 0.5.0), upstream **Warp** (`Warp.Comparison`), **TickerQ 10.3.0** (`TickerQ.EntityFrameworkCore`), **Hangfire 1.8.25** (`Hangfire.PostgreSql` 1.21.1), and **DBOS Transact** (official Go SDK `dbos-transact-golang` v1.10.0) under matched server container constraints (`--cpus=2 --memory=4g`, `fsync=on`, `DOTNET_PROCESSOR_COUNT=4` / `GOMAXPROCS=4`).
 
 ## Layout
 
