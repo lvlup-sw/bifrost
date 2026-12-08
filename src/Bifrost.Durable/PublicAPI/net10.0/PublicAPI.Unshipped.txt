@@ -988,8 +988,7 @@ Bifrost.Durable.Workflow.PostgresAttemptStepMemoizationRegistration
 Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer
 Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer.InitializeAsync(Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer.InitializeAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer.PostgresAttemptStepMemoizer(Npgsql.NpgsqlDataSource! dataSource, string! schema = "bifrost_step_memo") -> void
-Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer.Schema.get -> string!
+Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer.PostgresAttemptStepMemoizer(Npgsql.NpgsqlDataSource! dataSource) -> void
 Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer.StoreIfAbsentAsync(Bifrost.Execution.AttemptStepKey! key, System.Text.Json.JsonElement value, string? schemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement>
 Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer.TryReadAsync(Bifrost.Execution.AttemptStepKey! key, string? expectedSchemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement?>
 Bifrost.Durable.Workflow.PostgresJobAdmissionEffect
@@ -2407,7 +2406,6 @@ const Bifrost.Durable.Workflow.DurableCoordinator.CompensationGrant = "workflow.
 const Bifrost.Durable.Workflow.DurableCoordinator.RecoverPendingGrant = "workflow.recover-pending-admission" -> string!
 const Bifrost.Durable.Workflow.DurableWorkflowRegistration.AdmissionQueue = "bifrost_workflow_admit" -> string!
 const Bifrost.Durable.Workflow.DurableWorkflowRegistration.OutcomeQueue = "bifrost_workflow_outcome" -> string!
-const Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer.DefaultSchema = "bifrost_step_memo" -> string!
 override Bifrost.Durable.Allocation.AllocationRequest.GetHashCode() -> int
 override Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.GetTypeInfo(System.Type! type) -> System.Text.Json.Serialization.Metadata.JsonTypeInfo?
 override Bifrost.Durable.Workflow.WorkflowWorkSearchPage.Equals(object? obj) -> bool (forwarded, contained in Bifrost.Contracts)
@@ -2466,7 +2464,7 @@ static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostWorkflowPo
 static Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.InitializeAsync(Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Bifrost.Durable.Workflow.Effects.WorkflowEffectRegistration.AddBifrostWorkflowEffects(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Collections.Generic.IEnumerable<Bifrost.Durable.Workflow.Effects.WorkflowEffectProtection!>! protections) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.Effects.WorkflowEffectRegistration.MigrateBifrostWorkflowEffectsAsync(this System.IServiceProvider! services, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-static Bifrost.Durable.Workflow.PostgresAttemptStepMemoizationRegistration.AddBifrostPostgresStepMemoization(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Npgsql.NpgsqlDataSource! dataSource, string! schema = "bifrost_step_memo") -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Durable.Workflow.PostgresAttemptStepMemoizationRegistration.AddBifrostPostgresStepMemoization(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Npgsql.NpgsqlDataSource! dataSource) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.Recovery.RecoveryEffectDestination.Key(string! destination, string! account, string! adapterVersion) -> string!
 static Bifrost.Durable.Workflow.Recovery.RuntimeRecoveryRegistration.AddBifrostRecoveryRuntime(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Npgsql.NpgsqlDataSource! control, Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! issuedEpoch, Bifrost.Durable.Workflow.Recovery.IRecoveryFenceAuthority! authority) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.RetainedBifrostJournalRegistration.AddBifrostRetainedBifrostJournal<TAccess>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Npgsql.NpgsqlDataSource! source, string! sourceSchema) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

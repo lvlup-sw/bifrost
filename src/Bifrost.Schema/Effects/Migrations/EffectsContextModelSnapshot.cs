@@ -24,6 +24,42 @@ namespace Bifrost.Schema.Effects.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Bifrost.Schema.Effects.AttemptStepMemo", b =>
+                {
+                    b.Property<string>("Tenant")
+                        .HasColumnType("text")
+                        .HasColumnName("tenant")
+                        .UseCollation("C");
+
+                    b.Property<string>("EffectScope")
+                        .HasColumnType("text")
+                        .HasColumnName("effect_scope");
+
+                    b.Property<string>("StepKey")
+                        .HasColumnType("text")
+                        .HasColumnName("step_key");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("payload");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recorded_at")
+                        .HasDefaultValueSql("clock_timestamp()");
+
+                    b.Property<string>("SchemaId")
+                        .HasColumnType("text")
+                        .HasColumnName("schema_id");
+
+                    b.HasKey("Tenant", "EffectScope", "StepKey")
+                        .HasName("attempt_step_memo_pkey");
+
+                    b.ToTable("attempt_step_memo", "bifrost_effects");
+                });
+
             modelBuilder.Entity("Bifrost.Schema.Effects.Decision", b =>
                 {
                     b.Property<string>("Tenant")

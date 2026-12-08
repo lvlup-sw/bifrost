@@ -195,7 +195,7 @@ public static class DurableWorkflowRegistration
         });
         options.Services.TryAddSingleton(TimeProvider.System);
         options.Services.TryAddSingleton<DurableTerminalMessages>();
-        options.Services.TryAddSingleton<PostgresAttemptStepMemoizer>(services => new PostgresAttemptStepMemoizer(DataSource(services), documentSchema));
+        options.Services.TryAddSingleton<PostgresAttemptStepMemoizer>(services => new PostgresAttemptStepMemoizer(DataSource(services)));
         options.Services.TryAddSingleton<IAttemptStepMemoizer>(services => services.GetRequiredService<PostgresAttemptStepMemoizer>());
         options.Services.TryAddSingleton<IWorkflowInspectionSource>(services => new PostgresWorkflowInspectionSource(
             services.GetRequiredService<IDocumentStore>(),

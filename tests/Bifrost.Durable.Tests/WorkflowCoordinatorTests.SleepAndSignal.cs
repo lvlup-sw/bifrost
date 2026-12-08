@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Data;
 using System.Globalization;
 using System.Text.Json;
 
@@ -10,9 +11,11 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Schema;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace Bifrost.Durable.Tests;
 
@@ -278,6 +281,24 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(delivered.Status).IsEqualTo(DurableSignalDeliveryStatus.Buffered);
         var recorded = await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, deliveryId);
         await Assert.That(recorded!.Actor).IsEqualTo("webhook-gateway");
+    }
+
+    [Test]
+    public async Task PostgresAttemptStepMemoizerStoresRowsInTheVersionedEffectsStore()
+    {
+        await using var fixture = await Fixture.StartAsync(service: Compile());
+        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            var plan = await SchemaMigrator.PlanAsync("effects", transaction);
+            await Assert.That(plan.State).IsEqualTo("current");
+        }
+
+        await using var placement = new NpgsqlCommand("""
+            SELECT pg_catalog.to_regclass('bifrost_effects.attempt_step_memo') IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relname = 'bifrost_attempt_step_memo')
+            """, connection);
+        await Assert.That(await placement.ExecuteScalarAsync()).IsEqualTo(true);
     }
 
     [Test]

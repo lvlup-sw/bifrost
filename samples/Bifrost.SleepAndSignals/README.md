@@ -18,4 +18,4 @@ The reminder job is idempotent and the dispatch retries up to three times. Its t
 
 The host binds the generated job handle with `AddBifrost(...).UseLocalExecution().For(...).Use<SendReminder>()`. The runner reads the workflow's named bindings through an `IContinuationBindings` adapter that exchanges state as JSON, the same contract the durable coordinator uses. [Host](Program.cs)
 
-On PostgreSQL, `DurableCoordinator` runs the same compiled workflow. Sleeps and signal timeouts become durable wake-ups, early signals wait in a per-signal mailbox document, and `AddBifrostPostgresStepMemoization` stores the memoized sub-steps.
+On PostgreSQL, `DurableCoordinator` runs the same compiled workflow. Sleeps and signal timeouts become durable wake-ups, early signals wait in a per-signal mailbox document, and `AddBifrostPostgresStepMemoization` stores the memoized sub-steps in the versioned `effects` store.

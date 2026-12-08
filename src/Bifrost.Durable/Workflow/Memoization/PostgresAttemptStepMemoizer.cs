@@ -4,10 +4,12 @@
 // </copyright>
 // =============================================================================
 
+using System.Data;
 using System.Text;
 using System.Text.Json;
 
 using Bifrost.Execution;
+using Bifrost.Schema;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -18,89 +20,69 @@ namespace Bifrost.Durable.Workflow;
 public static class PostgresAttemptStepMemoizationRegistration
 {
     /// <summary>Registers a <see cref="PostgresAttemptStepMemoizer"/> backed by <paramref name="dataSource"/>.</summary>
+    /// <remarks>
+    /// <paramref name="dataSource"/> must reach the workload database. The memo table belongs to the versioned
+    /// <c>effects</c> store, which depends on the allocator store in the same database.
+    /// </remarks>
     public static IServiceCollection AddBifrostPostgresStepMemoization(
         this IServiceCollection services,
-        NpgsqlDataSource dataSource,
-        string schema = PostgresAttemptStepMemoizer.DefaultSchema)
+        NpgsqlDataSource dataSource)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSource);
-        services.TryAddSingleton<PostgresAttemptStepMemoizer>(_ => new PostgresAttemptStepMemoizer(dataSource, schema));
+        services.TryAddSingleton<PostgresAttemptStepMemoizer>(_ => new PostgresAttemptStepMemoizer(dataSource));
         services.TryAddSingleton<IAttemptStepMemoizer>(provider => provider.GetRequiredService<PostgresAttemptStepMemoizer>());
         return services;
     }
 }
 
 /// <summary>Persists and replays serialized job sub-step outcomes in PostgreSQL across retry launches and authorized reruns.</summary>
+/// <remarks>
+/// Rows live in <c>bifrost_effects.attempt_step_memo</c>, which the versioned <c>effects</c> store owns. Provision it with
+/// <see cref="InitializeAsync(NpgsqlTransaction, CancellationToken)"/> or the <c>bifrost-schema</c> tool after the allocator store.
+/// A runtime identity without DDL privileges needs usage on <c>bifrost_effects</c> and select and insert on the table.
+/// </remarks>
 public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
 {
-    /// <summary>Default PostgreSQL schema used when standalone worker step memoization is registered without a workflow document schema.</summary>
-    public const string DefaultSchema = "bifrost_step_memo";
+    private const string SelectSql = """
+        SELECT payload::text, schema_id
+        FROM bifrost_effects.attempt_step_memo
+        WHERE tenant = $1 AND effect_scope = $2 AND step_key = $3
+        LIMIT 1
+        """;
+
+    private const string InsertSql = """
+        INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
+        VALUES ($1, $2, $3, $4, $5::jsonb)
+        ON CONFLICT (tenant, effect_scope, step_key) DO NOTHING
+        RETURNING payload::text, schema_id
+        """;
 
     private readonly NpgsqlDataSource dataSource;
-    private readonly string schema;
-    private readonly string initializeSql;
-    private readonly string selectSql;
-    private readonly string insertSql;
 
-    /// <summary>Creates a PostgreSQL step memoizer over <paramref name="dataSource"/> in <paramref name="schema"/>.</summary>
-    public PostgresAttemptStepMemoizer(NpgsqlDataSource dataSource, string schema = DefaultSchema)
+    /// <summary>Creates a PostgreSQL step memoizer over the workload database reached by <paramref name="dataSource"/>.</summary>
+    public PostgresAttemptStepMemoizer(NpgsqlDataSource dataSource)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
-        ValidatePostgresIdentifier(schema);
-        if (StringComparer.Ordinal.Equals(schema, "bifrost_allocation"))
-        {
-            throw new ArgumentException("Use a workflow document schema or dedicated memoization schema other than bifrost_allocation.", nameof(schema));
-        }
-
         this.dataSource = dataSource;
-        this.schema = schema;
-        this.initializeSql = $"""
-            CREATE SCHEMA IF NOT EXISTS {schema};
-            CREATE TABLE IF NOT EXISTS {schema}.bifrost_attempt_step_memo (
-                tenant text NOT NULL,
-                effect_scope text NOT NULL,
-                step_key text NOT NULL,
-                schema_id text NULL,
-                payload jsonb NOT NULL,
-                recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-                PRIMARY KEY (tenant, effect_scope, step_key)
-            );
-            """;
-        this.selectSql = $"""
-            SELECT payload::text, schema_id
-            FROM {schema}.bifrost_attempt_step_memo
-            WHERE tenant = $1 AND effect_scope = $2 AND step_key = $3
-            LIMIT 1
-            """;
-        this.insertSql = $"""
-            INSERT INTO {schema}.bifrost_attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
-            VALUES ($1, $2, $3, $4, $5::jsonb)
-            ON CONFLICT (tenant, effect_scope, step_key) DO NOTHING
-            RETURNING payload::text, schema_id
-            """;
     }
-
-    /// <summary>Gets the PostgreSQL schema hosting the step memoization table.</summary>
-    public string Schema => this.schema;
 
     internal NpgsqlDataSource DataSource => this.dataSource;
 
-    /// <summary>Idempotently creates the step memoization table on <paramref name="dataSource"/>.</summary>
+    /// <summary>Applies the current <c>effects</c> store migrations, which own the step memoization table.</summary>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await this.InitializeAsync(transaction, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
-    /// <summary>Idempotently creates the step memoization table inside <paramref name="transaction"/>.</summary>
-    public async Task InitializeAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
+    /// <summary>Applies the current <c>effects</c> store migrations inside the caller's read-committed migration transaction.</summary>
+    public Task InitializeAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(transaction);
-        await using var command = new NpgsqlCommand(this.initializeSql, transaction.Connection, transaction);
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        return SchemaMigrator.ApplyAsync("effects", SchemaMigrator.CurrentTarget("effects"), transaction, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -112,7 +94,7 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         ArgumentNullException.ThrowIfNull(key);
         ValidateKey(key);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(this.selectSql, connection);
+        await using var command = new NpgsqlCommand(SelectSql, connection);
         command.Parameters.AddWithValue(key.Tenant);
         command.Parameters.AddWithValue(key.EffectScope);
         command.Parameters.AddWithValue(key.StepKey);
@@ -144,10 +126,10 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
 
         string rawJson = value.GetRawText();
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        var inserted = await ReadRowAsync(connection, this.insertSql, key, cancellationToken, schemaId, rawJson);
+        var inserted = await ReadRowAsync(connection, InsertSql, key, cancellationToken, schemaId, rawJson);
 
         var winner = inserted
-            ?? await ReadRowAsync(connection, this.selectSql, key, cancellationToken)
+            ?? await ReadRowAsync(connection, SelectSql, key, cancellationToken)
             ?? throw new InvalidOperationException("Failed to persist or read the memoized step row.");
         ValidateSchema(key, winner.SchemaId, schemaId);
         return DurableCoordinator.ParseSingleJsonValue(Encoding.UTF8.GetBytes(winner.Json));
@@ -180,17 +162,6 @@ public sealed class PostgresAttemptStepMemoizer : IAttemptStepMemoizer
         string json = reader.GetString(0);
         string? storedSchema = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1);
         return (json, storedSchema);
-    }
-
-    private static void ValidatePostgresIdentifier(string identifier)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
-        if (identifier.Length > 63
-            || !char.IsAsciiLetterLower(identifier[0])
-            || identifier.Any(static ch => !char.IsAsciiLetterLower(ch) && !char.IsAsciiDigit(ch) && ch != '_'))
-        {
-            throw new ArgumentException("Use a PostgreSQL identifier with lowercase ASCII letters, digits, and underscore.", nameof(identifier));
-        }
     }
 
     private static void ValidateKey(AttemptStepKey key)
