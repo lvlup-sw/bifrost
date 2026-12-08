@@ -94,7 +94,7 @@ This table backs the chart at the top. Every cell drained 20,000 durable jobs; e
 | TickerQ 10.3.0 `live`, `AddBatchAsync` (PostgreSQL 16) | 1,820 | 0.230 |
 | Hangfire 1.8.25 `w32`, 32 workers (PostgreSQL 16) | 223 | 1.89 |
 
-With eight keys capped, Bifrost `KeyedRelaxed` drains 2.1× Restate's keyed rules and 2.8× DBOS's keyed queue. Bifrost claims and completes up to 128 jobs per SQL handoff. [Methodology, every arm and depth, where Bifrost has headroom, and reproduction](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
+With eight keys capped, Bifrost `KeyedRelaxed` drains 2.1× Restate's keyed rules and 2.9× DBOS's globally capped keyed queue. Bifrost claims and completes up to 128 jobs per SQL handoff. [Methodology, every arm and depth, where Bifrost has headroom, and reproduction](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
 
 ## Licensing
 

@@ -15,14 +15,16 @@ const keyedArms = new Set([
   'dbos-keyed-poll10',
   'dbos-keyed-local',
 ]);
+/** Keyed arms whose caps the durable store enforces; DBOS keyed-local caps each worker process instead. */
+const durableKeyedArms = new Set([...keyedArms].filter((id) => id !== 'dbos-keyed-local'));
 const capped = replay.shootoutArms.find((arm) => arm.id === 'bifrost-keyed-relaxed');
 
 const drain = (arm: ShootoutArm) => arm.depths['20000'].drainPerSec ?? 0;
 const best = (arms: ShootoutArm[]) => arms.reduce((top, arm) => (drain(arm) > drain(top) ? arm : top));
 const families = [...new Set(replay.shootoutArms.map((arm) => arm.engineFamily))].filter((f) => f !== 'Bifrost');
-/** Each other engine's fastest arm that enforces key caps in its durable store. */
+/** Each other engine's fastest arm whose key caps its durable store enforces. */
 const keyedRivals = families
-  .map((family) => replay.shootoutArms.filter((arm) => arm.engineFamily === family && keyedArms.has(arm.id)))
+  .map((family) => replay.shootoutArms.filter((arm) => arm.engineFamily === family && durableKeyedArms.has(arm.id)))
   .filter((arms) => arms.length > 0)
   .map(best);
 /** The fastest arm of any other engine, with no key limits, shown for scale. */

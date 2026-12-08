@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Refresh the benchmarks site's shootout data from one compare.py session.
 
-Reads summary.csv and host.json from a compare.py output directory and rewrites the environment, referenceLines and
-shootoutArms of benchmarks/src/data/migration-replay.json. The historical migration acts and WAL-compaction rows are
-kept as they are. Every number written is a median over the session's rounds, with its range alongside.
+Reads summary.csv and host.json from a compare.py output directory and rewrites the environment and
+shootoutArms of benchmarks/src/data/migration-replay.json. The historical migration acts, their reference lines and the WAL-compaction rows
+are kept as they are, because they come from the earlier i9-13900K session. Every number written is a median over the session's rounds, with its range alongside.
 
 Usage: postgres-dispatch-site-data.py <compare.py output dir> [--data benchmarks/src/data/migration-replay.json]
 """
@@ -35,7 +35,6 @@ FEATURED = {
     "hangfire-default",
     "hangfire-w32",
 }
-REFERENCE_LINES = ("hangfire-default", "tickerq-live", "dbos-keyed-local", "restate-default")
 VERSIONS = {
     "Restate": "Restate 1.8.1",
     "DBOS": "DBOS 1.10.0",
@@ -143,16 +142,6 @@ def main() -> None:
         "repeats": host["repeats"],
     }
     data["shootoutArms"] = list(arms.values())
-    data["referenceLines"] = [
-        {
-            "id": rid,
-            "label": f"{arms[rid]['label']} ({arms[rid]['depths']['20000']['drainPerSec']:,.0f}/s)",
-            "ratePerSec": arms[rid]["depths"]["20000"]["drainPerSec"],
-            "engine": VERSIONS[arms[rid]["engineFamily"]],
-        }
-        for rid in REFERENCE_LINES
-        if rid in arms and arms[rid]["depths"]["20000"]["drainPerSec"] is not None
-    ]
     text = json.dumps(data, indent=2, ensure_ascii=False)
     # Keep flat array entries and each depth's metrics on one line, as the file was written by hand.
     text = re.sub(
