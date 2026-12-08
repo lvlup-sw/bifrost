@@ -184,6 +184,54 @@ internal static partial class ServiceDeclarationPipeline
     private static string EscapeXml(string text) =>
         text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
 
+    private static List<INamedTypeSymbol> BindingSources(INamedTypeSymbol catalog, INamedTypeSymbol? bindingsFromAttribute)
+    {
+        var sources = new List<INamedTypeSymbol>();
+        if (bindingsFromAttribute is null)
+        {
+            return sources;
+        }
+
+        foreach (var attribute in catalog.GetAttributes())
+        {
+            if (AuthoringSymbols.Is(attribute.AttributeClass, bindingsFromAttribute) &&
+                attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is INamedTypeSymbol source &&
+                !sources.Contains(source, SymbolEqualityComparer.Default))
+            {
+                sources.Add(source);
+            }
+        }
+
+        return sources;
+    }
+
+    private static IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> WithBindingSources(Compilation compilation,
+        IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> declared, IReadOnlyList<INamedTypeSymbol> sources)
+    {
+        if (sources.Count == 0 || AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.Routes.BindingAttribute") is not { } attribute)
+        {
+            return declared;
+        }
+
+        var merged = declared.ToDictionary(pair => pair.Key, pair => pair.Value);
+        foreach (var source in sources)
+        {
+            foreach (var method in source.GetMembers().OfType<IMethodSymbol>())
+            {
+                if (method is { IsStatic: true, MethodKind: MethodKind.Ordinary } &&
+                    method.GetAttributes().FirstOrDefault(data => AuthoringSymbols.Is(data.AttributeClass, attribute)) is
+                        { ConstructorArguments.Length: 1 } binding &&
+                    binding.ConstructorArguments[0].Value is string id &&
+                    !merged.ContainsKey((ServiceRole.Coordinator, id)))
+                {
+                    merged.Add((ServiceRole.Coordinator, id), method);
+                }
+            }
+        }
+
+        return merged;
+    }
+
     private static string? Refusal(Compilation compilation, IMethodSymbol method)
     {
         var within = compilation.Assembly;

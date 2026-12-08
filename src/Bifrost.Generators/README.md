@@ -44,6 +44,8 @@ An invalid workflow fails the build. It does not fail at run time. A missing or 
 
 Service catalogs report `BF` diagnostics. All are errors except `BF111`, a warning that the generator emitted no `{Catalog}ContinuationBindings` because it cannot call a binding. The message names each binding and the reason. Declare the class as partial to have the generator complete it.
 
+A catalog whose bindings live in another assembly names their types with `[BindingsFrom(typeof(SharedRules))]`. The generator then accepts that assembly's static `[Binding]` methods instead of reporting `BF002`, and calls them from the generated adapter. A binding the catalog declares itself wins over one with the same id.
+
 The catalog holds 43 codes. Some identifiers are gaps, and the gaps stay gaps: an identifier is never reused for a different meaning.
 
 Some codes cannot be suppressed. `<NoWarn>`, `.editorconfig` severities and `#pragma warning disable` do not silence them. A proof that a workflow refuses is not a style preference.
