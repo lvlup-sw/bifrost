@@ -70,20 +70,8 @@ public sealed class AgwfCodegenGuardTests
         var tempOut = Directory.CreateTempSubdirectory("agwf-guard-").FullName;
         try
         {
-            var codegenProj = Path.Combine(
-                RepoLayout.RepoRoot, "src", "Bifrost.Contracts.Codegen",
-                "Bifrost.Contracts.Codegen.csproj");
             var schemasDir = Path.Combine(RepoLayout.ContractsProjectDir, "schemas", "json-schema");
-
-            var tfm =
-#if NET11_0_OR_GREATER
-                "net11.0";
-#else
-                "net10.0";
-#endif
-            var run = await Cli.RunAsync(
-                "dotnet",
-                $"run --framework {tfm} --project \"{codegenProj}\" -- \"{schemasDir}\" \"{tempOut}\"");
+            var run = await CodegenToolchain.RunAsync(schemasDir, tempOut);
             await Assert.That(run.ExitCode).IsEqualTo(0).Because(run.Output);
 
             var regenerated = await File.ReadAllTextAsync(

@@ -17,15 +17,16 @@ steps:
     command: scripts/ci/durable-validation.sh source-with-coverage
     agents: { queue: pr-large }
     timeout_in_minutes: 45
+    cancel_on_build_failing: true
     artifact_paths:
       - "ci-out/coverage/Cobertura.xml"
       - "ci-out/coverage/project-*/tests.trx"
-      - "ci-out/queue-mutation-results/**/*"
     if_changed:
       - "contracts/**"
       - "src/**"
       - "tests/**"
-      - "samples/**"
+      - "samples/Bifrost.ManagedWork/**"
+      - "samples/Bifrost.RuntimeParity/**"
       - "eng/**"
       - "scripts/**"
       - ".buildkite/pipeline.yml"
@@ -42,14 +43,54 @@ steps:
       - ".exarchos/**"
       - ".exarchos.yml"
 
+  - label: "Schema migration upgrade matrix"
+    key: schema-migrations
+    command: scripts/ci/durable-validation.sh schema-migrations
+    agents: { queue: pr-small }
+    timeout_in_minutes: 20
+    cancel_on_build_failing: true
+    if_changed:
+      - "src/Bifrost.Schema/**"
+      - "src/Bifrost.Schema.Tool/**"
+      - "tests/Bifrost.Durable.Tests/Fixtures/SchemaBeforeEf/**"
+      - "tests/Bifrost.Durable.Tests/VirtualPrioritySchemaUpgradeTests.cs"
+      - "tests/Bifrost.Durable.Tests/DmlOnlySchemaHostTests.cs"
+      - "tests/legacy-approval-drain/**"
+      - "scripts/ci/schema-*"
+      - "scripts/ci/durable-validation.sh"
+      - "scripts/ci/lib.sh"
+      - ".buildkite/pipeline.yml"
+      - "Directory.Build.*"
+      - "Directory.Packages.props"
+      - "global.json"
+
+  - label: "Concurrent queue mutation proof"
+    key: queue-mutations
+    command: dotnet run --project eng/Bifrost.QueueMutationProof -c Release -- ci-out/queue-mutation-results
+    agents: { queue: pr-small }
+    timeout_in_minutes: 10
+    cancel_on_build_failing: true
+    artifact_paths:
+      - "ci-out/queue-mutation-results/**/*"
+    if_changed:
+      - "contracts/Concurrency/**"
+      - "tests/Bifrost.Concurrency.Tests/**"
+      - "eng/Bifrost.QueueMutationProof/**"
+      - ".buildkite/pipeline.yml"
+      - "Directory.Build.*"
+      - "Directory.Packages.props"
+      - "global.json"
+
   - label: "Build and test samples"
     key: samples
     command: scripts/ci/samples.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 15
+    cancel_on_build_failing: true
     if_changed:
       - "samples/**"
       - "src/**"
+      - "tests/Bifrost.SampleCatalogs.Tests/**"
       - "Directory.Build.*"
       - "Directory.Packages.props"
       - "global.json"
@@ -63,15 +104,27 @@ steps:
   - label: "Installed dispatch, scheduling, recovery and package consumers"
     key: package-consumers
     command: scripts/ci/durable-validation.sh installed-with-consumers
-    agents: { queue: pr-small }
+    agents: { queue: pr-large }
     timeout_in_minutes: 30
+    cancel_on_build_failing: true
     if_changed:
       - "contracts/**"
       - "src/**"
-      - "tests/**"
-      - "samples/**"
       - "eng/**"
       - "scripts/**"
+      - "samples/OrderExport/**"
+      - "samples/Bifrost.PrAssurance/**"
+      - "tests/Bifrost.Release.Verification/**"
+      - "tests/Bifrost.Recovery.Rehearsal/**"
+      - "tests/Bifrost.Durable.Tests/**"
+      - "tests/Bifrost.Quartz.Tests/**"
+      - "tests/Bifrost.Services.Tests/**"
+      - "tests/Bifrost.Concurrency.Tests/HistoryTools.cs"
+      - "tests/Bifrost.Generators.Tests/Services/RouteFixtures/**"
+      - "tests/basileus-smoke/**"
+      - "tests/bifrost-*/**"
+      - "tests/installed-*/**"
+      - "tests/package-consumers/**"
       - "Directory.*"
       - "global.json"
       - "bifrost.slnx"
@@ -87,6 +140,7 @@ steps:
     command: scripts/ci/conventions.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 10
+    cancel_on_build_failing: true
     artifact_paths:
       - artifacts/conventions.json
       - artifacts/comment-placement-typescript.log
@@ -115,10 +169,10 @@ steps:
     command: scripts/ci/builder-api.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 20
+    cancel_on_build_failing: true
     if_changed:
+      - "contracts/**"
       - "src/**"
-      - "tests/**"
-      - "samples/**"
       - "Directory.Build.*"
       - "Directory.Packages.props"
       - "global.json"
@@ -131,12 +185,14 @@ steps:
       - "scripts/check-unshipped-against-tag.sh"
       - "scripts/ci/builder-api.sh"
       - "scripts/ci/lib.sh"
+      - ".buildkite/pipeline.yml"
 
   - label: "DBSF parity"
     key: dbsf
     command: dotnet run -c Release --project eng/Bifrost.DbsfOracle -- --check
     agents: { queue: pr-small }
     timeout_in_minutes: 5
+    cancel_on_build_failing: true
     if_changed:
       - "src/Bifrost.Ontology/**"
       - "tests/Bifrost.Ontology.Tests/**"
@@ -147,6 +203,7 @@ steps:
     command: scripts/ci/docs.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 8
+    cancel_on_build_failing: true
     if_changed:
       - "docs/**"
       - ".github/workflows/docs.yml"
@@ -161,6 +218,7 @@ steps:
       - bash scripts/check-prose.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 5
+    cancel_on_build_failing: true
     if_changed:
       - "src/**"
       - "tests/**"
@@ -172,6 +230,7 @@ steps:
     command: scripts/ci/contracts.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 18
+    cancel_on_build_failing: true
     if_changed:
       - "contracts/**"
       - "tests/Bifrost.Contracts.Tests/**"
@@ -195,6 +254,7 @@ steps:
     command: scripts/ci/schema-diff.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 8
+    cancel_on_build_failing: true
     if_changed:
       - "src/Bifrost.Platform.Contracts/**"
       - "src/Bifrost.Contracts.Codegen/**"
@@ -214,6 +274,7 @@ steps:
     command: scripts/ci/api-drift.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 4
+    cancel_on_build_failing: true
     artifact_paths: "ci-out/api-drift.txt"
     if_changed:
       - "src/Bifrost/PublicAPI/**/*.txt"
@@ -227,15 +288,32 @@ steps:
     agents: { queue: pr-small }
     timeout_in_minutes: 15
     soft_fail: true
+    cancel_on_build_failing: true
     artifact_paths:
       - ".lvlup/ts-conventions/summary.json"
       - ".lvlup/ts-conventions/fixes.patch"
+    if_changed:
+      - "**/*.ts"
+      - "**/*.tsx"
+      - "**/*.mts"
+      - "**/*.cts"
+      - "**/*.js"
+      - "**/*.jsx"
+      - "**/*.mjs"
+      - "**/*.cjs"
+      - "**/package.json"
+      - "**/package-lock.json"
+      - "**/tsconfig*.json"
+      - ".editorconfig"
+      - "tools/conventions/**"
+      - ".buildkite/pipeline.yml"
 
   - label: "Benchmarks site and normalizer"
     key: benchmarks-site
     command: scripts/ci/benchmarks-site.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 10
+    cancel_on_build_failing: true
     if_changed:
       - "benchmarks/**"
       - "scripts/normalize-benchmarks.mjs"
@@ -250,6 +328,7 @@ steps:
     agents: { queue: pr-large }
     timeout_in_minutes: 30
     soft_fail: true
+    cancel_on_build_failing: true
     artifact_paths:
       - "ci-out/benchmark-results/run-summary.json"
       - "ci-out/benchmark-results/bencher-bmf.json"

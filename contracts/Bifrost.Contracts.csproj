@@ -16,9 +16,11 @@
     <InternalsVisibleTo Include="Bifrost" />
     <InternalsVisibleTo Include="Bifrost.Durable" />
     <InternalsVisibleTo Include="Bifrost.AspNetCore" />
-    <None Update="README.md" Pack="true" PackagePath="/" />
+    <None Remove="README.md" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
     <EmbeddedResource Include="schemas/*.json" LogicalName="Bifrost.Contracts.Schemas.%(Filename)%(Extension)" />
-    <None Update="schemas/*.json" Pack="true" PackagePath="contentFiles/any/any/schemas/%(Filename)%(Extension)" />
+    <None Remove="schemas/*.json" />
+    <None Include="schemas/*.json" Pack="true" PackagePath="contentFiles/any/any/schemas/%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" PrivateAssets="all" />

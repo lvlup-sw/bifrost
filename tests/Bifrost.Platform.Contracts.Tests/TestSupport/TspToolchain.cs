@@ -13,18 +13,44 @@ namespace Bifrost.Contracts.Tests;
 internal static class TspToolchain
 {
     private static readonly SemaphoreSlim RestoreGate = new(1, 1);
+    private static readonly SemaphoreSlim CompileGate = new(1, 1);
     private static bool restored;
+    private static CliResult? cachedCompileResult;
 
     /// <summary>
-    /// Ensures <c>node_modules</c> is restored, then runs <c>tsp compile</c> in
-    /// the contracts project directory, emitting into <c>schemas/</c> and
-    /// <c>Generated/</c> per <c>tspconfig.yaml</c>.
+    /// Ensures <c>node_modules</c> is restored, then runs <c>tsp compile</c> once per
+    /// test process in the contracts project directory, emitting into <c>schemas/</c>
+    /// and <c>Generated/</c> per <c>tspconfig.yaml</c>.
     /// </summary>
     public static async Task<CliResult> CompileAsync()
     {
+        if (cachedCompileResult is not null)
+        {
+            return cachedCompileResult;
+        }
+
         await EnsureRestoredAsync();
-        return await Cli.RunAsync(
-            "npx", "tsp compile .", RepoLayout.ContractsProjectDir);
+        await CompileGate.WaitAsync();
+        try
+        {
+            if (cachedCompileResult is not null)
+            {
+                return cachedCompileResult;
+            }
+
+            var result = await Cli.RunAsync(
+                "npx", "tsp compile .", RepoLayout.ContractsProjectDir);
+            if (result.ExitCode == 0)
+            {
+                cachedCompileResult = result;
+            }
+
+            return result;
+        }
+        finally
+        {
+            CompileGate.Release();
+        }
     }
 
     /// <summary>

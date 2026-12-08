@@ -26,6 +26,16 @@ internal static class Program
                     CheckProject(args[1]);
                     _ = CheckCoverage(args[2], args.Length == 4);
                     break;
+                case ["batch", .. var entries] when entries.Length > 0:
+                    foreach (var entry in entries)
+                    {
+                        var parts = entry.Split('|');
+                        Require(parts.Length is 2 or 3 && (parts.Length == 2 || parts[2] == "--allow-empty"), "Invalid batch entry.");
+                        CheckProject(parts[0]);
+                        _ = CheckCoverage(parts[1], parts.Length == 3);
+                    }
+
+                    break;
                 case ["merged", var path, "--threshold", var percent]:
                     var (names, valid, covered) = CheckCoverage(path, allowEmpty: false);
                     var threshold = int.Parse(percent, CultureInfo.InvariantCulture);
@@ -34,7 +44,7 @@ internal static class Program
                     Require(covered * 100 >= valid * threshold, "Aggregate coverage is below the threshold.");
                     break;
                 default:
-                    Console.Error.WriteLine("Usage: trx FILE | coverage ORIGINAL_RESULTS_DIRECTORY | project TRX COBERTURA [--allow-empty] | merged COBERTURA --threshold INTEGER");
+                    Console.Error.WriteLine("Usage: trx FILE | coverage ORIGINAL_RESULTS_DIRECTORY | project TRX COBERTURA [--allow-empty] | batch TRX|COBERTURA[|--allow-empty]... | merged COBERTURA --threshold INTEGER");
                     return 2;
             }
 

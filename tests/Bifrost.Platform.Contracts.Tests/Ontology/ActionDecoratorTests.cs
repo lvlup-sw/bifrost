@@ -716,20 +716,7 @@ public sealed class ActionDecoratorTests
 
             await File.WriteAllTextAsync(Path.Combine(input, "Start.json"), first);
             await File.WriteAllTextAsync(Path.Combine(input, "Complete.json"), second);
-            var codegenProject = Path.Combine(
-                RepoLayout.RepoRoot,
-                "src",
-                "Bifrost.Contracts.Codegen",
-                "Bifrost.Contracts.Codegen.csproj");
-            var tfm =
-#if NET11_0_OR_GREATER
-                "net11.0";
-#else
-                "net10.0";
-#endif
-            var result = await Cli.RunAsync(
-                "dotnet",
-                $"run --framework {tfm} --project \"{codegenProject}\" -- \"{input}\" \"{records}\" \"{ontology}\"");
+            var result = await CodegenToolchain.RunAsync(input, records, ontology);
 
             await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Output);
             var generated = await File.ReadAllTextAsync(
@@ -777,20 +764,7 @@ public sealed class ActionDecoratorTests
                 await File.WriteAllTextAsync(Path.Combine(input, schema.Key), schema.Value);
             }
 
-            var codegenProject = Path.Combine(
-                RepoLayout.RepoRoot,
-                "src",
-                "Bifrost.Contracts.Codegen",
-                "Bifrost.Contracts.Codegen.csproj");
-            var tfm =
-#if NET11_0_OR_GREATER
-                "net11.0";
-#else
-                "net10.0";
-#endif
-            var result = await Cli.RunAsync(
-                "dotnet",
-                $"run --framework {tfm} --project \"{codegenProject}\" -- \"{input}\" \"{records}\" \"{ontology}\"");
+            var result = await CodegenToolchain.RunAsync(input, records, ontology);
 
             await Assert.That(result.ExitCode).IsNotEqualTo(0);
             await Assert.That(result.Output).Contains(expectedMessage);

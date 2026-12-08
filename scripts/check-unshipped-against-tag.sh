@@ -38,6 +38,9 @@ SCOPED_SOURCES=(
   'src/Bifrost/Steps/StepContext.cs'
   'src/Bifrost/Definitions/CompensationConfiguration.cs'
   'src/Bifrost/Definitions/StepDefinition.cs'
+  'src/Strategos/Steps/StepContext.cs'
+  'src/Strategos/Definitions/CompensationConfiguration.cs'
+  'src/Strategos/Definitions/StepDefinition.cs'
 )
 
 for tfm in "${TFMS[@]}"; do
@@ -93,10 +96,15 @@ for tfm in "${TFMS[@]}"; do
   found_tag_shipped=0
   for candidate in \
     "src/Bifrost/PublicAPI/${tfm}/PublicAPI.Shipped.txt" \
-    "src/Bifrost/PublicAPI/PublicAPI.Shipped.txt"; do
+    "src/Bifrost/PublicAPI/PublicAPI.Shipped.txt" \
+    "src/Strategos/PublicAPI/${tfm}/PublicAPI.Shipped.txt" \
+    "src/Strategos/PublicAPI/PublicAPI.Shipped.txt"; do
     if git cat-file -e "${tag}:${candidate}" 2>/dev/null; then
       tag_shipped="$(git show "${tag}:${candidate}" 2>/dev/null || true)"
       tag_shipped="${tag_shipped//$'\r'/}"
+      if [[ "${candidate}" == src/Strategos/* ]]; then
+        tag_shipped="${tag_shipped//Strategos./Bifrost.}"
+      fi
       found_tag_shipped=1
       break
     fi
