@@ -6,8 +6,8 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
-    "cf:check": "cf deploy dist --dry-run",
-    "deploy": "cf deploy dist",
+    "cf:check": "cf deploy dist --mode production --dry-run",
+    "deploy": "cf deploy dist --mode production",
     "typecheck": "astro check"
   },
   "dependencies": {
