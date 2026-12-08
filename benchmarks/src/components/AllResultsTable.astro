@@ -1,0 +1,162 @@
+---
+import type { MigrationReplayDataset, ShootoutArm } from '../lib/types';
+
+interface Props {
+  replay: MigrationReplayDataset;
+}
+
+const { replay } = Astro.props;
+
+const families: ShootoutArm['engineFamily'][] = ['Bifrost', 'Restate', 'DBOS', 'Warp', 'TickerQ', 'Hangfire'];
+const small = '2048';
+const large = '20000';
+
+const drain = (arm: ShootoutArm, depth: typeof small | typeof large) => arm.depths[depth].drainPerSec;
+// "Restate 1.8.1 keyed-rules" -> "keyed-rules"; versions live in the method section.
+const configuration = (arm: ShootoutArm) =>
+  arm.label
+    .slice(arm.engineFamily.length)
+    .replace(/^\s*\d+(\.\d+)+/, '')
+    .trim() || 'default';
+
+const groups = families
+  .map((family) => ({
+    family,
+    arms: replay.shootoutArms
+      .filter((arm) => arm.engineFamily === family)
+      .sort((a, b) => (drain(b, large) ?? 0) - (drain(a, large) ?? 0)),
+  }))
+  .filter((group) => group.arms.length > 0);
+
+if (groups.reduce((total, group) => total + group.arms.length, 0) !== replay.shootoutArms.length) {
+  throw new Error('AllResultsTable: a shootout arm has an engine family the table does not list');
+}
+
+function leader(depth: typeof small | typeof large) {
+  return replay.shootoutArms.reduce((best, arm) => ((drain(arm, depth) ?? 0) > (drain(best, depth) ?? 0) ? arm : best));
+}
+const smallLeader = leader(small);
+const largeLeader = leader(large);
+const fewestCommits = Math.min(
+  ...replay.shootoutArms.map((arm) => arm.depths[large].commitsPerJob ?? Number.POSITIVE_INFINITY),
+);
+
+const jobs = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' });
+const show = (value: number | null) => (value === null ? '—' : jobs.format(value));
+const commits = (value: number | null) =>
+  value === null ? '—' : value < 1 ? value.toFixed(value < 0.1 ? 4 : 3) : value.toFixed(1);
+---
+
+<section id="all-results" class="panel results-panel" aria-labelledby="all-results-title">
+  <div class="panel-header">
+    <div>
+      <h2 id="all-results-title">
+        {largeLeader.engineFamily} leads at {jobs.format(Number(large))} jobs. {smallLeader.engineFamily} leads at{' '}
+        {jobs.format(Number(small))}.
+      </h2>
+      <p class="panel-subtitle">All {replay.shootoutArms.length} configurations, in durable jobs per second.</p>
+    </div>
+  </div>
+
+  <div class="table-scroll">
+    <table class="results">
+      <thead>
+        <tr>
+          <th scope="col">Engine</th>
+          <th scope="col">Configuration</th>
+          <th scope="col" class="num">Jobs/s at {jobs.format(Number(small))}</th>
+          <th scope="col" class="num">Jobs/s at {jobs.format(Number(large))}</th>
+          <th scope="col" class="num">Commits per job</th>
+        </tr>
+      </thead>
+      {
+        groups.map((group) => (
+          <tbody class:list={[group.family === 'Bifrost' && 'is-bifrost']}>
+            {group.arms.map((arm, index) => (
+              <tr>
+                {index === 0 && (
+                  <th scope="rowgroup" rowspan={group.arms.length} class="engine">
+                    {group.family}
+                  </th>
+                )}
+                <td title={arm.mode}>{configuration(arm)}</td>
+                <td class:list={['num', arm === smallLeader && 'best']}>{show(drain(arm, small))}</td>
+                <td class:list={['num', arm === largeLeader && 'best']}>{show(drain(arm, large))}</td>
+                <td class:list={['num', arm.depths[large].commitsPerJob === fewestCommits && 'best']}>
+                  {commits(arm.depths[large].commitsPerJob)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        ))
+      }
+    </table>
+  </div>
+  <p class="results-note">Bold marks the best value in each column. Commits per job are at {jobs.format(Number(large))} jobs.</p>
+</section>
+
+<style>
+  .table-scroll {
+    overflow-x: auto;
+  }
+
+  .results {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+  }
+
+  .results th,
+  .results td {
+    padding: 0.45rem 0.75rem;
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .results thead th {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .results tbody {
+    border-bottom: 1px solid var(--border);
+  }
+
+  .results tbody:last-child {
+    border-bottom: none;
+  }
+
+  .results .engine {
+    vertical-align: top;
+    font-weight: 700;
+  }
+
+  .is-bifrost .engine {
+    color: var(--ember);
+  }
+
+  .is-bifrost {
+    background: var(--ember-soft);
+  }
+
+  .results .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .results td:not(.num) {
+    color: var(--muted);
+  }
+
+  .results .best {
+    font-weight: 800;
+  }
+
+  .results-note {
+    margin: 0.9rem 0 0;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+</style>

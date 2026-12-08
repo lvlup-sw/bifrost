@@ -1,0 +1,188 @@
+---
+import type { MigrationReplayDataset, ShootoutArm } from '../lib/types';
+
+interface Props {
+  replay: MigrationReplayDataset;
+}
+
+const { replay } = Astro.props;
+
+/** Competitor arms that apply key limits; every other competitor arm runs without them. */
+const keyedArms = new Set([
+  'restate-keyed-rules',
+  'restate-virtual-object',
+  'dbos-keyed',
+  'dbos-keyed-poll10',
+  'dbos-keyed-local',
+]);
+const capped = replay.shootoutArms.find((arm) => arm.id === 'bifrost-keyed-relaxed');
+
+const drain = (arm: ShootoutArm) => arm.depths['20000'].drainPerSec ?? 0;
+const families = [...new Set(replay.shootoutArms.map((arm) => arm.engineFamily))].filter((f) => f !== 'Bifrost');
+const rivals = families.map((family) =>
+  replay.shootoutArms
+    .filter((arm) => arm.engineFamily === family && !keyedArms.has(arm.id))
+    .reduce((best, arm) => (drain(arm) > drain(best) ? arm : best)),
+);
+
+if (!capped || drain(capped) === 0) {
+  throw new Error("FairnessLead: shootout arm 'bifrost-keyed-relaxed' has no 20,000-job drain result");
+}
+if (rivals.some((arm) => drain(arm) >= drain(capped))) {
+  throw new Error('FairnessLead: the heading claims capped Bifrost beats every uncapped engine, but the data disagrees');
+}
+
+const rows = [
+  { name: 'Bifrost', note: '8 keys, capped', value: drain(capped), focal: true },
+  ...rivals
+    .sort((a, b) => drain(b) - drain(a))
+    .map((arm) => ({ name: arm.engineFamily, note: 'No key limits', value: drain(arm), focal: false })),
+];
+const max = rows[0].value;
+const whole = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' });
+---
+
+<section id="pacing" class="panel pacing-panel" aria-labelledby="pacing-title">
+  <div class="pacing-copy">
+    <h2 id="pacing-title">Bifrost with fairness on beats every other engine with it off.</h2>
+    <p>
+      Multi-tenant apps cap work per tenant or key, so one noisy tenant cannot starve the rest. Caps usually cost
+      throughput. With 8 keys capped, Bifrost still drains more jobs per second than any other engine we tested running
+      without caps.
+    </p>
+  </div>
+
+  <figure class="pacing-chart">
+    <ol class="pacing-bars">
+      {
+        rows.map((row) => (
+          <li class:list={[row.focal && 'is-focal']}>
+            <span class="pacing-label">
+              <span class="pacing-name">{row.name}</span>
+              <span class="pacing-note">{row.note}</span>
+            </span>
+            <span class="pacing-track">
+              <span class="pacing-bar" style={`width: ${((row.value / max) * 100).toFixed(2)}%`} />
+              <span class="pacing-value">{whole.format(row.value)}</span>
+            </span>
+          </li>
+        ))
+      }
+    </ol>
+    <figcaption>
+      Durable jobs per second at 20,000 jobs. Each other engine shows its fastest configuration without key limits.
+    </figcaption>
+  </figure>
+</section>
+
+<style>
+  .pacing-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    gap: 2.5rem;
+    align-items: center;
+  }
+
+  .pacing-copy h2 {
+    margin: 0;
+    font-size: clamp(1.4rem, 2.6vw, 1.9rem);
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.15;
+  }
+
+  .pacing-copy p {
+    margin: 0.9rem 0 0;
+    color: var(--muted);
+  }
+
+  .pacing-chart {
+    margin: 0;
+  }
+
+  .pacing-bars {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.7rem;
+  }
+
+  .pacing-bars li {
+    display: grid;
+    grid-template-columns: 8.5rem minmax(0, 1fr);
+    gap: 1rem;
+    align-items: center;
+  }
+
+  .pacing-label {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.25;
+  }
+
+  .pacing-name {
+    font-weight: 700;
+  }
+
+  .is-focal .pacing-name {
+    color: var(--ember);
+  }
+
+  .pacing-note {
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+
+  .pacing-track {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding-right: 3.75rem;
+  }
+
+  .pacing-bar {
+    display: block;
+    flex: none;
+    height: 0.8rem;
+    min-width: 3px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--muted) 55%, var(--surface));
+  }
+
+  .is-focal .pacing-bar {
+    background: var(--ember);
+  }
+
+  .pacing-value {
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .is-focal .pacing-value {
+    font-weight: 700;
+    color: var(--ember);
+  }
+
+  .pacing-chart figcaption {
+    margin-top: 0.9rem;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+
+  @media (max-width: 860px) {
+    .pacing-panel {
+      grid-template-columns: 1fr;
+      gap: 1.5rem;
+    }
+  }
+
+  @media (max-width: 520px) {
+    .pacing-bars li {
+      grid-template-columns: 6.5rem minmax(0, 1fr);
+      gap: 0.6rem;
+    }
+  }
+</style>

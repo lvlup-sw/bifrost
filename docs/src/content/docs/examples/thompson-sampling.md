@@ -250,10 +250,11 @@ services.AddSingleton<ITaskFeatureExtractor, DomainFeatureExtractor>();
 
 ```csharp
 // Development: In-memory (resets on restart)
-services.AddSingleton<IBeliefStore, InMemoryBeliefStore>();
+services.AddInMemoryBeliefStore();
 
-// Production: PostgreSQL (persists across restarts)
-services.AddSingleton<IBeliefStore, PostgresBeliefStore>();
+// Production: PostgreSQL (persists across restarts; concurrent updates from
+// any number of nodes are atomic increments). LevelUp.Bifrost.Durable.
+services.AddPostgresBeliefStore(NpgsqlDataSource.Create(workloadConnectionString));
 ```
 
 ### The Core Algorithm

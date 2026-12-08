@@ -13,16 +13,25 @@ using Bifrost.Selection;
 namespace Bifrost.Infrastructure.Selection;
 
 /// <summary>
-/// <see cref="HybridCache"/>-backed implementation of <see cref="IBeliefStore"/> for
-/// distributed L1/L2 Thompson Sampling belief state (for example, backed by FusionCache and Redis).
+/// <see cref="HybridCache"/>-backed implementation of <see cref="IBeliefStore"/> for a single node:
+/// approximate, non-durable Thompson Sampling belief state kept in L1/L2 cache (for example, FusionCache and Redis).
 /// </summary>
 /// <remarks>
 /// <para>
-/// Updates for one key are serialized within this instance. <see cref="HybridCache"/> exposes no
-/// transaction or compare-and-swap, so concurrent updates of the same key (or of the same index)
-/// from different instances are last-writer-wins: an observation or an index membership can be
-/// lost under cross-instance contention. Hosts that need exact cross-node counts should route
-/// updates for a key through one node or use a transactional store.
+/// <strong>Single-node writes.</strong> Updates for one key are serialized only within this instance.
+/// <see cref="HybridCache"/> exposes no transaction, compare-and-swap or atomic increment, and a
+/// distributed cache lock cannot fix that (it guards factory execution, not a read-modify-write), so
+/// concurrent updates of the same key (or of the same index) from different instances are
+/// last-writer-wins: observations and index memberships are lost under cross-instance contention.
+/// When more than one node updates beliefs, use <c>PostgresBeliefStore</c> from
+/// <c>LevelUp.Bifrost.Durable</c> (<c>AddPostgresBeliefStore</c>), which applies each update as one
+/// atomic increment.
+/// </para>
+/// <para>
+/// <strong>Not durable.</strong> Entries are written with an explicit one-year expiration, so beliefs
+/// do not reset when the cache's default duration elapses, but the cache may still evict them under
+/// memory pressure (for example Redis <c>maxmemory</c> or Dragonfly <c>cache_mode</c>) and loses them
+/// with an L1-only cache on restart. Learned priors then fall back to the uninformative prior.
 /// </para>
 /// <para>
 /// Index memberships are written before the belief and rewritten on every write, so a failed or
@@ -39,6 +48,18 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
         Flags = HybridCacheEntryFlags.DisableUnderlyingData
             | HybridCacheEntryFlags.DisableLocalCacheWrite
             | HybridCacheEntryFlags.DisableDistributedCacheWrite,
+    };
+
+    /// <summary>
+    /// The explicit lifetime of a belief or index entry. Beliefs are state, not cache, so they must not
+    /// inherit the cache's default duration (15 minutes for <c>AddBifrostFusionCache</c>).
+    /// </summary>
+    internal static readonly TimeSpan EntryExpiration = TimeSpan.FromDays(365);
+
+    internal static readonly HybridCacheEntryOptions WriteOptions = new()
+    {
+        Expiration = EntryExpiration,
+        LocalCacheExpiration = EntryExpiration,
     };
 
     private readonly HybridCache _hybridCache;
@@ -128,7 +149,7 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             }
 
             await EnsureIndexedAsync(agentId, taskCategory, cancellationToken);
-            await _hybridCache.SetAsync(key, updated, cancellationToken: cancellationToken);
+            await _hybridCache.SetAsync(key, updated, WriteOptions, cancellationToken: cancellationToken);
         }
         finally
         {
@@ -231,6 +252,7 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             await _hybridCache.SetAsync(
                 FormatBeliefKey(belief.AgentId, belief.TaskCategory),
                 belief,
+                WriteOptions,
                 cancellationToken: cancellationToken);
         }
         finally
@@ -333,7 +355,7 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             {
                 if (string.Equals(existing[i], item, StringComparison.Ordinal))
                 {
-                    await _hybridCache.SetAsync(indexKey, existing, cancellationToken: cancellationToken);
+                    await _hybridCache.SetAsync(indexKey, existing, WriteOptions, cancellationToken: cancellationToken);
                     return;
                 }
             }
@@ -341,10 +363,10 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             var updated = new string[existing.Length + 1];
             Array.Copy(existing, updated, existing.Length);
             updated[existing.Length] = item;
-            await _hybridCache.SetAsync(indexKey, updated, cancellationToken: cancellationToken);
+            await _hybridCache.SetAsync(indexKey, updated, WriteOptions, cancellationToken: cancellationToken);
             return;
         }
 
-        await _hybridCache.SetAsync(indexKey, new[] { item }, cancellationToken: cancellationToken);
+        await _hybridCache.SetAsync(indexKey, new[] { item }, WriteOptions, cancellationToken: cancellationToken);
     }
 }

@@ -7,6 +7,7 @@
     "postgresVersion": "PostgreSQL 16.16",
     "durabilityFlags": "fsync=on, synchronous_commit=on, full_page_writes=on",
     "restateVersion": "Restate 1.8.1 (Bifrost Raft + RocksDB WAL fsync=on)",
+    "dbosVersion": "DBOS Transact 1.10.0 (official Go SDK dbos-transact-golang, GOMAXPROCS=4)",
     "reproduceCommand": "python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-results"
   },
   "acts": [
@@ -448,6 +449,62 @@
         "64": { "drainPerSec": 74.4, "secondaryPerSec": 75.9, "commitsPerJob": 27.1250, "stmtsPerJob": 43.86, "walKbPerJob": 4.30, "serverMsPerJob": 1.723 },
         "2048": { "drainPerSec": 253.0, "secondaryPerSec": 253.4, "commitsPerJob": 22.8940, "stmtsPerJob": 42.07, "walKbPerJob": 4.52, "serverMsPerJob": 1.636 },
         "20000": { "drainPerSec": 68.0, "secondaryPerSec": 68.0, "commitsPerJob": 23.2617, "stmtsPerJob": 42.03, "walKbPerJob": 4.57, "serverMsPerJob": 2.166 }
+      }
+    },
+    {
+      "id": "dbos-default",
+      "label": "DBOS 1.10.0 default",
+      "shortLabel": "DBOS\ndefault",
+      "engineFamily": "DBOS",
+      "mode": "queue with no options (unbounded dequeue, Go SDK)",
+      "workersLabel": "unlim",
+      "featuredInChart": true,
+      "depths": {
+        "64": { "drainPerSec": 1057.1, "secondaryPerSec": 3021.2, "commitsPerJob": 2.0625, "stmtsPerJob": 4.70, "walKbPerJob": 1.29, "serverMsPerJob": 0.590 },
+        "2048": { "drainPerSec": 3883.5, "secondaryPerSec": 35190.6, "commitsPerJob": 1.1768, "stmtsPerJob": 4.02, "walKbPerJob": 1.55, "serverMsPerJob": 0.185 },
+        "20000": { "drainPerSec": 2594.6, "secondaryPerSec": 49860.8, "commitsPerJob": 1.0369, "stmtsPerJob": 4.00, "walKbPerJob": 1.56, "serverMsPerJob": 0.431 }
+      }
+    },
+    {
+      "id": "dbos-keyed-poll10",
+      "label": "DBOS 1.10.0 keyed-poll10",
+      "shortLabel": "DBOS\nkeyed-poll10",
+      "engineFamily": "DBOS",
+      "mode": "8 partition keys, 128 global / 32 per-partition cap, 10 ms polling",
+      "workersLabel": "128",
+      "featuredInChart": true,
+      "depths": {
+        "64": { "drainPerSec": 701.3, "secondaryPerSec": 1949.9, "commitsPerJob": 2.2344, "stmtsPerJob": 5.53, "walKbPerJob": 1.41, "serverMsPerJob": 1.629 },
+        "2048": { "drainPerSec": 4468.2, "secondaryPerSec": 4545.3, "commitsPerJob": 1.2056, "stmtsPerJob": 4.36, "walKbPerJob": 1.64, "serverMsPerJob": 0.238 },
+        "20000": { "drainPerSec": 4734.6, "secondaryPerSec": 4751.8, "commitsPerJob": 1.0654, "stmtsPerJob": 4.36, "walKbPerJob": 1.66, "serverMsPerJob": 0.191 }
+      }
+    },
+    {
+      "id": "dbos-keyed-local",
+      "label": "DBOS 1.10.0 keyed-local",
+      "shortLabel": "DBOS\nkeyed-local",
+      "engineFamily": "DBOS",
+      "mode": "8 partition keys, 128 / 32 per-process caps, 10 ms polling",
+      "workersLabel": "128",
+      "featuredInChart": false,
+      "depths": {
+        "64": { "drainPerSec": 1127.3, "secondaryPerSec": 2993.5, "commitsPerJob": 2.2188, "stmtsPerJob": 5.28, "walKbPerJob": 1.46, "serverMsPerJob": 1.498 },
+        "2048": { "drainPerSec": 4000.5, "secondaryPerSec": 4063.2, "commitsPerJob": 1.2124, "stmtsPerJob": 4.21, "walKbPerJob": 1.65, "serverMsPerJob": 0.293 },
+        "20000": { "drainPerSec": 4912.7, "secondaryPerSec": 4931.6, "commitsPerJob": 1.0693, "stmtsPerJob": 4.19, "walKbPerJob": 1.67, "serverMsPerJob": 0.193 }
+      }
+    },
+    {
+      "id": "dbos-keyed",
+      "label": "DBOS 1.10.0 keyed",
+      "shortLabel": "DBOS\nkeyed",
+      "engineFamily": "DBOS",
+      "mode": "8 partition keys, 128 global / 32 per-partition cap, default 1 s polling",
+      "workersLabel": "128",
+      "featuredInChart": false,
+      "depths": {
+        "64": { "drainPerSec": 761.1, "secondaryPerSec": 1481.7, "commitsPerJob": 2.2031, "stmtsPerJob": 5.52, "walKbPerJob": 1.41, "serverMsPerJob": 0.577 },
+        "2048": { "drainPerSec": 119.5, "secondaryPerSec": 119.7, "commitsPerJob": 1.3394, "stmtsPerJob": 4.41, "walKbPerJob": 1.63, "serverMsPerJob": 0.327 },
+        "20000": { "drainPerSec": 120.0, "secondaryPerSec": 120.0, "commitsPerJob": 1.1940, "stmtsPerJob": 4.42, "walKbPerJob": 1.62, "serverMsPerJob": 0.245 }
       }
     }
   ],

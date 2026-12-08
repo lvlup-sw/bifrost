@@ -27,6 +27,10 @@ Call `MigrateBifrostWorkflowStorageAsync` before starting listeners. The request
 
 Use `AddBifrostDurablePoolWorkSearch<TAccess>` to opt in to in-process discovery for one exact physical allocation pool. The application's separate discovery grant must authorize the authenticated actor, tenant, versioned job and a bounded pool census. Each returned visit also requires its current visit grant. The port checks an admission window of at most 31 days, returns at most 100 visible receipts per page and fails closed if the bounded scan cannot finish. Keep its in-process continuation with the original actor and filters. The existing exact-scope HTTP search has its own registration and continuation.
 
+### Agent beliefs
+
+`AddPostgresBeliefStore(dataSource)` registers `PostgresBeliefStore` as the `IBeliefStore` for Thompson-sampling agent selection. Beliefs live in `bifrost_effects.agent_belief`, which the versioned `effects` store owns: provision it with `PostgresBeliefStore.InitializeAsync` or the `bifrost-schema` tool after the allocator store. Each observation is one atomic upsert that adds to the stored counts, so concurrent updates from any number of nodes are never lost and need no lock.
+
 ### Inference completion
 
 Register `AddBifrostDurableInference<TAuthority>()` in the trusted completion host. Its authority resolver reads the original authenticated actor from local admission state. Authenticate the publishing worker or verify its immutable artifact before calling `DurableInferenceCompletion.CommitAsync`. Supply the original claim and activation rather than accepting those fields from the candidate.

@@ -8,18 +8,18 @@
 [![NuGet](https://badgen.net/nuget/v/LevelUp.Bifrost)](https://www.nuget.org/packages/LevelUp.Bifrost)
 [![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
 [![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE)
-[![Benchmarks: 14,086 durable jobs/s](https://img.shields.io/badge/benchmarks-14%2C086%20durable%20jobs%2Fs-DF752C)](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
+[![Benchmarks: 2.1× Restate's durable throughput](https://img.shields.io/badge/benchmarks-2.1%C3%97%20Restate%27s%20throughput-DF752C)](https://bifrost.lvlup.software/)
 
-**Bifrost is a Postgres-native durable execution and workload pacing engine for .NET 10**—taking apps from backpressure-safe, tenant-fair background jobs (**14,000+ durable jobs/sec** on 2-vCPU PostgreSQL 16) to compile-time verified workflows, human approvals, and governed AI agents with **zero extra servers**.
+**Bifrost is a Postgres-native durable execution and workload pacing engine for .NET 10**—taking apps from backpressure-safe, tenant-fair background jobs (**2.1× Restate's durable throughput** on plain PostgreSQL 16) to compile-time verified workflows, human approvals, and governed AI agents with **zero extra servers**.
 
-<a href="docs/architecture/benchmarks/postgres-dispatch-comparison.md">
+<a href="https://bifrost.lvlup.software/">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-snapshot-dark.svg">
     <img src="docs/images/benchmark-snapshot.svg" alt="Durable completions per second when each engine drains 20,000 jobs under matched limits: Bifrost Relaxed 14,086, Bifrost KeyedRelaxed 13,038, Restate 6,693, Hangfire 424, TickerQ 313. Bifrost Relaxed is 2.1 times Restate and 33 times Hangfire, at 0.017 commits per job against Hangfire's 21.1." width="960">
   </picture>
 </a>
 
-[Read the Bifrost docs](https://lvlup-sw.github.io/bifrost/)
+[Read the Bifrost docs](https://lvlup-sw.github.io/bifrost/) · [Explore the live benchmarks](https://bifrost.lvlup.software/)
 
 ## Cap concurrent work with a bounded pool
 
@@ -99,8 +99,7 @@ Bifrost claims and completes up to 128 jobs per SQL handoff. [Methodology, Warp 
 Application teams never face runtime license keys or execution gates:
 
 - **[Apache-2.0](LICENSE-APACHE):** the wire contracts, `LevelUp.Bifrost.Client`, and `LevelUp.Bifrost.Aspire`.
-- **[BSL 1.1](LICENSE):** the core runtime, free in production inside your own applications at any scale, converting to Apache-2.0 four years after each release. A commercial license is needed only to redistribute Bifrost as a framework or offer it as a hosted service.
-- **[Enterprise](LICENSE-ENTERPRISE):** `/enterprise` modules such as the Inspector, free for local development and CI. Production hosting needs a subscription, never a runtime gate.
+- **[BSL 1.1](LICENSE):** the core runtime and the Inspector, free in production inside your own applications at any scale, converting to Apache-2.0 four years after each release. A commercial license is needed only to redistribute Bifrost as a framework or offer it as a hosted service.
 
 See [TRADEMARKS.md](TRADEMARKS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 

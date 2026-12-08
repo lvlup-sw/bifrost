@@ -59,6 +59,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     private readonly int targetWindow;
     private readonly int flushThreshold;
     private long completedCount;
+    private WarmSessions? warmSessions;
 
     /// <summary>Gets the wake notifier this dispatcher waits through, if any.</summary>
     internal IPoolWakeNotifier? ActiveWakeNotifier => this.wakeNotifier;
@@ -127,9 +128,158 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     public Task<long> RunAsync(CancellationToken cancellationToken) =>
         this.RunCoreAsync(stopWhenDrained: false, expectedCompletions: null, cancellationToken);
 
-    /// <inheritdoc />
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    /// <summary>
+    /// Opens and prepares the database sessions the next run uses, so that run starts without connection,
+    /// shard-topology or statement-preparation round trips.
+    /// </summary>
+    /// <remarks>
+    /// Optional. The next <see cref="DrainAsync"/>, <see cref="RunAsync"/> or <see cref="RunUntilCompletedAsync"/>
+    /// call takes the warmed sessions; disposing the dispatcher releases them if no run took them. A call while
+    /// sessions are already warm does nothing. For a relaxed-priority pool that has no pool row yet, nothing is
+    /// warmed and the next run sets the pool up itself.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancellation for opening and preparing the sessions.</param>
+    /// <returns>A task that completes when the sessions are ready.</returns>
+    public async Task WarmAsync(CancellationToken cancellationToken = default)
+    {
+        if (Volatile.Read(ref this.warmSessions) is not null)
+        {
+            return;
+        }
 
+        var warmed = this.topology is null
+            ? await this.OpenBatchSessionAsync(cancellationToken)
+            : await this.OpenShardSessionsAsync(cancellationToken);
+        if (warmed is not null && Interlocked.CompareExchange(ref this.warmSessions, warmed, null) is not null)
+        {
+            await warmed.DisposeAsync();
+        }
+    }
+
+    /// <inheritdoc />
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref this.warmSessions, null) is { } unused)
+        {
+            await unused.DisposeAsync();
+        }
+    }
+
+    private async Task<WarmSessions?> OpenBatchSessionAsync(CancellationToken cancellationToken)
+    {
+        var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            var session = await PreparedBatchSession.CreateAsync(
+                connection,
+                this.pool,
+                this.limits,
+                this.topology,
+                this.options.LeaseDuration,
+                this.options.CompletionBatchSize,
+                cancellationToken);
+            return new WarmSessions([connection], session, shardSessions: null);
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    private async Task<WarmSessions?> OpenShardSessionsAsync(CancellationToken cancellationToken)
+    {
+        int desiredShards = Math.Min(this.options.MaxShardSessions, this.targetWindow);
+        var primary = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        int actualShards;
+        try
+        {
+            actualShards = await this.EnsurePoolShardsAsync(primary, desiredShards, cancellationToken);
+        }
+        catch
+        {
+            await primary.DisposeAsync();
+            throw;
+        }
+
+        if (actualShards <= 0)
+        {
+            await primary.DisposeAsync();
+            return null;
+        }
+
+        var connections = new NpgsqlConnection?[actualShards];
+        var sessions = new PreparedShardSession?[actualShards];
+        connections[0] = primary;
+        try
+        {
+            await this.PrepareShardSessionsAsync(connections, sessions, cancellationToken);
+            return new WarmSessions(connections, batchSession: null, sessions);
+        }
+        catch
+        {
+            await DisposeShardSessionsAsync(connections, sessions);
+            throw;
+        }
+    }
+
+    private async Task PrepareShardSessionsAsync(
+        NpgsqlConnection?[] connections,
+        PreparedShardSession?[] sessions,
+        CancellationToken cancellationToken)
+    {
+        var initTasks = new Task[connections.Length];
+        for (int s = 0; s < connections.Length; s++)
+        {
+            int shard = s;
+            initTasks[s] = Task.Run(
+                async () =>
+                {
+                    if (shard > 0)
+                    {
+                        connections[shard] = await this.dataSource.OpenConnectionAsync(cancellationToken);
+                    }
+
+                    sessions[shard] = await PreparedShardSession.CreateAsync(
+                        connections[shard]!,
+                        this.pool,
+                        shard,
+                        this.limits,
+                        this.options.LeaseDuration,
+                        this.options.CompletionBatchSize,
+                        cancellationToken);
+                },
+                cancellationToken);
+        }
+
+        await Task.WhenAll(initTasks);
+    }
+
+    private static async ValueTask DisposeShardSessionsAsync(NpgsqlConnection?[] connections, PreparedShardSession?[] sessions)
+    {
+        for (int s = 0; s < connections.Length; s++)
+        {
+            if (sessions[s] is { } session)
+            {
+                await session.DisposeAsync();
+            }
+
+            if (connections[s] is { } conn)
+            {
+                await conn.DisposeAsync();
+            }
+        }
+    }
+
+    /// <summary>Takes the warmed sessions, if any, so exactly one run uses them.</summary>
+    private WarmSessions? TakeWarmSessions() => Interlocked.Exchange(ref this.warmSessions, null);
+
+    /// <summary>Runs the dispatch loop on the batch or sharded path until it drains, meets its target or is cancelled.</summary>
+    /// <remarks>
+    /// A grant that returns fewer leases than it asked for has no further eligible rows, so the loop
+    /// waits for a completion before it grants again: another grant before then returns nothing and
+    /// still commits.
+    /// </remarks>
     private async Task<long> RunCoreAsync(bool stopWhenDrained, long? expectedCompletions, CancellationToken cancellationToken)
     {
         if (this.topology is not null)
@@ -140,15 +290,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         await using var wakeScope = !stopWhenDrained && this.wakeNotifier is not null
             ? this.wakeNotifier.AcquireScope()
             : null;
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var session = await PreparedBatchSession.CreateAsync(
-            connection,
-            this.pool,
-            this.limits,
-            this.topology,
-            this.options.LeaseDuration,
-            this.options.CompletionBatchSize,
-            cancellationToken);
+        var warmed = this.TakeWarmSessions() ?? await this.OpenBatchSessionAsync(cancellationToken);
+        await using var connection = warmed!.Connections[0]!;
+        await using var session = warmed.BatchSession!;
 
         var workChannel = Channel.CreateUnbounded<AllocatedWorkGrant>(new UnboundedChannelOptions
         {
@@ -297,10 +441,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                                 workChannel.Writer.TryWrite(granted);
                             }
 
-                            continue;
+                            if (grantBuffer.Count == wanted)
+                            {
+                                continue;
+                            }
                         }
 
-                        if (stopWhenDrained && inFlight == 0)
+                        if (stopWhenDrained && Volatile.Read(ref state.OutstandingLeases) == 0)
                         {
                             break;
                         }
@@ -486,87 +633,78 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         await using var wakeScope = !stopWhenDrained && this.wakeNotifier is not null
             ? this.wakeNotifier.AcquireScope()
             : null;
-        var primaryConnection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        int desiredShards = Math.Min(this.options.MaxShardSessions, this.targetWindow);
-        int actualShards = 0;
-        try
+        NpgsqlConnection?[] connections;
+        PreparedShardSession?[] sessions;
+        int actualShards;
+        if (this.TakeWarmSessions() is { ShardSessions: { } warmShardSessions } warmedShards)
         {
-            while (true)
+            connections = warmedShards.Connections;
+            sessions = warmShardSessions;
+            actualShards = sessions.Length;
+        }
+        else
+        {
+            var primaryConnection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+            int desiredShards = Math.Min(this.options.MaxShardSessions, this.targetWindow);
+            actualShards = 0;
+            try
             {
-                long wakeEpoch = !stopWhenDrained && this.wakeNotifier is not null
-                    ? this.wakeNotifier.ReadEpoch(this.pool)
-                    : 0L;
-                actualShards = await this.EnsurePoolShardsAsync(primaryConnection, desiredShards, cancellationToken);
-                if (actualShards > 0)
+                while (true)
                 {
-                    break;
-                }
-
-                if (stopWhenDrained)
-                {
-                    await primaryConnection.DisposeAsync();
-                    return 0L;
-                }
-
-                if (this.options.PollDelay > TimeSpan.Zero)
-                {
-                    if (this.wakeNotifier is { } notifier)
+                    long wakeEpoch = !stopWhenDrained && this.wakeNotifier is not null
+                        ? this.wakeNotifier.ReadEpoch(this.pool)
+                        : 0L;
+                    actualShards = await this.EnsurePoolShardsAsync(primaryConnection, desiredShards, cancellationToken);
+                    if (actualShards > 0)
                     {
-                        await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken);
+                        break;
+                    }
+
+                    if (stopWhenDrained)
+                    {
+                        await primaryConnection.DisposeAsync();
+                        return 0L;
+                    }
+
+                    if (this.options.PollDelay > TimeSpan.Zero)
+                    {
+                        if (this.wakeNotifier is { } notifier)
+                        {
+                            await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken);
+                        }
+                        else
+                        {
+                            await Task.Delay(this.options.PollDelay, cancellationToken);
+                        }
                     }
                     else
                     {
-                        await Task.Delay(this.options.PollDelay, cancellationToken);
+                        await Task.Yield();
                     }
                 }
-                else
-                {
-                    await Task.Yield();
-                }
             }
-        }
-        catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
-        {
-            await primaryConnection.DisposeAsync();
-            return 0L;
-        }
-        catch
-        {
-            await primaryConnection.DisposeAsync();
-            throw;
-        }
+            catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
+            {
+                await primaryConnection.DisposeAsync();
+                return 0L;
+            }
+            catch
+            {
+                await primaryConnection.DisposeAsync();
+                throw;
+            }
 
-        var connections = new NpgsqlConnection?[actualShards];
-        var sessions = new PreparedShardSession?[actualShards];
-        connections[0] = primaryConnection;
+            connections = new NpgsqlConnection?[actualShards];
+            sessions = new PreparedShardSession?[actualShards];
+            connections[0] = primaryConnection;
+        }
 
         try
         {
-            var initTasks = new Task[actualShards];
-            for (int s = 0; s < actualShards; s++)
+            if (sessions[0] is null)
             {
-                int shard = s;
-                initTasks[s] = Task.Run(
-                    async () =>
-                    {
-                        if (shard > 0)
-                        {
-                            connections[shard] = await this.dataSource.OpenConnectionAsync(cancellationToken);
-                        }
-
-                        sessions[shard] = await PreparedShardSession.CreateAsync(
-                            connections[shard]!,
-                            this.pool,
-                            shard,
-                            this.limits,
-                            this.options.LeaseDuration,
-                            this.options.CompletionBatchSize,
-                            cancellationToken);
-                    },
-                    cancellationToken);
+                await this.PrepareShardSessionsAsync(connections, sessions, cancellationToken);
             }
-
-            await Task.WhenAll(initTasks);
 
             int subQueues = Math.Max(4, Math.Min(16, this.topology!.StripeCount));
             var workQueue = ConcurrentPriorityQueue<ShardedWorkItem, long>.Create(
@@ -721,6 +859,22 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         }
     }
 
+    /// <summary>Runs one shard's pump: it flushes completions, hands off and grants leases for its stripe.</summary>
+    /// <remarks>
+    /// <para>
+    /// <c>shortProbeEpoch</c> is the activity epoch right after a grant or handoff that granted fewer
+    /// leases than it asked for. While draining and nothing has changed since, another grant would only
+    /// repeat that answer, so the pump waits instead.
+    /// </para>
+    /// <para>
+    /// A handoff that completes the run's only outstanding leases and finds nothing to grant answers the
+    /// same question as the empty grant the drain would otherwise issue next, so it may end the drain.
+    /// </para>
+    /// <para>
+    /// A drain re-probes at once instead of waiting a poll delay: the next empty grant either finds work
+    /// or ends the drain, so a poll delay would only add its length to the drain's tail.
+    /// </para>
+    /// </remarks>
     private async Task RunShardPumpAsync(
         int shardIndex,
         int shardWindow,
@@ -736,6 +890,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         var pendingCompletions = new List<AllocationCompletionItem>(this.options.CompletionBatchSize);
         var grantBuffer = new List<ShardedWorkItem>(shardWindow);
         bool acceptingNewWork = true;
+
+        long shortProbeEpoch = -1;
 
         while (true)
         {
@@ -793,6 +949,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
                 grantBuffer.Clear();
                 int appliedNow;
+
+                bool soleOutstanding = stopWhenDrained &&
+                    Volatile.Read(ref state.TotalOutstandingLeases) == finishedNow &&
+                    Volatile.Read(ref state.ActiveGrantCalls) == 0;
+                long handoffEpochBefore = Interlocked.Read(ref state.ActivityEpoch);
                 if (reservedBudget > 0)
                 {
                     try
@@ -835,7 +996,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     Interlocked.Increment(ref state.ShardOutstanding[handoffGranted[i].AssignedShard]);
                 }
 
-                Interlocked.Increment(ref state.ActivityEpoch);
+                bool exhaustedHandoff = reservedBudget > 0 && handoffGranted.Length < reservedBudget;
+                bool quietDuringHandoff = Interlocked.Read(ref state.ActivityEpoch) == handoffEpochBefore;
+                long epochAfterHandoff = Interlocked.Increment(ref state.ActivityEpoch);
                 int remainingTotal = Interlocked.Add(ref state.TotalOutstandingLeases, handoffGranted.Length - finishedNow);
                 if (appliedNow > 0)
                 {
@@ -843,6 +1006,24 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     Interlocked.Add(ref this.completedCount, appliedNow);
                 }
 
+                shortProbeEpoch = stopWhenDrained && exhaustedHandoff ? epochAfterHandoff : -1;
+                if (soleOutstanding &&
+                    exhaustedHandoff &&
+                    handoffGranted.Length == 0 &&
+                    appliedNow == finishedNow &&
+                    quietDuringHandoff &&
+                    remainingTotal == 0 &&
+                    Volatile.Read(ref state.ActiveGrantCalls) == 0)
+                {
+                    Volatile.Write(ref state.DrainedStop, 1);
+                    state.PulsePumps();
+                }
+
+                bool checkQuietEnd = stopWhenDrained &&
+                    Volatile.Read(ref state.DrainedStop) == 0 &&
+                    exhaustedHandoff &&
+                    appliedNow == finishedNow &&
+                    remainingTotal == 0;
                 pendingCompletions.Clear();
                 if (handoffGranted.Length > 0)
                 {
@@ -857,6 +1038,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
 
                 if (remainingTotal == 0)
+                {
+                    state.PulsePumps();
+                }
+
+                if (checkQuietEnd && await this.TryEndQuietDrainAsync(session, state))
                 {
                     state.PulsePumps();
                 }
@@ -903,9 +1089,21 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 ? this.wakeNotifier.ReadEpoch(this.pool)
                 : 0L;
             int currentShardOpen = Volatile.Read(ref state.ShardOutstanding[shardIndex]);
-            if (currentShardOpen < shardWindow)
+            bool repeatsShortProbe = shortProbeEpoch >= 0 &&
+                Interlocked.Read(ref state.ActivityEpoch) == shortProbeEpoch &&
+                Volatile.Read(ref state.TotalOutstandingLeases) > 0;
+            if (currentShardOpen < shardWindow && !repeatsShortProbe)
             {
                 int wanted = Math.Min(this.options.MaxGrantBatchSize, shardWindow - currentShardOpen);
+                if (stopWhenDrained &&
+                    shortProbeEpoch >= 0 &&
+                    Volatile.Read(ref state.TotalOutstandingLeases) == 0 &&
+                    await this.TryEndQuietDrainAsync(session, state))
+                {
+                    state.PulsePumps();
+                    break;
+                }
+
                 int reserved = ReserveGrantBudget(state, expectedCompletions, wanted);
                 if (reserved > 0)
                 {
@@ -945,7 +1143,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                             Interlocked.Increment(ref state.ShardOutstanding[grantedItems[i].AssignedShard]);
                         }
 
-                        Interlocked.Increment(ref state.ActivityEpoch);
+                        long epochAfterGrant = Interlocked.Increment(ref state.ActivityEpoch);
+                        shortProbeEpoch = stopWhenDrained && grantedItems.Length < reserved ? epochAfterGrant : -1;
                         Interlocked.Add(ref state.TotalOutstandingLeases, grantedItems.Length);
                         Interlocked.Decrement(ref state.ActiveGrantCalls);
                         for (int i = 0; i < grantedItems.Length; i++)
@@ -959,6 +1158,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         continue;
                     }
 
+                    shortProbeEpoch = stopWhenDrained ? epochBefore : -1;
                     int remainingGrants = Interlocked.Decrement(ref state.ActiveGrantCalls);
                     if (stopWhenDrained &&
                         totalBefore == 0 &&
@@ -994,9 +1194,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     await state.PumpWakes[shardIndex].WaitAsync(pumpTicket, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
-                else if (this.options.PollDelay > TimeSpan.Zero)
+                else if (this.options.PollDelay > TimeSpan.Zero && !stopWhenDrained)
                 {
-                    if (!stopWhenDrained && this.wakeNotifier is { } notifier)
+                    if (this.wakeNotifier is { } notifier)
                     {
                         await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken);
                     }
@@ -1040,6 +1240,39 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 return take;
             }
         }
+    }
+
+    /// <summary>
+    /// Ends a drain when nothing is leased or being granted and the pool has no reservation left to grant.
+    /// One read-only query replaces the empty grant that would otherwise prove the same.
+    /// </summary>
+    private async ValueTask<bool> TryEndQuietDrainAsync(PreparedShardSession session, ShardedPumpState state)
+    {
+        if (Volatile.Read(ref state.DrainedStop) != 0)
+        {
+            return true;
+        }
+
+        if (Volatile.Read(ref state.ActiveGrantCalls) != 0)
+        {
+            return false;
+        }
+
+        long epochBefore = Interlocked.Read(ref state.ActivityEpoch);
+        if (await session.PoolHasPendingAsync(CancellationToken.None))
+        {
+            return false;
+        }
+
+        if (Volatile.Read(ref state.TotalOutstandingLeases) != 0 ||
+            Volatile.Read(ref state.ActiveGrantCalls) != 0 ||
+            Interlocked.Read(ref state.ActivityEpoch) != epochBefore)
+        {
+            return false;
+        }
+
+        Volatile.Write(ref state.DrainedStop, 1);
+        return true;
     }
 
     private bool ShouldCoalesceShardMore(
@@ -1386,6 +1619,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         private readonly NpgsqlCommand handoffCommand;
         private readonly CompletionSegmentParameters handoffCompletionParams;
         private readonly NpgsqlParameter<int> handoffMaxGrantsParam;
+        private readonly NpgsqlCommand pendingCommand;
         private ReusableCompletionBuffers completionBuffers;
 
         private PreparedShardSession(
@@ -1396,8 +1630,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             NpgsqlCommand handoffCommand,
             CompletionSegmentParameters handoffCompletionParams,
             NpgsqlParameter<int> handoffMaxGrantsParam,
+            NpgsqlCommand pendingCommand,
             int initialCompletionCapacity)
         {
+            this.pendingCommand = pendingCommand;
             this.grantCommand = grantCommand;
             this.grantWantedParam = grantWantedParam;
             this.completeCommand = completeCommand;
@@ -1440,9 +1676,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             handoff.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = false });
             AddShardPolicyParameters(handoff, keyCap, retention, limits.MaximumAdmissionWindow, leaseDuration);
 
+            var pending = new NpgsqlCommand(PostgresAllocator.PoolHasPendingSql, connection);
+            pending.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+
             await grant.PrepareAsync(cancellationToken);
             await complete.PrepareAsync(cancellationToken);
             await handoff.PrepareAsync(cancellationToken);
+            await pending.PrepareAsync(cancellationToken);
             return new PreparedShardSession(
                 grant,
                 grantWanted,
@@ -1451,6 +1691,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 handoff,
                 handoffSegments,
                 handoffMaxGrants,
+                pending,
                 initialCompletionCapacity);
         }
 
@@ -1564,12 +1805,17 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             }
         }
 
+        /// <summary>Returns whether any reservation of the pool still waits for a grant, without writing or locking.</summary>
+        public async Task<bool> PoolHasPendingAsync(CancellationToken cancellationToken) =>
+            (bool)(await this.pendingCommand.ExecuteScalarAsync(cancellationToken))!;
+
         public async ValueTask DisposeAsync()
         {
             this.completionBuffers.ClearReferences();
             await this.grantCommand.DisposeAsync();
             await this.completeCommand.DisposeAsync();
             await this.handoffCommand.DisposeAsync();
+            await this.pendingCommand.DisposeAsync();
         }
 
         private static void AddShardPolicyParameters(
@@ -1592,6 +1838,29 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
             command.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = true });
             command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
+        }
+    }
+
+    /// <summary>Open connections and prepared sessions handed from <see cref="WarmAsync"/> to the next run.</summary>
+    private sealed class WarmSessions(
+        NpgsqlConnection?[] connections,
+        PreparedBatchSession? batchSession,
+        PreparedShardSession?[]? shardSessions) : IAsyncDisposable
+    {
+        public NpgsqlConnection?[] Connections { get; } = connections;
+
+        public PreparedBatchSession? BatchSession { get; } = batchSession;
+
+        public PreparedShardSession?[]? ShardSessions { get; } = shardSessions;
+
+        public async ValueTask DisposeAsync()
+        {
+            if (this.BatchSession is { } batch)
+            {
+                await batch.DisposeAsync();
+            }
+
+            await DisposeShardSessionsAsync(this.Connections, this.ShardSessions ?? new PreparedShardSession?[this.Connections.Length]);
         }
     }
 

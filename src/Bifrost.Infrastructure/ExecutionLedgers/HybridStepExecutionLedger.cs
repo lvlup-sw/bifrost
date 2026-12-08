@@ -23,6 +23,12 @@ public sealed class HybridStepExecutionLedger : IStepExecutionLedger
             | HybridCacheEntryFlags.DisableDistributedCacheWrite,
     };
 
+    /// <summary>
+    /// Cap on a memoized result's L1 lifetime. Results are content-addressed by step and input hash,
+    /// so L2 keeps them for the full expiration while each node holds only recently used ones in memory.
+    /// </summary>
+    private static readonly TimeSpan LocalExpiration = TimeSpan.FromMinutes(5);
+
     private readonly HybridCache _hybridCache;
     private readonly ILogger<HybridStepExecutionLedger> _logger;
     private readonly TimeSpan? _defaultExpiration;
@@ -90,7 +96,11 @@ public sealed class HybridStepExecutionLedger : IStepExecutionLedger
 
         var effectiveTtl = ttl ?? _defaultExpiration;
         HybridCacheEntryOptions? entryOptions = effectiveTtl is { } duration && duration > TimeSpan.Zero
-            ? new HybridCacheEntryOptions { Expiration = duration }
+            ? new HybridCacheEntryOptions
+            {
+                Expiration = duration,
+                LocalCacheExpiration = duration < LocalExpiration ? duration : LocalExpiration,
+            }
             : null;
 
         return _hybridCache.SetAsync(

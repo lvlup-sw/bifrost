@@ -61,7 +61,8 @@ internal static class Program
                 args[2],
                 args[3],
                 args[4],
-                args.Length > 5 ? args[5] : null);
+                args.Length > 5 ? args[5] : null,
+                args.Length > 6 ? Math.Max(1, int.Parse(args[6], CultureInfo.InvariantCulture)) : 1);
             return;
         }
 
@@ -127,7 +128,8 @@ internal static class Program
         string restateImage,
         string modeFilter,
         string depthsCsv,
-        string? outputPath)
+        string? outputPath,
+        int repeats)
     {
         int[] depths = depthsCsv
             .Split(',', StringSplitOptions.RemoveEmptyEntries)
@@ -141,15 +143,18 @@ internal static class Program
         await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
         await EmitLineAsync(
             fileWriter,
-            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job");
+            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,run");
 
         foreach (string mode in modes)
         {
             foreach (int jobs in depths)
             {
-                string row = await RestateBenchRunner
-                    .RunCellInFreshContainerAsync(containerEngine, restateImage, mode, jobs);
-                await EmitLineAsync(fileWriter, row);
+                for (int run = 1; run <= repeats; run++)
+                {
+                    string row = await RestateBenchRunner
+                        .RunCellInFreshContainerAsync(containerEngine, restateImage, mode, jobs);
+                    await EmitLineAsync(fileWriter, string.Create(CultureInfo.InvariantCulture, $"{row},{run}"));
+                }
             }
         }
     }

@@ -136,4 +136,38 @@ public interface IBeliefStore
     ValueTask<Result<Unit>> SaveBeliefAsync(
         AgentBelief belief,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Applies an outcome, with optional partial credit, to the belief for an agent and task category.
+    /// </summary>
+    /// <param name="agentId">The agent identifier.</param>
+    /// <param name="taskCategory">The task category.</param>
+    /// <param name="outcome">The outcome; see <see cref="AgentBelief.WithOutcome"/> for how credit is applied.</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    /// <returns>A result indicating success or failure of the update operation.</returns>
+    /// <remarks>
+    /// <para>
+    /// The default implementation reads the belief, applies <see cref="AgentBelief.WithOutcome"/> and saves
+    /// the result, which is a read-modify-write: concurrent outcomes for the same pair can overwrite each
+    /// other. A store that can apply the credit as an atomic increment, such as the PostgreSQL store,
+    /// overrides it.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <see cref="AgentOutcome.Confidence"/> is NaN or outside [0, 1].
+    /// </exception>
+    async ValueTask<Result<Unit>> ApplyOutcomeAsync(
+        string agentId,
+        string taskCategory,
+        AgentOutcome outcome,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(agentId);
+        ArgumentNullException.ThrowIfNull(taskCategory);
+        ArgumentNullException.ThrowIfNull(outcome);
+
+        var current = await GetBeliefAsync(agentId, taskCategory, cancellationToken);
+        var belief = current.IsSuccess ? current.Value : AgentBelief.CreatePrior(agentId, taskCategory);
+        return await SaveBeliefAsync(belief.WithOutcome(outcome), cancellationToken);
+    }
 }

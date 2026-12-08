@@ -4,15 +4,14 @@ Thank you for your interest in contributing to Bifrost! This document provides g
 
 ## Contributor License Agreement (CLA)
 
-Bifrost uses a multi-ring licensing model across this repository:
+Bifrost uses a two-ring licensing model across this repository:
 
 - **Wire contracts & client SDK** (`LevelUp.Bifrost.Contracts`, `@lvlup-sw/bifrost-contracts`, `LevelUp.Bifrost.Client`) are distributed under the [Apache License, Version 2.0](LICENSE-APACHE).
-- **Core runtime, compiler, dispatcher, agents, ontology, and MCP packages** are distributed under the [Business Source License 1.1](LICENSE) (converting to Apache-2.0 four years after each version is published).
-- **Enterprise modules** under `/enterprise` are distributed under the [Levelup Software Enterprise License](LICENSE-ENTERPRISE).
+- **Core runtime, compiler, dispatcher, agents, ontology, MCP, and Inspector packages** are distributed under the [Business Source License 1.1](LICENSE) (converting to Apache-2.0 four years after each version is published).
 
 By submitting a Contribution (including pull requests, code, documentation, or patches) to this repository, you represent that you have the legal authority to grant the rights below, retain copyright ownership in your Contribution, and grant **Levelup Software** (and its successors and assigns):
 
-1. A **perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license** to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute your Contribution and such derivative works under the **Business Source License 1.1**, the **Apache License, Version 2.0**, the **Levelup Software Enterprise License**, and any other commercial or open-source license terms offered by Levelup Software; and
+1. A **perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license** to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute your Contribution and such derivative works under the **Business Source License 1.1**, the **Apache License, Version 2.0**, and any other commercial or open-source license terms offered by Levelup Software; and
 2. A **perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable patent license** to make, have made, use, offer to sell, sell, import, and otherwise transfer your Contribution (consistent with Section 3 of the Apache License, Version 2.0).
 
 If your employer holds rights to intellectual property you create, you confirm that you have permission to submit the Contribution on behalf of that employer under these terms.
@@ -86,11 +85,6 @@ To satisfy the gate:
    `CHANGELOG.md` describing the change.
 3. Adding a member is a **minor** bump; renaming or removing one is a **major**
    bump (the diagnostic IDs and builder surface are public contract, INV-5).
-
-On push to `main`, `.github/workflows/public-api-drift.yml` diffs the shipped
-baseline against the previous tag and (if the `EXARCHOS_ISSUES_PAT` secret is
-present) opens a tracking issue on `lvlup-sw/exarchos` so the downstream mirror
-can re-baseline deliberately.
 
 ## Pull Request Process
 

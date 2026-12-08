@@ -235,12 +235,6 @@ internal static partial class Program
             return;
         }
 
-        if (id == "LevelUp.Bifrost.Inspector" || id.StartsWith("LevelUp.Bifrost.Enterprise", StringComparison.Ordinal))
-        {
-            CheckEmbeddedLicenseFile(archive, type, value, "LICENSE-ENTERPRISE", "Levelup Software Enterprise License", id);
-            return;
-        }
-
         Require(id.StartsWith("LevelUp.Bifrost", StringComparison.Ordinal), $"Unexpected NuGet package identity {id}.");
         CheckEmbeddedLicenseFile(archive, type, value, "LICENSE", "Business Source License 1.1", id);
     }

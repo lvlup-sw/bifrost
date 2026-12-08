@@ -1,18 +1,11 @@
 <Project>
-  <!-- Reconcile multi-ring package licensing after project-level properties (e.g. PackageLicenseExpression,
+  <!-- Reconcile two-ring package licensing (BSL LICENSE file or Apache-2.0 expression) after project-level properties (e.g. PackageLicenseExpression,
        PackageLicenseFile, or IsPackable) are evaluated in the individual .csproj. -->
   <PropertyGroup Condition="'$(_BifrostDefaultedPackageLicenseFile)' == 'true' and ('$(PackageLicenseExpression)' != '' or '$(IsPackable)' == 'false')">
     <PackageLicenseFile />
   </PropertyGroup>
   <ItemGroup Condition="'$(IsPackable)' == 'false' or '$(PackageLicenseFile)' != 'LICENSE'">
     <None Remove="$(MSBuildThisFileDirectory)LICENSE" />
-  </ItemGroup>
-  <ItemGroup Condition="'$(IsPackable)' == 'false' or '$(PackageLicenseFile)' != 'LICENSE-ENTERPRISE'">
-    <None Remove="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE" />
-  </ItemGroup>
-  <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseFile)' == 'LICENSE-ENTERPRISE'">
-    <None Remove="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE" />
-    <None Include="$(MSBuildThisFileDirectory)LICENSE-ENTERPRISE" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
 
   <!-- Test and benchmark projects: suppress diagnostics not relevant to non-library code -->
