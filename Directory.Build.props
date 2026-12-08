@@ -5,8 +5,9 @@
     <Title>Bifrost</Title>
     <LangVersion>latest</LangVersion>
     <HasNet11Sdk Condition="'$(NETCoreSdkVersion)' != '' And $([MSBuild]::VersionGreaterThanOrEquals($([System.String]::Copy('$(NETCoreSdkVersion)').Split('-')[0]), '11.0.100'))">true</HasNet11Sdk>
-    <_BifrostProjectPath>$([System.String]::Copy('$(MSBuildProjectDirectory)').Replace('\', '/'))/</_BifrostProjectPath>
-    <BifrostMultiTarget Condition="'$(BifrostMultiTarget)' == '' And '$(HasNet11Sdk)' == 'true' And ($(_BifrostProjectPath.Contains('/src/')) Or $(_BifrostProjectPath.Contains('/contracts/'))) And '$(MSBuildProjectName)' != 'Bifrost.Benchmarks'">true</BifrostMultiTarget>
+    <!-- Relative to the repository root, so a checkout under a directory named src (the release container mounts it at /src) does not multi-target every project. -->
+    <_BifrostProjectPath>$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)').Replace('\', '/'))/</_BifrostProjectPath>
+    <BifrostMultiTarget Condition="'$(BifrostMultiTarget)' == '' And '$(HasNet11Sdk)' == 'true' And ($(_BifrostProjectPath.StartsWith('src/')) Or $(_BifrostProjectPath.StartsWith('contracts/'))) And '$(MSBuildProjectName)' != 'Bifrost.Benchmarks'">true</BifrostMultiTarget>
     <TargetFrameworks Condition="'$(BifrostMultiTarget)' == 'true'">net10.0;net11.0</TargetFrameworks>
     <TargetFramework Condition="'$(BifrostMultiTarget)' != 'true'">net10.0</TargetFramework>
     <Features Condition="'$(TargetFramework)' == 'net11.0'">runtime-async=on</Features>

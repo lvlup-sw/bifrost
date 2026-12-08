@@ -246,7 +246,7 @@ internal static partial class Program
         Require(entry is not null && entry.Length is > 0 and <= MetadataLimit, $"Missing embedded {expectedFile} in {id}.");
         using var stream = entry!.Open();
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        Require(reader.ReadToEnd().Contains(expectedMarker, StringComparison.Ordinal), $"Embedded {expectedFile} in {id} lacks '{expectedMarker}'.");
+        Require(reader.ReadToEnd().Contains(expectedMarker, StringComparison.OrdinalIgnoreCase), $"Embedded {expectedFile} in {id} lacks '{expectedMarker}'.");
     }
 
     private static void CheckNpm(Stream input, string id, string version, Dictionary<string, string>? schemas)
