@@ -1,8 +1,8 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import AllResultsTable from '../components/AllResultsTable.astro';
+import FairnessCost from '../components/FairnessCost.astro';
 import HeroStats from '../components/HeroStats.astro';
-import ScalingSteps from '../components/ScalingSteps.astro';
 import migrationReplayData from '../data/migration-replay.json';
 import type { MigrationReplayDataset } from '../lib/types';
 
@@ -29,7 +29,7 @@ const methodologyUrl =
 <Layout title="Bifrost benchmarks">
   <section class="hero">
     <div class="hero-copy">
-      <h1>Durable execution on the PostgreSQL you already run.</h1>
+      <h1>Durable execution and workload pacing on the PostgreSQL you already run.</h1>
       <p class="lead">
         Most durable engines add a server, or commit several times per job. Bifrost keeps its queue in PostgreSQL and
         hands off up to 128 jobs per SQL statement. At 20,000 jobs it outpaces {list.format(beaten)}.
@@ -42,7 +42,7 @@ const methodologyUrl =
     <HeroStats replay={replay} />
   </section>
 
-  <ScalingSteps replay={replay} />
+  <FairnessCost replay={replay} />
   <AllResultsTable replay={replay} />
 
   <section id="method" class="panel method-panel" aria-labelledby="method-title">
@@ -66,6 +66,8 @@ const methodologyUrl =
       <dd>{env.restateVersion.split(' (')[0]}, with its own Raft log and RocksDB, fsync on</dd>
       <dt>Runtime</dt>
       <dd>{env.runtime}</dd>
+      <dt>Transport</dt>
+      <dd>Bifrost workers call PostgreSQL in-process. Restate dispatches each job over loopback HTTP/2.</dd>
       <dt>Reproduce</dt>
       <dd><code>{env.reproduceCommand}</code></dd>
     </dl>
@@ -84,7 +86,7 @@ const methodologyUrl =
 
   .hero h1 {
     margin: 0;
-    font-size: clamp(2rem, 4.2vw, 3.2rem);
+    font-size: clamp(1.9rem, 3.5vw, 2.7rem);
     font-weight: 800;
     letter-spacing: -0.035em;
     line-height: 1.05;

@@ -7,7 +7,7 @@ interface Props {
 
 const { replay } = Astro.props;
 
-/** Engines in every card, in legend order; Bifrost is first and the only accent color. */
+/** Engines in every card, in bar order; Bifrost is first and the only accent color. */
 const engines = [
   { id: 'bifrost-relaxed', name: 'Bifrost', tone: 'bifrost' },
   { id: 'restate-default', name: 'Restate', tone: 'second' },
@@ -63,11 +63,12 @@ const cards = [
           <figcaption class="stat-chart-title">{card.chart}</figcaption>
           <ul class="stat-bars">
             {card.bars.map((bar) => (
-              <li>
-                <span class:list={['stat-bar', `tone-${bar.tone}`]} style={`width: ${((bar.amount / card.max) * 100).toFixed(2)}%`}>
-                  <span class="visually-hidden">{bar.name}:</span>
+              <li class:list={[bar.tone === 'bifrost' && 'is-focal']}>
+                <span class="stat-bar-name">{bar.name}</span>
+                <span class="stat-bar-track">
+                  <span class:list={['stat-bar', `tone-${bar.tone}`]} style={`width: ${((bar.amount / card.max) * 100).toFixed(2)}%`} />
+                  <span class="stat-bar-value">{bar.shown}</span>
                 </span>
-                <span class="stat-bar-value">{bar.shown}</span>
               </li>
             ))}
           </ul>
@@ -76,16 +77,6 @@ const cards = [
     ))
   }
   <div class="stat-footer">
-    <ul class="stat-legend">
-      {
-        results.map((r) => (
-          <li>
-            <span class:list={['swatch', `tone-${r.tone}`]} aria-hidden="true" />
-            {r.name}
-          </li>
-        ))
-      }
-    </ul>
     <p class="stat-sources">
       20,000 durable jobs, matched limits, fsync on. <a href="#all-results">All results</a> ·
       <a href="#method">How we measured</a>
@@ -153,10 +144,26 @@ const cards = [
   }
 
   .stat-bars li {
+    display: grid;
+    grid-template-columns: 4.25rem minmax(0, 1fr);
+    gap: 0.6rem;
+    align-items: center;
+  }
+
+  .stat-bar-name {
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+
+  .is-focal .stat-bar-name {
+    color: var(--ember);
+  }
+
+  .stat-bar-track {
     display: flex;
     align-items: center;
-    gap: 0.6rem;
-    padding-right: 3.5rem;
+    gap: 0.5rem;
+    padding-right: 3.25rem;
   }
 
   .stat-bar {
@@ -190,40 +197,10 @@ const cards = [
     padding: 0.4rem 0.9rem 0.5rem;
   }
 
-  .stat-legend {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    gap: 1.25rem;
-    font-size: 0.85rem;
-  }
-
-  .stat-legend li {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-  }
-
-  .swatch {
-    width: 0.7rem;
-    height: 0.7rem;
-    border-radius: 2px;
-  }
-
   .stat-sources {
-    margin: 0.5rem 0 0;
+    margin: 0;
     font-size: 0.78rem;
     color: var(--muted);
-  }
-
-  .visually-hidden {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
   }
 
   @media (max-width: 520px) {
