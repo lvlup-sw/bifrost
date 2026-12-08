@@ -54,6 +54,36 @@ public sealed class PostgresBeliefStoreTests
     }
 
     [Test]
+    public async Task ConcurrentPartialCreditOutcomesFromSeveralNodesAreNeverLost()
+    {
+        await using var first = await StartNodeAsync();
+        await using var second = await StartNodeAsync();
+        IBeliefStore[] stores = [new PostgresBeliefStore(first), new PostgresBeliefStore(second)];
+        var agent = NewId("agent");
+        const int Workers = 8;
+        const int OutcomesPerWorker = 25;
+        const int Outcomes = Workers * OutcomesPerWorker;
+
+        // 0.25 and 0.75 are exact in binary, so the sums compare exactly.
+        await Task.WhenAll(Enumerable.Range(0, Workers).Select(worker => Task.Run(async () =>
+        {
+            var store = stores[worker % 2];
+            for (var i = 0; i < OutcomesPerWorker; i++)
+            {
+                var credit = (worker + i) % 2 == 0 ? 0.25 : 0.75;
+                await store.ApplyOutcomeAsync(agent, "review", new AgentOutcome { Success = true, Confidence = credit });
+            }
+        })));
+
+        var belief = (await stores[0].GetBeliefAsync(agent, "review")).Value;
+        await Assert.That(belief.Alpha).IsEqualTo(AgentBelief.DefaultPriorAlpha + (Outcomes / 2));
+        await Assert.That(belief.Beta).IsEqualTo(AgentBelief.DefaultPriorBeta + (Outcomes / 2));
+        await Assert.That(belief.ObservationCount).IsEqualTo(Outcomes);
+        await Assert.That(async () => await stores[0].ApplyOutcomeAsync(agent, "review", new AgentOutcome { Success = true, Confidence = 1.5 }))
+            .Throws<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
     public async Task ConcurrentFirstInsertsAreAllListedByAgentAndByCategory()
     {
         await using var first = await StartNodeAsync();

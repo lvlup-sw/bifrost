@@ -187,8 +187,15 @@ Beliefs reset when the application restarts.
 var dataSource = NpgsqlDataSource.Create(configuration.GetConnectionString("Workload"));
 services.AddPostgresBeliefStore(dataSource);
 
-// Once, at deployment (or run the bifrost-schema tool): the table belongs to the effects store.
-await app.Services.GetRequiredService<PostgresBeliefStore>().InitializeAsync();
+// Once, at deployment (or run the bifrost-schema tool). The table belongs to the effects
+// store, which depends on the allocator store, so apply the allocator first.
+await using (var connection = await dataSource.OpenConnectionAsync())
+await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+{
+    await new PostgresAllocator().InitializeAsync(transaction);
+    await app.Services.GetRequiredService<PostgresBeliefStore>().InitializeAsync(transaction);
+    await transaction.CommitAsync();
+}
 ```
 
 Beliefs live in `bifrost_effects.agent_belief` and persist across restarts. Each observation is one atomic increment, so any number of nodes can update the same agent and category at once without losing an update, and no lock is involved. A belief is listed by agent and by category as soon as its first update commits.

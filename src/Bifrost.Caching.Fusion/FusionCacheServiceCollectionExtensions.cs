@@ -91,7 +91,7 @@ public static class FusionCacheServiceCollectionExtensions
 
             services.AddStackExchangeRedisCache(redis =>
             {
-                redis.ConnectionMultiplexerFactory = cacheConnection.GetAsync;
+                redis.ConnectionMultiplexerFactory = cacheConnection.GetSharedAsync;
 
                 if (!string.IsNullOrWhiteSpace(options.RedisInstanceName))
                 {
@@ -112,13 +112,13 @@ public static class FusionCacheServiceCollectionExtensions
             }
 
             services.AddFusionCacheStackExchangeRedisBackplane(backplane =>
-                backplane.ConnectionMultiplexerFactory = backplaneConnection!.GetAsync);
+                backplane.ConnectionMultiplexerFactory = backplaneConnection!.GetSharedAsync);
         }
 
         if (options.EnableDistributedLocker)
         {
             services.AddFusionCacheRedisDistributedLocker(locker =>
-                locker.ConnectionMultiplexerFactory = cacheConnection!.GetAsync);
+                locker.ConnectionMultiplexerFactory = cacheConnection!.GetSharedAsync);
         }
 
         var builder = services.AddFusionCache();

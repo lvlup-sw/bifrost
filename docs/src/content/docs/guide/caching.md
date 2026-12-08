@@ -32,7 +32,7 @@ The `configure` delegate runs once. The validated result is what `IOptions<Bifro
 
 ### The distributed locker
 
-`EnableDistributedLocker` means one node runs the factory on a miss while the other nodes wait for it, up to `DistributedLockTimeout` (2 s), and then read its result. This pays off for expensive factories such as memoized model calls. It does not pay off for cheap ones like embeddings, because every miss gets a lock round trip, and under contention the measured cost was about 380 ms. Turn `AllowBackgroundDistributedCacheOperations` off where you rely on it, so the winner's L2 write lands before it releases the lock. The lock is a lease with no fencing token. It removes duplicate work. It does not make a read, modify and write sequence atomic, so do not use it to guard counters.
+`EnableDistributedLocker` means one node runs the factory on a miss while the other nodes wait for it, up to `DistributedLockTimeout` (2 s), and then read its result. This pays off for expensive factories such as memoized model calls. It does not pay off for cheap ones like embeddings, because every miss gets a lock round trip, and under contention the measured cost was about 380 ms. Single-flight is best effort. When a waiting node's `DistributedLockTimeout` expires while the winner is still running, the waiting node runs the factory too. Turning `AllowBackgroundDistributedCacheOperations` off narrows the other gap, because the winner's L2 write lands before it releases the lock, but it does not close the timeout path. The lock is a lease with no fencing token. It removes duplicate work. It does not make a read, modify and write sequence atomic, so do not use it to guard counters.
 
 ## Supported servers
 

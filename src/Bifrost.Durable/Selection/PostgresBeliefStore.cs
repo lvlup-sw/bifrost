@@ -57,8 +57,9 @@ public static class PostgresBeliefStoreRegistration
 /// its <c>task_category</c> index, so every belief is listed as soon as its first write commits.
 /// </para>
 /// <para>
-/// <see cref="SaveBeliefAsync"/> replaces a belief outright and is last-writer-wins by definition;
-/// prefer <see cref="UpdateBeliefAsync"/> for observations. Rows live in
+/// <see cref="ApplyOutcomeAsync"/> applies partial credit the same way. <see cref="SaveBeliefAsync"/>
+/// replaces a belief outright and is last-writer-wins by definition; prefer <see cref="UpdateBeliefAsync"/>
+/// or <see cref="ApplyOutcomeAsync"/> for observations. Rows live in
 /// <c>bifrost_effects.agent_belief</c>. A runtime identity without DDL privileges needs usage on
 /// <c>bifrost_effects</c> and select, insert and update on the table.
 /// </para>
@@ -166,6 +167,43 @@ public sealed class PostgresBeliefStore : IBeliefStore
             taskCategory,
             success ? 1.0 : 0.0,
             success ? 0.0 : 1.0,
+            AgentBelief.DefaultPriorAlpha,
+            AgentBelief.DefaultPriorBeta);
+        return Result<Unit>.Success(Unit.Value);
+    }
+
+    /// <summary>
+    /// Applies an outcome as one atomic increment: alpha grows by the credit and beta by one minus it.
+    /// </summary>
+    /// <param name="agentId">The agent identifier.</param>
+    /// <param name="taskCategory">The task category.</param>
+    /// <param name="outcome">The outcome; <see cref="AgentOutcome.Confidence"/>, when set, is the credit.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <returns>A result indicating success.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when the credit is NaN or outside [0, 1].</exception>
+    public async ValueTask<Result<Unit>> ApplyOutcomeAsync(
+        string agentId,
+        string taskCategory,
+        AgentOutcome outcome,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(agentId);
+        ArgumentNullException.ThrowIfNull(taskCategory);
+        ArgumentNullException.ThrowIfNull(outcome);
+
+        var credit = outcome.Confidence ?? (outcome.Success ? 1.0 : 0.0);
+        if (!(credit >= 0.0 && credit <= 1.0))
+        {
+            throw new ArgumentOutOfRangeException(nameof(outcome), credit, "Outcome confidence must be between 0 and 1.");
+        }
+
+        await ExecuteAsync(
+            IncrementSql,
+            cancellationToken,
+            agentId,
+            taskCategory,
+            credit,
+            1.0 - credit,
             AgentBelief.DefaultPriorAlpha,
             AgentBelief.DefaultPriorBeta);
         return Result<Unit>.Success(Unit.Value);

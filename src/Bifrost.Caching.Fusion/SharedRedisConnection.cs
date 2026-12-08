@@ -14,9 +14,10 @@ namespace Bifrost.Caching.Fusion;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The connection opens on first use. A failed open is not cached, so the next caller retries. The
-/// multiplexer is disposed with the container only when this class opened it; one returned by a
-/// host-supplied factory belongs to the host.
+/// The connection opens on first use. A failed open is not cached, so the next caller retries.
+/// Consumers receive a <see cref="NonOwningConnectionMultiplexer"/> view whose close and dispose do
+/// nothing, so this class is the only owner. The multiplexer is disposed with the container only when
+/// this class opened it; one returned by a host-supplied factory belongs to the host.
 /// </para>
 /// </remarks>
 internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
@@ -25,6 +26,7 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
     private readonly bool _owned;
     private readonly Lock _gate = new();
     private Task<IConnectionMultiplexer>? _connection;
+    private IConnectionMultiplexer? _view;
     private int _factoryCalls;
 
     internal SharedRedisConnection(Func<Task<IConnectionMultiplexer>> factory, bool owned)
@@ -71,6 +73,24 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
         }
 
         return configuration;
+    }
+
+    /// <summary>
+    /// Returns a non-owning view of the shared multiplexer for a consumer (the L2 cache, the backplane
+    /// or the locker), so a consumer that closes or disposes its connection leaves the others connected.
+    /// </summary>
+    internal async Task<IConnectionMultiplexer> GetSharedAsync()
+    {
+        var multiplexer = await GetAsync();
+        lock (_gate)
+        {
+            if (_view is null || !ReferenceEquals(((NonOwningConnectionMultiplexer)(object)_view).Inner, multiplexer))
+            {
+                _view = NonOwningConnectionMultiplexer.Wrap(multiplexer);
+            }
+
+            return _view;
+        }
     }
 
     internal Task<IConnectionMultiplexer> GetAsync()

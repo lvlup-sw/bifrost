@@ -113,17 +113,8 @@ public sealed class ContextualAgentSelector : IAgentSelector
         ArgumentNullException.ThrowIfNull(taskCategory, nameof(taskCategory));
         ArgumentNullException.ThrowIfNull(outcome, nameof(outcome));
 
-        var beliefResult = await _beliefStore
-            .GetBeliefAsync(agentId, taskCategory, cancellationToken);
-
-        var belief = beliefResult.IsSuccess
-            ? beliefResult.Value
-            : AgentBelief.CreatePrior(agentId, taskCategory);
-
-        var updatedBelief = belief.WithOutcome(outcome);
-
-        return await _beliefStore
-            .SaveBeliefAsync(updatedBelief, cancellationToken);
+        // The store decides how to apply the credit; PostgresBeliefStore does it as one atomic increment.
+        return await _beliefStore.ApplyOutcomeAsync(agentId, taskCategory, outcome, cancellationToken);
     }
 
     private Task<Result<AgentSelection>> SelectFromInMemoryStore(

@@ -190,6 +190,28 @@ function codeStringLiteral(value) {
   return `"${escaped}"`;
 }
 
+// Integers are interpolated into C# as long literals, so only a safe integer may pass.
+function integerLiteral(value) {
+  if (!Number.isSafeInteger(value)) {
+    throw new Error(`Expected a safe integer for a code literal, got ${JSON.stringify(value)}.`);
+  }
+
+  return String(value);
+}
+
+// TypeScript literal types: strings are escaped; numbers and booleans are emitted as written.
+function typescriptLiteral(value) {
+  if (typeof value === 'string') {
+    return codeStringLiteral(value);
+  }
+
+  if ((typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean') {
+    return String(value);
+  }
+
+  throw new Error(`Unsupported TypeScript literal ${JSON.stringify(value)}.`);
+}
+
 function codeUtf8Literal(value) {
   if (!value.isWellFormed()) {
     throw new Error('A UTF-8 literal cannot carry a lone surrogate.');
@@ -247,16 +269,16 @@ function emitValidateExpr(valExpr, shape, pathVar, indent) {
   if (shape.type === 'integer' || shape.type === 'number') {
     let code = `${indent}if (${valExpr} is < -9_007_199_254_740_991L or > 9_007_199_254_740_991L)\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "must be a JSON safe integer");\n${indent}}\n`;
     if (shape.const !== undefined) {
-      code += `${indent}if (${valExpr} != ${shape.const}L)\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "specifies an unsupported schema version");\n${indent}}\n`;
+      code += `${indent}if (${valExpr} != ${integerLiteral(shape.const)}L)\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "specifies an unsupported schema version");\n${indent}}\n`;
     }
 
     const bounds = [];
     if (shape.minimum !== undefined) {
-      bounds.push(`${valExpr} < ${shape.minimum}L`);
+      bounds.push(`${valExpr} < ${integerLiteral(shape.minimum)}L`);
     }
 
     if (shape.maximum !== undefined) {
-      bounds.push(`${valExpr} > ${shape.maximum}L`);
+      bounds.push(`${valExpr} > ${integerLiteral(shape.maximum)}L`);
     }
 
     if (bounds.length > 0) {
@@ -290,11 +312,11 @@ function emitValidateExpr(valExpr, shape, pathVar, indent) {
       code += `${indent}int length_${pathVar} = WireJson.CountRunes(${valExpr});\n`;
       const lenBounds = [];
       if (shape.minLength !== undefined) {
-        lenBounds.push(`length_${pathVar} < ${shape.minLength}`);
+        lenBounds.push(`length_${pathVar} < ${integerLiteral(shape.minLength)}`);
       }
 
       if (shape.maxLength !== undefined) {
-        lenBounds.push(`length_${pathVar} > ${shape.maxLength}`);
+        lenBounds.push(`length_${pathVar} > ${integerLiteral(shape.maxLength)}`);
       }
 
       code += `${indent}if (${lenBounds.join(' || ')})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has a length outside the declared range");\n${indent}}\n`;
@@ -306,7 +328,7 @@ function emitValidateExpr(valExpr, shape, pathVar, indent) {
   if (shape.type === 'array') {
     let code = '';
     if (shape.maxItems !== undefined) {
-      code += `${indent}if (${valExpr}.Length > ${shape.maxItems})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "exceeds the declared item limit");\n${indent}}\n`;
+      code += `${indent}if (${valExpr}.Length > ${integerLiteral(shape.maxItems)})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "exceeds the declared item limit");\n${indent}}\n`;
     }
 
     const itemType = csharpType(shape.items);
@@ -355,12 +377,12 @@ function emitReadExpr(shape, pathVar) {
   if (shape.type === 'integer' || shape.type === 'number') {
     const args = [`ref reader`, `in ${pathVar}`];
     if (shape.const !== undefined) {
-      return `ReadConstInt64(ref reader, ${pathVar}, ${shape.const}L)`;
+      return `ReadConstInt64(ref reader, ${pathVar}, ${integerLiteral(shape.const)}L)`;
     }
 
     if (shape.minimum !== undefined || shape.maximum !== undefined) {
-      const min = shape.minimum !== undefined ? `${shape.minimum}L` : '-9_007_199_254_740_991L';
-      const max = shape.maximum !== undefined ? `${shape.maximum}L` : '9_007_199_254_740_991L';
+      const min = shape.minimum !== undefined ? `${integerLiteral(shape.minimum)}L` : '-9_007_199_254_740_991L';
+      const max = shape.maximum !== undefined ? `${integerLiteral(shape.maximum)}L` : '9_007_199_254_740_991L';
       return `ReadBoundedInt64(ref reader, ${pathVar}, ${min}, ${max})`;
     }
 
@@ -377,15 +399,15 @@ function emitReadExpr(shape, pathVar) {
     }
 
     if (!shape.const && !shape.enum && !shape.pattern && !shape.format && (shape.minLength !== undefined || shape.maxLength !== undefined)) {
-      const min = shape.minLength ?? 0;
-      const max = shape.maxLength ?? 2147483647;
+      const min = integerLiteral(shape.minLength ?? 0);
+      const max = integerLiteral(shape.maxLength ?? 2147483647);
       return `ReadBoundedString(ref reader, ${pathVar}, ${min}, ${max})`;
     }
 
     if (!shape.const && !shape.enum && shape.pattern && !shape.format) {
       const method = registerPattern(shape.pattern);
-      const min = shape.minLength ?? 0;
-      const max = shape.maxLength ?? 2147483647;
+      const min = integerLiteral(shape.minLength ?? 0);
+      const max = integerLiteral(shape.maxLength ?? 2147483647);
       return `ReadPatternString(ref reader, ${pathVar}, ${method}(), ${min}, ${max})`;
     }
 
@@ -394,7 +416,7 @@ function emitReadExpr(shape, pathVar) {
 
   if (shape.type === 'array') {
     const elemType = csharpType(shape.items);
-    const maxItems = shape.maxItems !== undefined ? shape.maxItems : 2147483647;
+    const maxItems = integerLiteral(shape.maxItems !== undefined ? shape.maxItems : 2147483647);
     const itemRead = emitReadExpr(shape.items, 'itemPath');
     return `ReadArray(ref reader, ${pathVar}, ${maxItems}, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => ${itemRead})`;
   }
@@ -635,11 +657,11 @@ function typescriptType(shape) {
   }
 
   if (shape.const !== undefined) {
-    return codeStringLiteral(shape.const);
+    return typescriptLiteral(shape.const);
   }
 
   if (shape.enum) {
-    return shape.enum.map((value) => codeStringLiteral(value)).join(' | ');
+    return shape.enum.map((value) => typescriptLiteral(value)).join(' | ');
   }
 
   if (shape.type === 'string' || shape.type === 'number' || shape.type === 'boolean') {

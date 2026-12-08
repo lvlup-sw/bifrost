@@ -144,7 +144,7 @@ public sealed class BifrostFusionCacheTests
         await Assert.That(backplane.Configuration is null).IsTrue();
         await Assert.That(backplane.ConnectionMultiplexerFactory is not null).IsTrue();
         await Assert.That(backplaneConnection).IsNotSameReferenceAs(cacheConnection);
-        await Assert.That(await redis.ConnectionMultiplexerFactory!()).IsSameReferenceAs(multiplexer);
+        await Assert.That(Unwrap(await redis.ConnectionMultiplexerFactory!())).IsSameReferenceAs(multiplexer);
         await Assert.That(factoryCalls).IsEqualTo(1);
     }
 
@@ -173,9 +173,9 @@ public sealed class BifrostFusionCacheTests
         var fromBackplane = await backplane.ConnectionMultiplexerFactory!();
         var fromLocker = await locker.ConnectionMultiplexerFactory!();
 
-        await Assert.That(fromCache).IsSameReferenceAs(multiplexer);
-        await Assert.That(fromBackplane).IsSameReferenceAs(multiplexer);
-        await Assert.That(fromLocker).IsSameReferenceAs(multiplexer);
+        await Assert.That(Unwrap(fromCache)).IsSameReferenceAs(multiplexer);
+        await Assert.That(Unwrap(fromBackplane)).IsSameReferenceAs(multiplexer);
+        await Assert.That(Unwrap(fromLocker)).IsSameReferenceAs(multiplexer);
         await Assert.That(factoryCalls).IsEqualTo(1);
         await Assert.That(provider.GetService<IFusionCacheDistributedLocker>()).IsTypeOf<RedisDistributedLocker>();
     }
@@ -188,16 +188,28 @@ public sealed class BifrostFusionCacheTests
         services.AddBifrostFusionCache(options =>
         {
             options.ConnectionMultiplexerFactory = () => Task.FromResult(multiplexer);
-            options.EnableRedisBackplane = false;
         });
 
         var provider = services.BuildServiceProvider();
-        var connection = provider.GetRequiredKeyedService<SharedRedisConnection>(FusionCacheServiceCollectionExtensions.CacheConnectionKey);
-        await connection.GetAsync();
+
+        // Consumers close or dispose what their factory returned (RedisCache on dispose and forced
+        // reconnect, the backplane on disconnect); the view they receive must not pass that on.
+        var redis = provider.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
+        var backplane = provider.GetRequiredService<IOptions<RedisBackplaneOptions>>().Value;
+        var fromCache = await redis.ConnectionMultiplexerFactory!();
+        var fromBackplane = await backplane.ConnectionMultiplexerFactory!();
+        fromCache.Close();
+        await fromCache.CloseAsync();
+        fromBackplane.Dispose();
+        await fromBackplane.DisposeAsync();
+        _ = fromCache.GetDatabase();
         await provider.DisposeAsync();
 
         await multiplexer.DidNotReceive().DisposeAsync();
         multiplexer.DidNotReceive().Dispose();
+        multiplexer.DidNotReceive().Close(Arg.Any<bool>());
+        await multiplexer.DidNotReceive().CloseAsync(Arg.Any<bool>());
+        multiplexer.Received(1).GetDatabase(Arg.Any<int>(), Arg.Any<object?>());
     }
 
     [Test]
@@ -591,6 +603,9 @@ public sealed class BifrostFusionCacheTests
     }
 
     private sealed record SamplePayload(string Name, int Count);
+
+    private static IConnectionMultiplexer Unwrap(IConnectionMultiplexer view) =>
+        ((NonOwningConnectionMultiplexer)(object)view).Inner;
 
     private static async Task<bool> WaitUntilAsync(Func<ValueTask<bool>> condition)
     {

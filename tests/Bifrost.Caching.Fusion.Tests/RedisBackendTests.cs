@@ -73,6 +73,28 @@ public abstract class RedisBackendTests
     }
 
     [Test]
+    public async Task DisposingOneConsumer_LeavesTheSharedConnectionOpenForTheOthers()
+    {
+        var service = NewService();
+        await using var first = BuildNode(service);
+        await using var second = BuildNode(service);
+        var a = first.GetRequiredService<IFusionCache>();
+        var b = second.GetRequiredService<IFusionCache>();
+        await a.SetAsync("survivor", "v1");
+        var shared = await first.GetRequiredKeyedService<SharedRedisConnection>(FusionCacheServiceCollectionExtensions.CacheConnectionKey).GetAsync();
+        await Assert.That(await WaitUntilAsync(() => Task.FromResult(shared.IsConnected))).IsTrue();
+
+        // RedisCache disposes the multiplexer its factory returned; the backplane on node A shares it.
+        var l2 = first.GetRequiredService<Microsoft.Extensions.Caching.Distributed.IDistributedCache>();
+        await l2.GetAsync("touch");
+        ((IDisposable)l2).Dispose();
+
+        await Assert.That(shared.IsConnected).IsTrue();
+        await Assert.That(await shared.GetDatabase().PingAsync()).IsLessThan(TimeSpan.FromSeconds(1));
+        await Assert.That(await WaitUntilAsync(async () => await b.TryGetAsync<string>("survivor") is { HasValue: true, Value: "v1" })).IsTrue();
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task L2Entries_AreHashesWithTheRequestedTimeToLive(bool failSafe)

@@ -245,7 +245,8 @@ public sealed class BifrostFusionCacheOptions
     public bool EnableDistributedLocker { get; set; }
 
     /// <summary>
-    /// Gets or sets how long a factory waits for the distributed lock before it runs without it.
+    /// Gets or sets how long a factory waits for the distributed lock before it runs without it, so a
+    /// timeout can still produce a duplicate factory run (single-flight is best effort).
     /// Defaults to 2 seconds. Applies only when <see cref="EnableDistributedLocker"/> is <c>true</c>.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
