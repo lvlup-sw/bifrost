@@ -230,6 +230,30 @@ public sealed class BifrostFusionCacheTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task SharedRedisConnection_DisposesAnOpenThatCompletesAfterDisposal(bool asynchronous)
+    {
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        var open = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
+#pragma warning disable VSTHRD003 // The test completes this open itself, after disposal starts.
+        var connection = new SharedRedisConnection(() => open.Task, owned: true);
+#pragma warning restore VSTHRD003
+        var pending = connection.GetAsync();
+
+        var disposal = asynchronous ? connection.DisposeAsync().AsTask() : Task.Run(connection.Dispose);
+        open.SetResult(multiplexer);
+        await disposal;
+        await pending;
+
+        var disposed = await WaitForAsync(() =>
+            multiplexer.ReceivedCalls().Any(static call => call.GetMethodInfo().Name is "Dispose" or "DisposeAsync"));
+        await Assert.That(disposed).IsTrue();
+        await Assert.That(async () => { await connection.GetAsync(); }).Throws<ObjectDisposedException>();
+        await Assert.That(connection.FactoryCalls).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task BuildConfiguration_AppliesResilienceDefaultsClientNameAndProtocol_UnlessTheStringSetsThem()
     {
         var options = new BifrostFusionCacheOptions { ServiceName = "orders", Protocol = RedisProtocol.Resp2 };
@@ -674,5 +698,16 @@ public sealed class BifrostFusionCacheTests
 
             return results;
         }
+    }
+
+    private static async Task<bool> WaitForAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (!condition() && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(20));
+        }
+
+        return condition();
     }
 }

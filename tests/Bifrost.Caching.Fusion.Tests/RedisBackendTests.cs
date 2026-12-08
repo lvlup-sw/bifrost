@@ -112,6 +112,39 @@ public abstract class RedisBackendTests
     }
 
     [Test]
+    public async Task ForceReconnectSwitch_GivesRedisCacheAReplaceableConnection_AndKeepsTheBackplaneShared()
+    {
+        var service = NewService();
+        AppContext.SetSwitch(FusionCacheServiceCollectionExtensions.RedisCacheForceReconnectSwitch, true);
+        ServiceProvider node;
+        try
+        {
+            node = BuildNode(service);
+        }
+        finally
+        {
+            AppContext.SetSwitch(FusionCacheServiceCollectionExtensions.RedisCacheForceReconnectSwitch, false);
+        }
+
+        await using (node)
+        {
+            var redis = node.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.Extensions.Caching.StackExchangeRedis.RedisCacheOptions>>().Value;
+            var backplane = node.GetRequiredService<Microsoft.Extensions.Options.IOptions<ZiggyCreatures.Caching.Fusion.Backplane.StackExchangeRedis.RedisBackplaneOptions>>().Value;
+
+            // RedisCache's forced reconnect closes the multiplexer and calls the factory again.
+            await using var first = await redis.ConnectionMultiplexerFactory!();
+            first.Close();
+            await using var second = await redis.ConnectionMultiplexerFactory!();
+            var shared = await backplane.ConnectionMultiplexerFactory!();
+
+            await Assert.That(first).IsNotSameReferenceAs(second);
+            await Assert.That(first.IsConnected).IsFalse();
+            await Assert.That(await second.GetDatabase().PingAsync()).IsLessThan(TimeSpan.FromSeconds(1));
+            await Assert.That(await shared.GetDatabase().PingAsync()).IsLessThan(TimeSpan.FromSeconds(1));
+        }
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task L2Entries_AreHashesWithTheRequestedTimeToLive(bool failSafe)

@@ -11,6 +11,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
+using StackExchange.Redis;
+
 using ZiggyCreatures.Caching.Fusion;
 using ZiggyCreatures.Caching.Fusion.Backplane.StackExchangeRedis;
 using ZiggyCreatures.Caching.Fusion.Locking.Distributed.Redis;
@@ -35,6 +37,9 @@ public static class FusionCacheServiceCollectionExtensions
 
     /// <summary>DI key of the separate backplane connection, when one is configured.</summary>
     internal static readonly object BackplaneConnectionKey = new();
+
+    /// <summary>The AppContext switch that turns on RedisCache's forced reconnect.</summary>
+    internal const string RedisCacheForceReconnectSwitch = "Microsoft.AspNetCore.Caching.StackExchangeRedis.UseForceReconnect";
 
     /// <summary>
     /// Registers <see cref="IFusionCache"/> and wires it via <c>.AsHybridCache()</c> as the
@@ -102,8 +107,20 @@ public static class FusionCacheServiceCollectionExtensions
                     redis.InstanceName = options.RedisInstanceName;
                 }
             });
-            services.AddOptions<RedisCacheOptions>().Configure<IServiceProvider>((redis, sp) =>
-                redis.ConnectionMultiplexerFactory = ResolveConnection(sp, CacheConnectionKey).GetSharedAsync);
+            if (options.ConnectionMultiplexerFactory is null && IsRedisCacheForceReconnectEnabled())
+            {
+                // With RedisCache's force-reconnect switch on, RedisCache must be able to replace
+                // its multiplexer, so it gets a connection of its own that it opens and disposes.
+                // The backplane and the locker keep the shared connection.
+                var l2Configuration = SharedRedisConnection.BuildConfiguration(options.RedisConnectionString!, options, "cache");
+                services.AddOptions<RedisCacheOptions>().Configure(redis =>
+                    redis.ConnectionMultiplexerFactory = async () => await ConnectionMultiplexer.ConnectAsync(l2Configuration));
+            }
+            else
+            {
+                services.AddOptions<RedisCacheOptions>().Configure<IServiceProvider>((redis, sp) =>
+                    redis.ConnectionMultiplexerFactory = ResolveConnection(sp, CacheConnectionKey).GetSharedAsync);
+            }
         }
 
         if (options.EnableRedisBackplane
@@ -185,6 +202,13 @@ public static class FusionCacheServiceCollectionExtensions
 
         return services;
     }
+
+    /// <summary>
+    /// Whether RedisCache's <c>UseForceReconnect</c> switch is on. With it, RedisCache closes and
+    /// reopens its multiplexer after repeated connection errors.
+    /// </summary>
+    internal static bool IsRedisCacheForceReconnectEnabled() =>
+        AppContext.TryGetSwitch(RedisCacheForceReconnectSwitch, out var enabled) && enabled;
 
     private static SharedRedisConnection ResolveConnection(IServiceProvider services, object key) =>
         services.GetRequiredKeyedService<SharedRedisConnection>(key);

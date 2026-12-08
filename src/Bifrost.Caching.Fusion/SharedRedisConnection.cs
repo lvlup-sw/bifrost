@@ -28,6 +28,7 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
     private Task<IConnectionMultiplexer>? _connection;
     private IConnectionMultiplexer? _view;
     private int _factoryCalls;
+    private bool _disposed;
 
     internal SharedRedisConnection(Func<Task<IConnectionMultiplexer>> factory, bool owned)
     {
@@ -97,6 +98,7 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
     {
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_connection is null || _connection.IsFaulted || _connection.IsCanceled)
             {
                 Interlocked.Increment(ref _factoryCalls);
@@ -109,27 +111,64 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (TakeOwnedConnection() is { } multiplexer)
+        if (TakeOwnedConnection() is not { } connection)
         {
-            await multiplexer.DisposeAsync();
+            return;
         }
+
+        IConnectionMultiplexer multiplexer;
+        try
+        {
+            // An open still in flight is awaited, so a late success is disposed and not leaked.
+            multiplexer = await connection;
+        }
+        catch (Exception ex) when (ex is RedisException or OperationCanceledException or ObjectDisposedException)
+        {
+            return;
+        }
+
+        await multiplexer.DisposeAsync();
     }
 
-    public void Dispose() => TakeOwnedConnection()?.Dispose();
+    public void Dispose()
+    {
+        if (TakeOwnedConnection() is not { } connection)
+        {
+            return;
+        }
 
-    private IConnectionMultiplexer? TakeOwnedConnection()
+        if (connection.IsCompletedSuccessfully)
+        {
+#pragma warning disable VSTHRD002 // The task has completed successfully, so reading it does not block.
+            connection.Result.Dispose();
+#pragma warning restore VSTHRD002
+            return;
+        }
+
+        // An open still in flight disposes its multiplexer when it completes.
+        _ = connection.ContinueWith(
+            static completed => completed.Result.Dispose(),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Marks the connection disposed, so no later call opens another multiplexer, and hands back
+    /// the open (completed or still in flight) when this class owns it.
+    /// </summary>
+    private Task<IConnectionMultiplexer>? TakeOwnedConnection()
     {
         Task<IConnectionMultiplexer>? connection;
         lock (_gate)
         {
+            _disposed = true;
             connection = _connection;
             _connection = null;
+            _view = null;
         }
 
-        // Only a completed open is disposed; an open still in flight is abandoned with the container.
-#pragma warning disable VSTHRD002 // The task has completed successfully, so reading it does not block.
-        return _owned && connection is { IsCompletedSuccessfully: true } ? connection.Result : null;
-#pragma warning restore VSTHRD002
+        return _owned ? connection : null;
     }
 
     private static HashSet<string> ExplicitKeys(string connectionString)
