@@ -199,6 +199,12 @@ export interface ShootoutDepthMetrics {
   stmtsPerJob: number | null;
   walKbPerJob: number | null;
   serverMsPerJob: number | null;
+  /** pg_stat_wal.wal_sync (PostgreSQL engines) or RocksDB WAL syncs (Restate) per job. */
+  walSyncsPerJob?: number | null;
+  /** Rounds behind the median, and the fastest and slowest drain among them. */
+  runs?: number;
+  drainPerSecMin?: number | null;
+  drainPerSecMax?: number | null;
 }
 
 /** Engine or policy arm in the symmetric 2-vCPU / 4 GiB 6-engine shootout. */
@@ -242,6 +248,9 @@ export interface MigrationReplayDataset {
     restateVersion: string;
     dbosVersion: string;
     reproduceCommand: string;
+    /** Date of the session every shootout number comes from, and its interleaved rounds. */
+    session?: string;
+    repeats?: number;
   };
   acts: MigrationAct[];
   referenceLines: CompetitorReferenceLine[];

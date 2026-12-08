@@ -1,0 +1,91 @@
+{
+  "started_utc": "2026-12-08T08:03:46+00:00",
+  "platform": "Linux-6.18.44-fc-v1362-x86_64-with-glibc2.39",
+  "kernel": "6.18.44-fc-v1362",
+  "lscpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           52 bits physical, 57 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  4\nOn-line CPU(s) list:                     0-3\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Xeon(R) Processor @ 2.10GHz\nCPU family:                              6\nModel:                                   207\nThread(s) per core:                      1\nCore(s) per socket:                      4\nSocket(s):                               1\nStepping:                                2\nBogoMIPS:                                4200.00\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves avx_vnni avx512_bf16 wbnoinvd arat avx512vbmi umip avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq rdpid cldemote movdiri movdir64b fsrm md_clear serialize tsxldtrk amx_bf16 avx512_fp16 amx_tile amx_int8 arch_capabilities\nHypervisor vendor:                       KVM\nVirtualization type:                     full\nL1d cache:                               192 KiB (4 instances)\nL1i cache:                               128 KiB (4 instances)\nL2 cache:                                8 MiB (4 instances)\nL3 cache:                                260 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-3\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Not affected\nVulnerability Retbleed:                  Not affected\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI Vulnerable\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+  "nproc": 4,
+  "meminfo_total": "MemTotal:       16473388 kB",
+  "disk": "Filesystem     Type  Size  Used Avail Use% Mounted on\n/dev/vda       ext4  252G   13G   57G  19% /var/lib/docker",
+  "block_devices": "NAME  ROTA   SIZE MODEL\nzram0    0     0B \nvda      1   256G \nvdb      1   9.7M \nvdc      1 311.1M \nvdd      1  49.9M \nvde      1   772K \nvdf      1   7.2M",
+  "container_runtime": "29.9.3",
+  "loadavg_start": "3.85 6.30 11.82 1/274 16572",
+  "store_cpus": "0,1",
+  "worker_cpus": "2,3",
+  "repeats": 5,
+  "order_seed": 1055937602,
+  "postgres_settings": {
+    "max_connections": "300",
+    "fsync": "on",
+    "synchronous_commit": "on",
+    "full_page_writes": "on",
+    "shared_buffers": "1GB",
+    "max_wal_size": "4GB",
+    "checkpoint_timeout": "30min",
+    "shared_preload_libraries": "pg_stat_statements",
+    "pg_stat_statements.track": "top",
+    "pg_stat_statements.track_planning": "off"
+  },
+  "tools": {
+    "dotnet": "10.0.404",
+    "go": "go1.26.0"
+  },
+  "finished_utc": "2026-12-08T10:50:06+00:00",
+  "loadavg_end": "2.56 15.06 14.82 1/189 2225",
+  "rounds": [
+    {
+      "round": 1,
+      "order": [
+        "dbos",
+        "restate",
+        "warp",
+        "external",
+        "bifrost"
+      ],
+      "started_utc": "2026-12-08T08:04:16+00:00"
+    },
+    {
+      "round": 2,
+      "order": [
+        "bifrost",
+        "restate",
+        "external",
+        "warp",
+        "dbos"
+      ],
+      "started_utc": "2026-12-08T08:39:15+00:00"
+    },
+    {
+      "round": 3,
+      "order": [
+        "bifrost",
+        "warp",
+        "dbos",
+        "restate",
+        "external"
+      ],
+      "started_utc": "2026-12-08T09:12:53+00:00"
+    },
+    {
+      "round": 4,
+      "order": [
+        "bifrost",
+        "external",
+        "warp",
+        "restate",
+        "dbos"
+      ],
+      "started_utc": "2026-12-08T09:45:21+00:00"
+    },
+    {
+      "round": 5,
+      "order": [
+        "dbos",
+        "bifrost",
+        "restate",
+        "external",
+        "warp"
+      ],
+      "started_utc": "2026-12-08T10:18:39+00:00"
+    }
+  ]
+}

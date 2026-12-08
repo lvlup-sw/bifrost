@@ -1,98 +1,147 @@
 # Durable Dispatch Comparison: Bifrost (PostgreSQL 16) vs. Restate, DBOS, Warp, TickerQ, and Hangfire
 
-Allocator migrations 20–22 make set-based batch handoff, stripe-sharded relaxed-priority pools, time-ordered `UUIDv7` `work_id` allocation, lazy `work_history` projection, and partial `outcome` / `attempt_event` indexes the production defaults in `PostgresWorkDispatcher` (`options: null`).
+Every number in the first three sections comes from one session on 2026-12-08: five interleaved rounds of every cell, each engine block on a fresh PostgreSQL container, the engine order shuffled per round. A table cell is the median of five drains, with the slowest and fastest drain in brackets. ‡ marks a cell whose five drains split into two clusters.
 
-Every benchmark cell measured durable terminal completions under matched container and worker constraints (`--cpus=2 --memory=4g` storage/engine container, `DOTNET_PROCESSOR_COUNT=4` .NET 10 worker host) on an Intel Core i9-13900K (Linux x64):
+**Host.** Intel Xeon @ 2.10 GHz, 4 vCPUs (KVM), 16 GiB, Linux 6.18, Docker 29.9, .NET 10.0.404, Go 1.26.0. The store (PostgreSQL 16 or `restate-server`) is pinned to CPUs 0–1 with 4 GiB; every worker, driver and SDK endpoint is pinned to CPUs 2–3 with `DOTNET_PROCESSOR_COUNT=2` / `GOMAXPROCS=2`. The full host record, with each round's engine order and seed, is [postgres-dispatch-2026-12-08-host.json](postgres-dispatch-2026-12-08-host.json).
 
-- **PostgreSQL 16.16 engines** (**Bifrost**, **Warp** `128ac1bb`, **TickerQ 10.3.0**, **Hangfire 1.8.25** + `Hangfire.PostgreSql 1.21.1`): `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `max_connections=300`, fresh database per cell, 200-job warmup outside the measurement window, `VACUUM ANALYZE` after preload, `pg_stat_statements_reset()`, and `pg_stat_force_next_flush()` before reading `pg_stat_database.xact_commit`.
-- **Restate 1.8.1** (`docker.io/restatedev/restate:1.8.1` + `Restate.Sdk 0.5.0`): fresh 2-vCPU, 4 GiB `restate-server` container per cell with synchronous Bifrost Raft log and RocksDB WAL (`rocksdb-disable-wal=false`, `rocksdb-disable-wal-fsync=false`), 200-job HTTP/2 warmup, native Prometheus WAL syncs/bytes (`restate_rocksdb_wal_synced_total`, `restate_rocksdb_wal_bytes_total`), Bifrost Raft record counts (`restate_bifrost_sequencer_committed_records_total`), and container CPU time (`/proc/1/stat`).
-- **DBOS Transact 1.10.0** (official Go SDK `dbos-transact-golang` v1.10.0, added 2026-12-07): same PostgreSQL 16.16 container, durability flags, fresh database per cell, 200-workflow warmup, `VACUUM ANALYZE`, and counters as the other PostgreSQL engines. DBOS ships no official .NET SDK (the `Dbos.Transact` NuGet package is a third-party alpha port of the Java SDK), so the worker is a Go process with `GOMAXPROCS=4` instead of a .NET 10 host. Go is the official SDK whose runtime is closest to .NET (compiled, multi-core, garbage-collected); Python and TypeScript run on an interpreter or a single event loop. The transport matches the Bifrost arm: the worker calls PostgreSQL directly over the wire protocol (pgx, DBOS's default 20-connection pool), with no extra hop. The difference is the language runtime and client library. Each job is a DBOS workflow with no steps, preloaded `ENQUEUED` through the official DBOS client. The clock starts before `dbos.Launch` and stops when every workflow row is durably `SUCCESS` in `dbos.workflow_status`. The harness polls `dbos.workflow_status` (every 5 ms) only after every workflow body has run, so its own read-only transactions add little to `xact_commit`; the TickerQ and Hangfire harnesses poll for the whole drain. `xact_commit` does include DBOS's own background transactions (queue polls, queue reconcile, delayed-workflow transitions). DBOS rows in the tables below are the **median of five runs** at 2,048 and 20,000 jobs (one run at 64), all from 2026-12-07. The other engines' rows are single runs from the original session; see [Run-to-run variance](#run-to-run-variance-2026-12-07).
+**Contract.** Each engine is warm, in the same process, and has drained a 200-job warm-up. The backlog is written in a state the engine cannot run and made eligible by one committed transaction; the clock starts just before that commit and stops when the last completion is durable. PostgreSQL runs with `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, and a `CHECKPOINT` before every cell. Restate runs the replicated loglet with log-server WAL fsync on, checked against `--dump-config`. The per-engine gates and arm settings are in the [suite README](../../../verification/benchmarks/postgres-dispatch/README.md).
 
-## Persisted completions per second (wall-clock drain)
+These numbers are not comparable with the earlier sessions further down this page, which ran on an Intel Core i9-13900K with unpinned workers, one run per cell for most engines, and different clock starts per engine.
 
-Rates below measure `jobs / drain_seconds` from worker unpark/start until every job is durably recorded in a terminal state. Keyed arms (`Bifrost Keyed*`, `Restate keyed-rules`, `Restate virtual-object`, `DBOS keyed*`) distribute load across eight competing keys (`k0..k7`).
+## Persisted completions per second (2026-12-08)
 
-| Engine / Policy | Mode | 64 jobs (/s) | 2,048 jobs (/s) | 20,000 jobs (/s) | vs. Restate default (20k) | vs. TickerQ 4w (20k) |
-|---|---|---:|---:|---:|---:|---:|
-| **Bifrost `Relaxed`** | `default` (`options: null`, 4w, 2 shards) | 2,287.5 | 11,490.3 | **14,086.5** | **2.10×** | **23.8×** |
-| **Bifrost `KeyedRelaxed`** | `default` (8 keys + per-key cap, 2 shards) | 1,337.9 | 13,149.9 | **13,038.2** | **1.95×** | **22.0×** |
-| **Warp `prefetch`** | `10 workers` (`PrefetchCount = 10`) | — | — | 11,972.3 | 1.79× | 20.2× |
-| **Bifrost `Exact`** | `default` (`options: null`, 4w) | 1,154.8 | 10,216.9 | **9,113.2** | **1.36×** | **15.4×** |
-| **Bifrost `KeyedExact`** | `default` (8 keys + per-key cap) | 2,545.0 | 8,291.5 | **8,839.6** | **1.32×** | **14.9×** |
-| **Bifrost `Fifo`** | `default` (`options: null`, 4w) | 2,155.5 | 7,392.9 | **7,736.9** | **1.16×** | **13.1×** |
-| **Bifrost `Keyed`** | `default` (8 keys + per-key cap) | 2,473.1 | 7,204.8 | **7,567.3** | **1.13×** | **12.8×** |
-| **Restate 1.8.1** | `default` (preloaded service drain, unlimited) | 2,673.6 | **13,415.6** | 6,693.4 | 1.00× | 11.3× |
-| **Warp `prefetch`** | `4 workers` (`PrefetchCount = 4`) | 407.6 | 3,787.2 | 5,060.3 | 0.76× | 8.5× |
-| **TickerQ 10.3.0** | `unpaced64` (live `AddBatchAsync(500)`) | 251.5 | 2,200.8 | 4,973.1 | 0.74× | 8.4× |
-| **DBOS 1.10.0** † | `keyed-local` (8 keys, per-process `128` / `32` per-key, 10 ms poll) | 1,127.3 | 4,000.5 | 4,912.7 | 0.73× | 8.3× |
-| **DBOS 1.10.0** † | `keyed-poll10` (8 keys, global `128` / `32` per-key, 10 ms poll) | 701.3 | 4,468.2 | 4,734.6 | 0.71× | 8.0× |
-| **Restate 1.8.1** | `live-send` (HTTP/2 `/restate/send` + drain) | 773.7 | 3,873.3 | 3,358.9 | 0.50× | 5.7× |
-| **Restate 1.8.1** | `w128` (scoped concurrency = 128) | 5,709.4 | 11,473.2 | 2,744.9 | 0.41× | 4.6× |
-| **DBOS 1.10.0** † | `default` (queue with no options) | 1,057.1 | 3,883.5 | 2,594.6 | 0.39× | 4.4× |
-| **Warp `default`** | `10 workers` (no prefetch) | — | — | 2,554.7 | 0.38× | 4.3× |
-| **Restate 1.8.1** | `keyed-rules` (8 keys, `128` scope / `32` per-key) | **6,208.1** | 12,446.6 | 2,452.7 | 0.37× | 4.1× |
-| **Warp `default`** | `4 workers` (0 prefetch) | 245.8 | 508.7 | 687.0 | 0.10× | 1.2× |
-| **Restate 1.8.1** | `virtual-object` (8 single-writer actor keys) | 1,721.2 | 1,290.6 | 668.0 | 0.10× | 1.1× |
-| **Bifrost `Fifo`** | `strict4` (4w, 0 prefetch) | 834.5 | 951.3 | 666.1 | 0.10× | 1.1× |
-| **TickerQ 10.3.0** | `strict4` (preload drain, 4w) | 187.6 | 542.8 | 591.9 | 0.09× | 1.0× |
-| **Restate 1.8.1** | `strict4` (scoped concurrency = 4) | 1,118.1 | 1,749.8 | 528.9 | 0.08× | 0.9× |
-| **Bifrost `Exact`** | `strict4` (4w, 0 prefetch) | 1,187.4 | 671.3 | 523.8 | 0.08× | 0.9× |
-| **Bifrost `Relaxed`** | `strict4` (4w, 0 prefetch) | 403.2 | 524.6 | 514.3 | 0.08× | 0.9× |
-| **Hangfire 1.8.25** | `w32` (preload drain, 32w) | 222.1 | 343.4 | 423.6 | 0.06× | 0.7× |
-| **TickerQ 10.3.0** | `default` (out-of-the-box, 32w) | 217.6 | 494.6 | 312.9 | 0.05× | 0.5× |
-| **TickerQ 10.3.0** | `tuned64` (preload drain, 64w) | 231.6 | 507.6 | 240.8 | 0.04× | 0.4× |
-| **DBOS 1.10.0** † | `keyed` (8 keys, global `128` / `32` per-key, default 1 s poll) | 761.1 | 119.5 | 120.0 | 0.02× | 0.2× |
-| **Hangfire 1.8.25** | `strict4` (preload drain, 4w) | 74.4 | 253.0 | 68.0 | 0.01× | 0.1× |
+`jobs / drain_seconds`. Keyed arms (`Bifrost KeyedRelaxed`, `restate-keyed-rules`, `dbos-keyed-*`) spread the backlog over eight keys with per-key caps; every other arm runs without key limits.
 
-At 20,000 jobs under `default` (`options: null`), **Bifrost `Relaxed` (`14,086.5/s`) leads Restate `default` (`6,693.4/s`) by `2.10×`, Warp `prefetch` 4w (`5,060.3/s`) by `2.78×`, TickerQ 4w (`591.9/s`) by `23.8×`, and Hangfire 32w (`423.6/s`) by `33.3×`**. Under 8-key fairness caps (`128` pool / `32` per-key), **Bifrost `KeyedRelaxed` (`13,038.2/s`) leads Restate `keyed-rules` (`2,452.7/s`) by `5.32×`**.
+| Engine | Arm | In flight | 64 jobs (/s) | 2,048 jobs (/s) | 20,000 jobs (/s) |
+|---|---|---|---:|---:|---:|
+| **Bifrost `Relaxed`** | `hosted` | 128 | 2,246 (1,988–2,550) | 7,711 (3,961–9,196) ‡ | 8,221 (4,116–8,775) ‡ |
+| **Bifrost `Relaxed`** | `default` | 128 | 2,319 (2,071–2,723) | 7,372 (6,964–9,026) | 7,763 (7,244–8,867) |
+| **Bifrost `Relaxed`** | `cold` | 128 | 870 (750–958) | 6,294 (5,432–6,728) | 7,696 (6,799–8,557) |
+| **Bifrost `Relaxed`** | `window32` | 32 | 2,302 (1,928–2,462) | 6,288 (5,703–6,579) | 5,742 (5,350–6,107) |
+| Warp | `warp-dispatcher-prefetch-default` | 20 workers (default) | 324 (277–343) | 4,090 (3,287–4,145) | 5,506 (5,347–5,968) |
+| Warp | `warp-dispatcher-prefetch-w10` | 10 workers + prefetch | 320 (301–338) | 3,928 (3,251–4,039) | 5,492 (5,090–5,947) |
+| **Bifrost `Fifo`** | `default` | 128 | 2,645 (2,520–2,819) | 4,415 (3,884–5,643) | 4,806 (4,457–5,108) |
+| **Bifrost `KeyedRelaxed`** | `default` | 128 | 1,871 (1,616–2,199) | 6,056 (5,438–7,510) | 4,732 (4,442–5,010) |
+| **Bifrost `Fifo`** | `cold` | 128 | 1,262 (1,060–1,382) | 4,781 (4,498–4,992) | 4,695 (4,420–5,072) |
+| **Bifrost `Fifo`** | `hosted` | 128 | 2,530 (755–2,949) ‡ | 4,776 (4,075–5,342) | 4,620 (4,278–5,057) |
+| **Bifrost `KeyedRelaxed`** | `cold` | 128 | 648 (565–717) | 5,368 (4,561–5,774) | 4,473 (4,410–5,084) |
+| Restate | `restate-default` | unbounded | 1,725 (1,098–2,051) ‡ | 4,788 (4,758–5,622) | 3,778 (3,713–4,370) |
+| Warp | `warp-dispatcher-w10` | 10 | 335 (274–352) | 2,506 (2,466–2,880) | 3,740 (3,342–3,907) |
+| Warp | `warp-dispatcher-default` | 20 workers (default) | 331 (300–365) | 2,514 (2,449–2,911) | 3,730 (3,548–3,892) |
+| Restate | `restate-default-p4` | unbounded | 1,620 (1,194–1,739) | 5,007 (3,538–5,813) ‡ | 3,380 (2,445–3,897) ‡ |
+| Restate | `restate-go-default-p4` | unbounded | 1,376 (1,042–2,126) ‡ | 2,802 (2,467–3,194) | 3,335 (2,994–3,958) |
+| **Bifrost `Fifo`** | `window32` | 32 | 2,896 (2,336–3,107) | 3,125 (2,688–3,283) | 3,208 (3,154–3,382) |
+| Restate | `restate-go-default` | unbounded | 1,492 (1,190–2,207) ‡ | 2,786 (2,609–3,154) | 3,200 (2,932–3,704) |
+| Warp | `warp-dispatcher-prefetch-w4` | 4 workers + prefetch | 326 (312–348) | 2,498 (2,213–2,536) | 3,100 (3,044–3,324) |
+| **Bifrost `KeyedRelaxed`** | `hosted` | 128 | 1,957 (1,468–2,098) | 5,888 (3,786–7,043) ‡ | 2,959 (2,261–4,885) ‡ |
+| **Bifrost `KeyedRelaxed`** | `window32` | 32 | 1,557 (1,379–2,000) | 4,379 (4,028–4,806) | 2,929 (2,844–3,215) |
+| DBOS | `dbos-default` | unbounded | 70 (60–565) ‡ | 1,411 (1,258–1,442) | 2,545 (2,421–2,970) |
+| Restate | `restate-keyed-rules` | 128 | 1,542 (1,145–2,207) ‡ | 4,578 (3,165–4,697) | 2,263 (1,782–2,393) |
+| Restate | `restate-w128` | 128 | 1,671 (1,285–1,877) | 4,491 (3,970–5,090) | 2,172 (1,713–2,225) |
+| TickerQ | `tickerq-live` | processor count | 625 (587–652) | 1,489 (1,198–2,008) ‡ | 1,820 (1,788–1,972) |
+| Warp | `warp-dispatcher-w4` | 4 | 346 (330–352) | 1,414 (1,315–1,430) | 1,798 (1,666–1,863) |
+| DBOS | `dbos-keyed-local` | 128 | 604 (520–737) | 1,531 (1,320–1,556) | 1,708 (1,643–1,781) |
+| DBOS | `dbos-local-w32` | 32 | 739 (632–1,063) ‡ | 1,574 (1,508–1,681) | 1,692 (1,574–1,744) |
+| DBOS | `dbos-keyed-poll10` | 128 | 548 (521–591) | 1,444 (1,361–1,564) | 1,641 (1,400–1,799) |
+| **Bifrost `Relaxed`** | `strict4` | 4 | 878 (586–1,046) ‡ | 1,438 (1,176–1,575) | 1,337 (1,114–1,475) |
+| Restate | `restate-w32` | 32 | 1,675 (1,546–1,808) | 3,485 (2,904–4,183) | 776 (574–839) |
+| TickerQ | `tickerq-w128` | 128 | 43 (42–47) | 309 (266–362) | 524 (492–570) |
+| TickerQ | `tickerq-w32` | 32 | 42 (42–43) | 324 (277–378) | 522 (506–547) |
+| TickerQ | `tickerq-default` | processor count | 43 (42–47) | 307 (284–404) | 518 (510–528) |
+| TickerQ | `tickerq-strict4` | 4 | 41 (40–42) | 336 (325–377) | 511 (503–523) |
+| Restate | `restate-strict4` | 4 | 760 (728–976) | 1,058 (1,025–1,185) | 460 (450–462) |
+| **Bifrost `Fifo`** | `strict4` | 4 | 749 (695–924) | 447 (373–534) | 397 (366–420) |
+| **Bifrost `KeyedRelaxed`** | `strict4` | 4 | 765 (599–826) | 807 (692–925) | 318 (298–335) |
+| DBOS | `dbos-local-w4` | 4 | 254 (248–257) | 256 (250–262) | 253 (250–258) |
+| Hangfire | `hangfire-w32` | 32 | 267 (159–272) ‡ | 284 (199–304) ‡ | 223 (177–228) |
+| Hangfire | `hangfire-default` | min(5 x processors, 20) | 195 (188–242) | 238 (225–244) | 201 (176–222) |
+| Hangfire | `hangfire-w128` | 128 | 133 (122–165) | 235 (229–261) | 174 (161–318) ‡ |
+| Hangfire | `hangfire-strict4` | 4 | 164 (157–188) | 185 (181–195) | 154 (145–155) |
 
-The 64- and 2,048-job cells above start Bifrost's clock with a cold connection pool. [Warm start and drain tail](postgres-dispatch-startup.md) reruns those depths with both engines starting warm, 5 runs per cell. [Smaller writes per job](postgres-dispatch-write-volume.md) follows it with allocator migration 23.
+At 20,000 jobs, **Bifrost `Relaxed` (`7,763/s`) drains 2.05× Restate `default` (`3,778/s`)**, 1.41× Warp with prefetch (`5,506/s`), 3.05× DBOS `default` (`2,545/s`), 4.26× TickerQ `live` (`1,820/s`) and 34.8× Hangfire's best arm (`w32`, `223/s`). With eight keys capped, **Bifrost `KeyedRelaxed` (`4,732/s`) drains 2.09× Restate `keyed-rules` (`2,263/s`)** and 2.77× DBOS `keyed-local` (`1,708/s`), the two other engines that enforce key caps in the durable store. Warp with prefetch, which has no key limits, drains 1.16× faster than capped Bifrost.
 
-† DBOS rows: median of five runs at 2,048 and 20,000 jobs, one run at 64 (2026-12-07). The ratio columns divide by the original-session Restate and TickerQ rows.
+What the vendor-tuned arms show:
 
-At 20,000 jobs, DBOS's fastest arm (`keyed-local`, `4,912.7/s`) trails Bifrost `Relaxed` (`14,086.5/s`) by `2.87×`. With the same durable fairness guarantee (global `128` / `32` per-key caps enforced in PostgreSQL), **Bifrost `KeyedRelaxed` (`13,038.2/s`) leads DBOS `keyed-poll10` (`4,734.6/s`) by `2.75×`**. With DBOS's default 1 s polling interval, the same caps drain at `~120/s`: each poll claims at most 128 workflows and the queue then sleeps until the next poll. Against same-session Bifrost medians (below), these leads shrink to `1.7×` and `2.0×`.
+- **Restate `-p4`** (4 partitions instead of 24, sized to the 2-CPU store) is *slower* at 20,000 jobs (`3,380/s` against `3,778/s`), so the default arm is the one to compare against.
+- **Restate's official Go SDK** (`restate-go-default`, `3,200/s`) is slower than the community .NET SDK (`3,778/s`) on this host. The SDK is not what limits Restate here.
+- **TickerQ `live`** enqueues through `AddBatchAsync` inside the clock and drains at `1,820/s`. The preloaded arms sit near `520/s` whatever `MaxConcurrency` is, because TickerQ's scheduler sleeps `MinPollingInterval` (1 s by default) between batches.
+- **Hangfire** does not scale with `WorkerCount`: `w128` (`174/s`) is slower than `w32` (`223/s`) and spends `332 ms` of PostgreSQL time per job on lock waits.
 
-[Bifrost raw CSV](postgres-dispatch-bifrost.csv) · [Restate, Warp, TickerQ, and Hangfire raw CSV](postgres-dispatch-external.csv) · [DBOS and same-session reruns raw CSV](postgres-dispatch-dbos.csv) · [Prior grant-next and refill baselines](postgres-refill.md)
+## Per-job cost at 20,000 jobs (2026-12-08)
 
-## Per-job cost dimensions at 20,000 jobs
+`WAL syncs / job` is `pg_stat_wal.wal_sync` for the PostgreSQL engines and `restate_rocksdb_wal_synced_total` for Restate, so it compares durable flushes on both stacks. For Restate, `WAL bytes / job` is RocksDB WAL bytes and `Server ms / job` is `restate-server` CPU time; `Commits / job` and `Statements / job` do not apply.
 
-DBOS rows are medians of five runs. For DBOS, `Event / Handler (/s)` is the rate at which workflow bodies ran: `default` runs every body within ~0.4 s, then waits on the durable `SUCCESS` writes. For Restate 1.8.1, `Commits / Job` reports RocksDB WAL `fsync`s per job (`restate_rocksdb_wal_synced_total`), `Ops / Job` reports committed Bifrost Raft log records per job (`restate_bifrost_sequencer_committed_records_total`), `WAL KB / Job` reports RocksDB WAL bytes (`restate_rocksdb_wal_bytes_total`), and `Server ms / Job` reports `restate-server` CPU time (`/proc/1/stat`).
-
-| Engine / Policy | Mode | Drain (/s) | Event / Handler (/s) | Commits (Syncs) / Job | SQL Stmts (Log Ops) / Job | WAL KB / Job | Server ms / Job |
+| Engine | Arm | Drain (/s) | WAL syncs / job | Commits / job | Statements / job | WAL bytes / job | Server ms / job |
 |---|---|---:|---:|---:|---:|---:|---:|
-| **Bifrost `Relaxed`** | `default` (4w, 2 shards) | **14,086.5** | **14,365.0** | **0.0168** | 4.24 | 5.68 | 0.259 |
-| **Bifrost `KeyedRelaxed`** | `default` (8 keys, 2 shards) | **13,038.2** | **13,268.7** | **0.0167** | 4.21 | 5.95 | 0.292 |
-| **Bifrost `Exact`** | `default` (4w) | 9,113.2 | 9,230.1 | **0.0082** | 4.15 | 7.93 | 0.293 |
-| **Bifrost `KeyedExact`** | `default` (8 keys) | 8,839.6 | 8,935.9 | **0.0082** | 5.17 | 8.22 | 0.306 |
-| **Bifrost `Fifo`** | `default` (4w) | 7,736.9 | 7,842.5 | **0.0083** | 4.15 | 8.37 | 0.337 |
-| **Restate 1.8.1** | `default` (preloaded drain) | 6,693.4 | 6,723.2 | 0.0641 | 3.12 | **0.79** | 0.129 |
-| **Warp `prefetch`** | `4 workers` | 5,060.3 | 5,272.2 | 0.2009 | **0.56** | 1.95 | **0.058** |
-| **TickerQ 10.3.0** | `unpaced64` (live) | 4,973.1 | 5,003.1 | 2.1665 | 3.16 | 1.41 | 0.341 |
-| **DBOS 1.10.0** † | `keyed-local` (8 keys, per-process caps) | 4,912.7 | 4,931.6 | 1.0693 | 4.19 | 1.67 | 0.193 |
-| **DBOS 1.10.0** † | `keyed-poll10` (8 keys, global caps) | 4,734.6 | 4,751.8 | 1.0654 | 4.36 | 1.66 | **0.191** |
-| **Restate 1.8.1** | `live-send` (full lifecycle) | 3,358.9 | 3,376.6 | 0.0673 | 4.97 | 1.84 | 0.545 |
-| **Restate 1.8.1** | `w128` (scoped cap = 128) | 2,744.9 | 2,751.3 | 0.1489 | 3.25 | 0.79 | 0.206 |
-| **DBOS 1.10.0** † | `default` (no queue options) | 2,594.6 | 49,860.8 | 1.0369 | 4.00 | 1.56 | 0.431 |
-| **Restate 1.8.1** | `keyed-rules` (8 keys, 128/32) | 2,452.7 | 2,458.1 | 0.1524 | 3.25 | 0.81 | 0.237 |
-| **Warp `default`** | `4 workers` | 687.0 | 690.1 | 0.4155 | 1.18 | 1.95 | 0.143 |
-| **Restate 1.8.1** | `virtual-object` (8 actor keys) | 668.0 | 668.6 | 1.1260 | 4.00 | 0.88 | 0.940 |
-| **TickerQ 10.3.0** | `strict4` (preload 4w) | 591.9 | 663.7 | 6.2799 | 6.00 | 1.40 | 2.937 |
-| **Restate 1.8.1** | `strict4` (scoped cap = 4) | 528.9 | 529.1 | 0.6609 | 3.75 | 0.85 | 0.880 |
-| **Hangfire 1.8.25** | `w32` (preload 32w) | 423.6 | 423.8 | 21.0988 | 42.02 | 4.57 | 3.069 |
-| **TickerQ 10.3.0** | `default` (preload 32w) | 312.9 | 333.5 | 6.5321 | 6.00 | 1.41 | 3.110 |
-| **DBOS 1.10.0** † | `keyed` (8 keys, global caps, 1 s poll) | 120.0 | 120.0 | 1.1940 | 4.41 | 1.62 | 0.245 |
-| **Hangfire 1.8.25** | `strict4` (preload 4w) | 68.0 | 68.0 | 23.2617 | 42.03 | 4.57 | 2.166 |
+| **Bifrost `Relaxed`** | `hosted` | 8,221 | 0.0529 | 0.0611 | 0.043 | 2,235 | 0.233 |
+| **Bifrost `Relaxed`** | `default` | 7,763 | 0.0321 | 0.0319 | 0.032 | 2,644 | 0.218 |
+| **Bifrost `Relaxed`** | `cold` | 7,696 | 0.0328 | 0.0333 | 0.032 | 2,641 | 0.209 |
+| **Bifrost `Relaxed`** | `window32` | 5,742 | 0.0634 | 0.0631 | 0.063 | 2,656 | 0.270 |
+| Warp | `warp-dispatcher-prefetch-default` | 5,506 | 0.0724 | 0.0709 | 0.125 | 2,001 | 0.068 |
+| Warp | `warp-dispatcher-prefetch-w10` | 5,492 | 0.0722 | 0.0709 | 0.125 | 2,012 | 0.068 |
+| **Bifrost `Fifo`** | `default` | 4,806 | 0.0167 | 0.0159 | 0.016 | 2,663 | 0.185 |
+| **Bifrost `KeyedRelaxed`** | `default` | 4,732 | 0.0326 | 0.0320 | 0.032 | 2,778 | 0.377 |
+| **Bifrost `Fifo`** | `cold` | 4,695 | 0.0169 | 0.0165 | 0.016 | 2,665 | 0.189 |
+| **Bifrost `Fifo`** | `hosted` | 4,620 | 0.0228 | 0.0305 | 0.016 | 2,260 | 0.257 |
+| **Bifrost `KeyedRelaxed`** | `cold` | 4,473 | 0.0332 | 0.0333 | 0.032 | 2,777 | 0.398 |
+| Restate | `restate-default` | 3,778 | 0.0733 | — | 3.108 | 803 | 0.359 |
+| Warp | `warp-dispatcher-w10` | 3,740 | 0.1269 | 0.1268 | 0.233 | 1,999 | 0.080 |
+| Warp | `warp-dispatcher-default` | 3,730 | 0.1268 | 0.1262 | 0.233 | 1,991 | 0.079 |
+| Restate | `restate-default-p4` | 3,380 | 0.0747 | — | 3.110 | 804 | 0.353 |
+| Restate | `restate-go-default-p4` | 3,335 | 0.0584 | — | 3.049 | 781 | 0.465 |
+| **Bifrost `Fifo`** | `window32` | 3,208 | 0.0326 | 0.0316 | 0.032 | 2,624 | 0.260 |
+| Restate | `restate-go-default` | 3,200 | 0.0544 | — | 3.051 | 781 | 0.468 |
+| Warp | `warp-dispatcher-prefetch-w4` | 3,100 | 0.1528 | 0.1525 | 0.284 | 1,999 | 0.083 |
+| **Bifrost `KeyedRelaxed`** | `hosted` | 2,959 | 0.0512 | 0.0585 | 0.040 | 2,385 | 0.500 |
+| **Bifrost `KeyedRelaxed`** | `window32` | 2,929 | 0.0645 | 0.0641 | 0.063 | 2,804 | 0.593 |
+| DBOS | `dbos-default` | 2,545 | 0.0934 | 1.0360 | 4.002 | 1,673 | 17.205 |
+| Restate | `restate-keyed-rules` | 2,263 | 0.1209 | — | 3.179 | 826 | 0.469 |
+| Restate | `restate-w128` | 2,172 | 0.1326 | — | 3.193 | 811 | 0.532 |
+| TickerQ | `tickerq-live` | 1,820 | 0.2295 | 1.9123 | 3.014 | 1,432 | 2.960 |
+| Warp | `warp-dispatcher-w4` | 1,798 | 0.3007 | 0.3013 | 0.582 | 2,002 | 0.112 |
+| DBOS | `dbos-keyed-local` | 1,708 | 0.2195 | 1.1317 | 4.233 | 1,716 | 3.997 |
+| DBOS | `dbos-local-w32` | 1,692 | 0.2947 | 1.1095 | 4.215 | 1,546 | 0.913 |
+| DBOS | `dbos-keyed-poll10` | 1,641 | 0.1820 | 1.1038 | 4.374 | 1,726 | 5.020 |
+| **Bifrost `Relaxed`** | `strict4` | 1,337 | 0.5715 | 0.5795 | 0.568 | 2,764 | 0.966 |
+| Restate | `restate-w32` | 776 | 0.2412 | — | 3.314 | 823 | 0.817 |
+| TickerQ | `tickerq-w128` | 524 | 1.1457 | 3.8964 | 4.227 | 1,460 | 1.213 |
+| TickerQ | `tickerq-w32` | 522 | 1.1281 | 3.9485 | 4.197 | 1,451 | 1.711 |
+| TickerQ | `tickerq-default` | 518 | 1.1381 | 4.0598 | 4.204 | 1,456 | 2.245 |
+| TickerQ | `tickerq-strict4` | 511 | 1.0998 | 3.8115 | 4.124 | 1,445 | 1.949 |
+| Restate | `restate-strict4` | 460 | 0.6529 | — | 3.713 | 865 | 1.389 |
+| **Bifrost `Fifo`** | `strict4` | 397 | 0.3909 | 0.3967 | 0.385 | 2,580 | 1.918 |
+| **Bifrost `KeyedRelaxed`** | `strict4` | 318 | 0.3101 | 0.3128 | 0.301 | 2,975 | 2.654 |
+| DBOS | `dbos-local-w4` | 253 | 0.9217 | 1.5319 | 5.533 | 1,588 | 0.376 |
+| Hangfire | `hangfire-w32` | 223 | 1.8891 | 20.8678 | 40.047 | 4,735 | 47.065 |
+| Hangfire | `hangfire-default` | 201 | 4.9116 | 20.8545 | 40.016 | 4,712 | 15.746 |
+| Hangfire | `hangfire-w128` | 174 | 0.6917 | 21.2615 | 40.597 | 4,850 | 332.007 |
+| Hangfire | `hangfire-strict4` | 154 | 7.3385 | 20.9110 | 40.012 | 4,668 | 7.691 |
 
-## Architectural analysis across engines
 
-1. **Bifrost vs. Restate 1.8.1: Moderate queue burst vs. deep backlog & flow control.**
-   - **Where Restate leads (`<= 2,048` depth & raw WAL compactness):** Restate's custom Rust storage stack (Bifrost Raft log + RocksDB LSM-tree without 8 KB SQL B-tree full-page images) writes just **`0.79 KB/job`** on drain (`1.84 KB/job` full admission+drain lifecycle) and reaches **`13,415.6/s` drain (`21,274.4/s` handler window)** at `2,048` preloaded jobs (`6,208.1/s` at `64` jobs).
-   - **Where Bifrost leads (`20,000` backlog depth & concurrency/fairness enforcement):** Every Restate invocation executes over its own per-invocation HTTP/2 stream and Raft partition state machine. At `20,000` preloaded invocations, RocksDB L0 flushes and 24-partition queue scheduling settle Restate's unthrottled drain to **`6,693.4/s`**, while enabling Restate 1.8's scoped flow-control rules (`restate-w128` or `restate-keyed-rules`) doubles WAL `fsync`s/job (`0.064 -> 0.152`) and drops throughput to **`2,452.7–2,744.9/s`**. Bifrost's set-based PostgreSQL `handoff_relaxed_shard_batch` claims and completes up to **128 jobs per SQL statement**, keeping `fsync` commits at **`0.0167/job`** (`9×` fewer syncs/job than `restate-keyed-rules`) and sustaining **`14,086.5/s` (`Relaxed`)** and **`13,038.2/s` (`KeyedRelaxed`)** directly on general-purpose PostgreSQL 16.
-2. **Single-CTE batch handoff (`0.008–0.017` commits/job vs `6.3` in TickerQ and `21.1` in Hangfire).** Under `fsync=on` and `synchronous_commit=on`, `XLogFlush` stalls govern wall-clock throughput. Hangfire commits ~21–23 transactions and ~42 SQL statements per job; TickerQ's preloaded backlog path executes three separate per-job status `UPDATE`s (`Idle -> Queued/LockHolder -> InProgress -> DueDone`, ~6.3 commits/job) and degrades at higher worker counts on 2 PostgreSQL vCPUs (`591.9/s` at 4w -> `312.9/s` at 32w -> `240.8/s` at 64w). Note that starting in TickerQ `10.4.0`, `TickerQLicenseHostedService` disables execution without a signed `tickerq.tqlicense` file; `10.3.0` is the final MIT-licensed .NET 10 release.
+Bifrost `Relaxed` syncs the WAL `0.032` times per job, 2.3× fewer than Restate (`0.073`) and Warp (`0.072`), and 59× fewer than Hangfire `w32` (`1.89`). It writes more WAL per job than any engine except Hangfire: `2,644` bytes against Restate's `803` and Warp's `2,001`. It also spends 3.2× Warp's PostgreSQL time per job (`0.218 ms` against `0.068 ms`). Bifrost wins on fewer, larger commits; the per-row write and server cost is where it has headroom (see [Where Bifrost has headroom](#where-bifrost-has-headroom-2026-12-08)).
 
-3. **Bifrost vs. DBOS 1.10.0: Batched handoff vs. one commit per workflow.** Both engines keep their queue in PostgreSQL. A DBOS queue claims work with one `SELECT ... FOR UPDATE SKIP LOCKED` (or `NOWAIT` when global or partition caps need a consistent count) plus a status update. With no options, one poll claims the entire backlog and starts a goroutine for every workflow. Every workflow then records its terminal `SUCCESS` in its own transaction, so DBOS commits **`1.04–1.19` times per job** against Bifrost's **`0.008–0.017`**. With `fsync=on`, commit latency bounds DBOS's drain: at 20,000 jobs the workflow bodies finish in `~0.4 s`, but the durable completions take `~3–8 s`. In exchange, DBOS's per-job writes are small (a stepless workflow records no step outputs), so DBOS writes **`1.56–1.67 KB` of WAL per job, 3.4–5.4× less than Bifrost** (`5.65–8.36 KB`). It also issues fewer SQL statements per job (`4.00–4.42`) than Bifrost's keyed policies (`5.18`). DBOS's queue-wide and per-partition caps are enforced by polling. The default 1 s base interval limits a capped queue to roughly one cap's worth of workflows per second (`128` → `~120/s`) whatever the backlog. Bifrost's caps are enforced inside the claim statement, with no poll interval.
+## Where Bifrost has headroom (2026-12-08)
 
-## DBOS Transact vs. Bifrost: same-session runs (2026-12-07)
+Ranked by the size of the gap to the best competitor in the same cell, or to Bifrost's own best arm where Bifrost already leads.
+
+| # | Dimension | Cell | Bifrost | Best competitor | Gap | Suspected bottleneck |
+|---:|---|---|---:|---:|---:|---|
+| 1 | Strict in-flight limit, ordered | `strict4`, 20k | `Fifo` 397/s, `KeyedRelaxed` 318/s | TickerQ `strict4` 511/s; Restate `strict4` 460/s | −22% / −38% | With 4 in flight and no prefetch every job pays its own grant and completion round trip: `0.39` WAL syncs and `1.9 ms` (`Fifo`) / `2.7 ms` (`KeyedRelaxed`) of server time per job. The ordered head and key-turn locks serialise what little batching remains. |
+| 2 | Continuous loop stability | `hosted`, 20k and 2,048 | `Relaxed` 4,116–8,775/s ‡, `KeyedRelaxed` 2,261–4,885/s ‡ | — (own `default`: 7,244–8,867/s) | up to −50% in slow runs | `RunUntilCompletedAsync` runs bimodal while `DrainAsync` does not. At 64 jobs the hosted loop spends 4.6–5.8 commits per job against 0.27–0.58 for `DrainAsync`, so the idle poll and wake path does work the drain path skips. |
+| 3 | Keyed fairness tax | default, 20k | `KeyedRelaxed` 4,732/s | Warp prefetch (no key limits) 5,506/s | −14% (−39% against own `Relaxed`) | `0.377 ms` server time per job against `0.218` for `Relaxed`: key-turn advisory locks, and, in this session, the key-turn lock-order deadlock that [migration 25](#allocator-migration-25-ordered-key-turn-locks-2026-12-08) has since removed; re-measure before starting on this item. |
+| 4 | Ordered throughput | default, 20k | `Fifo` 4,806/s | Warp prefetch 5,506/s | −13% | A single ordered head per pool; `Fifo` cannot use the striped relaxed shards. |
+| 5 | Server CPU per job | default, 20k | `Relaxed` 0.218 ms | Warp prefetch 0.068 ms | 3.2× | The PL/pgSQL handoff functions (`handoff_relaxed_shard_batch` and the foreign-key and trigger work they fire) per job. |
+| 6 | Write volume | default, 20k | `Relaxed` 2,644 B/job | Restate 803 B/job; Warp 2,001 B/job | 3.3× / 1.3× | `intent`, `outcome` and `attempt_event` rows and their indexes per job, plus B-tree full-page images after each checkpoint. |
+| 7 | Start-up | `cold` vs `default`, 64 | `Relaxed` 870/s cold vs 2,319/s warm; first handler 48–61 ms cold vs 9–13 ms warm | Restate `default` 1,725/s (warm) | −50% cold | Opening connections, setting up shards and preparing statements inside the clock. |
+| 8 | Shallow backlog | default, 64 | `Fifo` 2,645/s, `Relaxed` 2,319/s | Restate `default` 1,725/s | Bifrost leads | No gap; listed because 64-job cells are dominated by fixed per-drain cost and are the noisiest cells in the suite. |
+| 9 | Per-job latency (p50/p99) | not measured | — | — | — | The suite times whole drains. It records time to first handler but no per-job latency distribution; a latency arm is needed before this dimension can be ranked. |
+| 10 | Durable workflow path | not measured | — | — | — | Every arm runs an empty job. Restate and DBOS are workflow engines, and no cell runs a multi-step Bifrost workflow (the generated Wolverine saga) against a multi-step Restate or DBOS workflow. |
+
+## Earlier sessions (Intel Core i9-13900K, before the fairness audit)
+
+The sections below are kept for the allocator history they record. They ran with unpinned workers, a different clock start per engine (Bifrost from a preloaded drain, TickerQ and Hangfire through their overdue-job fallbacks, Restate after deployment registration), and one run per cell for most engines, so their cross-engine ratios are superseded by the 2026-12-08 session above. Their raw data: [Bifrost](postgres-dispatch-bifrost.csv) · [Restate, Warp, TickerQ, Hangfire](postgres-dispatch-external.csv) · [DBOS and reruns](postgres-dispatch-dbos.csv) · [2026-12-07 runs](postgres-dispatch-2026-12-07-runs.csv).
+
+### DBOS Transact vs. Bifrost: same-session runs (2026-12-07)
 
 The tables above mix runs from two sessions. For a direct comparison, Bifrost `default` and DBOS ran back to back in the same fresh container, four times on the same host (`full1` suite plus `rep1`–`rep3`). DBOS also ran once alone in a fresh container (`dbos-only`). Medians and ranges:
 
@@ -120,7 +169,7 @@ Cost columns are 20,000-job medians.
 
 **Where Bifrost leads:** median throughput in every pairing at 2,048 and 20,000 jobs, commits per job (`60–145×` fewer), and the 64-job cells (single run: Bifrost `1,590–2,572/s`, DBOS `701–1,127/s`). With matched durable fairness caps at 20,000 jobs, Bifrost `KeyedRelaxed` (`9,333.9/s`) leads DBOS `keyed-poll10` (`4,734.6/s`) by `1.97×`, and Bifrost `Keyed` (`7,259.4/s`) leads by `1.53×`.
 
-### Run-to-run variance (2026-12-07)
+#### Run-to-run variance (2026-12-07)
 
 Single cells are noisy on this host, and several arms of both engines are bimodal. Every 2026-12-07 run used the harness at `c137654d`, where Bifrost's clock still starts with a cold connection pool (the current `cold` mode).
 
@@ -137,7 +186,7 @@ Npgsql auto-prepares the dispatcher's statements (`Max Auto Prepare=64`). With `
 
 The full six-engine rerun on 2026-12-07 also moved several original-session numbers well beyond noise at 20,000 jobs: Restate `default` `10,706.3/s` (published `6,693.4/s`), Warp `default` 4w `2,372.2/s` (`687.0/s`), Warp `default` 10w `6,151.8/s` (`2,554.7/s`), and TickerQ `strict4` `276.1/s` (`591.9/s`). Restate `keyed-rules` (`2,529.1/s`), Warp `prefetch` 10w (`10,980.4/s`), TickerQ `unpaced64` (`4,864.0/s`), and Hangfire `w32` (`414.4/s`) stayed within 10%. All rerun cells, including `full2` and `full3`, are in the [DBOS and same-session reruns raw CSV](postgres-dispatch-dbos.csv) (`run` column). The original-session tables above have not been re-baselined against these reruns.
 
-## Allocator Migration 22 WAL & throughput impact (20,000 jobs)
+### Allocator Migration 22 WAL & throughput impact (20,000 jobs)
 
 Migration 22 (`20261204000022_CompactDispatchWal`) implemented three targeted WAL optimizations while preserving full lease fencing, `attempt_event` provenance, `outcome` receipts, and `GetWorkHistoryAsync` fidelity:
 
@@ -155,7 +204,7 @@ Migration 22 (`20261204000022_CompactDispatchWal`) implemented three targeted WA
 | **`Keyed`** | 13.82 | **8.19** | **-40.8%** | 8.17 | **5.17** | 6,706.9 | **7,567.3** | **+12.8%** |
 
 
-## Allocator Migration 24: stable relaxed plans (2026-12-07)
+### Allocator Migration 24: stable relaxed plans (2026-12-07)
 
 Before migration 24, a 20,000-job `Relaxed` or `KeyedRelaxed` drain on a fresh database ran in one of two modes: about `0.25 ms` of PostgreSQL server time per job, or about `1.5 ms`. The slow mode came from one cached plan.
 
@@ -183,7 +232,7 @@ Each sequential row is a separate run at a different time, and host load changed
 
 **Remaining variance.** `KeyedRelaxed` drains of about `7,500/s` (four of 26 with migration 24 and four of 26 without it) were a separate defect, a key-turn lock deadlock between handoffs. Migration 23's 25 ms `lock_timeout` on the handoff's steal breaks that cycle; [allocator migration 25](#allocator-migration-25-ordered-key-turn-locks-2026-12-08) makes the cycle impossible on every path.
 
-## Allocator Migration 25: ordered key-turn locks (2026-12-08)
+### Allocator Migration 25: ordered key-turn locks (2026-12-08)
 
 **Cause.** Admission and retirement of a key turn (`workflow_key_turn`) hold the key's transaction-scoped advisory lock until commit. Each statement took its keys' locks in sorted order, but a transaction can retire keys in more than one statement: a relaxed handoff in its own grant and again in its steal, and a direct grant in its own stripes and again in the stripes it steals. Two such transactions could take two keys' locks in opposite orders, and PostgreSQL aborted one after `deadlock_timeout` (1 s). On 2026-12-07 the server log recorded 12 `deadlock detected` errors between `handoff_relaxed_shard_batch` calls in about 60 `KeyedRelaxed` drains. Migration 23 bounded the handoff's steal with a 25 ms `lock_timeout` that rolls the steal back; the other paths kept the full wait.
 
@@ -204,10 +253,13 @@ The deadlock did not occur in this session with either build, so these rows show
 
 ## Reproduce
 
-Run the systematized 6-engine benchmark suite on a Linux host with .NET 10, Go 1.26+ (for the DBOS arm; `--dbos-modes none` skips it), Python 3, Git, and Podman (or `--engine docker`):
+On a Linux host with at least 4 CPUs, Docker or Podman, .NET 10, Go 1.26+, Python 3 and Git:
 
 ```bash
-python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-results
+python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-results \
+  --engine docker --repeats 5 --store-cpus 0,1 --worker-cpus 2,3
 ```
+
+The 2026-12-08 session's files: [summary](postgres-dispatch-2026-12-08-summary.csv) · [every run](postgres-dispatch-2026-12-08-unified.csv) · [Bifrost](postgres-dispatch-2026-12-08-bifrost.csv) · [TickerQ and Hangfire](postgres-dispatch-2026-12-08-external.csv) · [Restate](postgres-dispatch-2026-12-08-restate.csv) · [DBOS](postgres-dispatch-2026-12-08-dbos.csv) · [host](postgres-dispatch-2026-12-08-host.json).
 
 [Benchmark harness source](../../../verification/benchmarks/postgres-dispatch/)

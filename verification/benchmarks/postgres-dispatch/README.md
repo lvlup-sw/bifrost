@@ -1,52 +1,68 @@
 # Durable Dispatch Comparison Suite
 
-Reproducible durable dispatch benchmark driver comparing Bifrost `PostgresWorkDispatcher` (allocator migration 25) against **Restate 1.8.1** (`docker.io/restatedev/restate:1.8.1` + `Restate.Sdk` 0.5.0), upstream **Warp** (`Warp.Comparison`), **TickerQ 10.3.0** (`TickerQ.EntityFrameworkCore`), **Hangfire 1.8.25** (`Hangfire.PostgreSql` 1.21.1), and **DBOS Transact** (official Go SDK `dbos-transact-golang` v1.10.0) under matched server container constraints (`--cpus=2 --memory=4g`, `fsync=on`, `DOTNET_PROCESSOR_COUNT=4` / `GOMAXPROCS=4`).
+Reproducible durable-dispatch benchmark that drains the same backlog through Bifrost `PostgresWorkDispatcher` and through **Restate 1.8.1**, **DBOS Transact 1.10.0**, upstream **Warp**, **TickerQ 10.3.0** and **Hangfire 1.8.25** (`Hangfire.PostgreSql` 1.21.1). Each job is an empty handler whose completion is durable. The suite measures how fast each engine turns a backlog into durable completions, and what it writes to do it.
+
+## The shared contract
+
+Every arm follows the same rules, so a difference in the numbers is a difference in the engine:
+
+- **Warm engine, same process.** The engine is started, connected and has drained a 200-job warm-up before the clock starts. The warm-up runs through the measured pool or host, never through a second one.
+- **One gate.** The backlog is written first in a state the engine cannot run, then made eligible by one committed transaction. The clock starts immediately before that commit:
+  - Bifrost `default`, `cold`, `strict4`, `window*`: the backlog is preloaded and the clock starts at `DrainAsync()`. `hosted` starts `RunUntilCompletedAsync` first and seeds the backlog in one transaction (with `ANALYZE` before commit) while the loop is idle.
+  - TickerQ: rows are parked with `ExecutionTime = NULL`, then made due in one `UPDATE`, then `ITickerQHostScheduler.RestartIfNeeded` wakes the scheduler. This is the batch-acquire path `AddBatchAsync` uses, not the one-row-at-a-time overdue fallback. `tickerq-live` instead enqueues through `AddBatchAsync` inside the clock.
+  - Hangfire: jobs are created in a `parked` queue, then moved to `default` in one `UPDATE hangfire.jobqueue`.
+  - DBOS: workflows are enqueued to a `parked` queue through the official client, then moved to the measured queue in one `UPDATE dbos.workflow_status`.
+  - Restate: invocations are submitted against a hold rule, and the clock starts when the rule is released.
+- **One stop.** The clock stops when the last completion is durable in the engine's store. The harness first waits on the in-process handler count, then polls the store every 5 ms only for the tail, so its own reads stay out of the measured window.
+- **One store setup.** PostgreSQL 16 runs with `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `shared_buffers=1GB`, `max_wal_size=4GB`, `checkpoint_timeout=30min` and `pg_stat_statements` (`track=top`). compare.py asserts every setting before a block runs. A `CHECKPOINT` runs before every cell so no cell pays for another cell's dirty pages. Restate runs with the replicated loglet and log-server WAL fsync on; compare.py checks this against `restate-server --dump-config` run with the exact environment of the measured containers.
+- **One fsync metric.** `wal_syncs_per_job` is `pg_stat_wal.wal_sync` per job for every PostgreSQL engine and `restate_rocksdb_wal_synced_total` per job for Restate. `commits_per_job` (`xact_commit`) stays for the PostgreSQL engines and is blank for Restate.
+- **Pinned, matched CPUs.** The store container runs on `--store-cpus` (default `0,1`, `--memory=4g`). Every worker, driver and SDK endpoint runs under `taskset` on `--worker-cpus` (default `2-5`), with `DOTNET_PROCESSOR_COUNT` and `GOMAXPROCS` set to that CPU count. Record the host with each session: compare.py writes `host.json` (lscpu, kernel, disk, runtimes, load average, CPU sets, seed, rounds).
+- **Repeats.** `--repeats N` runs N interleaved rounds. Each round shuffles the engine order (seeded, recorded in `host.json`) and gives every PostgreSQL engine block a fresh PostgreSQL container. `summary.csv` reports the median of each cell with its minimum, maximum and spread, and flags a cell whose runs split into two clusters. Use an odd number of rounds.
+
+## Arms
+
+Every engine has a vendor-default arm and arms matched to Bifrost's in-flight limits (4, 32, 128).
+
+| Engine | Arms | Notes |
+|---|---|---|
+| Bifrost | `default`, `hosted`, `cold`, `strict4`, `window32` (plus `window20`, `window64`, `asyncgrant` by name) × `Fifo`, `Relaxed`, `KeyedRelaxed` | `default` is `options: null`. `cold` creates a new data source and prepares nothing before the clock. `asyncgrant` weakens claim durability, so the default set leaves it out. |
+| Restate | `restate-default`, `restate-default-p4`, `restate-strict4`, `restate-w32`, `restate-w128`, `restate-keyed-rules`, `restate-go-default`, `restate-go-default-p4` | `-p4` sets `RESTATE_DEFAULT_NUM_PARTITIONS=4` (default 24), sized to the 2-CPU store. The .NET arms use `Restate.Sdk` 0.5.0, a community SDK. The `go-*` arms use the official Go SDK (`restatedev/sdk-go` v1.2.0, `RestateGoBench/`). The event span reads `sys_invocation.completed_at`. |
+| DBOS | `dbos-default`, `dbos-local-w4`, `dbos-local-w32`, `dbos-keyed-local`, `dbos-keyed-poll10` (`dbos-keyed` by name) | Official Go SDK, one executor per cell, pgx pool of 128 (`pool_max_conns`). DBOS has no official .NET SDK. |
+| TickerQ | `tickerq-default`, `tickerq-live`, `tickerq-strict4`, `tickerq-w32`, `tickerq-w128` | Matched arms change only `MaxConcurrency`. TickerQ's scheduler sleeps `MinPollingInterval` (default 1 s) before running due work; the default arms keep that vendor default. |
+| Hangfire | `hangfire-default`, `hangfire-strict4`, `hangfire-w32`, `hangfire-w128` | `QueuePollInterval` is 50 ms (default 15 s), because workers poll only while their queue is empty. The default arm keeps `WorkerCount` unset (`min(5 × processors, 20)`). |
+| Warp | `warp-dispatcher`, `warp-dispatcher-prefetch` × `w4`, `w10`, `default` (20 workers) | Upstream `Warp.Comparison`, same PostgreSQL container and `CHECKPOINT` per run. |
+
+### What the numbers do not cover
+
+- **Crash windows differ.** A PostgreSQL engine's completion is durable when its transaction commits. Restate redelivers an invocation whose completion the server has not acknowledged, so a crash can re-run a handler; the PostgreSQL engines can too, within their lease. No arm measures recovery.
+- **`DrainAsync` is a bounded drain.** Bifrost's `default` arms call `DrainAsync`, which runs until the pool is empty and returns. `hosted` measures the continuous `RunUntilCompletedAsync` loop that a service would run.
 
 ## Layout
 
-- `BifrostBench/`: Measures `PostgresWorkDispatcher` across all six dispatch policies (`Fifo`, `Exact`, `Relaxed`, `Keyed`, `KeyedExact`, `KeyedRelaxed`) under out-of-the-box `default` (`options: null`) and zero-prefetch `strict4` configurations.
-- `ExternalSchedulersBench/`: Stopper-isolated harness outside the library MSBuild tree that runs TickerQ and Hangfire in isolated child OS processes and drives Restate 1.8.1 over HTTP/2 (`restate-strict4`, `restate-w128`, `restate-default`, `restate-keyed-rules`, `restate-virtual-object`, and `restate-live-send`) in fresh 2-vCPU, 4 GiB containers.
-- `DbosBench/`: Go module that drains DBOS durable queues on the same PostgreSQL 16 container (fresh database per cell). DBOS has no official .NET SDK (the `Dbos.Transact` NuGet package is a third-party alpha port of the Java SDK), so this arm runs in a Go process with `GOMAXPROCS=4`; Go is the official SDK whose runtime is closest to .NET 10 (compiled, multi-core, garbage-collected). The worker talks to PostgreSQL directly over the pgx wire protocol, as the .NET arms do through Npgsql, so there is no extra network hop; the difference is the language runtime and client library, not the transport. Arms: `dbos-default` (queue with no options), `dbos-keyed` (8 partition keys, `WithGlobalConcurrency(128)` + `WithPartitionConcurrency(32)`, default 1 s polling), `dbos-keyed-poll10` (same caps, 10 ms base polling), and `dbos-keyed-local` (per-process `WithWorkerConcurrency(128)` + `WithPartitionWorkerConcurrency(32)`, 10 ms polling).
-- `compare.py`: Launches disposable 2-vCPU, 4 GiB PostgreSQL 16 and Restate 1.8.1 containers, verifies synchronous WAL durability settings, runs all engines serially, and writes `bifrost.csv`, `external.csv`, `restate.csv`, `dbos.csv`, `warp/*.json`, and `unified.csv`. The DBOS arm needs Go 1.26+ on `PATH` (`--go` overrides it; `--dbos-modes none` skips it).
+- `BifrostBench/`: the Bifrost arms. Set `BIFROST_BENCH_TRACE=1` to print the statements each timed drain ran, `BIFROST_BENCH_TRACE_INNER=1` to include statements inside PL/pgSQL functions, and `BIFROST_BENCH_WAL=1` to print the physical WAL of the drain by record type (`pg_walinspect`).
+- `ExternalSchedulersBench/`: TickerQ and Hangfire (one child process per cell: warm, park, gate and count in one process) and the Restate driver. `--restate-env <mode>` prints the server environment for a Restate mode.
+- `RestateGoBench/`: the official-Go-SDK Restate endpoint, driven by `ExternalSchedulersBench` through its control port.
+- `DbosBench/`: the DBOS arms (Go 1.26+).
+- `compare.py`: runs the session and writes `<engine>.r<round>.csv`, the merged `<engine>.csv`, `warp/*.json`, `unified.csv`, `summary.csv` and `host.json`.
 
 ## Run
 
+Linux host with Docker or Podman, .NET 10, Go 1.26+, Python 3 and Git, and at least 4 CPUs:
+
 ```bash
-python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-results
+python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-results \
+  --engine docker --repeats 5 --store-cpus 0,1 --worker-cpus 2,3
 ```
 
-To run a fast smoke pass at depth 64 without cloning Warp:
+A fast smoke pass at depth 64 without Warp:
 
 ```bash
 python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-smoke \
-  --depths 64 --skip-warp
+  --depths 64 --repeats 1 --skip-warp
 ```
 
-Each Bifrost, Restate, and DBOS cell runs `--repeats` times (default 5) and `summary.csv` reports the median drain with its range; at 64 jobs a single run is too noisy to read.
+Skip an engine with `--bifrost-modes none`, `--external-modes none`, `--restate-modes none`, `--dbos-modes none` or `--skip-warp`.
 
-Bifrost modes:
+To publish a session, copy `summary.csv`, `unified.csv` and `host.json` to `docs/architecture/benchmarks/` and refresh the benchmarks site with `scripts/benchmarks/postgres-dispatch-site-data.py <session dir>`.
 
-- `default`: the timed drain starts from a warm state, matching Restate, whose clock starts with its deployment registered and its HTTP/2 connections open. The harness reuses the warmed connection pool and calls `PostgresWorkDispatcher.WarmAsync()` before starting the clock.
-- `cold`: the earlier behaviour. A new `NpgsqlDataSource` is created and nothing is prepared before the clock starts, so the drain includes opening connections, setting up shards and preparing statements.
-- `strict4`, `window20`, `window64`: as before, with a warm pool.
-- `asyncgrant`: `default` with `AsynchronousGrantCommit = true`, so grant-only statements commit with `synchronous_commit = off`. It weakens claim durability (see the option's remarks), so `all` leaves it out; name it to run it.
-
-Set `BIFROST_BENCH_WAL=1` to print the WAL that the timed drain wrote, by record type, from `pg_walinspect`. This is the physical WAL. The `wal_b_per_job` column sums `pg_stat_statements.wal_bytes`, which counts a statement inside a function again when `pg_stat_statements.track = all`.
-
-`bifrost.csv` adds `first_handler_s` (time from the start of the drain to the first handler call) and `run`. Set `BIFROST_BENCH_TRACE=1` to print the statements each timed drain ran to stderr, or `BIFROST_BENCH_TRACE_INNER=1` as well to include the statements inside PL/pgSQL functions.
-
-To run only the Restate 1.8.1 suite:
-
-```bash
-python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/restate-only \
-  --bifrost-modes none --external-modes none --dbos-modes none --skip-warp
-```
-
-To run only the DBOS suite:
-
-```bash
-python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/dbos-only \
-  --bifrost-modes none --external-modes none --restate-modes none --skip-warp
-```
-
-Published results, Migration 22 WAL reductions, and cross-engine analysis live in [docs/architecture/benchmarks/postgres-dispatch-comparison.md](../../../docs/architecture/benchmarks/postgres-dispatch-comparison.md).
+Results and analysis: [docs/architecture/benchmarks/postgres-dispatch-comparison.md](../../../docs/architecture/benchmarks/postgres-dispatch-comparison.md).
