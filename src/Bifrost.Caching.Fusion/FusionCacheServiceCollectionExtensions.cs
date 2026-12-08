@@ -6,11 +6,13 @@
 
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Caching.StackExchangeRedis;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 using ZiggyCreatures.Caching.Fusion;
+using ZiggyCreatures.Caching.Fusion.Backplane.StackExchangeRedis;
 using ZiggyCreatures.Caching.Fusion.Locking.Distributed.Redis;
 
 namespace Bifrost.Caching.Fusion;
@@ -80,45 +82,52 @@ public static class FusionCacheServiceCollectionExtensions
             services.AddMemoryCache();
         }
 
-        SharedRedisConnection? cacheConnection = null;
+        // Each consumer resolves its connection from the container, never from a captured
+        // instance, so the container owns the connection and disposes it at shutdown even when
+        // nothing else resolves it.
+        object? cacheConnectionKey = null;
         if (options.HasRedisL2)
         {
-            cacheConnection = options.ConnectionMultiplexerFactory is { } factory
-                ? new SharedRedisConnection(factory, owned: false)
-                : SharedRedisConnection.FromConfiguration(
-                    SharedRedisConnection.BuildConfiguration(options.RedisConnectionString!, options, "cache"));
-            RegisterConnection(services, CacheConnectionKey, cacheConnection);
+            cacheConnectionKey = CacheConnectionKey;
+            services.AddKeyedSingleton(CacheConnectionKey, (_, _) =>
+                options.ConnectionMultiplexerFactory is { } factory
+                    ? new SharedRedisConnection(factory, owned: false)
+                    : SharedRedisConnection.FromConfiguration(
+                        SharedRedisConnection.BuildConfiguration(options.RedisConnectionString!, options, "cache")));
 
             services.AddStackExchangeRedisCache(redis =>
             {
-                redis.ConnectionMultiplexerFactory = cacheConnection.GetSharedAsync;
-
                 if (!string.IsNullOrWhiteSpace(options.RedisInstanceName))
                 {
                     redis.InstanceName = options.RedisInstanceName;
                 }
             });
+            services.AddOptions<RedisCacheOptions>().Configure<IServiceProvider>((redis, sp) =>
+                redis.ConnectionMultiplexerFactory = ResolveConnection(sp, CacheConnectionKey).GetSharedAsync);
         }
 
         if (options.EnableRedisBackplane
-            && (cacheConnection is not null || !string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString)))
+            && (cacheConnectionKey is not null || !string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString)))
         {
-            var backplaneConnection = cacheConnection;
+            var backplaneConnectionKey = cacheConnectionKey;
             if (!string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString))
             {
-                backplaneConnection = SharedRedisConnection.FromConfiguration(
-                    SharedRedisConnection.BuildConfiguration(options.BackplaneRedisConnectionString, options, "backplane"));
-                RegisterConnection(services, BackplaneConnectionKey, backplaneConnection);
+                backplaneConnectionKey = BackplaneConnectionKey;
+                services.AddKeyedSingleton(BackplaneConnectionKey, (_, _) =>
+                    SharedRedisConnection.FromConfiguration(
+                        SharedRedisConnection.BuildConfiguration(options.BackplaneRedisConnectionString, options, "backplane")));
             }
 
-            services.AddFusionCacheStackExchangeRedisBackplane(backplane =>
-                backplane.ConnectionMultiplexerFactory = backplaneConnection!.GetSharedAsync);
+            services.AddFusionCacheStackExchangeRedisBackplane(_ => { });
+            services.AddOptions<RedisBackplaneOptions>().Configure<IServiceProvider>((backplane, sp) =>
+                backplane.ConnectionMultiplexerFactory = ResolveConnection(sp, backplaneConnectionKey!).GetSharedAsync);
         }
 
         if (options.EnableDistributedLocker)
         {
-            services.AddFusionCacheRedisDistributedLocker(locker =>
-                locker.ConnectionMultiplexerFactory = cacheConnection!.GetSharedAsync);
+            services.AddFusionCacheRedisDistributedLocker(_ => { });
+            services.AddOptions<RedisDistributedLockerOptions>().Configure<IServiceProvider>((locker, sp) =>
+                locker.ConnectionMultiplexerFactory = ResolveConnection(sp, CacheConnectionKey).GetSharedAsync);
         }
 
         var builder = services.AddFusionCache();
@@ -177,7 +186,6 @@ public static class FusionCacheServiceCollectionExtensions
         return services;
     }
 
-    private static void RegisterConnection(IServiceCollection services, object key, SharedRedisConnection connection) =>
-        // A factory registration (not an instance one) so the container disposes the connection.
-        services.AddKeyedSingleton(key, (_, _) => connection);
+    private static SharedRedisConnection ResolveConnection(IServiceProvider services, object key) =>
+        services.GetRequiredKeyedService<SharedRedisConnection>(key);
 }

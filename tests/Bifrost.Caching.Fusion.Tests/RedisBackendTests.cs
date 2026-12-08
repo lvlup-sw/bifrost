@@ -95,6 +95,23 @@ public abstract class RedisBackendTests
     }
 
     [Test]
+    public async Task DisposingTheContainer_ClosesTheConnectionItOpened()
+    {
+        var service = NewService();
+        await using var admin = await ConnectAdminAsync();
+        var name = $"bifrost:{service}:cache";
+
+        // The test never resolves the connection itself: only the cache, backplane and locker do.
+        var node = BuildNode(service, options => options.EnableDistributedLocker = true);
+        await node.GetRequiredService<HybridCache>().SetAsync("owned", "value");
+        await Assert.That(await WaitUntilAsync(async () => await CountClientsAsync(admin, name) > 0)).IsTrue();
+
+        await node.DisposeAsync();
+
+        await Assert.That(await WaitUntilAsync(async () => await CountClientsAsync(admin, name) == 0)).IsTrue();
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task L2Entries_AreHashesWithTheRequestedTimeToLive(bool failSafe)
