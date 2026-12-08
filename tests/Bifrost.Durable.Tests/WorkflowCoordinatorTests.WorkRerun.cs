@@ -159,6 +159,48 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    public async Task StoppedRunningEffectFreeStepCanBeRerunOnceItsStopIsConfirmed()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = timeout.Token;
+        var runner = new SupervisorRunner { LoseResponse = false };
+        await using var fixture = await Fixture.StartAsync(
+            supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), terminalFirst: true, effects: true,
+            effectPlan: new FixtureRerunEffectPlan(), rerunAccess: new FixtureRerunAccess(), operatorParity: true);
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var launched = await supervisor.AdvanceAsync(claim, ct);
+        var job = ToWire((await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent).Job;
+        var stop = await fixture.WorkStop!.RequestStopAsync(
+            new(claim.Address.Tenant, "producer"), job, claim.WorkId, Guid.NewGuid(), "Stop the running step.", ct);
+        await Assert.That(stop.Audit!.Outcome).IsEqualTo(OutcomeKindV1.ReviewRequired);
+        await fixture.Coordinator.ResumeAsync(new(claim.Address, claim.WorkId, 1), cancellationToken: ct);
+        await Assert.That((await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingReview);
+
+        await using var scope = fixture.OpenEffectScope();
+        var reruns = scope.ServiceProvider.GetRequiredService<DurableWorkReruns>();
+        var principal = new RemoteJobPrincipal(claim.Address.Tenant, "operator");
+        var action = new WorkflowWorkRerun(claim.Address, claim.WorkId, Guid.NewGuid(), 1, "Run the stopped step again.");
+        await Assert.That((await reruns.IssueAsync(principal, action, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
+
+        await Assert.That(await supervisor.VerifyRetirementAuthorityAsync(launched.LaunchId!.Value, ct)).IsTrue();
+        await Assert.That(await supervisor.SweepRetiredAsync(1, ct)).IsEqualTo(1);
+        var issued = await reruns.IssueAsync(principal, action, ct);
+        await Assert.That(issued.Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
+        var child = issued.Receipt!;
+        await Assert.That(child.Lineage).IsEqualTo(new WorkflowWorkLineage(claim.WorkId, claim.WorkId));
+        await Assert.That((await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Phase).IsEqualTo(DispatchPhase.Completed);
+
+        var replacement = (await supervisor.ClaimAsync(child.Child, child.Allocation.WorkId, ct))!;
+        var relaunch = await supervisor.AdvanceAsync(replacement, ct);
+        runner.Succeed(relaunch.LaunchId!.Value, 27);
+        await Assert.That((await supervisor.AdvanceAsync(replacement, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await fixture.Coordinator.ResumeAsync(new(replacement.Address, replacement.WorkId, 1), cancellationToken: ct);
+        await Assert.That((await fixture.ReadVisitAsync(replacement.Address.InvocationId))!.Visit.Phase).IsEqualTo(DispatchPhase.Completed);
+    }
+
+    [Test]
     public async Task ReviewedExternalRerunRetainsCaseAndRejectsASecondSendWithoutFreshProof()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));

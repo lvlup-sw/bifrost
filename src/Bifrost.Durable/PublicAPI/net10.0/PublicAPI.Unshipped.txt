@@ -502,6 +502,7 @@ Bifrost.Durable.Workflow.DurableCoordinator.ResumeAsync(Bifrost.Execution.Contin
 Bifrost.Durable.Workflow.DurableCoordinator.ResumeChildAsync(Bifrost.Durable.Workflow.DurableChildOutcomeMessage! message, Wolverine.Envelope? incoming = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.Continuation.ContinuationDisposition>!
 Bifrost.Durable.Workflow.DurableCoordinator.RollbackWorkflowAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, Bifrost.Durable.Workflow.DurableRollbackRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.DurableRollbackResult!>!
 Bifrost.Durable.Workflow.DurableCoordinator.StartAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, System.Text.Json.JsonElement initialState, Bifrost.Execution.Continuation.WorkflowActivationInputs! inputs, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.Continuation.DispatchIntent?>!
+Bifrost.Durable.Workflow.DurableCoordinator.StartAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, System.Text.Json.JsonElement initialState, Bifrost.Execution.Continuation.WorkflowActivationInputs! inputs, Bifrost.Durable.Workflow.WorkflowWorkClass workClass, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.Continuation.DispatchIntent?>!
 Bifrost.Durable.Workflow.DurableCoordinator.StartAuthenticatedAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Execution.Continuation.WorkflowRunIdentity! run, System.Text.Json.JsonElement initialState, Bifrost.Execution.Continuation.WorkflowActivationInputs! inputs, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.Continuation.DispatchIntent?>!
 Bifrost.Durable.Workflow.DurableDependencyBinding
 Bifrost.Durable.Workflow.DurableDependencyQuota
@@ -722,6 +723,8 @@ Bifrost.Durable.Workflow.DurableWorkflowStartGrant.Generation.get -> long
 Bifrost.Durable.Workflow.DurableWorkflowStartGrant.Generation.init -> void
 Bifrost.Durable.Workflow.DurableWorkflowStartGrant.Scope.get -> string?
 Bifrost.Durable.Workflow.DurableWorkflowStartGrant.Scope.init -> void
+Bifrost.Durable.Workflow.DurableWorkflowStartGrant.WorkClass.get -> Bifrost.Durable.Workflow.WorkflowWorkClass?
+Bifrost.Durable.Workflow.DurableWorkflowStartGrant.WorkClass.init -> void
 Bifrost.Durable.Workflow.Effects.IWorkflowEffectEvidenceVerifier
 Bifrost.Durable.Workflow.Effects.IWorkflowEffectEvidenceVerifier.Accepts(Bifrost.Durable.Workflow.Effects.WorkflowEffectCase! effect, Bifrost.Durable.Workflow.Effects.WorkflowEffectObservation! observation) -> bool
 Bifrost.Durable.Workflow.Effects.IWorkflowPreAdmissionCloser
@@ -2190,6 +2193,8 @@ Bifrost.Durable.Workflow.WorkflowRunDocument.NextNode.get -> string?
 Bifrost.Durable.Workflow.WorkflowRunDocument.NextNode.init -> void
 Bifrost.Durable.Workflow.WorkflowRunDocument.ParentCallId.get -> System.Guid?
 Bifrost.Durable.Workflow.WorkflowRunDocument.ParentCallId.init -> void
+Bifrost.Durable.Workflow.WorkflowRunDocument.WorkClass.get -> Bifrost.Durable.Workflow.WorkflowWorkClass?
+Bifrost.Durable.Workflow.WorkflowRunDocument.WorkClass.init -> void
 Bifrost.Durable.Workflow.WorkflowRunDocument.ProducerOrigin.get -> Bifrost.Durable.Workflow.WorkflowProducerOrigin?
 Bifrost.Durable.Workflow.WorkflowRunDocument.ProducerOrigin.init -> void
 Bifrost.Durable.Workflow.WorkflowRunDocument.Revision.get -> long
@@ -2548,3 +2553,14 @@ static Bifrost.Durable.Workflow.WorkflowWorkSearchQuery.operator ==(Bifrost.Dura
 ~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.WorkerResultArtifact.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.WorkerResultArtifact>
 ~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.WorkerRetireCommand.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.WorkerRetireCommand>
 ~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.WorkerStopCommand.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.WorkerStopCommand>
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.Dispose() -> void
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.EnforcesLaunchAuthority.get -> bool
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.InProcessWorkerLauncher(Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlers! handlers, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory! scopes, System.TimeProvider? clock = null) -> void
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.LookupAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.StartAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest! request, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.StopAsync(System.Guid launchId, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.StopRetiredAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.VerifyAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest! request, Bifrost.Durable.Workflow.Supervisor.WorkerResultArtifact! artifact, System.Text.Json.JsonElement result, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerRegistration
+static Bifrost.Durable.Workflow.Supervisor.InProcessWorkerRegistration.AddBifrostInProcessWorker(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

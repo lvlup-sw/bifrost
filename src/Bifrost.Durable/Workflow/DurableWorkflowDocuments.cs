@@ -38,6 +38,10 @@ public sealed record WorkflowRunDocument(
     /// <summary>The exact parent call that created this child workflow, when present.</summary>
     public Guid? ParentCallId { get; init; }
 
+    /// <summary>The caller's work class granted at start, applied to every visit of this run and its child runs.</summary>
+    /// <remarks>Absent on runs started without a granted class; their visits keep the class of their route.</remarks>
+    public WorkflowWorkClass? WorkClass { get; init; }
+
     /// <summary>The final authorized disposition when the workflow has no next cursor.</summary>
     public EdgeKind? TerminalOutcome { get; init; }
 

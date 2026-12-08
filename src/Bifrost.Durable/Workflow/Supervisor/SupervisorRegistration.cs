@@ -18,9 +18,10 @@ public static class SupervisorRegistration
 {
     /// <summary>Enables supervision for an existing durable dispatcher and validates its adapters before listeners start.</summary>
     /// <remarks>
-    /// A supervisor host never also runs the worker role, because the supervisor holds launch authority that untrusted step
-    /// code must not reach. The smallest deployment is therefore two replica sets built from one image: a dispatcher with
-    /// supervision, and a worker.
+    /// By default a supervisor host never also runs the worker role, because the supervisor holds launch authority that
+    /// untrusted step code must not reach. The smallest isolated deployment is therefore two replica sets built from one image:
+    /// a dispatcher with supervision, and a worker. A host whose handlers are all trusted can opt in to running them in its own
+    /// process by calling <see cref="InProcessWorkerRegistration.AddBifrostInProcessWorker"/> first.
     /// </remarks>
     public static WolverineOptions UseBifrostWorkflowSupervisor(this WolverineOptions options)
     {
@@ -30,10 +31,12 @@ public static class SupervisorRegistration
             .Select(service => service.ImplementationInstance)
             .OfType<HostActivationCheck>()
             .ToArray();
+        bool inProcess = options.Services.Any(service => service.ServiceType == typeof(InProcessWorkerHosting));
         if (!roles.Any(role => role is { Role: ServiceRole.Dispatcher, RequiredMode: HostExecutionMode.Durable }) ||
-            roles.Any(role => role.Role == ServiceRole.Worker))
+            (!inProcess && roles.Any(role => role.Role == ServiceRole.Worker)))
         {
-            throw new InvalidOperationException("Isolated supervision requires a trusted durable dispatcher host without a worker role.");
+            throw new InvalidOperationException(
+                "Isolated supervision requires a trusted durable dispatcher host without a worker role, unless the host opts in with AddBifrostInProcessWorker.");
         }
 
         options.Services.TryAddScoped<DurableOutcomeWriter>();

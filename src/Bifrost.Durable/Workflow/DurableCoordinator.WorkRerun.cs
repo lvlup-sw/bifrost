@@ -234,7 +234,8 @@ public sealed partial class DurableCoordinator
             parent.Visit.Phase == DispatchPhase.Completed && request.ExternalEffect is null;
         bool awaitingReview = observed.CurrentOutcome.Outcome.Kind == AllocationOutcomeKind.ReviewRequired &&
             parent.Visit.Phase == DispatchPhase.AwaitingReview && (origin is null || request.ExternalEffect is not null);
-        if (!current || (!approved && !awaitingReview) || parent.Visit.CancellationRequested || effects is null || journal is null)
+        if (!current || (!approved && !awaitingReview) || (parent.Visit.CancellationRequested && !(awaitingReview && parent.StopDecisionId is not null)) ||
+            effects is null || journal is null)
         {
             return new(WorkflowWorkRerunStatus.Ineligible);
         }

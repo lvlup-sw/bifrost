@@ -689,7 +689,7 @@ public sealed partial class WorkflowCoordinatorTests
             Action<WolverineOptions>? configureHost = null, Action<StoreOptions>? configureDocuments = null, string? connectionString = null,
             string? coordinatorArtifact = null, WorkflowActivation? retained = null,
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null,
-            bool productionFastPath = false)
+            bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -799,13 +799,24 @@ public sealed partial class WorkflowCoordinatorTests
                     externalWork is null ? [] : [DurableExternalWorkBinding.Create(compiled.Digest,
                         new JobHandle<int, int>(new(compiled.Dispatcher.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema),
                         FixtureFairnessJson.Default.Int32, externalWork)]));
-                if (supervisedRunner is not null)
+                if (supervisedRunner is not null || inProcessWorker is not null)
                 {
-                    options.Services.AddSingleton<IIsolatedWorkerLauncher>(supervisedRunner);
-                    options.Services.AddSingleton<IWorkerArtifactVerifier>(supervisedRunner);
+                    if (inProcessWorker is not null)
+                    {
+                        var handle = new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema);
+                        options.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options)
+                            .Bind(handle, (_, input, attempt, ct) => inProcessWorker(input, attempt, ct));
+                        options.Services.AddBifrostInProcessWorker();
+                    }
+                    else
+                    {
+                        options.Services.AddSingleton<IIsolatedWorkerLauncher>(supervisedRunner!);
+                        options.Services.AddSingleton<IWorkerArtifactVerifier>(supervisedRunner!);
+                    }
+
                     if (effectPlan is null)
                     {
-                        options.Services.AddSingleton<IWorkerEffectReconciler>(supervisedRunner);
+                        options.Services.AddSingleton<IWorkerEffectReconciler>(supervisedRunner!);
                     }
                     else
                     {
@@ -820,9 +831,11 @@ public sealed partial class WorkflowCoordinatorTests
                         options.Services.AddScoped(supervisorOverride);
                     }
 
-                    options.UseBifrostDurableWorkflow(connection, schema + "doc", schema + "msg", schema + "queue",
-                        Check(RoleArtifacts.Requirements(compiled.Coordinator)),
-                        Check(RoleArtifacts.Requirements(compiled.Dispatcher)));
+                    HostActivationCheck[] hosted = inProcessWorker is null
+                        ? [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(compiled.Dispatcher))]
+                        : [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(compiled.Dispatcher)),
+                            Check(RoleArtifacts.Requirements(compiled.Worker))];
+                    options.UseBifrostDurableWorkflow(connection, schema + "doc", schema + "msg", schema + "queue", hosted);
                     if (polling is null)
                     {
                         options.UseBifrostWorkflowSupervisor();

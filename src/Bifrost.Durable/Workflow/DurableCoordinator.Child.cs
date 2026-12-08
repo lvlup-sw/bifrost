@@ -138,7 +138,8 @@ public sealed partial class DurableCoordinator
     {
         var link = parentExecution.Table.Nodes[node].Subworkflow!;
         var child = parent with { Scope = $"{ChildScopePrefix}{callId:N}", Generation = 1, Workflow = link.Workflow };
-        var execution = this.GetExecution(parentExecution.Activation, child, parentExecution.Inputs, recordedAt, parentExecution.IngressActor);
+        var execution = this.GetExecution(parentExecution.Activation, child, parentExecution.Inputs, recordedAt, parentExecution.IngressActor,
+            parentExecution.WorkClass);
         var input = parentExecution.Bindings.Invoke(link.Input, [cursor.State]).Clone();
         if (input.ValueKind == JsonValueKind.Undefined)
         {
@@ -161,6 +162,7 @@ public sealed partial class DurableCoordinator
         {
             IngressActor = execution.IngressActor,
             ParentCallId = callId,
+            WorkClass = execution.WorkClass,
             TerminalOutcome = entry.Cursor.Node is null ? EdgeKind.Success : null,
         };
         context.Documents.Insert(document);

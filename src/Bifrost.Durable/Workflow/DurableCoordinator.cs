@@ -64,6 +64,20 @@ public sealed partial class DurableCoordinator(
         CancellationToken cancellationToken = default)
         => this.StartAuthorizedAsync(run, initialState, inputs, null, cancellationToken);
 
+    /// <summary>Persists the first cursor of a workflow whose visits all carry the caller's work class.</summary>
+    /// <remarks>Within a tenant's turn, interactive runs are granted ahead of batch runs in pools that order by work class.</remarks>
+    public Task<DispatchIntent?> StartAsync(
+        WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs, WorkflowWorkClass workClass,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Enum.IsDefined(workClass))
+        {
+            throw new ArgumentOutOfRangeException(nameof(workClass));
+        }
+
+        return this.StartAuthorizedAsync(run, initialState, inputs, null, cancellationToken, workClass);
+    }
+
     /// <summary>Starts a workflow under the original principal authenticated by the ingress host.</summary>
     public Task<DispatchIntent?> StartAuthenticatedAsync(
         RemoteJobPrincipal principal, WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs,
@@ -99,7 +113,7 @@ public sealed partial class DurableCoordinator(
 
     private Task<DispatchIntent?> StartAuthorizedAsync(
         WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs, string? ingressActor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, WorkflowWorkClass? workClass = null)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(inputs);
@@ -122,7 +136,7 @@ public sealed partial class DurableCoordinator(
             id,
             () => transactions.ExecuteScopedAsync(
                 ExecutionTransaction.Request, id, null, new RecoveryScope(run.Tenant, run.Scope),
-                (context, ct) => this.StartCoreAsync(context, id, run, initialState, inputs, ingressActor, ct), cancellationToken));
+                (context, ct) => this.StartCoreAsync(context, id, run, initialState, inputs, ingressActor, ct, workClass: workClass), cancellationToken));
     }
 
     /// <summary>Advances the currently linked visit from its exact committed outcome.</summary>
@@ -148,7 +162,7 @@ public sealed partial class DurableCoordinator(
     private async Task<DispatchIntent?> StartCoreAsync(
         WorkflowTransactionContext context, Guid id, WorkflowRunIdentity requested, JsonElement initialState,
         WorkflowActivationInputs inputs, string? ingressActor, CancellationToken cancellationToken, WorkflowProducerOrigin? origin = null,
-        GenerationAdvanceResult? approvedGeneration = null)
+        GenerationAdvanceResult? approvedGeneration = null, WorkflowWorkClass? workClass = null)
     {
         var advance = approvedGeneration ?? await allocator.AdvanceGenerationAsync(context.Transaction, requested.Tenant, requested.Scope, requested.Generation,
             cancellationToken);
@@ -157,7 +171,8 @@ public sealed partial class DurableCoordinator(
         {
             if (existing.Run with { ActivationId = requested.ActivationId } != requested ||
                 (requested.ActivationId is not null && existing.Run.ActivationId != requested.ActivationId) ||
-                existing.InitialState != initialState.GetRawText() || existing.Inputs != inputs || existing.IngressActor != ingressActor)
+                existing.InitialState != initialState.GetRawText() || existing.Inputs != inputs || existing.IngressActor != ingressActor ||
+                existing.WorkClass != workClass)
             {
                 throw new WorkflowStartConflictException();
             }
@@ -181,7 +196,7 @@ public sealed partial class DurableCoordinator(
         }
 
         var run = requested with { ActivationId = activation.Manifest.Identity };
-        var execution = this.GetExecution(activation, run, inputs, ingressActor: ingressActor);
+        var execution = this.GetExecution(activation, run, inputs, ingressActor: ingressActor, workClass: workClass);
         var cursor = ResolveCursor(execution, execution.Table.Entry, initialState, ImmutableDictionary<string, int>.Empty);
         var entry = await this.EnterCursorAsync(context, execution, run, 1, cursor, null, null, inputs.CapturedAt, cancellationToken);
         var started = new WorkflowRunDocument(id, run, inputs, activation.Manifest.CanonicalJson, initialState.GetRawText(),
@@ -190,6 +205,7 @@ public sealed partial class DurableCoordinator(
         {
             IngressActor = ingressActor,
             ProducerOrigin = origin,
+            WorkClass = workClass,
             TerminalOutcome = entry.Cursor.Node is null ? EdgeKind.Success : null,
         };
         context.Documents.Insert(started);
@@ -455,10 +471,10 @@ public sealed partial class DurableCoordinator(
         context.BatchDispatch && routes.GetBatchLimits(pool) is not null;
 
     private async Task StoreIntentAsync(
-        WorkflowTransactionContext context, DispatchIntent intent, DateTimeOffset recordedAt, CancellationToken cancellationToken,
-        WorkflowForkArmAddress? arm = null)
+        WorkflowTransactionContext context, CoordinatorExecution execution, DispatchIntent intent, DateTimeOffset recordedAt,
+        CancellationToken cancellationToken, WorkflowForkArmAddress? arm = null)
     {
-        var visit = routes.CreateVisit(intent, arm);
+        var visit = routes.CreateVisit(intent, arm, workClass: execution.WorkClass);
         var route = visit.Route;
         var outcome = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
             route.Pending, route.Priority, route.Limits, cancellationToken, adoptExisting: false, sharePool: this.ServesBatch(context, route.Pool));
@@ -541,15 +557,15 @@ public sealed partial class DurableCoordinator(
     private CoordinatorExecution RestoreExecution(WorkflowRunDocument run, DateTimeOffset recordedAt)
     {
         var plan = DurableActivationExecutionCache.Restore(activations, run, recordedAt);
-        return new CoordinatorExecution(plan.Table, plan.Planner, plan.Bindings, plan.Activation, plan.Inputs, plan.IngressActor);
+        return new CoordinatorExecution(plan.Table, plan.Planner, plan.Bindings, plan.Activation, plan.Inputs, plan.IngressActor, run.WorkClass);
     }
 
     private CoordinatorExecution GetExecution(
         WorkflowActivation activation, WorkflowRunIdentity run, WorkflowActivationInputs inputs,
-        DateTimeOffset? recordedAt = null, string? ingressActor = null)
+        DateTimeOffset? recordedAt = null, string? ingressActor = null, WorkflowWorkClass? workClass = null)
     {
         var plan = DurableActivationExecutionCache.ResolveCurrent(activations, activation, run, inputs, recordedAt, ingressActor);
-        return new CoordinatorExecution(plan.Table, plan.Planner, plan.Bindings, plan.Activation, plan.Inputs, plan.IngressActor);
+        return new CoordinatorExecution(plan.Table, plan.Planner, plan.Bindings, plan.Activation, plan.Inputs, plan.IngressActor, workClass);
     }
 
     private static DispatchIntent? Prepare(
@@ -654,7 +670,8 @@ public sealed partial class DurableCoordinator(
         IContinuationBindings Bindings,
         WorkflowActivation Activation,
         WorkflowActivationInputs Inputs,
-        string? IngressActor);
+        string? IngressActor,
+        WorkflowWorkClass? WorkClass = null);
 
     private sealed record Cursor(string? Node, JsonElement State, ImmutableDictionary<string, int> Iterations, string? End = null);
 }

@@ -18,7 +18,12 @@ public interface IDurableWorkflowStartPolicy
 }
 
 /// <summary>Application-authorized lineage and recorded facts supplied to deterministic bindings.</summary>
-public sealed record DurableWorkflowStartGrant(JobStartAccess Access, JsonElement Facts = default, string? Scope = null, long Generation = 1);
+public sealed record DurableWorkflowStartGrant(JobStartAccess Access, JsonElement Facts = default, string? Scope = null, long Generation = 1)
+{
+    /// <summary>The caller's work class, carried by every visit of the run and its child runs.</summary>
+    /// <remarks>Leave it unset to keep each route's configured class.</remarks>
+    public WorkflowWorkClass? WorkClass { get; init; }
+}
 
 /// <summary>Retains the original delivery address across graph, policy and generation changes.</summary>
 public sealed record WorkflowDeliveryDocument(Guid Id, WorkflowRunIdentity Run, string DeliveryKey, string StateSchema, string Service);
@@ -57,7 +62,8 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
             return new WorkflowStartResult.Rejected(grant.Access == JobStartAccess.Forbidden ? JobStartFailure.Forbidden : JobStartFailure.NotFound);
         }
 
-        if (grant.Generation < 1 || grant.Facts.ValueKind == JsonValueKind.Undefined || grant.Scope is { Length: 0 })
+        if (grant.Generation < 1 || grant.Facts.ValueKind == JsonValueKind.Undefined || grant.Scope is { Length: 0 } ||
+            (grant.WorkClass is { } workClass && !Enum.IsDefined(workClass)))
         {
             return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
         }
@@ -109,7 +115,8 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
             return (new WorkflowStartResult.Rejected(failure), CallerTransactionCommit.None);
         }
 
-        if (grant.Generation < 1 || grant.Facts.ValueKind == JsonValueKind.Undefined || grant.Scope is { Length: 0 })
+        if (grant.Generation < 1 || grant.Facts.ValueKind == JsonValueKind.Undefined || grant.Scope is { Length: 0 } ||
+            (grant.WorkClass is { } workClass && !Enum.IsDefined(workClass)))
         {
             return (new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest), CallerTransactionCommit.None);
         }
@@ -246,7 +253,7 @@ public sealed partial class DurableCoordinator
         var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token))!);
         var facts = grant.Facts;
         var first = await this.StartCoreAsync(context, id, run, state, WorkflowActivationInputs.Capture(now, facts),
-            principal.ActorId, token, origin, generation);
+            principal.ActorId, token, origin, generation, grant.WorkClass);
         context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service));
         return new WorkflowStartResult.Accepted(Receipt(run, job.Service, first?.InvocationId), false);
     }
