@@ -37,14 +37,13 @@ function leader(depth: typeof small | typeof large) {
 }
 const smallLeader = leader(small);
 const largeLeader = leader(large);
-const fewestCommits = Math.min(
-  ...replay.shootoutArms.map((arm) => arm.depths[large].commitsPerJob ?? Number.POSITIVE_INFINITY),
-);
+const syncsPerJob = (arm: ShootoutArm) => arm.depths[large].walSyncsPerJob ?? null;
+const fewestSyncs = Math.min(...replay.shootoutArms.map((arm) => syncsPerJob(arm) ?? Number.POSITIVE_INFINITY));
 
 const jobs = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' });
 const show = (value: number | null) => (value === null ? '—' : jobs.format(value));
-const commits = (value: number | null) =>
-  value === null ? '—' : value < 1 ? value.toFixed(value < 0.1 ? 4 : 3) : value.toFixed(1);
+const syncs = (value: number | null) =>
+  value === null ? '—' : value < 1 ? value.toFixed(value < 0.1 ? 4 : 3) : value.toFixed(2);
 ---
 
 <section id="all-results" class="panel results-panel" aria-labelledby="all-results-title">
@@ -66,7 +65,7 @@ const commits = (value: number | null) =>
           <th scope="col">Configuration</th>
           <th scope="col" class="num">Jobs/s at {jobs.format(Number(small))}</th>
           <th scope="col" class="num">Jobs/s at {jobs.format(Number(large))}</th>
-          <th scope="col" class="num">Commits per job</th>
+          <th scope="col" class="num">WAL syncs per job</th>
         </tr>
       </thead>
       {
@@ -82,8 +81,8 @@ const commits = (value: number | null) =>
                 <td title={arm.mode}>{configuration(arm)}</td>
                 <td class:list={['num', arm === smallLeader && 'best']}>{show(drain(arm, small))}</td>
                 <td class:list={['num', arm === largeLeader && 'best']}>{show(drain(arm, large))}</td>
-                <td class:list={['num', arm.depths[large].commitsPerJob === fewestCommits && 'best']}>
-                  {commits(arm.depths[large].commitsPerJob)}
+                <td class:list={['num', syncsPerJob(arm) === fewestSyncs && 'best']}>
+                  {syncs(syncsPerJob(arm))}
                 </td>
               </tr>
             ))}
@@ -92,7 +91,7 @@ const commits = (value: number | null) =>
       }
     </table>
   </div>
-  <p class="results-note">Bold marks the best value in each column. Commits per job are at {jobs.format(Number(large))} jobs.</p>
+  <p class="results-note">Bold marks the best value in each column. Each value is the median of {replay.environment.repeats ?? 1} interleaved rounds. WAL syncs per job are at {jobs.format(Number(large))} jobs: PostgreSQL WAL flushes, or RocksDB WAL syncs for Restate.</p>
 </section>
 
 <style>

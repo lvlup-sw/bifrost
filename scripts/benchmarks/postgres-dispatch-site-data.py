@@ -153,7 +153,15 @@ def main() -> None:
         for rid in REFERENCE_LINES
         if rid in arms and arms[rid]["depths"]["20000"]["drainPerSec"] is not None
     ]
-    args.data.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    # Keep flat array entries and each depth's metrics on one line, as the file was written by hand.
+    text = re.sub(
+        r'^(\s*)((?:"(?:64|2048|20000)": )?)\{\n([^{}\[\]]*?)\n\s*\}',
+        lambda m: m.group(1) + m.group(2) + "{ " + re.sub(r",\n\s+", ", ", m.group(3).strip()) + " }",
+        text,
+        flags=re.M,
+    )
+    args.data.write_text(text + "\n", encoding="utf-8")
     print(f"wrote {len(arms)} arms to {args.data}")
 
 

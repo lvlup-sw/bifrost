@@ -50,8 +50,8 @@ const methodologyUrl =
       <div>
         <h2 id="method-title">How we measured</h2>
         <p class="panel-subtitle">
-          Each engine's store ran in the same container limits with full durability. Each configuration's workload is in the full
-          methodology.
+          Each engine's store ran on the same pinned CPUs with full durability, warm, and drained a backlog that one commit made
+          eligible. Each configuration's workload is in the full methodology.
         </p>
       </div>
     </div>
@@ -63,13 +63,15 @@ const methodologyUrl =
       <dt>Database</dt>
       <dd>{env.postgresVersion}, <code>{env.durabilityFlags}</code></dd>
       <dt>Restate</dt>
-      <dd>{env.restateVersion.split(' (')[0]}, with its own Raft log and RocksDB, fsync on</dd>
+      <dd>{env.restateVersion.split(' (')[0]}, with its replicated loglet and RocksDB, log-server WAL fsync on</dd>
       <dt>DBOS</dt>
       <dd>{env.dbosVersion}, on the same PostgreSQL container</dd>
       <dt>Runtime</dt>
       <dd>{env.runtime}</dd>
       <dt>Transport</dt>
-      <dd>Bifrost workers call PostgreSQL in-process. Restate dispatches each job over loopback HTTP/2. DBOS has no official .NET SDK, so its worker is a Go process that calls PostgreSQL directly.</dd>
+      <dd>Bifrost workers call PostgreSQL in-process. Restate dispatches each job over loopback HTTP/2, to the community .NET SDK and to the official Go SDK. DBOS has no official .NET SDK, so its worker is a Go process that calls PostgreSQL directly.</dd>
+      <dt>Session</dt>
+      <dd>{env.session ?? 'unrecorded'}, median of {env.repeats ?? 1} interleaved rounds, a fresh store per engine per round</dd>
       <dt>Reproduce</dt>
       <dd><code>{env.reproduceCommand}</code></dd>
     </dl>

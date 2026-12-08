@@ -15,6 +15,10 @@ internal static class Program
 {
     private const string HarnessTag = "comparison-harness";
     private const string CommentPrefix = "/* " + HarnessTag + " */ ";
+    /// <summary>
+    /// Jobs the hosted arm's continuous loop drains through the measured pool before the backlog commits in one
+    /// transaction, the same eligibility gate the TickerQ, Hangfire and DBOS arms use.
+    /// </summary>
     private const int HostedWarmupJobs = 200;
     private static int databaseSequence;
 
@@ -145,9 +149,6 @@ internal static class Program
                 long completed;
                 if (hosted)
                 {
-                    // Hosted: the continuous loop drains a warm-up through this same pool, then sits idle until the
-                    // backlog commits in one transaction, the same eligibility gate the TickerQ, Hangfire and DBOS
-                    // arms use.
                     using var runCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
                     Task<long> runTask = dispatcher.RunUntilCompletedAsync(HostedWarmupJobs + jobs, runCts.Token);
                     int capacity = HostedWarmupJobs + jobs + 16;
@@ -451,6 +452,11 @@ internal static class Program
         }
     }
 
+    /// <summary>
+    /// Seeds <paramref name="count"/> jobs in one transaction. With <paramref name="onCommit"/> set, the transaction runs
+    /// ANALYZE before it commits, so the hosted loop plans against statistics that include the rows it inserted, as the
+    /// other engines analyze with their parked backlog in place.
+    /// </summary>
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]
     private static async Task SeedPoolAsync(
         string harnessConn,
@@ -525,8 +531,6 @@ internal static class Program
 
         if (onCommit is not null)
         {
-            // The other engines analyze with their parked backlog in place; ANALYZE inside this transaction sees the
-            // rows it inserted, so the hosted loop plans against the same statistics.
             await using (var analyze = new NpgsqlCommand(
                 CommentPrefix + "ANALYZE bifrost_allocation.intent, bifrost_allocation.workflow_pending",
                 conn,
