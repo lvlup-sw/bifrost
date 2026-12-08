@@ -25,7 +25,27 @@ public sealed class QuartzWakeOptions(string service, string connectionString)
     public string Service { get; } = service;
 
     /// <summary>Gets the PostgreSQL connection used by Quartz.</summary>
+    /// <remarks>
+    /// With <see cref="ConfigureDataSource"/>, leave out the credential the callback supplies. With
+    /// <see cref="DataSourceFactory"/>, the factory's data source supplies every connection.
+    /// </remarks>
     public string ConnectionString { get; } = connectionString;
+
+    /// <summary>Gets a callback that configures the data source Bifrost builds from <see cref="ConnectionString"/>.</summary>
+    /// <remarks>
+    /// This follows Npgsql's <c>AddNpgsqlDataSource(connectionString, dataSourceBuilderAction)</c>. Use it when the connection
+    /// string cannot hold the credential, such as a Microsoft Entra or managed-identity token refreshed with
+    /// <c>UsePeriodicPasswordProvider</c>. Quartz and the recovery fence then open every connection from that data source,
+    /// and the host disposes it. Set at most one of this and <see cref="DataSourceFactory"/>.
+    /// </remarks>
+    public Action<IServiceProvider, NpgsqlDataSourceBuilder>? ConfigureDataSource { get; init; }
+
+    /// <summary>Gets a factory that returns a data source built elsewhere, such as one registered by Aspire.</summary>
+    /// <remarks>
+    /// The factory runs once, when the scheduler first needs a connection. Bifrost does not dispose its result.
+    /// Set at most one of this and <see cref="ConfigureDataSource"/>.
+    /// </remarks>
+    public Func<IServiceProvider, NpgsqlDataSource>? DataSourceFactory { get; init; }
 
     /// <summary>Gets the real-time wake interval.</summary>
     public TimeSpan WakeInterval { get; init; } = TimeSpan.FromSeconds(1);
@@ -48,6 +68,8 @@ public sealed class QuartzWakeOptions(string service, string connectionString)
     /// <summary>Gets whether the persistent store is enrolled in the PostgreSQL recovery epoch fence.</summary>
     public bool UseRecoveryFence { get; init; }
 
+    internal bool UsesDataSource => this.ConfigureDataSource is not null || this.DataSourceFactory is not null;
+
     internal string SchedulerName =>
         "bifrost-schedule-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(this.Service)));
 }
@@ -65,6 +87,11 @@ public static class QuartzWakeRegistration
         ArgumentOutOfRangeException.ThrowIfLessThan(options.WakeInterval, TimeSpan.FromMilliseconds(10));
         ArgumentOutOfRangeException.ThrowIfLessThan(options.IdleWaitTime, TimeSpan.FromSeconds(1));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.WakeLimit);
+        if (options.ConfigureDataSource is not null && options.DataSourceFactory is not null)
+        {
+            throw new ArgumentException("Set either ConfigureDataSource or DataSourceFactory, not both.", nameof(options));
+        }
+
         if (!ValidPrefix(options.TablePrefix))
         {
             throw new ArgumentException("Use qrtz_ or a lowercase PostgreSQL schema followed by .qrtz_.", nameof(options));
@@ -99,6 +126,12 @@ public static class QuartzWakeRegistration
             builder.UsePersistentStore(store =>
             {
                 store.UsePostgres(NpgsqlFactory.Instance, options.ConnectionString);
+                if (options.UsesDataSource)
+                {
+                    store.UseConnectionProvider(provider => new QuartzDataSourceProvider(
+                        provider.GetRequiredService<QuartzWakeDataSource>().Value, options.ConnectionString));
+                }
+
                 store.UseClustering(cluster =>
                 {
                     cluster.CheckinInterval = TimeSpan.FromSeconds(8);
@@ -116,6 +149,11 @@ public static class QuartzWakeRegistration
         });
 
         services.AddSingleton(options);
+        if (options.UsesDataSource)
+        {
+            services.AddSingleton(provider => QuartzWakeDataSource.Create(options, provider));
+        }
+
         services.AddSingleton(provider => new WorkflowQuartzClock(new WorkflowScheduleRunner(
             provider.GetRequiredService<IWorkflowScheduleJournal>(),
             options.CalendarClock ?? provider.GetService<TimeProvider>())));
@@ -153,7 +191,7 @@ public static class QuartzWakeRegistration
 
     private sealed class WorkflowQuartzPollRegistration(
         ISchedulerFactory factory, QuartzWakeOptions options, IWorkflowScheduleJournal journal,
-        RecoveryRuntimeSession? recovery = null) : IHostedLifecycleService
+        RecoveryRuntimeSession? recovery = null, QuartzWakeDataSource? dataSource = null) : IHostedLifecycleService
     {
         public async Task StartingAsync(CancellationToken cancellationToken)
         {
@@ -174,7 +212,7 @@ public static class QuartzWakeRegistration
 
             if (recovery is not null)
             {
-                await PostgresQuartzRecoveryFence.VerifyAsync(options, recovery, cancellationToken);
+                await PostgresQuartzRecoveryFence.VerifyAsync(options, recovery, dataSource?.Value, cancellationToken);
             }
         }
 
