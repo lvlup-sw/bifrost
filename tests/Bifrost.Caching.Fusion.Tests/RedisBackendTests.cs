@@ -265,7 +265,7 @@ public abstract class RedisBackendTests
         RedisKey? found = null;
         await WaitUntilAsync(async () =>
         {
-            await foreach (var key in admin.GetServers()[0].KeysAsync(pattern: pattern).ConfigureAwait(false))
+            await foreach (var key in admin.GetServers()[0].KeysAsync(pattern: pattern))
             {
                 found = key;
                 return true;
