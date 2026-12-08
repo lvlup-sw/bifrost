@@ -324,12 +324,11 @@ public static class DurableWorkflowRegistration
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         ArgumentNullException.ThrowIfNull(configureDataSource);
-        _ = new NpgsqlConnectionStringBuilder(connectionString); // Fail at registration, as the connection-string overload does.
+        var normalizedConnectionString = ApplyDefaultDataSourceSettings(connectionString).ConnectionString;
         return options.UseBifrostWorkflowPostgresql(
             services =>
             {
-                var builder = new NpgsqlDataSourceBuilder(connectionString);
-                ApplyDefaultDataSourceSettings(builder.ConnectionStringBuilder);
+                var builder = new NpgsqlDataSourceBuilder(normalizedConnectionString);
                 configureDataSource(services, builder);
                 return builder.Build();
             },
