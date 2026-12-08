@@ -15,6 +15,10 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.21.3]
+
+This release replaces 0.21.0 through 0.21.2, which were not published. The wire format matches 0.21.0. Consumers on 0.19.1 upgrade directly to 0.21.3.
+
 ## [0.21.2]
 
 This release replaces 0.21.0 and 0.21.1, which were not published. The wire format matches 0.21.0. Consumers on 0.19.1 upgrade directly to 0.21.2.

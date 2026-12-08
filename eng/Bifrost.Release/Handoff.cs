@@ -11,7 +11,7 @@ internal static partial class Program
 {
     private const string ManifestFile = "bifrost-release-manifest.json";
     private const string PackagesFile = "bifrost-packages.json";
-    private const string Pipeline = "bifrost-release";
+    private const string Pipeline = "strategos-release";
 
     private static string Uuid(string value)
     {

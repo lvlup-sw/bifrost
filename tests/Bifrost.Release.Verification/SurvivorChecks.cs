@@ -101,7 +101,7 @@ internal static class SurvivorChecks
         {
             var result = new JsonObject
             {
-                ["buildkite"] = new JsonObject { ["build_id"] = Id(8), ["build_number"] = 1, ["handoff_job_id"] = Id(2), ["organization"] = "lvlup-sw", ["pack_job_id"] = Id(1), ["pipeline_id"] = Id(9), ["pipeline_slug"] = "bifrost-release" },
+                ["buildkite"] = new JsonObject { ["build_id"] = Id(8), ["build_number"] = 1, ["handoff_job_id"] = Id(2), ["organization"] = "lvlup-sw", ["pack_job_id"] = Id(1), ["pipeline_id"] = Id(9), ["pipeline_slug"] = "strategos-release" },
                 ["certification"] = new JsonArray(new JsonObject { ["job_id"] = Id(3), ["suite"] = "unit" }),
                 ["commit"] = Commit,
                 ["packages"] = Packages.DeepClone(),
@@ -194,7 +194,7 @@ internal static class SurvivorChecks
                         ["branch"] = tag,
                         ["source"] = "webhook",
                         ["state"] = "passed",
-                        ["pipeline"] = new JsonObject { ["id"] = Id(9), ["slug"] = "bifrost-release" },
+                        ["pipeline"] = new JsonObject { ["id"] = Id(9), ["slug"] = "strategos-release" },
                         ["jobs"] = new JsonArray(jobs)
                     });
                 }
