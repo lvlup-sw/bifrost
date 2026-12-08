@@ -221,6 +221,10 @@ dotnet build bifrost.slnx
 dotnet test --solution bifrost.slnx
 ```
 
+### Adding a dependency
+
+Every dependency must use a license listed in `eng/licenses/policy.json`. `python3 scripts/check-licenses.py nuget` and `npm` check this after a restore. If a package starts redistributing a third-party file inside its nupkg (an analyzer dependency, a `PackAsTool` closure, a web asset), add the component to `eng/licenses/bundled.json` with its license text under `eng/licenses/texts/`, then run `python3 scripts/check-licenses.py notices --write`. The packed-archive check fails until it is listed. The Apache-2.0 packages may not depend on a BSL package.
+
 ## Documentation Contributions
 
 We welcome documentation improvements! The docs site is built with Astro + Starlight (`@astrojs/starlight`).

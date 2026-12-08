@@ -99,9 +99,11 @@ Bifrost claims and completes up to 128 jobs per SQL handoff. [Methodology, Warp 
 Application teams never face runtime license keys or execution gates:
 
 - **[Apache-2.0](LICENSE-APACHE):** the wire contracts, `LevelUp.Bifrost.Client`, and `LevelUp.Bifrost.Aspire`.
-- **[BSL 1.1](LICENSE):** the core runtime and the Inspector, free in production inside your own applications at any scale, converting to Apache-2.0 four years after each release. A commercial license is needed only to redistribute Bifrost as a framework or offer it as a hosted service.
+- **[BSL 1.1](LICENSE):** every other `LevelUp.Bifrost` package, including the core runtime and the Inspector, free in production inside your own applications at any scale, converting to Apache-2.0 four years after each release. A commercial license is needed only to redistribute Bifrost as a framework or offer it as a hosted service.
 
-See [TRADEMARKS.md](TRADEMARKS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Third-party components:** the few that packages redistribute keep their own licenses, listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). New dependencies must pass `scripts/check-licenses.py`.
+
+See [NOTICE](NOTICE), [TRADEMARKS.md](TRADEMARKS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Build and contribute
 

@@ -134,6 +134,10 @@ steps:
       - ".buildkite/pipeline.yml"
       - ".github/workflows/ci.yml"
       - ".github/workflows/durable-source.yml"
+      - "LICENSE"
+      - "LICENSE-APACHE"
+      - "NOTICE"
+      - "THIRD-PARTY-NOTICES.txt"
 
   - label: "Repository conventions"
     key: conventions
@@ -216,6 +220,7 @@ steps:
       - bash scripts/check-agag-hygiene.sh
       - bash scripts/check-catch-discipline.sh
       - bash scripts/check-prose.sh
+      - python3 scripts/check-licenses.py npm
     agents: { queue: pr-small }
     timeout_in_minutes: 5
     cancel_on_build_failing: true
@@ -224,6 +229,13 @@ steps:
       - "tests/**"
       - "docs/**"
       - "scripts/check-*.sh"
+      - "scripts/check-licenses.py"
+      - "eng/licenses/**"
+      - "**/package-lock.json"
+      - "contracts/LICENSE"
+      - "contracts/NOTICE"
+      - "LICENSE-APACHE"
+      - "NOTICE"
 
   - label: "Contracts codegen and tests"
     key: contracts

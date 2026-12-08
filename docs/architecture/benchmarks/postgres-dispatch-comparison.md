@@ -46,7 +46,7 @@ Rates below measure `jobs / drain_seconds` from worker unpark/start until every 
 
 At 20,000 jobs under `default` (`options: null`), **Bifrost `Relaxed` (`14,086.5/s`) leads Restate `default` (`6,693.4/s`) by `2.10×`, Warp `prefetch` 4w (`5,060.3/s`) by `2.78×`, TickerQ 4w (`591.9/s`) by `23.8×`, and Hangfire 32w (`423.6/s`) by `33.3×`**. Under 8-key fairness caps (`128` pool / `32` per-key), **Bifrost `KeyedRelaxed` (`13,038.2/s`) leads Restate `keyed-rules` (`2,452.7/s`) by `5.32×`**.
 
-The 64- and 2,048-job cells above start Bifrost's clock with a cold connection pool. [Warm start and drain tail](postgres-dispatch-startup.md) reruns those depths with both engines starting warm, 5 runs per cell.
+The 64- and 2,048-job cells above start Bifrost's clock with a cold connection pool. [Warm start and drain tail](postgres-dispatch-startup.md) reruns those depths with both engines starting warm, 5 runs per cell. [Smaller writes per job](postgres-dispatch-write-volume.md) follows it with allocator migration 23.
 
 † DBOS rows: median of five runs at 2,048 and 20,000 jobs, one run at 64 (2026-12-07). The ratio columns divide by the original-session Restate and TickerQ rows.
 
@@ -133,7 +133,7 @@ Bifrost `Relaxed` at 20,000 jobs measured `14,339`, `3,277`, `12,861`, `3,898`, 
 | default (`plan_cache_mode = auto`) | 10,921 · 3,205 · 11,143 · 11,540 · 3,335 · 3,379 |
 | `plan_cache_mode = force_custom_plan` | 8,404 · 7,914 · 8,843 · 8,466 · 8,150 · 7,352 |
 
-Npgsql auto-prepares the dispatcher's statements (`Max Auto Prepare=64`). With `auto`, PostgreSQL can switch a prepared statement to a generic plan after five executions, and some drains get a plan about 3× slower. Forcing custom plans removes the slow mode but plans every call, so it settles near `8,300/s` instead of the `~11,000–14,000/s` fast mode. Which statement flips has not been isolated. DBOS `default` at 20,000 jobs measured `2,434`, `2,409`, `2,595`, `6,377`, `6,392`, `2,421`, and `4,503/s`. That arm commits once per job, so it is the most exposed to fsync latency. `pg_test_fsync` on the PostgreSQL data volume measured `~0.73 ms` per sync early in the session and `2–5 ms` by its end; `full3` ran during that slowdown. Read the medians, not single cells.
+Npgsql auto-prepares the dispatcher's statements (`Max Auto Prepare=64`). With `auto`, PostgreSQL can switch a prepared statement to a generic plan after five executions, and some drains get a plan about 3× slower. Forcing custom plans removes the slow mode but plans every call, so it settles near `8,300/s` instead of the `~11,000–14,000/s` fast mode. The plan that flips is the `attempt_event_outcome` foreign-key check that each completion runs inside `handoff_relaxed_shard_batch`. PostgreSQL caches that plan whether or not the client prepares, and [allocator migration 23](#allocator-migration-23-stable-relaxed-plans-2026-12-07) fixes it. DBOS `default` at 20,000 jobs measured `2,434`, `2,409`, `2,595`, `6,377`, `6,392`, `2,421`, and `4,503/s`. That arm commits once per job, so it is the most exposed to fsync latency. `pg_test_fsync` on the PostgreSQL data volume measured `~0.73 ms` per sync early in the session and `2–5 ms` by its end; `full3` ran during that slowdown. Read the medians, not single cells.
 
 The full six-engine rerun on 2026-12-07 also moved several original-session numbers well beyond noise at 20,000 jobs: Restate `default` `10,706.3/s` (published `6,693.4/s`), Warp `default` 4w `2,372.2/s` (`687.0/s`), Warp `default` 10w `6,151.8/s` (`2,554.7/s`), and TickerQ `strict4` `276.1/s` (`591.9/s`). Restate `keyed-rules` (`2,529.1/s`), Warp `prefetch` 10w (`10,980.4/s`), TickerQ `unpaced64` (`4,864.0/s`), and Hangfire `w32` (`414.4/s`) stayed within 10%. All rerun cells, including `full2` and `full3`, are in the [DBOS and same-session reruns raw CSV](postgres-dispatch-dbos.csv) (`run` column). The original-session tables above have not been re-baselined against these reruns.
 
@@ -153,6 +153,35 @@ Migration 22 (`20261204000022_CompactDispatchWal`) implemented three targeted WA
 | **`KeyedExact`** | 13.94 | **8.22** | **-41.0%** | 8.17 | **5.17** | 6,167.8 | **8,839.6** | **+43.3%** |
 | **`Fifo`** | 14.16 | **8.37** | **-40.9%** | 7.15 | **4.15** | 7,780.2 | **7,736.9** | -0.6% |
 | **`Keyed`** | 13.82 | **8.19** | **-40.8%** | 8.17 | **5.17** | 6,706.9 | **7,567.3** | **+12.8%** |
+
+
+## Allocator Migration 24: stable relaxed plans (2026-12-07)
+
+Before migration 24, a 20,000-job `Relaxed` or `KeyedRelaxed` drain on a fresh database ran in one of two modes: about `0.25 ms` of PostgreSQL server time per job, or about `1.5 ms`. The slow mode came from one cached plan.
+
+**Cause.** Each completion inserts an `attempt_event` row, and the `attempt_event_outcome` foreign key runs `SELECT 1 FROM ONLY outcome x WHERE tenant = $1 AND work_id = $2 AND revision = $3 FOR KEY SHARE` for it. PostgreSQL keeps that check's plan per backend. After the harness's `VACUUM ANALYZE`, the first check in each backend plans again against the current size of `outcome`. At 200 rows (the warm-up drain) the generic plan is a sequential scan (cost `6.50` against `8.29` for `outcome_pkey`), and at 328 rows it is an index scan. Whether the first completing handoff has already pushed `outcome` past about 250 rows decides the mode. The plan then stays fixed while the drain grows `outcome` to 20,200 rows, so each check scans on average about 10,000 rows. In slow drains this check took `4,173 ms` per drain against `28 ms` in fast drains. The key-turn advisory lock waited `3,940 ms` against `214 ms`, because each handoff now held it longer. A production pool can enter the same state when autovacuum analyzes a small `outcome` table and a burst follows before the next analyze.
+
+**Fix.** Migration 24 (`20261204000024_IndexPinnedRelaxedPlans`) sets `enable_seqscan = off` on the four relaxed shard functions (`grant_relaxed_shard_core`, `grant_relaxed_shard_batch`, `complete_relaxed_shard_batch`, `handoff_relaxed_shard_batch`). The setting applies only while one of these functions runs, including the triggers and foreign-key checks it fires. Every statement on this path is a keyed lookup, so its plans stay index plans at every table size. They stay cached and generic: `plan_cache_mode = force_custom_plan` also removed the slow mode, but it re-planned every statement on every call and drained at `7,352–8,843/s`. `PostgresAllocatorTests.RelaxedShardFunctionsNeverPlanSequentialScansOfKeyedTables` makes a sequential scan the cheapest plan on a new backend. It then asserts that the functions read `outcome`, `intent` and `attempt_event` only by index. Without the migration it counts 16 sequential scans of `outcome`, one for each completion.
+
+**Repeated drains** (20,000 jobs, `default` mode, fresh database per drain, same container settings as above):
+
+| Build | Run | Policy | Drains | Slow-mode drains | Range (/s) | Median (/s) |
+|---|---|---|---:|---:|---:|---:|
+| Migration 22 | sequential, #407 | `Relaxed` | 6 | 3 | 3,205–11,540 | 7,150 |
+| Migration 22 | sequential | `Relaxed` | 10 | 4 | 3,487–13,425 | 12,388 |
+| Migration 22 | sequential | `KeyedRelaxed` | 12 | 0 | 7,441–13,189 | 12,265 |
+| Migration 24 | sequential | `Relaxed` | 12 | 0 | 11,056–13,271 | 12,577 |
+| Migration 24 | sequential | `KeyedRelaxed` | 12 | 0 | 6,832–12,423 | 10,605 |
+| Migration 22 | interleaved | `Relaxed` | 14 | 0 | 15,836–17,174 | 16,506 |
+| Migration 24 | interleaved | `Relaxed` | 14 | 0 | 15,067–16,996 | 16,013 |
+| Migration 22 | interleaved | `KeyedRelaxed` | 14 | 1 | 3,209–13,330 | 12,067 |
+| Migration 24 | interleaved | `KeyedRelaxed` | 14 | 0 | 7,477–13,281 | 12,461 |
+
+Each sequential row is a separate run at a different time, and host load changed between them, so compare their slow-mode counts, not their throughput. The interleaved rows alternate the two builds drain by drain, so host drift affects both builds equally; use them to compare throughput. The `outcome` check took `27–34 ms` per drain in all 24 traced migration 24 drains, against `4,173–4,207 ms` in the four slow migration 22 drains.
+
+**Cost.** Index scans replace one-page sequential scans of `pool`, `pool_shard`, `generation` and `workflow_key_turn`. This costs `Relaxed` about 3% in the fast mode (interleaved median `16,013` against `16,506/s`). `KeyedRelaxed` shows no loss.
+
+**Remaining variance.** `KeyedRelaxed` drains of about `7,500/s` (four of 26 with migration 24 and four of 26 without it) are a separate defect. Two handoffs take key-turn advisory locks in different orders across two statements of one transaction. PostgreSQL detects the deadlock after `deadlock_timeout` (1 s), and the dispatcher retries.
 
 ## Reproduce
 

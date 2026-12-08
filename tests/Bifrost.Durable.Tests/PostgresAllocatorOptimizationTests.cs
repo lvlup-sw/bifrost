@@ -224,6 +224,7 @@ public sealed class PostgresAllocatorOptimizationTests
             limits.RelaxedPriority.Bind(),
             TimeSpan.FromMinutes(5),
             initialCompletionCapacity: 16,
+            asynchronousGrantCommit: false,
             CancellationToken.None);
 
         int[] batchSizes = [40, 7, 1, 25, 3];
@@ -598,6 +599,7 @@ public sealed class PostgresAllocatorOptimizationTests
             relaxedLimits,
             TimeSpan.FromMinutes(3),
             initialCompletionCapacity: 16,
+            asynchronousGrantCommit: false,
             CancellationToken.None);
 
         var shardGrants = new List<PostgresWorkDispatcher.ShardedWorkItem>();
@@ -790,6 +792,7 @@ public sealed class PostgresAllocatorOptimizationTests
             topology: null,
             TimeSpan.FromMinutes(1),
             initialCompletionCapacity: 8,
+            asynchronousGrantCommit: false,
             CancellationToken.None);
         await using var shardSession = await PostgresWorkDispatcher.PreparedShardSession.CreateAsync(
             connection,
@@ -798,6 +801,7 @@ public sealed class PostgresAllocatorOptimizationTests
             relaxedLimits,
             TimeSpan.FromMinutes(1),
             initialCompletionCapacity: 8,
+            asynchronousGrantCommit: false,
             CancellationToken.None);
         var grantDest = new List<AllocatedWorkGrant>();
         var shardGrantDest = new List<PostgresWorkDispatcher.ShardedWorkItem>();

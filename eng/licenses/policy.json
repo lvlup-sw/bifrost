@@ -1,0 +1,36 @@
+{
+  "comment": "License policy for scripts/check-licenses.py. allowed: SPDX ids any dependency may use. packageOverrides: packages whose nuspec carries a license file or a legacy URL, with the SPDX id read from that file. apacheSourceProjects: unpackaged projects whose Apache-2.0 sources an Apache package may bundle. buildOnly: npm packages used only to build a site, never in its output.",
+  "allowed": [
+    "0BSD",
+    "Apache-2.0",
+    "BlueOak-1.0.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CC-BY-4.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "PostgreSQL",
+    "Python-2.0",
+    "Unlicense"
+  ],
+  "packageOverrides": {
+    "BitFaster.Caching": "MIT",
+    "Fractions": "BSD-2-Clause",
+    "Microsoft.NETCore.Platforms": "MIT",
+    "NETStandard.Library": "MIT",
+    "System.Threading.Tasks.Extensions": "MIT"
+  },
+  "apacheSourceProjects": [
+    "src/Bifrost.Platform.Contracts"
+  ],
+  "npm": {
+    "buildOnly": {
+      "comment": "sharp's libvips binaries (LGPL-3.0) and lightningcss (MPL-2.0) run during astro build only.",
+      "projects": ["docs", "benchmarks"],
+      "packagePrefixes": ["@img/sharp-", "lightningcss"],
+      "licenses": ["LGPL-3.0-or-later", "MPL-2.0"]
+    }
+  }
+}

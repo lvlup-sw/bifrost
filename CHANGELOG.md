@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `WorkflowPendingLimits.ClassWatermarks` refuses lower work classes at a fraction of the pool's pending capacity.
 - Durable scope and pool search accept an admission window of up to 31 days.
 - A supervisor host still refuses the worker role; the minimum supervised topology is documented as two replica sets from one image.
+- Allocator migration 23 stops writing `attempt_event` rows when a fast claim completes on its first lease. Attempt history, attempt counts and supervisor progress read the same rows through `read_attempt_journal`, and a re-claim writes the omitted grant row before its own. Stop hosts before you apply it: a host built before migration 23 reads `attempt_event` directly and would see an empty journal for that work.
+- `PostgresWorkDispatcherOptions.AsynchronousGrantCommit` (off by default) commits grant-only statements with `synchronous_commit = off`. A PostgreSQL crash can then lose recent claims, which run again; completions and handoffs stay synchronous.
+- Allocator migration 24 (`IndexPinnedRelaxedPlans`) fixes the bimodal throughput of `Relaxed` and `KeyedRelaxed` dispatch. On a new or small `outcome` table, PostgreSQL cached a sequential-scan plan for the `attempt_event_outcome` foreign-key check and kept it while the table grew, so each completion scanned the whole table (about 3,500 instead of about 12,500 jobs/s at 20,000 jobs in roughly half of the runs on a fresh database). The four relaxed shard functions now run with `enable_seqscan = off`, so their cached plans and the checks they fire use indexes at every table size (#394).
 
 ### Agent beliefs and caching
 
@@ -37,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Licensing
 
 - The Levelup Software Enterprise License is removed. `LevelUp.Bifrost.Inspector` moves from `enterprise/` to `src/Bifrost.Inspector` and ships under the BSL 1.1 like the rest of the runtime, so production hosting no longer needs a subscription.
+- Every package now carries `THIRD-PARTY-NOTICES.txt`. `LevelUp.Bifrost` redistributes Cronos and seven .NET libraries in its analyzer folder, and `LevelUp.Bifrost.Schema.Tool` redistributes Npgsql, Entity Framework Core and nine Microsoft.Extensions libraries; their licenses are now reproduced. The Apache-2.0 packages also carry `LICENSE-APACHE` and `NOTICE`, and `@lvlup-sw/bifrost-contracts` carries `LICENSE` and `NOTICE`.
+- The BSL 1.1 Licensed Work now names every BSL package, including `Caching.Fusion`, `Durable.Redis`, `Quartz`, `AspNetCore`, `Schema`, `Schema.Tool`, `Recovery.Tool` and `Testing`, and states that bundled third-party components keep their own licenses.
+- `scripts/check-licenses.py` gates packing and CI: dependency licenses against `eng/licenses/policy.json`, bundled files against `eng/licenses/bundled.json`, and Apache-2.0 packages against any BSL dependency.
 
 ### Bifrost 0.7.3 migration
 

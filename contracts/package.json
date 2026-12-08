@@ -31,7 +31,8 @@
   },
   "files": [
     "dist",
-    "schemas"
+    "schemas",
+    "NOTICE"
   ],
   "scripts": {
     "generate": "tsp compile . --output-dir .schema-build && node scripts/generate.mjs --write",

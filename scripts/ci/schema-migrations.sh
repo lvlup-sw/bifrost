@@ -62,8 +62,9 @@ for store in allocator effects scheduler control catalog runner; do
     target=$(target_for "$store")
     case "$store" in
         allocator)
+            catalog=$(run_tool plan allocator | jq -ec '.Plan.Apply | select(length >= 2)')
             run_tool apply allocator 20261204000002_AllocationAndRetention
-            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==20' >/dev/null
+            run_tool plan allocator | jq -e --argjson catalog "$catalog" '.Plan.State=="pending" and .Plan.Apply==$catalog[1:]' >/dev/null
             run_tool apply allocator "$target"
             reject run_tool apply allocator 20261204000002_AllocationAndRetention
             ;;
@@ -217,9 +218,10 @@ create "$candidate_db"
 run_tool apply allocator 20261204000014_LeaseProvenance
 [[ $(sql "$candidate_db" -c 'SELECT count(*) FROM bifrost_allocator_history.history') == 13 ]]
 SCHEMA_TEST_EF14_CONNECTION="$SCHEMA_TEST_CONNECTION;Database=$candidate_db" \
-    dotnet "$root/tests/Bifrost.Durable.Tests/bin/Release/net10.0/Bifrost.Durable.Tests.dll" --treenode-filter '/*/*/VirtualPrioritySchemaUpgradeTests/*'
+    dotnet "$root/tests/Bifrost.Durable.Tests/bin/Release/net10.0/Bifrost.Durable.Tests.dll" \
+    --treenode-filter '/*/*/VirtualPrioritySchemaUpgradeTests/PopulatedEf14HandsOverPendingWorkReceiptAndLiveLeaseToEf15'
 [[ $(sql "$candidate_db" -c 'SELECT max(version) FROM bifrost_allocation.migration') == 15 ]]
-# EF15 may contain an admitted item, a completed receipt and a virtual-time pending row.
+# EF15 may contain an admitted item with a live EF14 lease and a virtual-time pending row.
 sql "$candidate_db" -c "UPDATE bifrost_allocation.workflow_pending SET virtual_time=4123"
 run_tool apply allocator 20261204000016_FirstGrantEligibility
 run_tool apply allocator 20261204000017_WorkHistory
@@ -245,12 +247,16 @@ run_tool apply allocator 20261204000021_StripeShardedRelaxedDispatch
 [[ $(sql "$candidate_db" -c "SELECT count(*)=0 FROM bifrost_allocation.pool_shard") == t ]]
 [[ $(sql "$candidate_db" -c "SELECT bool_and(dispatch_rank=-3 AND dispatch_scope='turn-scope' AND dispatch_generation=1 AND dispatch_stripe=0) FROM bifrost_allocation.workflow_pending WHERE pool='turn-pool'") == t ]]
 run_tool apply allocator 20261204000022_CompactDispatchWal
+run_tool apply allocator "$(target_for allocator)"
 assert_current allocator
 [[ $(sql "$candidate_db" -c "SELECT count(*) FROM bifrost_allocation.work_history") == 0 ]]
 [[ $(sql "$candidate_db" -c "SELECT bool_and(first_grant_after IS NULL) AND count(*)=2 FROM bifrost_allocation.intent WHERE tenant='old-tenant'") == t ]]
 [[ $(sql "$candidate_db" -c "SELECT virtual_time=4123 FROM bifrost_allocation.workflow_pending WHERE tenant='old-tenant'") == t ]]
+SCHEMA_TEST_HANDOVER_CURRENT_CONNECTION="$SCHEMA_TEST_CONNECTION;Database=$candidate_db" \
+    dotnet "$root/tests/Bifrost.Durable.Tests/bin/Release/net10.0/Bifrost.Durable.Tests.dll" \
+    --treenode-filter '/*/*/VirtualPrioritySchemaUpgradeTests/HandedOverEf14LeaseCompletesOnlyWithItsOwnLeaseOnTheCurrentStore'
 [[ $(sql "$candidate_db" -c "SELECT work_id IS NOT NULL AND outcome_kind IS NOT NULL FROM bifrost_allocation.intent WHERE tenant='old-tenant' AND operation_key='accepted'") == t ]]
-echo "Preserved populated EF14 to EF15 and EF15 to EF16 receipt, grant history and ranked queue"
+echo "Preserved the populated EF14 receipt, live lease and ranked queue through the current allocator schema"
 drop "$candidate_db"
 create "$candidate_db"
 sql "$candidate_db" < "$fixtures/runner/20261204000001_InitialRunner.sql"

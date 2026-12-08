@@ -206,6 +206,7 @@ public sealed partial class PostgresAllocatorTests
         }
     }
 
+    /// <remarks>The happy path writes no attempt_event rows. The journal rebuilds the grant and the completion of each job.</remarks>
     [Test]
     [Arguments(-1)]
     [Arguments(0)]
@@ -294,7 +295,15 @@ public sealed partial class PostgresAllocatorTests
                  CROSS JOIN LATERAL bifrost_allocation.read_work_history(i.tenant, i.work_id) AS rh
                  WHERE i.pool = $1),
                 (SELECT bool_and(substring(i.work_id::text FROM 15 FOR 1) = '7')
-                 FROM bifrost_allocation.intent AS i WHERE i.pool = $1)
+                 FROM bifrost_allocation.intent AS i WHERE i.pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.intent AS i
+                 CROSS JOIN LATERAL bifrost_allocation.read_attempt_journal(i.tenant, i.work_id) AS j
+                 JOIN bifrost_allocation.outcome AS o ON o.tenant = i.tenant AND o.work_id = i.work_id AND o.revision = 1
+                 WHERE i.pool = $1
+                   AND ((j.sequence = 1 AND j.attempt = 1 AND j.kind = 1 AND j.recorded_at = i.admitted_at
+                         AND j.lease_fingerprint = sha256(uuid_send(o.lease_id)) AND j.outcome_revision IS NULL)
+                     OR (j.sequence = 2 AND j.attempt = 1 AND j.kind = 3 AND j.recorded_at = o.recorded_at
+                         AND j.lease_fingerprint IS NULL AND j.outcome_revision = 1)))
             """, connection);
         census.Parameters.AddWithValue(pool);
         await using var row = await census.ExecuteReaderAsync();
@@ -302,12 +311,13 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(row.GetInt64(0)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(1)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(2)).IsEqualTo(totalJobs);
-        await Assert.That(row.GetInt64(3)).IsEqualTo(totalJobs * 2L);
+        await Assert.That(row.GetInt64(3)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(4)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(5)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(6)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(7)).IsEqualTo(totalJobs * 3L);
         await Assert.That(row.GetBoolean(8)).IsTrue();
+        await Assert.That(row.GetInt64(9)).IsEqualTo(totalJobs * 2L);
     }
 
     [Test]
@@ -399,6 +409,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(reader.GetInt64(2)).IsEqualTo(totalJobs);
     }
 
+    /// <remarks>A lease-backed first outcome keeps the attempt journal virtual. A re-claim writes the virtual grant row before its own rows.</remarks>
     [Test]
     public async Task FastClaimHistoryMaterializesWhenReclaimedOrOperatorDecided()
     {
@@ -492,6 +503,34 @@ public sealed partial class PostgresAllocatorTests
             "outcome:review-required",
             "outcome:succeeded",
         ]);
+
+        await Assert.That(await ReadAttemptJournalAsync(connection, reviewWork, reviewGrants[0].Lease!.LeaseId))
+            .IsEquivalentTo(["1:1:1:-:lease", "2:1:3:1:-"]);
+        await Assert.That(await CountAttemptRowsAsync(connection, reviewWork)).IsEqualTo(0L);
+        await Assert.That(await ReadAttemptJournalAsync(connection, expiredWork, expiringGrants[0].Lease!.LeaseId))
+            .IsEquivalentTo(["1:1:1:-:lease", "2:1:2:-:-", "3:2:1:-:other", "4:2:3:1:-"]);
+        await Assert.That(await CountAttemptRowsAsync(connection, expiredWork)).IsEqualTo(4L);
+    }
+
+    private static async Task<string[]> ReadAttemptJournalAsync(NpgsqlConnection connection, Guid workId, Guid firstLease)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT coalesce(array_agg(j.sequence || ':' || j.attempt || ':' || j.kind || ':' || coalesce(j.outcome_revision::text, '-') || ':'
+                || CASE WHEN j.lease_fingerprint IS NULL THEN '-' WHEN j.lease_fingerprint = sha256(uuid_send($2)) THEN 'lease' ELSE 'other' END
+                ORDER BY j.sequence), '{}')
+            FROM bifrost_allocation.read_attempt_journal('tenant', $1) AS j
+            """, connection);
+        command.Parameters.AddWithValue(workId);
+        command.Parameters.AddWithValue(firstLease);
+        return (string[])(await command.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<long> CountAttemptRowsAsync(NpgsqlConnection connection, Guid workId)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT count(*) FROM bifrost_allocation.attempt_event WHERE tenant = 'tenant' AND work_id = $1", connection);
+        command.Parameters.AddWithValue(workId);
+        return (long)(await command.ExecuteScalarAsync())!;
     }
 
     /// <remarks>A short grant used to commit again and return no leases. One grant command is the claim.</remarks>

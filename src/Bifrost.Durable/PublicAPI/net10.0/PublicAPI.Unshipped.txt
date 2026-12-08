@@ -275,6 +275,8 @@ Bifrost.Durable.Allocation.PostgresWorkDispatcher.RunAsync(System.Threading.Canc
 Bifrost.Durable.Allocation.PostgresWorkDispatcher.RunUntilCompletedAsync(long expectedCompletions, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<long>!
 Bifrost.Durable.Allocation.PostgresWorkDispatcher.WarmAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.AsynchronousGrantCommit.get -> bool
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.AsynchronousGrantCommit.init -> void
 Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.CompletionBatchSize.get -> int
 Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.CompletionBatchSize.init -> void
 Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.CompletionFlushInterval.get -> System.TimeSpan

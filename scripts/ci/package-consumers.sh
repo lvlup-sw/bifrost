@@ -9,6 +9,7 @@ if (( $# == 0 )); then
 else
   packages=$1
 fi
+python3 scripts/check-licenses.py all "$packages"
 bash scripts/verify-generator-consumer-build.sh "$packages"
 bash scripts/verify-step-plan-consumer.sh "$packages"
 bash scripts/verify-basileus-smoke.sh "$packages"

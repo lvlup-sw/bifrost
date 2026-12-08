@@ -328,8 +328,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         WorkflowSupervisorLaunch? previous, DateTimeOffset? horizon, bool handlerReentry, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand("""
-            SELECT attempt FROM bifrost_allocation.attempt_event
-            WHERE tenant=$1 AND work_id=$2 AND kind=1 AND lease_fingerprint=sha256(uuid_send($3))
+            SELECT attempt FROM bifrost_allocation.read_attempt_journal($1, $2)
+            WHERE kind=1 AND lease_fingerprint=sha256(uuid_send($3))
             ORDER BY sequence DESC LIMIT 1
             """, context.Transaction.Connection, context.Transaction);
         command.Parameters.AddWithValue(claim.Address.Tenant);

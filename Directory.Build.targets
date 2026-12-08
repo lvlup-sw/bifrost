@@ -7,6 +7,15 @@
   <ItemGroup Condition="'$(IsPackable)' == 'false' or '$(PackageLicenseFile)' != 'LICENSE'">
     <None Remove="$(MSBuildThisFileDirectory)LICENSE" />
   </ItemGroup>
+  <!-- Every package carries the notices for the third-party files Bifrost packages redistribute (eng/licenses/bundled.json,
+       checked by scripts/check-licenses.py). Apache-2.0 packages also carry the license text and NOTICE (Apache-2.0 §4(a), §4(d)). -->
+  <ItemGroup Condition="'$(IsPackable)' != 'false'">
+    <None Include="$(MSBuildThisFileDirectory)THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IsPackable)' != 'false' and '$(PackageLicenseExpression)' == 'Apache-2.0'">
+    <None Include="$(MSBuildThisFileDirectory)LICENSE-APACHE" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)NOTICE" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
 
   <!-- Test and benchmark projects: suppress diagnostics not relevant to non-library code -->
   <PropertyGroup Condition="'$(IsTestProject)' == 'true' Or $(MSBuildProjectName.Contains('Benchmarks'))">
