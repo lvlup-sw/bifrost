@@ -226,6 +226,7 @@ AddExporter(JsonExporter.Full);
 | 2026-01-17 | 5d7139c | Initial baseline - all targets met |
 | 2026-12-06 | 286be5bf | PostgreSQL set-based & stripe-sharded dispatch defaults (`14.1K/s` `Relaxed`, `11.4K/s` `KeyedRelaxed`, `7.7K/s` `Exact` vs Warp, TickerQ, and Hangfire) |
 | 2026-12-06 | Migration 22 | `UUIDv7` `work_id`, lazy `work_history`, and partial `outcome` indexes (`-40%` to `-42%` WAL/job -> `5.68 KB/job` `Relaxed`, `13.0K/s` `KeyedRelaxed`, `9.1K/s` `Exact`, plus Restate 1.8.1 benchmark suite) |
+| 2026-12-07 | Migration 24 | `enable_seqscan = off` on the relaxed shard functions removes the `~3.5K/s` slow mode of `Relaxed` / `KeyedRelaxed` at 20,000 jobs (a cached sequential-scan plan for the `attempt_event_outcome` check); 0 slow drains in 52, `Relaxed` fast mode `-3%` |
 
 ## References
 

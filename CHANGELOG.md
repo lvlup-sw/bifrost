@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A supervisor host still refuses the worker role; the minimum supervised topology is documented as two replica sets from one image.
 - Allocator migration 23 stops writing `attempt_event` rows when a fast claim completes on its first lease. Attempt history, attempt counts and supervisor progress read the same rows through `read_attempt_journal`, and a re-claim writes the omitted grant row before its own. Stop hosts before you apply it: a host built before migration 23 reads `attempt_event` directly and would see an empty journal for that work.
 - `PostgresWorkDispatcherOptions.AsynchronousGrantCommit` (off by default) commits grant-only statements with `synchronous_commit = off`. A PostgreSQL crash can then lose recent claims, which run again; completions and handoffs stay synchronous.
+- Allocator migration 24 (`IndexPinnedRelaxedPlans`) fixes the bimodal throughput of `Relaxed` and `KeyedRelaxed` dispatch. On a new or small `outcome` table, PostgreSQL cached a sequential-scan plan for the `attempt_event_outcome` foreign-key check and kept it while the table grew, so each completion scanned the whole table (about 3,500 instead of about 12,500 jobs/s at 20,000 jobs in roughly half of the runs on a fresh database). The four relaxed shard functions now run with `enable_seqscan = off`, so their cached plans and the checks they fire use indexes at every table size (#394).
 
 ### Agent beliefs and caching
 
