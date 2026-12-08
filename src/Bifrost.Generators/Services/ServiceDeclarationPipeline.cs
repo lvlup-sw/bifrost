@@ -221,12 +221,17 @@ internal static partial class ServiceDeclarationPipeline
                     ct,
                     out var handleTypes,
                     out var offsets,
-                    out var reviews);
+                    out var reviews,
+                    out var bindings);
 
-                if (service is not null && EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0) &&
-                    hasJobHandleType)
+                if (service is not null && EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0))
                 {
-                    EmitTypedHandles(sources, catalog, service, handleTypes, offsets, reviews);
+                    if (hasJobHandleType)
+                    {
+                        EmitTypedHandles(sources, catalog, service, handleTypes, offsets, reviews);
+                    }
+
+                    EmitContinuationBindings(sources, compilation, catalog, service, bindings);
                 }
             }
         }
@@ -346,9 +351,11 @@ internal static partial class ServiceDeclarationPipeline
         CancellationToken ct,
         out Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> handleTypes,
         out Dictionary<(string Key, long Generation), TimeSpan> offsets,
-        out IReadOnlyList<ApprovalReviewContract> reviews)
+        out IReadOnlyList<ApprovalReviewContract> reviews,
+        out IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings)
     {
         var binder = new DeclarationInterpreter(compilation, null, ct);
+        bindings = binder.Bindings;
         handleTypes = binder.HandleTypes;
         reviews = binder.ApprovalReviews;
         offsets = binder.InstallationOffsets;

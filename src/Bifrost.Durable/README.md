@@ -38,6 +38,18 @@ Pass the compiled dispatcher manifests for the active and retained graphs to `Du
 
 Both schedule journals use `WorkflowScheduleLimits` for calendar registration and pending delivery capacity. Register the limits before configuring the schedule role. All PostgreSQL schedule hosts for one service must use the same limits. The first successful write stores them with the journal. When pending capacity is full, automatic reconciliation records a throttled occurrence and advances the calendar. A manual trigger returns `Capacity` and can be retried with the same request ID. Use `ReplaceAsync` to update an installed calendar against its exact generation and control revision. Supply the next compiled generation so the journal can retain the original occurrence receipts and fence its superseded deliveries.
 
+The activation catalog needs the coordinator's bindings. The source generator emits `{Catalog}ContinuationBindings` for each `[Service]` catalog, so build the activation from it instead of writing the binding switch by hand:
+
+```csharp
+var bindings = new OrderExportDefinitionContinuationBindings(ExportJson.Default.Options)
+    .Activate(graph.Coordinator, coordinatorDigest);
+var manifest = ActivationManifest.Create(graph.Coordinator, graph.Worker, coordinatorDigest,
+    bindings.Bindings, bindings.Readers, workerExecutables, effectiveSettings);
+services.AddSingleton(new WorkflowActivationCatalog(new WorkflowActivation(manifest, graph.Coordinator, bindings)));
+```
+
+Pass JSON options whose resolver covers every state, request and result type the bindings exchange. `Activate` refuses a coordinator that requires a binding the catalog does not declare. The same instance serves `LocalWorkflowRunner` as an `IContinuationBindings`.
+
 Call `MigrateBifrostWorkflowStorageAsync` before starting listeners. The request, admission, outcome, and resume handlers use a common transaction boundary. Marten saves its changes into the active Npgsql transaction. Wolverine uses that transaction for outgoing envelopes and inbox acknowledgment.
 
 

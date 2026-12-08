@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An operator can rerun a step that was stopped while it was running. The stop records `ReviewRequired`, and once the supervisor confirms the worker stopped, an effect-free rerun with the same evidence as a reviewed rerun replaces the step. Before, the rerun was refused and the run waited for good.
 - Store shape digests ignore the line endings of routine bodies, so a schema package built from a CRLF checkout migrates and validates like one built from LF. `.gitattributes` now checks out source, SQL and project files with LF on every platform.
 
+### Generated bindings
+
+- The source generator emits `{Catalog}ContinuationBindings` beside each `[Service]` catalog whose workflows declare `[Binding]` methods. It implements `IContinuationBindings` for the local runner, and `Activate(coordinator, artifactDigest)` returns the `IActivatedContinuationBindings` that `ActivationManifest.Create` and `WorkflowActivation` need, so a host no longer writes the binding switch by hand. Construct it with the JSON options that cover the application's state, request and result types. Operation keys, instants, durations, strings, booleans and integers use the platform wire forms. Private bindings are called through `UnsafeAccessor`. A catalog whose bindings are generic, take `ref` parameters or use types the assembly cannot name gets no adapter and keeps its hand-written one. The Order Export sample now uses the generated adapter.
+
 ### Local runtime
 
 - `AddBifrostLocalExecution` registers each dependency in `LocalPoolLimits.DependencyLimits` as a logical resource, so a dispatcher whose jobs require a dependency passes host preflight instead of failing with BF205.
