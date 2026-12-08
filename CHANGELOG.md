@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Local runtime
 
+- `LocalWorkflowRunner.RunAsync` and `RunJsonAsync` take a `PoolWorkClass`. Forward jobs, fork arms and child workflows dispatch in the run's class, and compensating jobs stay batch work, as on the durable runtime. The existing overloads keep dispatching as batch work (#423).
 - `AddBifrostLocalExecution` registers each dependency in `LocalPoolLimits.DependencyLimits` as a logical resource, so a dispatcher whose jobs require a dependency passes host preflight instead of failing with BF205.
 
 ### Agent beliefs and caching
