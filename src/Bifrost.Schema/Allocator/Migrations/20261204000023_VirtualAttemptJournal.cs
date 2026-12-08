@@ -6,6 +6,9 @@ namespace Bifrost.Schema.Allocator.Migrations;
 // Fast-claimed work keeps its attempt journal virtual on the happy path. fast_lease_id records the lease that the
 // fast claim issued, so read_attempt_journal can rebuild the grant row (and the completion row, from the lease-backed
 // first outcome) until a writer appends a real row. A writer that appends inserts the virtual rows first.
+//
+// A relaxed handoff's steal now bounds its lock waits. Two shards that each held their own key-turn locks and stole
+// from the other could deadlock, which cost a full deadlock_timeout before PostgreSQL broke the cycle.
 [DbContext(typeof(AllocatorContext))]
 [Migration("20261204000023_VirtualAttemptJournal")]
 internal sealed class VirtualAttemptJournal : Microsoft.EntityFrameworkCore.Migrations.Migration
@@ -20,6 +23,16 @@ internal sealed class VirtualAttemptJournal : Microsoft.EntityFrameworkCore.Migr
             nullable: true);
 
         migrationBuilder.Sql("""
+            CREATE TYPE bifrost_allocation.relaxed_shard_grant AS (
+                tenant text,
+                invocation_id uuid,
+                work_id uuid,
+                admitted_at timestamptz,
+                lease_id uuid,
+                payload text,
+                lease_expires_at timestamptz,
+                dispatch_rank bigint,
+                assigned_shard integer);
             CREATE FUNCTION bifrost_allocation.read_attempt_journal(
                 p_tenant text,
                 p_work uuid)
@@ -1284,6 +1297,8 @@ internal sealed class VirtualAttemptJournal : Microsoft.EntityFrameworkCore.Migr
                 remaining_wanted integer;
                 steal_budget integer;
                 rec record;
+                stolen bifrost_allocation.relaxed_shard_grant[];
+                prior_lock_timeout text;
             BEGIN
                 SELECT * INTO sr
                 FROM bifrost_allocation.pool_shard AS ps
@@ -1948,10 +1963,25 @@ internal sealed class VirtualAttemptJournal : Microsoft.EntityFrameworkCore.Migr
                     END IF;
 
                     IF steal_budget > 0 THEN
+                        -- The handoff already holds the turn locks of the keys it retired. A steal that waits on another shard's
+                        -- keys can close a cycle with that shard's own steal, which PostgreSQL only breaks after deadlock_timeout.
+                        -- Bound the steal's lock waits instead; a steal that times out is rolled back and retried by a later call.
+                        prior_lock_timeout := current_setting('lock_timeout');
+                        stolen := NULL;
+                        BEGIN
+                            PERFORM set_config('lock_timeout', '25ms', true);
+                            SELECT array_agg(ROW(g.tenant, g.invocation_id, g.work_id, g.admitted_at, g.lease_id, g.payload,
+                                                 g.lease_expires_at, g.dispatch_rank, g.assigned_shard)::bifrost_allocation.relaxed_shard_grant)
+                            INTO stolen
+                            FROM bifrost_allocation.grant_relaxed_shard_batch(
+                                p_pool, p_shard, steal_budget, p_key_cap, p_retention, p_max_window, p_claim, p_lease_duration) AS g;
+                        EXCEPTION WHEN lock_not_available THEN
+                            stolen := NULL;
+                        END;
+                        PERFORM set_config('lock_timeout', prior_lock_timeout, true);
                         RETURN QUERY
                         SELECT false, g.tenant, g.invocation_id, g.work_id, 0::bigint, g.admitted_at, g.lease_id, g.payload, g.lease_expires_at, g.dispatch_rank, g.assigned_shard
-                        FROM bifrost_allocation.grant_relaxed_shard_batch(
-                            p_pool, p_shard, steal_budget, p_key_cap, p_retention, p_max_window, p_claim, p_lease_duration) AS g;
+                        FROM unnest(stolen) AS g;
                     END IF;
                 END IF;
             END
