@@ -514,9 +514,10 @@ public sealed partial class WorkflowCoordinatorTests
 
         public AttemptSupervisor Supervisor => scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
 
-        public AttemptSupervisor NewRoutedSupervisor(SupervisorRunner runner, SupervisorLimits limits, IsolatedWorkerLaunchers launchers) =>
+        public AttemptSupervisor NewRoutedSupervisor(SupervisorRunner runner, SupervisorLimits limits, IsolatedWorkerLaunchers launchers,
+            IWorkerArtifactVerifier? verifier = null) =>
             new(null, scope.ServiceProvider.GetRequiredService<WorkflowTransactions>(),
-                scope.ServiceProvider.GetRequiredService<PostgresAllocator>(), this.Documents, this.Writer, runner, runner,
+                scope.ServiceProvider.GetRequiredService<PostgresAllocator>(), this.Documents, this.Writer, runner, verifier ?? runner,
                 scope.ServiceProvider.GetRequiredService<IDurableResultReader>(), runner, limits, launchers: launchers);
 
         public AttemptSupervisor NewSupervisor(SupervisorRunner runner, SupervisorLimits limits) =>

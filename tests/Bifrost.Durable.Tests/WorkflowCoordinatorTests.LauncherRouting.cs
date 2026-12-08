@@ -70,4 +70,52 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(launchers.Find("render")).IsSameReferenceAs(runner);
         await Assert.That(launchers.Find("other")).IsNull();
     }
+
+    [Test]
+    public async Task RoutedLauncherVerifiesItsOwnResultsInsteadOfTheHostVerifier()
+    {
+        var fallback = new SupervisorRunner { LoseResponse = false };
+        var routed = new SupervisorRunner { LoseResponse = false };
+        var limits = NewSupervisorLimits();
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: fallback, supervisedLimits: limits);
+        var visit = await StartSupervisedAsync(fixture);
+        var job = (await fixture.ReadVisitAsync(visit.Address.InvocationId))!.Visit.Intent.Job.Name;
+        await fixture.ExpireLeaseAsync(visit);
+        var supervisor = fixture.NewRoutedSupervisor(fallback, limits, new IsolatedWorkerLaunchers(
+            new Dictionary<string, IIsolatedWorkerLauncher> { [job] = routed }), new RejectingVerifier());
+        routed.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = (await supervisor.ClaimAsync(visit.Address, visit.WorkId))!;
+
+        var started = await supervisor.AdvanceAsync(claim);
+        routed.Succeed(started.LaunchId!.Value, 27);
+
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+            .IsEqualTo(AllocationOutcomeKind.Succeeded);
+        await Assert.That(routed.VerifiedArtifact?.ObjectVersion).IsEqualTo("version-one");
+    }
+
+    [Test]
+    public async Task InProcessWorkerKeepsAHostVerifierForRoutedLaunchers()
+    {
+        var host = new RejectingVerifier();
+        var before = new ServiceCollection();
+        before.AddSingleton<IWorkerArtifactVerifier>(host);
+        before.AddBifrostInProcessWorker();
+        var after = new ServiceCollection();
+        after.AddBifrostInProcessWorker();
+        after.AddSingleton<IWorkerArtifactVerifier>(host);
+
+        await Assert.That(before.Last(service => service.ServiceType == typeof(IWorkerArtifactVerifier)).ImplementationInstance)
+            .IsSameReferenceAs(host);
+        await Assert.That(after.Last(service => service.ServiceType == typeof(IWorkerArtifactVerifier)).ImplementationInstance)
+            .IsSameReferenceAs(host);
+        await Assert.That(before.Count(service => service.ServiceType == typeof(IIsolatedWorkerLauncher))).IsEqualTo(1);
+    }
+
+    private sealed class RejectingVerifier : IWorkerArtifactVerifier
+    {
+        public ValueTask<bool> VerifyAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact, System.Text.Json.JsonElement result,
+            CancellationToken cancellationToken) => ValueTask.FromResult(false);
+    }
 }

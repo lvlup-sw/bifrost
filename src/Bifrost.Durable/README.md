@@ -183,6 +183,7 @@ builder.UseWolverine(options =>
 - The supervisor still reserves CPU slots, provider permits, spend and any dependency quota of the route for every launch.
 - Launch state is held in memory. After a restart, the supervisor starts a reserved launch again under the same effect ID. Handlers must be idempotent on `JobAttemptContext.EffectId`.
 - Register an `IWorkerEffectReconciler` and an `IDurableResultReader`, as for any supervised host.
+- Jobs routed with `AddBifrostIsolatedWorkerLauncher` keep their own launcher. The supervisor checks each result with the launcher that ran it when that launcher implements `IWorkerArtifactVerifier`, and with the host's verifier otherwise. To verify routed results that way, register your own `IWorkerArtifactVerifier`, before or after `AddBifrostInProcessWorker`. The in-process launcher still verifies its own launches.
 
 ### Health checks
 
