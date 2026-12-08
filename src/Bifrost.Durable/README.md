@@ -181,7 +181,7 @@ builder.UseWolverine(options =>
 
 - Each launch runs under its own cancellation. It ends at the request's execution deadline, when the supervisor stops the launch, or at host shutdown.
 - The supervisor still reserves CPU slots, provider permits, spend and any dependency quota of the route for every launch.
-- Launch state is held in memory. After a restart, the supervisor starts a reserved launch again under the same effect ID. Handlers must be idempotent on `JobAttemptContext.EffectId`.
+- Running launches are held in memory. Each completed output is written to the workflow document store (`InProcessLaunchOutputDocument`) before the supervisor sees it, and kept until a day after the launch's execution deadline. After a restart, a completed launch still reads as succeeded and its output is collected without running the handler again. A launch that was still running reads as missing, and the supervisor starts it again under the same effect ID, so handlers must still be idempotent on `JobAttemptContext.EffectId`. Run `MigrateBifrostWorkflowStorageAsync` after upgrading to create the new document table.
 - Register an `IWorkerEffectReconciler` and an `IDurableResultReader`, as for any supervised host.
 - Jobs routed with `AddBifrostIsolatedWorkerLauncher` keep their own launcher. The supervisor checks each result with the launcher that ran it when that launcher implements `IWorkerArtifactVerifier`, and with the host's verifier otherwise. To verify routed results that way, register your own `IWorkerArtifactVerifier`, before or after `AddBifrostInProcessWorker`. The in-process launcher still verifies its own launches.
 

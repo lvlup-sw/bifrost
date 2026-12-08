@@ -71,6 +71,45 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    public async Task InProcessWorkerOutputSurvivesARestartWithoutRunningTheHandlerAgain()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = timeout.Token;
+        int invocations = 0;
+        await using var fixture = await Fixture.StartAsync(supervisedLimits: NewSupervisorLimits(), terminalFirst: true, effects: true,
+            effectPlan: new FixtureRerunEffectPlan(), inProcessWorker: (input, _, _) =>
+            {
+                Interlocked.Increment(ref invocations);
+                return ValueTask.FromResult(27);
+            });
+        var claim = await StartSupervisedAsync(fixture);
+        var launchId = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
+        while (await FindOutputAsync(fixture, launchId, ct) is null)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
+        }
+
+        await using var session = fixture.Documents.QuerySession();
+        var launch = (await session.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct))!;
+        using var restarted = new InProcessWorkerLauncher(fixture.Services.GetRequiredService<DurableWorkerHandlers>(),
+            fixture.Services.GetRequiredService<IServiceScopeFactory>(), fixture.Documents);
+
+        var seen = await restarted.LookupAsync(launchId, ct);
+        await Assert.That(seen.State).IsEqualTo(IsolatedWorkerState.Succeeded);
+        await Assert.That(seen.Result.GetInt32()).IsEqualTo(27);
+        await Assert.That(await restarted.VerifyAsync(launch.Request, seen.Artifact!, seen.Result, ct)).IsTrue();
+        await Assert.That(await restarted.VerifyAsync(launch.Request with { EffectId = Guid.NewGuid() }, seen.Artifact!, seen.Result, ct)).IsFalse();
+        await Assert.That(Volatile.Read(ref invocations)).IsEqualTo(1);
+        await Assert.That((await restarted.LookupAsync(Guid.NewGuid(), ct)).State).IsEqualTo(IsolatedWorkerState.Missing);
+    }
+
+    private static async Task<InProcessLaunchOutputDocument?> FindOutputAsync(Fixture fixture, Guid launchId, CancellationToken ct)
+    {
+        await using var session = fixture.Documents.QuerySession();
+        return await session.LoadAsync<InProcessLaunchOutputDocument>(launchId, ct);
+    }
+
+    [Test]
     public async Task InProcessWorkerReplacesOnlyAnUnregisteredDefaultLauncher()
     {
         var services = new ServiceCollection();
