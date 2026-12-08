@@ -98,13 +98,6 @@ internal static class Program
                 await PrewarmConnectionsAsync(warmDataSource, connections: 3);
             }
 
-            // Pooled backends report their transaction counters to pg_stat_database only after they idle for
-            // about a second. Let the warm-up's counters land before the "before" snapshot.
-            await Task.Delay(TimeSpan.FromMilliseconds(1200));
-
-            await ResetCountersAsync(monitorConn);
-            var before = await ReadCountersAsync(monitorConn, dbName);
-
             var limits = BuildLimits(mode, policy, jobs);
             var options = BuildOptions(mode);
             var success = new AllocationOutcome(AllocationOutcomeKind.Succeeded, "done");
@@ -113,11 +106,11 @@ internal static class Program
             long firstHandlerTick = 0;
             double drainSeconds;
             NpgsqlDataSource? coldDataSource = cold ? NpgsqlDataSource.Create(benchConn) : null;
+            Counters before;
             try
             {
-                var ds = coldDataSource ?? warmDataSource;
                 await using var dispatcher = new PostgresWorkDispatcher(
-                    ds,
+                    coldDataSource ?? warmDataSource,
                     "bench-pool",
                     limits,
                     (_, _) =>
@@ -130,6 +123,18 @@ internal static class Program
                         return ValueTask.FromResult(success);
                     },
                     options);
+
+                if (!cold)
+                {
+                    // A hosted dispatcher opens and prepares its sessions at start-up, before any work arrives.
+                    await dispatcher.WarmAsync();
+                }
+
+                // Pooled backends report their transaction counters to pg_stat_database only after they idle for
+                // about a second. Let the warm-up's counters land before the "before" snapshot.
+                await Task.Delay(TimeSpan.FromMilliseconds(1200));
+                await ResetCountersAsync(monitorConn);
+                before = await ReadCountersAsync(monitorConn, dbName);
 
                 startTick = Stopwatch.GetTimestamp();
                 long completed = await dispatcher.DrainAsync();
@@ -461,7 +466,7 @@ internal static class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "HarnessTag is a compile-time constant.")]
-    private static async Task<(long Statements, long WalBytes, double DbMs, long Commits)> ReadCountersAsync(string monitorConn, string dbName)
+    private static async Task<Counters> ReadCountersAsync(string monitorConn, string dbName)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
         await conn.OpenAsync();
@@ -484,6 +489,8 @@ internal static class Program
         cmd.Parameters.AddWithValue("db", dbName);
         await using var r = await cmd.ExecuteReaderAsync();
         await r.ReadAsync();
-        return (r.GetInt64(0), r.GetInt64(1), r.GetDouble(2), r.GetInt64(3));
+        return new Counters(r.GetInt64(0), r.GetInt64(1), r.GetDouble(2), r.GetInt64(3));
     }
+
+    private readonly record struct Counters(long Statements, long WalBytes, double DbMs, long Commits);
 }
