@@ -90,7 +90,7 @@ The client submits an option ID for the pending visit. Resolve the ID against th
 
 ## Compilation and compatibility
 
-Both C# authoring forms and portable JSON feed the same graph validator and role compiler. Normalization 1 is the historical default. Normalization 2 retains declared join-source order and fills omitted default dispatch outcomes in JSON. Branch guard and fork arm order are significant under both versions. Workflows with plain ends use graph format 1. Emitting ends select format 2.
+Both C# authoring forms and portable JSON feed the same graph validator and role compiler. Normalization 1 is the historical default. Normalization 2 retains declared join-source order and fills omitted default dispatch outcomes in JSON. Normalization 3 keeps those rules and also replaces CRLF and CR line endings in each custom cadence payload with LF, so a catalog checked out with Windows line endings compiles to the same digest. Selecting a newer version changes the graph digest once, so move an existing graph to it as a new deployment. Branch guard and fork arm order are significant under every version. Workflows with plain ends use graph format 1. Emitting ends select format 2.
 
 Set `BifrostServiceRole` to `Coordinator`, `Dispatcher`, or `Worker` for a role-specific build. Each role has its own manifest, requirements, and job catalog. The coordinator owns workflow bindings, the dispatcher owns pool selectors and schedule inputs, and the worker owns handler contracts. `<Catalog>.CompiledService` exposes the normalized graph and digest. Generated job and workflow handles preserve their typed wire contracts.
 

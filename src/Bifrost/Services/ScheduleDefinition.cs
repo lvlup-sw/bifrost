@@ -64,7 +64,10 @@ public sealed record CadenceDefinition(CadenceKind Kind, string? Cron = null, Ti
 public sealed record IntervalJitter(double Fraction, TimeSpan MinimumSpacing);
 
 /// <summary>The immutable application calendar declaration included in the compiled graph.</summary>
-/// <remarks>PayloadJson is part of graph identity as written. Calendar implementations receive parsed JSON.</remarks>
+/// <remarks>
+/// PayloadJson is part of graph identity. Normalization version 3 replaces CRLF and CR line endings with LF before the digest is computed;
+/// earlier versions keep the payload as written. Calendar implementations receive parsed JSON.
+/// </remarks>
 public sealed record RegisteredCadence(VersionedKey Key, string PayloadJson, TimeSpan MinimumSpacing);
 
 /// <summary>Distinguishes portable cadence forms.</summary>
