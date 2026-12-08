@@ -43,6 +43,17 @@ public sealed record PostgresWorkDispatcherOptions
 
     /// <summary>Optional explicit <see cref="IPoolWakeNotifier"/> instance; defaults to <see cref="PostgresWakeNotifier.SharedFor"/> when enabled.</summary>
     public IPoolWakeNotifier? WakeNotifier { get; init; }
+
+    /// <summary>
+    /// Commits grant-only statements with <c>synchronous_commit = off</c>, so a claim does not wait for a WAL flush. Off by default.
+    /// </summary>
+    /// <remarks>
+    /// Only the statement that claims work without completing any is affected. Completions and handoffs still commit
+    /// synchronously, and their flush also makes every earlier claim durable, so no acknowledged outcome is lost. If
+    /// PostgreSQL crashes, claims from roughly the last three <c>wal_writer_delay</c> intervals can be lost. Those
+    /// reservations return to pending and run again, so a handler can run twice. Delivery stays at-least-once.
+    /// </remarks>
+    public bool AsynchronousGrantCommit { get; init; }
 }
 
 /// <summary>High-throughput PostgreSQL workflow pool dispatcher using prepared set-based grant, completion and handoff batches.</summary>
@@ -177,6 +188,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 this.topology,
                 this.options.LeaseDuration,
                 this.options.CompletionBatchSize,
+                this.options.AsynchronousGrantCommit,
                 cancellationToken);
             return new WarmSessions([connection], session, shardSessions: null);
         }
@@ -247,6 +259,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         this.limits,
                         this.options.LeaseDuration,
                         this.options.CompletionBatchSize,
+                        this.options.AsynchronousGrantCommit,
                         cancellationToken);
                 },
                 cancellationToken);
@@ -1651,12 +1664,15 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             AllocationLimits limits,
             TimeSpan leaseDuration,
             int initialCompletionCapacity,
+            bool asynchronousGrantCommit,
             CancellationToken cancellationToken)
         {
             int keyCap = limits.FairnessKey?.Concurrency ?? 0;
             TimeSpan retention = limits.ReceiptRetention ?? TimeSpan.Zero;
 
-            var grant = new NpgsqlCommand(PostgresAllocator.GrantRelaxedShardSql, connection);
+            var grant = new NpgsqlCommand(
+                asynchronousGrantCommit ? PostgresAllocator.WithAsynchronousCommit(PostgresAllocator.GrantRelaxedShardSql) : PostgresAllocator.GrantRelaxedShardSql,
+                connection);
             grant.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
             grant.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = shardIndex });
             var grantWanted = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
@@ -1912,9 +1928,12 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             RelaxedDispatchTopology? topology,
             TimeSpan leaseDuration,
             int initialCompletionCapacity,
+            bool asynchronousGrantCommit,
             CancellationToken cancellationToken)
         {
-            var grant = new NpgsqlCommand(PostgresAllocator.GrantBatchSql, connection);
+            var grant = new NpgsqlCommand(
+                asynchronousGrantCommit ? PostgresAllocator.WithAsynchronousCommit(PostgresAllocator.GrantBatchSql) : PostgresAllocator.GrantBatchSql,
+                connection);
             grant.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
             var grantWanted = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
             grant.Parameters.Add(grantWanted);

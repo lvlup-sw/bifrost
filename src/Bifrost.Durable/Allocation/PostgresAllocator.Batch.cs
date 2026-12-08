@@ -81,6 +81,13 @@ public sealed partial class PostgresAllocator
         SELECT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $1)
         """;
 
+    // Sets synchronous_commit for the statement's implicit transaction only. If the planner skips the setting (an empty
+    // grant), the statement commits synchronously, which is the safe direction.
+    internal static string WithAsynchronousCommit(string grantSql) => $"""
+        WITH async_commit AS MATERIALIZED (SELECT set_config('synchronous_commit', 'off', true) AS setting)
+        SELECT g.* FROM async_commit CROSS JOIN LATERAL ({grantSql}) AS g
+        """;
+
     internal const string GrantRelaxedShardSql = """
         SELECT tenant, invocation_id, work_id, admitted_at, lease_id, payload, lease_expires_at, dispatch_rank, assigned_shard
         FROM bifrost_allocation.grant_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7, $8)
