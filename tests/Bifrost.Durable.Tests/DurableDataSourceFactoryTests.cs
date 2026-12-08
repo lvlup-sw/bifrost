@@ -23,7 +23,7 @@ using Wolverine.Runtime;
 
 namespace Bifrost.Durable.Tests;
 
-/// <summary>Verifies durable workflow storage registered on a caller-built <see cref="NpgsqlDataSource"/>.</summary>
+/// <summary>Verifies durable workflow storage registered on a configured or supplied <see cref="NpgsqlDataSource"/>.</summary>
 public sealed class DurableDataSourceFactoryTests
 {
     private const string SampleConnectionString = "Host=localhost;Port=5432;Database=bifrost_factory;Username=postgres";
@@ -92,6 +92,30 @@ public sealed class DurableDataSourceFactoryTests
         await Assert.That(DurableWorkflowRegistration.DataSource(host.Services)).IsSameReferenceAs(supplied);
     }
 
+    /// <summary>Verifies that the durable workflow builder overload shares its data source with Wolverine.</summary>
+    [Test]
+    public async Task UseBifrostDurableWorkflow_ConfigureDataSource_SharesDataSourceWithWolverine()
+    {
+        var compiled = DurableDefaultAlignmentTests.CompileSampleService();
+        var coordinator = DurableDefaultAlignmentTests.CheckRole(compiled.Coordinator, compiled.Digest);
+        using var host = Host.CreateDefaultBuilder()
+            .UseWolverine(options => options.UseBifrostDurableWorkflow(
+                SampleConnectionString,
+                static (_, _) => { },
+                DocumentSchema,
+                MessageSchema,
+                QueueSchema,
+                coordinator))
+            .Build();
+
+        var runtime = host.Services.GetRequiredService<IWolverineRuntime>();
+        var transport = runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);
+        var messages = (IMessageDatabase)host.Services.GetRequiredService<IMessageStore>();
+
+        await Assert.That(transport.Queues.Contains(DurableWorkflowRegistration.OutcomeQueue)).IsTrue();
+        await Assert.That(messages.DataSource).IsSameReferenceAs(DurableWorkflowRegistration.DataSource(host.Services));
+    }
+
     /// <summary>Verifies the guards on the data-source factory overload.</summary>
     [Test]
     public async Task UseBifrostWorkflowPostgresql_DataSourceFactory_GuardsArgumentsAndSingleRegistration()
@@ -126,38 +150,69 @@ public sealed class DurableDataSourceFactoryTests
             .WithMessageContaining("returned null");
     }
 
-    /// <summary>Verifies that the builder defaults match the connection-string normalization.</summary>
+    /// <summary>Verifies that the builder overload applies the auto-prepare defaults before the caller's callback.</summary>
     [Test]
-    public async Task UseBifrostWorkflowDefaults_OmittedAutoPrepare_EnablesAutoPrepareDefaults()
+    public async Task UseBifrostWorkflowPostgresql_ConfigureDataSource_AppliesDefaultsThenCallback()
     {
-        var builder = new NpgsqlDataSourceBuilder(SampleConnectionString).UseBifrostWorkflowDefaults();
+        IServiceProvider? seen = null;
+        using var host = new HostBuilder()
+            .UseWolverine(options => options.UseBifrostWorkflowPostgresql(
+                SampleConnectionString,
+                (services, builder) =>
+                {
+                    seen = services;
+                    builder.ConnectionStringBuilder.AutoPrepareMinUsages = 7;
+                },
+                DocumentSchema,
+                MessageSchema,
+                QueueSchema))
+            .Build();
 
-        await Assert.That(builder.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(64);
-        await Assert.That(builder.ConnectionStringBuilder.AutoPrepareMinUsages).IsEqualTo(2);
+        var workflowSource = DurableWorkflowRegistration.DataSource(host.Services);
+        var messages = (IMessageDatabase)host.Services.GetRequiredService<IMessageStore>();
+        var settings = new NpgsqlConnectionStringBuilder(workflowSource.ConnectionString);
+
+        await Assert.That(settings.MaxAutoPrepare).IsEqualTo(64);
+        await Assert.That(settings.AutoPrepareMinUsages).IsEqualTo(7);
+        await Assert.That(seen).IsNotNull();
+        await Assert.That(messages.DataSource).IsSameReferenceAs(workflowSource);
     }
 
-    /// <summary>Verifies that auto-prepare settings already on the builder are preserved.</summary>
+    /// <summary>Verifies that auto-prepare settings in the connection string or NoResetOnClose are kept.</summary>
     [Test]
-    public async Task UseBifrostWorkflowDefaults_ExplicitAutoPrepare_PreservesCallerSettings()
+    public async Task UseBifrostWorkflowPostgresql_ConfigureDataSource_PreservesExplicitAndPooledSettings()
     {
-        var fromString = new NpgsqlDataSourceBuilder(SampleConnectionString + ";Max Auto Prepare=0").UseBifrostWorkflowDefaults();
-        var fromProperties = new NpgsqlDataSourceBuilder(SampleConnectionString);
-        fromProperties.ConnectionStringBuilder.MaxAutoPrepare = 16;
-        fromProperties.ConnectionStringBuilder.AutoPrepareMinUsages = 5;
-        fromProperties.UseBifrostWorkflowDefaults();
+        static NpgsqlConnectionStringBuilder BuiltSettings(string connectionString)
+        {
+            using var host = new HostBuilder()
+                .UseWolverine(options => options.UseBifrostWorkflowPostgresql(
+                    connectionString, static (_, _) => { }, DocumentSchema, MessageSchema, QueueSchema))
+                .Build();
+            return new NpgsqlConnectionStringBuilder(DurableWorkflowRegistration.DataSource(host.Services).ConnectionString);
+        }
 
-        await Assert.That(fromString.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(0);
-        await Assert.That(fromProperties.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(16);
-        await Assert.That(fromProperties.ConnectionStringBuilder.AutoPrepareMinUsages).IsEqualTo(5);
+        var explicitZero = BuiltSettings(SampleConnectionString + ";Max Auto Prepare=0");
+        var pooled = BuiltSettings(SampleConnectionString + ";No Reset On Close=true");
+
+        await Assert.That(explicitZero.MaxAutoPrepare).IsEqualTo(0);
+        await Assert.That(pooled.MaxAutoPrepare).IsEqualTo(0);
     }
 
-    /// <summary>Verifies that NoResetOnClose leaves auto-prepare disabled on the builder.</summary>
+    /// <summary>Verifies the guards on the builder overload.</summary>
     [Test]
-    public async Task UseBifrostWorkflowDefaults_NoResetOnClose_LeavesAutoPrepareDisabled()
+    public async Task UseBifrostWorkflowPostgresql_ConfigureDataSource_GuardsArguments()
     {
-        var builder = new NpgsqlDataSourceBuilder(SampleConnectionString + ";No Reset On Close=true").UseBifrostWorkflowDefaults();
+        var options = new WolverineOptions();
 
-        await Assert.That(builder.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(0);
+        await Assert.That(() => options.UseBifrostWorkflowPostgresql(
+                SampleConnectionString, (Action<IServiceProvider, NpgsqlDataSourceBuilder>)null!, DocumentSchema, MessageSchema, QueueSchema))
+            .Throws<ArgumentNullException>();
+        await Assert.That(() => options.UseBifrostWorkflowPostgresql(
+                " ", static (_, _) => { }, DocumentSchema, MessageSchema, QueueSchema))
+            .Throws<ArgumentException>();
+        await Assert.That(() => options.UseBifrostWorkflowPostgresql(
+                "Not A Setting=1", static (_, _) => { }, DocumentSchema, MessageSchema, QueueSchema))
+            .Throws<ArgumentException>();
     }
 }
 
@@ -183,6 +238,8 @@ public sealed class DurableDataSourceFactoryDatabaseTests
         var credentials = new NpgsqlConnectionStringBuilder(database.ConnectionString);
         string password = credentials.Password
             ?? throw new InvalidOperationException("The test database connection string needs a password.");
+        credentials.Password = null;
+        string passwordless = credentials.ConnectionString;
         int tokenRequests = 0;
         var probe = new WorkflowTransactionDeliveryProbe();
 
@@ -192,20 +249,15 @@ public sealed class DurableDataSourceFactoryDatabaseTests
             {
                 options.Durability.Mode = DurabilityMode.Solo;
                 options.UseBifrostWorkflowPostgresql(
-                    _ =>
-                    {
-                        var builder = new NpgsqlDataSourceBuilder(database.ConnectionString);
-                        builder.ConnectionStringBuilder.Password = null;
-                        builder.UsePeriodicPasswordProvider(
-                            (_, _) =>
-                            {
-                                Interlocked.Increment(ref tokenRequests);
-                                return ValueTask.FromResult(password);
-                            },
-                            TimeSpan.FromMinutes(30),
-                            TimeSpan.FromSeconds(1));
-                        return builder.UseBifrostWorkflowDefaults().Build();
-                    },
+                    passwordless,
+                    (_, builder) => builder.UsePeriodicPasswordProvider(
+                        (_, _) =>
+                        {
+                            Interlocked.Increment(ref tokenRequests);
+                            return ValueTask.FromResult(password);
+                        },
+                        TimeSpan.FromMinutes(30),
+                        TimeSpan.FromSeconds(1)),
                     DocumentSchema,
                     MessageSchema,
                     QueueSchema,

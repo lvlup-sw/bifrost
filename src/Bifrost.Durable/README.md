@@ -16,21 +16,23 @@ The operator from a host registered with `AddBifrostWorkflowEffects` can read a 
 
 Call `UseBifrostDurableWorkflow` with the shared PostgreSQL connection and the compiled roles in the host. Register the activation catalog and dispatch routes for a coordinator. Register the pinned result reader for a worker. Select the deployment profile with `AddBifrostHostProfile`.
 
-When the database needs a credential that a connection string cannot hold, such as a Microsoft Entra or managed-identity token, pass a data-source factory instead of the connection string. The host calls it once and uses the result for Marten, the allocator, step memoization, the health check and Wolverine's inbox, outbox and queues, so the token refresh covers all of them. Call `UseBifrostWorkflowDefaults()` on the builder to keep the auto-prepare defaults:
+When the database needs a credential that a connection string cannot hold, such as a Microsoft Entra or managed-identity token, pass a data source builder callback after the connection string. This works like Npgsql's `AddNpgsqlDataSource`. Bifrost applies its auto-prepare defaults, runs the callback, and builds one data source. Marten, the allocator, step memoization, the health check and Wolverine's inbox, outbox and queues all use it, so the token refresh covers all of them:
 
 ```csharp
 options.UseBifrostDurableWorkflow(
-    _ =>
+    connectionStringWithoutPassword,
+    (services, builder) =>
     {
-        var builder = new NpgsqlDataSourceBuilder(connectionStringWithoutPassword);
+        var credential = services.GetRequiredService<TokenCredential>();
         builder.UsePeriodicPasswordProvider(
             async (_, ct) => (await credential.GetTokenAsync(new(["https://ossrdbms-aad.database.windows.net/.default"]), ct)).Token,
             TimeSpan.FromMinutes(30),
             TimeSpan.FromSeconds(5));
-        return builder.UseBifrostWorkflowDefaults().Build();
     },
     documentSchema, messageSchema, queueSchema, roles);
 ```
+
+To use a data source that is built elsewhere, such as one from `AddNpgsqlDataSource` or Aspire, pass a factory instead: `services => services.GetRequiredKeyedService<NpgsqlDataSource>("workflows")`. Bifrost applies no defaults to that data source.
 
 Pass the compiled dispatcher manifests for the active and retained graphs to `DurableDispatchRoutes`. If a job declares `KeepReceiptsFor`, the route must meet that minimum at PostgreSQL precision. Leave `AllocationLimits.ReceiptRetention` unset to retain the receipt indefinitely. Scheduled routes use the same validation.
 
