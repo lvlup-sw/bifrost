@@ -215,6 +215,39 @@ public sealed class BifrostFusionCacheTests
     }
 
     [Test]
+    [NotInParallel]
+    public async Task ForceReconnectSwitch_WithAHostFactory_AsksTheHostAgain_AndNeverClosesItsMultiplexer()
+    {
+        var first = Substitute.For<IConnectionMultiplexer>();
+        var replacement = Substitute.For<IConnectionMultiplexer>();
+        var calls = 0;
+        var services = new ServiceCollection();
+        AppContext.SetSwitch(FusionCacheServiceCollectionExtensions.RedisCacheForceReconnectSwitch, true);
+        try
+        {
+            services.AddBifrostFusionCache(options =>
+                options.ConnectionMultiplexerFactory = () => Task.FromResult(Interlocked.Increment(ref calls) == 1 ? first : replacement));
+        }
+        finally
+        {
+            AppContext.SetSwitch(FusionCacheServiceCollectionExtensions.RedisCacheForceReconnectSwitch, false);
+        }
+
+        await using var provider = services.BuildServiceProvider();
+        var redis = provider.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
+
+        var before = await redis.ConnectionMultiplexerFactory!();
+        before.Close();
+        await before.DisposeAsync();
+        var after = await redis.ConnectionMultiplexerFactory!();
+
+        await Assert.That(Unwrap(before)).IsSameReferenceAs(first);
+        await Assert.That(Unwrap(after)).IsSameReferenceAs(replacement);
+        first.DidNotReceive().Close(Arg.Any<bool>());
+        await first.DidNotReceive().DisposeAsync();
+    }
+
+    [Test]
     public async Task SharedRedisConnection_RetriesAFailedOpenInsteadOfCachingIt()
     {
         var calls = 0;
@@ -245,7 +278,17 @@ public sealed class BifrostFusionCacheTests
         var connection = new SharedRedisConnection(() => open.Task, owned: true);
         var pending = connection.GetAsync();
 
-        var disposal = asynchronous ? connection.DisposeAsync().AsTask() : Task.Run(connection.Dispose);
+        var disposal = Task.CompletedTask;
+        if (asynchronous)
+        {
+            disposal = connection.DisposeAsync().AsTask();
+        }
+        else
+        {
+            connection.Dispose();
+        }
+
+        await Assert.That(open.Task.IsCompleted).IsFalse();
         open.SetResult(multiplexer);
         await disposal;
         await pending;
