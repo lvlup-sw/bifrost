@@ -23,6 +23,8 @@ internal sealed partial class DeclarationInterpreter
 
     internal Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> HandleTypes { get; } = [];
 
+    internal IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> Bindings => this.bindings;
+
     internal DeclarationInterpreter(
         Compilation compilation, IEnumerable<IAssemblySymbol>? allowedBindingAssemblies, CancellationToken cancellationToken)
     {

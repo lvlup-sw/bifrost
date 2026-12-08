@@ -154,7 +154,8 @@ public sealed partial class ServiceDeclarationTests
     private static int Apply(int state, int result) => state + result;
 
     private static string Artifacts(GeneratorDriverRunResult result) => string.Join("\n",
-        result.GeneratedTrees.OrderBy(tree => tree.FilePath, StringComparer.Ordinal).Select(tree => tree.ToString()));
+        result.GeneratedTrees.Where(tree => !Path.GetFileName(tree.FilePath).StartsWith("BifrostBindings_", StringComparison.Ordinal))
+            .OrderBy(tree => tree.FilePath, StringComparer.Ordinal).Select(tree => tree.ToString()));
 
     private static GeneratorDriverRunResult Run(string source, params AdditionalText[] additionalFiles)
         => RunForRole("Worker", source, additionalFiles);

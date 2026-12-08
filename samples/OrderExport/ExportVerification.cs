@@ -44,9 +44,8 @@ internal static partial class ExportVerification
 
     private static async Task VerifyAsync(CompiledService graph, string connection, string scratch, int slots, CancellationToken ct)
     {
-        var requirements = RoleArtifacts.Requirements(graph.Coordinator);
         string artifactDigest = LocalExportWorker.Digest(await File.ReadAllBytesAsync(typeof(ExportVerification).Assembly.Location, ct));
-        var bindings = new ExportBindings(requirements, artifactDigest);
+        var bindings = new OrderExportDefinitionContinuationBindings(ExportJson.Default.Options).Activate(graph.Coordinator, artifactDigest);
         var activation = ActivationManifest.Create(graph.Coordinator, graph.Worker, artifactDigest,
             bindings.Bindings, bindings.Readers,
             graph.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id, artifactDigest, artifactDigest, artifactDigest, artifactDigest)),
@@ -78,7 +77,7 @@ internal static partial class ExportVerification
             options.Services.AddSingleton(new SupervisorLimits(pool, slots, slots, spendLimit: 12, launchSpend: 2, waitSlots: 1,
                 TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(2)));
             options.UseBifrostDurableWorkflow(connection, schema + "docs", schema + "messages", schema + "queues",
-                Check(requirements), Check(RoleArtifacts.Requirements(graph.Dispatcher)));
+                Check(RoleArtifacts.Requirements(graph.Coordinator)), Check(RoleArtifacts.Requirements(graph.Dispatcher)));
             options.UseBifrostWorkflowSupervisor();
             options.Services.AddBifrostWorkflowEffects([destination.Protection(Tenant)]);
         }).Build();
