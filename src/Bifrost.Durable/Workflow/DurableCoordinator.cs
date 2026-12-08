@@ -451,6 +451,9 @@ public sealed partial class DurableCoordinator(
         };
     }
 
+    private bool ServesBatch(WorkflowTransactionContext context, string pool) =>
+        context.BatchDispatch && routes.GetBatchLimits(pool) is not null;
+
     private async Task StoreIntentAsync(
         WorkflowTransactionContext context, DispatchIntent intent, DateTimeOffset recordedAt, CancellationToken cancellationToken,
         WorkflowForkArmAddress? arm = null)
@@ -458,7 +461,7 @@ public sealed partial class DurableCoordinator(
         var visit = routes.CreateVisit(intent, arm);
         var route = visit.Route;
         var outcome = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
-            route.Pending, route.Priority, route.Limits, cancellationToken, adoptExisting: false, sharePool: context.BatchDispatch);
+            route.Pending, route.Priority, route.Limits, cancellationToken, adoptExisting: false, sharePool: this.ServesBatch(context, route.Pool));
         await this.StageWorkflowVisitAsync(context, visit, outcome, recordedAt, cancellationToken);
     }
 
@@ -516,7 +519,7 @@ public sealed partial class DurableCoordinator(
             }
         }
 
-        if (context.BatchDispatch)
+        if (this.ServesBatch(context, reservedVisit.Route.Pool))
         {
             var due = reservedVisit.Visit.Intent.AdmissionDeadline;
             var token = Guid.NewGuid();
