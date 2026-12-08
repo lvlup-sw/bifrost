@@ -43,7 +43,7 @@ The clearest example is #419. PostgreSQL sign-in took only a connection string. 
 
 The audit needs a complete inventory, and the baselines are the cheapest one: a flat, diffable list of every public member with nullability. Three gaps stop them from serving that role.
 
-- **The core package is partly tracked.** `Bifrost` declares about 392 public types. Its baseline lists 36. `PublicApi.globalconfig` silences the analyzer globally and re-enables it for an allowlist, because in-memory generator output once leaked into the surface (INV-1 scoping).
+- **The core package is partly tracked.** `Bifrost` declares about 392 public types. Its baseline lists 36. `PublicApi.globalconfig` silences the analyzer globally and re-enables it for an allowlist, because in-memory generator output once leaked into the surface (INV-1 scoping). The first allowlist section names ten builder files that #365 deleted, so the gate now covers five files.
 - **Three packable projects have no baseline:** `LevelUp.Bifrost.Knowledge.Npgsql` (12 public types), `LevelUp.Bifrost.Knowledge.Embeddings` (5) and `LevelUp.Bifrost.Inspector` (20). `Bifrost.Schema.Tool` is a dotnet tool and needs none.
 - **Oblivious entries.** RS0041 is suppressed in Durable and Agents, so members such as `SupervisorWireContext` (29 entries) are recorded with `~` and have no nullable contract in the baseline.
 
@@ -189,7 +189,7 @@ Severity reuses #423's criteria.
 
 Each finding also gets a **break class** from the baseline diff: *none*, *source* (callers recompile and edit), or *binary* (callers recompile). S2 and S3 findings that are source or binary breaks are batched into one PR per package per minor version, with the CHANGELOG entry and a `docs/handoffs/` notice that #430 already uses. Anything that crosses a design-rule boundary (U-1..U-8, a BF/AGWF/AONT rule, persisted identity) is flagged with a proposal, not changed.
 
-**Timing.** The 4.1.0 line is at rc.1, with rc.2 next. A binary break is cheapest before 4.1.0 GA. After GA, S2 fixes add the idiomatic overload and mark the old one `[Obsolete]` for a minor version before removal.
+**Timing.** The 4.1.0 line is at rc.5. A binary break is cheapest before 4.1.0 GA. After GA, S2 fixes add the idiomatic overload and mark the old one `[Obsolete]` for a minor version before removal.
 
 ## Running the audit
 
