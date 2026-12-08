@@ -4,6 +4,10 @@ title: "Content Pipeline Workflow"
 
 # Content Pipeline Workflow
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 An AI-powered content generation pipeline demonstrating iterative refinement, Thompson Sampling for model selection, and human approval workflows.
 
 ## Overview

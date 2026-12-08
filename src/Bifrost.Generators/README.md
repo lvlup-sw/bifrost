@@ -1,19 +1,19 @@
 # Bifrost.Generators
 
-Roslyn source generators for Bifrost. They lower a typed step plan into a Wolverine saga, Marten persistence and the dependency-injection registrations, at build time.
+Roslyn source generators for Bifrost. They compile a `[Service]` catalog into a validated service graph, its digest and the role manifests at build time.
 
 The generator runs in the compiler.
 
 ## What the generators emit
 
-From a `[Workflow]` class with a `StepPlan<TState> Plan` property, the generators emit:
+From a `[Service]` catalog and the workflows it declares, the generators emit:
 
-- the Wolverine saga that runs the workflow,
-- the phase enum, the start command and the step events,
-- the worker handlers for each step,
-- the `Add{Name}Workflow()` extension that registers all of them.
+- the canonical `ServiceDefinition` graph and its digest,
+- the manifest, requirements and job catalog of the host's `BifrostServiceRole`,
+- typed handles for the catalog's jobs and workflows,
+- `{Catalog}ContinuationBindings`, which calls the workflows' `[Binding]` methods.
 
-A `.workflow.json` file passed as an `AdditionalFiles` item enters the same lowering path.
+The graph runs on `LocalWorkflowRunner` in process, or durably on `Bifrost.Durable`'s `DurableCoordinator`. The generators emit no Wolverine saga.
 
 ## Service declarations
 
@@ -36,7 +36,7 @@ Run service builds with the .NET 10 SDK. Named IANA time zones use the time-zone
 
 ## Installation
 
-The `LevelUp.Bifrost` package includes the generator as a build-time analyzer. Typed Wolverine consumers also reference the Agents package and their host’s Wolverine dependencies. [Installation](../../docs/src/content/docs/guide/installation.md)
+The `LevelUp.Bifrost` package includes the generator as a build-time analyzer. A durable host also references `LevelUp.Bifrost.Durable`. [Installation](../../docs/src/content/docs/guide/installation.md)
 
 ## Compile-time validation
 

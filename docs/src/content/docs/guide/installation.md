@@ -19,22 +19,18 @@ For a versioned job service, install `LevelUp.Bifrost` from the candidate archiv
 
 Use the same delivery key to recover a receipt after losing a response. Local receipts share the host process lifetime. The configured durable store can recover a receipt after the host restarts.
 
-## Typed Wolverine workflows
+## Durable hosts
 
-Use a .NET 10 project. Add the core package for the step interfaces, property declarations and generator. Generated worker handlers use telemetry from the Agents package. In the host, reference Wolverine and the Marten integration used by the generated saga.
+A durable host adds `LevelUp.Bifrost.Durable`, which brings the PostgreSQL, Marten and Wolverine dependencies of the durable coordinator. You do not reference Wolverine or Marten to declare a workflow, and the generator emits no saga.
 
 ```bash
 dotnet add package LevelUp.Bifrost
-dotnet add package LevelUp.Bifrost.Agents
-dotnet add package WolverineFx
-dotnet add package WolverineFx.Marten
+dotnet add package LevelUp.Bifrost.Durable
 ```
-
-Use versions compatible with your host. The [package-consumer project](https://github.com/lvlup-sw/bifrost/blob/main/tests/package-consumers/step-migration/Consumer.csproj) shows the references used in this repository. Its [workflow declarations](https://github.com/lvlup-sw/bifrost/blob/main/tests/package-consumers/step-migration/Workflow.cs) compare the property declaration of a claim approval with its pre-4.0 counterpart.
 
 ## PostgreSQL Setup
 
-Marten automatically creates database schemas on startup. Ensure your PostgreSQL user has the necessary permissions.
+The durable runtime stores its allocator tables and Marten documents in PostgreSQL. The user that applies the schema needs permission to create schemas and tables.
 
 ### Connection String
 
@@ -62,20 +58,8 @@ docker run -d \
 
 ### Schema Migrations
 
-Marten handles schema creation automatically. For production deployments, you can generate migration scripts:
-
-```csharp
-// During development
-builder.Services.AddMarten(connectionString)
-    .ApplyAllDatabaseChangesOnStartup();
-
-// For production - generate scripts instead
-var store = app.Services.GetRequiredService<IDocumentStore>();
-await store.Storage.ApplyAllConfiguredChangesToDatabaseAsync();
-```
+Apply the durable schema with `bifrost-schema apply` or `MigrateBifrostWorkflowStorageAsync` before the first host starts. A host does not change the schema on startup.
 
 ## Verify the declaration
 
-Declare an order workflow using the [first workflow tutorial](../first-workflow/) and run `dotnet build`. The build generates the workflow definition, saga, handlers and commands for the steps in the plan. A durable host also needs message routing, persistence, and registered step dependencies. See the [Wolverine and Marten host fixture](https://github.com/lvlup-sw/bifrost/tree/main/tests/Bifrost.Generators.Behavioral.Tests/Infrastructure) for running examples.
-
-For a portable service with workers, follow the [named routes guide](../workflow-routes/). For a typed Wolverine saga with branches or approvals, continue to [typed step plans](../typed-step-plans/).
+Declare a catalog using the [named routes guide](../workflow-routes/) and run `dotnet build`. The build compiles the service graph and, when `BifrostServiceRole` is set, the role's manifest. An invalid catalog fails the build with `BF` diagnostics.

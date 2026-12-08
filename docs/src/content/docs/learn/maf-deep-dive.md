@@ -4,6 +4,10 @@ title: "MAF Workflows vs Bifrost: Framework Comparison"
 
 # MAF Workflows vs Bifrost: Framework Comparison
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 > A detailed comparison of Microsoft Agent Framework Workflows and Bifrost for production AI agent orchestration.
 
 ---

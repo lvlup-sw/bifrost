@@ -4,6 +4,10 @@ title: "Order Processing Workflow"
 
 # Order Processing Workflow
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 A complete e-commerce order processing workflow demonstrating linear execution, error handling, and compensation patterns.
 
 ## Overview

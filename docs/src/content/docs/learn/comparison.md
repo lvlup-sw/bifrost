@@ -5,6 +5,10 @@ outline: deep
 
 # Framework Comparison
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 Bifrost spans three categories that teams usually stitch together from separate tools: **tenant-fair background job pacing**, **durable multi-step workflow execution**, and **governed AI agent orchestration**. This guide compares Bifrost honestly against durable execution engines (**Restate.dev**, **DBOS**, **Temporal**), .NET background schedulers (**TickerQ**), and AI agent workflow frameworks (**Microsoft Agent Framework Workflows**, **LangGraph**).
 
 ## Quick Comparison

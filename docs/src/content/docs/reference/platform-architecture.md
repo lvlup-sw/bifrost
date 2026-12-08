@@ -4,9 +4,13 @@ title: "Platform Architecture: Basileus"
 
 # Platform Architecture: Basileus
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 A consolidated reference for the Basileus agentic workflows platform -- covering the three-tier runtime, the Bifrost workflow library, event sourcing, security model, deployment topology, and resource management.
 
-This document records the 3.0 architecture and its authoring examples. For 4.0 declarations, see [typed step plans](../../guide/typed-step-plans/) and [portable workflow routes](../../guide/workflow-routes/).
+This document records the 3.0 architecture and its authoring examples. For current declarations, see [workflow routes](../../guide/workflow-routes/).
 
 Version 3.0 | Phronesis Orchestration Pattern | Replaces Magentic-One
 
@@ -135,7 +139,7 @@ This glossary provides the single authoritative definition for each term used th
 | **ReflectionOutcome** | The result of the Reflect step: Continue (advance to next task), Retry (try different approach via AdaptStrategy), Escalate (needs human guidance), or Synthesize (budget exhausted, produce partial result). |
 | **Task Ledger** | Immutable state structure tracking what needs to be done. Created during the DecomposeRequest step. Each task specifies capability requirements (`TaskRequirements`) rather than specialist assignments, enabling deterministic profile resolution. |
 | **Progress Ledger** | Mutable state structure recording what has been completed. Updated by the Observe step after each execution cycle. Used for tiered reflection analysis (Tier 2 semantic similarity) and completion evaluation. |
-| **WorkflowSaga** | A Wolverine saga generated from Bifrost definitions. Provides automatic persistence to PostgreSQL, transactional outbox for exactly-once processing, and message-driven step transitions. |
+| **DurableCoordinator** | The `Bifrost.Durable` runtime that executes a compiled service graph. Runs, visits and fork frames are Marten documents committed with the allocator rows and the Wolverine outbox in one PostgreSQL transaction. Bifrost 4.0 generates no Wolverine saga. |
 | **Event Stream** | The append-only sequence of immutable events capturing everything that happens during a workflow execution -- step transitions, agent decisions, context assemblies, approvals, and completions. Stored in Marten. |
 | **Projection** | A read model built from the event stream, optimized for querying. Projections are updated asynchronously from events and provide eventual consistency. Example: `PhronesisProjection` materializes current phase, execution history, and reflection outcomes. |
 | **Materialized View** | The concrete read model produced by a projection. Example: `PhronesisReadModel` with properties like `CurrentPhase`, `ExecutionHistory`, `ReflectionOutcomes`. |
@@ -152,7 +156,7 @@ This glossary provides the single authoritative definition for each term used th
 | **Policy Engine** | ControlPlane component evaluating every tool call before and after execution. Pre-execution: authentication, authorization, input validation, content filtering, rate limiting. Post-execution: output filtering, resource checks, audit logging. |
 | **Streamable HTTP** | HTTP-based streaming transport for real-time execution updates from ControlPlane to AgentHost, used as the preferred MCP protocol transport. Future upgrade path to gRPC. |
 | **Tool Callback Hairpin** | The call chain where sandbox code invokes a tool wrapper, which communicates via envd vsock to the E2B orchestrator, which routes to the ControlPlane for actual tool execution, and results flow back through the same path. The ControlPlane is the sole gateway for all external access. |
-| **Bifrost** | The fluent DSL library for defining durable, event-sourced agent workflows. Generates Wolverine sagas, Marten events, phase enums, and DI registrations from declarative workflow definitions. Distributed via [NuGet](https://www.nuget.org/packages/LevelUp.Bifrost). |
+| **Bifrost** | The library for declaring durable agent workflows as C# property catalogs. Its source generator compiles each catalog into a versioned service graph, role manifests and continuation bindings. Distributed via [NuGet](https://www.nuget.org/packages/LevelUp.Bifrost). |
 | **Thompson Sampling** | Contextual multi-armed bandit algorithm used for execution strategy selection. Maintains Beta(alpha, beta) distributions per (strategy, taskCategory) pair and samples to select the strategy with highest expected reward. Previously targeted specialist agents; retargeted to strategies in the Phronesis pattern. |
 | **Bifrost.Ontology** | A semantic type system for agentic operations, distributed as a separate NuGet package within the Bifrost repository. Provides a fluent DSL for declaring Object Types, Properties, Links, Actions, and Interfaces across domain boundaries. Roslyn **analyzers** provide compile-time validation of declarations and cross-domain links (`AONT*` diagnostics); descriptors are runtime records, not emitted code. Enhances progressive disclosure with schema-driven tool stubs. Inspired by [Palantir Foundry's Ontology](https://www.palantir.com/docs/foundry/ontology/overview). |
 | **Domain Ontology** | A `DomainOntology` subclass declared per domain assembly (e.g., `TradingOntology`, `KnowledgeOntology`). Maps existing domain types into the ontology via a fluent builder API. The analyzer parses these definitions at compile time to validate the type graph; descriptors are runtime records. |

@@ -4,6 +4,10 @@ title: "Human-in-the-Loop"
 
 # Human-in-the-Loop
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 Not every decision can be automated. Legal documents need attorney sign-off. High-value transactions require manager approval. Content moderation decisions may need human review. This tutorial shows you how to use `StepReview` to pause workflows for human input, with timeout and rejection handling.
 
 ## What You Will Build

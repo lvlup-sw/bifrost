@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Bifrost is a compiled, durable-execution runtime for agentic workflows, shipped as NuGet packages under `LevelUp.Bifrost*`. Three layers:
 
-- **Workflow DSL + generators.** `Workflow<TState>.Create(...)` with `StartWith / Then / Branch / Fork / Join / RepeatUntil / AwaitApproval / OnFailure`. `Bifrost.Generators` lowers the definition into a Wolverine saga, Marten persistence and DI registrations at build time; a `.workflow.json` file can enter the same lowering path. Invalid workflows fail compilation with stable `AGWF*` diagnostics.
+- **Workflow catalogs + generators.** A `[Service]` catalog declares pools, jobs, schedules and workflows as properties. A workflow is a `Routes.WorkflowDefinition<TState>` whose node properties (`Step`, `Dispatch`, `Branch`, `Fork`, `Join`, `Loop`, `Approval`, `Subworkflow`, `End`) are connected in one `Define` method, or a `Workflow<TState>` with a `Flow` plan. `Bifrost.Generators` compiles the catalog at build time into a validated `ServiceDefinition` graph, its digest, the role manifests (coordinator, dispatcher, worker) and the generated continuation bindings; a `.service.json` file enters the same path and yields the same digest. The graph runs on `LocalWorkflowRunner` in process or durably on `Bifrost.Durable`'s `DurableCoordinator` over PostgreSQL, Marten and the Wolverine outbox. Invalid catalogs fail compilation with stable `BF*` and `AGWF*` diagnostics.
 - **Ontology.** A descriptor model (`Bifrost.Ontology`) validated by Roslyn analyzers (`AONT*`), queried through object sets (in-memory and Postgres/pgvector providers), and exposed over MCP (`Bifrost.Ontology.MCP`, `.MCP.Hosting`). Since 3.0 the action calculus gives every action a declared contract (subject, requires, ensures, touches, authority, inverse) that the compiler checks.
 - **Contracts.** `LevelUp.Bifrost.Contracts` is the TypeSpec-authored, language-neutral IR shared with the other runtimes: workflow definitions, gate classes, fork/compensation edges, abstention, action metadata and the AGWF catalog, generated to C# records, JSON Schema and Zod. basileus consumes the .NET packages; exarchos consumes the schemas; valkyrie and dynatoi consume the Ontology line.
 
@@ -19,9 +19,11 @@ The shop's .NET conventions (net10.0/.slnx, central package management, TUnit + 
 ```text
 bifrost/
 ├── bifrost.slnx, Directory.Build.props, Directory.Build.targets, Directory.Packages.props, global.json
-├── src/                          # 16 product projects, no test projects
-│   ├── Bifrost/                     core DSL, abstractions, steps, orchestration
-│   ├── Bifrost.Generators/          Roslyn source generator: saga / extensions / state-reducer emitters, JSON import
+├── src/                          # 28 product projects, no test projects
+│   ├── Bifrost/                     core catalogs and routes, service compiler, local runner, host preflight
+│   ├── Bifrost.Durable*/            durable coordinator, allocator, supervisor on PostgreSQL + Marten + Wolverine; Redis backplane
+│   ├── Bifrost.Quartz, .Schema*, .Client, .AspNetCore, .Aspire, .Inspector, .Testing, .WorkerRunner.Hosting, .Caching.Fusion
+│   ├── Bifrost.Generators/          Roslyn source generator: service catalog compiler, role manifests, continuation bindings, .service.json import
 │   ├── Bifrost.Platform.Contracts/           TypeSpec sources, generated records + JSON Schema, fixture corpus
 │   ├── Bifrost.Contracts.Codegen/   the TypeSpec -> C# / schema / docs emitter
 │   ├── Bifrost.Ontology*/           descriptor model + analyzers, MCP, MCP.Hosting, Npgsql, Embeddings
@@ -91,17 +93,17 @@ Content lives under `docs/src/content/docs/` (Starlight content collections). `d
 Read these; do not duplicate their content here:
 
 - **Component map, glossary, diagnostics families, release trains** — `docs/adrs/system-index.md`.
-- **The design** (why a compiled saga, the DSL vocabulary, persistence modes, the ontology layer) — `docs/adrs/design.md`, and the published `docs/src/content/docs/reference/platform-architecture.md` (§4.14 for the ontology).
+- **The design** (why a compiled service graph, the DSL vocabulary, persistence modes, the ontology layer) — `docs/adrs/design.md`, and the published `docs/src/content/docs/reference/platform-architecture.md` (§4.14 for the ontology).
 - **The action calculus** (contracts on actions, the proof kernel, compensation, the static-proof boundary) — `docs/src/content/docs/reference/action-calculus.md`.
 - **System design page** (diagrams) — `docs/system-design.html`.
 
-Quick orientation only: the DSL produces *definitions*; only `Bifrost.Generators` knows how Wolverine and Marten compose; the ontology is analyzers plus a runtime descriptor model and never a source generator; Contracts is the only place a shape both runtimes must agree on may live.
+Quick orientation only: the DSL produces *definitions*; `Bifrost.Generators` compiles them into service graphs and role manifests; only `Bifrost.Durable` knows how Wolverine and Marten compose; the ontology is analyzers plus a runtime descriptor model and never a source generator; Contracts is the only place a shape both runtimes must agree on may live.
 
 ## Architectural Constraints (enforced)
 
 The invariants catalog is `docs/architecture/invariants/` (U-1..U-8, one file each, with the deterministic checks) and its machine-readable twin `.exarchos/invariants.md`. `tests/Bifrost.Architecture.Tests` keeps the two paired and runs the mechanical checks in CI.
 
-1. **U-1** Workflows lower into Wolverine + Marten through the source generator; sagas are emitted, never hand-written.
+1. **U-1** Workflows lower through the source generator into portable service graphs and role manifests, and run durably only through `Bifrost.Durable` (PostgreSQL, Marten, Wolverine outbox); no hand-written or generated `Saga`, and no Wolverine/Marten dependency in `src/Bifrost`.
 2. **U-2** The ontology is analyzers + descriptors, self-contained; no Wolverine/Marten dependency, no source generator.
 3. **U-3** MCP is first-class and tracks the current protocol revision (2026-07-28); `_meta`, `OutputSchema`, `resultType` everywhere.
 4. **U-4** The workflow DSL uses domain words, never `Node` / `Edge` / `Vertex` / `Graph` on the authoring surface.

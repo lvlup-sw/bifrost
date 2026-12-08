@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Cross-product breaking changes
 
-- **4.0 workflow authoring.** Replace `Workflow<TState>.Create(...)` with a `StepPlan<TState>` and `Service.Create(...)` with a property catalog. The public workflow builders and their interfaces are retired.
-- Runtime composition uses `StepPlan<TState>.Compile(name)` for typed workflows and `ServiceCompiler.Compile(ServiceDefinition)` for portable services. Keep the original keys, versions, schemas, and ordered routes when migrating persisted runs.
+- **4.0 workflow authoring.** Replace `Workflow<TState>.Create(...)` and the typed step plans with a `[Service]` property catalog whose workflows derive from `Routes.WorkflowDefinition<TState>` or `Workflow<TState>`. The public workflow builders, the step-plan form and the generated Wolverine sagas are retired; workflows run on `LocalWorkflowRunner` or `DurableCoordinator`.
+- Runtime composition uses the generated catalog or `ServiceCompiler.Compile(ServiceDefinition)` for portable services. Keep the original keys, versions, schemas, and ordered routes when migrating persisted runs.
 
 ### Upgrading a 4.0.0 database
 

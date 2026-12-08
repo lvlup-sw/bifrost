@@ -4,54 +4,18 @@ title: "Getting Started"
 
 # Getting Started
 
-Start with the declaration that matches the workflow you want to run.
+Declare a workflow as a `[Service]` catalog. Its pools, jobs and schedules are static properties, and each workflow is a class whose node properties are connected in one `Define` method. The source generator compiles the catalog into a versioned service graph. The same graph runs in process on `LocalWorkflowRunner` or durably on PostgreSQL through `Bifrost.Durable`.
 
-| When the host runs | Declare | Guide |
-| --- | --- | --- |
-| A Wolverine saga whose steps implement `IWorkflowStep<TState>` | A static `StepPlan<TState>` property on a `[Workflow]` class | [Typed step plans](./typed-step-plans/) |
-| A versioned service with Bifrost jobs, workers and approval gates | A `[Service]` catalog and named node properties connected in `Define` | [Portable workflow routes](./workflow-routes/) |
+| Guide | What it covers |
+| --- | --- |
+| [Installation](./installation) | Packages for local, durable and HTTP hosts |
+| [Workflow routes](./workflow-routes/) | Declare a catalog, its jobs and its workflow routes, with a complete example |
+| [Dispatch policy](./dispatch-policy/) | Pools, work classes and admission |
+| [Caching](./caching/) | Memoized steps and the cache backplane |
+| [Agent selection](./agents) | Thompson sampling for agent routing |
 
-## A typed workflow
+:::caution[Pages awaiting the 4.0 rewrite]
+The first-workflow, branching, parallel, loop and approval tutorials still show the typed step plans and generated Wolverine sagas, which have been removed. Use the node table in [workflow routes](/bifrost/reference/workflow-routes/) for `Branch`, `Fork`, `Join`, `Loop` and `Approval` until they are rewritten.
+:::
 
-With the order state and its three step classes in scope, this is the complete declaration.
-
-```csharp
-using Bifrost.Attributes;
-using Bifrost.Steps.Declarations;
-
-[Workflow("process-order")]
-public static partial class ProcessOrderWorkflowDefinition
-{
-    public static StepPlan<OrderState> Plan => new()
-    {
-        Steps =
-        [
-            new RunStep<OrderState, ValidateOrder>(),
-            new RunStep<OrderState, ProcessPayment>(),
-            new RunStep<OrderState, SendConfirmation>(),
-        ],
-    };
-}
-```
-
-The generator supplies the `Definition` property and emits the Wolverine saga and messages. To build the typed definition from steps selected at runtime, construct a plan and call `plan.Compile("process-order")`. A generated saga requires a workflow topology known at build time.
-
-## Guide Contents
-
-The first-workflow tutorial introduces the property syntax. The branching, parallel, loop and approval tutorials show how to compose typed plans.
-
-| Tutorial | Description |
-|----------|-------------|
-| [Installation](./installation) | Package setup and configuration |
-| [First Workflow](./first-workflow) | Build an order processing workflow |
-| [Branching](./branching) | Conditional routing with Branch DSL |
-| [Parallel Execution](./parallel) | Fork/Join for concurrent execution |
-| [Loops](./loops) | RepeatUntil for iterative refinement |
-| [Approvals](./approvals) | Human-in-the-loop with a review gate |
-| [Agent Selection](./agents) | Thompson Sampling for agent routing |
-
-## Next Steps
-
-Ready to begin? Start with [Installation](./installation) to set up your development environment.
-
-For conceptual background, see [Core Concepts](/learn/core-concepts) in the Learn section. For API details, consult the [Reference](/reference/) documentation.
+For conceptual background, see [Core Concepts](/learn/core-concepts). For API details, consult the [Reference](/reference/).

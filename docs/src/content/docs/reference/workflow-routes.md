@@ -120,7 +120,6 @@ The coordinator stages the final run, the Marten receipt and the outgoing messag
 
 The [portable fluent API inventory](../portable-fluent-inventory/) maps the former builder methods to properties and routes and explains how to migrate runtime-composed catalogs.
 
-For a Wolverine saga built from CLR step types, see [Declare a typed Wolverine workflow](../../guide/typed-step-plans/).
 
 ### Share a terminal contract with the host
 

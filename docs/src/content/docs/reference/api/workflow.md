@@ -4,6 +4,10 @@ title: "Workflow API"
 
 # Workflow API
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 Core types for defining and executing workflows in `Bifrost`.
 
 ## Typed workflow plans
@@ -359,4 +363,4 @@ public record OrderState
 
 ## Branches, parallel paths and approvals
 
-The [typed plan guide](../../../guide/typed-step-plans/) covers node types, policies, nested paths and reviews.
+The [workflow routes reference](../../workflow-routes/) covers node types, policies, nested paths and reviews.

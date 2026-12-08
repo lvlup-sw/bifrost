@@ -4,6 +4,10 @@ title: "Approval Flow: Human-in-the-Loop Workflows"
 
 # Approval Flow: Human-in-the-Loop Workflows
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 ## The Problem: AI Shouldn't Act Alone
 
 Your AI system generates a legal document, makes a financial decision, or prepares content for publication. Do you just let it act?

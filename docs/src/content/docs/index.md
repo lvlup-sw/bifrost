@@ -5,7 +5,7 @@ description: Deterministic AI agent workflows for .NET — property-based C# dec
 
 # Bifrost
 
-Declare a typed Wolverine saga or a portable Bifrost job workflow in C#. Start with [typed step plans](/bifrost/guide/typed-step-plans/) or [portable workflow routes](/bifrost/guide/workflow-routes/).
+Declare a portable job workflow as a C# property catalog. The source generator compiles it into a versioned service graph that runs in process or durably on PostgreSQL. Start with [workflow routes](/bifrost/guide/workflow-routes/).
 
 [Get Started](/bifrost/guide/) · [Why Agentic?](/bifrost/learn/)
 

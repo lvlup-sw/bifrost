@@ -5,6 +5,10 @@ description: "The generated Phase enum persists by name under System.Text.Json a
 
 # Phase Enum Persistence
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 Every workflow definition compiles to a `Phase` enum that the generated saga stores on the Marten document. How that value is written depends on the serializer **your** `StoreOptions` use — Bifrost does not configure the store and cannot detect which one you picked.
 
 ## What each serializer stores

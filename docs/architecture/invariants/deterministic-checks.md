@@ -6,11 +6,11 @@ Coverage is limited to invariants where mechanical detection adds value. The rem
 
 Checks 1.1–1.3, 2.1–2.3, 3.2–3.5, 4.1, 5.1, 5.1b, 6.1, 6.2, 7.1, 7.2 and 8.3 run on every CI build as `DeterministicChecksTests` in `tests/Bifrost.Architecture.Tests` (one test per check id, anchored at the repo root so a moved path fails instead of returning zero hits); 3.1, 5.2, 5.3, 8.1 and 8.2 stay manual.
 
-## U-1: Workflows → Wolverine + Marten via Roslyn SG
+## U-1: Workflows → service graphs → Bifrost.Durable
 
-### Check 1.1: Hand-authored sagas outside the emitter
+### Check 1.1: No Wolverine sagas
 
-A class declaring `: Saga` (Wolverine's saga base) anywhere except `Bifrost.Generators/Emitters/SagaEmitter.cs`'s emitted output is a violation — sagas are exclusively generated.
+A class declaring `: Saga` (Wolverine's saga base) is a violation. Workflows compile to service graphs and run on `DurableCoordinator`; nothing emits or hand-writes a saga.
 
 ```bash
 grep -rnE ':\s*Saga\b' src/ tests/ --include='*.cs' \
@@ -20,8 +20,8 @@ grep -rnE ':\s*Saga\b' src/ tests/ --include='*.cs' \
 Expected: empty.
 
 The scan covers every project under `src/` and `tests/`. Three are exempt, because each one
-necessarily contains the pattern: `src/Bifrost.Generators` authors the emitted base list,
-`tests/Bifrost.Generators*` assert on that list as string literals, and
+may contain the pattern: `src/Bifrost.Generators` and `tests/Bifrost.Generators*` quote it in
+diagnostics and fixtures, and
 `tests/Bifrost.Architecture.Tests` quotes every pattern it scans for. The exemptions are
 written as a skip list, not as the scan's scope. Naming a handful of projects to scan is how
 this gate goes blind — a saga added to any project outside that list returns zero hits.
@@ -37,7 +37,7 @@ grep -nE '<PackageReference\s+Include="(Wolverine|Marten)' \
 
 Expected: empty.
 
-### Check 1.3: Ad-hoc saga storage in non-generator code
+### Check 1.3: Ad-hoc saga storage
 
 ```bash
 grep -rnE 'class\s+\w*Saga(Store|Repository|Persistence)\b' src/ tests/ --include='*.cs'
