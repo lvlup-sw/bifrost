@@ -36,14 +36,14 @@ internal static class Program
 
         string monitorConn = $"{host};Database=postgres;Application Name={HarnessTag}";
         string[] allPolicies = ["Fifo", "Exact", "Relaxed", "Keyed", "KeyedExact", "KeyedRelaxed"];
-        string[] allModes = ["default", "cold", "strict4", "window20", "window64"];
+        string[] allModes = ["default", "cold", "strict4", "window20", "window64", "asyncgrant"];
 
         string[] policies = allPolicies
             .Where(p => string.Equals(policyFilter, "all", StringComparison.OrdinalIgnoreCase)
                 || policyFilter.Split(',').Any(f => string.Equals(p, f, StringComparison.OrdinalIgnoreCase)))
             .ToArray();
         string[] modes = allModes
-            .Where(m => string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase)
+            .Where(m => (string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase) && m != "asyncgrant")
                 || modeFilter.Split(',').Any(f => string.Equals(m, f, StringComparison.OrdinalIgnoreCase)))
             .ToArray();
 
@@ -117,6 +117,7 @@ internal static class Program
             double drainSeconds;
             NpgsqlDataSource? coldDataSource = cold ? NpgsqlDataSource.Create(benchConn) : null;
             Counters before;
+            string? walStart = null;
             try
             {
                 await using var dispatcher = new PostgresWorkDispatcher(
@@ -143,6 +144,7 @@ internal static class Program
                 await ResetCountersAsync(monitorConn);
                 before = await ReadCountersAsync(monitorConn, dbName);
 
+                walStart = await ReadWalLsnAsync(monitorConn);
                 startTick = Stopwatch.GetTimestamp();
                 long completed = await dispatcher.DrainAsync();
                 drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
@@ -167,6 +169,7 @@ internal static class Program
                 ? Stopwatch.GetElapsedTime(startTick, firstHandlerTick).TotalSeconds
                 : 0.0;
             await TraceStatementsAsync(monitorConn, dbName, mode, policy, jobs);
+            await TraceWalAsync(monitorConn, walStart, jobs);
 
             var after = await ReadCountersAsync(monitorConn, dbName);
             double eventSeconds = await ReadOutcomeSpanAsync(harnessConn, "bench-pool", jobs);
@@ -196,7 +199,7 @@ internal static class Program
             "strict4" => 4,
             "window20" => 20,
             "window64" => 64,
-            "default" or "cold" => 128,
+            "default" or "cold" or "asyncgrant" => 128,
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),
         };
         int keyConcurrency = mode switch
@@ -204,7 +207,7 @@ internal static class Program
             "strict4" => 1,
             "window20" => 4,
             "window64" => 16,
-            "default" or "cold" => 32,
+            "default" or "cold" or "asyncgrant" => 32,
             _ => 1,
         };
 
@@ -249,6 +252,7 @@ internal static class Program
             CompletionBatchSize = 64,
         },
         "default" or "cold" => null,
+        "asyncgrant" => new PostgresWorkDispatcherOptions { AsynchronousGrantCommit = true },
         _ => throw new ArgumentOutOfRangeException(nameof(mode)),
     };
 
@@ -309,6 +313,52 @@ internal static class Program
                     await connection.DisposeAsync();
                 }
             }
+        }
+    }
+
+    private static async Task<string?> ReadWalLsnAsync(string monitorConn)
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_WAL") != "1")
+        {
+            return null;
+        }
+
+        await using var conn = new NpgsqlConnection(monitorConn);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", conn);
+        return (string)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    /// <summary>Prints the WAL the timed window wrote, by record type, to stderr when BIFROST_BENCH_WAL=1 (needs pg_walinspect).</summary>
+    private static async Task TraceWalAsync(string monitorConn, string? walStart, int jobs)
+    {
+        if (walStart is null)
+        {
+            return;
+        }
+
+        await using var conn = new NpgsqlConnection(monitorConn);
+        await conn.OpenAsync();
+        await using (var ext = new NpgsqlCommand("CREATE EXTENSION IF NOT EXISTS pg_walinspect", conn))
+        {
+            await ext.ExecuteNonQueryAsync();
+        }
+
+        await using var cmd = new NpgsqlCommand("""
+            SELECT "resource_manager/record_type", count, record_size, fpi_size, combined_size
+            FROM pg_get_wal_stats(@start::pg_lsn, pg_current_wal_insert_lsn(), per_record => true)
+            WHERE count > 0
+            ORDER BY combined_size DESC
+            LIMIT 15
+            """, conn);
+        cmd.Parameters.AddWithValue("start", walStart);
+        await using var r = await cmd.ExecuteReaderAsync();
+        await Console.Error.WriteLineAsync("--- wal by record type (bytes per job: record, fpi, total)");
+        while (await r.ReadAsync())
+        {
+            await Console.Error.WriteLineAsync(string.Create(
+                CultureInfo.InvariantCulture,
+                $"{r.GetString(0),-28} {r.GetInt64(1) / (double)jobs,7:F2}/job {r.GetInt64(2) / (double)jobs,8:F0} {r.GetInt64(3) / (double)jobs,8:F0} {r.GetInt64(4) / (double)jobs,8:F0}"));
         }
     }
 

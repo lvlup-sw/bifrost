@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `WorkflowPendingLimits.ClassWatermarks` refuses lower work classes at a fraction of the pool's pending capacity.
 - Durable scope and pool search accept an admission window of up to 31 days.
 - A supervisor host still refuses the worker role; the minimum supervised topology is documented as two replica sets from one image.
+- Allocator migration 23 stops writing `attempt_event` rows when a fast claim completes on its first lease. Attempt history, attempt counts and supervisor progress read the same rows through `read_attempt_journal`, and a re-claim writes the omitted grant row before its own. Stop hosts before you apply it: a host built before migration 23 reads `attempt_event` directly and would see an empty journal for that work.
+- `PostgresWorkDispatcherOptions.AsynchronousGrantCommit` (off by default) commits grant-only statements with `synchronous_commit = off`. A PostgreSQL crash can then lose recent claims, which run again; completions and handoffs stay synchronous.
 
 ### Agent beliefs and caching
 

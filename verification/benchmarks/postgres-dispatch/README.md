@@ -1,6 +1,6 @@
 # Durable Dispatch Comparison Suite
 
-Reproducible durable dispatch benchmark driver comparing Bifrost `PostgresWorkDispatcher` (allocator migration 22) against **Restate 1.8.1** (`docker.io/restatedev/restate:1.8.1` + `Restate.Sdk` 0.5.0), upstream **Warp** (`Warp.Comparison`), **TickerQ 10.3.0** (`TickerQ.EntityFrameworkCore`), **Hangfire 1.8.25** (`Hangfire.PostgreSql` 1.21.1), and **DBOS Transact** (official Go SDK `dbos-transact-golang` v1.10.0) under matched server container constraints (`--cpus=2 --memory=4g`, `fsync=on`, `DOTNET_PROCESSOR_COUNT=4` / `GOMAXPROCS=4`).
+Reproducible durable dispatch benchmark driver comparing Bifrost `PostgresWorkDispatcher` (allocator migration 23) against **Restate 1.8.1** (`docker.io/restatedev/restate:1.8.1` + `Restate.Sdk` 0.5.0), upstream **Warp** (`Warp.Comparison`), **TickerQ 10.3.0** (`TickerQ.EntityFrameworkCore`), **Hangfire 1.8.25** (`Hangfire.PostgreSql` 1.21.1), and **DBOS Transact** (official Go SDK `dbos-transact-golang` v1.10.0) under matched server container constraints (`--cpus=2 --memory=4g`, `fsync=on`, `DOTNET_PROCESSOR_COUNT=4` / `GOMAXPROCS=4`).
 
 ## Layout
 
@@ -29,6 +29,9 @@ Bifrost modes:
 - `default`: the timed drain starts from a warm state, matching Restate, whose clock starts with its deployment registered and its HTTP/2 connections open. The harness reuses the warmed connection pool and calls `PostgresWorkDispatcher.WarmAsync()` before starting the clock.
 - `cold`: the earlier behaviour. A new `NpgsqlDataSource` is created and nothing is prepared before the clock starts, so the drain includes opening connections, setting up shards and preparing statements.
 - `strict4`, `window20`, `window64`: as before, with a warm pool.
+- `asyncgrant`: `default` with `AsynchronousGrantCommit = true`, so grant-only statements commit with `synchronous_commit = off`. It weakens claim durability (see the option's remarks), so `all` leaves it out; name it to run it.
+
+Set `BIFROST_BENCH_WAL=1` to print the WAL that the timed drain wrote, by record type, from `pg_walinspect`. This is the physical WAL. The `wal_b_per_job` column sums `pg_stat_statements.wal_bytes`, which counts a statement inside a function again when `pg_stat_statements.track = all`.
 
 `bifrost.csv` adds `first_handler_s` (time from the start of the drain to the first handler call) and `run`. Set `BIFROST_BENCH_TRACE=1` to print the statements each timed drain ran to stderr, or `BIFROST_BENCH_TRACE_INNER=1` as well to include the statements inside PL/pgSQL functions.
 
