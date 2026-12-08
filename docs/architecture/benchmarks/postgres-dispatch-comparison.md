@@ -41,6 +41,8 @@ Rates below measure `jobs / drain_seconds` from worker unpark/start until every 
 
 At 20,000 jobs under `default` (`options: null`), **Bifrost `Relaxed` (`14,086.5/s`) leads Restate `default` (`6,693.4/s`) by `2.10×`, Warp `prefetch` 4w (`5,060.3/s`) by `2.78×`, TickerQ 4w (`591.9/s`) by `23.8×`, and Hangfire 32w (`423.6/s`) by `33.3×`**. Under 8-key fairness caps (`128` pool / `32` per-key), **Bifrost `KeyedRelaxed` (`13,038.2/s`) leads Restate `keyed-rules` (`2,452.7/s`) by `5.32×`**.
 
+The 64- and 2,048-job cells above start Bifrost's clock with a cold connection pool. [Warm start and drain tail](postgres-dispatch-startup.md) reruns those depths with both engines starting warm, 5 runs per cell.
+
 [Bifrost raw CSV](postgres-dispatch-bifrost.csv) · [Restate, Warp, TickerQ, and Hangfire raw CSV](postgres-dispatch-external.csv) · [Prior grant-next and refill baselines](postgres-refill.md)
 
 ## Per-job cost dimensions at 20,000 jobs
