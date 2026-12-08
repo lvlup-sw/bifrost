@@ -195,10 +195,10 @@
     }
   ],
   "referenceLines": [
-    { "id": "hangfire-default", "label": "Hangfire 1.8.25 default (201/s)", "ratePerSec": 201.2, "engine": "Hangfire 1.8.25" },
-    { "id": "tickerq-live", "label": "TickerQ 10.3.0 live (1,820/s)", "ratePerSec": 1820.3, "engine": "TickerQ 10.3.0" },
-    { "id": "dbos-keyed-local", "label": "DBOS 1.10.0 keyed-local (1,708/s)", "ratePerSec": 1708.4, "engine": "DBOS 1.10.0" },
-    { "id": "restate-default", "label": "Restate 1.8.1 default (3,778/s)", "ratePerSec": 3777.8, "engine": "Restate 1.8.1" }
+    { "id": "hangfire-w32", "label": "Hangfire 32w (424/s)", "ratePerSec": 423.6, "engine": "Hangfire 1.8.25" },
+    { "id": "tickerq-strict4", "label": "TickerQ 4w (592/s)", "ratePerSec": 591.9, "engine": "TickerQ 10.3.0" },
+    { "id": "restate-keyed", "label": "Restate Keyed (2,453/s)", "ratePerSec": 2452.7, "engine": "Restate 1.8.1" },
+    { "id": "restate-default", "label": "Restate Default (6,693/s)", "ratePerSec": 6693.4, "engine": "Restate 1.8.1" }
   ],
   "shootoutArms": [
     {
