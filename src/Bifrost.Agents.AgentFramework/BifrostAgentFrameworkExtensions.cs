@@ -38,12 +38,16 @@ public static class BifrostAgentFrameworkExtensions
     /// Wraps an <see cref="AITool"/> in <see cref="MemoizingAIFunction"/> when it is an <see cref="AIFunction"/>
     /// so tool side effects replay through <see cref="JobAttemptContext.RunAsync{T}"/> on retry.
     /// </summary>
+    /// <remarks>
+    /// A tool bridged from an <see cref="AgentTool"/> is returned unwrapped: its <see cref="AgentToolSession"/> checks the grant
+    /// live on every call and memoizes only the callback result, so a cached result never bypasses a revoked grant.
+    /// </remarks>
     /// <param name="tool">The tool to wrap.</param>
     /// <returns>A memoizing <see cref="AITool"/> wrapper when <paramref name="tool"/> is an <see cref="AIFunction"/>.</returns>
     public static AITool WithBifrostStepMemoization(this AITool tool)
     {
         ArgumentNullException.ThrowIfNull(tool);
-        if (tool is MemoizingAIFunction)
+        if (tool is MemoizingAIFunction or BifrostAgentToolBridge.AuthorizedAgentToolFunction)
         {
             return tool;
         }

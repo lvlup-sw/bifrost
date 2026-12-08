@@ -369,8 +369,32 @@ public sealed class DurableAgentFrameworkTests
             new AgentTurnEnvelope("s-revoked", "Refund ORD-2", Actor: "billing-bot", Grants: ["orders.refund"]));
         await Assert.That(refundExecutions).IsEqualTo(1);
         await Assert.That(revokedRetryTurn.ResponseText).Contains("Denied");
+
+        int deniedBeforeReplay = decisions.Count(d => d.Status == AgentToolStatus.Denied);
+        var sameEffectRetryTurn = await runner.RunTurnAsync(
+            CreateAttemptContext("contoso", sharedEffect, memoizer),
+            new AgentTurnEnvelope("s-allowed", "Refund ORD-2", Actor: "billing-bot", Grants: ["orders.refund"]));
+        await Assert.That(refundExecutions).IsEqualTo(1);
+        await Assert.That(sameEffectRetryTurn.ResponseText).Contains("Denied");
+        await Assert.That(decisions.Count(d => d.Status == AgentToolStatus.Denied)).IsEqualTo(deniedBeforeReplay + 1);
         await Assert.That(decisions.Any(d => d.Status == AgentToolStatus.Allowed)).IsTrue();
         await Assert.That(decisions.Any(d => d.Status == AgentToolStatus.Denied)).IsTrue();
+    }
+
+    [Test]
+    public async Task BridgedToolsAdvertiseTheirTypedInputSchemaAndAreNotWrappedInAnotherMemoizer()
+    {
+        var refundTool = AgentTool.Create(
+            "refund_order",
+            "orders.refund",
+            AgentFrameworkTestJsonContext.Default.OrderRefundInput,
+            AgentFrameworkTestJsonContext.Default.OrderRefundOutput,
+            (_, input, _) => ValueTask.FromResult(new OrderRefundOutput(input.OrderId, "refunded")));
+
+        var bridged = BifrostAgentToolBridge.ToAITools([refundTool]).Single();
+        var properties = ((AIFunction)bridged).JsonSchema.GetProperty("properties");
+        await Assert.That(properties.TryGetProperty("OrderId", out _) || properties.TryGetProperty("orderId", out _)).IsTrue();
+        await Assert.That(bridged.WithBifrostStepMemoization()).IsSameReferenceAs(bridged);
     }
 
     [Test]

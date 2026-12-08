@@ -53,6 +53,8 @@ public sealed class DurableAgentRunnerOptions
 /// </summary>
 public sealed class DurableAgentRunner
 {
+    private const string CommittedTurnSchemaId = "bifrost.agent-framework.committed-turn.v1";
+
     private readonly AIAgent agent;
     private readonly DurableAgentRunnerOptions options;
     private readonly FrozenDictionary<string, AgentTool> toolsByName;
@@ -103,6 +105,17 @@ public sealed class DurableAgentRunner
         cancellationToken.ThrowIfCancellationRequested();
 
         using var activity = AgentFrameworkTelemetry.StartTurn(context, turn.SessionId, this.agent.Name);
+        var committedKey = new AttemptStepKey(context.Tenant, context.EffectId.ToString("N"), $"maf-turn-committed:{turn.SessionId}");
+        bool storesSession = turn.SerializedSession is null && this.options.SessionStore is not null;
+        if (storesSession
+            && context.StepMemoizer is { } replayMemoizer
+            && await replayMemoizer.TryReadAsync(committedKey, CommittedTurnSchemaId, cancellationToken) is { } committedTurn)
+        {
+            activity?.SetTag("bifrost.memo.replayed", true);
+            return committedTurn.Deserialize(AgentFrameworkJsonContext.Default.AgentTurnOutcome)
+                ?? throw new InvalidOperationException("The committed agent turn could not be read.");
+        }
+
         AgentSessionLease? lease = null;
         AgentToolSession? toolSession = this.CreateToolSession(context, turn, cancellationToken);
         var memoScope = new AttemptStepMemoScope(context, turn.SessionId, toolSession);
@@ -142,17 +155,7 @@ public sealed class DurableAgentRunner
                 cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (lease is not null && this.options.SessionStore is { } commitStore)
-            {
-                await commitStore.CommitAsync(lease, updatedSession, cancellationToken);
-            }
-
-            activity?.SetTag("bifrost.agent.chat_calls", memoScope.ChatCallCount);
-            activity?.SetTag("bifrost.agent.replayed_chat_calls", memoScope.ReplayedChatCallCount);
-            activity?.SetTag("bifrost.agent.tool_calls", memoScope.ToolCallCount);
-            activity?.SetTag("bifrost.agent.replayed_tool_calls", memoScope.ReplayedToolCallCount);
-
-            return new AgentTurnOutcome(
+            var outcome = new AgentTurnOutcome(
                 turn.SessionId,
                 response.Text ?? string.Empty,
                 updatedSession.Clone(),
@@ -160,6 +163,24 @@ public sealed class DurableAgentRunner
                 memoScope.ReplayedChatCallCount,
                 memoScope.ToolCallCount,
                 memoScope.ReplayedToolCallCount);
+            if (lease is not null && this.options.SessionStore is { } commitStore)
+            {
+                await commitStore.CommitAsync(lease, updatedSession, cancellationToken);
+                if (storesSession && context.StepMemoizer is { } commitMemoizer)
+                {
+                    await commitMemoizer.StoreIfAbsentAsync(
+                        committedKey,
+                        JsonSerializer.SerializeToElement(outcome, AgentFrameworkJsonContext.Default.AgentTurnOutcome),
+                        CommittedTurnSchemaId,
+                        CancellationToken.None);
+                }
+            }
+
+            activity?.SetTag("bifrost.agent.chat_calls", memoScope.ChatCallCount);
+            activity?.SetTag("bifrost.agent.replayed_chat_calls", memoScope.ReplayedChatCallCount);
+            activity?.SetTag("bifrost.agent.tool_calls", memoScope.ToolCallCount);
+            activity?.SetTag("bifrost.agent.replayed_tool_calls", memoScope.ReplayedToolCallCount);
+            return outcome;
         }
         catch (Exception ex)
         {

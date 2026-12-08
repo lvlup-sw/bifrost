@@ -159,7 +159,7 @@ try
         new VersionedKey("support-escalation", 1),
         "contoso",
         "ticket-101",
-        new SupportEscalationState("workflow-alice", "Order arrived damaged", null, null, null, fixtureClock.GetUtcNow().AddMinutes(5)),
+        new SupportEscalationState("workflow-alice", "Order arrived damaged", null, null, null, fixtureClock.GetUtcNow().Add(SupportEscalationWorkflow.RunBudget)),
         SupportEscalationJsonContext.Default.SupportEscalationState,
         cancellationToken: stopping);
     passed &= workflowOutcome.Outcome == EdgeKind.Success &&

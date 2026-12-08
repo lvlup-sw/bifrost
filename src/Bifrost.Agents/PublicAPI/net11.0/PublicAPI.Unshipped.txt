@@ -415,6 +415,7 @@ Bifrost.Agents.Workers.AgentLimits.ToolInputBytes.get -> int
 Bifrost.Agents.Workers.AgentLimits.ToolOutputBytes.get -> int
 Bifrost.Agents.Workers.AgentRegistration
 Bifrost.Agents.Workers.AgentTool
+Bifrost.Agents.Workers.AgentTool.InputSchema.get -> System.Text.Json.JsonElement
 Bifrost.Agents.Workers.AgentTool.Name.get -> string!
 Bifrost.Agents.Workers.AgentTool.RequiredGrant.get -> string!
 Bifrost.Agents.Workers.AgentToolCall

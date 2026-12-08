@@ -6,6 +6,7 @@
 
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Bifrost.Agents.AgentFramework;
 
@@ -129,6 +130,7 @@ public sealed record AgentTurnOutcome(
     int ReplayedToolCallCount)
 {
     /// <summary>Gets the raw JSON representation of <see cref="SerializedSession"/> for storage in immutable workflow state records.</summary>
+    [JsonIgnore]
     public string SerializedSessionJson =>
         this.SerializedSession.ValueKind == JsonValueKind.Undefined
             ? string.Empty
@@ -280,6 +282,7 @@ public sealed class InMemoryDurableAgentSessionStore : IDurableAgentSessionStore
                 throw new InvalidOperationException($"The session lease for '{lease.Session}' is no longer active.");
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             entry.State = updatedSession.Clone();
             entry.Version++;
             return ValueTask.CompletedTask;
@@ -312,3 +315,6 @@ public sealed class InMemoryDurableAgentSessionStore : IDurableAgentSessionStore
         internal JsonElement? State { get; set; }
     }
 }
+
+[JsonSerializable(typeof(AgentTurnOutcome))]
+internal sealed partial class AgentFrameworkJsonContext : JsonSerializerContext;

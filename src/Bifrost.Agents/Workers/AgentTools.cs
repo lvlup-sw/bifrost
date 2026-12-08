@@ -9,6 +9,7 @@ using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Schema;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Execution;
 
@@ -22,10 +23,12 @@ public sealed class AgentTool
     private AgentTool(
         string name,
         string requiredGrant,
+        JsonElement inputSchema,
         Func<AgentAttempt, JsonElement, CancellationToken, ValueTask<JsonElement>> invoke)
     {
         this.Name = name;
         this.RequiredGrant = requiredGrant;
+        this.InputSchema = inputSchema;
         this.invoke = invoke;
     }
 
@@ -34,6 +37,9 @@ public sealed class AgentTool
 
     /// <summary>The grant required before parsing or running the tool.</summary>
     public string RequiredGrant { get; }
+
+    /// <summary>The JSON Schema of the typed input, exported from its JSON metadata.</summary>
+    public JsonElement InputSchema { get; }
 
     /// <summary>Registers a named, typed tool under an explicit grant.</summary>
     public static AgentTool Create<TInput, TOutput>(
@@ -49,7 +55,8 @@ public sealed class AgentTool
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(tool);
 
-        return new(name, requiredGrant, async (scope, json, cancel) =>
+        var inputSchema = JsonSerializer.SerializeToElement(JsonSchemaExporter.GetJsonSchemaAsNode(input));
+        return new(name, requiredGrant, inputSchema, async (scope, json, cancel) =>
         {
             var typed = json.Deserialize(input);
             if (typed is null)

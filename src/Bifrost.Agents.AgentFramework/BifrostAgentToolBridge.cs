@@ -29,7 +29,7 @@ public static class BifrostAgentToolBridge
     /// </summary>
     /// <param name="tool">The Bifrost <see cref="AgentTool"/> carrying its required grant and typed callback.</param>
     /// <param name="description">Optional natural-language tool description exposed to the model.</param>
-    /// <param name="jsonSchema">Optional JSON Schema describing the tool's object parameters.</param>
+    /// <param name="jsonSchema">Optional JSON Schema describing the tool's object parameters; defaults to <see cref="AgentTool.InputSchema"/>.</param>
     /// <returns>An <see cref="AIFunction"/> enforcing live grant checks, byte limits, audit callbacks, and step memoization.</returns>
     public static AIFunction ToAIFunction(
         AgentTool tool,
@@ -40,7 +40,7 @@ public static class BifrostAgentToolBridge
         return new AuthorizedAgentToolFunction(
             tool,
             description ?? string.Empty,
-            jsonSchema?.Clone() ?? DefaultObjectSchema);
+            jsonSchema?.Clone() ?? (tool.InputSchema.ValueKind == JsonValueKind.Object ? tool.InputSchema : DefaultObjectSchema));
     }
 
     /// <summary>
@@ -51,7 +51,7 @@ public static class BifrostAgentToolBridge
     public static IReadOnlyList<AITool> ToAITools(IEnumerable<AgentTool> tools)
     {
         ArgumentNullException.ThrowIfNull(tools);
-        return [.. tools.Select(tool => (AITool)ToAIFunction(tool))];
+        return [.. tools.Select(tool => (AITool)ToAIFunction(tool, jsonSchema: tool.InputSchema))];
     }
 
     private static JsonElement ParseSchema(string json)
@@ -60,7 +60,7 @@ public static class BifrostAgentToolBridge
         return document.RootElement.Clone();
     }
 
-    private sealed class AuthorizedAgentToolFunction(
+    internal sealed class AuthorizedAgentToolFunction(
         AgentTool tool,
         string description,
         JsonElement schema) : AIFunction

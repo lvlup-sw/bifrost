@@ -30,6 +30,12 @@ internal sealed class SupportEscalationWorkflow : Workflow<SupportEscalationStat
 {
     private static WorkflowTerminalTarget<SupportEscalationState> ExpiredEnd { get; } = Finish("expired");
 
+    /// <summary>
+    /// Gets the admission budget shared by both turns: the initial turn, the 15-minute customer-reply window, then the follow-up turn.
+    /// A reply that arrives late in the window still leaves the follow-up turn inside the deadline.
+    /// </summary>
+    internal static TimeSpan RunBudget { get; } = TimeSpan.FromMinutes(5) + TimeSpan.FromMinutes(15) + TimeSpan.FromMinutes(5);
+
     public override WorkflowPlan<SupportEscalationState> Flow =>
     [
         Dispatch(
