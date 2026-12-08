@@ -67,6 +67,31 @@ public sealed record JobAttemptContext(
 
     /// <summary>The immutable worker implementation and reader digests expected by the admitted visit.</summary>
     public ActivatedJobExecutable? Executable { get; init; }
+
+    /// <summary>Optional durable or in-process step memoizer preserving sub-step outcomes across retries of <see cref="EffectId"/>.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IAttemptStepMemoizer? StepMemoizer { get; init; }
+
+    /// <summary>Executes <paramref name="action"/> once per <paramref name="stepKey"/> under this attempt's <see cref="EffectId"/> and replays the stored result on retry.</summary>
+    public ValueTask<T> RunAsync<T>(
+        string stepKey,
+        JsonTypeInfo<T> typeInfo,
+        Func<CancellationToken, ValueTask<T>> action,
+        string? schemaId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stepKey);
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        ArgumentNullException.ThrowIfNull(action);
+        if (this.StepMemoizer is null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return action(cancellationToken);
+        }
+
+        var key = new AttemptStepKey(this.Tenant, this.EffectId.ToString("N"), stepKey);
+        return AttemptStepMemoizerRunner.RunAsync(this.StepMemoizer, key, typeInfo, action, schemaId, cancellationToken);
+    }
 }
 
 /// <summary>The authority that admitted this work item.</summary>

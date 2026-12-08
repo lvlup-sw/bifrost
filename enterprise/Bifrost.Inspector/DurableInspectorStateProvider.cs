@@ -408,13 +408,27 @@ public sealed class DurableInspectorStateProvider : IBifrostInspectorStateProvid
             {
                 EdgeKind.Failure => "Failed",
                 EdgeKind.Cancelled => "Cancelled",
+                EdgeKind.TimedOut => "TimedOut",
                 _ => "Completed",
             };
         }
 
-        if (table.Nodes.TryGetValue(doc.NextNode, out var node) && node.Kind == NodeKind.Approval)
+        if (table.Nodes.TryGetValue(doc.NextNode, out var node))
         {
-            return "WaitingApproval";
+            if (node.Kind == NodeKind.Approval)
+            {
+                return "WaitingApproval";
+            }
+
+            if (node.Kind == NodeKind.Signal)
+            {
+                return "WaitingSignal";
+            }
+
+            if (node.Kind == NodeKind.Sleep)
+            {
+                return "Sleeping";
+            }
         }
 
         return "Running";

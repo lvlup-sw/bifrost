@@ -118,6 +118,8 @@ public static class DurableWorkflowRegistration
         options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
         options.PublishMessage<DurableChildOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
         options.PublishMessage<DurableApprovalTimeout>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
+        options.PublishMessage<DurableSleepWake>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
+        options.PublishMessage<DurableSignalTimeout>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
 
         foreach (var role in roles)
         {
@@ -131,6 +133,8 @@ public static class DurableWorkflowRegistration
             options.Discovery.IncludeType(typeof(DurableOutcomeHandler));
             options.Discovery.IncludeType(typeof(DurableChildOutcomeHandler));
             options.Discovery.IncludeType(typeof(DurableApprovalTimeoutHandler));
+            options.Discovery.IncludeType(typeof(DurableSleepWakeHandler));
+            options.Discovery.IncludeType(typeof(DurableSignalTimeoutHandler));
             options.ListenToPostgresqlQueue(OutcomeQueue).PollingInterval(DefaultQueuePollingInterval).UseDurableInbox();
         }
 
@@ -191,6 +195,8 @@ public static class DurableWorkflowRegistration
         });
         options.Services.TryAddSingleton(TimeProvider.System);
         options.Services.TryAddSingleton<DurableTerminalMessages>();
+        options.Services.TryAddSingleton<PostgresAttemptStepMemoizer>(services => new PostgresAttemptStepMemoizer(DataSource(services), documentSchema));
+        options.Services.TryAddSingleton<IAttemptStepMemoizer>(services => services.GetRequiredService<PostgresAttemptStepMemoizer>());
         options.Services.TryAddSingleton<IWorkflowInspectionSource>(services => new PostgresWorkflowInspectionSource(
             services.GetRequiredService<IDocumentStore>(),
             DataSource(services),
@@ -257,6 +263,11 @@ public static class DurableWorkflowRegistration
             await using var connection = await DataSource(provider).OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
             await provider.GetRequiredService<PostgresAllocator>().InitializeAsync(transaction, cancellationToken);
+            if (provider.GetService<PostgresAttemptStepMemoizer>() is { } stepMemoizer)
+            {
+                await stepMemoizer.InitializeAsync(transaction, cancellationToken);
+            }
+
             await transaction.CommitAsync(cancellationToken);
         }
 

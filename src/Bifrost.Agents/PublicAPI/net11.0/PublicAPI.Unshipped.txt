@@ -329,6 +329,9 @@ Bifrost.Agents.Workers.AgentAttempt.Effect.get -> string!
 Bifrost.Agents.Workers.AgentAttempt.Generation.get -> long
 Bifrost.Agents.Workers.AgentAttempt.Invocation.get -> string!
 Bifrost.Agents.Workers.AgentAttempt.Job.get -> Bifrost.Services.Compilation.CompiledJobIdentity!
+Bifrost.Agents.Workers.AgentAttempt.RunStepAsync<T>(string! stepKey, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>! typeInfo, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<T>>! action, string? schemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T>
+Bifrost.Agents.Workers.AgentAttempt.StepMemoizer.get -> Bifrost.Execution.IAttemptStepMemoizer?
+Bifrost.Agents.Workers.AgentAttempt.StepMemoizer.init -> void
 Bifrost.Agents.Workers.AgentAuthority
 Bifrost.Agents.Workers.AgentAuthority.Actor.get -> string!
 Bifrost.Agents.Workers.AgentAuthority.AgentAuthority(string! tenant, string! actor, System.Collections.Generic.IEnumerable<string!>! grants) -> void

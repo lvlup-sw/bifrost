@@ -20,7 +20,9 @@ public static class DurableWorkerRegistration
         IReadOnlySet<string>? capabilities = null)
     {
         var builder = new DurableWorkerHandlerBuilder(role, activation, deployed, serializers, capabilities);
-        services.AddSingleton(provider => builder.Build(provider.GetRequiredService<IServiceScopeFactory>()));
+        services.AddSingleton(provider => builder.Build(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            provider.GetService<IAttemptStepMemoizer>()));
         services.AddHostedService<WorkerStartup>();
         return builder;
     }
@@ -99,7 +101,7 @@ public sealed class DurableWorkerHandlerBuilder
         return this;
     }
 
-    internal DurableWorkerHandlers Build(IServiceScopeFactory scopes)
+    internal DurableWorkerHandlers Build(IServiceScopeFactory scopes, IAttemptStepMemoizer? stepMemoizer = null)
     {
         var worker = new WorkerBindings(this.role, this.role.Header.GraphDigest, this.activation, this.deployed, this.capabilities);
         foreach (var registration in this.registrations.Values)
@@ -108,7 +110,7 @@ public sealed class DurableWorkerHandlerBuilder
         }
 
         var bound = worker.Build();
-        return new(this.activation.Identity, this.registrations.Values.Select(registration => registration.CreateInvoker(bound)));
+        return new(this.activation.Identity, this.registrations.Values.Select(registration => registration.CreateInvoker(bound)), stepMemoizer);
     }
 
     private interface IHandlerBinding
@@ -161,11 +163,13 @@ public sealed class DurableWorkerHandlers
 {
     private readonly string activation;
     private readonly FrozenDictionary<VersionedKey, DurableJobInvoker> jobs;
+    private readonly IAttemptStepMemoizer? stepMemoizer;
 
-    internal DurableWorkerHandlers(string activation, IEnumerable<DurableJobInvoker> jobs)
+    internal DurableWorkerHandlers(string activation, IEnumerable<DurableJobInvoker> jobs, IAttemptStepMemoizer? stepMemoizer = null)
     {
         this.activation = activation;
         this.jobs = jobs.ToFrozenDictionary(job => job.Job.Key);
+        this.stepMemoizer = stepMemoizer;
     }
 
     /// <summary>Validates the issued execution identity and schemas and serializes the typed result for the trusted provider.</summary>
@@ -185,7 +189,12 @@ public sealed class DurableWorkerHandlers
             request.EffectId, new(request.OperationKey))
         {
             SubmittedWork = request.SubmittedWork,
-            WorkId = request.WorkId, ActivationId = request.ActivationId, Executable = request.Executable, DurableProgress = request.DurableProgress, PreviousYield = request.PreviousYield,
+            WorkId = request.WorkId,
+            ActivationId = request.ActivationId,
+            Executable = request.Executable,
+            DurableProgress = request.DurableProgress,
+            PreviousYield = request.PreviousYield,
+            StepMemoizer = this.stepMemoizer,
         };
         return handler.Invoke(context, request.Input, cancellationToken);
     }

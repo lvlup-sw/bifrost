@@ -566,6 +566,8 @@ public static class WorkflowSvgGraphLayout
             NodeKind.Branch => Fmt($"<polygon class=\"bf-node-glyph\" stroke=\"#475569\" points=\"{x + 6:0.##},{y:0.##} {x + 12:0.##},{y + 7:0.##} {x + 6:0.##},{y + 14:0.##} {x:0.##},{y + 7:0.##}\" />"),
             NodeKind.Loop => Fmt($"<path class=\"bf-node-glyph\" stroke=\"#475569\" d=\"M {x + 2:0.##} {y + 4:0.##} H {x + 10:0.##} V {y + 10:0.##} H {x + 2:0.##} Z\" fill=\"none\" stroke-width=\"2\" />"),
             NodeKind.Subworkflow => Fmt($"<rect class=\"bf-node-glyph\" stroke=\"#475569\" x=\"{x:0.##}\" y=\"{y + 2:0.##}\" width=\"12\" height=\"10\" rx=\"2\" fill=\"none\" stroke-width=\"2\" />"),
+            NodeKind.Sleep => Fmt($"<path class=\"bf-node-glyph\" stroke=\"#475569\" d=\"M {x + 6:0.##} {y + 1.5:0.##} A 5.5 5.5 0 1 0 {x + 6:0.##} {y + 12.5:0.##} A 5.5 5.5 0 1 0 {x + 6:0.##} {y + 1.5:0.##} M {x + 6:0.##} {y + 4:0.##} V {y + 7:0.##} L {x + 8.5:0.##} {y + 8.5:0.##}\" fill=\"none\" stroke-width=\"1.8\" />"),
+            NodeKind.Signal => Fmt($"<path class=\"bf-node-glyph\" stroke=\"#475569\" d=\"M {x + 1:0.##} {y + 7:0.##} L {x + 6:0.##} {y + 2:0.##} V {y + 5.5:0.##} H {x + 11:0.##} V {y + 8.5:0.##} H {x + 6:0.##} V {y + 12:0.##} Z\" fill=\"none\" stroke-width=\"1.8\" />"),
             NodeKind.End => Fmt($"<circle class=\"bf-node-glyph\" stroke=\"#475569\" cx=\"{x + 6:0.##}\" cy=\"{y + 7:0.##}\" r=\"5.5\" />"),
             _ => Fmt($"<circle class=\"bf-node-glyph\" stroke=\"#475569\" cx=\"{x + 6:0.##}\" cy=\"{y + 7:0.##}\" r=\"4.5\" fill=\"none\" stroke-width=\"2\" />"),
         };
@@ -577,6 +579,9 @@ public static class WorkflowSvgGraphLayout
                 "review required: suspends",
             NodeKind.Dispatch when node.Dispatch is { } d => $"job: {d.Job.Name}@{d.Job.Version}",
             NodeKind.Approval when !string.IsNullOrWhiteSpace(node.ApprovalGrant) => $"grant: {node.ApprovalGrant}",
+            NodeKind.Sleep when node.Timeout is { } delay => $"sleep: {delay}",
+            NodeKind.Sleep when node.Function is { } delayFn => $"sleep: {delayFn.Id}",
+            NodeKind.Signal when node.Signal is { } sig => $"signal: {sig.SignalName}",
             NodeKind.Loop when node.MaxIterations is { } max => $"max iterations: {max}",
             NodeKind.Subworkflow when node.Subworkflow is { } sub => $"flow: {sub.Workflow.Name}@{sub.Workflow.Version}",
             NodeKind.Join when !node.JoinSources.IsDefaultOrEmpty => $"awaits {node.JoinSources.Length} arms",

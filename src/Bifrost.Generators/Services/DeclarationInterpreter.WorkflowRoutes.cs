@@ -178,6 +178,8 @@ internal sealed partial class DeclarationInterpreter
             "Join" or "Join`1" => NodeKind.Join,
             "Loop`1" => NodeKind.Loop,
             "Approval" or "Approval`1" => NodeKind.Approval,
+            "Sleep`1" => NodeKind.Sleep,
+            "Signal`2" => NodeKind.Signal,
             "Subworkflow`3" => NodeKind.Subworkflow,
             "End`1" or "End`2" => NodeKind.End,
             _ => null,

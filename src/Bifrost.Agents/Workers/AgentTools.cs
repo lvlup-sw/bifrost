@@ -7,8 +7,10 @@
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Execution;
 
 namespace Bifrost.Agents.Workers;
 
@@ -157,6 +159,8 @@ public sealed class AgentToolSession
     /// <summary>The subset of registered tools eligible for this actor's grants.</summary>
     public ImmutableArray<string> Available { get; }
 
+    internal AgentAttempt Attempt => this.attempt;
+
     /// <summary>Invokes one eligible tool or returns a fixed denial before parsing or running the callback.</summary>
     public async ValueTask<AgentToolCall> InvokeAsync(string name, JsonElement arguments, CancellationToken cancellationToken = default)
     {
@@ -219,8 +223,37 @@ public sealed class AgentToolSession
                 }
 
                 effectiveToken.ThrowIfCancellationRequested();
-                this.calls++;
-                var output = await tool.InvokeAsync(this.attempt, arguments, effectiveToken);
+                int callOrdinal = ++this.calls;
+                JsonElement output;
+                if (this.attempt.StepMemoizer is { } memoizer)
+                {
+                    string argDigest = ComputeArgumentsSha256Hex(arguments);
+                    var stepKey = new AttemptStepKey(
+                        this.attempt.Authority.Tenant,
+                        this.attempt.Effect,
+                        $"agent-tool:{callOrdinal}:{tool.Name}:{argDigest}");
+                    var cached = await memoizer.TryReadAsync(stepKey, cancellationToken: effectiveToken);
+                    if (cached is { } replayed)
+                    {
+                        output = replayed;
+                    }
+                    else
+                    {
+                        var computed = await tool.InvokeAsync(this.attempt, arguments, effectiveToken);
+                        if (JsonMarshal.GetRawUtf8Value(computed).Length > this.limits.ToolOutputBytes)
+                        {
+                            await this.RecordAsync(tool.Name, AgentToolStatus.OutputLimitExceeded, effectiveToken);
+                            return new(AgentToolStatus.OutputLimitExceeded);
+                        }
+
+                        output = await memoizer.StoreIfAbsentAsync(stepKey, computed, cancellationToken: effectiveToken);
+                    }
+                }
+                else
+                {
+                    output = await tool.InvokeAsync(this.attempt, arguments, effectiveToken);
+                }
+
                 if (JsonMarshal.GetRawUtf8Value(output).Length > this.limits.ToolOutputBytes)
                 {
                     await this.RecordAsync(tool.Name, AgentToolStatus.OutputLimitExceeded, effectiveToken);
@@ -245,6 +278,13 @@ public sealed class AgentToolSession
         Volatile.Write(ref this.closed, true);
         await this.gate.WaitAsync();
         this.gate.Release();
+    }
+
+    private static string ComputeArgumentsSha256Hex(JsonElement arguments)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(JsonMarshal.GetRawUtf8Value(arguments), hash);
+        return Convert.ToHexStringLower(hash);
     }
 
     private ValueTask RecordAsync(string? name, AgentToolStatus status, CancellationToken cancellationToken) =>

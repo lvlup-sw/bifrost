@@ -117,6 +117,40 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
         return await coordinator.StartProducerInCallerTransactionAsync(
             transaction, principal, job, key, workflow.StateSchema, state, deliveryKey, grant, cancellationToken);
     }
+
+    /// <summary>Serializes and delivers an authenticated typed external signal to a target workflow run within the caller's tenant.</summary>
+    public async ValueTask<DurableSignalDeliveryResult> SendSignalAsync<TPayload>(
+        WorkflowRunIdentity run,
+        string signalName,
+        string payloadSchema,
+        TPayload payload,
+        string deliveryKey,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentException.ThrowIfNullOrWhiteSpace(signalName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(payloadSchema);
+        ArgumentException.ThrowIfNullOrWhiteSpace(deliveryKey);
+        if (string.IsNullOrWhiteSpace(principal.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId))
+        {
+            throw new UnauthorizedAccessException("Signal delivery requires an authenticated principal with tenant and actor identities.");
+        }
+
+        if (!StringComparer.Ordinal.Equals(principal.TenantId, run.Tenant))
+        {
+            throw new UnauthorizedAccessException("Signal delivery cannot cross tenant boundaries.");
+        }
+
+        var payloadJson = JsonSerializer.SerializeToElement(payload, serializers);
+        return await coordinator.DeliverSignalAsync(
+            run,
+            signalName,
+            deliveryKey,
+            payloadSchema,
+            payloadJson,
+            principal.ActorId,
+            cancellationToken);
+    }
 }
 
 public sealed partial class DurableCoordinator

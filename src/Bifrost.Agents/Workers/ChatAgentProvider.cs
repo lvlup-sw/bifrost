@@ -1,3 +1,7 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using Bifrost.Execution;
 using Microsoft.Extensions.AI;
 
 namespace Bifrost.Agents.Workers;
@@ -6,6 +10,12 @@ namespace Bifrost.Agents.Workers;
 /// <remarks>Supply a transport client without tool invocation middleware. A typed provider can use the scoped tool session for tool turns.</remarks>
 public sealed class ChatAgentProvider<TRequest, TEvidence, TResult> : IAgentProvider<TRequest, TEvidence, TResult>
 {
+    private const string ChatResponseSchemaId = "meai.chat-response.v1";
+    private static readonly JsonTypeInfo<ChatMessage[]> ChatMessagesTypeInfo =
+        (JsonTypeInfo<ChatMessage[]>)AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(ChatMessage[]));
+    private static readonly JsonTypeInfo<ChatResponse> ChatResponseTypeInfo =
+        (JsonTypeInfo<ChatResponse>)AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(ChatResponse));
+
     private readonly IChatClient client;
     private readonly Func<AgentContext<TRequest, TEvidence>, IEnumerable<ChatMessage>> messages;
     private readonly Func<ChatResponse, TResult> readOutput;
@@ -39,10 +49,44 @@ public sealed class ChatAgentProvider<TRequest, TEvidence, TResult> : IAgentProv
     public async ValueTask<AgentInferenceResult<TResult>> InferAsync(
         AgentContext<TRequest, TEvidence> context, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(context);
         var options = new ChatOptions { ToolMode = ChatToolMode.None };
-        var response = await this.client.GetResponseAsync(this.messages(context), options, cancellationToken);
-        return response?.FinishReason == ChatFinishReason.Stop
-            ? new AgentFinal<TResult>(this.readOutput(response))
-            : new AgentIncomplete<TResult>("chat-did-not-finish");
+        var promptMessages = this.messages(context).ToArray();
+        var memoizer = context.Tools?.Attempt.StepMemoizer;
+        AttemptStepKey? stepKey = null;
+        if (memoizer is not null && context.Tools is { } tools)
+        {
+            byte[] promptBytes = JsonSerializer.SerializeToUtf8Bytes(promptMessages, ChatMessagesTypeInfo);
+            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(promptBytes, hash);
+            string promptDigest = Convert.ToHexStringLower(hash);
+            stepKey = new AttemptStepKey(
+                tools.Attempt.Authority.Tenant,
+                tools.Attempt.Effect,
+                $"agent-chat:{this.ModelId}:{promptDigest}");
+            var cached = await memoizer.TryReadAsync(stepKey, ChatResponseSchemaId, cancellationToken);
+            if (cached is { } replayedJson && replayedJson.Deserialize(ChatResponseTypeInfo) is { } replayed)
+            {
+                return new AgentFinal<TResult>(this.readOutput(replayed));
+            }
+        }
+
+        var response = await this.client.GetResponseAsync(promptMessages, options, cancellationToken);
+        if (response?.FinishReason != ChatFinishReason.Stop)
+        {
+            return new AgentIncomplete<TResult>("chat-did-not-finish");
+        }
+
+        if (memoizer is not null && stepKey is not null)
+        {
+            var serialized = JsonSerializer.SerializeToElement(response, ChatResponseTypeInfo);
+            var stored = await memoizer.StoreIfAbsentAsync(stepKey, serialized, ChatResponseSchemaId, cancellationToken);
+            if (stored.Deserialize(ChatResponseTypeInfo) is { } committed)
+            {
+                return new AgentFinal<TResult>(this.readOutput(committed));
+            }
+        }
+
+        return new AgentFinal<TResult>(this.readOutput(response));
     }
 }

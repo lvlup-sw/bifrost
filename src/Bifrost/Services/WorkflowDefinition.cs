@@ -41,9 +41,15 @@ public sealed record NodeDefinition(
     /// <summary>The optional ontology action reference performed by this node occurrence.</summary>
     public WorkflowActionReference? Action { get; init; }
 
+    /// <summary>The external signal contract awaited by a signal node.</summary>
+    public SignalDefinition? Signal { get; init; }
+
     /// <summary>The join inputs, empty for nodes that do not use joins.</summary>
     public ImmutableArray<string> JoinSources { get; init; } = JoinSources.IsDefault ? [] : JoinSources;
 }
+
+/// <summary>Identifies a named external signal and the portable schema of its payload.</summary>
+public sealed record SignalDefinition(string SignalName, string PayloadSchema);
 
 /// <summary>The kind of transition a node performs.</summary>
 public enum NodeKind
@@ -74,6 +80,12 @@ public enum NodeKind
 
     /// <summary>Completes this workflow.</summary>
     End,
+
+    /// <summary>Suspends until a fixed or state-projected duration elapses.</summary>
+    Sleep,
+
+    /// <summary>Suspends until a named external signal arrives or an optional deadline elapses.</summary>
+    Signal,
 }
 
 /// <summary>Labels a transition and optionally associates it with a named function.</summary>
@@ -121,6 +133,12 @@ public enum EdgeKind
 
     /// <summary>A negative authorized approval decision.</summary>
     Rejected,
+
+    /// <summary>An external named signal and its typed payload.</summary>
+    Signaled,
+
+    /// <summary>An elapsed signal wait deadline.</summary>
+    TimedOut,
 }
 
 /// <summary>Portable bindings associated with one typed job dispatch.</summary>

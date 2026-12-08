@@ -379,6 +379,99 @@ public sealed class WorkflowApprovalItem<TState> : WorkflowFlowItem<TState>
     public string? RejectedLabel { get; }
 }
 
+/// <summary>A durable fixed or state-projected delay item declared in a <see cref="Workflow{TState}"/>.</summary>
+/// <typeparam name="TState">The portable workflow state type.</typeparam>
+public sealed class WorkflowDelayItem<TState> : WorkflowFlowItem<TState>
+{
+    internal WorkflowDelayItem(
+        string key,
+        TimeSpan? duration,
+        Func<TState, TimeSpan>? selectDuration,
+        string? nextLabel,
+        VisitPolicy<TState>? policy)
+        : base(key, policy)
+    {
+        Duration = duration;
+        SelectDuration = selectDuration;
+        NextLabel = nextLabel;
+    }
+
+    /// <summary>Gets the fixed delay duration when a constant sleep is configured.</summary>
+    public TimeSpan? Duration { get; }
+
+    /// <summary>Gets the state-projected duration selector when a dynamic sleep is configured.</summary>
+    public Func<TState, TimeSpan>? SelectDuration { get; }
+
+    /// <summary>Gets the optional custom outgoing transition label.</summary>
+    public string? NextLabel { get; }
+}
+
+/// <summary>Base descriptor for a typed external signal wait item in a <see cref="Workflow{TState}"/>.</summary>
+/// <typeparam name="TState">The portable workflow state type.</typeparam>
+public abstract class WorkflowSignalItem<TState> : WorkflowFlowItem<TState>
+{
+    private protected WorkflowSignalItem(
+        string key,
+        string signalName,
+        string payloadSchema,
+        Func<TState, TState>? onTimedOut,
+        WorkflowFlowBranch<TState>? ifTimedOut,
+        string? signaledLabel,
+        string? timedOutLabel,
+        VisitPolicy<TState>? policy)
+        : base(key, policy)
+    {
+        SignalName = PortableIdentity.RequireIdentifier(signalName);
+        PayloadSchema = PortableIdentity.RequireIdentifier(payloadSchema);
+        OnTimedOut = onTimedOut;
+        IfTimedOut = ifTimedOut;
+        SignaledLabel = signaledLabel;
+        TimedOutLabel = timedOutLabel;
+    }
+
+    /// <summary>Gets the portable external signal name.</summary>
+    public string SignalName { get; }
+
+    /// <summary>Gets the portable payload schema identifier.</summary>
+    public string PayloadSchema { get; }
+
+    /// <summary>Gets the optional timeout state reducer.</summary>
+    public Func<TState, TState>? OnTimedOut { get; }
+
+    /// <summary>Gets the optional timeout continuation branch or terminal target.</summary>
+    public WorkflowFlowBranch<TState>? IfTimedOut { get; }
+
+    /// <summary>Gets the optional custom signaled transition label.</summary>
+    public string? SignaledLabel { get; }
+
+    /// <summary>Gets the optional custom timed-out transition label.</summary>
+    public string? TimedOutLabel { get; }
+}
+
+/// <summary>A typed external signal wait item declared in a <see cref="Workflow{TState}"/>.</summary>
+/// <typeparam name="TState">The portable workflow state type.</typeparam>
+/// <typeparam name="TPayload">The external signal payload type.</typeparam>
+public sealed class WorkflowSignalItem<TState, TPayload> : WorkflowSignalItem<TState>
+{
+    internal WorkflowSignalItem(
+        string key,
+        string signalName,
+        string payloadSchema,
+        Func<TState, TPayload, TState> onSignaled,
+        Func<TState, TState>? onTimedOut,
+        WorkflowFlowBranch<TState>? ifTimedOut,
+        string? signaledLabel,
+        string? timedOutLabel,
+        VisitPolicy<TState>? policy)
+        : base(key, signalName, payloadSchema, onTimedOut, ifTimedOut, signaledLabel, timedOutLabel, policy)
+    {
+        OnSignaled = onSignaled;
+    }
+
+    /// <summary>Gets the state reducer applied when the signal payload arrives.</summary>
+    public Func<TState, TPayload, TState> OnSignaled { get; }
+}
+
 /// <summary>A structured fork/join item declared in a <see cref="Workflow{TState}"/>.</summary>
 /// <typeparam name="TState">The portable workflow state type.</typeparam>
 public sealed class WorkflowParallelItem<TState> : WorkflowFlowItem<TState>
@@ -881,6 +974,99 @@ public abstract class Workflow<TState> : IWorkflow<TState>
             ? policy
             : (policy ?? new VisitPolicy<TState>()) with { Timeout = timeout };
         return new(key, grant, onRejectedOrTimedOut, review, approvedLabel, rejectedLabel, effectivePolicy);
+    }
+
+    /// <summary>Suspends execution for a fixed positive <paramref name="duration"/>.</summary>
+    /// <param name="key">The stable portable delay key.</param>
+    /// <param name="duration">The fixed sleep duration.</param>
+    /// <param name="nextLabel">The optional custom label for the outgoing transition.</param>
+    /// <param name="policy">The optional visit execution, compensation, context, and diagnostic policy.</param>
+    /// <returns>The declared delay flow item.</returns>
+    protected static WorkflowDelayItem<TState> Delay(
+        string key,
+        TimeSpan duration,
+        string? nextLabel = null,
+        VisitPolicy<TState>? policy = null)
+    {
+        var effectivePolicy = (policy ?? new VisitPolicy<TState>()) with { Timeout = duration };
+        return new(key, duration, selectDuration: null, nextLabel, effectivePolicy);
+    }
+
+    /// <summary>Suspends execution for a state-projected duration computed by <paramref name="duration"/>.</summary>
+    /// <param name="key">The stable portable delay key.</param>
+    /// <param name="duration">The static state-to-duration selector.</param>
+    /// <param name="nextLabel">The optional custom label for the outgoing transition.</param>
+    /// <param name="policy">The optional visit execution, compensation, context, and diagnostic policy.</param>
+    /// <returns>The declared delay flow item.</returns>
+    protected static WorkflowDelayItem<TState> Delay(
+        string key,
+        Func<TState, TimeSpan> duration,
+        string? nextLabel = null,
+        VisitPolicy<TState>? policy = null)
+    {
+        ArgumentNullException.ThrowIfNull(duration);
+        return new(key, duration: null, selectDuration: duration, nextLabel, policy);
+    }
+
+    /// <summary>Suspends until an external signal named <paramref name="signalName"/> arrives or an optional <paramref name="timeout"/> elapses.</summary>
+    /// <typeparam name="TPayload">The external signal payload type.</typeparam>
+    /// <param name="key">The stable portable signal wait key.</param>
+    /// <param name="signalName">The portable external signal name.</param>
+    /// <param name="payloadSchema">The portable payload schema identifier.</param>
+    /// <param name="onSignaled">The static state reducer invoked when the signal arrives.</param>
+    /// <param name="timeout">The optional signal wait timeout, overriding <see cref="VisitPolicy{TState}.Timeout"/> when set.</param>
+    /// <param name="onTimedOut">The optional static state reducer invoked when the signal wait expires.</param>
+    /// <param name="ifTimedOut">The optional branch or terminal destination taken when the signal wait expires.</param>
+    /// <param name="signaledLabel">The optional custom label for the signaled transition.</param>
+    /// <param name="timedOutLabel">The optional custom label for the timed-out transition.</param>
+    /// <param name="policy">The optional visit execution, compensation, context, and diagnostic policy.</param>
+    /// <returns>The declared signal wait flow item.</returns>
+    protected static WorkflowSignalItem<TState, TPayload> AwaitSignal<TPayload>(
+        string key,
+        string signalName,
+        string payloadSchema,
+        Func<TState, TPayload, TState> onSignaled,
+        TimeSpan? timeout = null,
+        Func<TState, TState>? onTimedOut = null,
+        WorkflowFlowBranch<TState>? ifTimedOut = null,
+        string? signaledLabel = null,
+        string? timedOutLabel = null,
+        VisitPolicy<TState>? policy = null)
+    {
+        ArgumentNullException.ThrowIfNull(onSignaled);
+        var effectivePolicy = timeout is null
+            ? policy
+            : (policy ?? new VisitPolicy<TState>()) with { Timeout = timeout };
+        return new(key, signalName, payloadSchema, onSignaled, onTimedOut, ifTimedOut, signaledLabel, timedOutLabel, effectivePolicy);
+    }
+
+    /// <summary>Suspends until an external signal named <paramref name="signalName"/> arrives using a shared <see cref="Routes.MessageContract{TMessage}"/>.</summary>
+    /// <typeparam name="TPayload">The external signal payload type.</typeparam>
+    /// <param name="key">The stable portable signal wait key.</param>
+    /// <param name="signalName">The portable external signal name.</param>
+    /// <param name="contract">The shared payload contract.</param>
+    /// <param name="onSignaled">The static state reducer invoked when the signal arrives.</param>
+    /// <param name="timeout">The optional signal wait timeout, overriding <see cref="VisitPolicy{TState}.Timeout"/> when set.</param>
+    /// <param name="onTimedOut">The optional static state reducer invoked when the signal wait expires.</param>
+    /// <param name="ifTimedOut">The optional branch or terminal destination taken when the signal wait expires.</param>
+    /// <param name="signaledLabel">The optional custom label for the signaled transition.</param>
+    /// <param name="timedOutLabel">The optional custom label for the timed-out transition.</param>
+    /// <param name="policy">The optional visit execution, compensation, context, and diagnostic policy.</param>
+    /// <returns>The declared signal wait flow item.</returns>
+    protected static WorkflowSignalItem<TState, TPayload> AwaitSignal<TPayload>(
+        string key,
+        string signalName,
+        Routes.MessageContract<TPayload> contract,
+        Func<TState, TPayload, TState> onSignaled,
+        TimeSpan? timeout = null,
+        Func<TState, TState>? onTimedOut = null,
+        WorkflowFlowBranch<TState>? ifTimedOut = null,
+        string? signaledLabel = null,
+        string? timedOutLabel = null,
+        VisitPolicy<TState>? policy = null)
+    {
+        ArgumentNullException.ThrowIfNull(contract);
+        return AwaitSignal(key, signalName, contract.Schema, onSignaled, timeout, onTimedOut, ifTimedOut, signaledLabel, timedOutLabel, policy);
     }
 
     /// <summary>Executes ordered arms in parallel and synchronizes them at a named join.</summary>

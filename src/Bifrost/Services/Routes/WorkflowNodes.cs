@@ -196,6 +196,38 @@ public sealed class Approval<TState> : Approval
     public Compensation<TState>? Compensation { get; init; }
 }
 
+/// <summary>Suspends workflow execution for a fixed or state-projected duration.</summary>
+public sealed class Sleep<TState> : WorkflowNode<TState>
+{
+    /// <summary>Gets the fixed sleep duration when a constant delay is configured.</summary>
+    public TimeSpan? Duration { get; init; }
+
+    /// <summary>Gets the static duration selector when a state-projected delay is configured.</summary>
+    public Func<TState, TimeSpan>? SelectDuration { get; init; }
+}
+
+/// <summary>Suspends until a named external signal with a typed payload arrives or an optional timeout elapses.</summary>
+public sealed class Signal<TState, TPayload>(string signalName, string payloadSchema) : WorkflowNode<TState>
+{
+    /// <summary>Creates a signal node using the contract shared with external producers.</summary>
+    public Signal(string signalName, MessageContract<TPayload> contract)
+        : this(signalName, (contract ?? throw new ArgumentNullException(nameof(contract))).Schema)
+    {
+    }
+
+    /// <summary>Gets the portable external signal name.</summary>
+    public string SignalName { get; } = signalName;
+
+    /// <summary>Gets the portable payload schema identifier.</summary>
+    public string PayloadSchema { get; } = payloadSchema;
+
+    /// <summary>Gets the state reducer applied when the signal payload is delivered.</summary>
+    public required Func<TState, TPayload, TState> OnSignaled { get; init; }
+
+    /// <summary>Gets the optional state reducer applied when the signal wait times out.</summary>
+    public Func<TState, TState>? OnTimedOut { get; init; }
+}
+
 /// <summary>Calls the included child workflow and folds its completed state into the parent.</summary>
 public sealed class Subworkflow<TState, TChild, TWorkflow> : WorkflowNode<TState> where TWorkflow : WorkflowDefinition<TChild>
 {

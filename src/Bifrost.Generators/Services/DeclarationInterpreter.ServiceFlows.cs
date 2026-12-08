@@ -279,7 +279,7 @@ internal sealed partial class DeclarationInterpreter
                 var grant = this.Value<string>(this.RequiredServiceArg(call, "grant"));
                 var approvedLabel = this.OptionalServiceString(call, "approvedLabel") ?? "approved";
                 var rejectedLabel = this.OptionalServiceString(call, "rejectedLabel") ?? "rejected";
-                var rejectedTarget = this.ResolveApprovalRejectionTarget(call, ctx);
+                var rejectedTarget = this.ResolveBranchTarget(call, "onRejectedOrTimedOut", ctx);
                 if (ServiceArgByName(call, "review") is { } reviewOp)
                 {
                     this.ReadServiceApprovalReview(ctx, key, grant, reviewOp);
@@ -293,6 +293,55 @@ internal sealed partial class DeclarationInterpreter
                         new(EdgeKind.Rejected, rejectedLabel, rejectedTarget),
                     ],
                     ApprovalGrant: grant);
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state));
+                return key;
+            }
+
+            case "Delay":
+            {
+                var nextLabel = this.OptionalServiceString(call, "nextLabel") ?? "next";
+                var durationArg = this.RequiredServiceArg(call, "duration");
+                var durationParamType = call.TargetMethod.Parameters.FirstOrDefault(p => p.Name == "duration")?.Type;
+                var isStaticDuration = durationParamType is INamedTypeSymbol namedDuration
+                    && this.IsType(namedDuration, "System.TimeSpan");
+                var node = isStaticDuration
+                    ? new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, nextLabel, continuation)], Timeout: this.Value<TimeSpan>(durationArg))
+                    : new NodeDefinition(key, NodeKind.Sleep, [new(EdgeKind.Next, nextLabel, continuation)], Function: this.RouteFunction(durationArg, PlatformSchemas.Duration, state));
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state));
+                return key;
+            }
+
+            case "AwaitSignal":
+            {
+                var signalName = this.Value<string>(this.RequiredServiceArg(call, "signalName"));
+                string payloadSchema;
+                if (ServiceArgByName(call, "payloadSchema") is { } payloadSchemaOp)
+                {
+                    payloadSchema = this.Value<string>(payloadSchemaOp);
+                }
+                else
+                {
+                    var contractCreation = this.ResolveMessageContractCreation(this.RequiredServiceArg(call, "contract"));
+                    payloadSchema = this.ConstructorArg<string>(contractCreation, 0);
+                }
+
+                var signaledLabel = this.OptionalServiceString(call, "signaledLabel") ?? "signaled";
+                var timedOutLabel = this.OptionalServiceString(call, "timedOutLabel") ?? "timed-out";
+                var onSignaled = this.RouteFunction(this.RequiredServiceArg(call, "onSignaled"), state, state, payloadSchema);
+                var onTimedOut = ServiceArgByName(call, "onTimedOut") is { } timedOutReducer
+                    ? this.RouteFunction(timedOutReducer, state, state)
+                    : null;
+                var timedOutTarget = this.ResolveBranchTarget(call, "ifTimedOut", ctx);
+                var node = new NodeDefinition(
+                    key,
+                    NodeKind.Signal,
+                    [
+                        new(EdgeKind.Signaled, signaledLabel, continuation, onSignaled),
+                        new(EdgeKind.TimedOut, timedOutLabel, timedOutTarget, onTimedOut),
+                    ])
+                {
+                    Signal = new SignalDefinition(signalName, payloadSchema),
+                };
                 ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state));
                 return key;
             }
@@ -473,9 +522,9 @@ internal sealed partial class DeclarationInterpreter
         return (this.LowerServiceTerminalTarget(unwrapped, ctx), defaultLabel);
     }
 
-    private string? ResolveApprovalRejectionTarget(IInvocationOperation call, ServiceFlowContext ctx)
+    private string? ResolveBranchTarget(IInvocationOperation call, string parameterName, ServiceFlowContext ctx)
     {
-        var branch = ServiceArgByName(call, "onRejectedOrTimedOut");
+        var branch = ServiceArgByName(call, parameterName);
         if (branch is null)
         {
             return null;

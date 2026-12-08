@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Execution;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Agents.Workers;
@@ -68,6 +70,47 @@ public sealed record AgentAttempt
 
     /// <summary>The stable effect root retained across retries for application reconciliation.</summary>
     public string Effect { get; }
+
+    /// <summary>Optional durable or in-process step memoizer preserving tool and inference sub-steps across retries of <see cref="Effect"/>.</summary>
+    [JsonIgnore]
+    public IAttemptStepMemoizer? StepMemoizer { get; init; }
+
+    /// <summary>Executes <paramref name="action"/> once per <paramref name="stepKey"/> under this attempt's <see cref="Effect"/> and replays the stored result on retry.</summary>
+    public async ValueTask<T> RunStepAsync<T>(
+        string stepKey,
+        JsonTypeInfo<T> typeInfo,
+        Func<CancellationToken, ValueTask<T>> action,
+        string? schemaId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stepKey);
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        ArgumentNullException.ThrowIfNull(action);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (this.StepMemoizer is null)
+        {
+            return await action(cancellationToken);
+        }
+
+        var key = new AttemptStepKey(this.Authority.Tenant, this.Effect, stepKey);
+        var existing = await this.StepMemoizer.TryReadAsync(key, schemaId, cancellationToken);
+        if (existing is { } cached)
+        {
+            return cached.ValueKind == JsonValueKind.Null
+                ? default!
+                : cached.Deserialize(typeInfo)
+                    ?? throw new InvalidOperationException($"The memoized step value could not be deserialized as '{typeof(T).Name}'.");
+        }
+
+        var computed = await action(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var serialized = JsonSerializer.SerializeToElement(computed, typeInfo);
+        var committed = await this.StepMemoizer.StoreIfAbsentAsync(key, serialized, schemaId, cancellationToken);
+        return committed.ValueKind == JsonValueKind.Null
+            ? default!
+            : committed.Deserialize(typeInfo)
+                ?? throw new InvalidOperationException($"The memoized step value could not be deserialized as '{typeof(T).Name}'.");
+    }
 }
 
 /// <summary>Deployment bounds for evidence and tool turns within a single inference attempt.</summary>

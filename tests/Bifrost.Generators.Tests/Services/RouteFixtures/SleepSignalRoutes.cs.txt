@@ -1,0 +1,144 @@
+using System;
+using Bifrost.Definitions;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
+using Routes = Bifrost.Services.Routes;
+
+internal sealed class PaymentOrder
+{
+    public int Stage { get; set; }
+}
+
+internal sealed class PaymentOrdersOntology : DomainOntology
+{
+    public override string DomainName => "payments";
+
+    protected override void Define(IOntologyBuilder builder)
+    {
+        builder.Object<PaymentOrder>("PaymentOrder", obj =>
+        {
+            obj.Action("settle-flow")
+                .Requires(order => order.Stage == 0)
+                .Ensures(order => order.Stage == 2)
+                .Modifies(order => order.Stage)
+                .BoundToWorkflow("settle-payment");
+
+            obj.Action("authorize")
+                .Requires(order => order.Stage == 0)
+                .Ensures(order => order.Stage == 1)
+                .Modifies(order => order.Stage);
+
+            obj.Action("capture")
+                .Requires(order => order.Stage == 1)
+                .Ensures(order => order.Stage == 2)
+                .Modifies(order => order.Stage);
+        });
+    }
+}
+
+[Service("sleep-signal")]
+[IncludesWorkflow(typeof(SettlePaymentRoute))]
+internal static partial class SleepSignalCatalog
+{
+    public static ServiceOptions Options { get; } = new() { NormalizationVersion = 2 };
+
+    public static Pool Payments { get; } = new("payments");
+
+    public static MessageContract<int> WebhookContract { get; } = new("payment.webhook.v1", 1);
+
+    public static Job<int, int> Authorize { get; } = new("authorize", 1, "payment.v1", "payment.v1")
+    {
+        Pool = Payments,
+        HandlerKey = "payment.authorize",
+    };
+
+    public static Job<int, int> Capture { get; } = new("capture", 1, "payment.v1", "payment.v1")
+    {
+        Pool = Payments,
+        HandlerKey = "payment.capture",
+    };
+}
+
+[Workflow("settle-payment", 1, "payment.v1")]
+internal sealed class SettlePaymentRoute : Routes.WorkflowDefinition<int>
+{
+    public override void Define(WorkflowRoute<int> flow)
+    {
+        flow.StartWith(AuthorizeStep)
+            .Then(CooldownSleep)
+            .Then(AwaitWebhook)
+            .IfTimedOut(ExpiredEnd)
+            .Then(DynamicBackoff)
+            .Then(CaptureStep)
+            .FinishWith(DoneEnd);
+    }
+
+    [Node("authorize-step")]
+    public Dispatch<int, int, int> AuthorizeStep { get; } = new()
+    {
+        Job = SleepSignalCatalog.Authorize,
+        Request = SleepSignalBindings.ProjectRequest,
+        AdmissionDeadline = SleepSignalBindings.SelectDeadline,
+        OnSuccess = SleepSignalBindings.ApplyDelta,
+        Action = new WorkflowActionReference("payments", "PaymentOrder", "authorize"),
+    };
+
+    [Node("cooldown-sleep")]
+    public Sleep<int> CooldownSleep { get; } = new()
+    {
+        Duration = TimeSpan.FromSeconds(30),
+    };
+
+    [Node("await-webhook")]
+    public Signal<int, int> AwaitWebhook { get; } = new("payment.captured", SleepSignalCatalog.WebhookContract)
+    {
+        Timeout = TimeSpan.FromMinutes(15),
+        OnSignaled = SleepSignalBindings.ApplySignal,
+        OnTimedOut = SleepSignalBindings.MarkExpired,
+    };
+
+    [Node("dynamic-backoff")]
+    public Sleep<int> DynamicBackoff { get; } = new()
+    {
+        SelectDuration = SleepSignalBindings.SelectBackoff,
+    };
+
+    [Node("capture-step")]
+    public Dispatch<int, int, int> CaptureStep { get; } = new()
+    {
+        Job = SleepSignalCatalog.Capture,
+        Request = SleepSignalBindings.ProjectRequest,
+        AdmissionDeadline = SleepSignalBindings.SelectDeadline,
+        OnSuccess = SleepSignalBindings.ApplyDelta,
+        Action = new WorkflowActionReference("payments", "PaymentOrder", "capture"),
+    };
+
+    [Node("expired-end")]
+    public End<int> ExpiredEnd { get; } = new();
+
+    [Node("done-end")]
+    public End<int> DoneEnd { get; } = new();
+}
+
+internal static class SleepSignalBindings
+{
+    [Binding("payment.request")]
+    public static int ProjectRequest(int state) => state;
+
+    [Binding("payment.deadline")]
+    public static DateTimeOffset SelectDeadline(int state) => DateTimeOffset.UnixEpoch;
+
+    [Binding("payment.apply")]
+    public static int ApplyDelta(int state, int delta) => state + delta;
+
+    [Binding("payment.on-signal")]
+    public static int ApplySignal(int state, int signalAmount) => state + signalAmount;
+
+    [Binding("payment.on-timeout")]
+    public static int MarkExpired(int state) => -1;
+
+    [Binding("payment.backoff")]
+    public static TimeSpan SelectBackoff(int state) => TimeSpan.FromSeconds(5);
+}

@@ -160,6 +160,52 @@ internal sealed class WorkflowBuilder<TState>
             [Edge(EdgeKind.Approved, "approved", approved), Edge(EdgeKind.Rejected, "rejected", rejected)],
             ApprovalGrant: PortableIdentity.RequireIdentifier(grant)), policy);
 
+    /// <summary>Suspends for a fixed positive duration before following its optional successor.</summary>
+    public WorkflowBuilder<TState> Sleep(
+        string key, TimeSpan duration, string? next = null, Action<NodePolicyBuilder<TState>>? policy = null) =>
+        this.Add(new(key, NodeKind.Sleep, [Edge(EdgeKind.Next, "next", next)], Timeout: duration), policy);
+
+    /// <summary>Suspends for a state-projected duration before following its optional successor.</summary>
+    public WorkflowBuilder<TState> Sleep(
+        string key, string binding, Func<TState, TimeSpan> duration, string? next = null,
+        Action<NodePolicyBuilder<TState>>? policy = null) =>
+        this.Add(new(key, NodeKind.Sleep, [Edge(EdgeKind.Next, "next", next)],
+            Function: ServiceBuilder.Bind(binding, duration, PlatformSchemas.Duration, this.State.Id)), policy);
+
+    /// <summary>Suspends until a typed external signal arrives or an optional timeout elapses.</summary>
+    public WorkflowBuilder<TState> Signal<TPayload>(
+        string key,
+        string signalName,
+        Schema<TPayload> payload,
+        string onSignaledBinding,
+        Func<TState, TPayload, TState> onSignaled,
+        string? signaled = null,
+        string? timedOut = null,
+        string? onTimedOutBinding = null,
+        Func<TState, TState>? onTimedOut = null,
+        Action<NodePolicyBuilder<TState>>? policy = null)
+    {
+        PortablePlatform.ThrowIfNull(payload, nameof(payload));
+        var signaledReducer = ServiceBuilder.Bind(onSignaledBinding, onSignaled, this.State.Id, this.State.Id, payload.Id);
+        var timedOutReducer = onTimedOut is not null && onTimedOutBinding is not null
+            ? ServiceBuilder.Bind(onTimedOutBinding, onTimedOut, this.State.Id, this.State.Id)
+            : null;
+        return this.Add(
+            new NodeDefinition(
+                key,
+                NodeKind.Signal,
+                [
+                    Edge(EdgeKind.Signaled, "signaled", signaled, signaledReducer),
+                    Edge(EdgeKind.TimedOut, "timed-out", timedOut, timedOutReducer),
+                ])
+            {
+                Signal = new SignalDefinition(
+                    PortableIdentity.RequireIdentifier(signalName),
+                    PortableIdentity.RequireIdentifier(payload.Id)),
+            },
+            policy);
+    }
+
     /// <summary>Runs a typed child definition and reduces its completed state into this workflow.</summary>
     public WorkflowBuilder<TState> Subworkflow<TChild>(
         string key,
