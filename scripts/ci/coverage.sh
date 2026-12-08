@@ -25,8 +25,11 @@
 # As root, the server runs as the postgres user.
 source "$(dirname "$0")/lib.sh"
 
-dotnet build eng/Bifrost.Coverage --configuration Release
-coverage_gate=(dotnet eng/Bifrost.Coverage/bin/Release/net10.0/Bifrost.Coverage.dll)
+coverage_dll=eng/Bifrost.Coverage/bin/Release/net10.0/Bifrost.Coverage.dll
+if [[ ! -f "$coverage_dll" ]]; then
+  dotnet build eng/Bifrost.Coverage --configuration Release
+fi
+coverage_gate=(dotnet "$coverage_dll")
 
 THRESHOLD=80
 # Cost guards: one test project may run at most PROJECT_TIMEOUT before the
@@ -37,8 +40,12 @@ SOLUTION=bifrost.slnx
 ASSEMBLY_FILTERS='-*Tests;-JasperFx*;-Wolverine*;-Marten*;-Weasel*;-Npgsql*'
 PG_PORT=55432
 GENERATOR_PARALLELISM=2
+DURABLE_PARALLELISM=4
+BEHAVIORAL_PARALLELISM=2
 if command -v nproc >/dev/null && (( $(nproc) >= 8 )); then
   GENERATOR_PARALLELISM=4
+  DURABLE_PARALLELISM=8
+  BEHAVIORAL_PARALLELISM=4
 fi
 
 # Adding or removing a test project must change this list, so the gate cannot
@@ -164,20 +171,18 @@ run_project() {
   mkdir "$output" || return
   echo "--- Testing $project"
 
-  local parallel=() allow_empty=()
+  local parallel=()
   case "$project" in
-    */Bifrost.Durable.Tests.csproj) parallel=(--maximum-parallel-tests 8) ;;
+    */Bifrost.Durable.Tests.csproj) parallel=(--maximum-parallel-tests "$DURABLE_PARALLELISM") ;;
     */Bifrost.Concurrency.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
     */Bifrost.Generators.Tests.csproj) parallel=(--maximum-parallel-tests "$GENERATOR_PARALLELISM") ;;
-    */Bifrost.Architecture.Tests.csproj) allow_empty=(--allow-empty) ;;
+    */Bifrost.Generators.Behavioral.Tests.csproj|*/Bifrost.Ontology.Generators.Tests.csproj) parallel=(--maximum-parallel-tests "$BEHAVIORAL_PARALLELISM") ;;
   esac
   dotnet "$assembly" \
     --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
     --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
     --report-trx --report-trx-filename tests.trx --results-directory "$output" \
-    --timeout "$PROJECT_TIMEOUT" --fail-fast "${parallel[@]}" || return
-
-  "${coverage_gate[@]}" project "$output/tests.trx" "$output/coverage.cobertura.xml" "${allow_empty[@]}"
+    --timeout "$PROJECT_TIMEOUT" --fail-fast "${parallel[@]}"
 }
 
 # Each lane runs its projects in order and stops at the first failure. Lanes
@@ -316,7 +321,6 @@ main() {
     local build_pid=$!
     start_postgres
     wait "$build_pid"
-    dotnet build-server shutdown
     [[ "$phase" != build ]] || return 0
   else
     start_postgres
@@ -324,6 +328,18 @@ main() {
 
   mkdir "$results"
   run_tests "$results"
+
+  local -a batch_entries=()
+  local idx output entry
+  for idx in "${!PROJECTS[@]}"; do
+    output=$(printf '%s/project-%02d' "$results" "$idx")
+    entry="$output/tests.trx|$output/coverage.cobertura.xml"
+    if [[ "${PROJECTS[$idx]}" == */Bifrost.Architecture.Tests.csproj ]]; then
+      entry="$entry|--allow-empty"
+    fi
+    batch_entries+=("$entry")
+  done
+  "${coverage_gate[@]}" batch "${batch_entries[@]}"
 
   echo '--- Merging coverage'
   reportgenerator "-reports:$results/project-*/coverage.cobertura.xml" "-targetdir:$results" \

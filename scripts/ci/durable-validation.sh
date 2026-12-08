@@ -5,8 +5,8 @@ source "$(dirname "$0")/lib.sh"
 engine=${CONTAINER_ENGINE:-docker}
 mode=${1:-}
 case "$mode" in
-  source|source-with-coverage|installed|installed-with-consumers) ;;
-  *) die 'Usage: durable-validation.sh source|source-with-coverage|installed|installed-with-consumers' ;;
+  source|source-with-coverage|schema-migrations|installed|installed-with-consumers) ;;
+  *) die 'Usage: durable-validation.sh source|source-with-coverage|schema-migrations|installed|installed-with-consumers' ;;
 esac
 
 "$engine" info >/dev/null || die 'A local container engine is required for durable validation'
@@ -82,6 +82,40 @@ finish() {
   fi
 }
 
+dotnet_ef_tool() {
+  local tools_dir=$1
+  if [[ -x /tools/dotnet-ef ]]; then
+    echo /tools/dotnet-ef
+    return
+  fi
+  if command -v dotnet-ef >/dev/null 2>&1; then
+    command -v dotnet-ef
+    return
+  fi
+  if [[ ! -x "$tools_dir/dotnet-ef" ]]; then
+    dotnet tool install --tool-path "$tools_dir" dotnet-ef --version 10.0.4 >/dev/null
+  fi
+  echo "$tools_dir/dotnet-ef"
+}
+
+verify_schema_fast_guards() {
+  local tools="$work/schema-tools" ef model
+  bash scripts/ci/schema-ownership.sh
+  ef=$(dotnet_ef_tool "$tools")
+  for model in Allocator Effects Scheduler Catalog Control Runner; do
+    "$ef" migrations has-pending-model-changes --configuration Release --project src/Bifrost.Schema --context "${model}Context" --no-build
+  done
+}
+
+verify_migrations() {
+  local feed="$work/schema-feed" tools="$work/schema-tools" version
+  version="3.0.0-ci.g$(git rev-parse --short=12 HEAD)"
+  dotnet pack src/Bifrost.Schema.Tool -c Release --no-build -p:MinVerVersionOverride="$version" -o "$feed"
+  dotnet tool install --tool-path "$tools" --source "$feed" LevelUp.Bifrost.Schema.Tool --version "$version"
+  verify_schema_fast_guards
+  SCHEMA_TEST_TOOL="$tools/bifrost-schema" bash scripts/ci/schema-migrations.sh
+}
+
 workload=
 witness=
 scheduler=
@@ -100,6 +134,20 @@ workload_conn="Host=127.0.0.1;Port=$workload_port;Username=postgres"
 export SOURCE_WORKLOAD_CONTAINER="$workload"
 export BIFROST_RECOVERY_CONTROL_TEST_CONN="Host=127.0.0.1;Port=$witness_port;Username=postgres;Database=postgres"
 export SCHEMA_TEST_ENGINE="$engine"
+
+if [[ "$mode" == schema-migrations ]]; then
+  echo "--- Building schema tool and durable migration tests"
+  dotnet build src/Bifrost.Schema.Tool/Bifrost.Schema.Tool.csproj -c Release
+  dotnet build tests/Bifrost.Durable.Tests/Bifrost.Durable.Tests.csproj -c Release
+  wait_postgres "$workload"
+  wait_postgres "$witness"
+  export SCHEMA_TEST_CONTAINER="$workload"
+  export SCHEMA_TEST_INDEPENDENT_CONTAINER="$witness"
+  export SCHEMA_TEST_CONNECTION="$workload_conn"
+  echo "--- Verifying installed migrations"
+  verify_migrations
+  exit 0
+fi
 
 if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   wait_postgres "$workload"
@@ -136,40 +184,21 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     replay_pid=$!
   fi
 
-  verify_migrations() {
-    local feed="$work/schema-feed" tools="$work/schema-tools" version model
-    version="3.0.0-ci.g$(git rev-parse --short=12 HEAD)"
-    dotnet pack src/Bifrost.Schema.Tool -c Release --no-build -p:MinVerVersionOverride="$version" -o "$feed"
-    dotnet tool install --tool-path "$tools" --source "$feed" LevelUp.Bifrost.Schema.Tool --version "$version"
-    dotnet tool install --tool-path "$tools" dotnet-ef --version 10.0.4
-    for model in Allocator Effects Scheduler Catalog Control Runner; do
-      "$tools/dotnet-ef" migrations has-pending-model-changes --configuration Release --project src/Bifrost.Schema --context "${model}Context" --no-build
-    done
-    bash scripts/ci/schema-ownership.sh
-    SCHEMA_TEST_TOOL="$tools/bifrost-schema" bash scripts/ci/schema-migrations.sh
-  }
   verify_queue_mutations() {
     dotnet run --project eng/Bifrost.QueueMutationProof -c Release -- "$OUT/queue-mutation-results"
   }
 
   if [[ "$mode" == source-with-coverage ]]; then
-    # The migration and mutation checks use their own databases and source
-    # copy, so they run while the coverage lanes run. On a PR they run only
-    # when their inputs change; main runs both every time.
-    checks=()
-    if touches '^(src/Bifrost\.Schema|tests/Bifrost\.Durable\.Tests/Fixtures/|tests/legacy-approval-drain/|scripts/ci/(schema-|durable-validation\.sh|lib\.sh)|Directory\.Packages\.props|global\.json)'; then
-      verify_migrations >"$work/installed-migrations.log" 2>&1 &
+    # Historical 31-migration PostgreSQL upgrade rehearsal and queue mutation proof
+    # run in their own path-gated Buildkite steps so coverage keeps all 4 vCPUs.
+    # Keep fast DDL ownership and EF model-drift guards always-on here.
+    bash scripts/ci/schema-ownership.sh
+    if touches '^(src/Bifrost\.Schema|Directory\.Packages\.props|Directory\.Build\.|global\.json)'; then
+      verify_schema_fast_guards >"$work/schema-guards.log" 2>&1 &
       background+=($!)
-      checks+=(installed-migrations)
+      checks=(schema-guards)
     else
-      echo '--- Skipping installed migrations: no schema input changed'
-    fi
-    if touches '^(contracts/Concurrency/|tests/Bifrost\.Concurrency\.Tests/|eng/Bifrost\.QueueMutationProof/|scripts/ci/(durable-validation\.sh|lib\.sh)|Directory\.Packages\.props|global\.json)'; then
-      verify_queue_mutations >"$work/queue-mutations.log" 2>&1 &
-      background+=($!)
-      checks+=(queue-mutations)
-    else
-      echo '--- Skipping queue mutations: no queue input changed'
+      checks=()
     fi
     coverage_status=0
     bash scripts/ci/coverage.sh --full-solution --test-only || coverage_status=$?
@@ -247,7 +276,9 @@ else
   echo "--- Verifying the installed package consumers"
   commit=$(git rev-parse --short=12 HEAD)
   packages="$work/bifrost-native-packages"
-  dotnet pack bifrost.slnx -c Release -m:1 -p:MinVerVersionOverride="3.0.0-r3.g$commit" -o "$packages"
+  dotnet pack bifrost.slnx -c Release -p:MinVerVersionOverride="3.0.0-r3.g$commit" -o "$packages"
+  stage_external_nuget_fallback "$work/external-nuget-fallback"
+  export NUGET_HTTP_CACHE_PATH="$work/nuget-http-cache"
   for database in order_export pr_assurance schedule_roles primitive_roles schema_archives durable_worker; do
     "$engine" exec "$workload" createdb -U postgres "$database"
   done

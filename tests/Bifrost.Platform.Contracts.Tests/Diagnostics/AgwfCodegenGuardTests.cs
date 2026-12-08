@@ -9,7 +9,7 @@ namespace Bifrost.Contracts.Tests.Diagnostics;
 /// <summary>
 /// T7 — the AGWF artifacts are emitter-owned (DIM-6): the catalog JSON, the
 /// generated enum/constants, and the Markdown reference must be mechanically
-/// guarded against hand-edits. Asserts (a) the codegen-guard workflow's diff set
+/// guarded against hand-edits. Asserts (a) the codegen guard's (scripts/ci/contracts.sh) diff set
 /// covers <c>docs/diagnostics</c> (the one AGWF artifact emitted outside the
 /// Contracts tree) in addition to the already-covered <c>Generated/</c> +
 /// <c>schemas/</c>, and (b) a hand-edit to <c>agwf-catalog.json</c> diverges
@@ -25,22 +25,21 @@ public sealed class AgwfCodegenGuardTests
     // hand-edit to agwf.md fails CI.
 
     /// <summary>
-    /// Verifies the guard workflow regenerates AND diffs the AGWF artifact paths,
+    /// Verifies the guard script regenerates AND diffs the AGWF artifact paths,
     /// including the externally-emitted <c>docs/diagnostics</c> reference.
     /// </summary>
     [Test]
     public async Task CodegenGuard_DiffSet_CoversAgwfArtifacts()
     {
-        var workflow = Path.Combine(
-            RepoLayout.RepoRoot, ".github", "workflows", "contracts-codegen-guard.yml");
-        await Assert.That(File.Exists(workflow)).IsTrue()
-            .Because($"expected guard workflow at {workflow}");
+        var script = Path.Combine(RepoLayout.RepoRoot, "scripts", "ci", "contracts.sh");
+        await Assert.That(File.Exists(script)).IsTrue()
+            .Because($"expected guard script at {script}");
 
-        var yaml = await File.ReadAllTextAsync(workflow);
+        var text = await File.ReadAllTextAsync(script);
 
-        await Assert.That(yaml).Contains("docs/diagnostics")
+        await Assert.That(text).Contains("docs/diagnostics")
             .Because("the guard must diff the externally-emitted AGWF reference page.");
-        await Assert.That(yaml).Contains("Generated");
+        await Assert.That(text).Contains("Generated");
     }
 
     // Simulate a hand-edit: someone bumps a severity by hand.
@@ -71,20 +70,8 @@ public sealed class AgwfCodegenGuardTests
         var tempOut = Directory.CreateTempSubdirectory("agwf-guard-").FullName;
         try
         {
-            var codegenProj = Path.Combine(
-                RepoLayout.RepoRoot, "src", "Bifrost.Contracts.Codegen",
-                "Bifrost.Contracts.Codegen.csproj");
             var schemasDir = Path.Combine(RepoLayout.ContractsProjectDir, "schemas", "json-schema");
-
-            var tfm =
-#if NET11_0_OR_GREATER
-                "net11.0";
-#else
-                "net10.0";
-#endif
-            var run = await Cli.RunAsync(
-                "dotnet",
-                $"run --framework {tfm} --project \"{codegenProj}\" -- \"{schemasDir}\" \"{tempOut}\"");
+            var run = await CodegenToolchain.RunAsync(schemasDir, tempOut);
             await Assert.That(run.ExitCode).IsEqualTo(0).Because(run.Output);
 
             var regenerated = await File.ReadAllTextAsync(

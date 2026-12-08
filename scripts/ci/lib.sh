@@ -48,3 +48,29 @@ full_history() {
   fi
   git fetch --quiet --tags origin
 }
+
+# Expose a read-only NuGet fallback directory holding only third-party packages
+# from the CI image warmup cache and the current job's global-packages folder.
+# Product packages (LevelUp.*) are excluded and asserted absent, so isolated
+# consumer probes still restore product archives exclusively from the candidate
+# feed under test while avoiding repeated third-party downloads and unpacking.
+stage_external_nuget_fallback() {
+  local dest=$1 root entry lower
+  mkdir -p "$dest"
+  for root in "${BIFROST_IMAGE_NUGET_CACHE:-/opt/nuget-packages}" "${NUGET_PACKAGES:-$HOME/.nuget/packages}"; do
+    [[ -d "$root" ]] || continue
+    for entry in "$root"/*; do
+      [[ -d "$entry" ]] || continue
+      lower=${entry##*/}
+      lower=${lower,,}
+      case "$lower" in
+        levelup.*|.*) continue ;;
+      esac
+      [[ -e "$dest/$lower" ]] || ln -s "$entry" "$dest/$lower"
+    done
+  done
+  if find "$dest" -mindepth 1 -maxdepth 1 -iname 'levelup.*' -print -quit | grep -q .; then
+    die "staged external NuGet fallback $dest unexpectedly contains LevelUp.* product packages"
+  fi
+  export RestoreFallbackFolders="$dest"
+}
