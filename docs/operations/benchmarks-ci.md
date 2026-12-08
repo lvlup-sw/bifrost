@@ -22,7 +22,7 @@ Bifrost tracks microbenchmarks, scheduling probes, and concurrency soak campaign
 
 ## Provisioning in `lvlup-sw/.github`
 
-`lvlup-sw/.github` owns everything Buildkite holds for the deploy pipeline. `ci/workloads/benchmarks_deploy_ops.py` provisions it, and `infra/buildkite/bifrost/BENCHMARKS-DEPLOY.md` is the runbook. In summary:
+`lvlup-sw/.github` owns everything Buildkite holds for the deploy pipeline. `ci/workloads/benchmarks_deploy_ops.py` provisions it, and `infra/buildkite/bifrost/BENCHMARKS-DEPLOY.md` is the runbook. One command, `python3 -m ci.workloads.benchmarks_deploy_ops activate --apply`, does the whole activation. It checks each credential against its provider before it stores it, registers the Bencher measures, and follows the first deploy. In summary:
 
 - **Cluster and queue.** The `benchmarks-control` cluster holds one hosted queue, `benchmarks-deploy`. It holds no PR pipeline and no PR queue.
 - **Pipeline.** `bifrost-benchmarks-deploy` builds pushes to `main`, a nightly schedule (`17 6 * * *` UTC, `main` at `HEAD`) and maintainer builds. Its settings bootstrap verifies that the commit is on `main`, then runs `bash scripts/ci/benchmarks-deploy.sh plan`.
@@ -35,6 +35,8 @@ Bifrost tracks microbenchmarks, scheduling probes, and concurrency soak campaign
 In `lvlup-sw/.github`, `python3 -m ci.workloads.pipeline_policy --check-enrolled` checks only the PR pipeline (`.buildkite/pipeline.yml`), not this one.
 
 ### Bencher measures and thresholds
+
+`activate` creates any of these measures that are missing.
 
 - Built-in measure: `latency` (nanoseconds, submitted with `lower_value` and `upper_value` error bounds).
 - Custom measures to register in the Bencher project: `p95-latency` (nanoseconds) and `allocated-bytes` (bytes).
