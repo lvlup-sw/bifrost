@@ -1,0 +1,53 @@
+---
+import Layout from '../layouts/Layout.astro';
+import MigrationReplayChart from '../components/MigrationReplayChart.astro';
+import MicrobenchmarkChart from '../components/MicrobenchmarkChart.astro';
+import SchedulingProbeChart from '../components/SchedulingProbeChart.astro';
+import SoakCampaignChart from '../components/SoakCampaignChart.astro';
+import TrendChart from '../components/TrendChart.astro';
+import migrationReplayData from '../data/migration-replay.json';
+import runsCatalogData from '../data/runs.json';
+import type { MigrationReplayDataset, RunsCatalog } from '../lib/types';
+
+const catalog = runsCatalogData as RunsCatalog;
+const migrationReplay = migrationReplayData as MigrationReplayDataset;
+const latestRun = catalog.runs[catalog.runs.length - 1];
+---
+
+<Layout
+  title="Bifrost benchmarks: engineering detail"
+  description="Dispatch migration log, BenchmarkDotNet suites, scheduling probes, soak campaigns and commit trends for Bifrost maintainers."
+>
+  <section class="page-intro">
+    <h1>Engineering detail</h1>
+    <p>
+      Raw telemetry for Bifrost maintainers. The headline results are on the <a href="/">benchmarks page</a>. The
+      latest run is also available as <a href="/api/runs.json">JSON</a>.
+    </p>
+  </section>
+
+  <MigrationReplayChart replay={migrationReplay} />
+  <MicrobenchmarkChart run={latestRun} />
+  <SchedulingProbeChart probe={latestRun.campaigns.schedulingOverhead} />
+  <SoakCampaignChart soak={latestRun.campaigns.soak} />
+  <TrendChart runs={catalog.runs} />
+</Layout>
+
+<style>
+  .page-intro {
+    padding: 1.5rem 0 0.5rem;
+  }
+
+  .page-intro h1 {
+    margin: 0;
+    font-size: 1.9rem;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+  }
+
+  .page-intro p {
+    margin: 0.6rem 0 0;
+    max-width: 70ch;
+    color: var(--muted);
+  }
+</style>
