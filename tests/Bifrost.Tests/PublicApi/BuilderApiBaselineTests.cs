@@ -16,8 +16,9 @@ namespace Bifrost.Tests.PublicApi;
 
 /// <summary>
 /// Retired-builder and promoted workflow checks on the <c>src/Bifrost</c> PublicAPI baseline. The baseline
-/// tracks the whole public surface (U-9); these tests keep the retired 4.0 signatures recorded as removed and
-/// review the members of the cross-product definition and step types line by line.
+/// tracks the whole public surface (U-9); these tests keep the retired 4.0 builder and legacy definition
+/// signatures out of it (they shipped as removed in v4.1.0-rc.6) and review the members of the cross-product
+/// definition and step types line by line.
 /// </summary>
 [NotInParallel("PublicAPI.Shipped.txt-mutation")]
 public sealed class BuilderApiBaselineTests
@@ -109,32 +110,30 @@ public sealed class BuilderApiBaselineTests
     }
 
     [Test]
-    public async Task ShippedBaseline_DeclaresAllSevenHistoricalEntrypoints()
+    public async Task RetiredBuilderEntrypoints_AreDeclaredInNeitherBaseline()
     {
-        var baseline = await File.ReadAllTextAsync(ShippedBaselinePath);
-
-        foreach (var fqnPrefix in HistoricalEntrypointFqnPrefixes)
-        {
-            await Assert.That(baseline).Contains(fqnPrefix);
-        }
+        var baselines = (await File.ReadAllLinesAsync(ShippedBaselinePath)).Concat(await File.ReadAllLinesAsync(UnshippedBaselinePath));
+        var declared = baselines
+            .Select(static line => line.StartsWith("*REMOVED*", StringComparison.Ordinal) ? line["*REMOVED*".Length..] : line)
+            .Where(line => HistoricalEntrypointFqnPrefixes.Any(prefix => line.StartsWith(prefix, StringComparison.Ordinal)))
+            .ToList();
+        await Assert.That(declared).IsEmpty();
     }
 
     [Test]
     public async Task FourPointZeroRetiresEveryPreviouslyTrackedBuilderAndLegacyDefinitionSignature()
     {
-        var shipped = await File.ReadAllLinesAsync(ShippedBaselinePath);
-        var unshipped = await File.ReadAllLinesAsync(UnshippedBaselinePath);
-        var expected = shipped
+        var baselines = (await File.ReadAllLinesAsync(ShippedBaselinePath)).Concat(await File.ReadAllLinesAsync(UnshippedBaselinePath));
+        var retired = baselines
+            .Select(static line => line.StartsWith("*REMOVED*", StringComparison.Ordinal) ? line["*REMOVED*".Length..] : line)
             .Where(static line =>
                 line.StartsWith("Bifrost.Builders.", StringComparison.Ordinal) ||
                 line.StartsWith("Bifrost.Definitions.StepDefinition", StringComparison.Ordinal) ||
                 line.StartsWith("static Bifrost.Definitions.StepDefinition", StringComparison.Ordinal) ||
                 line.StartsWith("Bifrost.Definitions.CompensationConfiguration", StringComparison.Ordinal) ||
                 line.StartsWith("static Bifrost.Definitions.CompensationConfiguration", StringComparison.Ordinal))
-            .Select(static line => "*REMOVED*" + line);
-        var removed = unshipped.Where(static line => line.StartsWith("*REMOVED*", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
-        var missing = expected.Where(line => !removed.Contains(line)).ToList();
-        await Assert.That(missing).IsEmpty();
+            .ToList();
+        await Assert.That(retired).IsEmpty();
     }
 
     [Test]
@@ -196,7 +195,7 @@ public sealed class BuilderApiBaselineTests
 
         var missing = expected.Where(type => !declarations.Contains(type, StringComparer.Ordinal)).ToArray();
         await Assert.That(missing).IsEmpty();
-        await Assert.That(RetiredShippedTypeDeclarations.All(removedSet.Contains)).IsTrue();
+        await Assert.That(RetiredShippedTypeDeclarations.Where(declarations.Contains).ToArray()).IsEmpty();
     }
 
     [Test]
