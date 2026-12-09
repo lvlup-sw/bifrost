@@ -93,14 +93,24 @@ internal static class Program
                     .Bind(BenchFlow.Jobs.StepV1, (_, input, _, _) => ValueTask.FromResult(input + 1));
                 options.Services.AddBifrostInProcessWorker();
                 options.Services.AddSingleton<IWorkerEffectReconciler>(new NoEffects());
-                options.Services.AddSingleton(new SupervisorLimits(BenchFlow.PoolKey, Slots, Slots, spendLimit: 1_000_000, launchSpend: 1,
-                    waitSlots: 1, TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5)));
+                options.Services.AddSingleton(new SupervisorLimits
+                {
+                    Budget = BenchFlow.PoolKey,
+                    CpuSlots = Slots,
+                    ProviderPermits = Slots,
+                    SpendLimit = 1_000_000,
+                    LaunchSpend = 1,
+                    WaitSlots = 1,
+                    ExternalWait = TimeSpan.FromMinutes(1),
+                    HeartbeatLease = TimeSpan.FromSeconds(30),
+                    ExecutionTimeout = TimeSpan.FromMinutes(5),
+                });
                 options.Services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(job =>
-                    new DurableJobRoute(graph.Digest, job.Key, BenchFlow.PoolKey, new(Slots, Slots)) { Pending = new(capacity, capacity) })));
-                options.UseBifrostDurableWorkflow(connection, "bench_docs", "bench_messages", "bench_queues",
+                    new DurableJobRoute(graph.Digest, job.Key, BenchFlow.PoolKey, new() { Pool = Slots, PerTenant = Slots }) { Pending = new() { Pool = capacity, PerTenant = capacity } })));
+                options.UseBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = "bench_docs", Messages = "bench_messages", Queues = "bench_queues" },
                     Check(RoleArtifacts.Requirements(graph.Coordinator)), Check(RoleArtifacts.Requirements(graph.Dispatcher)),
                     Check(RoleArtifacts.Requirements(graph.Worker)));
-                options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy(TimeSpan.FromMilliseconds(PollMs), Slots, Slots));
+                options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(PollMs), MaxOwned = Slots, ScanBatch = Slots });
             }).Build();
             await app.Services.MigrateBifrostWorkflowStorageAsync(CancellationToken.None);
             await app.StartAsync();

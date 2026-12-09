@@ -286,18 +286,22 @@ internal static partial class Program
 
         return policy switch
         {
-            "Fifo" => new(window, window) { FirstInFirstOut = true },
-            "Exact" => new(window, window) { VirtualPriority = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), PoolWide: true) },
-            "Relaxed" => new(window, window) { RelaxedPriority = new(4, 16) },
-            "Keyed" => new(window, window) { FairnessKey = new(Math.Max(jobs, 256), keyConcurrency) },
-            "KeyedExact" => new(window, window)
+            "Fifo" => new() { Pool = window, PerTenant = window, FirstInFirstOut = true },
+            "Exact" => new() { Pool = window, PerTenant = window, VirtualPriority = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), PoolWide: true) },
+            "Relaxed" => new() { Pool = window, PerTenant = window, RelaxedPriority = new(4, 16) },
+            "Keyed" => new() { Pool = window, PerTenant = window, FairnessKey = new() { Pending = Math.Max(jobs, 256), Concurrency = keyConcurrency } },
+            "KeyedExact" => new()
             {
-                FairnessKey = new(Math.Max(jobs, 256), keyConcurrency),
+                Pool = window,
+                PerTenant = window,
+                FairnessKey = new() { Pending = Math.Max(jobs, 256), Concurrency = keyConcurrency },
                 VirtualPriority = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)),
             },
-            "KeyedRelaxed" => new(window, window)
+            "KeyedRelaxed" => new()
             {
-                FairnessKey = new(Math.Max(jobs, 256), keyConcurrency),
+                Pool = window,
+                PerTenant = window,
+                FairnessKey = new() { Pending = Math.Max(jobs, 256), Concurrency = keyConcurrency },
                 RelaxedPriority = new(4, 16),
             },
             _ => throw new ArgumentOutOfRangeException(nameof(policy)),
@@ -508,7 +512,7 @@ internal static partial class Program
             FairnessKey = keyed ? "k0" : null,
         };
         var status = await allocator
-            .RecordWorkflowIntentAsync(tx, firstReq, new WorkflowPendingLimits(capacity, capacity), 0, limits, default);
+            .RecordWorkflowIntentAsync(tx, firstReq, new WorkflowPendingLimits { Pool = capacity, PerTenant = capacity }, 0, limits, default);
         if (status != IntentStatus.Recorded)
         {
             throw new InvalidOperationException($"Seed first intent failed: {status}");

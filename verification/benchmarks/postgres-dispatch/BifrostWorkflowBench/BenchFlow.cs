@@ -20,8 +20,10 @@ internal static partial class BenchFlow
 
     public static Pool Steps { get; } = new(PoolKey);
 
-    public static Job<int, int> Step { get; } = new("step", 1, NumberSchema, NumberSchema)
+    public static Job<int, int> Step { get; } = new("step", 1)
     {
+        InputSchema = NumberSchema,
+        ResultSchema = NumberSchema,
         Pool = Steps,
         HandlerKey = "bench.step",
         Recovery = JobRecovery.Idempotent,
