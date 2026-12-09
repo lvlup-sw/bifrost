@@ -83,7 +83,7 @@ public sealed class VirtualPrioritySchemaUpgradeTests
             verify.Parameters.AddWithValue(invocation);
             verify.Parameters.AddWithValue(work);
             verify.Parameters.AddWithValue(leaseId);
-            await Assert.That(await verify.ExecuteScalarAsync(ct)).IsEqualTo(true);
+            await Assert.That(await verify.ExecuteScalarAsync(ct) is true).IsTrue();
             await Assert.That(await allocator.FindReceiptAsync(handover, "old-tenant", "handover", "old-pool", "accepted", ct)).IsEqualTo(before);
         }
     }

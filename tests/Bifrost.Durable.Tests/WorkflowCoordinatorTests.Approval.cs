@@ -40,7 +40,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var before = database.CreateCommand("SELECT clock_timestamp() < $1");
         before.Parameters.AddWithValue(deadline);
-        await Assert.That(await before.ExecuteScalarAsync(ct)).IsEqualTo((object)true);
+        await Assert.That(await before.ExecuteScalarAsync(ct) is true).IsTrue();
         await using var cross = database.CreateCommand(
             "SELECT pg_sleep(greatest(0, extract(epoch from ($1 - clock_timestamp()))) + 0.05)");
         cross.Parameters.AddWithValue(deadline);

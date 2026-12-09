@@ -63,7 +63,7 @@ public class FabricDelegationTests
 
         var asm = typeof(ContractsMarker).Assembly;
         var enumType = asm.GetTypes().FirstOrDefault(t => t.Name == "FabricQueryType");
-        await Assert.That(enumType?.IsEnum).IsEqualTo(true)
+        await Assert.That(enumType?.IsEnum).IsTrue()
             .Because("FabricQueryType must be a generated C# enum.");
         await Assert.That(Enum.GetNames(enumType!)).Contains("OntologyQuery");
     }

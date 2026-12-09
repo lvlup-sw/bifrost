@@ -50,8 +50,8 @@
       archive bytes to that feed before it runs the tests.
     -->
     <PackageReference Include="LevelUp.Bifrost.Agents" Version="[$(BasileusSmokeAgentsVersion)]" />
-    <PackageReference Include="TUnit" Version="1.2.11" />
-    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="10.11.1" />
+    <PackageReference Include="TUnit" Version="1.90.6" />
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="11.1.0" />
   </ItemGroup>
 
 </Project>

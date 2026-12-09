@@ -181,8 +181,8 @@ public class OntologyExploreToolTests
         var docType = result.Items.First(i => i["name"]?.ToString() == "TestDocument");
         var imgType = result.Items.First(i => i["name"]?.ToString() == "TestImage");
 
-        await Assert.That(docType["isSemanticSearchable"]).IsEqualTo(true);
-        await Assert.That(imgType["isSemanticSearchable"]).IsEqualTo(false);
+        await Assert.That(docType["isSemanticSearchable"] is true).IsTrue();
+        await Assert.That(imgType["isSemanticSearchable"] is false).IsTrue();
     }
 
     // Act — exercise a representative scope plus the descriptor-discovery path.

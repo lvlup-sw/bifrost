@@ -14,10 +14,10 @@ public class ToolAnnotationsTests
             IdempotentHint: true,
             OpenWorldHint: false);
 
-        await Assert.That(annotations.ReadOnlyHint).IsEqualTo(true);
-        await Assert.That(annotations.DestructiveHint).IsEqualTo(false);
-        await Assert.That(annotations.IdempotentHint).IsEqualTo(true);
-        await Assert.That(annotations.OpenWorldHint).IsEqualTo(false);
+        await Assert.That(annotations.ReadOnlyHint).IsTrue();
+        await Assert.That(annotations.DestructiveHint).IsFalse();
+        await Assert.That(annotations.IdempotentHint).IsTrue();
+        await Assert.That(annotations.OpenWorldHint).IsFalse();
     }
 
     // Arrange

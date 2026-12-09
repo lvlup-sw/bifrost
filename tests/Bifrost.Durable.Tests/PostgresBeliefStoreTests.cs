@@ -160,7 +160,7 @@ public sealed class PostgresBeliefStoreTests
 
         await using var placement = new NpgsqlCommand(
             "SELECT pg_catalog.to_regclass('bifrost_effects.agent_belief') IS NOT NULL", connection);
-        await Assert.That(await placement.ExecuteScalarAsync()).IsEqualTo(true);
+        await Assert.That(await placement.ExecuteScalarAsync() is true).IsTrue();
     }
 
     [Test]

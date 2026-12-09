@@ -113,7 +113,7 @@ public sealed partial class WorkflowCoordinatorTests
         using (var response = await authorized.GetAsync(AuditPath(request.Job, workId, decision.DecisionId), ct))
         {
             response.EnsureSuccessStatusCode();
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
             await Assert.That(json.RootElement.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal)
                 .SequenceEqual(["actor", "committedRevision", "decisionId", "decisionReason", "expectedRevision", "outcome", "receipt",
@@ -160,7 +160,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             using var response = await http.GetAsync(AuditPath(job, work, action), ct);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
         }
     }

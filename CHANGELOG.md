@@ -9,8 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Dependencies
 
-- MemoryPack is 1.22.0, for its security fix. Patch and minor updates within the same major: Microsoft.Extensions.* 10.0.16 (Microsoft.Extensions.AI, Caching.Hybrid, Http.Resilience and TimeProvider.Testing 10.11.1), System.Text.Json, System.IO.Hashing and System.Numerics.Tensors 10.0.16, WolverineFx 6.68.1, Marten 9.64.0, Npgsql and its EF Core provider 10.0.4, ModelContextProtocol 2.4.1, Quartz 4.9.2, StackExchange.Redis 3.5.0, FusionCache 2.10.0, Testcontainers.PostgreSql 4.17.0, BitFaster.Caching 2.6.1, CommunityToolkit.HighPerformance 8.4.2, NJsonSchema 11.6.2, MinVer 6.1.0 and SourceLink 10.0.405.
-- `LevelUp.Bifrost.Agents.Mcp` and `LevelUp.Bifrost.Ontology.MCP.Hosting` now depend on Microsoft.Extensions.AI.Abstractions 10.11.1 instead of the 10.8.3 override.
+- MemoryPack is 1.22.0, for its security fix.
+- **Breaking (dependency floor): Microsoft.Extensions 11.** The packages now depend on Microsoft.Extensions.* and System.Text.Json/System.IO.Hashing/System.Numerics.Tensors 11.0.1, Microsoft.Extensions.AI 11.1.0 and Microsoft.Agents.AI 1.29.0. They still target net10.0. A consumer that pins a 10.x Microsoft.Extensions package must move to 11.x.
+- **Breaking: `LevelUp.Bifrost.Aspire` needs Aspire 17.** Aspire.Hosting is 17.0.1. The `bifrost-aspire` template AppHost uses `Microsoft.NET.Sdk` with `Aspire.Hosting.AppHost` and `Aspire.Hosting.Dotnet`, and adds its projects with `AddDotnetProject`.
+- The workflow generator keeps System.Text.Json 10.0.16, because a .NET 10 SDK compiler cannot load 11.x inside an analyzer.
+- Other updates: WolverineFx 6.68.1, Marten 9.64.0, Npgsql and its EF Core provider 10.0.4 (Npgsql 11 and EF Core 11 need net11.0), ModelContextProtocol 2.4.1, Quartz 4.9.2, StackExchange.Redis 3.5.0, FusionCache 2.10.0, Testcontainers.PostgreSql 4.17.0, BitFaster.Caching 2.6.1, CommunityToolkit.HighPerformance 8.4.2, NJsonSchema 11.6.2, MinVer 8.0.0, SourceLink 11.0.101, TUnit 1.90.6 and NSubstitute 6.2.0.
+- `LevelUp.Bifrost.Agents.Mcp` and `LevelUp.Bifrost.Ontology.MCP.Hosting` no longer override Microsoft.Extensions.AI.Abstractions to 10.8.3.
 - An MCP peer that reports no server information is refused as unavailable. ModelContextProtocol 2.4 makes `McpClient.ServerInfo` nullable.
 
 ### rc.5 consumer gaps (see the [upgrade notice](docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md))

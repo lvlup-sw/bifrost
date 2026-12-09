@@ -48,7 +48,7 @@ public sealed class SchemaLineEndingTests
                 "SELECT position(E'\\r' IN prosrc) > 0 FROM pg_catalog.pg_proc WHERE oid = 'bifrost_allocation.remember_lease()'::regprocedure",
                 connection))
             {
-                await Assert.That(await probe.ExecuteScalarAsync(ct)).IsEqualTo(true);
+                await Assert.That(await probe.ExecuteScalarAsync(ct) is true).IsTrue();
             }
 
             await using var plan = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);

@@ -212,8 +212,8 @@ Integration with Microsoft.Extensions.AI for LLM-powered workflow steps.
 
 ### Dependencies
 
-- `Microsoft.Extensions.AI` (10.11.1)
-- `Microsoft.Extensions.AI.Abstractions` (10.11.1)
+- `Microsoft.Extensions.AI` (11.1.0)
+- `Microsoft.Extensions.AI.Abstractions` (11.1.0)
 
 ### Installation
 

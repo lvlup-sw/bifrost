@@ -491,7 +491,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(receipt.Reference.Sha256).IsEqualTo(Digest("27"));
             await using var lookup = control.CreateCommand("SELECT EXISTS (SELECT 1 FROM bifrost_recovery.artifact_registration WHERE id = $1)");
             lookup.Parameters.AddWithValue(receipt.Id);
-            await Assert.That(await lookup.ExecuteScalarAsync()).IsEqualTo(true);
+            await Assert.That(await lookup.ExecuteScalarAsync() is true).IsTrue();
             var artifact = runner.VerifiedArtifact!;
             var registrar = new RecoveryWorkerArtifactRegistrar(workload, artifactCatalog, authority);
             var redirected = await registrar.RegisterAsync(runner.Assignment(launch), artifact with { ObjectVersion = "redirected-version" });

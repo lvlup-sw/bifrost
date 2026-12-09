@@ -137,7 +137,7 @@ public sealed partial class WorkflowCoordinatorTests
             using var body = new StringContent(Encoding.UTF8.GetString(WireJson.Serialize(query)), Encoding.UTF8, "application/json");
             using var response = await http.PostAsync("bifrost/v1/jobs/search", body);
             await Assert.That(response.StatusCode).IsEqualTo(status);
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             await Assert.That(await response.Content.ReadAsStringAsync()).IsEmpty();
         }
     }

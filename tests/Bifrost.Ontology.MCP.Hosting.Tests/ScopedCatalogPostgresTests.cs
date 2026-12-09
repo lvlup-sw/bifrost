@@ -124,7 +124,7 @@ public sealed partial class ProviderBoundDispatchTests
 
         response = await client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>(AssociationArgs())
             { ["linkName"] = "Orders" });
-        await Assert.That(response.IsError).IsEqualTo(true);
+        await Assert.That(response.IsError).IsTrue();
 
         foreach (var (depth, note) in new[] { (2, "visible-final"), (3, "visible-first") })
         {

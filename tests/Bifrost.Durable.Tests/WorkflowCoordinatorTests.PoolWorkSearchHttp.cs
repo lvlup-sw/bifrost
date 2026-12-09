@@ -100,7 +100,7 @@ public sealed partial class WorkflowCoordinatorTests
         using (var rejected = await producer.PostAsync(poolPath, oversized))
         {
             await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.RequestEntityTooLarge);
-            await Assert.That(rejected.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(rejected.Headers.CacheControl?.NoStore).IsTrue();
         }
 
         poolAccess.Hidden = recent.InvocationId;
@@ -128,7 +128,7 @@ public sealed partial class WorkflowCoordinatorTests
             body.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             using var response = await http.PostAsync(path, body);
             await Assert.That(response.StatusCode).IsEqualTo(status);
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             await Assert.That(await response.Content.ReadAsStringAsync()).IsEmpty();
         }
     }
