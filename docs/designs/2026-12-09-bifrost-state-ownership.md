@@ -18,7 +18,7 @@ The reasons, in order of weight:
 4. **It costs the one feature Restate cannot match.** Admitting a workflow in the application's own transaction (`IPostgresRemoteJobAdmission.SubmitAsync`) gives exactly-once handoff from business data to workflow with no outbox. An integrated store breaks that and makes every caller write an idempotency key and a retry loop.
 5. **It is an amendment to U-1, not an extension of it.** U-1 says durable execution runs only through `Bifrost.Durable` on PostgreSQL, Marten and the Wolverine outbox. An integrated store is either a replacement runtime (a 5.0 break with a data migration for every persisted run) or a parallel runtime (which U-1 forbids).
 
-[Appendix A](#appendix-a-restate-in-depth) reviews Restate's capabilities, friction, operations and release history from primary sources, and it supports this recommendation.
+The [Recommendation set](#recommendation-set-the-full-scope) lists every item in order, with its scope, gates, acceptance criteria and size. [Appendix A](#appendix-a-restate-in-depth) reviews Restate's capabilities, friction, operations and release history from primary sources, and it supports this recommendation.
 
 ## Synthesis with the 2026-12-09 benchmarks
 
@@ -50,6 +50,8 @@ No, and #459's own data shows why:
 
 ### Consolidated recommendation
 
+This is the short form. The [Recommendation set](#recommendation-set-the-full-scope) has every item with its evidence, gates and acceptance criteria.
+
 1. **Keep PostgreSQL. Do not build a Bifrost-owned log.** Nothing in #459 fires a tripwire in [When to revisit](#when-to-revisit). Dispatch already uses less CPU per job than Restate, and DBOS shows that PostgreSQL workflows can run at more than 2,000 steps/s on this host.
 2. **Make the workflow path the next performance work, ahead of the server.** The server pushes every step through the workflow path, so a slow path makes a slow server. In order: shard the supervisor budget lock or take it only near a limit; stop the per-checkout session reset (hold one connection per settlement, or turn off reset on close where it is safe); then merge outcome, next admission and lease into one commit per step.
 3. **Gate Bifrost Server phase 2 on a measured workflow target.** On the #459 host, W2 must reach at least DBOS's 825 runs/s at 2,048 runs, with at most 2 commits and 1 ms of store CPU per step. Add this gate to #395 next to the existing "server-mode benchmark against the Restate arm" gate.
@@ -73,6 +75,194 @@ No, and #459's own data shows why:
 - Add the `pg_test_fsync` probe that the plan dropped. It is still the input that R3's commit-cost model needs.
 
 The integrated store is the right answer for a different product: a multi-tenant managed cloud at high volume, multi-region active-active, or fine-grained durable actions above roughly 50,000 actions a second. None of those is a current goal.
+
+## Recommendation set: the full scope
+
+This section is the complete, ordered list of what this record recommends. It gathers the five #397 refinements (R1 to R5), the binding change, the #396 additions from Appendix A, the workflow-path fix and its gate, the dispatch headroom that #459 ranked, the evidence follow-ups, and the decisions not to build. Each item has its scope, cited evidence, dependencies, acceptance criteria, Remit status and a rough size. The sections after this one hold the longer reasoning.
+
+**Citations.** Bracketed keys such as [459-wf] link to the source. They are defined in [Sources for the recommendation set](#sources-for-the-recommendation-set) at the end of this section. Benchmark figures are medians of five interleaved rounds from the 2026-12-09 session in #459, pinned to its head commit `c6d6f14`. The host has 4 vCPUs. PostgreSQL or `restate-server` is pinned to 2 vCPUs, and workers to the other 2 [459-host]. Ranges in brackets are the slowest and fastest of the five runs. ‡ marks a bimodal cell.
+
+**Remit status** follows the project rule. A change to the observable behaviour of a shipped package is Remit-gated, as one workflow per feature that merges as one PR. Docs, benchmarks, CI and ADRs are not gated. **Size:** XS is under 2 days, S is under 1 week, M is 1 to 3 weeks, L is 1 to 2 months, XL is more than a quarter. Sizes are rough estimates from reading the code, not plans.
+
+### What the benchmarks say, in one table
+
+Every recommendation below traces to a row here.
+
+| Scenario (#459) | Bifrost | Restate | DBOS | What it drives |
+| --- | ---: | ---: | ---: | --- |
+| Drain 20,000 jobs, `Relaxed` `default` [459-drain] | **12,576 jobs/s** (11,125–12,834) | 4,785 (`default`) | 4,112 (`default`) | No owned log (Not doing). Positioning (P1). |
+| Total CPU per job at 20,000 [459-cpu] | **0.152 ms** (store 0.140, worker 0.012) | 0.316 ms | 0.569 ms | No owned log (Not doing). Positioning (P1). |
+| WAL syncs per job at 20,000 [459-cpu] | **0.0319** | 0.0906 | 0.1261 | No owned log (Not doing) |
+| Write bytes per job at 20,000 [459-cpu] | 2,646 | **805** | 1,660 | D5, tripwire 1 |
+| Paced 4,000 jobs/s, `Relaxed` `hosted` [459-lat] | **p50 21.8, p99 66.5 ms, 0 of 5 saturated** | p50 191.0, p99 408.8 ms, 2 of 5 saturated | 5 of 5 saturated | Positioning (P1) |
+| Paced 100 jobs/s [459-lat] | p50 8.8 ms (`Fifo`), handler entry 7.5 ms | **p50 5.7 ms** | p50 515.0 ms | W4, S4 |
+| Paced 4,000 jobs/s, `Fifo` `hosted` [459-lat] | 1,822/s achieved, p50 27,180 ms, 5 of 5 saturated | | | D1 |
+| Three-step workflow, 2,048 runs [459-wf] | 23 runs/s (68 steps/s) | **3,750 runs/s** (11,249 steps/s) | 825 runs/s (2,474 steps/s) | W1 to W3, gate G1 |
+| Per workflow step [459-wf] | 225 statements, 36.1 commits, 16.0 ms store CPU, 11.3 ms worker CPU | 3.0 statements, 0.14 ms store CPU | 9.3 statements, 1.5 commits, 0.53 ms store CPU | W1 to W3 |
+| `hosted` loop spread at 20,000 [459-drain] | `Relaxed` 12,427 (6,047–12,732) ‡; `KeyedRelaxed` 4,697 (3,971–7,966) ‡ | | | D2 |
+| Keyed, 8 capped keys, 20,000 [459-drain] | `KeyedRelaxed` 7,362 | `keyed-rules` 2,297 | `keyed-poll10` 2,849 | D4, P1 |
+| `strict4`, 20,000 [459-drain] | `Fifo` 667, `KeyedRelaxed` 590, `Relaxed` 2,226 | 464 | 304 (`local-w4`) | D3 |
+| Cold start, 64 jobs [459-head] | 1,228 jobs/s cold against 3,184 warm; first handler 38 ms against 6 ms | 1,888 (warm) | | D6 |
+
+Two derived figures recur. At 16.0 ms of store CPU per step, the 2-vCPU store caps the workflow path near 125 steps/s, and 68 was measured. At DBOS's 0.53 ms, the same store would allow about 3,700 steps/s.
+
+### Sequence
+
+```mermaid
+flowchart LR
+    E["Phase 0<br/>Evidence on GA<br/>E1, E2"]
+    W["Phase 1a<br/>Workflow path<br/>W1 to W5"]
+    D["Phase 1b<br/>Dispatch headroom<br/>D1 to D6"]
+    S["Phase 2<br/>Spike #396<br/>S1 to S6"]
+    B["Phase 3<br/>Bifrost Server<br/>B1 to B8"]
+    L["Phase 4+<br/>#395 phases 3 to 5<br/>on demand"]
+    E --> W
+    E --> D
+    E --> S
+    W -->|"gate G1: W2 at DBOS class"| B
+    D -->|"D2 done: hosted loop stable"| B
+    S -->|"gate G2: ADR, protocol, license"| B
+    B -->|"gate G3: server arm measured"| L
+```
+
+Phases 1a, 1b and 2 run in parallel. Phase 1 is product performance work. Phase 2 is design work. Phase 3 starts only when G1, D2 and G2 are met, because the server puts every step through the workflow path and every job through the `hosted` loop.
+
+### Phase 0: evidence
+
+| ID | Item and scope | Why (evidence) | Depends on | Done when | Remit | Size |
+| --- | --- | --- | --- | --- | --- | --- |
+| E1 | Re-run W2 (all depths) and the `Relaxed` W1 and W3 headline arms on the 4.1.0 GA tag. Record the full commit SHA and a `pg_test_fsync` probe in `host.json`. | #459 cites commit `ac3c5f2`, which no longer resolves on GitHub [459-drain]. rc.6 (#435) adds a Marten output write per step to the W2 path ([provenance](#benchmark-provenance-and-rc5-rc6-and-ga)). The plan dropped the fsync probe [plan], which R3's commit-cost model needs. | GA tag | The rows cite a resolvable SHA that includes #435. The fsync figure is recorded. W2 is within 10% of 23 runs/s, or the change is explained. | No (benchmark) | S |
+| E2 | Land `docs/research/2026-12-06-postgres-14k-dispatch-replay.md`, or remove its citation from #397. | #397's 2.1 ms commit comes from a "469 commits/s" figure in that doc, which is not on `main`. The only 469/s figure on `main` is a refill prototype [refill]. | None | Every number in #397 cites a file on `main`. | No (docs) | XS |
+
+### Phase 1a: the durable workflow path
+
+W1 to W3 are **one Remit feature**, "workflow path throughput", that merges as one PR. W4 and W5 are separate features. They change how `Bifrost.Durable` takes locks, uses connections and commits, which is observable behaviour.
+
+| ID | Item and scope | Why (evidence) | Depends on | Done when | Remit | Size |
+| --- | --- | --- | --- | --- | --- | --- |
+| W1 | Stop the supervisor budget lock serialising every step. Shard `SupervisorStore.LockBudgetAsync` per pool shard, or take it only when the pool is near its limit. | In a 512-run cell, advisory locks took 11 s of 19 s of statement time. Each run takes seven transaction-scoped advisory locks, and the pool's single budget lock is taken for every launch and settlement [459-head] item 1. Throughput is flat from 64 runs (21 runs/s) to 2,048 runs (23 runs/s) [459-wf], and a 50 ms poll instead of 10 ms leaves it at 26.3 runs/s [459-wf]: a fixed serial cost, not the polling tick. | E1 | Advisory-lock wait is under 10% of W2 statement time. W2 rises with depth, not flat. The budget-limit tests pass, plus a new test of concurrent launches at the limit. | Yes | M |
+| W2 | Cut the connection churn. Hold one connection per settlement, or turn off Npgsql's reset on close where no session state leaks. | About 50 pool checkouts per run, each sending a seven-statement session reset: roughly 360 of the 676 statements per run [459-head] item 1. DBOS spends 28 statements per run on the same PostgreSQL [459-wf]. | W1, same PR | Statements per run fall from 676 to under 300. A test proves no session state crosses checkouts. | Yes, with W1 | S |
+| W3 | One commit per step. Commit the step outcome, the next step's admission and its lease in one transaction on the supervised path. This is R3 as a target. | 108 commits per run (36.1 per step) against DBOS's 4.63 per run (1.5 per step) [459-wf]. Restate runs a run's steps as journal entries of one invocation, so its workflow rate (11,249 steps/s) is above its own job rate (6,829 jobs/s at 2,048) [459-wf]. Dispatch already does this: 0.0319 commits per job [459-cpu]. | W1, W2 | **Gate G1** on the E1 host: at least 825 runs/s at 2,048 runs (DBOS), at most 2 commits and 1 ms of store CPU per step. Crash tests between steps show no lost or duplicated step. | Yes, with W1 | L |
+| W4 | Cut the wake-path latency. Measure the listener-to-claim hop, then fix what it shows. | At 100 jobs/s, Bifrost's p50 is 8.8 ms (`Fifo`) and 10.6 ms (`Relaxed`). 7.5 ms and 8.4 ms of that is time to handler entry, so the wake path dominates. Restate's p50 is 5.7 ms [459-lat], [459-head] item 4. | E1 | p50 at 100 jobs/s is at most 5.7 ms on the same host. The 4,000/s `Relaxed` p99 (66.5 ms) does not regress. | Yes if the fix changes runtime behaviour; no for the measurement | M |
+| W5 | Choose the one workflow path the server sits on. Either retire the slower supervised path or move the faster batch executor onto the paved registration. | The plan cited 375 to 600 steps/s for the PR 415 batch workflow host from the 2026-12-08 evidence [plan]. The paved path a user wires (`UseBifrostWorkflowSupervisor` with the in-process worker) ran at 68 steps/s [459-wf], [plan] outcome. | W3 result | One path is documented as paved, and W2 measures it. | Yes if a path is retired | S to M |
+
+### Phase 1b: dispatch headroom that the server inherits
+
+#459 ranked eight gaps [459-head]. Items 2, 3, 5, 6, 7 and 8 are on the job path. They are ordered here by how much the Bifrost Server depends on them. The server runs the `hosted` loop under live arrivals, so D2 and D1 come first.
+
+| ID | Item and scope | Why (evidence) | Depends on | Done when | Remit | Size |
+| --- | --- | --- | --- | --- | --- | --- |
+| D2 | Make the `hosted` loop stable. Find why `RunUntilCompletedAsync` spends twice the commits of `DrainAsync`, and fix it. | `Relaxed` `hosted` at 20,000: 12,427 jobs/s, but 6,047 to 12,732 ‡. `KeyedRelaxed` `hosted`: 4,697 (3,971–7,966) ‡, against 7,362 for `default`. Commits per job are 0.061 for `hosted` against 0.032 for `default` [459-drain], [459-cpu], [459-head] item 5. The server never uses `DrainAsync`. | E1 | No ‡ on any `hosted` cell over five rounds. `hosted` commits per job are at most 0.035. | Yes | M |
+| D1 | Keep `Fifo` up under live arrivals. Profile the `hosted` `Fifo` loop at 4,000/s, then choose between batching claims across wakes and coalescing notifications. | At 4,000/s offered, `Fifo` achieved 1,822/s, p50 27,180 ms, 5 of 5 runs saturated. The same arm drains a parked backlog at 7,287/s, and `Relaxed` keeps up at p99 66.5 ms [459-lat], [459-head] item 2. | D2 | `Fifo` keeps up at 4,000/s in 5 of 5 runs, with p99 under 100 ms. | Yes | M |
+| D4 | Reduce the keyed fairness tax: key-turn advisory locks and their ordering. | `KeyedRelaxed` 7,362 jobs/s against `Relaxed` 12,576 (−41%). Store CPU 0.250 against 0.140 ms per job [459-cpu], [459-head] item 6. Still 3.21× Restate `keyed-rules` (2,297) [459-drain]. | E1 | `KeyedRelaxed` store CPU is at most 0.180 ms per job at 20,000. | Yes | M |
+| D3 | Make strict ordered limits cheaper. With 4 in flight and no prefetch, each job pays its own grant and completion. | `Fifo` `strict4` 667 jobs/s and `KeyedRelaxed` `strict4` 590, against TickerQ `strict4` 948 and Bifrost `Relaxed` `strict4` 2,226. Store CPU is 1.353 and 1.561 ms per job [459-drain], [459-cpu], [459-head] item 3. Per-tenant caps in the server hit this path. | D4 | `Fifo` `strict4` is at least 948 jobs/s. | Yes | S to M |
+| D6 | Move start-up work out of the first job: open connections, set up shards and prepare statements before the host reports ready. | `Relaxed` `cold` at 64 jobs: 1,228 jobs/s against 3,184 warm. First handler 38 ms against 6 ms [459-drain], [459-head] item 8. Server replicas that scale out, and phase 3 serverless handlers, start cold. | None | `cold` is within 25% of `default` at 64 jobs. | Yes | S |
+| D5 | Cut write volume per job: `intent`, `outcome` and `attempt_event` rows and their indexes, plus full-page images after checkpoints. | 2,646 bytes per job against Restate's 805 and Warp's 2,012 [459-cpu], [459-head] item 7. It does not cost throughput today, because Bifrost syncs the WAL least (0.0319 per job). It matters for tripwire 1 and for managed-cloud storage cost. | None | Deferred until tripwire 1 or 3 is close. Then: under 2,000 bytes per job. | Yes | L |
+
+### Phase 2: the #396 spike, extended
+
+| ID | Item and scope | Why (evidence) | Depends on | Done when | Remit | Size |
+| --- | --- | --- | --- | --- | --- | --- |
+| S1 | A U-1 ADR, narrowed: runtime-registered graphs enter through `ServiceCompiler.CompileJson`. The open question is remote bindings, not runtime lowering. | [R1](#r1-runtime-registration-is-smaller-than-397-assumes): `CompileJson` "compiles a portable JSON declaration with the same graph validation as C# authoring" (`src/Bifrost/Services/Compilation/ServiceCompiler.cs`). U-1's acceptance questions [U-1]. | None | An ADR under `docs/adrs/` amends U-1's acceptance questions and passes the invariants review. | No (ADR) | S |
+| S2 | A binding protocol. B1, where the step returns its routing, is the default. B2, a remote call, is only for fork merges. B3, declarative bindings, is deferred. Classify every binding kind. | [R2](#r2-bindings-not-steps-are-the-real-gap): branch predicates, merges (`DurableCoordinator.Fork.cs`), pickers and fairness keys (`DurableFairnessBinding`) run in-process through `IContinuationBindings` today. A B2 call per binding adds a round trip like the ones that W3 removes. | S1 | Every binding kind is classified B1 or B2 in the ADR, with a fixture for each. | No (design) | S |
+| S3 | A handler protocol in Contracts. It is storage-neutral (opaque fencing tokens and cursors, no PostgreSQL types), versioned with a published support window, and carries state by value under a threshold and by content digest above it. | [R4](#r4-state-size-and-the-push-model) (Lambda's 6 MB cap; state crosses the wire twice per step). [A4](#a4-release-churn-and-correctness-fixes): Restate 1.8.0 refuses protocol v3 and older with `RT0020` [restate-changelog]. [When to revisit](#when-to-revisit): the protocol is the seam for any later engine. | S2 | The TypeSpec types land with JSON Schema, Zod, fixtures and a `ContractsVersion` bump. | Yes (Contracts shape) | M |
+| S4 | A measured server-mode arm in `compare.py`, for W1 drain and W3 paced latency, beside the Restate arm. It replaces #397's fsync model. | #397 modelled 3.3 to 3.9 ms per step from fsync cost [397]. #459 shows the wake path, not the commit, dominates: 7.5 ms of an 8.8 ms p50 [459-lat]. Restate's loopback HTTP/2 arm is the like-for-like comparison (4,785 jobs/s; p50 5.7 ms at 100/s) [459-drain], [459-lat]. | S3 prototype, W4 | Server-mode drain and p50 and p99 at 100, 1,000 and 4,000/s are measured on the E1 host. | No (benchmark) | S |
+| S5 | A license self-hosting grant and trademark clearance (#396 §4) | A customer running the server image is not embedding it. Restate's server is BSL 1.1 and allows self-hosting [restate-license]. Restate's log is also named Bifrost [restate-arch]. | Owner decision (Reed) | The grant text is drafted and the trademark item is closed. | No | XS of engineering |
+| S6 | An operator API design: pause, resume on another deployment, restart from a step | [A1](#a1-what-restate-does-well): Restate 1.6 shipped these and keeps earlier steps, for example an approval [restate-1.6]. Bifrost has the fencing and pinned activations underneath. | S1 | The verbs are specified in the ADR, with their fencing rules. | No (design) | S |
+
+**Gate G2** is S1, S2, S3 and S5 done.
+
+### Phase 3: the Bifrost Server (#395 phase 2)
+
+Each row is its own Remit feature and PR, unless it is marked as joined to another.
+
+| ID | Item and scope | Why (evidence) | Depends on | Done when | Remit | Size |
+| --- | --- | --- | --- | --- | --- | --- |
+| B1 | The server host: ingress and admin API, coordinator, a remote step executor with batching and HTTP/2 reuse, and an SDK-built image | #397 option A [397]. The [delta diagram](#the-delta-from-the-readme-diagram). It is built on the fixed paths, because server mode adds a hop to each step and inherits the `hosted` loop (D2) and the workflow path (W3). | G1, D2, G2 | **Gate G3:** the S4 arm on the server reaches at least Restate `default`'s 4,785 jobs/s drain and its 4,000/s paced cell without saturation, and keeps the G1 W2 figure within 20% with a sidecar handler. | Yes | L |
+| B2 | A .NET handler SDK that exposes step memoization and the effects journal, keyed by the lease fingerprint | [R5](#r5-side-effects-inside-a-step): a retried step re-runs its external calls. Restate's answer, in-handler journaling, brings replay determinism and `RT0016` [restate-versioning]. | S3, B1 | A crash test shows a retried remote step reusing its memoized model calls. | Yes | M |
+| B3 | A deployment registry with discovery, immutable deployments, pinning and drain | #397 [397]. Restate pins in-flight work to its deployment [restate-versioning]. | S3, B1 | In-flight work stays on its deployment through a rollout. Drain status is visible. | Yes | M |
+| B4 | The operator verbs from S6 | [A1](#a1-what-restate-does-well), [restate-1.6] | S6, B3 | Each verb has an end-to-end test that includes its fencing. | Yes | M |
+| B5 | A schema-version check for shared-database admission | [Smaller points](#smaller-points): the app's client package and the server's schema must agree. Same-transaction admission is the feature Restate lacks [A6](#a6-gaps-against-what-bifrost-already-ships). | B1 | Admission refuses an unknown schema version with a typed error. `Bifrost.Schema.Tool` migrates the server first. | Yes, with B1 | S |
+| B6 | Authentication: mTLS or signed requests between server and handlers | #397 "must add" [397]. Restate's operator signs requests with keys from Secrets [restate-k8s]. | S3 | A handler rejects unsigned or replayed requests. | Yes, with B1 | S |
+| B7 | `AddBifrostServer()` in `Bifrost.Aspire`, and a server variant of the template | #397 option C1 [397] | B1 | The template runs locally, and `aspire publish` emits a working chart. | Yes | S |
+| B8 | A PITR runbook, with the failure-semantics table as stated server-mode guarantees | [A5](#a5-recovery-and-disaster-recovery): Restate restores multi-node clusters only by hand, with expected loss after the last snapshot [restate-backup]. PostgreSQL PITR is the largest operational asset Bifrost has. | B1 | One drill passes: restore the database, then lease expiry and generation fencing re-drive in-flight steps. | No (docs and drill) | S |
+
+### Phase 4 and later: unchanged from #395
+
+Serverless handlers (#397 option B), the TypeScript SDK (D), and the operator, chart and managed cloud (C2, E) keep their #395 gates [395] and also inherit G1 to G3. D6 (cold start) matters most for serverless handlers.
+
+### Positioning, now and at each gate
+
+| ID | Item | Why (evidence) | Done when | Remit | Size |
+| --- | --- | --- | --- | --- | --- |
+| P1 | Lead public material with dispatch. 2.63× Restate and 3.06× DBOS throughput at 20,000 jobs. Half Restate's CPU per job (0.152 against 0.316 ms). The only engine that keeps up at 4,000/s (p99 66.5 ms against Restate's 408.8 ms, which saturated 2 of 5). 3.21× Restate with keyed fairness. Name low-rate p50 as Restate's lead (5.7 against 8.8 ms). Make no workflow claim before G1. | [459-headline], [459-lat], [459-cpu]. The workflow row is 163× behind Restate today [459-wf]. [A6](#a6-gaps-against-what-bifrost-already-ships) and [A7](#a7-maturity-and-adopter-evidence) on like-for-like comparisons | The README and site cite an E1 or #459 row for every figure. | No (docs) | XS |
+
+### Not doing, and what would change that
+
+- **No Bifrost-owned log or state store** (Part 2, options F1 to F3). Dispatch already uses less CPU per job than Restate (0.152 against 0.316 ms) [459-cpu], and DBOS completes 2,474 workflow steps/s on PostgreSQL on the same host [459-wf]. Restate's own operating record supports this: provisioning choices that cannot be undone [restate-clusters], and multi-node restore that is still manual [restate-backup]. It is reopened only by a tripwire in [When to revisit](#when-to-revisit), with evidence. #459 fired none: the only Restate lead that needs a log is bytes per job (805 against 2,646) [459-cpu].
+- **No in-handler action journaling** (`ctx.run`). It brings back replay determinism, the most-cited Restate friction (`RT0016`) [restate-versioning], [perun]. It is tripwire 4.
+- **No declarative binding language** (B3) until S2 shows that B1 and B2 leave a gap.
+
+### Still unresolved
+
+| Question | Owner | Blocks |
+| --- | --- | --- |
+| Is DBOS-class (825 runs/s, 2,474 steps/s) the right G1 bar, or should it be closer to Restate's 3,750 runs/s? [459-wf] | Reed | B1 start |
+| Which workflow path is paved (W5): the supervised path (68 steps/s measured) or the batch executor (375 to 600 steps/s cited) [459-wf], [plan]? | W3 outcome | B1 design |
+| Is B1 enough for every binding kind, or do fork merges always need B2? | S2 | S3 |
+| The state-by-reference threshold, and whether blobs live in PostgreSQL (`bytea`) or an object store | S3 | S3 |
+| The server's default database: the team's existing PostgreSQL, which keeps transactional admission, or a dedicated one [397] | Reed | B1, B7 |
+| Handler protocol transport: HTTP/2 with JSON first, or gRPC from the start [397] | S3 | S3 |
+| License grant and trademark owner and timing [397] | Reed | G2 |
+| What #459 actually measured: rc.5, as described, or `main` after #437, as #459 states. Its SHA does not resolve. | E1 | Publishing any figure |
+| Should F1, an embedded single-node store without PostgreSQL, exist for edge use? Current answer: no, because `LocalWorkflowRunner` covers tests. | Reed | Nothing now |
+| Does a funded managed cloud (option E) change the store decision? Only if it is funded (tripwire 3). | Reed | Nothing now |
+
+### Sources for the recommendation set
+
+- [459-headline]: #459, comparison doc, [Headline figures (2026-12-09)](https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-comparison.md#headline-figures-2026-12-09)
+- [459-drain]: #459, [Persisted completions per second (2026-12-09)](https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-comparison.md#persisted-completions-per-second-2026-12-09), with raw rows in [postgres-dispatch-2026-12-09-summary.csv](https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-2026-12-09-summary.csv)
+- [459-wf]: #459, [Durable three-step workflows (2026-12-09)](https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-comparison.md#durable-three-step-workflows-2026-12-09)
+- [459-lat]: #459, [Paced latency (2026-12-09)](https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-comparison.md#paced-latency-2026-12-09), with raw rows in [postgres-dispatch-2026-12-09-latency-summary.csv](https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-2026-12-09-latency-summary.csv)
+- [459-cpu]: #459, [CPU and durable cost per job at 20,000 jobs (2026-12-09)](https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-comparison.md#cpu-and-durable-cost-per-job-at-20000-jobs-2026-12-09)
+- [459-head]: #459, [Where Bifrost has headroom (2026-12-09)](https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-comparison.md#where-bifrost-has-headroom-2026-12-09), items 1 to 8
+- [459-host]: #459, [postgres-dispatch-2026-12-09-host.json](https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-2026-12-09-host.json)
+- [plan]: [Bifrost competitive benchmark plan (post stack 437)](https://claude.ai/artifact/WuzcvSF6k4j2boPmnK9BXK), sections "Outcome (2026-12-09)" and "Investigation hypotheses"
+- [refill]: [postgres-refill.md](../architecture/benchmarks/postgres-refill.md)
+- [397]: #397, `docs/designs/2026-12-08-bifrost-server-deployment.md`
+- [395]: #395, the Bifrost Server epic
+- [U-1]: [U-1 invariant](../architecture/invariants/U-1-workflow-durability-via-wolverine-marten.md)
+- [restate-arch]: [Restate architecture reference](https://docs.restate.dev/references/architecture)
+- [restate-clusters]: [Restate clusters](https://docs.restate.dev/server/clusters)
+- [restate-backup]: [Restate data backup](https://docs.restate.dev/operate/data-backup)
+- [restate-versioning]: [Restate versioning](https://docs.restate.dev/services/versioning)
+- [restate-changelog]: [Restate server changelog](https://docs.restate.dev/changelog/)
+- [restate-1.6]: [Restate 1.6](https://restate.dev/blog/announcing-restate-1-6)
+- [restate-k8s]: [Restate on Kubernetes](https://docs.restate.dev/server/deploy/kubernetes)
+- [restate-license]: [Restate license (BSL 1.1)](https://github.com/restatedev/restate/blob/main/LICENSE)
+- [perun]: [Restate in production: five failure patterns](https://perun.au/insights/restate-production/)
+
+[459-headline]: https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-comparison.md#headline-figures-2026-12-09
+[459-drain]: https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-comparison.md#persisted-completions-per-second-2026-12-09
+[459-wf]: https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-comparison.md#durable-three-step-workflows-2026-12-09
+[459-lat]: https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-comparison.md#paced-latency-2026-12-09
+[459-cpu]: https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-comparison.md#cpu-and-durable-cost-per-job-at-20000-jobs-2026-12-09
+[459-head]: https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-comparison.md#where-bifrost-has-headroom-2026-12-09
+[459-host]: https://github.com/lvlup-sw/bifrost/blob/c6d6f14027274620ffe57f38c7050402288f50d8/docs/architecture/benchmarks/postgres-dispatch-2026-12-09-host.json
+[plan]: https://claude.ai/artifact/WuzcvSF6k4j2boPmnK9BXK
+[refill]: ../architecture/benchmarks/postgres-refill.md
+[397]: https://github.com/lvlup-sw/bifrost/pull/397
+[395]: https://github.com/lvlup-sw/bifrost/issues/395
+[U-1]: ../architecture/invariants/U-1-workflow-durability-via-wolverine-marten.md
+[restate-arch]: https://docs.restate.dev/references/architecture
+[restate-clusters]: https://docs.restate.dev/server/clusters
+[restate-backup]: https://docs.restate.dev/operate/data-backup
+[restate-versioning]: https://docs.restate.dev/services/versioning
+[restate-changelog]: https://docs.restate.dev/changelog/
+[restate-1.6]: https://restate.dev/blog/announcing-restate-1-6
+[restate-k8s]: https://docs.restate.dev/server/deploy/kubernetes
+[restate-license]: https://github.com/restatedev/restate/blob/main/LICENSE
+[perun]: https://perun.au/insights/restate-production/
 
 ## Part 1: Refinements to the Bifrost Server design (#397)
 
@@ -288,11 +478,7 @@ If one fires, start with F1 (single node) behind the same handler protocol and C
 
 ## Open questions
 
-- R2: is B1 (step returns its routing) enough for every binding kind, or do fork merges always need B2? The #396 spike should list the binding kinds in the AGWF catalog and classify each one.
-- R4: the state-by-reference threshold, and whether blobs live in PostgreSQL (`bytea`, one store) or the object store (cheaper, a second store).
-- Should F1 (an embedded single-node store) exist anyway, for edge and tests, without PostgreSQL? It would need a U-1 amendment for a narrow, non-production mode. The current answer is no: `LocalWorkflowRunner` already covers tests.
-- Does the managed cloud (option E) change the recommendation? Only if it is funded. It is listed as tripwire 3.
-- The 14k replay research doc that #397 cites is not on `main` (R3).
+The open questions are listed, with an owner and what each one blocks, in [Still unresolved](#still-unresolved).
 
 ## Appendix A: Restate in depth
 
