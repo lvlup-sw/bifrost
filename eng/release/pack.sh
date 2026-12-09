@@ -6,6 +6,11 @@ if [[ $# -ne 3 ]]; then
   exit 2
 fi
 
+if [[ ${BifrostAllowNet10OnlyPack:-} == [Tt]rue ]]; then
+  echo 'Release archives need the .NET 11 SDK; unset BifrostAllowNet10OnlyPack.' >&2
+  exit 1
+fi
+
 profile=$1
 tag=$2
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
