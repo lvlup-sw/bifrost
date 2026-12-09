@@ -16,33 +16,33 @@ internal static class ServiceExtensions
 {
     internal static IServiceCollection AddRedisWake(IServiceCollection services, IConfiguration configuration)
     {
-        // begin-snippet: redis-wake
+        #region redis-wake
         services.AddBifrostDurableRedisWake(options =>
         {
             options.ConnectionString = configuration.GetConnectionString("Redis");
             options.ChannelPrefix = "bifrost:wake:";
             options.CoalesceWindow = TimeSpan.FromMilliseconds(2);
         });
-        // end-snippet
+        #endregion
         return services;
     }
 
     internal static IServiceCollection AddQuartzWake(IServiceCollection services, IConfiguration configuration)
     {
-        // begin-snippet: quartz-wake
+        #region quartz-wake
         services.AddBifrostQuartzWake(options =>
         {
             options.Service = "documents";
             options.ConnectionString = configuration.GetConnectionString("Workflows")!;
             options.WakeInterval = TimeSpan.FromSeconds(5);
         });
-        // end-snippet
+        #endregion
         return services;
     }
 
     internal static IServiceCollection AddFusionCache(IServiceCollection services, IConfiguration configuration)
     {
-        // begin-snippet: fusion-cache
+        #region fusion-cache
         services.AddBifrostFusionCache(options =>
         {
             options.DefaultDuration = TimeSpan.FromMinutes(15);
@@ -51,13 +51,13 @@ internal static class ServiceExtensions
             options.ServiceName = "orders";
             options.RedisConnectionString = configuration.GetConnectionString("Redis");
         });
-        // end-snippet
+        #endregion
         return services;
     }
 
     internal static IServiceCollection AddEmbeddings(IServiceCollection services, IConfiguration configuration)
     {
-        // begin-snippet: openai-embeddings
+        #region openai-embeddings
         services.AddOpenAiEmbeddings(options =>
         {
             options.Endpoint = "https://api.openai.com/v1";
@@ -65,13 +65,13 @@ internal static class ServiceExtensions
             options.Model = "text-embedding-3-small";
             options.Dimensions = 1536;
         });
-        // end-snippet
+        #endregion
         return services;
     }
 
     internal static IServiceCollection AddPgVector(IServiceCollection services, IConfiguration configuration)
     {
-        // begin-snippet: pgvector-object-sets
+        #region pgvector-object-sets
         services.AddPgVectorObjectSets(options =>
         {
             options.ConnectionString = configuration.GetConnectionString("Ontology")!;
@@ -79,7 +79,7 @@ internal static class ServiceExtensions
             options.AutoCreateSchema = true;
             options.IndexType = PgVectorIndexType.Hnsw;
         });
-        // end-snippet
+        #endregion
         return services;
     }
 }

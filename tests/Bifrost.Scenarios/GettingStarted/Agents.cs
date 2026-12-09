@@ -18,24 +18,24 @@ internal static class Agents
 {
     internal static IAgentStep<DocumentState, DocumentAnalysis> BuildStep(IChatClient chatClient)
     {
-        // begin-snippet: agent-step
+        #region agent-step
         var step = new AgentStepBuilder<DocumentState, DocumentAnalysis>()
             .WithSystemPrompt(_ => "You are a document analyst. Extract key insights.")
             .WithUserPrompt(state => state.DocumentText)
             .WithApplyResult((state, analysis, _) =>
                 Task.FromResult(new StepResult<DocumentState>(state with { Analysis = analysis })))
             .Build(chatClient);
-        // end-snippet
+        #endregion
         return step;
     }
 
     internal static AIAgent BuildAgent(IChatClient chatClient)
     {
-        // begin-snippet: durable-ai-agent
+        #region durable-ai-agent
         var agent = chatClient.CreateDurableAIAgent(
             instructions: "Answer from the attached invoice only.",
             name: "invoice-assistant");
-        // end-snippet
+        #endregion
         return agent;
     }
 }

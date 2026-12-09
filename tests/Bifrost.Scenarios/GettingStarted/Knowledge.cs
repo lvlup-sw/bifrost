@@ -8,7 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Bifrost.Scenarios.GettingStarted;
 
-// begin-snippet: knowledge-domain
+#region knowledge-domain
 public sealed class InvoiceOntology : DomainOntology
 {
     public override string DomainName => "billing";
@@ -22,7 +22,7 @@ public sealed class InvoiceOntology : DomainOntology
         });
 }
 
-// end-snippet
+#endregion
 
 public sealed record Invoice(string Id, string Customer, decimal Total);
 
@@ -30,24 +30,24 @@ internal static class Knowledge
 {
     internal static IServiceCollection Register(IServiceCollection services)
     {
-        // begin-snippet: knowledge-register
+        #region knowledge-register
         services.AddOntology(options =>
         {
             options.AddDomain<InvoiceOntology>();
             options.UseObjectSetProvider<InMemoryObjectSetProvider>();
         });
-        // end-snippet
+        #endregion
         return services;
     }
 
     internal static IServiceCollection RegisterMcp(IServiceCollection services)
     {
-        // begin-snippet: mcp-tools
+        #region mcp-tools
         services
             .AddOntology(options => options.AddDomain<InvoiceOntology>())
             .AddMcpServer()
             .AddOntologyTools();
-        // end-snippet
+        #endregion
         return services;
     }
 }

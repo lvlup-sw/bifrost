@@ -9,7 +9,7 @@ internal static class AppHost
 {
     internal static DistributedApplication Build(string[] args)
     {
-        // begin-snippet: aspire-apphost
+        #region aspire-apphost
         var builder = DistributedApplication.CreateBuilder(args);
 
         builder.AddProject("api", "../Documents.Api/Documents.Api.csproj")
@@ -17,7 +17,7 @@ internal static class AppHost
             .WithBifrostInspector()
             .WithBifrostTelemetry()
             .WithBifrostOperatorCommands();
-        // end-snippet
+        #endregion
         return builder.Build();
     }
 }
