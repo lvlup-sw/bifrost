@@ -473,7 +473,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
                 DateTimeOffset? retry = settlement == ScheduleSettlement.Deferred ? now + retryDelay : null;
                 Settle(delivery, settlement, ScheduleDeliveryRules.RetryAt(settlement, now, retry), reason);
                 delivery.WorkId = workId;
-                if (settlement == ScheduleSettlement.Delivered && workId is not null)
+                if (settlement == ScheduleSettlement.Delivered)
                 {
                     delivery.DeliveredAt = now;
                 }
@@ -726,7 +726,6 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
             {
                 if (delivery.Occurrence.Scope == policy.Scope
                     && delivery.Status == WorkflowOccurrenceStatus.Delivered
-                    && delivery.WorkId.HasValue
                     && delivery.DeliveredAt.HasValue)
                 {
                     confirmed ??= new List<Delivery>();

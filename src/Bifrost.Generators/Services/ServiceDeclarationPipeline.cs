@@ -225,7 +225,8 @@ internal static partial class ServiceDeclarationPipeline
                     out var handleTypes,
                     out var offsets,
                     out var reviews,
-                    out var bindings);
+                    out var bindings,
+                    out var scheduleTargets);
 
                 if (service is not null && EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0))
                 {
@@ -236,6 +237,10 @@ internal static partial class ServiceDeclarationPipeline
 
                     EmitContinuationBindings(sources, diagnostics, compilation, catalog, service,
                         WithBindingSources(compilation, bindings, bindingSources));
+                    if (compilation.GetTypeByMetadataName("Bifrost.Execution.Scheduling.LocalScheduleBinding") is not null)
+                    {
+                        EmitScheduleBindings(sources, catalog, service, scheduleTargets);
+                    }
                 }
             }
         }
@@ -357,10 +362,12 @@ internal static partial class ServiceDeclarationPipeline
         out Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> handleTypes,
         out Dictionary<(string Key, long Generation), TimeSpan> offsets,
         out IReadOnlyList<ApprovalReviewContract> reviews,
-        out IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings)
+        out IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings,
+        out IReadOnlyList<ScheduleTargetEmission> scheduleTargets)
     {
         var binder = new DeclarationInterpreter(compilation, bindingSources.Select(source => source.ContainingAssembly), ct);
         bindings = binder.Bindings;
+        scheduleTargets = binder.ScheduleTargets;
         handleTypes = binder.HandleTypes;
         reviews = binder.ApprovalReviews;
         offsets = binder.InstallationOffsets;

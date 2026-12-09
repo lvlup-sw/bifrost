@@ -13,6 +13,8 @@ internal sealed partial class DeclarationInterpreter
 {
     internal Dictionary<(string Key, long Generation), TimeSpan> InstallationOffsets { get; } = [];
 
+    internal List<ScheduleTargetEmission> ScheduleTargets { get; } = [];
+
     private bool IsSchedule(ITypeSymbol type) => this.HasType(type, "CatalogSchedule`1") ||
         this.HasType(type, "Schedule`1") || this.HasType(type, "InstallRelativeSchedule`1");
 
@@ -247,6 +249,8 @@ internal sealed partial class DeclarationInterpreter
 
         ScheduleBuilder<object> schedule;
         string output;
+        var request = ((INamedTypeSymbol)property.Type).TypeArguments[0];
+        ScheduleTargetEmission emission;
         if (Unwrap(target) is IObjectCreationOperation { Type: INamedTypeSymbol { TypeArguments.Length: 2 } created } &&
             this.HasType(created, "WorkflowTarget`2") && created.TypeArguments[0] is INamedTypeSymbol workflow)
         {
@@ -254,15 +258,22 @@ internal sealed partial class DeclarationInterpreter
             output = (string)identity[2].Value!;
             schedule = service.ScheduleWorkflow(key, generation, new VersionedKey((string)identity[0].Value!, (int)identity[1].Value!),
                 new Schema<object>(output), cadence);
+            emission = new(key, property.Name, request, null, workflow);
         }
         else
         {
             var job = Reference(Unwrap(target), this.routeJobs);
             output = job.Input.Id;
             schedule = service.Schedule(key, generation, job, cadence);
+            emission = new(key, property.Name, request, this.HandleTypes[("Job", job.Key)][1], null);
         }
 
-        schedule.InputProjection = ServiceBuilder.DeclareBinding(this.RouteBinding(input, ServiceRole.Dispatcher), output, PlatformSchemas.Occurrence);
+        var projection = this.RouteBinding(input, ServiceRole.Dispatcher);
+        schedule.InputProjection = ServiceBuilder.DeclareBinding(projection, output, PlatformSchemas.Occurrence);
+        if (this.ScheduleTargets.All(existing => existing.Key != key))
+        {
+            this.ScheduleTargets.Add(emission with { Projection = projection });
+        }
         if (settings.TryGetValue("TimeZone", out var zone) && !IsAbsent(zone))
         {
             schedule.InTimeZone(this.Value<string>(zone));
@@ -293,4 +304,10 @@ internal sealed partial class DeclarationInterpreter
         IArrayCreationOperation { Initializer: { } array } => array.ElementValues,
         _ => throw Unsupported(value, "Declare portable values in a literal collection."),
     };
+}
+
+/// <summary>What the generated local schedule bindings need to deliver one declared schedule.</summary>
+internal sealed record ScheduleTargetEmission(string Key, string Property, ITypeSymbol Request, ITypeSymbol? Result, INamedTypeSymbol? Workflow)
+{
+    internal string Projection { get; init; } = string.Empty;
 }

@@ -103,3 +103,7 @@ Bifrost.Services.ScheduleTargetKind.Job = 0 -> Bifrost.Services.ScheduleTargetKi
 Bifrost.Services.ScheduleTargetKind.Workflow = 1 -> Bifrost.Services.ScheduleTargetKind
 *REMOVED*Bifrost.Services.Routes.CatalogSchedule<TRequest>.Job.init -> void
 Bifrost.Services.Routes.CatalogSchedule<TRequest>.Target.init -> void
+*REMOVED*Bifrost.Execution.Scheduling.LocalScheduleDelivery.LocalScheduleDelivery(Bifrost.Execution.Scheduling.InMemoryWorkflowScheduleJournal! journal, Bifrost.Execution.LocalDispatcher! dispatcher, Bifrost.Execution.Scheduling.LocalScheduleBindings! bindings, System.TimeProvider? clock = null) -> void
+Bifrost.Execution.Scheduling.LocalScheduleDelivery.LocalScheduleDelivery(Bifrost.Execution.Scheduling.InMemoryWorkflowScheduleJournal! journal, Bifrost.Execution.LocalDispatcher! dispatcher, Bifrost.Execution.Scheduling.LocalScheduleBindings! bindings, System.TimeProvider? clock = null, Bifrost.Execution.LocalWorkflowRunner? workflows = null) -> void
+static Bifrost.Execution.Scheduling.LocalScheduleBinding.CreateWorkflow<TWorkflow, TState>(string! schedule, string! projection, System.Func<Bifrost.Services.ScheduleOccurrence!, TState>! project, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TState>! state) -> Bifrost.Execution.Scheduling.LocalScheduleBinding!
+static Bifrost.Execution.Scheduling.LocalScheduleBindings.RegisterGenerated(string! service, System.Func<Bifrost.Services.Compilation.CompiledService!, System.Text.Json.JsonSerializerOptions?, Bifrost.Execution.Scheduling.LocalScheduleBindings!>! create) -> void
