@@ -20,9 +20,6 @@ Bifrost.Agents.Abstractions.IProgressEvent
 Bifrost.Agents.Abstractions.IProgressEvent.Timestamp.get -> System.DateTimeOffset
 Bifrost.Agents.Abstractions.IProgressEvent.WorkflowId.get -> System.Guid
 Bifrost.Agents.Abstractions.IProgressEventStore
-Bifrost.Agents.Abstractions.IProgressEventStore.AppendEventAsync(Bifrost.Agents.Abstractions.IProgressEvent! evt, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Agents.Abstractions.IProgressEventStore.AppendEventsAsync(System.Guid workflowId, System.Collections.Generic.IEnumerable<Bifrost.Agents.Abstractions.IProgressEvent!>! events, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Agents.Abstractions.IProgressEventStore.GetEventsAsync(System.Guid workflowId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Abstractions.IProgressEvent!>!>!
 Bifrost.Agents.Abstractions.ISpecialistAgent
 Bifrost.Agents.Abstractions.ISpecialistAgent.AgentVersion.get -> string!
 Bifrost.Agents.Abstractions.ISpecialistAgent.CurrentState.get -> Bifrost.Agents.Models.SpecialistState
@@ -526,3 +523,6 @@ static readonly Bifrost.Agents.Telemetry.WorkflowTelemetry.StepDurationHistogram
 static readonly Bifrost.Agents.Telemetry.WorkflowTelemetry.StepFailureCounter -> System.Diagnostics.Metrics.Counter<long>!
 static readonly Bifrost.Agents.Telemetry.WorkflowTelemetry.StepMeter -> System.Diagnostics.Metrics.Meter!
 static readonly Bifrost.Agents.Telemetry.WorkflowTelemetry.StepSource -> System.Diagnostics.ActivitySource!
+Bifrost.Agents.Abstractions.IProgressEventStore.AppendEventAsync(Bifrost.Agents.Abstractions.IProgressEvent! evt, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Agents.Abstractions.IProgressEventStore.AppendEventsAsync(System.Guid workflowId, System.Collections.Generic.IEnumerable<Bifrost.Agents.Abstractions.IProgressEvent!>! events, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Agents.Abstractions.IProgressEventStore.GetEventsAsync(System.Guid workflowId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Abstractions.IProgressEvent!>!>!
