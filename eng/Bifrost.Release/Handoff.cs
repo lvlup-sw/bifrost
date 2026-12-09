@@ -9,9 +9,9 @@ namespace Bifrost.Release;
 
 internal static partial class Program
 {
-    private const string ManifestFile = "bifrost-release-manifest.json";
-    private const string PackagesFile = "bifrost-packages.json";
-    private const string Pipeline = "strategos-release";
+    private static string ManifestFile => ReleaseContract.ManifestFile;
+    private static string PackagesFile => ReleaseContract.PackagesFile;
+    private static string Pipeline => ReleaseContract.Pipeline;
 
     private static string Uuid(string value)
     {
@@ -42,7 +42,7 @@ internal static partial class Program
         var buildId = Uuid(io.Env("RELEASE_BUILD_ID"));
         var pipelineId = Uuid(io.Env("BIFROST_RELEASE_PIPELINE_ID"));
         var tagRef = "refs/tags/" + tag;
-        Require(io.Env("GITHUB_REPOSITORY_ID") == "1128754495" && io.Env("GITHUB_REPOSITORY") == "lvlup-sw/bifrost"
+        Require(io.Env("GITHUB_REPOSITORY_ID") == ReleaseContract.RepositoryId.ToString(CultureInfo.InvariantCulture) && io.Env("GITHUB_REPOSITORY") == ReleaseContract.Repository
             && io.Env("GITHUB_EVENT_NAME") == "workflow_dispatch" && io.Env("GITHUB_REF") == tagRef
             && Revision().IsMatch(commit) && io.Env("GITHUB_SHA") == commit && io.Run("git", "rev-parse", "HEAD") == commit
             && io.Run("git", "rev-parse", tagRef + "^{commit}") == commit
@@ -50,7 +50,7 @@ internal static partial class Program
         Require(Regex.IsMatch(number, @"\A[1-9][0-9]{0,9}\z") && Regex.IsMatch(io.Env("RELEASE_MANIFEST_SHA256"), @"\A[a-f0-9]{64}\z"), "Invalid build or manifest identity.");
         var token = io.Env("BUILDKITE_RELEASE_READ_TOKEN");
         Require(token.Length > 0 && !token.Any(char.IsControl), "Invalid read credential.");
-        var endpoint = "https://api.buildkite.com/v2/organizations/lvlup-sw/pipelines/" + Pipeline + "/builds/" + number;
+        var endpoint = "https://api.buildkite.com/v2/organizations/" + ReleaseContract.Organization + "/pipelines/" + Pipeline + "/builds/" + number;
         byte[] Get(string path, int limit) => io.Fetch(new Uri(endpoint + path), limit, token, redirect: path.EndsWith("/download", StringComparison.Ordinal))!;
         JsonNode build;
         var deadline = System.Diagnostics.Stopwatch.StartNew();
@@ -74,9 +74,10 @@ internal static partial class Program
                 && (bool?)job["soft_failed"] == false && jobs.TryAdd(Field(job, "step_key"), Uuid(Field(job, "id"))), "Release job did not pass.");
         }
 
-        var pack = jobs["release-pack"];
-        var handoff = jobs["release-handoff"];
-        Require(jobs.ContainsKey("release-admission"), "Missing release admission.");
+        string admissionKey = ReleaseContract.StepKey("admission"), packKey = ReleaseContract.StepKey("pack"), handoffKey = ReleaseContract.StepKey("handoff");
+        var pack = jobs[packKey];
+        var handoff = jobs[handoffKey];
+        Require(jobs.ContainsKey(admissionKey), "Missing release admission.");
         Dictionary<string, string> Artifacts(string job, IEnumerable<string> names)
         {
             var rows = ReleaseIO.Json(Get($"/jobs/{job}/artifacts?per_page=100", MetadataLimit)).AsArray();
@@ -96,13 +97,13 @@ internal static partial class Program
         Require(Digest(raw) == io.Env("RELEASE_MANIFEST_SHA256"), "Handoff digest differs.");
         var manifest = ReleaseIO.Json(raw);
         Require(raw.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Ordered(manifest).ToJsonString(Canonical) + "\n"))
-            && Field(manifest, "schema") == "lvlup-bifrost-release-manifest/v1" && Field(manifest, "repository") == io.Env("GITHUB_REPOSITORY")
-            && (long?)manifest["repository_id"] == 1128754495 && Field(manifest, "tag") == tag && Field(manifest, "commit") == commit
+            && Field(manifest, "schema") == ReleaseContract.ManifestSchema && Field(manifest, "repository") == io.Env("GITHUB_REPOSITORY")
+            && (long?)manifest["repository_id"] == ReleaseContract.RepositoryId && Field(manifest, "tag") == tag && Field(manifest, "commit") == commit
             && Field(manifest, "tag_object") == io.Run("git", "rev-parse", tagRef) && Field(manifest, "version") == version
             && Field(manifest, "profile") == profile && Field(manifest, "release_class") == (version.Contains('-') ? "prerelease" : "stable"), "Handoff release identity differs.");
         var binding = new JsonObject
         {
-            ["organization"] = "lvlup-sw",
+            ["organization"] = ReleaseContract.Organization,
             ["pipeline_slug"] = Pipeline,
             ["pipeline_id"] = pipelineId,
             ["build_id"] = buildId,
@@ -118,7 +119,7 @@ internal static partial class Program
             Require(suites.Add(suite) && jobs.GetValueOrDefault(suite) == Field(proof, "job_id"), "Certification job differs.");
         }
 
-        Require(suites.Count > 0 && suites.SetEquals(jobs.Keys.Except(["release-admission", "release-pack", "release-handoff"])), "Certification is incomplete.");
+        Require(suites.Count > 0 && suites.SetEquals(jobs.Keys.Except([admissionKey, packKey, handoffKey])), "Certification is incomplete.");
         var names = Roster(profile, version).Keys;
         var artifacts = Artifacts(pack, names.Append(PackagesFile));
         var record = Download(pack, artifacts[PackagesFile], MetadataLimit);

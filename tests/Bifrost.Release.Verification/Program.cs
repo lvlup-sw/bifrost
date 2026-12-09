@@ -29,6 +29,7 @@ internal static class Program
         }
 
         RestoredArchiveChecks.Run();
+        FrameworkChecks();
         var index = Path.GetTempFileName();
         try
         {
@@ -174,6 +175,31 @@ internal static class Program
         {
             temp.Delete(recursive: true);
         }
+    }
+
+    private static void FrameworkChecks()
+    {
+        static byte[] Zip(params string[] entries)
+        {
+            using var buffer = new MemoryStream();
+            using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                foreach (var entry in entries)
+                {
+                    zip.CreateEntry(entry);
+                }
+            }
+
+            return buffer.ToArray();
+        }
+
+        Release.Program.CheckFrameworks(Zip("lib/net10.0/a.dll", "lib/net11.0/a.dll"), "both.nupkg");
+        Release.Program.CheckFrameworks(Zip("tools/net10.0/any/a.dll"), "tool.nupkg");
+        Release.Program.CheckFrameworks(Zip("content.txt"), "content.nupkg");
+        ExpectInvalidData(() => Release.Program.CheckFrameworks(Zip("lib/net10.0/a.dll"), "net10.nupkg"),
+            "A library packed without net11.0 passed CheckFrameworks.");
+        ExpectInvalidData(() => Release.Program.CheckFrameworks(Zip("lib/net11.0/a.dll"), "net11.nupkg"),
+            "A library packed without net10.0 passed CheckFrameworks.");
     }
 
     private static void ExpectInvalidData(Action action, string failureMessage)

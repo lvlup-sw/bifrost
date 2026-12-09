@@ -9,5 +9,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Bifrost.Release.Verification" />
     <EmbeddedResource Include="../release/roster.json" LogicalName="release-roster.json" />
+    <EmbeddedResource Include="../release/contract.json" LogicalName="release-contract.json" />
   </ItemGroup>
 </Project>
