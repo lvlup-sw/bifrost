@@ -254,8 +254,29 @@ public sealed partial class DurableCoordinator
         await using var clock = new NpgsqlCommand("select clock_timestamp()", context.Transaction.Connection, context.Transaction);
         var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token))!);
         var facts = grant.Facts;
-        var first = await this.StartCoreAsync(context, id, run, state, WorkflowActivationInputs.Capture(now, facts),
-            principal.ActorId, token, origin, generation, grant.WorkClass);
+        // A start whose first visit is over its pending limit is refused with Full and leaves no run, visit or case: the
+        // savepoint undoes its SQL, and the staged documents and work are dropped, in this transaction or the caller's.
+        const string savepoint = "bifrost_workflow_start";
+        await context.Transaction.SaveAsync(savepoint, token);
+        context.RefuseOverloadedVisits = true;
+        DispatchIntent? first;
+        try
+        {
+            first = await this.StartCoreAsync(context, id, run, state, WorkflowActivationInputs.Capture(now, facts),
+                principal.ActorId, token, origin, generation, grant.WorkClass);
+        }
+        catch (WorkflowStartOverloadedException)
+        {
+            await context.Transaction.RollbackAsync(savepoint, token);
+            context.DiscardStagedWork();
+            return new WorkflowStartResult.Rejected(JobStartFailure.Full);
+        }
+        finally
+        {
+            context.RefuseOverloadedVisits = false;
+        }
+
+        await context.Transaction.ReleaseAsync(savepoint, token);
         context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service));
         return new WorkflowStartResult.Accepted(Receipt(run, job.Service, first?.InvocationId), false);
     }

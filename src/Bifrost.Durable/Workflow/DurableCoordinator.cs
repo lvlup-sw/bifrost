@@ -26,6 +26,10 @@ public sealed class WorkflowStartConflictException : InvalidOperationException
     }
 }
 
+// A typed start whose first visit cannot be admitted is refused rather than born into an overload review case.
+internal sealed class WorkflowStartOverloadedException()
+    : InvalidOperationException("The workflow's first visit is over its route's pending limit.");
+
 /// <summary>Owns the saved lifecycle of a compiled durable workflow.</summary>
 public sealed partial class DurableCoordinator(
     WorkflowTransactions transactions,
@@ -169,12 +173,19 @@ public sealed partial class DurableCoordinator(
         var existing = await context.Documents.LoadAsync<WorkflowRunDocument>(id, cancellationToken);
         if (existing is not null)
         {
+            // A repeat with the same identity, state and inputs is a duplicate whoever sends it: the first start's actor and
+            // work class stay on the run, and a different actor is recorded in the run history.
             if (existing.Run with { ActivationId = requested.ActivationId } != requested ||
                 (requested.ActivationId is not null && existing.Run.ActivationId != requested.ActivationId) ||
-                existing.InitialState != initialState.GetRawText() || existing.Inputs != inputs || existing.IngressActor != ingressActor ||
-                existing.WorkClass != workClass)
+                existing.InitialState != initialState.GetRawText() || existing.Inputs != inputs)
             {
                 throw new WorkflowStartConflictException();
+            }
+
+            if (existing.IngressActor != ingressActor)
+            {
+                context.Record(existing.Run, "StartRepeated", existing.NextNode ?? string.Empty,
+                    await DatabaseNowAsync(context, cancellationToken), id, detail: ingressActor);
             }
 
             return existing.FirstInvocation is { } first
@@ -492,6 +503,11 @@ public sealed partial class DurableCoordinator(
         if (outcome is IntentStatus.Conflict or IntentStatus.PendingOverloaded)
         {
             bool overloaded = outcome == IntentStatus.PendingOverloaded;
+            if (overloaded && context.RefuseOverloadedVisits)
+            {
+                throw new WorkflowStartOverloadedException();
+            }
+
             context.Documents.Insert(document with
             {
                 Visit = document.Visit with { Phase = DispatchPhase.AwaitingReview },

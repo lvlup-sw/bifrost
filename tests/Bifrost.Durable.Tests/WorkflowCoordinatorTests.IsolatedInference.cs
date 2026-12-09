@@ -82,8 +82,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         var intent = (await authorized.StartBifrostWorkflowAsync(ingressPolicy, run, Json(2), inputs,
             fixture.Coordinator.StartAuthenticatedAsync))!;
-        await Assert.ThrowsAsync<WorkflowStartConflictException>(() => fixture.Coordinator.StartAuthenticatedAsync(
-            principal with { ActorId = "impersonator" }, run, Json(2), inputs));
+        var repeated = await fixture.Coordinator.StartAuthenticatedAsync(principal with { ActorId = "impersonator" }, run, Json(2), inputs);
+        await Assert.That(repeated?.InvocationId).IsEqualTo(intent.InvocationId);
         await Assert.That((await fixture.ReadRunAsync(run))!.IngressActor).IsEqualTo(principal.ActorId);
 
         var workId = await fixture.WaitForAsync("authenticated visit admission", async () =>

@@ -195,7 +195,9 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.ReadVisitAsync(interactive.InvocationId))!.Route.WorkClass).IsEqualTo(WorkflowWorkClass.Interactive);
         await Assert.That((await fixture.ReadRunAsync(run))!.WorkClass).IsEqualTo(WorkflowWorkClass.Interactive);
         await Assert.That(await fixture.CountTenantPendingAsync(run.Tenant)).IsEqualTo(4L);
-        await Assert.ThrowsAsync<WorkflowStartConflictException>(() => fixture.Coordinator.StartAsync(run, Json(10), window, WorkflowWorkClass.Batch));
+        var repeated = await fixture.Coordinator.StartAsync(run, Json(10), window, WorkflowWorkClass.Batch);
+        await Assert.That(repeated?.InvocationId).IsEqualTo(interactive.InvocationId);
+        await Assert.That((await fixture.ReadRunAsync(run))!.WorkClass).IsEqualTo(WorkflowWorkClass.Interactive);
     }
 
     [Test]
