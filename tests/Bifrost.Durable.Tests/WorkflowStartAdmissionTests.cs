@@ -6,10 +6,13 @@ using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
 using Marten;
 
 using Microsoft.Extensions.DependencyInjection;
+
+using Npgsql;
 
 namespace Bifrost.Durable.Tests;
 
@@ -69,6 +72,70 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That(result).IsEqualTo(new WorkflowStartResult.Rejected(JobStartFailure.Full));
         await Assert.That(await CountAsync()).IsEqualTo(before);
+    }
+
+    // A refused later generation must not advance the scope: the admitted earlier generation keeps its generation row, its
+    // lease and its open outcome, so its worker can still complete it and no supersession is left without its notice.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RefusedLaterGenerationLeavesTheAdmittedEarlierGenerationActive(bool callerTransaction)
+    {
+        var compiled = Compile();
+        var declared = compiled.Coordinator.Workflows.First();
+        var handle = new WorkflowHandle<int>(compiled.Coordinator.Header.ServiceKey, declared.Key.Name, declared.Key.Version, declared.StateSchema);
+        string pool = "start-full-" + Guid.NewGuid().ToString("N");
+        string tenant = "flow-" + Guid.NewGuid().ToString("N");
+        var limits = new WorkflowPendingLimits { Pool = 4, PerTenant = 4, ClassWatermarks = new() { Batch = 0.5, Default = 0.75 } };
+        await using var fixture = await Fixture.StartAsync(service: compiled, pending: limits, physicalPool: pool, workClass: WorkflowWorkClass.Batch,
+            configureProducer: services =>
+            {
+                services.AddSingleton<IDurableWorkflowStartPolicy>(new ProducerPolicy());
+                services.AddScoped(_ => new RemoteJobPrincipal(tenant, "author"));
+                services.AddDurableWorkflowStarts(JsonSerializerOptions.Web);
+            });
+        await using var scope = fixture.OpenEffectScope();
+        var client = scope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
+        var first = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 17, "head-a");
+        var original = (await fixture.ReadVisitAsync(first.Receipt.FirstInvocation!.Value))!;
+        var receipt = (await fixture.Dispatcher.AdmitAsync(new(original.Visit.Intent.Address))).Receipt!;
+        var lease = (await fixture.ClaimAsync(tenant, receipt.WorkId))!;
+        var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        for (int index = 0; index < 2; index++)
+        {
+            await fixture.Coordinator.StartAsync(fixture.NewRun(tenant), Json(index), window);
+        }
+
+        WorkflowStartResult result;
+        if (callerTransaction)
+        {
+            await using var connection = await fixture.Database.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+            var staged = await client.StartWorkflowAsync(handle, 29, "head-b", transaction);
+            result = staged.Result;
+            await transaction.CommitAsync();
+            await staged.Commit.AfterCommitAsync();
+        }
+        else
+        {
+            result = await client.StartWorkflowAsync(handle, 29, "head-b");
+        }
+
+        await Assert.That(result).IsEqualTo(new WorkflowStartResult.Rejected(JobStartFailure.Full));
+        await using (var connection = await fixture.Database.OpenConnectionAsync())
+        {
+            await using var generation = new NpgsqlCommand(
+                "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2", connection);
+            generation.Parameters.AddWithValue(tenant);
+            generation.Parameters.AddWithValue(first.Receipt.Scope);
+            await Assert.That((long)(await generation.ExecuteScalarAsync())!).IsEqualTo(1L);
+        }
+
+        await Assert.That(await fixture.FindOutcomeAsync(tenant, receipt.WorkId, 1)).IsNull();
+        await Assert.That((await fixture.ReadVisitAsync(original.Id))!.Visit.Phase).IsNotEqualTo(DispatchPhase.Superseded);
+        var completed = await fixture.Writer.CompleteAsync(original.Visit.Intent.Address, receipt.WorkId, lease.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(31)));
+        await Assert.That(completed.Status).IsEqualTo(OutcomeStatus.Applied);
     }
 
     [Test]

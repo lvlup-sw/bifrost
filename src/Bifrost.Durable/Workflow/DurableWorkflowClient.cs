@@ -217,7 +217,9 @@ public sealed partial class DurableCoordinator
     }
 
     // A start whose first visit is over its pending limit is refused with Full and leaves no run, visit or case: the
-    // savepoint undoes its SQL, and the staged documents and work are dropped, in this transaction or the caller's.
+    // savepoint undoes its SQL, and the staged documents and work are dropped, in this transaction or the caller's. The
+    // savepoint is taken before the generation advance, so a refused start also leaves the earlier generation active:
+    // its allocations keep their leases and open outcomes, and no supersession is committed without its notice.
     private async Task<WorkflowStartResult> StageProducerStartAsync(
         WorkflowTransactionContext context, RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
         JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, Guid delivery, string scope,
@@ -246,18 +248,19 @@ public sealed partial class DurableCoordinator
             return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
         }
 
+        const string savepoint = "bifrost_workflow_start";
+        await context.Transaction.SaveAsync(savepoint, token);
         var generation = await allocator.AdvanceGenerationAsync(context.Transaction, principal.TenantId, scope, grant.Generation, token);
         var occupied = await context.Documents.LoadAsync<WorkflowRunDocument>(id, token);
         if (!generation.Active || occupied is not null)
         {
+            await context.Transaction.ReleaseAsync(savepoint, token);
             return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
         }
 
         await using var clock = new NpgsqlCommand("select clock_timestamp()", context.Transaction.Connection, context.Transaction);
         var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token))!);
         var facts = grant.Facts;
-        const string savepoint = "bifrost_workflow_start";
-        await context.Transaction.SaveAsync(savepoint, token);
         context.RefuseOverloadedVisits = true;
         DispatchIntent? first;
         try
