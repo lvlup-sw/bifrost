@@ -456,7 +456,6 @@ internal static class RestateBenchRunner
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            // Record the jobs that did complete; compare.py marks a cell with missing completions saturated.
             await Console.Error.WriteLineAsync($"{mode} {rate}/s: not every job was durable within the cell budget; recording the completed ones.");
         }
 

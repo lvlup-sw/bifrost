@@ -123,7 +123,6 @@ internal static class Program
         {
             if (mode.EndsWith("-latency", StringComparison.Ordinal))
             {
-                // A latency cell runs once per offered rate (passed in place of the depth) and writes per-job rows only.
                 foreach (int rate in BenchLatency.Rates())
                 {
                     await OrchestrateCellAsync(selfExe, selfDll, pgHost, monitorConn, mode, rate);
@@ -177,7 +176,6 @@ internal static class Program
         {
             if (mode.EndsWith("-latency", StringComparison.Ordinal))
             {
-                // A latency cell runs once per offered rate, each in a fresh container; it writes per-job rows, not a drain row.
                 foreach (int rate in BenchLatency.Rates())
                 {
                     await RestateBenchRunner.RunCellInFreshContainerAsync(containerEngine, restateImage, mode, rate, storeCpuset);

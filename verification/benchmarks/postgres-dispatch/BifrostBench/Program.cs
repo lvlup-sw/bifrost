@@ -198,7 +198,6 @@ internal static partial class Program
                             startTick = Stopwatch.GetTimestamp();
                         },
                         pendingCapacity: capacity);
-                    // The backlog is committed and draining; the few milliseconds before this reading are not counted.
                     cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
                     completed = await runTask - HostedWarmupJobs;
                     drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
