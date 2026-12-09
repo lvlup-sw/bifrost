@@ -480,8 +480,9 @@ public class DeterministicChecksTests
                 .Select(members => members.First(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal))));
 
             // A pair that lists no constructor relies on the implicit public one, which exists only when the source
-            // declares no constructor of its own; a declared non-public constructor removes it.
-            if (declaring.Count > 0 && !api.Any(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal)))
+            // declares no constructor of its own; a declared non-public constructor removes it. This is a line scan,
+            // not a compiler: it expects the modifier and the name on one line, as the repository's style writes them.
+            if (declaring.Any(members => !members.Any(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal))))
             {
                 var ns = type[..type.LastIndexOf('.')];
                 var declaration = new Regex($@"namespace {Regex.Escape(ns)}\b[\s\S]*\b(?:class|record)\s+{Regex.Escape(simpleName)}\b", RegexOptions.CultureInvariant);
