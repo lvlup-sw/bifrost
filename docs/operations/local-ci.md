@@ -15,6 +15,22 @@ scripts/ci/local.sh --worktree          # include uncommitted changes to tracked
 
 Run `scripts/ci/local.sh --help` for every option.
 
+## Before every push
+
+`local.sh` runs only when you call it. `scripts/ci/fast-gates.sh` runs the two PR steps that
+need no container or database, `conventions` and `quality`, in about ten seconds. It
+compares `HEAD` with its merge base on `origin/main`, or with `BASE_SHA` when that is set.
+Three places call it, so a branch fails before the push and not in the Buildkite build:
+
+| Caller | When it runs | Setup |
+| --- | --- | --- |
+| `.claude/settings.json` | A `PreToolUse` hook runs `scripts/ci/agent-push-gate.sh` before a Claude Code Bash command that runs `git push`, `gh pr create`, `gh stack push` or `gh stack submit`. A failure blocks the command and shows the findings to the agent | None. Local and cloud sessions read the committed file |
+| `.githooks/pre-push` | Every `git push` from the clone | Once per clone: `git config core.hooksPath .githooks` |
+| `.remit.yml` | `remit settle`, after `dotnet build` | None |
+
+The gates check `HEAD`, not the ref that the push names. `git push --no-verify` skips the
+pre-push hook. The Buildkite build is still the gate that counts.
+
 ## What it reproduces
 
 | PR build | Local run |
