@@ -220,9 +220,9 @@ internal sealed partial class DeclarationInterpreter
         bool relative = this.HasType(property.Type, "InstallRelativeSchedule`1");
         string cadenceProperty = relative ? "OnceAfterInstall" : "Cadence";
         if (!settings.TryGetValue(cadenceProperty, out var authoredCadence) ||
-            !settings.TryGetValue("Job", out var target) || !settings.TryGetValue("Input", out var input))
+            !settings.TryGetValue("Target", out var target) || !settings.TryGetValue("Input", out var input))
         {
-            throw Invalid(property, $"Declare Job, Input and {cadenceProperty} in the schedule initializer.");
+            throw Invalid(property, $"Declare Target, Input and {cadenceProperty} in the schedule initializer.");
         }
 
         var key = this.ConstructorArg<string>(creation, 0);
@@ -245,9 +245,24 @@ internal sealed partial class DeclarationInterpreter
             cadence = this.Value<CadenceDefinition>(authoredCadence);
         }
 
-        var job = Reference(Unwrap(target), this.routeJobs);
-        var schedule = service.Schedule(key, generation, job, cadence);
-        schedule.InputProjection = ServiceBuilder.DeclareBinding(this.RouteBinding(input, ServiceRole.Dispatcher), job.Input.Id, PlatformSchemas.Occurrence);
+        ScheduleBuilder<object> schedule;
+        string output;
+        if (Unwrap(target) is IObjectCreationOperation { Type: INamedTypeSymbol { TypeArguments.Length: 2 } created } &&
+            this.HasType(created, "WorkflowTarget`2") && created.TypeArguments[0] is INamedTypeSymbol workflow)
+        {
+            var identity = this.Attribute(workflow, "Bifrost.Services.WorkflowAttribute", 3).ConstructorArguments;
+            output = (string)identity[2].Value!;
+            schedule = service.ScheduleWorkflow(key, generation, new VersionedKey((string)identity[0].Value!, (int)identity[1].Value!),
+                new Schema<object>(output), cadence);
+        }
+        else
+        {
+            var job = Reference(Unwrap(target), this.routeJobs);
+            output = job.Input.Id;
+            schedule = service.Schedule(key, generation, job, cadence);
+        }
+
+        schedule.InputProjection = ServiceBuilder.DeclareBinding(this.RouteBinding(input, ServiceRole.Dispatcher), output, PlatformSchemas.Occurrence);
         if (settings.TryGetValue("TimeZone", out var zone) && !IsAbsent(zone))
         {
             schedule.InTimeZone(this.Value<string>(zone));

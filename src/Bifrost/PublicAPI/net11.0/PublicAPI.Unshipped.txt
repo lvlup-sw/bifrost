@@ -81,3 +81,25 @@ Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryCursor.Order.init -> void
 Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryOrder
 Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryOrder.NewestFirst = 1 -> Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryOrder
 Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryOrder.OldestFirst = 0 -> Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryOrder
+*REMOVED*Bifrost.Services.Routes.CatalogSchedule<TRequest>.Job.get -> Bifrost.Services.Routes.IScheduledJob<TRequest>!
+*REMOVED*Bifrost.Services.Routes.IScheduledJob<TRequest>
+*REMOVED*Bifrost.Services.Routes.IScheduledJob<TRequest>.InputSchema.get -> string!
+*REMOVED*Bifrost.Services.Routes.IScheduledJob<TRequest>.Key.get -> string!
+*REMOVED*Bifrost.Services.Routes.IScheduledJob<TRequest>.Version.get -> int
+Bifrost.Services.Routes.CatalogSchedule<TRequest>.Target.get -> Bifrost.Services.Routes.IScheduleTarget<TRequest>!
+Bifrost.Services.Routes.IScheduleTarget<TRequest>
+Bifrost.Services.Routes.IScheduleTarget<TRequest>.InputSchema.get -> string!
+Bifrost.Services.Routes.IScheduleTarget<TRequest>.Key.get -> string!
+Bifrost.Services.Routes.IScheduleTarget<TRequest>.Version.get -> int
+Bifrost.Services.Routes.WorkflowTarget<TWorkflow, TState>
+Bifrost.Services.Routes.WorkflowTarget<TWorkflow, TState>.WorkflowTarget() -> void
+Bifrost.Services.Routes.WorkflowTarget<TWorkflow, TState>.Key.get -> string!
+Bifrost.Services.Routes.WorkflowTarget<TWorkflow, TState>.Version.get -> int
+Bifrost.Services.Routes.WorkflowTarget<TWorkflow, TState>.InputSchema.get -> string!
+Bifrost.Services.ScheduleDefinition.Target.get -> Bifrost.Services.ScheduleTargetKind
+Bifrost.Services.ScheduleDefinition.Target.init -> void
+Bifrost.Services.ScheduleTargetKind
+Bifrost.Services.ScheduleTargetKind.Job = 0 -> Bifrost.Services.ScheduleTargetKind
+Bifrost.Services.ScheduleTargetKind.Workflow = 1 -> Bifrost.Services.ScheduleTargetKind
+*REMOVED*Bifrost.Services.Routes.CatalogSchedule<TRequest>.Job.init -> void
+Bifrost.Services.Routes.CatalogSchedule<TRequest>.Target.init -> void

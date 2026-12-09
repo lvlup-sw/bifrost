@@ -83,6 +83,35 @@ internal sealed class ServiceBuilder
         return schedule;
     }
 
+    /// <summary>Declares a schedule that starts one run of a workflow per occurrence.</summary>
+    public ScheduleBuilder<TState> Schedule<TState>(
+        string key, long generation, WorkflowBuilder<TState> workflow, CadenceDefinition cadence)
+    {
+        PortablePlatform.ThrowIfNull(workflow, nameof(workflow));
+        this.RequireOwn(workflow.Service);
+        return this.ScheduleWorkflow(key, generation, workflow.Key, workflow.State, cadence);
+    }
+
+    /// <summary>Declares a schedule that starts a workflow identified by key and state schema.</summary>
+    internal ScheduleBuilder<TState> ScheduleWorkflow<TState>(
+        string key, long generation, VersionedKey workflow, Schema<TState> state, CadenceDefinition cadence)
+    {
+        PortablePlatform.ThrowIfNull(workflow, nameof(workflow));
+        PortablePlatform.ThrowIfNull(state, nameof(state));
+        PortablePlatform.ThrowIfNull(cadence, nameof(cadence));
+        if (generation is < 1 or > 9007199254740991)
+        {
+            throw new ArgumentOutOfRangeException(nameof(generation));
+        }
+
+        var schedule = new ScheduleBuilder<TState>(PortableIdentity.RequireIdentifier(key), generation, workflow, state, cadence)
+        {
+            Target = ScheduleTargetKind.Workflow,
+        };
+        this.schedules.Add(schedule.Build);
+        return schedule;
+    }
+
     /// <summary>Declares a capability needed by the service.</summary>
     public ServiceBuilder RequireCapability(string capability)
     {

@@ -27,7 +27,7 @@ Use `InstallRelativeSchedule<TRequest>` for a one-shot schedule whose due instan
 ```csharp
 public static InstallRelativeSchedule<string> DailyReport { get; } = new("daily-report", 1)
 {
-    Job = Report,
+    Target = Report,
     OnceAfterInstall = TimeSpan.FromHours(1),
     Input = Project,
 };

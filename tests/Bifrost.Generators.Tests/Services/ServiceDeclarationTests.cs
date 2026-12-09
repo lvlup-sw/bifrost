@@ -33,16 +33,23 @@ public sealed partial class ServiceDeclarationTests
                 { InputSchema = "exports.request.v1", ResultSchema = "exports.result.v1", Pool = Local, HandlerKey = "exports.copy" };
             public static Schedule<int> Daily { get; } = new("daily", 1)
             {
-                Job = Write, Input = ScheduledRequest,
+                Target = Write, Input = ScheduledRequest,
                 Cadence = CadenceDefinition.Every(System.TimeSpan.FromSeconds(30), 0.2, System.TimeSpan.FromSeconds(15)),
             };
             public static Schedule<int> Registered { get; } = new("registered", 1)
             {
-                Job = Write, Input = ScheduledRequest,
+                Target = Write, Input = ScheduledRequest,
                 Cadence = CadenceDefinition.Custom("agenda", 2, "{\"minute\":20}", System.TimeSpan.FromSeconds(10)),
+            };
+            public static Schedule<int> Nightly { get; } = new("nightly", 1)
+            {
+                Target = new WorkflowTarget<Export, int>(), Input = ScheduledState,
+                Cadence = CadenceDefinition.CronExpression("0 2 * * *"),
             };
             [Binding("exports.schedule.input")]
             private static int ScheduledRequest(ScheduleOccurrence occurrence) => 1;
+            [Binding("exports.schedule.state")]
+            private static int ScheduledState(ScheduleOccurrence occurrence) => occurrence.OccursAt.Day;
         }
 
         [Workflow("export", 1, "exports.state.v1")]
@@ -78,10 +85,13 @@ public sealed partial class ServiceDeclarationTests
         service.Schedule("registered", 1, write,
             CadenceDefinition.Custom("agenda", 2, "{\"minute\":20}", TimeSpan.FromSeconds(10)))
             .Input("exports.schedule.input", ScheduledRequest);
-        service.Workflow("export", 1, state).Dispatch("dispatch", write, dispatch => dispatch
+        var export = service.Workflow("export", 1, state);
+        export.Dispatch("dispatch", write, dispatch => dispatch
             .Request("exports.project", Request)
             .Deadline("exports.deadline", Deadline)
             .OnSuccess("exports.apply", Apply));
+        service.Schedule("nightly", 1, export, CadenceDefinition.CronExpression("0 2 * * *"))
+            .Input("exports.schedule.state", ScheduledRequest);
         var compilation = ServiceCompiler.Compile(service.Build());
         await Assert.That(compilation.Diagnostics).IsEmpty();
         var compiled = compilation.Service!;
