@@ -44,23 +44,23 @@ internal sealed class DurableWorkActionAudit(DurableRemoteJobAdmission admission
 internal sealed partial class DurableRemoteJobAdmission
 {
     internal async ValueTask<JobActionAuditV1?> FindActionAuditAsync(
-        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, Guid decisionId, IRemoteWorkflowActionAuditAccess authority, CancellationToken ct)
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, Guid decisionId, IRemoteWorkflowActionAuditAccess authority, CancellationToken cancellationToken)
     {
         if (decisionId == Guid.Empty)
         {
             return null;
         }
 
-        var visit = await this.ResolveWorkAsync(principal, job, workId, ct);
-        if (visit is null || !await authority.AllowsAsync(principal, visit.Visit.Intent, decisionId, ct))
+        var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken);
+        if (visit is null || !await authority.AllowsAsync(principal, visit.Visit.Intent, decisionId, cancellationToken))
         {
             return null;
         }
 
         var intent = visit.Visit.Intent;
-        await using var connection = await database.OpenConnectionAsync(ct);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, visit.Route.Pool, workId, decisionId, ct);
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, visit.Route.Pool, workId, decisionId, cancellationToken);
         return audit is null ? null : new(1, Receipt(job, intent, audit.Receipt), decisionId.ToString("N"), audit.Actor,
             audit.ExpectedRevision, audit.CommittedRevision, ToWireOutcome(audit.Outcome), audit.RecordedAt, audit.DecisionReason);
     }

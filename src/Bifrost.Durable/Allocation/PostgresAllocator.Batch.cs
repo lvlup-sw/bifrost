@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Data;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -330,6 +331,7 @@ public sealed partial class PostgresAllocator
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [SuppressMessage("Usage", "CA2208:Instantiate argument exceptions correctly", Justification = "The parameter name is the public batch argument this private helper validates.")]
     private static void UnpackAndValidateCompletion(
         in AllocationCompletionItem item,
         out string tenant,

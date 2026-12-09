@@ -90,19 +90,19 @@ public static class SupervisorRegistration
 
     /// <summary>Scales the number of supervised claims for a physical pool from its durable runnable demand.</summary>
     public static IServiceCollection AddDurableWorkerScaling(this IServiceCollection services, string pool,
-        int tenantConcurrency, WorkerScalingOptions options)
+        int tenantConcurrency, WorkerScalingPolicy policy)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tenantConcurrency);
-        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(policy);
         if (services.Any(registration => registration.ServiceType == typeof(IWorkerTarget) && Equals(registration.ServiceKey, pool)))
         {
             throw new InvalidOperationException("Register one scaling controller per physical pool.");
         }
 
         services.AddKeyedSingleton<IWorkerTarget>(pool, (provider, _) => new DurableWorkerScaling(pool,
-            provider.GetRequiredService<IWorkerDemandSource>(), tenantConcurrency, options, provider.GetRequiredService<TimeProvider>()));
+            provider.GetRequiredService<IWorkerDemandSource>(), tenantConcurrency, policy, provider.GetRequiredService<TimeProvider>()));
         return services;
     }
 

@@ -22,19 +22,20 @@ public static partial class PostgresWorkDispatcherRegistration
     /// <param name="pool">The physical PostgreSQL pool identifier.</param>
     /// <param name="limits">The pool concurrency and dispatch ordering limits.</param>
     /// <param name="handler">The worker callback invoked for each granted allocation.</param>
-    /// <param name="options">Optional batching, prefetch, shard-session, and lease settings.</param>
+    /// <param name="configure">Optionally sets batching, prefetch, shard-session, and lease settings. Runs once, when this method runs.</param>
     /// <returns>The same service collection for chaining.</returns>
     public static IServiceCollection AddBifrostPostgresWorkDispatcher(
         this IServiceCollection services,
         string pool,
         AllocationLimits limits,
         Func<IServiceProvider, AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler,
-        PostgresWorkDispatcherOptions? options = null)
+        Action<PostgresWorkDispatcherOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
         ArgumentNullException.ThrowIfNull(handler);
-        var resolved = options ?? new PostgresWorkDispatcherOptions();
+        var resolved = new PostgresWorkDispatcherOptions();
+        configure?.Invoke(resolved);
         PostgresAllocator.ValidateBatchGrantInputs(pool, 1, limits, resolved.LeaseDuration, out _);
         if (services.Any(descriptor => descriptor.ServiceType == typeof(PostgresWorkDispatcher) && Equals(descriptor.ServiceKey, pool)))
         {

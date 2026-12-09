@@ -57,12 +57,12 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             transfer.WakeRevision.ToString("N"), transfer.EvidenceId, ScheduleOccurrenceCalculator.RegistrationFingerprint(transfer.Target),
             transfer.Settings.MinimumCadence.ToString("c"), transfer.Settings.LateThreshold.ToString("c"), transfer.Settings.DefaultAdmissionWindow.ToString("c")]);
         return await destination.ImportAsync(transfer.Target, new(sourceKey, transfer.Decision, request,
-            (tx, ct) => this.PrepareAsync(transfer, sourceKey, tx, ct),
-            (tx, ct) => FenceCleanupAsync(transfer, sourceKey, tx, ct)), cancellationToken);
+            (tx, cancellationToken) => this.PrepareAsync(transfer, sourceKey, tx, cancellationToken),
+            (tx, cancellationToken) => FenceCleanupAsync(transfer, sourceKey, tx, cancellationToken)), cancellationToken);
     }
 
     private async Task<WorkflowScheduleState?> PrepareAsync(PortableScheduleTransfer transfer, string sourceKey,
-        NpgsqlTransaction tx, CancellationToken ct)
+        NpgsqlTransaction tx, CancellationToken cancellationToken)
     {
         var source = transfer.Source;
         string schema = source.RuntimeNamespace;
@@ -73,13 +73,13 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                 "{schema}".occurrence_receipt_pin, "{schema}".scheduled_admission_rejection, "{schema}".receipt,
                 "{schema}".work IN SHARE ROW EXCLUSIVE MODE
             """, tx.Connection, tx);
-        await gate.ExecuteNonQueryAsync(ct);
-        if (!await WritersAreRestrictedAsync(transfer, tx, ct))
+        await gate.ExecuteNonQueryAsync(cancellationToken);
+        if (!await WritersAreRestrictedAsync(transfer, tx, cancellationToken))
         {
             return null;
         }
 
-        var snapshot = await this.snapshots.CaptureAsync(source, transfer.Settings, transfer.Target, 200, tx, ct);
+        var snapshot = await this.snapshots.CaptureAsync(source, transfer.Settings, transfer.Target, 200, tx, cancellationToken);
         var timing = snapshot.Timing;
         if (snapshot.Coverage == PortableScheduleSnapshotCoverage.Unknown || timing.Source is not { } observed ||
             observed.WakeRevision != transfer.WakeRevision ||
@@ -96,9 +96,9 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             """, tx.Connection, tx);
         outstanding.Parameters.AddWithValue(source.Tenant);
         outstanding.Parameters.AddWithValue(source.ScheduleId);
-        if (await outstanding.ExecuteScalarAsync(ct) is true ||
-            !await this.ValidateRetainedDeliveriesAsync(source, tx, ct) ||
-            !await authority.CoversAsync(transfer, snapshot, tx, ct))
+        if (await outstanding.ExecuteScalarAsync(cancellationToken) is true ||
+            !await this.ValidateRetainedDeliveriesAsync(source, tx, cancellationToken) ||
+            !await authority.CoversAsync(transfer, snapshot, tx, cancellationToken))
         {
             return null;
         }
@@ -115,7 +115,7 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         manual.Parameters.AddWithValue(source.ScheduleId);
         manual.Parameters.AddWithValue(transfer.Target.Scope.Service);
         manual.Parameters.AddWithValue(transfer.Target.Scope.Key);
-        await manual.ExecuteNonQueryAsync(ct);
+        await manual.ExecuteNonQueryAsync(cancellationToken);
 
         await using var retire = new NpgsqlCommand($"""
             UPDATE "{schema}".schedule SET lifecycle = 3, nominal_at = NULL, due_at = NULL, ordinal = NULL, late_range = NULL
@@ -126,7 +126,7 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         retire.Parameters.AddWithValue(source.Generation);
         retire.Parameters.AddWithValue(source.Version);
         retire.Parameters.AddWithValue(transfer.WakeRevision);
-        if (await retire.ExecuteNonQueryAsync(ct) != 1)
+        if (await retire.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
             return null;
         }
@@ -138,9 +138,9 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         format.Parameters.AddWithValue(source.Tenant);
         format.Parameters.AddWithValue(source.ScheduleId);
         string check, originalScope;
-        await using (var predicates = await format.ExecuteReaderAsync(ct))
+        await using (var predicates = await format.ExecuteReaderAsync(cancellationToken))
         {
-            await predicates.ReadAsync(ct);
+            await predicates.ReadAsync(cancellationToken);
             check = predicates.GetString(0);
             originalScope = predicates.GetString(1);
         }
@@ -154,10 +154,10 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                     FOR EACH ROW WHEN ({originalScope}) EXECUTE FUNCTION bifrost_schedule.retain_transferred_schedule();
                 ALTER TABLE "{schema}"."{table}" ENABLE ALWAYS TRIGGER "{name}"
                 """, tx.Connection, tx);
-            await fence.ExecuteNonQueryAsync(ct);
+            await fence.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        if (!await FenceCleanupAsync(transfer, sourceKey, tx, ct))
+        if (!await FenceCleanupAsync(transfer, sourceKey, tx, cancellationToken))
         {
             return null;
         }
@@ -174,7 +174,7 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
     }
 
     // Scope legacy writer cleanup to unrelated calendars while preserving existing application policies.
-    private static async Task<bool> FenceCleanupAsync(PortableScheduleTransfer transfer, string sourceKey, NpgsqlTransaction tx, CancellationToken ct)
+    private static async Task<bool> FenceCleanupAsync(PortableScheduleTransfer transfer, string sourceKey, NpgsqlTransaction tx, CancellationToken cancellationToken)
     {
         if (transfer.PreviousWriterRoles.IsEmpty)
         {
@@ -183,8 +183,8 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
 
         string schema = transfer.Source.RuntimeNamespace;
         await using var gate = new NpgsqlCommand($"""LOCK TABLE "{schema}".occurrence IN ACCESS EXCLUSIVE MODE""", tx.Connection, tx);
-        await gate.ExecuteNonQueryAsync(ct);
-        if (!await WritersAreRestrictedAsync(transfer, tx, ct))
+        await gate.ExecuteNonQueryAsync(cancellationToken);
+        if (!await WritersAreRestrictedAsync(transfer, tx, cancellationToken))
         {
             return false;
         }
@@ -202,9 +202,9 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         shape.Parameters.AddWithValue(transfer.PreviousWriterRoles.ToArray());
         bool enabled;
         string unrelated, roles;
-        await using (var reader = await shape.ExecuteReaderAsync(ct))
+        await using (var reader = await shape.ExecuteReaderAsync(cancellationToken))
         {
-            if (!await reader.ReadAsync(ct))
+            if (!await reader.ReadAsync(cancellationToken))
             {
                 return false;
             }
@@ -225,7 +225,7 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                 CREATE POLICY bifrost_original_visibility ON "{schema}".occurrence USING (true) WITH CHECK (true);
                 ALTER TABLE "{schema}".occurrence ENABLE ROW LEVEL SECURITY
                 """, tx.Connection, tx);
-            await baseline.ExecuteNonQueryAsync(ct);
+            await baseline.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using var policy = new NpgsqlCommand($"""
@@ -234,11 +234,11 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                     SELECT 1 FROM pg_catalog.pg_roles w WHERE w.rolname = ANY({roles})
                     AND (pg_catalog.pg_has_role(w.oid, CURRENT_USER, 'MEMBER') OR pg_catalog.pg_has_role(CURRENT_USER, w.oid, 'MEMBER'))))
             """, tx.Connection, tx);
-        await policy.ExecuteNonQueryAsync(ct);
+        await policy.ExecuteNonQueryAsync(cancellationToken);
         return true;
     }
 
-    private static async Task<bool> WritersAreRestrictedAsync(PortableScheduleTransfer transfer, NpgsqlTransaction tx, CancellationToken ct)
+    private static async Task<bool> WritersAreRestrictedAsync(PortableScheduleTransfer transfer, NpgsqlTransaction tx, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("""
             WITH declared AS (SELECT unnest($1::text[]) AS name),
@@ -268,10 +268,10 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             """, tx.Connection, tx);
         command.Parameters.AddWithValue(transfer.PreviousWriterRoles.ToArray());
         command.Parameters.AddWithValue(transfer.Source.RuntimeNamespace);
-        return await command.ExecuteScalarAsync(ct) is true;
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    private async Task<bool> ValidateRetainedDeliveriesAsync(PortableScheduleSource source, NpgsqlTransaction tx, CancellationToken ct)
+    private async Task<bool> ValidateRetainedDeliveriesAsync(PortableScheduleSource source, NpgsqlTransaction tx, CancellationToken cancellationToken)
     {
         var deliveries = new PortableScheduleDeliveryReader(destination.Database);
         Guid priorGeneration = Guid.Empty;
@@ -290,8 +290,8 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                 query.Parameters.AddWithValue(source.ScheduleId);
                 query.Parameters.AddWithValue(priorGeneration);
                 query.Parameters.AddWithValue(priorVersion);
-                await using var rows = await query.ExecuteReaderAsync(ct);
-                while (await rows.ReadAsync(ct))
+                await using var rows = await query.ExecuteReaderAsync(cancellationToken);
+                while (await rows.ReadAsync(cancellationToken))
                 {
                     revisions.Add(source with { Generation = rows.GetGuid(0), Version = rows.GetInt64(1) });
                 }
@@ -302,7 +302,7 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                 PortableScheduleDeliveryCursor? cursor = null;
                 do
                 {
-                    var page = await deliveries.ReadAsync(revision, cursor, 200, tx, ct);
+                    var page = await deliveries.ReadAsync(revision, cursor, 200, tx, cancellationToken);
                     if (!page.SourceKnown || page.Deliveries.Any(row => row.Link == PortableScheduleDeliveryLink.Inconsistent ||
                         row.Inbox?.WorkState is PortableScheduleInboxWorkState.Pending or PortableScheduleInboxWorkState.Running or
                             PortableScheduleInboxWorkState.RetryDue or PortableScheduleInboxWorkState.Waiting or PortableScheduleInboxWorkState.NeedsReview))

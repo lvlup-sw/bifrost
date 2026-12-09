@@ -45,16 +45,16 @@ public sealed class DurableOutcomeWriter(
         DispatchAddress address, Guid workId, Guid leaseId, AllocationOutcome outcome, DurableTypedResult? result = null,
         CancellationToken cancellationToken = default) =>
         this.WriteAsync(address, workId, outcome, result,
-            (context, activeGeneration, staged, ct) => allocator.CompleteLockedScopeAsync(
-                context.Transaction, address, activeGeneration, workId, leaseId, staged, ct),
+            (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
+                context.Transaction, address, activeGeneration, workId, leaseId, staged, cancellationToken),
             cancellationToken, batchLeaseCompletion: true);
 
     internal Task<OutcomeResult> CompleteWithEffectAsync(
         DispatchAddress address, Guid workId, Guid leaseId, DurableTypedResult result, WorkflowEffectIntent effect,
         CancellationToken cancellationToken) =>
         this.WriteAsync(address, workId, new AllocationOutcome(AllocationOutcomeKind.Succeeded), result,
-            (context, activeGeneration, staged, ct) => allocator.CompleteLockedScopeAsync(
-                context.Transaction, address, activeGeneration, workId, leaseId, staged, ct),
+            (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
+                context.Transaction, address, activeGeneration, workId, leaseId, staged, cancellationToken),
             cancellationToken, effect);
 
     internal Task<OutcomeResult> CompleteInferenceAsync(
@@ -63,8 +63,8 @@ public sealed class DurableOutcomeWriter(
         var admission = inference.Admission;
         return this.WriteAsync(admission.Address, admission.WorkId, new(AllocationOutcomeKind.Succeeded),
             new(admission.ResultSchema, inference.Candidate.Output),
-            (context, activeGeneration, staged, ct) => allocator.CompleteLockedScopeAsync(
-                context.Transaction, admission.Address, activeGeneration, admission.WorkId, admission.LeaseId, staged, ct),
+            (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
+                context.Transaction, admission.Address, activeGeneration, admission.WorkId, admission.LeaseId, staged, cancellationToken),
             cancellationToken, effect, inference);
     }
 
@@ -75,8 +75,8 @@ public sealed class DurableOutcomeWriter(
     {
         ArgumentNullException.ThrowIfNull(decision);
         return this.WriteAsync(address, workId, decision.Outcome, result,
-            (context, activeGeneration, staged, ct) => allocator.DecideLockedScopeAsync(
-                context.Transaction, address, activeGeneration, workId, decision with { Outcome = staged }, ct),
+            (context, activeGeneration, staged, cancellationToken) => allocator.DecideLockedScopeAsync(
+                context.Transaction, address, activeGeneration, workId, decision with { Outcome = staged }, cancellationToken),
             cancellationToken);
     }
 
@@ -84,8 +84,8 @@ public sealed class DurableOutcomeWriter(
         WorkflowTransactionContext context, DispatchAddress address, Guid workId, AllocationDecision decision,
         DurableTypedResult? result, CancellationToken cancellationToken) =>
         this.WriteInTransactionAsync(context, address, workId, decision.Outcome, result,
-            (current, activeGeneration, staged, ct) => allocator.DecideLockedScopeAsync(
-                current.Transaction, address, activeGeneration, workId, decision with { Outcome = staged }, ct),
+            (current, activeGeneration, staged, cancellationToken) => allocator.DecideLockedScopeAsync(
+                current.Transaction, address, activeGeneration, workId, decision with { Outcome = staged }, cancellationToken),
             cancellationToken);
 
     internal static string Digest(string value)
@@ -191,8 +191,8 @@ public sealed class DurableOutcomeWriter(
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
 
-        Task<OutcomeResult> Stage(WorkflowTransactionContext context, CancellationToken ct) =>
-            this.WriteInTransactionAsync(context, address, workId, outcome, result, write, ct, effect, inference);
+        Task<OutcomeResult> Stage(WorkflowTransactionContext context, CancellationToken cancellationToken) =>
+            this.WriteInTransactionAsync(context, address, workId, outcome, result, write, cancellationToken, effect, inference);
 
         if (batchLeaseCompletion && transactions.CompletionBatch is { } batch)
         {
@@ -208,15 +208,15 @@ public sealed class DurableOutcomeWriter(
     private async Task<OutcomeResult> WriteInTransactionAsync(
         WorkflowTransactionContext context, DispatchAddress address, Guid workId, AllocationOutcome outcome,
         DurableTypedResult? result, Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
-        CancellationToken ct, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null)
+        CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null)
     {
-        var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct);
+        var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
         if (observed is null || observed.VisitGeneration != address.Generation || observed.WorkId != workId)
         {
             return new OutcomeResult(OutcomeStatus.UnknownWork);
         }
 
-        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct);
+        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
         if (document?.Visit.Intent.Address != address || document.Visit.WorkId != workId)
         {
             return new OutcomeResult(OutcomeStatus.UnknownWork);
@@ -224,7 +224,7 @@ public sealed class DurableOutcomeWriter(
 
         var intent = document.Visit.Intent;
         if (outcome.Kind == AllocationOutcomeKind.Succeeded && inference is null &&
-            await this.RequiresInferenceAsync(context, document, ct))
+            await this.RequiresInferenceAsync(context, document, cancellationToken))
         {
             return new(OutcomeStatus.Conflict);
         }
@@ -232,7 +232,7 @@ public sealed class DurableOutcomeWriter(
         WorkerInferenceProvenance? provenance = null;
         if (inference is not null)
         {
-            provenance = await inference.VerifyAsync(context, intent, ct);
+            provenance = await inference.VerifyAsync(context, intent, cancellationToken);
             if (provenance is null)
             {
                 if (inference.Admission.IsolatedLaunchId is null)
@@ -250,8 +250,8 @@ public sealed class DurableOutcomeWriter(
         var staged = outcome with { ResultReference = resultDigest };
         long activeGeneration = observed.ActiveGeneration;
         var committed = effect is null
-            ? await write(context, activeGeneration, staged, ct)
-            : await CompleteEffectOutcomeAsync(context, address, activeGeneration, workId, staged, effect, write, ct);
+            ? await write(context, activeGeneration, staged, cancellationToken)
+            : await CompleteEffectOutcomeAsync(context, address, activeGeneration, workId, staged, effect, write, cancellationToken);
         if (committed.Receipt?.Outcome.Kind != AllocationOutcomeKind.Succeeded)
         {
             resultJson = null;
@@ -274,7 +274,7 @@ public sealed class DurableOutcomeWriter(
                     DurableDefaultJsonContext.Default.InferenceProofPayload));
             if (committed.Status == OutcomeStatus.Duplicate)
             {
-                var existing = await context.Documents.LoadAsync<WorkflowInferenceEvidenceDocument>(evidenceId, ct);
+                var existing = await context.Documents.LoadAsync<WorkflowInferenceEvidenceDocument>(evidenceId, cancellationToken);
                 return existing?.Address == address && existing.ActivationId == intent.Run.ActivationId &&
                     existing.Executable == intent.Executable && existing.Digest == proofDigest
                     ? committed
@@ -289,7 +289,7 @@ public sealed class DurableOutcomeWriter(
                     Artifact = artifact,
                     IsolatedLaunchId = launchId,
                 });
-                await context.ObserveWriteAsync("workflow-inference-evidence", ct);
+                await context.ObserveWriteAsync("workflow-inference-evidence", cancellationToken);
             }
         }
 
@@ -303,12 +303,12 @@ public sealed class DurableOutcomeWriter(
             context.Documents.Insert(new WorkflowResultDocument(
                 WorkflowResultDocument.Key(workId, receipt.Revision), address, intent.Run.ActivationId!,
                 intent.ResultSchema, receipt.Outcome.ResultReference!, resultJson));
-            await context.ObserveWriteAsync("workflow-result", ct);
+            await context.ObserveWriteAsync("workflow-result", cancellationToken);
         }
 
         if (committed.Status == OutcomeStatus.Applied && observed.CurrentOutcome is null && observed.ActiveGeneration == address.Generation && transactions.CapacityWakes is { } wakes)
         {
-            await wakes.NotifyAsync(context, document, workId, this.dispatcher, allocator, transactions.RefillSlot, ct);
+            await wakes.NotifyAsync(context, document, workId, this.dispatcher, allocator, transactions.RefillSlot, cancellationToken);
         }
 
         if (document.Origin is not null)
@@ -320,7 +320,7 @@ public sealed class DurableOutcomeWriter(
 
         var notice = new OutcomeNotification(address, workId, receipt.Revision);
         await context.SendTracedAsync(new DurableOutcomeMessage(notice));
-        await context.ObserveWriteAsync("outcome-notice", ct);
+        await context.ObserveWriteAsync("outcome-notice", cancellationToken);
         if (transactions.FastPathEnabled && transactions.EagerBridge?.CanEagerResume(intent.Run) == true)
         {
             if (resultJson is not null && result is not null)
@@ -361,27 +361,27 @@ public sealed class DurableOutcomeWriter(
     private static async Task<OutcomeResult> CompleteEffectOutcomeAsync(
         WorkflowTransactionContext context, DispatchAddress address, long activeGeneration, Guid workId, AllocationOutcome outcome,
         WorkflowEffectIntent effect, Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         const string savepoint = "outcome_effect_evidence";
-        await context.Transaction.SaveAsync(savepoint, ct);
-        var staged = await write(context, activeGeneration, outcome, ct);
+        await context.Transaction.SaveAsync(savepoint, cancellationToken);
+        var staged = await write(context, activeGeneration, outcome, cancellationToken);
         if (staged.Receipt is not { } receipt || staged.Status is not (OutcomeStatus.Applied or OutcomeStatus.Duplicate))
         {
             return staged;
         }
 
         if (await WorkflowEffectJournal.BindSuccessfulOutcomeAsync(
-            context, new(address, workId, receipt.Revision), effect, staged.Status, ct))
+            context, new(address, workId, receipt.Revision), effect, staged.Status, cancellationToken))
         {
             return staged;
         }
 
-        await context.Transaction.RollbackAsync(savepoint, ct);
+        await context.Transaction.RollbackAsync(savepoint, cancellationToken);
         return staged.Status == OutcomeStatus.Duplicate
             ? new OutcomeResult(OutcomeStatus.Conflict)
             : await write(context, activeGeneration, new(AllocationOutcomeKind.ReviewRequired,
-                Reason: "The activation's selected effect does not have an exact applied journal event."), ct);
+                Reason: "The activation's selected effect does not have an exact applied journal event."), cancellationToken);
     }
 
     private string? ValidateResult(DispatchIntent intent, AllocationOutcome outcome, DurableTypedResult? result) =>

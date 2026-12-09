@@ -11,7 +11,7 @@ namespace Bifrost.Schema;
 
 /// <summary>Describes the recognized legacy state and the migration operations needed for the target.</summary>
 /// <remarks>State is <c>rename</c> when a v4.0.0 store still uses its earlier schema name; <see cref="RenameFrom"/> names it.</remarks>
-public sealed record SchemaPlan(string Store, string State, string Target, string[] Adopt, string[] Apply)
+public sealed record SchemaPlan(string Store, string State, string Target, IReadOnlyList<string> Adopt, IReadOnlyList<string> Apply)
 {
     /// <summary>The v4.0.0 schema that apply renames to the current name before adopting or applying migrations.</summary>
     public string? RenameFrom { get; init; }
@@ -24,14 +24,14 @@ public static class SchemaMigrator
     private static readonly string LegacyShapeQuery = LegacySchemaRename.NormalizeShapeQuery(ReadShapeQuery(), toLegacy: true);
 
     /// <summary>Returns a read-only plan for a versioned store under its legacy lock.</summary>
-    public static Task<SchemaPlan> PlanAsync(string store, NpgsqlTransaction transaction, CancellationToken ct = default) =>
-        ExecuteAsync(StoreDefinition.Get(store), transaction, null, ct);
+    public static Task<SchemaPlan> PlanAsync(string store, NpgsqlTransaction transaction, CancellationToken cancellationToken = default) =>
+        ExecuteAsync(StoreDefinition.Get(store), transaction, null, cancellationToken);
 
     /// <summary>Applies the exact target migration or fails without committing the caller's transaction.</summary>
-    public static Task<SchemaPlan> ApplyAsync(string store, string target, NpgsqlTransaction transaction, CancellationToken ct = default)
+    public static Task<SchemaPlan> ApplyAsync(string store, string target, NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(target);
-        return ExecuteAsync(StoreDefinition.Get(store), transaction, target, ct);
+        return ExecuteAsync(StoreDefinition.Get(store), transaction, target, cancellationToken);
     }
 
     /// <summary>Gets the migration identity shipped for this store.</summary>
@@ -41,7 +41,7 @@ public static class SchemaMigrator
     // The previous Quartz enrollment transaction had its own lock on this schema.
     // A v4.0.0 operator holds the legacy lock, so a renaming migration takes both.
     // The legacy lock comes before the Quartz lock, in the v4.0.0 order, so overlapping applies cannot deadlock.
-    private static async Task<SchemaPlan> ExecuteAsync(StoreDefinition store, NpgsqlTransaction tx, string? target, CancellationToken ct)
+    private static async Task<SchemaPlan> ExecuteAsync(StoreDefinition store, NpgsqlTransaction tx, string? target, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tx);
         var connection = tx.Connection ?? throw new InvalidOperationException("An open transaction is required.");
@@ -59,20 +59,20 @@ public static class SchemaMigrator
         }
 
         var mutex = target is null ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
-        await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}({store.LockKey})", ct);
+        await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}({store.LockKey})", cancellationToken);
         var legacy = LegacySchemaRename.For(store.Name);
         if (legacy.LockKey != store.LockKey)
         {
-            await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}({legacy.LockKey})", ct);
+            await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}({legacy.LockKey})", cancellationToken);
         }
 
         if (store.Name == "control")
         {
-            await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}(628919204063929531)", ct);
+            await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}(628919204063929531)", cancellationToken);
         }
 
-        bool renaming = await SchemaExistsAsync(tx, legacy.Schema, ct);
-        if (renaming && await SchemaExistsAsync(tx, store.Schema, ct))
+        bool renaming = await SchemaExistsAsync(tx, legacy.Schema, cancellationToken);
+        if (renaming && await SchemaExistsAsync(tx, store.Schema, cancellationToken))
         {
             throw new InvalidOperationException(
                 $"Both {legacy.Schema} (v4.0.0) and {store.Schema} exist. Remove the one that holds no data before migrating {store.Name}.");
@@ -87,11 +87,11 @@ public static class SchemaMigrator
             throw new InvalidOperationException($"The migration catalog for {store.Name} is inconsistent.");
         }
 
-        var recorded = await ReadHistoryAsync(tx, store, ct);
+        var recorded = await ReadHistoryAsync(tx, store, cancellationToken);
         var applied = recorded ?? [];
         var known = renaming
-            ? await ReadShapeAsync(tx, store, legacy.Schema, legacy.Digests, ct)
-            : await ReadShapeAsync(tx, store, store.Schema, null, ct);
+            ? await ReadShapeAsync(tx, store, legacy.Schema, legacy.Digests, cancellationToken)
+            : await ReadShapeAsync(tx, store, store.Schema, null, cancellationToken);
         if (recorded is not null && (applied.Length == 0 || applied.Length != known || !steps.Take(known).Select(step => step.Id).SequenceEqual(applied)))
         {
             throw new InvalidOperationException($"EF history contradicts the installed {store.Name} schema.");
@@ -104,7 +104,7 @@ public static class SchemaMigrator
 
         if (recorded is null && known > 0)
         {
-            await LegacyStoreData.VerifyAsync(tx, renaming ? store with { Schema = legacy.Schema } : store, known, ct);
+            await LegacyStoreData.VerifyAsync(tx, renaming ? store with { Schema = legacy.Schema } : store, known, cancellationToken);
         }
 
         var adopt = steps.Skip(applied.Length).Take(known - applied.Length).Select(step => step.Id).ToArray();
@@ -117,24 +117,24 @@ public static class SchemaMigrator
             return plan;
         }
 
-        if (store.Name == "effects" && await SchemaExistsAsync(tx, LegacySchemaRename.For("allocator").Schema, ct))
+        if (store.Name == "effects" && await SchemaExistsAsync(tx, LegacySchemaRename.For("allocator").Schema, cancellationToken))
         {
             throw new InvalidOperationException("Migrate the allocator store before effects: it still uses its v4.0.0 schema name.");
         }
 
         if (renaming)
         {
-            await LegacySchemaRename.ApplyAsync(tx, legacy.Schema, store.Schema, ct);
-            if (await ReadShapeAsync(tx, store, store.Schema, null, ct) != known)
+            await LegacySchemaRename.ApplyAsync(tx, legacy.Schema, store.Schema, cancellationToken);
+            if (await ReadShapeAsync(tx, store, store.Schema, null, cancellationToken) != known)
             {
                 throw new InvalidOperationException($"Renaming {legacy.Schema} to {store.Schema} did not produce the recorded schema.");
             }
         }
 
-        await ExecuteSqlAsync(tx, history.GetCreateIfNotExistsScript(), ct);
+        await ExecuteSqlAsync(tx, history.GetCreateIfNotExistsScript(), cancellationToken);
         foreach (var id in adopt)
         {
-            await RecordAsync(tx, history, id, ct);
+            await RecordAsync(tx, history, id, cancellationToken);
         }
 
         for (int i = known; i < end; i++)
@@ -148,33 +148,33 @@ public static class SchemaMigrator
                     throw new InvalidOperationException("Store migrations must be transactional.");
                 }
 
-                await ExecuteSqlAsync(tx, command.CommandText, ct);
+                await ExecuteSqlAsync(tx, command.CommandText, cancellationToken);
             }
 
-            if (await ReadShapeAsync(tx, store, store.Schema, null, ct) != i + 1)
+            if (await ReadShapeAsync(tx, store, store.Schema, null, cancellationToken) != i + 1)
             {
                 throw new InvalidOperationException($"Migration {id} did not produce its recorded schema.");
             }
 
-            await RecordAsync(tx, history, id, ct);
+            await RecordAsync(tx, history, id, cancellationToken);
         }
 
         return plan;
     }
 
-    private static Task RecordAsync(NpgsqlTransaction tx, IHistoryRepository history, string id, CancellationToken ct) =>
-        ExecuteSqlAsync(tx, history.GetInsertScript(new HistoryRow(id, ProductInfo.GetVersion())), ct);
+    private static Task RecordAsync(NpgsqlTransaction tx, IHistoryRepository history, string id, CancellationToken cancellationToken) =>
+        ExecuteSqlAsync(tx, history.GetInsertScript(new HistoryRow(id, ProductInfo.GetVersion())), cancellationToken);
 
-    private static async Task<string[]?> ReadHistoryAsync(NpgsqlTransaction tx, StoreDefinition store, CancellationToken ct)
+    private static async Task<string[]?> ReadHistoryAsync(NpgsqlTransaction tx, StoreDefinition store, CancellationToken cancellationToken)
     {
         var table = store.HistorySchema + ".history";
         await using var exists = new NpgsqlCommand("SELECT pg_catalog.to_regclass($1) IS NOT NULL", tx.Connection, tx);
         exists.Parameters.AddWithValue(table);
-        if (await exists.ExecuteScalarAsync(ct) is not true)
+        if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
         {
             await using var schema = new NpgsqlCommand("SELECT to_regnamespace($1) IS NOT NULL", tx.Connection, tx);
             schema.Parameters.AddWithValue(store.HistorySchema);
-            if (await schema.ExecuteScalarAsync(ct) is true)
+            if (await schema.ExecuteScalarAsync(cancellationToken) is true)
             {
                 throw new InvalidOperationException($"The {store.Name} EF history schema is missing its history table.");
             }
@@ -183,9 +183,9 @@ public static class SchemaMigrator
         }
 
         await using var read = new NpgsqlCommand($"SELECT \"MigrationId\" FROM {table} ORDER BY \"MigrationId\" COLLATE \"C\"", tx.Connection, tx);
-        await using var reader = await read.ExecuteReaderAsync(ct);
+        await using var reader = await read.ExecuteReaderAsync(cancellationToken);
         var items = new List<string>();
-        while (await reader.ReadAsync(ct))
+        while (await reader.ReadAsync(cancellationToken))
         {
             items.Add(reader.GetString(0));
         }
@@ -196,29 +196,29 @@ public static class SchemaMigrator
     // PostgreSQL's deparser qualifies names relative to search_path. Normalize it
     // during inspection, then restore the caller's path before running its DML.
     private static async Task<int> ReadShapeAsync(NpgsqlTransaction tx, StoreDefinition store, string schema, string[]? digests,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
-        if (!await SchemaExistsAsync(tx, schema, ct))
+        if (!await SchemaExistsAsync(tx, schema, cancellationToken))
         {
             return 0;
         }
 
         await using var getPath = new NpgsqlCommand("SHOW search_path", tx.Connection, tx);
-        var path = (string)(await getPath.ExecuteScalarAsync(ct))!;
-        await ExecuteSqlAsync(tx, "SET LOCAL search_path = pg_catalog", ct);
+        var path = (string)(await getPath.ExecuteScalarAsync(cancellationToken))!;
+        await ExecuteSqlAsync(tx, "SET LOCAL search_path = pg_catalog", cancellationToken);
         await using var fingerprint = new NpgsqlCommand(digests is null ? ShapeQuery : LegacyShapeQuery, tx.Connection, tx);
         fingerprint.Parameters.AddWithValue(schema);
-        var digest = (string?)await fingerprint.ExecuteScalarAsync(ct);
+        var digest = (string?)await fingerprint.ExecuteScalarAsync(cancellationToken);
         await using var restore = new NpgsqlCommand("SELECT pg_catalog.set_config('search_path',$1,true)", tx.Connection, tx);
         restore.Parameters.AddWithValue(path);
-        await restore.ExecuteNonQueryAsync(ct);
+        await restore.ExecuteNonQueryAsync(cancellationToken);
         int count = (digests is null ? Array.FindIndex(store.History, step => step.Digest == digest) : Array.IndexOf(digests, digest)) + 1;
         if (count == 0)
         {
             throw new InvalidOperationException($"Unrecognized {store.Name} schema shape {digest} in {schema}.");
         }
 
-        if (digests is null && await NamesLegacySchemaAsync(tx, schema, ct))
+        if (digests is null && await NamesLegacySchemaAsync(tx, schema, cancellationToken))
         {
             throw new InvalidOperationException($"A routine in {schema} still names a v4.0.0 strategos_ schema.");
         }
@@ -227,7 +227,7 @@ public static class SchemaMigrator
         {
             await using var read = new NpgsqlCommand($"SELECT array_agg(version ORDER BY version) FROM {schema}.migration", tx.Connection, tx);
             int[] expected = store.History.Take(count).Select(step => int.Parse(step.Id.AsSpan(10, 4), CultureInfo.InvariantCulture)).ToArray();
-            if (await read.ExecuteScalarAsync(ct) is not int[] actual || !expected.SequenceEqual(actual))
+            if (await read.ExecuteScalarAsync(cancellationToken) is not int[] actual || !expected.SequenceEqual(actual))
             {
                 throw new InvalidOperationException($"Legacy migration history contradicts the {store.Name} schema.");
             }
@@ -237,7 +237,7 @@ public static class SchemaMigrator
     }
 
     // The current fingerprint folds sibling names together for constraints, so routine text is checked here without that folding.
-    private static async Task<bool> NamesLegacySchemaAsync(NpgsqlTransaction tx, string schema, CancellationToken ct)
+    private static async Task<bool> NamesLegacySchemaAsync(NpgsqlTransaction tx, string schema, CancellationToken cancellationToken)
     {
         await using var scan = new NpgsqlCommand("""
             SELECT EXISTS (
@@ -246,20 +246,20 @@ public static class SchemaMigrator
                     AND (p.prosrc LIKE '%strategos\_%' OR COALESCE(pg_catalog.array_to_string(p.proconfig, ','), '') LIKE '%strategos\_%'))
             """, tx.Connection, tx);
         scan.Parameters.AddWithValue(schema);
-        return await scan.ExecuteScalarAsync(ct) is true;
+        return await scan.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    private static async Task<bool> SchemaExistsAsync(NpgsqlTransaction tx, string schema, CancellationToken ct)
+    private static async Task<bool> SchemaExistsAsync(NpgsqlTransaction tx, string schema, CancellationToken cancellationToken)
     {
         await using var exists = new NpgsqlCommand("SELECT to_regnamespace($1) IS NOT NULL", tx.Connection, tx);
         exists.Parameters.AddWithValue(schema);
-        return await exists.ExecuteScalarAsync(ct) is true;
+        return await exists.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    private static async Task ExecuteSqlAsync(NpgsqlTransaction tx, string sql, CancellationToken ct)
+    private static async Task ExecuteSqlAsync(NpgsqlTransaction tx, string sql, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(sql, tx.Connection, tx);
-        await command.ExecuteNonQueryAsync(ct);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static string ReadShapeQuery()

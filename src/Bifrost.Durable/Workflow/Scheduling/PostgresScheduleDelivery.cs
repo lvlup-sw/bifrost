@@ -131,19 +131,22 @@ public sealed class PostgresScheduleBindings
 }
 
 /// <summary>Controls bounded polling and lease and retry timing for scheduled admission.</summary>
-public sealed record PostgresScheduleDeliveryOptions(string Service)
+public sealed class PostgresScheduleDeliveryOptions
 {
-    /// <summary>Gets the real-time interval between bounded delivery passes.</summary>
-    public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
+    /// <summary>Gets or sets the compiled schedule service key. Required.</summary>
+    public string Service { get; set; } = string.Empty;
 
-    /// <summary>Gets the lifetime of a delivery attempt's lease.</summary>
-    public TimeSpan ClaimLease { get; init; } = TimeSpan.FromSeconds(30);
+    /// <summary>Gets or sets the real-time interval between bounded delivery passes.</summary>
+    public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>Gets the wait before retrying a full pool.</summary>
-    public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
+    /// <summary>Gets or sets the lifetime of a delivery attempt's lease.</summary>
+    public TimeSpan ClaimLease { get; set; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Gets the maximum number of delivery attempts per pass.</summary>
-    public int BatchSize { get; init; } = 32;
+    /// <summary>Gets or sets the wait before retrying a full pool.</summary>
+    public TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Gets or sets the maximum number of delivery attempts per pass.</summary>
+    public int BatchSize { get; set; } = 32;
 }
 
 /// <summary>Registers durable schedule storage and the normal delivery host.</summary>
@@ -175,12 +178,18 @@ public static partial class PostgresScheduleRegistration
     }
 
     /// <summary>Polls and delivers occurrences through the shared atomic PostgreSQL allocator.</summary>
+    /// <param name="services">The host's service collection.</param>
+    /// <param name="bindings">The compiled schedule bindings for the configured service.</param>
+    /// <param name="configure">Sets the delivery options. The options are validated when this method runs.</param>
+    /// <returns>The same <paramref name="services"/>, for chaining.</returns>
     public static IServiceCollection AddBifrostPostgresScheduleDelivery(this IServiceCollection services,
-        PostgresScheduleDeliveryOptions options, IEnumerable<PostgresScheduleBindings> bindings)
+        IEnumerable<PostgresScheduleBindings> bindings, Action<PostgresScheduleDeliveryOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(services);
-        ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(bindings);
+        ArgumentNullException.ThrowIfNull(configure);
+        var options = new PostgresScheduleDeliveryOptions();
+        configure(options);
         _ = new OperationKey(options.Service);
         ArgumentOutOfRangeException.ThrowIfLessThan(options.PollInterval, TimeSpan.FromMilliseconds(1));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(options.PollInterval, TimeSpan.FromMilliseconds(4_294_967_294));

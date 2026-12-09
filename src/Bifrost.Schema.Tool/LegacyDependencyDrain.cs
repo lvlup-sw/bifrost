@@ -6,7 +6,7 @@ using Npgsql;
 internal static class LegacyDependencyDrain
 {
     internal static async Task<object> VerifyAsync(NpgsqlConnection connection, string schema, string key,
-        string maximum, string burst, string rate, CancellationToken ct)
+        string maximum, string burst, string rate, CancellationToken cancellationToken)
     {
         var portable = schema.StartsWith("bifrost_v3_", StringComparison.Ordinal) && schema.Length > "bifrost_v3_".Length;
         if ((!portable && schema != "bifrost_durable") || schema.Length > 63 ||
@@ -27,9 +27,9 @@ internal static class LegacyDependencyDrain
         var permits = portable ? $"AND NOT EXISTS (SELECT FROM {owner}.retained_dependency_permit WHERE dependency_key=$1)" : "";
         var generation = portable ? $"(SELECT generation::text FROM {owner}.runtime_namespace WHERE singleton)" : "NULL::text";
         var external = portable ? "OR w.external_may_be_running" : "";
-        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, tx);
-        await readOnly.ExecuteNonQueryAsync(ct);
+        await readOnly.ExecuteNonQueryAsync(cancellationToken);
         await using var check = new NpgsqlCommand($"""
             SELECT current_database(), statement_timestamp(),
                 (SELECT count(*) FROM {owner}.work WHERE dependency_key=d.key),
@@ -47,8 +47,8 @@ internal static class LegacyDependencyDrain
         check.Parameters.AddWithValue(capacity);
         check.Parameters.AddWithValue(refill);
         if (portable) check.Parameters.AddWithValue(schema);
-        await using var rows = await check.ExecuteReaderAsync(ct);
-        if (!await rows.ReadAsync(ct))
+        await using var rows = await check.ExecuteReaderAsync(cancellationToken);
+        if (!await rows.ReadAsync(cancellationToken))
         {
             throw new InvalidOperationException("The source quota, full token balance and settled work or external permits could not be verified.");
         }
@@ -58,10 +58,10 @@ internal static class LegacyDependencyDrain
             Database = rows.GetString(0), SourceSchema = schema, Dependency = key, MaximumConcurrent = maxLive,
             Burst = capacity, StartsPerSecond = refill, AvailableTokens = capacity,
             VerifiedAt = rows.GetDateTime(1), SettledWork = rows.GetInt64(2),
-            RuntimeGeneration = await rows.IsDBNullAsync(3, ct) ? null : rows.GetString(3),
+            RuntimeGeneration = await rows.IsDBNullAsync(3, cancellationToken) ? null : rows.GetString(3),
         };
         await rows.CloseAsync();
-        await tx.CommitAsync(ct);
+        await tx.CommitAsync(cancellationToken);
         return receipt;
     }
 }

@@ -35,7 +35,7 @@ internal sealed class DurableLegacyWorkStopAudit(DurableRemoteJobAdmission admis
 internal sealed partial class DurableRemoteJobAdmission
 {
     internal async ValueTask<LegacyWorkStopAudit?> FindLegacyWorkStopAuditAsync(RemoteJobPrincipal principal, JobKeyV1 job,
-        string physicalPool, Guid workId, Guid actionId, IRemoteWorkflowActionAuditAccess authority, CancellationToken ct)
+        string physicalPool, Guid workId, Guid actionId, IRemoteWorkflowActionAuditAccess authority, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(job);
@@ -44,22 +44,22 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(ct);
-        await using var transaction = await BeginLegacyWorkReadAsync(connection, ct);
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await BeginLegacyWorkReadAsync(connection, cancellationToken);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-        var retained = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct);
+        var retained = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, cancellationToken);
         if (retained is null || retained.Document.Route.Pool != physicalPool || retained.Document.StopDecisionId != actionId)
         {
             return null;
         }
 
         var intent = retained.Document.Visit.Intent;
-        if (!await authority.AllowsAsync(principal, intent, actionId, ct))
+        if (!await authority.AllowsAsync(principal, intent, actionId, cancellationToken))
         {
             return null;
         }
 
-        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, physicalPool, workId, actionId, ct);
+        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, physicalPool, workId, actionId, cancellationToken);
         if (audit is not { ExpectedRevision: 0, CommittedRevision: 1, DecisionReason: { } reason } ||
             audit.Receipt != retained.Receipt ||
             audit.Outcome is not (AllocationOutcomeKind.Cancelled or AllocationOutcomeKind.ReviewRequired))

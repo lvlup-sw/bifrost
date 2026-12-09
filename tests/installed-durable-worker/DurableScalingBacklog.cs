@@ -48,9 +48,9 @@ internal static class DurableScalingBacklog
             throw new InvalidOperationException("A thousand due items for the full tenant contributed phantom demand.");
         await SubmitAsync("ben", 1004);
         await SubmitAsync("carla", 1005);
-        var capFour = new DurableWorkerScaling(pool, demand, 4, new WorkerScalingOptions(0, 8, 4, 8,
+        var capFour = new DurableWorkerScaling(pool, demand, 4, new WorkerScalingPolicy(0, 8, 4, 8,
             TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
-        var capSix = new DurableWorkerScaling(pool, demand, 4, new WorkerScalingOptions(0, 8, 6, 8,
+        var capSix = new DurableWorkerScaling(pool, demand, 4, new WorkerScalingPolicy(0, 8, 6, 8,
             TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
         if (await demand.GetDemandAsync(pool, 4, ct) != new WorkerDemand(4, 2, 1000) ||
             await capFour.GetTargetAsync(pool, ct) != 4 || await capSix.GetTargetAsync(pool, ct) != 6)

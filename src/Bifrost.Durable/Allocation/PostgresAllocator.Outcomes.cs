@@ -199,6 +199,8 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(outcome);
+
         ValidateCompleteInputs(leaseId, outcome);
         return this.WriteOutcomeAsync(transaction, tenant, workId, leaseId, outcome, null, cancellationToken);
     }
@@ -390,12 +392,12 @@ public sealed partial class PostgresAllocator
     }
 
     internal Task<OutcomeResult> RecordUnstartedReplacementAsync(NpgsqlTransaction transaction, string tenant, Guid workId,
-        AllocationDecision decision, CancellationToken ct) =>
-        this.WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, ct, replaceUnstarted: true);
+        AllocationDecision decision, CancellationToken cancellationToken) =>
+        this.WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, cancellationToken, replaceUnstarted: true);
 
     internal Task<OutcomeResult> RecordReviewedReplacementAsync(NpgsqlTransaction transaction, string tenant, Guid workId,
-        AllocationDecision decision, Guid priorReview, CancellationToken ct) =>
-        this.WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, ct, repeatReview: priorReview);
+        AllocationDecision decision, Guid priorReview, CancellationToken cancellationToken) =>
+        this.WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, cancellationToken, repeatReview: priorReview);
 
     private async Task<OutcomeResult> WriteOutcomeAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
@@ -559,7 +561,7 @@ public sealed partial class PostgresAllocator
     private static void ValidateOutcome(AllocationOutcome outcome)
     {
         ArgumentNullException.ThrowIfNull(outcome);
-        if (!Enum.IsDefined(outcome.Kind))
+        if (outcome.Kind == AllocationOutcomeKind.None || !Enum.IsDefined(outcome.Kind))
         {
             throw new ArgumentOutOfRangeException(nameof(outcome));
         }

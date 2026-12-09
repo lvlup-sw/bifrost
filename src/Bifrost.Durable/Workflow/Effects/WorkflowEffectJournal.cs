@@ -46,6 +46,8 @@ public sealed partial class WorkflowEffectJournal(
     public Task<WorkflowEffectResult> AuthorizeExternalAsync(
         WorkflowEffectClaim claim, WorkflowEffectIntent intent, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(claim);
+
         Validate(claim, intent);
         return DurableTracing.TraceEffectAsync(DurableTracing.EffectAuthorize, claim, async () =>
         {
@@ -55,29 +57,29 @@ public sealed partial class WorkflowEffectJournal(
             }
 
             var result = await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
-                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
+                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, cancellationToken) =>
             {
-                var (owned, visit) = await this.OwnsAsync(context, claim, ct);
+                var (owned, visit) = await this.OwnsAsync(context, claim, cancellationToken);
                 if (!owned)
                 {
                     return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
                 }
 
                 const string savepoint = "effect_grant";
-                await context.Transaction.SaveAsync(savepoint, ct);
+                await context.Transaction.SaveAsync(savepoint, cancellationToken);
                 var transfer = visit!.EffectTransfer;
                 if (transfer is not null && (transfer.Intent != intent || (await ReadAsync(context.Transaction.Connection!,
-                    context.Transaction, transfer.Original, transfer.CaseId, true, ct))?.Case.WorkId != transfer.OriginalWorkId))
+                    context.Transaction, transfer.Original, transfer.CaseId, true, cancellationToken))?.Case.WorkId != transfer.OriginalWorkId))
                 {
                     return new(WorkflowEffectDisposition.Ineligible);
                 }
 
                 var granted = await ReserveAsync(context, transfer?.Original ?? claim.Address, transfer?.OriginalWorkId ?? claim.WorkId,
-                    claim.LeaseId, intent, External, ct);
+                    claim.LeaseId, intent, External, cancellationToken);
                 if (granted.Disposition == WorkflowEffectDisposition.SendAuthorized &&
-                    !(await this.OwnsAsync(context, claim, ct)).Owned)
+                    !(await this.OwnsAsync(context, claim, cancellationToken)).Owned)
                 {
-                    await context.Transaction.RollbackAsync(savepoint, ct);
+                    await context.Transaction.RollbackAsync(savepoint, cancellationToken);
                     return new(WorkflowEffectDisposition.Ineligible);
                 }
 
@@ -106,9 +108,9 @@ public sealed partial class WorkflowEffectJournal(
             DurableTracing.EffectObserve,
             claim,
             () => transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
-                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
+                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, cancellationToken) =>
             {
-                var (owned, visit) = await this.OwnsAsync(context, claim, ct);
+                var (owned, visit) = await this.OwnsAsync(context, claim, cancellationToken);
                 if (!owned)
                 {
                     return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
@@ -120,7 +122,7 @@ public sealed partial class WorkflowEffectJournal(
                     return new(WorkflowEffectDisposition.Ineligible);
                 }
 
-                var existing = await ReadAsync(context.Transaction.Connection!, context.Transaction, transfer?.Original ?? claim.Address, caseId, true, ct);
+                var existing = await ReadAsync(context.Transaction.Connection!, context.Transaction, transfer?.Original ?? claim.Address, caseId, true, cancellationToken);
                 if (existing is null || existing.Kind != External || existing.Case.WorkId != (transfer?.OriginalWorkId ?? claim.WorkId))
                 {
                     return new(WorkflowEffectDisposition.Ineligible);
@@ -138,11 +140,11 @@ public sealed partial class WorkflowEffectJournal(
                 }
 
                 const string savepoint = "effect_observation";
-                await context.Transaction.SaveAsync(savepoint, ct);
-                var recorded = await RecordAsync(context, existing.Case, observation, claim.LeaseId, existing.Case.Owner, ct);
-                if (!(await this.OwnsAsync(context, claim, ct)).Owned)
+                await context.Transaction.SaveAsync(savepoint, cancellationToken);
+                var recorded = await RecordAsync(context, existing.Case, observation, claim.LeaseId, existing.Case.Owner, cancellationToken);
+                if (!(await this.OwnsAsync(context, claim, cancellationToken)).Owned)
                 {
-                    await context.Transaction.RollbackAsync(savepoint, ct);
+                    await context.Transaction.RollbackAsync(savepoint, cancellationToken);
                     return new(WorkflowEffectDisposition.Ineligible);
                 }
 
@@ -157,6 +159,9 @@ public sealed partial class WorkflowEffectJournal(
         Func<NpgsqlTransaction, Guid, CancellationToken, Task<WorkflowEffectObservation.Applied>> write,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(intent);
+        ArgumentNullException.ThrowIfNull(claim);
+
         Validate(claim, intent);
         ArgumentNullException.ThrowIfNull(write);
         if (intent.ReplayWindow != TimeSpan.Zero)
@@ -168,29 +173,29 @@ public sealed partial class WorkflowEffectJournal(
             DurableTracing.EffectTransactional,
             claim,
             () => transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
-                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
+                new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, cancellationToken) =>
             {
-                var (owned, visit) = await this.OwnsAsync(context, claim, ct);
+                var (owned, visit) = await this.OwnsAsync(context, claim, cancellationToken);
                 if (!owned || visit!.EffectTransfer is not null)
                 {
                     return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
                 }
 
                 const string savepoint = "effect_transactional";
-                await context.Transaction.SaveAsync(savepoint, ct);
-                var reserved = await ReserveAsync(context, claim.Address, claim.WorkId, claim.LeaseId, intent, Transactional, ct);
+                await context.Transaction.SaveAsync(savepoint, cancellationToken);
+                var reserved = await ReserveAsync(context, claim.Address, claim.WorkId, claim.LeaseId, intent, Transactional, cancellationToken);
                 if (reserved.Disposition != WorkflowEffectDisposition.SendAuthorized)
                 {
                     return reserved;
                 }
 
                 var effect = reserved.Case!;
-                var receipt = await write(context.Transaction, effect.Id, ct);
-                await context.ObserveWriteAsync("effect-destination", ct);
-                var completed = await RecordAsync(context, effect, receipt, claim.LeaseId, effect.Owner, ct);
-                if (!(await this.OwnsAsync(context, claim, ct)).Owned)
+                var receipt = await write(context.Transaction, effect.Id, cancellationToken);
+                await context.ObserveWriteAsync("effect-destination", cancellationToken);
+                var completed = await RecordAsync(context, effect, receipt, claim.LeaseId, effect.Owner, cancellationToken);
+                if (!(await this.OwnsAsync(context, claim, cancellationToken)).Owned)
                 {
-                    await context.Transaction.RollbackAsync(savepoint, ct);
+                    await context.Transaction.RollbackAsync(savepoint, cancellationToken);
                     return new(WorkflowEffectDisposition.Ineligible);
                 }
 
@@ -234,17 +239,17 @@ public sealed partial class WorkflowEffectJournal(
     }
 
     private async Task<(bool Owned, WorkflowVisitDocument? Visit)> OwnsAsync(
-        WorkflowTransactionContext context, WorkflowEffectClaim claim, CancellationToken ct)
+        WorkflowTransactionContext context, WorkflowEffectClaim claim, CancellationToken cancellationToken)
     {
         var address = claim.Address;
-        var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct);
+        var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
         if (observed?.ActiveGeneration != address.Generation || observed.VisitGeneration != address.Generation ||
             observed.WorkId != claim.WorkId || observed.CurrentOutcome is not null)
         {
             return (false, null);
         }
 
-        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct);
+        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
         if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId != claim.WorkId ||
             visit.Visit.Phase != DispatchPhase.AwaitingOutcome || visit.Visit.CancellationRequested)
         {
@@ -256,7 +261,7 @@ public sealed partial class WorkflowEffectJournal(
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4
                 AND work_id = $5 AND lease_id = $6 AND outcome_kind IS NULL
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, claim.WorkId, claim.LeaseId);
-        bool activeLease = await lease.ExecuteScalarAsync(ct) is true;
+        bool activeLease = await lease.ExecuteScalarAsync(cancellationToken) is true;
         return (activeLease, activeLease ? visit : null);
     }
 
@@ -270,17 +275,17 @@ public sealed partial class WorkflowEffectJournal(
 
     private static async Task<WorkflowEffectResult> ReserveAsync(
         WorkflowTransactionContext context, DispatchAddress address, Guid workId, Guid? leaseId,
-        WorkflowEffectIntent intent, short kind, CancellationToken ct)
+        WorkflowEffectIntent intent, short kind, CancellationToken cancellationToken)
     {
         var id = Identity(address, intent.Key);
         var transaction = context.Transaction;
         if (kind is External or Transactional &&
-            await HasCompetingWorkerOwnerAsync(transaction, address.Tenant, intent.Key, id, ct))
+            await HasCompetingWorkerOwnerAsync(transaction, address.Tenant, intent.Key, id, cancellationToken))
         {
             return new(WorkflowEffectDisposition.Conflict);
         }
 
-        var existing = await ReadAsync(transaction.Connection!, transaction, address, id, true, ct);
+        var existing = await ReadAsync(transaction.Connection!, transaction, address, id, true, cancellationToken);
         if (existing is not null)
         {
             var value = existing.Case;
@@ -302,13 +307,13 @@ public sealed partial class WorkflowEffectJournal(
                 WHERE tenant = $1 AND case_id = $2 AND replay_until > clock_timestamp()
                 RETURNING revision
                 """, address.Tenant, id);
-            if (await retry.ExecuteScalarAsync(ct) is not long revision)
+            if (await retry.ExecuteScalarAsync(cancellationToken) is not long revision)
             {
                 return new(WorkflowEffectDisposition.Existing, value);
             }
 
             var next = value with { Revision = revision, LastSendRevision = revision, Observation = null };
-            await RecordEventAsync(context, next, leaseId, ct);
+            await RecordEventAsync(context, next, leaseId, cancellationToken);
             return new(WorkflowEffectDisposition.SendAuthorized, next);
         }
 
@@ -324,19 +329,19 @@ public sealed partial class WorkflowEffectJournal(
             intent.Key.OccurrenceId, intent.Key.ItemKey, intent.Destination.Name, intent.Destination.Account,
             intent.Destination.AdapterVersion, intent.PayloadDigest, intent.ReplayWindow.Ticks, intent.ReplayWindow);
         WorkflowEffectCase created;
-        await using (var reader = await insert.ExecuteReaderAsync(ct))
+        await using (var reader = await insert.ExecuteReaderAsync(cancellationToken))
         {
-            _ = await reader.ReadAsync(ct);
+            _ = await reader.ReadAsync(cancellationToken);
             created = ReadCase(reader, address).Case;
         }
 
-        await RecordEventAsync(context, created, leaseId, ct);
+        await RecordEventAsync(context, created, leaseId, cancellationToken);
         return new(WorkflowEffectDisposition.SendAuthorized, created);
     }
 
     private static async Task<WorkflowEffectCase> RecordAsync(
         WorkflowTransactionContext context, WorkflowEffectCase existing, WorkflowEffectObservation observation,
-        Guid? leaseId, string? owner, CancellationToken ct)
+        Guid? leaseId, string? owner, CancellationToken cancellationToken)
     {
         var evidence = Encode(observation);
         await using var update = Command(context.Transaction, """
@@ -346,14 +351,14 @@ public sealed partial class WorkflowEffectJournal(
             """, existing.Address.Tenant, existing.Id, evidence.Kind, evidence.Value);
         update.Parameters.AddWithValue(NpgsqlDbType.Bigint, (object?)evidence.ProofRevision ?? DBNull.Value);
         update.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)owner ?? DBNull.Value);
-        await update.ExecuteNonQueryAsync(ct);
+        await update.ExecuteNonQueryAsync(cancellationToken);
         var next = existing with { Revision = existing.Revision + 1, Observation = observation, Owner = owner };
-        await RecordEventAsync(context, next, leaseId, ct);
+        await RecordEventAsync(context, next, leaseId, cancellationToken);
         return next;
     }
 
     private static async Task RecordEventAsync(
-        WorkflowTransactionContext context, WorkflowEffectCase effect, Guid? leaseId, CancellationToken ct)
+        WorkflowTransactionContext context, WorkflowEffectCase effect, Guid? leaseId, CancellationToken cancellationToken)
     {
         await using var command = Command(context.Transaction, """
             INSERT INTO bifrost_effects.event (tenant, case_id, revision, lease_id, observation, evidence, proof_revision)
@@ -364,12 +369,12 @@ public sealed partial class WorkflowEffectJournal(
         command.Parameters.AddWithValue(NpgsqlDbType.Smallint, (object?)evidence?.Kind ?? DBNull.Value);
         command.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)evidence?.Value ?? DBNull.Value);
         command.Parameters.AddWithValue(NpgsqlDbType.Bigint, (object?)evidence?.ProofRevision ?? DBNull.Value);
-        await command.ExecuteNonQueryAsync(ct);
-        await context.ObserveWriteAsync("effect-journal", ct);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        await context.ObserveWriteAsync("effect-journal", cancellationToken);
     }
 
     private static async Task<StoredCase?> ReadAsync(
-        NpgsqlConnection connection, NpgsqlTransaction? transaction, DispatchAddress address, Guid id, bool write, CancellationToken ct)
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, DispatchAddress address, Guid id, bool write, CancellationToken cancellationToken)
     {
         var lockClause = write ? "FOR UPDATE" : string.Empty;
         await using var command = new NpgsqlCommand($"""
@@ -378,8 +383,8 @@ public sealed partial class WorkflowEffectJournal(
             {lockClause}
             """, connection, transaction);
         Add(command, address.Tenant, address.Scope, address.Generation, address.InvocationId, id);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? ReadCase(reader, address) : null;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? ReadCase(reader, address) : null;
     }
 
     private static StoredCase ReadCase(NpgsqlDataReader reader, DispatchAddress address)

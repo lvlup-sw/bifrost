@@ -130,13 +130,13 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
     }
 
     internal async Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyReferenceAsync(
-        RecoveryReference reference, DateTimeOffset requiredRetention, CancellationToken ct)
+        RecoveryReference reference, DateTimeOffset requiredRetention, CancellationToken cancellationToken)
     {
         byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         try
         {
-            return await this.VerifyReferenceAsync(reference, buffer, hash, requiredRetention, ct);
+            return await this.VerifyReferenceAsync(reference, buffer, hash, requiredRetention, cancellationToken);
         }
         finally
         {
@@ -145,13 +145,13 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
     }
 
     private async Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyReferenceAsync(
-        RecoveryReference reference, byte[] buffer, IncrementalHash hash, DateTimeOffset? requiredRetention, CancellationToken ct)
+        RecoveryReference reference, byte[] buffer, IncrementalHash hash, DateTimeOffset? requiredRetention, CancellationToken cancellationToken)
     {
         (RecoveryVerificationFailure, DateTimeOffset?) Failure(string code) => (new(code, reference.Scope, reference.Kind), null);
 
         try
         {
-            var read = await this.artifacts.OpenVerifiedVersionAsync(reference, ct);
+            var read = await this.artifacts.OpenVerifiedVersionAsync(reference, cancellationToken);
             switch (read)
             {
                 case RecoveryArtifactRead.Available { Content: not null } available:
@@ -169,7 +169,7 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
                             retainedThrough = retention.RetainedThrough;
                         }
 
-                        return await MatchesAsync(content, reference, buffer, hash, ct)
+                        return await MatchesAsync(content, reference, buffer, hash, cancellationToken)
                             ? (null, retainedThrough)
                             : Failure("artifact-integrity-mismatch");
                     }
@@ -239,11 +239,11 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
     }
 
     private static async Task<bool> MatchesAsync(
-        Stream content, RecoveryReference reference, byte[] buffer, IncrementalHash hash, CancellationToken ct)
+        Stream content, RecoveryReference reference, byte[] buffer, IncrementalHash hash, CancellationToken cancellationToken)
     {
         long remaining = reference.Size;
         int count;
-        while ((count = await content.ReadAsync(buffer.AsMemory(), ct)) != 0)
+        while ((count = await content.ReadAsync(buffer.AsMemory(), cancellationToken)) != 0)
         {
             if (count > remaining)
             {

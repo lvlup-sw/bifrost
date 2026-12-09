@@ -15,4 +15,4 @@ public interface IWorkflowScheduleAdministration : IWorkflowScheduleOperations
 }
 
 /// <summary>A bounded page of immutable changes belonging to the addressed calendar.</summary>
-public sealed record ScheduleChangePage(long Through, bool Partial, ScheduleChangeV1[] Changes, Guid? HistoryId);
+public sealed record ScheduleChangePage(long Through, bool Partial, IReadOnlyList<ScheduleChangeV1> Changes, Guid? HistoryId);

@@ -117,7 +117,7 @@ public sealed class LegacyQuartzBridgeReader
         new(schedulerName, LegacyQuartzDrainState.Unknown, null, [], null);
 
     private static async Task<LegacyQuartzDeliveryStatus?> ReadDeliveryAsync(
-        NpgsqlTransaction transaction, string schedulerName, CancellationToken ct)
+        NpgsqlTransaction transaction, string schedulerName, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
             $"""
@@ -136,18 +136,18 @@ public sealed class LegacyQuartzBridgeReader
             HAVING count(*) > 0 OR (SELECT known FROM schedules) > 0
             """, transaction.Connection, transaction);
         command.Parameters.AddWithValue(schedulerName);
-        await using var row = await command.ExecuteReaderAsync(ct);
-        if (!await row.ReadAsync(ct))
+        await using var row = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await row.ReadAsync(cancellationToken))
         {
             return null;
         }
 
         return new(row.GetInt64(0), row.GetInt64(1), row.GetInt64(2), row.GetInt64(3), row.GetInt64(4),
-            await ReadTimestampAsync(row, 5, ct), row.GetInt64(6));
+            await ReadTimestampAsync(row, 5, cancellationToken), row.GetInt64(6));
     }
 
     private static async Task<List<LegacyQuartzOccurrence>> ReadPageAsync(
-        NpgsqlTransaction transaction, string schedulerName, long afterId, int limit, CancellationToken ct)
+        NpgsqlTransaction transaction, string schedulerName, long afterId, int limit, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
             $"""
@@ -158,23 +158,23 @@ public sealed class LegacyQuartzBridgeReader
         command.Parameters.AddWithValue(schedulerName);
         command.Parameters.AddWithValue(afterId);
         command.Parameters.AddWithValue(limit);
-        await using var rows = await command.ExecuteReaderAsync(ct);
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         var occurrences = new List<LegacyQuartzOccurrence>(limit);
-        while (await rows.ReadAsync(ct))
+        while (await rows.ReadAsync(cancellationToken))
         {
             occurrences.Add(new(rows.GetInt64(0), schedulerName, rows.GetString(1), rows.GetString(2), rows.GetGuid(3),
-                await rows.GetFieldValueAsync<DateTimeOffset>(4, ct),
+                await rows.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken),
                 rows.GetString(5), (LegacyQuartzOccurrenceState)rows.GetInt32(6),
-                await rows.IsDBNullAsync(7, ct) ? null : rows.GetGuid(7), rows.GetInt64(8),
-                await rows.GetFieldValueAsync<DateTimeOffset>(9, ct),
-                await rows.IsDBNullAsync(10, ct) ? null : rows.GetString(10),
-                await ReadTimestampAsync(rows, 11, ct)));
+                await rows.IsDBNullAsync(7, cancellationToken) ? null : rows.GetGuid(7), rows.GetInt64(8),
+                await rows.GetFieldValueAsync<DateTimeOffset>(9, cancellationToken),
+                await rows.IsDBNullAsync(10, cancellationToken) ? null : rows.GetString(10),
+                await ReadTimestampAsync(rows, 11, cancellationToken)));
         }
 
         return occurrences;
     }
 
-    private static async Task<DateTimeOffset?> ReadTimestampAsync(NpgsqlDataReader row, int ordinal, CancellationToken ct) =>
-        await row.IsDBNullAsync(ordinal, ct)
-            ? null : await row.GetFieldValueAsync<DateTimeOffset>(ordinal, ct);
+    private static async Task<DateTimeOffset?> ReadTimestampAsync(NpgsqlDataReader row, int ordinal, CancellationToken cancellationToken) =>
+        await row.IsDBNullAsync(ordinal, cancellationToken)
+            ? null : await row.GetFieldValueAsync<DateTimeOffset>(ordinal, cancellationToken);
 }

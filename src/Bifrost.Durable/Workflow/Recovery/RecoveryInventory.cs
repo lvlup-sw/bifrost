@@ -5,6 +5,9 @@ namespace Bifrost.Durable.Workflow.Recovery;
 /// <summary>The role of an immutable reference in a recoverable database snapshot.</summary>
 public enum RecoveryReferenceKind
 {
+    /// <summary>No role. The default value; never stored.</summary>
+    None = 0,
+
     /// <summary>The canonical manifest selecting a workflow activation.</summary>
     ActivationManifest = 1,
 
@@ -37,11 +40,12 @@ public sealed record RecoveryReference
     public RecoveryReference(string scope, RecoveryReferenceKind kind, string location, string version,
         long size, string sha256, string? keyVersion = null)
     {
+        ArgumentNullException.ThrowIfNull(sha256);
         ArgumentException.ThrowIfNullOrWhiteSpace(scope);
         ArgumentException.ThrowIfNullOrWhiteSpace(location);
         ArgumentException.ThrowIfNullOrWhiteSpace(version);
         ArgumentOutOfRangeException.ThrowIfNegative(size);
-        if (!Enum.IsDefined(kind))
+        if (kind == RecoveryReferenceKind.None || !Enum.IsDefined(kind))
         {
             throw new ArgumentOutOfRangeException(nameof(kind));
         }

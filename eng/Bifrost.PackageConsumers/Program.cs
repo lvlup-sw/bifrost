@@ -156,7 +156,7 @@ internal static class Program
                 "Bifrost.Mcp" => ["Bifrost.Ontology.MCP.Hosting.Tests/TestOntologyGraphFactory.cs",
                     "Bifrost.Ontology.MCP.Hosting.Tests/AddOntologyToolsTests.cs", "Bifrost.Agents.Mcp.Tests/ScopedMcpToolSourceTests.cs"],
                 "Bifrost.Testing" => ["Bifrost.Testing.Tests/ExecutionHarnessTests.cs"],
-                "Bifrost.Quartz" => ["Bifrost.Quartz.Tests/QuartzWakeTests.cs"],
+                "Bifrost.Quartz" => ["Bifrost.Quartz.Tests/QuartzWakeTests.cs", "Bifrost.Quartz.Tests/QuartzWakeOptionsCopy.cs"],
                 "Bifrost.AspNetCore" => ["Bifrost.Transport.Tests/LocalPoolHealthTests.cs"],
                 _ => throw new InvalidDataException($"Unknown package role {role}."),
             };

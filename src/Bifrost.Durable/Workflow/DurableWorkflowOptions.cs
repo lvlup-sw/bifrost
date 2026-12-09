@@ -4,13 +4,13 @@ namespace Bifrost.Durable.Workflow;
 public sealed record DurableWorkflowOptions
 {
     /// <summary>Attempts workflow admission inside the same PostgreSQL transaction when a co-located dispatcher role is active and no transaction observer or recovery session is attached.</summary>
-    public bool EnableEagerAdmission { get; init; } = true;
+    public bool EnableEagerAdmission { get; set; } = true;
 
     /// <summary>Triggers an immediate post-commit in-process coordinator resume alongside durable outbox persistence when a co-located coordinator role is active and no transaction observer or recovery session is attached.</summary>
-    public bool EnableEagerOutcomeResume { get; init; } = true;
+    public bool EnableEagerOutcomeResume { get; set; } = true;
 
     /// <summary>Emits coalesced PostgreSQL <c>pg_notify</c> wakes after committing pending pool reservations for cross-process <see cref="Allocation.PostgresWorkDispatcher"/> consumers.</summary>
-    public bool EnableRemotePoolNotify { get; init; }
+    public bool EnableRemotePoolNotify { get; set; }
 
     /// <summary>
     /// Grants this host's pools in set-based batches instead of one visit per transaction. When unset, a host that polls as
@@ -26,5 +26,5 @@ public sealed record DurableWorkflowOptions
     /// refill. A pool that the batch serves needs a supervisor that polls it. A recorded visit on such a pool skips eager
     /// admission, and the pending cap can be exceeded by the number of visits recorded at the same moment.
     /// </remarks>
-    public bool? BatchDispatch { get; init; }
+    public bool? BatchDispatch { get; set; }
 }

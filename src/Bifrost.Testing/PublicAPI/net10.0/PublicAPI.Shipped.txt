@@ -1,1 +1,31 @@
 #nullable enable
+Bifrost.Testing.CheckpointBarrier
+Bifrost.Testing.CheckpointBarrier.Continue() -> void
+Bifrost.Testing.CheckpointBarrier.Interrupt() -> void
+Bifrost.Testing.CheckpointBarrier.Reached.get -> System.Threading.Tasks.Task!
+Bifrost.Testing.CheckpointInterruptedException
+Bifrost.Testing.CheckpointInterruptedException.Checkpoint.get -> Bifrost.Execution.TransactionCheckpoint
+Bifrost.Testing.CheckpointInterruptedException.CheckpointInterruptedException(Bifrost.Execution.TransactionCheckpoint checkpoint) -> void
+Bifrost.Testing.ControlledDelivery<T>
+Bifrost.Testing.ControlledDelivery<T>.ControlledDelivery() -> void
+Bifrost.Testing.ControlledDelivery<T>.Count.get -> int
+Bifrost.Testing.ControlledDelivery<T>.Redeliver(Bifrost.Testing.TestDelivery<T> delivery) -> void
+Bifrost.Testing.ControlledDelivery<T>.Send(T body) -> Bifrost.Testing.TestDelivery<T>
+Bifrost.Testing.ControlledDelivery<T>.Take(int index = 0) -> Bifrost.Testing.TestDelivery<T>
+Bifrost.Testing.ExecutionHarness
+Bifrost.Testing.ExecutionHarness.Clock.get -> Microsoft.Extensions.Time.Testing.FakeTimeProvider!
+Bifrost.Testing.ExecutionHarness.ExecutionHarness(System.DateTimeOffset start) -> void
+Bifrost.Testing.ExecutionHarness.ReachAsync(Bifrost.Execution.TransactionCheckpoint checkpoint, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Bifrost.Testing.ExecutionHarness.StopAt(Bifrost.Execution.TransactionCheckpoint checkpoint) -> Bifrost.Testing.CheckpointBarrier!
+Bifrost.Testing.LocalSchedulerHarness
+Bifrost.Testing.LocalSchedulerHarness.AdvanceAsync(System.TimeSpan duration, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Testing.LocalSchedulerHarness.FireDueJobsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Testing.LocalSchedulerHarness.LocalSchedulerHarness(Bifrost.Execution.Scheduling.LocalScheduleDelivery! delivery) -> void
+Bifrost.Testing.LocalSchedulerHarness.WaitForIdleAsync(System.TimeSpan timeout, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Testing.TestDelivery<T>
+Bifrost.Testing.TestDelivery<T>.Body.get -> T
+Bifrost.Testing.TestDelivery<T>.Body.init -> void
+Bifrost.Testing.TestDelivery<T>.Id.get -> long
+Bifrost.Testing.TestDelivery<T>.Id.init -> void
+Bifrost.Testing.TestDelivery<T>.TestDelivery() -> void
+Bifrost.Testing.TestDelivery<T>.TestDelivery(long Id, T Body) -> void

@@ -33,8 +33,10 @@ public sealed partial class QuartzWakeTests
         await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var journal = new PostgresWorkflowScheduleJournal(source);
         await journal.InitializeAsync();
-        var options = new QuartzWakeOptions($"quartz-{Guid.NewGuid():N}", settings.ConnectionString)
+        var options = new QuartzWakeOptions
         {
+            Service = $"quartz-{Guid.NewGuid():N}",
+            ConnectionString = settings.ConnectionString,
             ProvisionQuartzSchema = true,
             ConfigureDataSource = (_, builder) =>
             {
@@ -71,8 +73,10 @@ public sealed partial class QuartzWakeTests
     [Test]
     public async Task WakeOptionsRefuseTwoDataSources()
     {
-        var options = new QuartzWakeOptions("both", "Host=127.0.0.1;Database=unused")
+        var options = new QuartzWakeOptions
         {
+            Service = "both",
+            ConnectionString = "Host=127.0.0.1;Database=unused",
             ConfigureDataSource = (_, _) => { },
             DataSourceFactory = _ => NpgsqlDataSource.Create("Host=127.0.0.1;Database=unused"),
         };

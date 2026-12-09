@@ -48,8 +48,12 @@ public static class DurableApprovalTimeoutHandler
 {
     /// <summary>Attempts the timeout within its owning PostgreSQL transaction.</summary>
     public static Task Handle(
-        DurableApprovalTimeout message, DurableCoordinator coordinator, IMessageContext context, CancellationToken cancellationToken) =>
-        coordinator.ExpireApprovalAsync(message, context.Envelope, cancellationToken);
+        DurableApprovalTimeout message, DurableCoordinator coordinator, IMessageContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(coordinator);
+        return coordinator.ExpireApprovalAsync(message, context.Envelope, cancellationToken);
+    }
 }
 
 public sealed partial class DurableCoordinator

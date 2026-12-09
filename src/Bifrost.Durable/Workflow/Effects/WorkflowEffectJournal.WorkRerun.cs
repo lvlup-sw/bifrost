@@ -5,7 +5,7 @@ namespace Bifrost.Durable.Workflow.Effects;
 public sealed partial class WorkflowEffectJournal
 {
     internal async Task<WorkflowEffectTransfer?> VerifyTransferAsync(WorkflowTransactionContext context, WorkflowVisitDocument parent,
-        ReviewedExternalEffect reviewed, WorkflowEffectIntent expected, CancellationToken ct)
+        ReviewedExternalEffect reviewed, WorkflowEffectIntent expected, CancellationToken cancellationToken)
     {
         var address = parent.EffectTransfer?.Original ?? parent.Visit.Intent.Address;
         var workId = parent.EffectTransfer?.OriginalWorkId ?? parent.Visit.WorkId;
@@ -19,8 +19,8 @@ public sealed partial class WorkflowEffectJournal
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND kind IN ($5, $6, $7)
             LIMIT 2 FOR UPDATE
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, External, Transactional, Publication);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct))
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
@@ -30,7 +30,7 @@ public sealed partial class WorkflowEffectJournal
         if (saved.Kind != External || effect.WorkId != workId || effect.Id != reviewed.CaseId || effect.Revision != reviewed.Revision ||
             effect.Intent != expected || effect.Observation is not WorkflowEffectObservation.ProvenNotApplied proof ||
             !this.Accepts(effect, proof) || effect.ReplayUntil is not { } until || until <= effect.CreatedAt + effect.Age ||
-            await reader.ReadAsync(ct))
+            await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
@@ -39,12 +39,12 @@ public sealed partial class WorkflowEffectJournal
     }
 
     internal static async Task<bool> HasVisitEffectCasesAsync(
-        WorkflowTransactionContext context, DispatchAddress address, CancellationToken ct, bool unclaimed = false)
+        WorkflowTransactionContext context, DispatchAddress address, CancellationToken cancellationToken, bool unclaimed = false)
     {
         if (unclaimed)
         {
             await using var installed = Command(context.Transaction, "SELECT to_regclass('bifrost_effects.review_case') IS NOT NULL");
-            if (await installed.ExecuteScalarAsync(ct) is false)
+            if (await installed.ExecuteScalarAsync(cancellationToken) is false)
             {
                 return false;
             }
@@ -54,6 +54,6 @@ public sealed partial class WorkflowEffectJournal
             SELECT EXISTS (SELECT 1 FROM bifrost_effects.review_case
                 WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND kind IN ($5, $6, $7))
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, External, Transactional, Publication);
-        return await command.ExecuteScalarAsync(ct) is true;
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 }
