@@ -14,7 +14,7 @@
   },
   "buildkite": {
     "organization": "lvlup-sw",
-    "pipeline_slug": "strategos-release",
+    "pipeline_slug": "bifrost-release",
     "step_keys": {
       "admission": "release-admission",
       "proof": "release-source-proof",
