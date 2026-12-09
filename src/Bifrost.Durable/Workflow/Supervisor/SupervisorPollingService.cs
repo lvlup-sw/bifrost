@@ -61,6 +61,7 @@ internal sealed partial class SupervisorPollingService(
     private readonly Dictionary<Guid, (SupervisedClaim Lease, string Pool)> claims = [];
     private Guid after;
 
+    // A fault must never end the supervisor: the host would stop, or keep running without supervision.
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(policy.Interval, clock);
@@ -80,7 +81,6 @@ internal sealed partial class SupervisorPollingService(
             }
             catch (Exception error) when (!stoppingToken.IsCancellationRequested)
             {
-                // A fault must never end the supervisor: the host would stop, or keep running without supervision.
                 LogTickFailure(logger, error);
             }
         }
@@ -89,6 +89,9 @@ internal sealed partial class SupervisorPollingService(
 
     // The allocator row remains eligible when its independent recovery scope is cleared.
     // A throttled contender yields its polling slot so a due launch can release the permit.
+    // Each claim advances on its own: a slow or failing claim holds one of the parallel slots and never delays the lease
+    // renewal of the others, because every launcher call is bounded below half the heartbeat lease. Results are applied
+    // after the loop, so the owned-claim table is only touched by the poll loop itself.
     private async Task TickAsync(CancellationToken cancellationToken)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -116,9 +119,6 @@ internal sealed partial class SupervisorPollingService(
             }
         }
 
-        // Each claim advances on its own: a slow or failing claim holds one of the parallel slots and never delays the lease
-        // renewal of the others, because every launcher call is bounded below half the heartbeat lease. Results are applied
-        // after the loop, so the owned-claim table is only touched by the poll loop itself.
         var results = new System.Collections.Concurrent.ConcurrentQueue<(SupervisedClaim Previous, string Pool, bool Release, SupervisedClaim? Next)>();
         await Parallel.ForEachAsync(owned, new ParallelOptions { MaxDegreeOfParallelism = AdvanceBatchSize, CancellationToken = cancellationToken },
             async (item, _) =>

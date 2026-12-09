@@ -718,6 +718,9 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
     /// claim until the retry. The next launch does not count it as an attempt. A retry at or past the external deadline instead
     /// closes the launch Failed with reason DeferredPastDeadline.
     /// </summary>
+    /// <remarks>
+    /// The dependency lock comes before the budget lock, the order a serialized renewal takes them in.
+    /// </remarks>
     internal Task<WorkflowSupervisorLaunch?> DeferAsync(
         SupervisedClaim claim, Guid launchId, DateTimeOffset retryAt, string? reason, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
@@ -731,7 +734,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return null;
             }
 
-            // The dependency lock comes before the budget lock, the order a serialized renewal takes them in.
             if (launch is { DependencyKey: { } dependency, DependencyHeld: true })
             {
                 await DurableDependencyAdministration.LockAsync(context.Transaction, dependency, cancellationToken);

@@ -163,6 +163,8 @@ public sealed partial class DurableCoordinator(
     }
 
     // All writers acquire the allocator's generation lock before loading mutable documents.
+    // A repeat with the same identity, state and inputs is a duplicate whoever sends it: the first start's actor and
+    // work class stay on the run, and a different actor is recorded in the run history.
     private async Task<DispatchIntent?> StartCoreAsync(
         WorkflowTransactionContext context, Guid id, WorkflowRunIdentity requested, JsonElement initialState,
         WorkflowActivationInputs inputs, string? ingressActor, CancellationToken cancellationToken, WorkflowProducerOrigin? origin = null,
@@ -173,8 +175,6 @@ public sealed partial class DurableCoordinator(
         var existing = await context.Documents.LoadAsync<WorkflowRunDocument>(id, cancellationToken);
         if (existing is not null)
         {
-            // A repeat with the same identity, state and inputs is a duplicate whoever sends it: the first start's actor and
-            // work class stay on the run, and a different actor is recorded in the run history.
             if (existing.Run with { ActivationId = requested.ActivationId } != requested ||
                 (requested.ActivationId is not null && existing.Run.ActivationId != requested.ActivationId) ||
                 existing.InitialState != initialState.GetRawText() || existing.Inputs != inputs)
