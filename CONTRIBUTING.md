@@ -128,6 +128,10 @@ We use TUnit with Microsoft.Testing.Platform.
 dotnet test --solution bifrost.slnx
 ```
 
+To run the Buildkite PR steps the way the PR build does, each in its CI image on a local
+merge with `main`, use `scripts/ci/local.sh`. See
+[Running the PR checks locally](docs/operations/local-ci.md).
+
 ### Test Coverage
 
 - Minimum **80% code coverage** for new code

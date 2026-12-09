@@ -1,0 +1,181 @@
+"""Tests for scripts/ci/local_pipeline.py. Run: python3 -I scripts/ci/test_local_pipeline.py"""
+import copy
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import local_pipeline as lp  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def matches(pattern, path):
+    return bool(lp.glob_regex(pattern).match(path))
+
+
+class GlobTests(unittest.TestCase):
+    def test_star_stays_in_one_segment(self):
+        self.assertTrue(matches('scripts/ci/schema-*', 'scripts/ci/schema-diff.sh'))
+        self.assertFalse(matches('scripts/ci/schema-*', 'scripts/ci/schema/x.sh'))
+        self.assertTrue(matches('Directory.*', 'Directory.Build.props'))
+        self.assertFalse(matches('Directory.*', 'src/Directory.Build.props'))
+
+    def test_double_star_crosses_segments(self):
+        self.assertTrue(matches('src/**', 'src/Bifrost/Steps/Step.cs'))
+        self.assertFalse(matches('src/**', 'samples/src/x.cs'))
+        self.assertTrue(matches('**/*.cs', 'Program.cs'))
+        self.assertTrue(matches('**/*.cs', 'src/a/b/Program.cs'))
+        self.assertFalse(matches('**/*.cs', 'src/a/Program.csproj'))
+        self.assertTrue(matches('a/**/b', 'a/b'))
+        self.assertTrue(matches('a/**/b', 'a/x/y/b'))
+        self.assertTrue(matches('tests/bifrost-*/**', 'tests/bifrost-one/run.sh'))
+
+    def test_whole_path_only(self):
+        self.assertFalse(matches('global.json', 'docs/global.json'))
+        self.assertFalse(matches('src/*/*.csproj', 'src/A/B/c.csproj'))
+        self.assertTrue(matches('src/*/*.csproj', 'src/A/A.csproj'))
+
+    def test_question_sets_braces_escapes(self):
+        self.assertTrue(matches('a?c', 'abc'))
+        self.assertFalse(matches('a?c', 'a/c'))
+        self.assertTrue(matches('[c-g]', '-'))
+        self.assertFalse(matches('[c-g]', 'd'))
+        self.assertTrue(matches('[^ab]x', 'cx'))
+        self.assertFalse(matches('[^ab]x', 'ax'))
+        self.assertTrue(matches('go.{mod,sum}', 'go.sum'))
+        self.assertTrue(matches('{,src/}x', 'x'))
+        self.assertTrue(matches('{a\\,b,c}', 'a,b'))
+        self.assertTrue(matches('\\*', '*'))
+        self.assertFalse(matches('\\*', 'x'))
+
+    def test_include_exclude(self):
+        rule = {'include': 'src/**', 'exclude': ['src/**/*.md']}
+        self.assertTrue(lp.changed_matches(rule, ['src/a.cs']))
+        self.assertFalse(lp.changed_matches(rule, ['src/README.md']))
+        with self.assertRaises(ValueError):
+            lp.changed_matches({'exclude': 'x'}, ['x'])
+
+
+HAS_YAML = importlib.util.find_spec('yaml') is not None
+
+
+class ParseAndPlanTests(unittest.TestCase):
+    PIPELINE = """
+image: ghcr.io/lvlup-sw/ci-worker-validation:stable
+steps:
+  - label: "Test"
+    key: test
+    command: scripts/ci/test.sh
+    agents: { queue: pr-large }
+    timeout_in_minutes: 45
+    artifact_paths:
+      - "ci-out/coverage/*.xml"
+    if_changed: ["src/**"]
+  - label: "Docs"
+    key: docs
+    commands:
+      - npm ci
+      - npm run build
+    agents: ["queue=pr-small"]
+    env: { NODE_ENV: production }
+    if_changed: "docs/**"
+  - group: "Release"
+    key: release
+    if_changed: ["eng/release/**"]
+    steps:
+      - key: release-dry-run
+        command: scripts/ci/release-dry-run.sh
+        image: ghcr.io/lvlup-sw/ci-worker-validation:stable@sha256:aaaa
+        agents: { queue: pr-large }
+  - wait
+  - key: quality
+    command: scripts/ci/quality.sh
+    soft_fail: true
+"""
+    # The same pipeline as YAML would load it, so the tests run without PyYAML (the CI image has none).
+    DOCUMENT = {
+        'image': 'ghcr.io/lvlup-sw/ci-worker-validation:stable',
+        'steps': [
+            {'label': 'Test', 'key': 'test', 'command': 'scripts/ci/test.sh', 'agents': {'queue': 'pr-large'},
+             'timeout_in_minutes': 45, 'artifact_paths': ['ci-out/coverage/*.xml'], 'if_changed': ['src/**']},
+            {'label': 'Docs', 'key': 'docs', 'commands': ['npm ci', 'npm run build'], 'agents': ['queue=pr-small'],
+             'env': {'NODE_ENV': 'production'}, 'if_changed': 'docs/**'},
+            {'group': 'Release', 'key': 'release', 'if_changed': ['eng/release/**'], 'steps': [
+                {'key': 'release-dry-run', 'command': 'scripts/ci/release-dry-run.sh',
+                 'image': 'ghcr.io/lvlup-sw/ci-worker-validation:stable@sha256:aaaa', 'agents': {'queue': 'pr-large'}}]},
+            'wait',
+            {'key': 'quality', 'command': 'scripts/ci/quality.sh', 'soft_fail': True},
+        ],
+    }
+
+    def applied(self, changed):
+        document = copy.deepcopy(self.DOCUMENT)
+        lp.apply_if_changed(document['steps'], changed)
+        return document
+
+    @unittest.skipUnless(HAS_YAML, 'PyYAML is not installed')
+    def test_yaml_parse_matches_the_document(self):
+        self.assertEqual(lp.parse(self.PIPELINE, ['src/a.cs']), self.applied(['src/a.cs']))
+
+    def test_parse_marks_unmatched_steps_like_the_agent(self):
+        doc = self.applied(['src/Bifrost/A.cs'])
+        test, docs, group = doc['steps'][0], doc['steps'][1], doc['steps'][2]
+        self.assertNotIn('skip', test)
+        self.assertEqual(docs['skip'], lp.SKIP_REASON)
+        self.assertEqual(group['skip'], lp.SKIP_REASON)
+        self.assertEqual(test['if_changed'], ['src/**'])
+
+    def test_plan_flattens_and_carries_fields(self):
+        steps = lp.plan(self.applied(['src/Bifrost/A.cs']))
+        self.assertEqual([s['key'] for s in steps], ['test', 'docs', 'release-dry-run', 'quality'])
+        test, docs, release, quality = steps
+        self.assertEqual((test['queue'], test['timeout'], test['skip']), ('pr-large', 45, ''))
+        self.assertEqual(test['artifact_paths'], ['ci-out/coverage/*.xml'])
+        self.assertEqual(docs['commands'], ['npm ci', 'npm run build'])
+        self.assertEqual((docs['queue'], docs['env']), ('pr-small', {'NODE_ENV': 'production'}))
+        self.assertEqual(docs['skip'], lp.SKIP_REASON)
+        self.assertEqual(release['skip'], lp.SKIP_REASON, 'a skipped group skips its steps')
+        self.assertTrue(release['image'].endswith('@sha256:aaaa'), 'a step image wins, digest kept')
+        self.assertEqual(quality['image'], 'ghcr.io/lvlup-sw/ci-worker-validation:stable')
+        self.assertTrue(quality['soft_fail'])
+
+    def test_all_and_step_ignore_if_changed(self):
+        doc = self.applied([])
+        self.assertEqual([s['skip'] for s in lp.plan(copy.deepcopy(doc), run_all=True)], ['', '', '', ''])
+        only = lp.plan(doc, keys=['docs'])
+        self.assertEqual([(s['key'], s['skip']) for s in only], [('docs', '')])
+        with self.assertRaises(ValueError):
+            lp.plan(doc, keys=['nope'])
+
+    def test_plan_reads_agent_dry_run_json(self):
+        agent_json = {
+            'image': 'ghcr.io/lvlup-sw/ci-worker-validation:stable',
+            'steps': [
+                {'key': 'a', 'command': 'true', 'agents': {'queue': 'pr-small'},
+                 'if_changed': ['x/**'], 'skip': lp.SKIP_REASON},
+                'wait',
+                {'key': 'b', 'command': 'true', 'artifact_paths': 'one;two'},
+            ],
+        }
+        steps = lp.plan(json.loads(json.dumps(agent_json)))
+        self.assertEqual([(s['key'], s['skip']) for s in steps], [('a', lp.SKIP_REASON), ('b', '')])
+        self.assertEqual(steps[1]['artifact_paths'], ['one', 'two'])
+
+
+@unittest.skipUnless(HAS_YAML, 'PyYAML is not installed')
+class RepositoryPipelineTests(unittest.TestCase):
+    def test_every_step_resolves(self):
+        text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
+        steps = lp.plan(lp.parse(text, ['src/Bifrost/Bifrost.csproj']), run_all=True)
+        self.assertTrue(steps)
+        for step in steps:
+            self.assertTrue(step['key'], f'step {step["label"]} needs a key so local.sh --step can name it')
+            self.assertIn(step['queue'], ('pr-small', 'pr-large'), step['key'])
+            self.assertTrue(step['image'].startswith('ghcr.io/lvlup-sw/ci-'), step['key'])
+
+
+if __name__ == '__main__':
+    unittest.main()

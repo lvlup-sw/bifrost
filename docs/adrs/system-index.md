@@ -172,7 +172,7 @@ The ontology line never depends on the workflow line's runtime (U-2); the workfl
 
 ## CI and merge gates
 
-PR validation runs on Buildkite: [`.buildkite/pipeline.yml`](../../.buildkite/pipeline.yml), read from the tip of `main` by the `lvlup-sw/.github` policy and reported as the `buildkite/strategos-pr` check that the `default` ruleset requires. The org runs the mandatory secret scan and dependency review before these steps. Each step is path-filtered with `if_changed`, and the step logic lives in `scripts/ci/`. Pushes to `main` do not re-run validation.
+PR validation runs on Buildkite: [`.buildkite/pipeline.yml`](../../.buildkite/pipeline.yml), read from the tip of `main` by the `lvlup-sw/.github` policy and reported as the `buildkite/strategos-pr` check that the `default` ruleset requires. The org runs the mandatory secret scan and dependency review before these steps. Each step is path-filtered with `if_changed`, and the step logic lives in `scripts/ci/`. Pushes to `main` do not re-run validation. `scripts/ci/local.sh` runs the same steps locally from the same file ([Running the PR checks locally](../operations/local-ci.md)).
 
 | Gate | Buildkite step | What it proves |
 |------|----------------|----------------|
