@@ -45,7 +45,7 @@ public sealed record RecoveryReference
         ArgumentException.ThrowIfNullOrWhiteSpace(location);
         ArgumentException.ThrowIfNullOrWhiteSpace(version);
         ArgumentOutOfRangeException.ThrowIfNegative(size);
-        if (!Enum.IsDefined(kind))
+        if (kind == RecoveryReferenceKind.None || !Enum.IsDefined(kind))
         {
             throw new ArgumentOutOfRangeException(nameof(kind));
         }
