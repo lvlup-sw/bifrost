@@ -94,6 +94,9 @@ public sealed class PostgresScheduleBindings
     /// <summary>The exact dispatcher graph supplying the projected job definitions.</summary>
     public string GraphDigest { get; }
 
+    /// <summary>The routes the schedule delivery validated and admits through.</summary>
+    internal DurableDispatchRoutes Routes => this.routes;
+
     /// <summary>Delivers one protected occurrence using the registered input and fairness projections.</summary>
     public async Task<AdmissionResult?> DeliverAsync(PostgresWorkflowScheduleJournal journal, ScheduleDeliveryClaim claim,
         DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken = default)

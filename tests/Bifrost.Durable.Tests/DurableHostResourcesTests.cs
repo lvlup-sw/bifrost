@@ -40,6 +40,17 @@ public sealed class DurableHostResourcesTests
     }
 
     [Test]
+    public async Task ScheduleDeliveryRoutesCoverTheirResourcesWithoutGlobalRoutes()
+    {
+        var service = Compile();
+        var report = await CheckAsync(service,
+            [Route(service, "report"), Route(service, "export") with { DependencyQuota = new(2, 2, 1m) }], schedules: true,
+            globalRoutes: false);
+
+        await Assert.That(report.ConfigurationErrors.Where(error => error.Code == "BF205")).IsEmpty();
+    }
+
+    [Test]
     public async Task OtherRolesAndModesKeepTheirOwnRegistration()
     {
         var service = Compile();
@@ -55,11 +66,15 @@ public sealed class DurableHostResourcesTests
         await Assert.That(source.GetConfiguredResources(local with { Role = ServiceRole.Coordinator })).IsNull();
     }
 
-    private static async Task<HostPreflightReport> CheckAsync(CompiledService service, DurableJobRoute[] routes, bool schedules)
+    private static async Task<HostPreflightReport> CheckAsync(CompiledService service, DurableJobRoute[] routes, bool schedules,
+        bool globalRoutes = true)
     {
-        var collection = new ServiceCollection()
-            .AddSingleton(new DurableDispatchRoutes([service.Dispatcher], routes))
-            .AddSingleton<IHostResourceSource, DurableHostResources>();
+        var collection = new ServiceCollection().AddSingleton<IHostResourceSource, DurableHostResources>();
+        if (globalRoutes)
+        {
+            collection.AddSingleton(new DurableDispatchRoutes([service.Dispatcher], routes));
+        }
+
         if (schedules)
         {
             collection.AddSingleton<IReadOnlyDictionary<string, PostgresScheduleBindings>>(
