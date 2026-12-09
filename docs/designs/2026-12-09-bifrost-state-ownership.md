@@ -18,6 +18,8 @@ The reasons, in order of weight:
 4. **It costs the one feature Restate cannot match.** Admitting a workflow in the application's own transaction (`IPostgresRemoteJobAdmission.SubmitAsync`) gives exactly-once handoff from business data to workflow with no outbox. An integrated store breaks that and makes every caller write an idempotency key and a retry loop.
 5. **It is an amendment to U-1, not an extension of it.** U-1 says durable execution runs only through `Bifrost.Durable` on PostgreSQL, Marten and the Wolverine outbox. An integrated store is either a replacement runtime (a 5.0 break with a data migration for every persisted run) or a parallel runtime (which U-1 forbids).
 
+[Appendix A](#appendix-a-restate-in-depth) reviews Restate's capabilities, friction, operations and release history from primary sources, and it supports this recommendation.
+
 The integrated store is the right answer for a different product: a multi-tenant managed cloud at high volume, multi-region active-active, or fine-grained durable actions above roughly 50,000 actions a second. None of those is a current goal.
 
 ## Part 1: Refinements to the Bifrost Server design (#397)
@@ -237,3 +239,92 @@ If one fires, start with F1 (single node) behind the same handler protocol and C
 - Should F1 (an embedded single-node store) exist anyway, for edge and tests, without PostgreSQL? It would need a U-1 amendment for a narrow, non-production mode. The current answer is no: `LocalWorkflowRunner` already covers tests.
 - Does the managed cloud (option E) change the recommendation? Only if it is funded. It is listed as tripwire 3.
 - The 14k replay research doc that #397 cites is not on `main` (R3).
+
+## Appendix A: Restate in depth
+
+This appendix reviews Restate's capabilities, gaps and friction from primary sources: the Restate docs, the server changelog and release posts, and the few public adopter reports. It covers release 1.8.1 (hotfix 3, 2026-11-20). Each category ends with what it means for the Bifrost decision. GitHub's issue search does not allow automated reads, so issue evidence comes from the changelog, which names the fixes.
+
+### A1. What Restate does well
+
+- **One programming model for many shapes.** Services, Virtual Objects (keyed, single-writer state), Workflows, durable timers, awakeables and durable promises, all journaled per action through `ctx.run` ([request lifecycle](https://docs.restate.dev/guides/request-lifecycle)).
+- **Low latency per action.** Restate reports a 3 ms low-load median per step and 16 ms p50 for a one-step workflow at 23,131 requests/s on a 3-node replicated cluster ([1.2](https://restate.dev/blog/announcing-restate-1.2), [anatomy](https://restate.dev/blog/the-anatomy-of-a-durable-execution-stack-from-first-principles/)).
+- **Strong invocation control.** Since 1.6 an operator can pause, resume on a new deployment, and restart an invocation from a chosen journal entry while keeping earlier steps, for example a human approval ([1.6](https://restate.dev/blog/announcing-restate-1-6)). Transient errors stay in the journal with stack traces.
+- **Agent integrations.** Vercel AI SDK, OpenAI Agents SDK, Google ADK, Pydantic AI and LangChain wrap model and tool calls in `ctx.run` ([AI docs](https://docs.restate.dev/ai/index)).
+- **Flow control is new but real.** 1.7 added virtual queues with hierarchical concurrency limits per scope (org, team, user), changeable at runtime ([1.7](https://restate.dev/blog/announcing-restate-1-7)). 1.8 turned them on by default.
+- **Immutable deployments.** In-flight invocations stay pinned to the deployment they started on, and FaaS versions and the Kubernetes operator automate the registration ([versioning](https://docs.restate.dev/services/versioning)).
+
+**For Bifrost:** the invocation controls and the deployment pinning are worth copying into the Bifrost Server design. Bifrost already has the fenced, pinned substrate (generation fencing, pinned activations). It lacks the operator verbs: pause, resume on another deployment, and restart from a step. Add them to the #396 operator API. They need no change to state ownership.
+
+### A2. Programming-model friction: replay and versioning
+
+- **Determinism is the user's job.** A resumed handler re-runs from the top and skips journaled actions. Code that reorders, adds or removes SDK calls, or branches on time, randomness or an unjournaled HTTP call, fails with journal mismatch `RT0016` ([versioning](https://docs.restate.dev/services/versioning), [errors](https://docs.restate.dev/references/errors.md)). A consultancy's field notes add that a changed control flow can also diverge without an error, and recommend a pre-deploy journal-compatibility check ([Perun](https://perun.au/insights/restate-production/)).
+- **Old code must keep running.** Old deployments must stay up until their invocations drain. The docs advise against handlers that run for days or months. Restate's own post calls week-long handlers "still a hard problem" and accepts that old Lambda versions may need security patches ([immutability post](https://restate.dev/blog/solving-durable-executions-immutability-problem)). An in-place bug fix is not possible on FaaS or the operator. The fix is pause, register and resume, and the fix must still match the journal.
+- **Request/response mode replays on every resume.** On Lambda and HTTP/1.1, each wait (a call, sleep or `ctx.run`) ends the execution, and the next resume replays the journal to that point ([request lifecycle](https://docs.restate.dev/guides/request-lifecycle)). `inactivity_timeout` is ignored there (`RT0021`).
+- **Silent defaults.** Idempotency and journal retention default to 24 hours, and retries default to 70 attempts and then pause ([service configuration](https://docs.restate.dev/services/configuration)). A coarse idempotency key returns the first caller's result to the second caller without an error. A coarse Virtual Object key serializes unrelated work, which low-concurrency load tests miss ([Perun](https://perun.au/insights/restate-production/)).
+
+**For Bifrost:** this is the strongest argument for Bifrost's model, independent of who owns state. A Bifrost step receives state and returns state (U-7). There is no replay, so there is no determinism contract for authors and no `RT0016` class of failure. A new graph version is checked by `ServiceCompiler` and AGWF at compile or registration time, not at resume time. Keep this property in the server design. Concretely, R2 option B1 must not turn into in-handler journaling, and R5 memoization must stay keyed by attempt, not by call sequence.
+
+### A3. Operations: provisioning choices that cannot be undone
+
+From [clusters](https://docs.restate.dev/server/clusters), [snapshots](https://docs.restate.dev/server/snapshots), [Kubernetes](https://docs.restate.dev/server/deploy/kubernetes) and [memory](https://docs.restate.dev/server/memory):
+
+- **Fixed at provisioning:** the partition count (default 24; "partitions, not nodes, are the unit of parallelism", and changing it means a new cluster and a migration), cluster-wide features, and node names. Only one node may auto-provision, or the cluster can split into clusters that cannot merge.
+- **Quorum arithmetic.** Replication N needs at least 2N−1 nodes to tolerate N−1 failures. Metadata needs 2n+1 metadata-server nodes. Location-aware replication needs node locations that must not change after registration.
+- **Three external dependencies for a production cluster.** Persistent volumes, an object store for snapshots (required for multi-node; `file://` and shared filesystems are refused), and, when metadata goes to an object store, real Amazon S3 only. MinIO's consistency "can corrupt metadata".
+- **Trimming has a data-loss mode.** Without a snapshot repository the default durability mode is `replica-set-only`, where trimmed data cannot be recovered if a node must bootstrap. A node behind the trim point with no bridging snapshot crash-loops on `TrimGapEncountered`.
+- **No autoscaling.** HPA and similar autoscalers are "not designed for Restate clusters". Log nodesets do not rebalance onto new nodes until segments are reconfigured, by hand in small batches. Shrinking a cluster is a manual, multi-step procedure that ends with a forced snapshot and log trim.
+- **Tuning.** RocksDB, query engine, record cache and invoker memory budgets need sizing per container. With replication 2 or more the docs recommend turning off log-server WAL fsync, so durability rests on replication alone.
+
+**For Bifrost:** this is the operations cost the integrated store would transfer to Bifrost's customers. Every item has a PostgreSQL counterpart that the customer's provider already handles, or that does not exist: PostgreSQL has no partition count fixed at creation, no trim mode and no nodeset. It confirms recommendation reason 3. If Bifrost ever builds F2, these are the design traps to avoid: online resharding from day one, no irreversible provisioning flags, and snapshots required rather than defaulted off.
+
+### A4. Release churn and correctness fixes
+
+The changelog shows 16 server releases between 2026-08-07 (1.7.3) and 2026-11-20 (1.8.1-hotfix.3) ([changelog](https://docs.restate.dev/changelog/)). Among the operator-facing items:
+
+- One-way storage migrations that make each partition unavailable while they run (virtual queues in 1.7.3 and 1.8.0), with queued state mutations not migrated in 1.7.3.
+- Rollback barriers: after the 1.6 snapshot-pointer upgrade, after the 1.7.8 retention option, after the 1.7.10 cleanup, and after signal recording in 1.8.1.
+- Correctness fixes: followers that could skip Virtual Object state changes after a leader change (1.7.13; replicated clusters "may need to resubmit state"), invocations that could stay pending until a scheduler restart (1.7.7), a virtual-queue race that could miss entries (1.7.4), RocksDB iterator errors that looked like missing data (1.7.9), and a worker crash when trimming logs with more than 2^32 records (1.8.1).
+- Protocol deprecation: service protocol v3 and older fail with `RT0020` from 1.8.0, so old handler deployments must be rebuilt on a newer SDK before the upgrade.
+
+**For Bifrost:** this is what owning a storage engine looks like after several years of focused work by a strong team. The work is honest and fast-moving, and every item is a class of bug that a Bifrost-owned log would also have to find, fix and ship migrations for. On PostgreSQL, Bifrost's equivalent surface is its own allocator schema migrations (migration 23 is the latest), on a storage engine that someone else hardens. The protocol-deprecation item also applies to the Bifrost Server: version the handler protocol in Contracts from its first release, and keep old protocol versions served for as long as pinned work can exist.
+
+### A5. Recovery and disaster recovery
+
+- Backups are supported only for single-node deployments. A multi-node backup "may need manual repair", automated cluster restore tooling is "not yet available", and some data loss is expected between the snapshot and the last accepted write ([data backup](https://docs.restate.dev/operate/data-backup)).
+- If every node that hosted a partition is lost, its state "can't be fully recovered", and the guidance is to contact the vendor ([clusters](https://docs.restate.dev/server/clusters)).
+- A node started with an ID already in use puts a log server into a `data-loss` state. The fix is a `--force` override that the docs call dangerous ([troubleshooting](https://65690a46.documentation-beg.pages.dev/operate/troubleshooting)). Restate cannot stop two instances of one node from running during a restore, which risks split brain.
+
+**For Bifrost:** point-in-time recovery is the single largest operational asset PostgreSQL gives Bifrost, and the one an integrated store is furthest from matching. Add PITR to the failure-semantics table as a stated guarantee of server mode, with a runbook: restore the database, then let lease expiry and generation fencing re-drive in-flight steps.
+
+### A6. Gaps against what Bifrost already ships
+
+| Capability | Restate 1.8 | Bifrost 4.1 |
+| --- | --- | --- |
+| Recurring schedules | None built in. On the roadmap ([OSS roadmap](https://docs.restate.dev/roadmap/oss)). | `Bifrost.Quartz` schedules with journaled occurrences and capacity limits |
+| Admission backpressure | Capacity and backlog limits planned | Run, queue or refuse at admission, with a receipt |
+| Priorities and rate limits | Planned | Priorities, pool, tenant and key limits, dependency quotas |
+| Workflow start atomic with business data | Not possible | `IPostgresRemoteJobAdmission.SubmitAsync` in the app's transaction |
+| Validation before run | At registration (interface) and at resume (`RT0016`) | Compile time (AGWF, AONT) and registration time (`ServiceCompiler`) |
+| .NET SDK | Community only: `Restate.Sdk` 0.5.0, pre-release, "not an official Restate SDK" ([NuGet](https://www.nuget.org/packages/Restate.Sdk)) | First-party, the product's home language |
+| SQL over live state | Introspection SQL inside the server | Plain SQL in the customer's own database |
+| Server license | BSL 1.1, with self-hosting allowed | BSL. The self-hosting grant is still to be drafted (#396 §4). |
+
+**For Bifrost:** the table is the Bifrost Server's positioning. Restate is ahead on per-action latency, invocation control and polyglot SDK maturity. Bifrost is ahead on scheduling, admission and fairness policy, transactional admission, compile-time checks and .NET. None of Bifrost's advantages depends on owning a log, and two depend on not owning one (transactional admission, SQL in the customer's database).
+
+### A7. Maturity and adopter evidence
+
+- Public production reports are thin. A personal-infrastructure ADR adopted Restate 1.6.2 as a single-node StatefulSet with a 10 GiB volume to replace self-hosted Inngest. It cites "low operational surface", and also "smaller community", dual-runtime complexity during migration, and a stall watchdog it had to write ([ADR-0207](https://joelclaw.com/adrs/adr-0207)). A consultancy's field notes list five failure patterns but give no versions or incident data ([Perun](https://perun.au/insights/restate-production/)).
+- Third-party comparisons repeat Restate's latency and "single binary" story but are unsourced. One states the server is Apache 2.0, which is wrong: the server is BSL 1.1 ([Kanopy](https://kanopylabs.com/blog/restate-vs-temporal-vs-dbos-durable-execution)). Do not cite them as evidence.
+- The single-binary story is true for one node. The replicated cluster in A3 is not a single-binary operation.
+
+**For Bifrost:** Restate's simple-operations reputation comes from single-node use. Compare like with like in Bifrost's own material. Single-node Restate compares with embedded Bifrost on one PostgreSQL. Replicated Restate compares with the Bifrost Server on a managed PostgreSQL with a synchronous standby.
+
+### Summary of the appendix
+
+The research strengthens the recommendation. Three findings carry the most weight:
+
+1. **Restate's hardest problems come from owning the log** (A3 to A5): provisioning choices that cannot be undone, release churn, and cluster disaster recovery that is still manual.
+2. **Its most-cited user friction comes from replay** (A2), not from state ownership, and Bifrost's step model avoids it.
+3. **Bifrost's differentiators are independent of the log** (A6), and two of them require PostgreSQL.
+
+Add three items to the #396 scope from this appendix: operator verbs for pause, resume on another deployment, and restart from a step (A1); a versioned handler protocol with a published support window (A4); and a PITR runbook for server mode (A5).
