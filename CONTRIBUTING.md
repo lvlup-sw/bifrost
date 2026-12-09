@@ -70,7 +70,9 @@ When you add, change or remove a public member:
    them to the `net11.0` baseline as well, adding any member that exists only under
    `NET11_0_OR_GREATER`.
 2. Add a CHANGELOG entry. A removed or changed member is a clean break: replace the
-   shape, do not keep the old one behind `[Obsolete]`.
+   shape, do not keep the old one behind `[Obsolete]`. A change that another product
+   consumes (exarchos's `bifrost-api-mirror` reads the core baseline) goes under
+   `### Cross-product breaking changes`.
 3. Keep generated code out of the surface. Source-generated types such as
    `JsonSerializerContext` are `internal`; another assembly that needs one gets
    `InternalsVisibleTo`.
