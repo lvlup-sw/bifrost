@@ -22,6 +22,19 @@ The integrated store is the right answer for a different product: a multi-tenant
 
 ## Part 1: Refinements to the Bifrost Server design (#397)
 
+### The delta from the README diagram
+
+This is the README's [How it works](../../README.md#how-it-works) diagram, redrawn for the recommended design. Each changed part is marked. The four stages and the pool policy stay the same. The handler moves out of process, a step executor and deployment registration are new, and PostgreSQL is still the only durable store.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/bifrost-server-delta-dark.svg">
+  <img src="../images/bifrost-server-delta.svg" alt="The README job diagram redrawn for Bifrost Server. Unchanged: the four stages, schedules, admission, the dispatch policy, reviewer sign-off and the accepted-jobs store. New: a stateless server lane, a step executor that sends one HTTP/2 request per step attempt, a handlers lane, deployment registration and a deployments-and-graphs store in PostgreSQL. Moved: your handler, now out of process, which runs the step and its bindings. Changed: the on-demand call goes through Bifrost.Client or HTTP, the durable workflow runs registered graphs, and large state is stored by digest. Optionally the app still admits work in its own PostgreSQL transaction." width="960">
+</picture>
+
+- **New.** The step executor (R2, R4), deployment registration, and the store for deployments and registered graphs.
+- **Moved.** Your handler runs in its own service and returns the new state plus its routing (R2).
+- **Changed.** The durable workflow runs graphs registered at runtime (R1). Run state above a size limit is stored by digest (R4). Callers reach the server through `Bifrost.Client` or HTTP, or they still admit work in their own PostgreSQL transaction when they share the database.
+
 Reading #397 against `main` turned up five points the design should absorb before the #396 spike starts. Two of them change its scope.
 
 ### R1. Runtime registration is smaller than #397 assumes
