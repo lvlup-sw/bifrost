@@ -932,6 +932,57 @@ public sealed class DurableFusionOptimizationTests
         await Assert.That(Stopwatch.GetElapsedTime(wakeStart)).IsLessThan(TimeSpan.FromSeconds(Math.Min(2 * TestTiming.Scale, 5)));
     }
 
+    /// <summary>
+    /// Verifies that <see cref="PostgresWakeNotifier"/> never returns a connection with a live <c>LISTEN</c>
+    /// subscription to a <c>NoResetOnClose = true</c> pool after its listener scope stops.
+    /// </summary>
+    /// <returns>The asynchronous test.</returns>
+    [Test]
+    [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+    public async Task PostgresWakeNotifierNeverReturnsLiveListenConnectionToNoResetPool()
+    {
+        string baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
+        var csBuilder = new NpgsqlConnectionStringBuilder(baseConn)
+        {
+            NoResetOnClose = true,
+            Pooling = true,
+            MinPoolSize = 0,
+            MaxPoolSize = 3,
+        };
+        await using var dataSource = NpgsqlDataSource.Create(csBuilder.ConnectionString);
+        await using var notifier = new PostgresWakeNotifier(dataSource, reconnectDelay: TimeSpan.FromMilliseconds(25));
+
+        await using (var scope = notifier.AcquireScope())
+        {
+            await notifier.WaitForWakeAsync("listen-pool-check", notifier.ReadEpoch("listen-pool-check"), TimeSpan.FromMilliseconds(5));
+            using var waitListening = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (!notifier.IsListening)
+            {
+                await Task.Delay(15, waitListening.Token);
+            }
+        }
+
+        var checkedOut = new List<NpgsqlConnection>(3);
+        try
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                var conn = await dataSource.OpenConnectionAsync();
+                checkedOut.Add(conn);
+                await using var check = new NpgsqlCommand("SELECT count(*) FROM pg_listening_channels()", conn);
+                long listeningCount = Convert.ToInt64(await check.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
+                await Assert.That(listeningCount).IsEqualTo(0L);
+            }
+        }
+        finally
+        {
+            foreach (var conn in checkedOut)
+            {
+                await conn.DisposeAsync();
+            }
+        }
+    }
+
     private static CompiledService CompileTwoStepService()
     {
         var service = Service.Create("fusion-test-svc");

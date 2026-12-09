@@ -14,9 +14,11 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
     public const string ChannelName = "bifrost_pool_wake";
 
     private const string ListenSql = "LISTEN bifrost_pool_wake";
+    private const string UnlistenSql = "UNLISTEN *";
     private const string NotifySql = "SELECT pg_notify('bifrost_pool_wake', $1)";
 
     private static readonly ConditionalWeakTable<NpgsqlDataSource, PostgresWakeNotifier> SharedInstances = new();
+    private static readonly ConditionalWeakTable<NpgsqlDataSource, NpgsqlDataSource> DedicatedListenerSources = new();
 
     private readonly NpgsqlDataSource dataSource;
     private readonly TimeSpan reconnectDelay;
@@ -78,6 +80,13 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             SharedInstances.AddOrUpdate(dataSource, created);
             return created;
         }
+    }
+
+    internal static void BindDedicatedListenerDataSource(NpgsqlDataSource primary, NpgsqlDataSource dedicatedListener)
+    {
+        ArgumentNullException.ThrowIfNull(primary);
+        ArgumentNullException.ThrowIfNull(dedicatedListener);
+        DedicatedListenerSources.AddOrUpdate(primary, dedicatedListener);
     }
 
     private bool IsDisposed
@@ -427,13 +436,16 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             return;
         }
 
+        bool hasDedicatedSource = DedicatedListenerSources.TryGetValue(this.dataSource, out var dedicatedSource);
+        var listenerSource = hasDedicatedSource && dedicatedSource is not null ? dedicatedSource : this.dataSource;
+
         while (!listenerCt.IsCancellationRequested)
         {
             try
             {
                 using var openTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(listenerCt);
                 openTimeoutCts.CancelAfter(TimeSpan.FromSeconds(2));
-                await using var connection = await this.dataSource.OpenConnectionAsync(openTimeoutCts.Token);
+                await using var connection = await listenerSource.OpenConnectionAsync(openTimeoutCts.Token);
                 connection.Notification += this.OnNotification;
                 try
                 {
@@ -453,6 +465,10 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
                 {
                     this.listening = false;
                     connection.Notification -= this.OnNotification;
+                    if (!hasDedicatedSource)
+                    {
+                        await RetirePooledListenerConnectionAsync(connection);
+                    }
                 }
             }
             catch (OperationCanceledException) when (listenerCt.IsCancellationRequested)
@@ -470,6 +486,33 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
                 {
                     break;
                 }
+            }
+        }
+    }
+
+    private static async Task RetirePooledListenerConnectionAsync(NpgsqlConnection connection)
+    {
+        if ((connection.FullState & ConnectionState.Open) == 0 || connection.FullState.HasFlag(ConnectionState.Broken))
+        {
+            return;
+        }
+
+        using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            await using var unlisten = new NpgsqlCommand(UnlistenSql, connection);
+            await unlisten.ExecuteNonQueryAsync(cleanupCts.Token);
+        }
+        catch
+        {
+            using var breakCts = new CancellationTokenSource();
+            breakCts.CancelAfter(TimeSpan.FromMilliseconds(1));
+            try
+            {
+                await connection.WaitAsync(breakCts.Token);
+            }
+            catch
+            {
             }
         }
     }
