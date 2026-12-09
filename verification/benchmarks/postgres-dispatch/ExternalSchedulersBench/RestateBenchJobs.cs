@@ -94,6 +94,21 @@ public sealed class DispatchBenchService
         return Task.CompletedTask;
     }
 
+    /// <summary>The workflow workload: three journaled <c>ctx.Run</c> steps, then one completion.</summary>
+    [Handler]
+    public async Task<int> Steps3(Context ctx, int jobId)
+    {
+        int total = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            int step = i;
+            total += await ctx.Run(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"step{step}"), () => jobId + step);
+        }
+
+        RestateGates.RecordCompletion();
+        return total;
+    }
+
     [Handler]
     public Task Hold(Context ctx, int slot)
     {

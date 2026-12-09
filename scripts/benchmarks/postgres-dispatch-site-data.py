@@ -83,6 +83,8 @@ def main() -> None:
     for row in rows:
         if row["jobs"] not in DEPTHS:
             continue
+        if "workflow" in row["arm"]:
+            continue  # Workflow arms count three-step runs, not jobs; the comparison page reports them separately.
         aid = arm_id(row)
         family = row["family"]
         arm = arms.get(aid)
