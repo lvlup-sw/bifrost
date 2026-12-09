@@ -235,7 +235,6 @@ Bifrost.Ontology.MCP.HybridMeta.HybridMeta(bool Hybrid, string? FusionMethod = n
 Bifrost.Ontology.MCP.HybridMeta.SparseTopScore.get -> double?
 Bifrost.Ontology.MCP.HybridMeta.SparseTopScore.init -> void
 Bifrost.Ontology.MCP.IActionConfirmationVerifier
-Bifrost.Ontology.MCP.IActionConfirmationVerifier.IsConfirmedAsync(Bifrost.Ontology.Actions.ActionContext! context, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
 Bifrost.Ontology.MCP.Internal.ActionComparisonOperatorV1JsonConverter
 Bifrost.Ontology.MCP.Internal.ActionComparisonOperatorV1JsonConverter.ActionComparisonOperatorV1JsonConverter() -> void
 Bifrost.Ontology.MCP.Internal.ActionPredicateScalarKindV1JsonConverter
@@ -266,7 +265,6 @@ Bifrost.Ontology.MCP.OntologyAbstainedRecord.NearestRecordsCount.get -> int
 Bifrost.Ontology.MCP.OntologyAbstainedRecord.OntologyAbstainedRecord(int nearestRecordsCount) -> void
 Bifrost.Ontology.MCP.OntologyAbstainedRecord.Type.get -> string!
 Bifrost.Ontology.MCP.OntologyActionTool
-Bifrost.Ontology.MCP.OntologyActionTool.ExecuteAsync(Bifrost.Ontology.Actions.ActionPrincipal? principal, string! objectType, string! action, object! request, string? domain = null, string? objectId = null, string? filter = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.MCP.ActionToolResult!>!
 Bifrost.Ontology.MCP.OntologyActionTool.OntologyActionTool(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Actions.IActionDispatcher! actionDispatcher, Bifrost.Ontology.ObjectSets.IObjectSetProvider! objectSetProvider) -> void
 Bifrost.Ontology.MCP.OntologyActionTool.OntologyActionTool(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Actions.IActionDispatcher! actionDispatcher, Bifrost.Ontology.ObjectSets.IObjectSetProvider! objectSetProvider, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.MCP.OntologyActionTool!>! logger) -> void
 Bifrost.Ontology.MCP.OntologyActionTool.OntologyActionTool(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Actions.IActionDispatcher! actionDispatcher, Bifrost.Ontology.ObjectSets.IObjectSetProvider! objectSetProvider, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.MCP.OntologyActionTool!>! logger, Bifrost.Ontology.MCP.IActionConfirmationVerifier? confirmationVerifier) -> void
@@ -280,9 +278,6 @@ Bifrost.Ontology.MCP.OntologyExploreTool.Explore(string! scope, string? domain =
 Bifrost.Ontology.MCP.OntologyExploreTool.OntologyExploreTool(Bifrost.Ontology.OntologyGraph! graph) -> void
 Bifrost.Ontology.MCP.OntologyQueryTool
 Bifrost.Ontology.MCP.OntologyQueryTool.OntologyQueryTool(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.ObjectSets.IObjectSetProvider! objectSetProvider, Bifrost.Ontology.Events.IEventStreamProvider! eventStreamProvider, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.MCP.OntologyQueryTool!>! logger, Bifrost.Ontology.Retrieval.IKeywordSearchProvider? keywordProvider = null) -> void
-Bifrost.Ontology.MCP.OntologyQueryTool.QueryAsync(string! objectType, string? domain = null, string? filter = null, string? traverseLink = null, string? interfaceName = null, string? include = null, string? semanticQuery = null, int topK = 5, double minRelevance = 0.7, string? distanceMetric = null, Bifrost.Ontology.Retrieval.HybridQueryOptions? hybridOptions = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.MCP.QueryResultUnion!>!
-Bifrost.Ontology.MCP.OntologyQueryTool.QueryAsync(string! objectType, string? domain, string? filter, string? traverseLink, string? interfaceName, string? include, string? semanticQuery, string? cursor, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.MCP.QueryResultUnion!>!
-Bifrost.Ontology.MCP.OntologyQueryTool.QueryEventsAsync(string! objectType, string! domain, string? objectId = null, System.DateTimeOffset? since = null, System.Collections.Generic.IReadOnlyList<string!>? eventTypes = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Events.OntologyEvent!>!>!
 Bifrost.Ontology.MCP.OntologyServerCapabilities
 Bifrost.Ontology.MCP.OntologyServerCapabilities.OntologyServerCapabilities(string! OntologyVersion) -> void
 Bifrost.Ontology.MCP.OntologyServerCapabilities.OntologyVersion.get -> string!
@@ -317,7 +312,6 @@ Bifrost.Ontology.MCP.OntologyToolDiscovery.OntologyToolDiscovery(Bifrost.Ontolog
 Bifrost.Ontology.MCP.OntologyTraversalLimits
 Bifrost.Ontology.MCP.OntologyTraverseTool
 Bifrost.Ontology.MCP.OntologyTraverseTool.OntologyTraverseTool(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.ObjectSets.IObjectSetProvider! objectSetProvider) -> void
-Bifrost.Ontology.MCP.OntologyTraverseTool.TraverseAsync(Bifrost.Ontology.MCP.TraversalRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.MCP.TraversalResult!>!
 Bifrost.Ontology.MCP.OntologyValidateTool
 Bifrost.Ontology.MCP.OntologyValidateTool.OntologyValidateTool(Bifrost.Ontology.Query.IOntologyQuery! query, Bifrost.Ontology.Query.IOntologyCoverageProvider? coverage = null) -> void
 Bifrost.Ontology.MCP.OntologyValidateTool.Validate(Bifrost.Ontology.Query.DesignIntent! intent) -> Bifrost.Ontology.MCP.ValidationVerdict!
@@ -470,3 +464,9 @@ override Bifrost.Ontology.MCP.Internal.ActionRequirementStrengthV1JsonConverter.
 static Bifrost.Ontology.MCP.NoOpOntologyAuditSink.Instance.get -> Bifrost.Ontology.MCP.NoOpOntologyAuditSink!
 static Bifrost.Ontology.MCP.OntologyAnswerComposer.AdvertisedOutputSchema() -> System.Text.Json.JsonElement
 static Bifrost.Ontology.MCP.ResponseMeta.ForGraph(Bifrost.Ontology.OntologyGraph! graph) -> Bifrost.Ontology.MCP.ResponseMeta!
+Bifrost.Ontology.MCP.IActionConfirmationVerifier.IsConfirmedAsync(Bifrost.Ontology.Actions.ActionContext! context, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+Bifrost.Ontology.MCP.OntologyActionTool.ExecuteAsync(Bifrost.Ontology.Actions.ActionPrincipal? principal, string! objectType, string! action, object! request, string? domain = null, string? objectId = null, string? filter = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.MCP.ActionToolResult!>!
+Bifrost.Ontology.MCP.OntologyQueryTool.QueryAsync(string! objectType, string? domain = null, string? filter = null, string? traverseLink = null, string? interfaceName = null, string? include = null, string? semanticQuery = null, int topK = 5, double minRelevance = 0.7, string? distanceMetric = null, Bifrost.Ontology.Retrieval.HybridQueryOptions? hybridOptions = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.MCP.QueryResultUnion!>!
+Bifrost.Ontology.MCP.OntologyQueryTool.QueryAsync(string! objectType, string? domain, string? filter, string? traverseLink, string? interfaceName, string? include, string? semanticQuery, string? cursor, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.MCP.QueryResultUnion!>!
+Bifrost.Ontology.MCP.OntologyQueryTool.QueryEventsAsync(string! objectType, string! domain, string? objectId = null, System.DateTimeOffset? since = null, System.Collections.Generic.IReadOnlyList<string!>? eventTypes = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Events.OntologyEvent!>!>!
+Bifrost.Ontology.MCP.OntologyTraverseTool.TraverseAsync(Bifrost.Ontology.MCP.TraversalRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.MCP.TraversalResult!>!

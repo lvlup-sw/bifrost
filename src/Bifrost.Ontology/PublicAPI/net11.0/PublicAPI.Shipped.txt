@@ -52,7 +52,6 @@ Bifrost.Ontology.Actions.ActionResult.Violations.get -> Bifrost.Ontology.Actions
 Bifrost.Ontology.Actions.ActionResult.Violations.init -> void
 Bifrost.Ontology.Actions.AuthorityAuthorizationActionDispatcher
 Bifrost.Ontology.Actions.AuthorityAuthorizationActionDispatcher.AuthorityAuthorizationActionDispatcher(Bifrost.Ontology.Actions.IActionDispatcher! inner, Bifrost.Ontology.OntologyGraph! graph) -> void
-Bifrost.Ontology.Actions.AuthorityAuthorizationActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
 Bifrost.Ontology.Actions.ConstraintEvaluation
 Bifrost.Ontology.Actions.ConstraintEvaluation.ConstraintEvaluation(Bifrost.Ontology.Descriptors.ActionPrecondition! Precondition, Bifrost.Ontology.Actions.PredicateTruthValue TruthValue, Bifrost.Ontology.Descriptors.ConstraintStrength Strength, string? FailureReason, System.Collections.Generic.IReadOnlyDictionary<string!, object?>? ExpectedShape) -> void
 Bifrost.Ontology.Actions.ConstraintEvaluation.ExpectedShape.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>?
@@ -68,7 +67,6 @@ Bifrost.Ontology.Actions.ConstraintEvaluation.TruthValue.get -> Bifrost.Ontology
 Bifrost.Ontology.Actions.ConstraintEvaluation.TruthValue.init -> void
 Bifrost.Ontology.Actions.ConstraintReportingActionDispatcher
 Bifrost.Ontology.Actions.ConstraintReportingActionDispatcher.ConstraintReportingActionDispatcher(Bifrost.Ontology.Actions.IActionDispatcher! inner, Bifrost.Ontology.Query.IOntologyQuery! query, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.Actions.ConstraintReportingActionDispatcher!>! logger) -> void
-Bifrost.Ontology.Actions.ConstraintReportingActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
 Bifrost.Ontology.Actions.ConstraintViolationReport
 Bifrost.Ontology.Actions.ConstraintViolationReport.ActionName.get -> string!
 Bifrost.Ontology.Actions.ConstraintViolationReport.ActionName.init -> void
@@ -90,31 +88,22 @@ Bifrost.Ontology.Actions.CustomActionPredicateContext.Predicate.init -> void
 Bifrost.Ontology.Actions.CustomActionPredicateContext.Request.get -> object?
 Bifrost.Ontology.Actions.CustomActionPredicateContext.Request.init -> void
 Bifrost.Ontology.Actions.IActionDispatcher
-Bifrost.Ontology.Actions.IActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
-Bifrost.Ontology.Actions.IActionDispatcher.DispatchReadOnlyAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
 Bifrost.Ontology.Actions.IActionDispatchObserver
-Bifrost.Ontology.Actions.IActionDispatchObserver.OnDispatchedAsync(Bifrost.Ontology.Actions.ActionContext! context, Bifrost.Ontology.Actions.ActionResult! result, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task!
 Bifrost.Ontology.Actions.IActionFactResolver
-Bifrost.Ontology.Actions.IActionFactResolver.ResolveAsync(Bifrost.Ontology.Actions.ActionContext! context, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Ontology.Actions.ActionFacts?>
 Bifrost.Ontology.Actions.IActionRelationResolver
-Bifrost.Ontology.Actions.IActionRelationResolver.HoldsAsync(Bifrost.Ontology.Actions.ActionContext! context, Bifrost.Ontology.Descriptors.ActionPrecondition! precondition, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 Bifrost.Ontology.Actions.ICustomActionPredicateEvaluator
-Bifrost.Ontology.Actions.ICustomActionPredicateEvaluator.EvaluateAsync(Bifrost.Ontology.Actions.CustomActionPredicateContext! context, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Ontology.Actions.PredicateTruthValue>
 Bifrost.Ontology.Actions.ICustomActionPredicateEvaluator.EvaluatorKey.get -> string!
 Bifrost.Ontology.Actions.IScopedOntologyActionDispatcher
 Bifrost.Ontology.Actions.IScopedOntologyActionDispatcher.DispatchAsync(Bifrost.Ontology.Knowledge.KnowledgeScope! scope, string! grant, Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
 Bifrost.Ontology.Actions.ObjectSetActionRelationResolver
-Bifrost.Ontology.Actions.ObjectSetActionRelationResolver.HoldsAsync(Bifrost.Ontology.Actions.ActionContext! context, Bifrost.Ontology.Descriptors.ActionPrecondition! precondition, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 Bifrost.Ontology.Actions.ObjectSetActionRelationResolver.ObjectSetActionRelationResolver(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.ObjectSets.IObjectSetProvider! provider) -> void
 Bifrost.Ontology.Actions.ObservableActionDispatcher
-Bifrost.Ontology.Actions.ObservableActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
 Bifrost.Ontology.Actions.ObservableActionDispatcher.ObservableActionDispatcher(Bifrost.Ontology.Actions.IActionDispatcher! inner, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Actions.IActionDispatchObserver!>! observers, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.Actions.ObservableActionDispatcher!>! logger) -> void
 Bifrost.Ontology.Actions.PredicateTruthValue
 Bifrost.Ontology.Actions.PredicateTruthValue.Indeterminate = 2 -> Bifrost.Ontology.Actions.PredicateTruthValue
 Bifrost.Ontology.Actions.PredicateTruthValue.Satisfied = 0 -> Bifrost.Ontology.Actions.PredicateTruthValue
 Bifrost.Ontology.Actions.PredicateTruthValue.Unsatisfied = 1 -> Bifrost.Ontology.Actions.PredicateTruthValue
 Bifrost.Ontology.Actions.RelationAuthorizationActionDispatcher
-Bifrost.Ontology.Actions.RelationAuthorizationActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
 Bifrost.Ontology.Actions.RelationAuthorizationActionDispatcher.RelationAuthorizationActionDispatcher(Bifrost.Ontology.Actions.IActionDispatcher! inner, Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Actions.IActionRelationResolver! relationResolver) -> void
 Bifrost.Ontology.Actions.RelationAuthorizationActionDispatcher.RelationAuthorizationActionDispatcher(Bifrost.Ontology.Actions.IActionDispatcher! inner, Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Actions.IActionRelationResolver! relationResolver, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.Actions.RelationAuthorizationActionDispatcher!>! logger) -> void
 Bifrost.Ontology.AssemblyMarker
@@ -299,7 +288,6 @@ Bifrost.Ontology.Configuration.OntologyOptions.AddServiceRegistration(System.Act
 Bifrost.Ontology.Configuration.OntologyOptions.AddSource<T>() -> Bifrost.Ontology.Configuration.OntologyOptions!
 Bifrost.Ontology.Configuration.OntologyOptions.AddWorkflow(string! workflowName, System.Action<Bifrost.Ontology.Extensions.WorkflowMetadataBuilder!>! configure) -> Bifrost.Ontology.Configuration.OntologyOptions!
 Bifrost.Ontology.Configuration.OntologyOptions.EnableHygieneHints.get -> bool
-Bifrost.Ontology.Configuration.OntologyOptions.EnableHygieneHints.init -> void
 Bifrost.Ontology.Configuration.OntologyOptions.OntologyOptions() -> void
 Bifrost.Ontology.Configuration.OntologyOptions.UseActionDispatcher<T>() -> Bifrost.Ontology.Configuration.OntologyOptions!
 Bifrost.Ontology.Configuration.OntologyOptions.UseActionFactResolver<T>() -> Bifrost.Ontology.Configuration.OntologyOptions!
@@ -918,8 +906,6 @@ Bifrost.Ontology.DomainOntology.DomainOntology() -> void
 Bifrost.Ontology.Embeddings.EmbeddingInput
 Bifrost.Ontology.Embeddings.IEmbeddingProvider
 Bifrost.Ontology.Embeddings.IEmbeddingProvider.Dimensions.get -> int
-Bifrost.Ontology.Embeddings.IEmbeddingProvider.EmbedAsync(string! text, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<float[]!>!
-Bifrost.Ontology.Embeddings.IEmbeddingProvider.EmbedBatchAsync(System.Collections.Generic.IReadOnlyList<string!>! texts, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<float[]!>!>!
 Bifrost.Ontology.Events.EventQuery
 Bifrost.Ontology.Events.EventQuery.Domain.get -> string!
 Bifrost.Ontology.Events.EventQuery.Domain.init -> void
@@ -933,7 +919,6 @@ Bifrost.Ontology.Events.EventQuery.ObjectTypeName.init -> void
 Bifrost.Ontology.Events.EventQuery.Since.get -> System.DateTimeOffset?
 Bifrost.Ontology.Events.EventQuery.Since.init -> void
 Bifrost.Ontology.Events.IEventStreamProvider
-Bifrost.Ontology.Events.IEventStreamProvider.QueryEventsAsync(Bifrost.Ontology.Events.EventQuery! query, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Ontology.Events.OntologyEvent!>!
 Bifrost.Ontology.Events.IOntologyProjection
 Bifrost.Ontology.Events.OntologyEvent
 Bifrost.Ontology.Events.OntologyEvent.Domain.get -> string!
@@ -970,11 +955,7 @@ Bifrost.Ontology.Identity.ObjectIdentityProjector
 Bifrost.Ontology.Identity.ObjectIdentityProjector.ObjectIdentityProjector() -> void
 Bifrost.Ontology.Identity.ObjectIdentityProjector.ProjectId(Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! descriptor, object! instance) -> string!
 Bifrost.Ontology.Ingestion.IIngestionPipeline<T>
-Bifrost.Ontology.Ingestion.IIngestionPipeline<T>.ExecuteAsync(System.Collections.Generic.IAsyncEnumerable<string!>! texts, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Ingestion.IngestionResult!>!
-Bifrost.Ontology.Ingestion.IIngestionPipeline<T>.ExecuteAsync(System.Collections.Generic.IEnumerable<string!>! texts, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Ingestion.IngestionResult!>!
 Bifrost.Ontology.Ingestion.IngestionPipeline<T>
-Bifrost.Ontology.Ingestion.IngestionPipeline<T>.ExecuteAsync(System.Collections.Generic.IAsyncEnumerable<string!>! texts, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Ingestion.IngestionResult!>!
-Bifrost.Ontology.Ingestion.IngestionPipeline<T>.ExecuteAsync(System.Collections.Generic.IEnumerable<string!>! texts, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Ingestion.IngestionResult!>!
 Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>
 Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>.Build() -> Bifrost.Ontology.Ingestion.IngestionPipeline<T!>!
 Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>.Chunk(Bifrost.Ontology.Chunking.ChunkOptions! options) -> Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T!>!
@@ -1002,15 +983,10 @@ Bifrost.Ontology.Ingestion.IngestionResult.IngestionResult(int ChunksProcessed, 
 Bifrost.Ontology.Ingestion.IngestionResult.ItemsStored.get -> int
 Bifrost.Ontology.Ingestion.IngestionResult.ItemsStored.init -> void
 Bifrost.Ontology.IOntologySource
-Bifrost.Ontology.IOntologySource.LoadAsync(System.Threading.CancellationToken ct) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Ontology.OntologyDelta!>!
 Bifrost.Ontology.IOntologySource.SourceId.get -> string!
-Bifrost.Ontology.IOntologySource.SubscribeAsync(System.Threading.CancellationToken ct) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Ontology.OntologyDelta!>!
 Bifrost.Ontology.Knowledge.IKnowledgeAccessPolicy
 Bifrost.Ontology.Knowledge.IKnowledgeAccessPolicy.ReadFilter<T>(Bifrost.Ontology.Knowledge.KnowledgeScope! scope, Bifrost.Ontology.Descriptors.ActionSubject! subject) -> System.Linq.Expressions.Expression<System.Func<T!, bool>!>?
 Bifrost.Ontology.Knowledge.IKnowledgeSearchProvider
-Bifrost.Ontology.Knowledge.IKnowledgeSearchProvider.ReadScopedAsync<T>(Bifrost.Ontology.ObjectSets.PageExpression! expression, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
-Bifrost.Ontology.Knowledge.IKnowledgeSearchProvider.SearchLexicalAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! source, System.Linq.Expressions.Expression<System.Func<T!, string!>!>! field, string! query, int topK, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
-Bifrost.Ontology.Knowledge.IKnowledgeSearchProvider.SearchVectorAsync<T>(Bifrost.Ontology.ObjectSets.SimilarityExpression! expression, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
 Bifrost.Ontology.Knowledge.KnowledgeHit<T>
 Bifrost.Ontology.Knowledge.KnowledgeHit<T>.Item.get -> T
 Bifrost.Ontology.Knowledge.KnowledgeHit<T>.Item.init -> void
@@ -1020,9 +996,6 @@ Bifrost.Ontology.Knowledge.KnowledgeHit<T>.ObjectId.init -> void
 Bifrost.Ontology.Knowledge.KnowledgeHit<T>.Score.get -> double
 Bifrost.Ontology.Knowledge.KnowledgeHit<T>.Score.init -> void
 Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>
-Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.ReadAsync(int limit, int offset = 0, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
-Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.SearchAsync(Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile! profile, Bifrost.Ontology.Knowledge.KnowledgeSearchMode mode, string! query, int topK, System.Linq.Expressions.Expression<System.Func<T!, string!>!>? lexicalField = null, double minimumVectorRelevance = 0.7, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T!>!>!
-Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.SearchByEmbeddingAsync(Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile! profile, string! embeddingModel, System.ReadOnlyMemory<float> queryVector, int topK, string? lexicalQuery = null, System.Linq.Expressions.Expression<System.Func<T!, string!>!>? lexicalField = null, double minimumVectorRelevance = 0.7, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T!>!>!
 Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.TraverseLink<TLinked>(string! name) -> Bifrost.Ontology.Knowledge.KnowledgeObjectSet<TLinked!>!
 Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.Where(System.Linq.Expressions.Expression<System.Func<T!, bool>!>! predicate) -> Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T!>!
 Bifrost.Ontology.Knowledge.KnowledgeQuery
@@ -1077,61 +1050,28 @@ Bifrost.Ontology.ObjectSets.IncludeExpression.IncludeExpression(Bifrost.Ontology
 Bifrost.Ontology.ObjectSets.IncludeExpression.Inclusion.get -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion
 Bifrost.Ontology.ObjectSets.IncludeExpression.Source.get -> Bifrost.Ontology.ObjectSets.ObjectSetExpression!
 Bifrost.Ontology.ObjectSets.InMemoryExpressionEvaluator
-Bifrost.Ontology.ObjectSets.InMemoryExpressionEvaluator.Evaluate<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Func<string!, System.Collections.Generic.IReadOnlyList<object!>!>! itemResolver) -> System.Collections.Generic.List<T!>!
 Bifrost.Ontology.ObjectSets.InMemoryExpressionEvaluator.InMemoryExpressionEvaluator(Bifrost.Ontology.OntologyGraph! graph) -> void
 Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.EnsureAllSchemasAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.EnsureSchemaAsync<T>(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.ExecuteAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.ExecuteSimilarityAsync<T>(Bifrost.Ontology.ObjectSets.SimilarityExpression! expression, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
 Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.InMemoryObjectSetProvider() -> void
 Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.InMemoryObjectSetProvider(Bifrost.Ontology.Embeddings.IEmbeddingProvider? embeddingProvider) -> void
 Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.InMemoryObjectSetProvider(Bifrost.Ontology.OntologyGraph! graph) -> void
 Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.InMemoryObjectSetProvider(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Embeddings.IEmbeddingProvider? embeddingProvider) -> void
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.RelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.RelateAsync<TRel>(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, TRel! association, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.RelateBatchAsync(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.ObjectSets.RelateRequest!>! requests, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.Seed<T>(T! item, string! searchableContent, string? descriptorName = null) -> void
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StoreAsync<T>(string! descriptorName, T! item, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StoreAsync<T>(T! item, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StoreBatchAsync<T>(string! descriptorName, System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StoreBatchAsync<T>(System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StreamAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T!>!
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, string! associationId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Bifrost.Ontology.ObjectSets.InterfaceNarrowExpression
 Bifrost.Ontology.ObjectSets.InterfaceNarrowExpression.InterfaceNarrowExpression(Bifrost.Ontology.ObjectSets.ObjectSetExpression! source, System.Type! interfaceType) -> void
 Bifrost.Ontology.ObjectSets.InterfaceNarrowExpression.InterfaceType.get -> System.Type!
 Bifrost.Ontology.ObjectSets.InterfaceNarrowExpression.Source.get -> Bifrost.Ontology.ObjectSets.ObjectSetExpression!
 Bifrost.Ontology.ObjectSets.IObjectSetProvider
-Bifrost.Ontology.ObjectSets.IObjectSetProvider.EnsureAllSchemasAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.IObjectSetProvider.EnsureSchemaAsync<T>(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.IObjectSetProvider.ExecuteAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
-Bifrost.Ontology.ObjectSets.IObjectSetProvider.ExecuteSimilarityAsync<T>(Bifrost.Ontology.ObjectSets.SimilarityExpression! expression, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
-Bifrost.Ontology.ObjectSets.IObjectSetProvider.StreamAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T!>!
 Bifrost.Ontology.ObjectSets.IObjectSetWriter
-Bifrost.Ontology.ObjectSets.IObjectSetWriter.RelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.IObjectSetWriter.RelateAsync<TRel>(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, TRel! association, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.IObjectSetWriter.RelateBatchAsync(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.ObjectSets.RelateRequest!>! requests, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.IObjectSetWriter.StoreAsync<T>(string! descriptorName, T! item, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.IObjectSetWriter.StoreAsync<T>(T! item, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.IObjectSetWriter.StoreBatchAsync<T>(string! descriptorName, System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.IObjectSetWriter.StoreBatchAsync<T>(System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.IObjectSetWriter.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, string! associationId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.Ontology.ObjectSets.IObjectSetWriter.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Bifrost.Ontology.ObjectSets.ISearchable
 Bifrost.Ontology.ObjectSets.ISearchable.Embedding.get -> float[]!
 Bifrost.Ontology.ObjectSets.ObjectSet<T>
-Bifrost.Ontology.ObjectSets.ObjectSet<T>.ApplyAsync(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! actionName, object! request, Bifrost.Ontology.Actions.ActionDispatchOptions! options, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ActionResult!>!>!
-Bifrost.Ontology.ObjectSets.ObjectSet<T>.ApplyAsync(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! actionName, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ActionResult!>!>!
 Bifrost.Ontology.ObjectSets.ObjectSet<T>.EventsAsync(System.TimeSpan? since = null, System.Collections.Generic.IReadOnlyList<string!>? eventTypes = null) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Ontology.Events.OntologyEvent!>!
-Bifrost.Ontology.ObjectSets.ObjectSet<T>.ExecuteAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
 Bifrost.Ontology.ObjectSets.ObjectSet<T>.Expression.get -> Bifrost.Ontology.ObjectSets.ObjectSetExpression!
 Bifrost.Ontology.ObjectSets.ObjectSet<T>.Include(Bifrost.Ontology.ObjectSets.ObjectSetInclusion inclusion) -> Bifrost.Ontology.ObjectSets.ObjectSet<T!>!
 Bifrost.Ontology.ObjectSets.ObjectSet<T>.ObjectSet(Bifrost.Ontology.Descriptors.ActionSubject! subject, Bifrost.Ontology.ObjectSets.IObjectSetProvider! provider, Bifrost.Ontology.Actions.IActionDispatcher! actionDispatcher, Bifrost.Ontology.Events.IEventStreamProvider! eventStreamProvider) -> void
 Bifrost.Ontology.ObjectSets.ObjectSet<T>.OfInterface<TInterface>() -> Bifrost.Ontology.ObjectSets.ObjectSet<TInterface!>!
 Bifrost.Ontology.ObjectSets.ObjectSet<T>.SimilarTo(string! queryText) -> Bifrost.Ontology.ObjectSets.SimilarObjectSet<T!>!
-Bifrost.Ontology.ObjectSets.ObjectSet<T>.StreamAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T!>!
 Bifrost.Ontology.ObjectSets.ObjectSet<T>.TraverseLink<TLinked>(string! linkName) -> Bifrost.Ontology.ObjectSets.ObjectSet<TLinked!>!
 Bifrost.Ontology.ObjectSets.ObjectSet<T>.TraverseLink<TLinked>(string! linkName, string! descriptorName) -> Bifrost.Ontology.ObjectSets.ObjectSet<TLinked!>!
 Bifrost.Ontology.ObjectSets.ObjectSet<T>.Where(System.Linq.Expressions.Expression<System.Func<T!, bool>!>! predicate) -> Bifrost.Ontology.ObjectSets.ObjectSet<T!>!
@@ -1212,7 +1152,6 @@ Bifrost.Ontology.ObjectSets.SimilarityExpression.SimilarityExpression(Bifrost.On
 Bifrost.Ontology.ObjectSets.SimilarityExpression.Source.get -> Bifrost.Ontology.ObjectSets.ObjectSetExpression!
 Bifrost.Ontology.ObjectSets.SimilarityExpression.TopK.get -> int
 Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>
-Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>.ExecuteAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
 Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>.Expression.get -> Bifrost.Ontology.ObjectSets.SimilarityExpression!
 Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>.SimilarObjectSet(Bifrost.Ontology.ObjectSets.SimilarityExpression! expression, Bifrost.Ontology.ObjectSets.IObjectSetProvider! provider) -> void
 Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>.Take(int topK) -> Bifrost.Ontology.ObjectSets.SimilarObjectSet<T!>!
@@ -1446,7 +1385,6 @@ Bifrost.Ontology.Query.IOntologyQuery.GetCandidateActions(string! domain, string
 Bifrost.Ontology.Query.IOntologyQuery.GetCandidateActions(string! domain, string! objectType, Bifrost.Ontology.Actions.ActionFacts? facts) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionCandidateEvaluation!>!
 Bifrost.Ontology.Query.IOntologyQuery.GetCandidateActions(string! objectType) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionCandidateEvaluation!>!
 Bifrost.Ontology.Query.IOntologyQuery.GetCandidateActions(string! objectType, Bifrost.Ontology.Actions.ActionFacts? facts) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionCandidateEvaluation!>!
-Bifrost.Ontology.Query.IOntologyQuery.GetCandidateActionsAsync(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! domain, string! objectType, string! objectId, Bifrost.Ontology.Actions.ActionFacts? facts = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionCandidateEvaluation!>!>!
 Bifrost.Ontology.Query.IOntologyQuery.GetDerivationChain(string! objectType, string! propertyName) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.DerivationSource!>!
 Bifrost.Ontology.Query.IOntologyQuery.GetExtensionPoints(string! objectType) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint!>!
 Bifrost.Ontology.Query.IOntologyQuery.GetImplementors(string! interfaceName) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!>!
@@ -1459,7 +1397,6 @@ Bifrost.Ontology.Query.IOntologyQuery.GetObjectTypeNames<T>() -> System.Collecti
 Bifrost.Ontology.Query.IOntologyQuery.GetObjectTypes(string? domain = null, string? implementsInterface = null, bool includeSubtypes = false) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!>!
 Bifrost.Ontology.Query.IOntologyQuery.GetTransitionsFrom(string! objectType, string! stateName) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor!>!
 Bifrost.Ontology.Query.IOntologyQuery.GetValidActions(string! objectType, Bifrost.Ontology.Actions.ActionFacts? facts = null) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionDescriptor!>!
-Bifrost.Ontology.Query.IOntologyQuery.GetValidActionsAsync(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! domain, string! objectType, string! objectId, Bifrost.Ontology.Actions.ActionFacts? facts = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionDescriptor!>!>!
 Bifrost.Ontology.Query.IOntologyQuery.ResolveInterfaceAction(string! objectType, string! interfaceActionName) -> Bifrost.Ontology.Descriptors.ActionDescriptor?
 Bifrost.Ontology.Query.IOntologyQuery.TracePostconditions(string! objectType, string! actionName, int maxDepth = 1) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.PostconditionTrace!>!
 Bifrost.Ontology.Query.OntologyNodeRef
@@ -1543,7 +1480,6 @@ Bifrost.Ontology.Retrieval.HybridQueryOptions.SparseTopK.get -> int
 Bifrost.Ontology.Retrieval.HybridQueryOptions.SparseTopK.init -> void
 Bifrost.Ontology.Retrieval.HybridQueryOptions.Validate() -> void
 Bifrost.Ontology.Retrieval.IKeywordSearchProvider
-Bifrost.Ontology.Retrieval.IKeywordSearchProvider.SearchAsync(Bifrost.Ontology.Retrieval.KeywordSearchRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Retrieval.KeywordSearchResult!>!>!
 Bifrost.Ontology.Retrieval.KeywordSearchException
 Bifrost.Ontology.Retrieval.KeywordSearchException.KeywordSearchException(string! message, System.Exception? inner = null) -> void
 Bifrost.Ontology.Retrieval.KeywordSearchRequest
@@ -1706,9 +1642,6 @@ static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeInverse(Bifrost.Ontolo
 static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeRefinement(Bifrost.Ontology.Descriptors.ActionDescriptor! specification, Bifrost.Ontology.Descriptors.ActionDescriptor! implementation, Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Bifrost.Ontology.Descriptors.ActionRefinementAnalysis!
 static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeRefinement(Bifrost.Ontology.Descriptors.ActionDescriptor! specification, Bifrost.Ontology.Descriptors.CompositeActionContract! implementation, Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Bifrost.Ontology.Descriptors.ActionRefinementAnalysis!
 static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeSequential(Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, params Bifrost.Ontology.Descriptors.ActionCompositionOperand![]! operands) -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysis!
-static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeSequential(Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionCompositionOperand!>! operands) -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysis!
-static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeSequential(Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Threading.CancellationToken cancellationToken, params Bifrost.Ontology.Descriptors.ActionCompositionOperand![]! operands) -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysis!
-static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeSequential(Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Threading.CancellationToken cancellationToken, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionCompositionOperand!>! operands) -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysis!
 static Bifrost.Ontology.Descriptors.ActionCalculus.DeriveParallelRollbackPlan(Bifrost.Ontology.Descriptors.ActionSubject! subject, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionRollbackPlan!>! completedForwardBranches) -> Bifrost.Ontology.Descriptors.ActionRollbackPlan!
 static Bifrost.Ontology.Descriptors.ActionCalculus.DeriveRollbackPlan(Bifrost.Ontology.Descriptors.ActionInverseAnalysis! inverse) -> Bifrost.Ontology.Descriptors.ActionRollbackPlan!
 static Bifrost.Ontology.Descriptors.ActionCalculus.DeriveRollbackPlan(Bifrost.Ontology.Descriptors.ActionSubject! subject, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionInverseAnalysis!>! completedForwardPrefix) -> Bifrost.Ontology.Descriptors.ActionRollbackPlan!
@@ -1773,3 +1706,68 @@ static Bifrost.Ontology.Temporal.AssociationTemporalEvent.Retract(string! associ
 static Bifrost.Ontology.Temporal.TemporalAssociationProjection.Replay(System.Collections.Generic.IEnumerable<Bifrost.Ontology.Temporal.AssociationTemporalEvent!>! events) -> Bifrost.Ontology.Temporal.TemporalAssociationProjection!
 static readonly Bifrost.Ontology.Actions.ActionDispatchOptions.Default -> Bifrost.Ontology.Actions.ActionDispatchOptions!
 virtual Bifrost.Ontology.ObjectSets.ObjectSetExpression.RootObjectTypeName.get -> string!
+Bifrost.Ontology.Actions.AuthorityAuthorizationActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Actions.ConstraintReportingActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Actions.IActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Actions.IActionDispatcher.DispatchReadOnlyAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Actions.IActionDispatchObserver.OnDispatchedAsync(Bifrost.Ontology.Actions.ActionContext! context, Bifrost.Ontology.Actions.ActionResult! result, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Actions.IActionFactResolver.ResolveAsync(Bifrost.Ontology.Actions.ActionContext! context, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Ontology.Actions.ActionFacts?>
+Bifrost.Ontology.Actions.IActionRelationResolver.HoldsAsync(Bifrost.Ontology.Actions.ActionContext! context, Bifrost.Ontology.Descriptors.ActionPrecondition! precondition, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Bifrost.Ontology.Actions.ICustomActionPredicateEvaluator.EvaluateAsync(Bifrost.Ontology.Actions.CustomActionPredicateContext! context, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Ontology.Actions.PredicateTruthValue>
+Bifrost.Ontology.Actions.ObjectSetActionRelationResolver.HoldsAsync(Bifrost.Ontology.Actions.ActionContext! context, Bifrost.Ontology.Descriptors.ActionPrecondition! precondition, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Bifrost.Ontology.Actions.ObservableActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Actions.RelationAuthorizationActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Configuration.OntologyOptions.EnableHygieneHints.set -> void
+Bifrost.Ontology.Embeddings.IEmbeddingProvider.EmbedAsync(string! text, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<float[]!>!
+Bifrost.Ontology.Embeddings.IEmbeddingProvider.EmbedBatchAsync(System.Collections.Generic.IReadOnlyList<string!>! texts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<float[]!>!>!
+Bifrost.Ontology.Events.IEventStreamProvider.QueryEventsAsync(Bifrost.Ontology.Events.EventQuery! query, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Ontology.Events.OntologyEvent!>!
+Bifrost.Ontology.Ingestion.IIngestionPipeline<T>.ExecuteAsync(System.Collections.Generic.IAsyncEnumerable<string!>! texts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Ingestion.IngestionResult!>!
+Bifrost.Ontology.Ingestion.IIngestionPipeline<T>.ExecuteAsync(System.Collections.Generic.IEnumerable<string!>! texts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Ingestion.IngestionResult!>!
+Bifrost.Ontology.Ingestion.IngestionPipeline<T>.ExecuteAsync(System.Collections.Generic.IAsyncEnumerable<string!>! texts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Ingestion.IngestionResult!>!
+Bifrost.Ontology.Ingestion.IngestionPipeline<T>.ExecuteAsync(System.Collections.Generic.IEnumerable<string!>! texts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Ingestion.IngestionResult!>!
+Bifrost.Ontology.IOntologySource.LoadAsync(System.Threading.CancellationToken cancellationToken) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Ontology.OntologyDelta!>!
+Bifrost.Ontology.IOntologySource.SubscribeAsync(System.Threading.CancellationToken cancellationToken) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Ontology.OntologyDelta!>!
+Bifrost.Ontology.Knowledge.IKnowledgeSearchProvider.ReadScopedAsync<T>(Bifrost.Ontology.ObjectSets.PageExpression! expression, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Bifrost.Ontology.Knowledge.IKnowledgeSearchProvider.SearchLexicalAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! source, System.Linq.Expressions.Expression<System.Func<T!, string!>!>! field, string! query, int topK, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Bifrost.Ontology.Knowledge.IKnowledgeSearchProvider.SearchVectorAsync<T>(Bifrost.Ontology.ObjectSets.SimilarityExpression! expression, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.ReadAsync(int limit, int offset = 0, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.SearchAsync(Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile! profile, Bifrost.Ontology.Knowledge.KnowledgeSearchMode mode, string! query, int topK, System.Linq.Expressions.Expression<System.Func<T!, string!>!>? lexicalField = null, double minimumVectorRelevance = 0.7, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T!>!>!
+Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.SearchByEmbeddingAsync(Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile! profile, string! embeddingModel, System.ReadOnlyMemory<float> queryVector, int topK, string? lexicalQuery = null, System.Linq.Expressions.Expression<System.Func<T!, string!>!>? lexicalField = null, double minimumVectorRelevance = 0.7, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T!>!>!
+Bifrost.Ontology.ObjectSets.InMemoryExpressionEvaluator.Evaluate<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Func<string!, System.Collections.Generic.IReadOnlyList<object!>!>! itemResolver) -> System.Collections.Generic.IReadOnlyList<T!>!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.EnsureAllSchemasAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.EnsureSchemaAsync<T>(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.ExecuteAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.ExecuteSimilarityAsync<T>(Bifrost.Ontology.ObjectSets.SimilarityExpression! expression, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.RelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.RelateAsync<TRel>(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, TRel! association, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.RelateBatchAsync(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.ObjectSets.RelateRequest!>! requests, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StoreAsync<T>(string! descriptorName, T! item, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StoreAsync<T>(T! item, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StoreBatchAsync<T>(string! descriptorName, System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StoreBatchAsync<T>(System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StreamAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T!>!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, string! associationId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetProvider.EnsureAllSchemasAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetProvider.EnsureSchemaAsync<T>(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetProvider.ExecuteAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Bifrost.Ontology.ObjectSets.IObjectSetProvider.ExecuteSimilarityAsync<T>(Bifrost.Ontology.ObjectSets.SimilarityExpression! expression, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Bifrost.Ontology.ObjectSets.IObjectSetProvider.StreamAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T!>!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.RelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.RelateAsync<TRel>(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, TRel! association, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.RelateBatchAsync(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.ObjectSets.RelateRequest!>! requests, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.StoreAsync<T>(string! descriptorName, T! item, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.StoreAsync<T>(T! item, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.StoreBatchAsync<T>(string! descriptorName, System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.StoreBatchAsync<T>(System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, string! associationId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.ApplyAsync(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! actionName, object! request, Bifrost.Ontology.Actions.ActionDispatchOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ActionResult!>!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.ApplyAsync(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! actionName, object! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ActionResult!>!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.ExecuteAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.StreamAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T!>!
+Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>.ExecuteAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetCandidateActionsAsync(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! domain, string! objectType, string! objectId, Bifrost.Ontology.Actions.ActionFacts? facts = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionCandidateEvaluation!>!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetValidActionsAsync(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! domain, string! objectType, string! objectId, Bifrost.Ontology.Actions.ActionFacts? facts = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionDescriptor!>!>!
+Bifrost.Ontology.Retrieval.IKeywordSearchProvider.SearchAsync(Bifrost.Ontology.Retrieval.KeywordSearchRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Retrieval.KeywordSearchResult!>!>!
+static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeSequential(Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionCompositionOperand!>! operands, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysis!
