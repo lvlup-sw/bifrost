@@ -36,6 +36,8 @@ internal static class RestateBenchRunner
         "restate-live-send",
         "restate-go-default",
         "restate-go-default-p4",
+        "restate-workflow",
+        "restate-go-workflow",
     ];
 
     /// <summary>Partition count for the tuned arm, which matches the store's two vCPUs better than the 24-partition default.</summary>
@@ -212,6 +214,7 @@ internal static class RestateBenchRunner
         int jobs,
         bool keyedRules)
     {
+        string handlerName = mode.EndsWith("-workflow", StringComparison.Ordinal) ? "Steps3" : "Run";
         if (keyedRules)
         {
             await PutRulesAsync(
@@ -245,7 +248,7 @@ internal static class RestateBenchRunner
             http,
             jobs,
             idx => (
-                $"http://127.0.0.1:{ingressPort}/restate/scope/bench/send/DispatchBenchService/Run",
+                $"http://127.0.0.1:{ingressPort}/restate/scope/bench/send/DispatchBenchService/{handlerName}",
                 keyedRules ? $"k{idx % 8}" : null),
             cts.Token);
 
@@ -257,7 +260,8 @@ internal static class RestateBenchRunner
             "restate-w32" => """[{"pattern":"bench","limits":{"concurrency":32}}]""",
             "restate-w128" => """[{"pattern":"bench","limits":{"concurrency":128}}]""",
             "restate-keyed-rules" => """[{"pattern":"bench","limits":{"concurrency":128}},{"pattern":"bench/*","limits":{"concurrency":32}}]""",
-            "restate-default" or "restate-default-p4" or "restate-go-default" or "restate-go-default-p4" => """[{"pattern":"bench","disabled":true,"limits":{"concurrency":null}}]""",
+            "restate-default" or "restate-default-p4" or "restate-go-default" or "restate-go-default-p4"
+                or "restate-workflow" or "restate-go-workflow" => """[{"pattern":"bench","disabled":true,"limits":{"concurrency":null}}]""",
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),
         };
 
@@ -271,7 +275,7 @@ internal static class RestateBenchRunner
             http,
             adminPort,
             "DispatchBenchService",
-            "Run",
+            handlerName,
             expectedCompleted: jobs,
             cts.Token,
             sinceMs);
