@@ -27,7 +27,6 @@ internal sealed class DurableHostResources(IServiceProvider services) : IHostRes
         if (services.GetService<IReadOnlyDictionary<string, PostgresScheduleBindings>>() is { } schedules &&
             schedules.TryGetValue(activation.GraphDigest, out var scheduled))
         {
-            // Schedule delivery carries its own routes, so a host can configure pools and dependencies there alone.
             configured.UnionWith(scheduled.Routes.ConfiguredResources(activation.GraphDigest));
             configured.UnionWith(activation.Requirements.Resources.Where(resource => resource.Kind == LogicalResourceKind.Schedule));
         }
