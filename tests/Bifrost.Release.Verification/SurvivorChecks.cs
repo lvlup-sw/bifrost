@@ -45,6 +45,10 @@ internal static class SurvivorChecks
             if (pushes == 0) throw new InvalidDataException("Registry fixture executed no pushes.");
             Release.Program.Publish(fixture, profile, Path.GetRelativePath(Environment.CurrentDirectory, target));
             if (fixture.Pushed.Count != pushes) throw new InvalidDataException("Registry replay duplicated a push.");
+            fixture.PublishedEmpty = true;
+            Reject(() => Release.Program.Finish(fixture, target));
+            if (fixture.Uploads != 0) throw new InvalidDataException("Finish uploaded into an already published release.");
+            fixture.PublishedEmpty = false;
             Release.Program.Finish(fixture, target);
             if (!fixture.Completed) throw new InvalidDataException("Offline release did not reconcile.");
             fixture.CorruptAsset = true;
@@ -80,9 +84,10 @@ internal static class SurvivorChecks
 
     private sealed class Services(string profile, string tag, DirectoryInfo source) : ReleaseIO
     {
-        private const string Manifest = "bifrost-release-manifest.json";
-        private const string Record = "bifrost-packages.json";
-        private static readonly string[] Steps = ["release-admission", "release-pack", "release-handoff", "unit"];
+        private static readonly string Manifest = Release.ReleaseContract.ManifestFile;
+        private static readonly string Record = Release.ReleaseContract.PackagesFile;
+        private static readonly string[] Steps =
+            [Release.ReleaseContract.StepKey("admission"), Release.ReleaseContract.StepKey("pack"), Release.ReleaseContract.StepKey("handoff"), "unit"];
         private readonly Dictionary<string, string> assets = [];
         internal bool Legacy { get; set; }
         internal bool ForeignIssuer { get; set; }
@@ -91,6 +96,8 @@ internal static class SurvivorChecks
         internal bool Corrupt { get; set; }
         internal bool CorruptAsset { get; set; }
         internal bool Completed { get; set; }
+        internal bool PublishedEmpty { get; set; }
+        internal int Uploads { get; private set; }
         internal int Requests { get; set; }
         internal HashSet<string> Pushed { get; } = [];
         internal string SignedDigest { get; set; } = "";
@@ -101,7 +108,7 @@ internal static class SurvivorChecks
         {
             var result = new JsonObject
             {
-                ["buildkite"] = new JsonObject { ["build_id"] = Id(8), ["build_number"] = 1, ["handoff_job_id"] = Id(2), ["organization"] = "lvlup-sw", ["pack_job_id"] = Id(1), ["pipeline_id"] = Id(9), ["pipeline_slug"] = "strategos-release" },
+                ["buildkite"] = new JsonObject { ["build_id"] = Id(8), ["build_number"] = 1, ["handoff_job_id"] = Id(2), ["organization"] = Release.ReleaseContract.Organization, ["pack_job_id"] = Id(1), ["pipeline_id"] = Id(9), ["pipeline_slug"] = Release.ReleaseContract.Pipeline },
                 ["certification"] = new JsonArray(new JsonObject { ["job_id"] = Id(3), ["suite"] = "unit" }),
                 ["commit"] = Commit,
                 ["packages"] = Packages.DeepClone(),
@@ -109,7 +116,7 @@ internal static class SurvivorChecks
                 ["release_class"] = "prerelease",
                 ["repository"] = "lvlup-sw/bifrost",
                 ["repository_id"] = 1128754495,
-                ["schema"] = "lvlup-bifrost-release-manifest/v1",
+                ["schema"] = Release.ReleaseContract.ManifestSchema,
                 ["tag"] = tag,
                 ["tag_object"] = Commit,
                 ["version"] = "1.2.3-beta.1",
@@ -154,11 +161,13 @@ internal static class SurvivorChecks
             if (binary == "gh" && args[1] == "view")
             {
                 var rows = assets.Select(a => (JsonNode)new JsonObject { ["name"] = a.Key, ["digest"] = CorruptAsset ? "wrong" : a.Value }).ToArray();
-                return (0, new JsonObject { ["tagName"] = tag, ["isDraft"] = !Completed, ["assets"] = new JsonArray(rows) }.ToJsonString(), "");
+                if (PublishedEmpty) rows = [];
+                return (0, new JsonObject { ["tagName"] = tag, ["isDraft"] = !Completed && !PublishedEmpty, ["assets"] = new JsonArray(rows) }.ToJsonString(), "");
             }
 
             if (binary == "gh" && args[1] == "upload")
             {
+                Uploads++;
                 assets.Add(Path.GetFileName(args[3]), "sha256:" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(args[3]))));
                 return (0, "", "");
             }
@@ -194,7 +203,7 @@ internal static class SurvivorChecks
                         ["branch"] = tag,
                         ["source"] = "webhook",
                         ["state"] = "passed",
-                        ["pipeline"] = new JsonObject { ["id"] = Id(9), ["slug"] = "strategos-release" },
+                        ["pipeline"] = new JsonObject { ["id"] = Id(9), ["slug"] = Release.ReleaseContract.Pipeline },
                         ["jobs"] = new JsonArray(jobs)
                     });
                 }

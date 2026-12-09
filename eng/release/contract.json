@@ -1,0 +1,41 @@
+{
+  "schema": "lvlup-bifrost-release-contract/v1",
+  "repository": "lvlup-sw/bifrost",
+  "repository_id": 1128754495,
+  "profiles": {
+    "product": {
+      "tag_prefix": "v",
+      "workflow": "publish.yml"
+    },
+    "bifrost-contracts": {
+      "tag_prefix": "bifrost-contracts-v",
+      "workflow": "publish-bifrost-contracts.yml"
+    }
+  },
+  "buildkite": {
+    "organization": "lvlup-sw",
+    "pipeline_slug": "strategos-release",
+    "step_keys": {
+      "admission": "release-admission",
+      "proof": "release-source-proof",
+      "pack": "release-pack",
+      "handoff": "release-handoff",
+      "tag": "release-tag"
+    }
+  },
+  "artifacts": {
+    "packages": "bifrost-packages.json",
+    "manifest": "bifrost-release-manifest.json"
+  },
+  "schemas": {
+    "packages": "lvlup-bifrost-packages/v1",
+    "manifest": "lvlup-bifrost-release-manifest/v1"
+  },
+  "dispatch_inputs": [
+    "buildkite_build_id",
+    "buildkite_build_number",
+    "commit",
+    "manifest_sha256",
+    "tag"
+  ]
+}

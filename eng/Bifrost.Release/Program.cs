@@ -15,7 +15,6 @@ namespace Bifrost.Release;
 
 internal static partial class Program
 {
-    private const string Repository = "https://github.com/lvlup-sw/bifrost";
     private const int MetadataLimit = 1024 * 1024;
     private const int ArchiveLimit = 64 * MetadataLimit;
     private static readonly JsonSerializerOptions Canonical = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -60,7 +59,7 @@ internal static partial class Program
 
                     var directory = options["--directory"];
                     var snapshot = Snapshot(directory, options["--profile"], options["--tag"], options["--commit"]);
-                    var manifest = Path.Combine(directory, "bifrost-packages.json");
+                    var manifest = Path.Combine(directory, ReleaseContract.PackagesFile);
                     if (action == "record")
                     {
                         using var stream = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write);
@@ -104,12 +103,7 @@ internal static partial class Program
 
     private static string Version(string profile, string tag)
     {
-        var prefix = profile switch
-        {
-            "product" => "v",
-            "bifrost-contracts" => "bifrost-contracts-v",
-            _ => throw new InvalidDataException("Unknown release profile."),
-        };
+        var prefix = ReleaseContract.TagPrefix(profile);
         Require(tag.StartsWith(prefix, StringComparison.Ordinal), "The tag does not match the release profile.");
         var version = tag[prefix.Length..];
         var match = NormalizedVersion().Match(version);
@@ -167,6 +161,10 @@ internal static partial class Program
             else
             {
                 CheckNuget(input, identity.Id, identity.Kind, version, commit, paired && identity.Kind == "nuget" ? wire : null);
+                if (identity.Kind == "nuget")
+                {
+                    CheckFrameworks(bytes, name);
+                }
             }
 
             if (paired && identity.Kind != "symbols")
@@ -185,9 +183,31 @@ internal static partial class Program
                 "Paired wire archives contain different schemas.");
         }
 
-        var manifest = new { commit, packages, profile, schema = "lvlup-bifrost-packages/v1", tag, version };
+        var manifest = new { commit, packages, profile, schema = ReleaseContract.PackagesSchema, tag, version };
         return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(manifest, Canonical) + "\n");
     }
+
+    /// <summary>
+    /// A released library carries every target framework a release builds. A pack made without the
+    /// .NET 11 SDK (for example with <c>BifrostAllowNet10OnlyPack</c>) lacks <c>lib/net11.0</c> and is refused.
+    /// Tool packages carry <c>tools/</c> only and are not checked.
+    /// </summary>
+    internal static void CheckFrameworks(byte[] bytes, string name)
+    {
+        using var archive = new ZipArchive(new MemoryStream(bytes, writable: false));
+        var libraries = archive.Entries.Select(e => e.FullName.Split('/'))
+            .Where(parts => parts.Length > 2 && parts[0] == "lib")
+            .Select(parts => parts[1]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (libraries.Count == 0)
+        {
+            return;
+        }
+
+        Require(ReleaseFrameworks.All(libraries.Contains),
+            $"{name} must carry lib/{string.Join(" and lib/", ReleaseFrameworks)}; it has lib/{string.Join(", lib/", libraries.Order(StringComparer.Ordinal))}.");
+    }
+
+    private static readonly string[] ReleaseFrameworks = ["net10.0", "net11.0"];
 
     internal static void CheckNuget(Stream input, string id, string kind, string version, string commit, Dictionary<string, string>? schemas)
     {
@@ -283,7 +303,7 @@ internal static partial class Program
         Require(found, "Missing package.json.");
     }
 
-    private static bool ValidRepository(string? value) => value == Repository || value == Repository + ".git";
+    private static bool ValidRepository(string? value) => value == ReleaseContract.RepositoryUrl || value == ReleaseContract.RepositoryUrl + ".git";
 
     private static bool IsSchema(string name, string prefix) => name.StartsWith(prefix, StringComparison.Ordinal) && name.EndsWith(".json", StringComparison.Ordinal);
 
