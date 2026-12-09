@@ -469,6 +469,9 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     }
 
     // Moves the stored schedule and its undelivered occurrences to the new digest; the cursor, wake and revision stay as they were.
+    // A live claim names the old occurrence and can no longer settle, so its lease is released in the same statement; otherwise
+    // the occurrence would wait out that lease and could pass its deadline undelivered. The schedule row lock taken here
+    // serializes with every in-flight delivery, which holds that row from its first lease check to its commit.
     private static async Task RebindAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ScheduleScope scope, long generation,
         string storedFingerprint, string fingerprint, string graphDigest, CancellationToken cancellationToken)
     {
@@ -489,7 +492,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
 
         await using var occurrences = new NpgsqlCommand(
             """
-            UPDATE bifrost_schedule.occurrence SET body = jsonb_set(body, '{GraphDigest}', to_jsonb($5::text))
+            UPDATE bifrost_schedule.occurrence
+            SET body = jsonb_set(body, '{GraphDigest}', to_jsonb($5::text)), lease_token = NULL, lease_expires_at = NULL
             WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND disposition = 0
             """, connection, transaction);
         BindScope(occurrences, scope);

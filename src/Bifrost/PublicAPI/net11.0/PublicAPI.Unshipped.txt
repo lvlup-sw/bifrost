@@ -32,7 +32,6 @@ Bifrost.Execution.LocalExecutionOptions.Source.set -> void
 Bifrost.Execution.Scheduling.CatalogScheduleInstallation
 Bifrost.Execution.Scheduling.CatalogScheduleInstallation.Anchor.get -> System.DateTimeOffset
 Bifrost.Execution.Scheduling.CatalogScheduleInstallation.Anchor.init -> void
-Bifrost.Execution.Scheduling.CatalogScheduleInstallation.CatalogScheduleInstallation(Bifrost.Services.Compilation.DispatcherManifest! Dispatcher, string! GraphDigest, string! Service, string! Tenant, System.DateTimeOffset Anchor) -> void
 Bifrost.Execution.Scheduling.CatalogScheduleInstallation.Configure.get -> System.Func<Bifrost.Services.Scheduling.WorkflowSchedule!, Bifrost.Services.Scheduling.WorkflowSchedule!>?
 Bifrost.Execution.Scheduling.CatalogScheduleInstallation.Configure.init -> void
 Bifrost.Execution.Scheduling.CatalogScheduleInstallation.Dispatcher.get -> Bifrost.Services.Compilation.DispatcherManifest!
