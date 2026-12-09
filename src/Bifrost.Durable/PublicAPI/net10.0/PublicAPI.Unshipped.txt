@@ -145,6 +145,8 @@ static Bifrost.Durable.Workflow.Supervisor.DurableWorkerRegistration.AddBifrostD
 *REMOVED*Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal.ReadHistoryAsync(Bifrost.Services.Scheduling.ScheduleScope! scope, Bifrost.Services.Scheduling.WorkflowOccurrenceStatus? status = null, Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryPage!>
 Bifrost.Durable.Workflow.DurableJobRoute.LaunchSpend.get -> long?
 Bifrost.Durable.Workflow.DurableJobRoute.LaunchSpend.init -> void
+Bifrost.Durable.Workflow.DurableWorkflowOptions.FuseContinuationInOutcomeTransaction.get -> bool
+Bifrost.Durable.Workflow.DurableWorkflowOptions.FuseContinuationInOutcomeTransaction.set -> void
 Bifrost.Durable.Workflow.IStepExecutor
 Bifrost.Durable.Workflow.IStepExecutor.ExecuteAsync(Bifrost.Durable.Workflow.StepExecutionRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.StepExecutionOutcome!>
 Bifrost.Durable.Workflow.StepExecutionOptions

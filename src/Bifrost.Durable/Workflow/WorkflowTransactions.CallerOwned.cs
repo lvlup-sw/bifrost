@@ -75,6 +75,7 @@ public sealed partial class WorkflowTransactions
         List<AdmissionResult>? stagedAdmissions;
         HashSet<string>? stagedPoolWakes;
         List<OutcomeNotification>? stagedOutcomeResumes;
+        List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         await using (var session = this.documents.LightweightSession(
             SessionOptions.ForTransaction(transaction, shouldAutoCommit: false)))
         {
@@ -104,10 +105,11 @@ public sealed partial class WorkflowTransactions
             stagedAdmissions = context.TakeStagedAdmissions();
             stagedPoolWakes = context.TakeStagedPoolWakes();
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
+            stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
         }
 
         return (result, new CallerTransactionCommit(
-            () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes)));
+            () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims)));
     }
 
     private const string CallerSavepoint = "bifrost_caller_owned";

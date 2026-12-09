@@ -42,13 +42,14 @@ public sealed record PostgresOutcomeCompletion(OutcomeResult Outcome, CallerTran
 }
 
 /// <summary>Commits a lease or operator outcome and its revision notification together.</summary>
-public sealed class DurableOutcomeWriter(
+public sealed partial class DurableOutcomeWriter(
     WorkflowTransactions transactions,
     PostgresAllocator allocator,
     IDurableResultReader readers,
     WorkflowActivationCatalog? activations)
 {
     private readonly DurableDispatcher dispatcher = new(transactions, allocator);
+    private DurableCoordinator? fusedCoordinator;
 
     /// <summary>Creates a writer for a host without an activation catalog.</summary>
     public DurableOutcomeWriter(WorkflowTransactions transactions, PostgresAllocator allocator, IDurableResultReader readers)
@@ -59,8 +60,11 @@ public sealed class DurableOutcomeWriter(
     /// <summary>Records an outcome from the active worker lease.</summary>
     public Task<OutcomeResult> CompleteAsync(
         DispatchAddress address, Guid workId, Guid leaseId, AllocationOutcome outcome, DurableTypedResult? result = null,
-        CancellationToken cancellationToken = default) =>
-        this.CompleteFencedAsync(address, workId, leaseId, outcome, result, null, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(leaseId, Guid.Empty);
+        return this.CompleteFencedAsync(address, workId, leaseId, outcome, result, null, cancellationToken);
+    }
 
     /// <summary>Records an outcome. A success commits only when the transaction permit holds the fence epoch, else it goes to review.</summary>
     internal Task<OutcomeResult> CompleteFencedAsync(
@@ -68,7 +72,18 @@ public sealed class DurableOutcomeWriter(
         RecoveryEpoch? recoveryFence, CancellationToken cancellationToken) =>
         this.WriteAsync(address, workId, outcome, result,
             this.LeaseWrite(address, workId, leaseId),
-            cancellationToken, batchLeaseCompletion: true, recoveryFence: recoveryFence);
+            cancellationToken, batchLeaseCompletion: true, recoveryFence: recoveryFence, fastLeaseId: leaseId);
+
+    internal Task<OutcomeResult> CompleteClaimedVisitAsync(
+        ClaimedStepVisit claimed, AllocationOutcome outcome, DurableTypedResult? result,
+        CancellationToken cancellationToken)
+    {
+        var claim = claimed.Claim;
+        ArgumentOutOfRangeException.ThrowIfEqual(claim.LeaseId, Guid.Empty);
+        return this.WriteAsync(claim.Address, claim.WorkId, outcome, result,
+            this.LeaseWrite(claim.Address, claim.WorkId, claim.LeaseId),
+            cancellationToken, batchLeaseCompletion: true, fastLeaseId: claim.LeaseId, preloadedVisit: claimed.Document);
+    }
 
     /// <summary>Stages an outcome from the active worker lease in a PostgreSQL transaction that the caller owns.</summary>
     /// <remarks>
@@ -258,7 +273,8 @@ public sealed class DurableOutcomeWriter(
         DispatchAddress address, Guid workId, AllocationOutcome outcome, DurableTypedResult? result,
         Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
         CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
-        bool batchLeaseCompletion = false, RecoveryEpoch? recoveryFence = null)
+        bool batchLeaseCompletion = false, RecoveryEpoch? recoveryFence = null, Guid? fastLeaseId = null,
+        WorkflowVisitDocument? preloadedVisit = null)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(outcome);
@@ -269,7 +285,11 @@ public sealed class DurableOutcomeWriter(
 
         if (batchLeaseCompletion && transactions.CompletionBatch is { } batch)
         {
-            return DurableExecutionTelemetry.ObserveOutcomeAsync(() => batch.SubmitAsync(transactions, address, Stage, cancellationToken));
+            FastBatchLeaseCompletion? fastCompletion = fastLeaseId is { } validLease && effect is null && inference is null && recoveryFence is null
+                ? new FastBatchLeaseCompletion(this, address, workId, validLease, outcome, result, Stage, preloadedVisit)
+                : null;
+            return DurableExecutionTelemetry.ObserveOutcomeAsync(
+                () => batch.SubmitAsync(transactions, address, Stage, cancellationToken, fastCompletion));
         }
 
         return DurableExecutionTelemetry.ObserveOutcomeAsync(() => transactions.ExecuteScopedAsync(
@@ -401,6 +421,43 @@ public sealed class DurableOutcomeWriter(
         }
 
         var notice = new OutcomeNotification(address, workId, receipt.Revision);
+        if (transactions.CanFuseWithObserver &&
+            transactions.EagerBridge?.CanFuseContinuation(intent.Run) == true &&
+            this.TryGetFusedCoordinator() is { } coordinator)
+        {
+            var verifiedOutcome = BuildVerifiedOutcome(notice, receipt, intent.ResultSchema, result);
+            List<PendingDirectSuccessor>? singleCollector = transactions.FastPathEnabled && observed.CurrentOutcome is null
+                ? []
+                : null;
+            context.BatchDirectLeaseCollector = singleCollector;
+            try
+            {
+                await coordinator.ResumeInOutcomeTransactionAsync(
+                    context,
+                    document,
+                    activeGeneration,
+                    notice,
+                    receipt,
+                    verifiedOutcome,
+                    cancellationToken);
+            }
+            finally
+            {
+                context.BatchDirectLeaseCollector = null;
+            }
+
+            if (singleCollector is { Count: > 0 })
+            {
+                var freed = new Dictionary<(string Pool, string Tenant), int>
+                {
+                    [(document.Route.Pool, address.Tenant)] = 1,
+                };
+                await coordinator.FlushDirectLeaseBatchAsync(context, singleCollector, freed, cancellationToken);
+            }
+
+            return committed;
+        }
+
         await context.SendTracedAsync(new DurableOutcomeMessage(notice));
         await context.ObserveWriteAsync("outcome-notice", cancellationToken);
         if (transactions.FastPathEnabled && transactions.EagerBridge?.CanEagerResume(intent.Run) == true)

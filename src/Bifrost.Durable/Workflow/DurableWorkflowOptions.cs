@@ -9,6 +9,11 @@ public sealed record DurableWorkflowOptions
     /// <summary>Triggers an immediate post-commit in-process coordinator resume alongside durable outbox persistence when a co-located coordinator role is active and no transaction observer or recovery session is attached.</summary>
     public bool EnableEagerOutcomeResume { get; set; } = true;
 
+    /// <summary>Advances the co-located workflow continuation inside the same PostgreSQL transaction as the step outcome, omitting the redundant outcome outbox message.</summary>
+    public bool FuseContinuationInOutcomeTransaction { get; set; } = true;
+
+    internal bool AllowObserverOnFusedContinuation { get; set; }
+
     /// <summary>Emits coalesced PostgreSQL <c>pg_notify</c> wakes after committing pending pool reservations for cross-process <see cref="Allocation.PostgresWorkDispatcher"/> consumers.</summary>
     public bool EnableRemotePoolNotify { get; set; }
 

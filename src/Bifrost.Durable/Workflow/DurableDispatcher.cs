@@ -327,6 +327,9 @@ public sealed class DurableDispatcher(
         }
     }
 
+    private const string HasPendingWorkflowWorkSql =
+        "SELECT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $1)";
+
     private async Task<IReadOnlyList<ClaimedStepVisit>?> GrantBatchAndClaimVisitsFastAsync(
         string pool,
         AllocationLimits limits,
@@ -338,6 +341,15 @@ public sealed class DurableDispatcher(
         try
         {
             await using var connection = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+            await using (var check = new NpgsqlCommand(HasPendingWorkflowWorkSql, connection))
+            {
+                check.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+                if (await check.ExecuteScalarAsync(cancellationToken) is not true)
+                {
+                    return [];
+                }
+            }
+
             await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
             await MarkSupervisedClaimsAsync(transaction, true, cancellationToken);
             var grants = await allocator.GrantBatchAsync(transaction, pool, wanted, limits, duration, cancellationToken);

@@ -35,7 +35,18 @@ public sealed partial class WorkflowTransactions
 
     internal DurableCompletionBatch? CompletionBatch => this.runtime.Services.GetService<DurableCompletionBatch>();
 
+    internal DurableStartBatch? StartBatch => this.runtime.Services.GetService<DurableStartBatch>();
+
+    internal bool RecordHistoryEnabled => this.recordHistory;
+
     internal DurableEagerCoordinatorBridge? EagerBridge => this.runtime.Services.GetService<DurableEagerCoordinatorBridge>();
+
+    internal DirectStepExecutionHub? DirectStepHub => this.runtime.Services.GetService<DirectStepExecutionHub>();
+
+    internal IDurableCompensationEvidence? CompensationEvidence => this.runtime.Services.GetService<IDurableCompensationEvidence>();
+
+    internal bool CanFuseWithObserver =>
+        this.recovery is null && (this.observer is null || this.EagerBridge?.Options.AllowObserverOnFusedContinuation == true);
 
     internal IPoolWakeNotifier? WakeNotifier =>
         this.runtime.Services.GetService<IPoolWakeNotifier>()
@@ -195,6 +206,7 @@ public sealed partial class WorkflowTransactions
         List<AdmissionResult>? stagedAdmissions;
         HashSet<string>? stagedPoolWakes;
         List<OutcomeNotification>? stagedOutcomeResumes;
+        List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         await using (var session = this.documents.LightweightSession(
@@ -211,6 +223,11 @@ public sealed partial class WorkflowTransactions
 
             result = await work(context, cancellationToken);
             await context.WriteHistoryAsync(cancellationToken);
+            if (this.FastPathEnabled)
+            {
+                await MartenBatchDocumentWriter.FlushAsync(this.documents, session, transaction, cancellationToken);
+            }
+
             await session.SaveChangesAsync(cancellationToken);
             await context.ObserveWriteAsync("documents", cancellationToken);
             if (incoming is not null)
@@ -252,14 +269,16 @@ public sealed partial class WorkflowTransactions
             stagedAdmissions = context.TakeStagedAdmissions();
             stagedPoolWakes = context.TakeStagedPoolWakes();
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
+            stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
         }
 
-        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes);
+        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims);
         return result;
     }
 
     private async Task CompleteCommittedAsync(ExecutionTransaction step, Guid invocationId, MessageContext outbox,
-        List<AdmissionResult>? stagedAdmissions, HashSet<string>? stagedPoolWakes, List<OutcomeNotification>? stagedOutcomeResumes)
+        List<AdmissionResult>? stagedAdmissions, HashSet<string>? stagedPoolWakes, List<OutcomeNotification>? stagedOutcomeResumes,
+        List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims)
     {
         try
         {
@@ -275,6 +294,15 @@ public sealed partial class WorkflowTransactions
             for (int i = 0; i < stagedAdmissions.Count; i++)
             {
                 DurableExecutionTelemetry.RecordAdmission(stagedAdmissions[i]);
+            }
+        }
+
+        if (stagedDirectStepClaims is { Count: > 0 } && this.DirectStepHub is { } directHub)
+        {
+            for (int i = 0; i < stagedDirectStepClaims.Count; i++)
+            {
+                var (pool, claim) = stagedDirectStepClaims[i];
+                directHub.EnqueueCommitted(pool, claim);
             }
         }
 

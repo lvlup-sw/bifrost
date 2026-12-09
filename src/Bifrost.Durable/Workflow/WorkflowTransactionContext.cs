@@ -22,6 +22,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     private List<AdmissionResult>? stagedAdmissions;
     private HashSet<string>? stagedPoolWakes;
     private List<OutcomeNotification>? stagedOutcomeResumes;
+    private List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
     private readonly ExecutionTransaction step;
     private readonly string invocationId;
     private readonly ITransactionObserver? observer;
@@ -52,6 +53,8 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
 
     // The host grants its pools in batches: outcomes and recorded visits pulse the pool instead of granting a successor.
     internal bool BatchDispatch { get; init; }
+
+    internal List<PendingDirectSuccessor>? BatchDirectLeaseCollector { get; set; }
 
     /// <summary>The active PostgreSQL transaction for immediate Bifrost writes.</summary>
     public NpgsqlTransaction Transaction { get; }
@@ -132,6 +135,9 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     internal void StageEagerOutcomeResume(OutcomeNotification notice) =>
         (this.stagedOutcomeResumes ??= []).Add(notice);
 
+    internal void StageDirectStepClaim(string pool, ClaimedStepVisit claim) =>
+        (this.stagedDirectStepClaims ??= []).Add((pool, claim));
+
     internal List<AdmissionResult>? TakeStagedAdmissions()
     {
         var items = this.stagedAdmissions;
@@ -150,6 +156,13 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     {
         var items = this.stagedOutcomeResumes;
         this.stagedOutcomeResumes = null;
+        return items;
+    }
+
+    internal List<(string Pool, ClaimedStepVisit Claim)>? TakeStagedDirectStepClaims()
+    {
+        var items = this.stagedDirectStepClaims;
+        this.stagedDirectStepClaims = null;
         return items;
     }
 
@@ -183,6 +196,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         this.stagedAdmissions = null;
         this.stagedPoolWakes = null;
         this.stagedOutcomeResumes = null;
+        this.stagedDirectStepClaims = null;
     }
 
     internal void Record(WorkflowRunIdentity run, string kind, string node, DateTimeOffset at, Guid occurrenceId,

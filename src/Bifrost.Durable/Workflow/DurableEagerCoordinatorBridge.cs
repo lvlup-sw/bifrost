@@ -26,9 +26,17 @@ internal sealed partial class DurableEagerCoordinatorBridge(
         && visit.Route.Limits.RelaxedPriority is null
         && DurableDispatcher.CanDispatch(this.dispatchers, visit);
 
-    public bool CanEagerResume(WorkflowRunIdentity run)
+    public bool CanEagerResume(WorkflowRunIdentity run) =>
+        this.resolvedOptions.EnableEagerOutcomeResume && this.MatchesCoordinator(run);
+
+    public bool CanFuseContinuation(WorkflowRunIdentity run) =>
+        this.resolvedOptions.EnableEagerOutcomeResume
+        && this.resolvedOptions.FuseContinuationInOutcomeTransaction
+        && this.MatchesCoordinator(run);
+
+    private bool MatchesCoordinator(WorkflowRunIdentity run)
     {
-        if (!this.resolvedOptions.EnableEagerOutcomeResume || this.coordinators.Length == 0)
+        if (this.coordinators.Length == 0)
         {
             return false;
         }

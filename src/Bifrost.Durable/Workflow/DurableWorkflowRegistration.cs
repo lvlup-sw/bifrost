@@ -208,6 +208,7 @@ public static class DurableWorkflowRegistration
             services.GetRequiredService<ILogger<DurableEagerCoordinatorBridge>>(),
             services.GetService<DurableWorkflowOptions>()));
         options.Services.TryAddSingleton(services => new DurableCompletionBatch(services.GetService<DurableCompletionBatchOptions>()));
+        options.Services.TryAddSingleton<DurableStartBatch>();
         options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue(AdmissionQueue).UseDurableOutbox();
         options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
         options.PublishMessage<DurableChildOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
@@ -238,6 +239,7 @@ public static class DurableWorkflowRegistration
             options.CodeGeneration.AlwaysUseServiceLocationFor<DurableDispatcher>();
             options.Discovery.IncludeType(typeof(DurableAdmissionHandler));
             options.ListenToPostgresqlQueue(AdmissionQueue).PollingInterval(DefaultQueuePollingInterval).UseDurableInbox();
+            options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, WorkflowPendingDeadlineSweeper>());
         }
 
         if (roles.Any(role => role.Role == ServiceRole.Worker))
@@ -250,6 +252,7 @@ public static class DurableWorkflowRegistration
         {
             options.Services.TryAddScoped<DurableOutcomeWriter>();
             options.Services.TryAddSingleton<DirectStepExecutionActive>();
+            options.Services.TryAddSingleton<DirectStepExecutionHub>();
             options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
         }
 
@@ -271,6 +274,7 @@ public static class DurableWorkflowRegistration
         options.Services.AddSingleton(resolved);
         options.Services.TryAddScoped<DurableOutcomeWriter>();
         options.Services.TryAddSingleton<DirectStepExecutionActive>();
+        options.Services.TryAddSingleton<DirectStepExecutionHub>();
         options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, DirectStepExecutionService>());
         return options;
     }
