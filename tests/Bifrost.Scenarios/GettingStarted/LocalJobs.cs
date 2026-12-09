@@ -10,7 +10,7 @@ using Microsoft.Extensions.Hosting;
 
 namespace Bifrost.Scenarios.GettingStarted;
 
-// begin-snippet: local-declare
+#region local-declare
 [Service("documents")]
 public static partial class Documents
 {
@@ -25,7 +25,7 @@ public sealed class PdfRenderer(IRenderer renderer) : IJobHandler<RenderRequest,
         renderer.RenderAsync(request, cancellationToken);
 }
 
-// end-snippet
+#endregion
 
 public sealed record RenderRequest(string DocumentId);
 
@@ -46,37 +46,37 @@ internal static class LocalJobs
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton(renderer);
-        // begin-snippet: local-register
+        #region local-register
         builder.Services.AddBifrost(Documents.CompiledService, AppJson.Default)
             .UseLocalExecution()
             .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();
-        // end-snippet
+        #endregion
         return builder.Build();
     }
 
     internal static async Task<JobObservation<Pdf>?> SubmitAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
         await using var scope = services.CreateAsyncScope();
-        // begin-snippet: local-submit
+        #region local-submit
         var jobs = scope.ServiceProvider.GetRequiredService<IJobClient>();
         var start = await jobs.StartJobAsync(Documents.Jobs.RenderV1, new RenderRequest("invoice-42"), "invoice-42", cancellationToken);
         if (start is not JobStartResult.Accepted { Receipt: var receipt })
         {
-            return null; // Rejected: the start result says why, such as a full pool.
+            return null;
         }
 
         var ticket = Documents.Jobs.RenderV1.Ticket(receipt);
         var status = await jobs.GetStatusAsync(ticket, cancellationToken);
-        // end-snippet
+        #endregion
         while (status?.State is not JobStateV1.Succeeded)
         {
             await Task.Delay(10, cancellationToken);
             status = await jobs.GetStatusAsync(ticket, cancellationToken);
         }
 
-        // begin-snippet: local-result
+        #region local-result
         var result = await jobs.GetResultAsync(ticket, cancellationToken);
-        // end-snippet
+        #endregion
         return result;
     }
 }

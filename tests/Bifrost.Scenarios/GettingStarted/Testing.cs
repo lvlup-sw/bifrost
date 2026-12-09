@@ -10,10 +10,10 @@ internal static class Testing
 {
     internal static async Task AdvanceAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
-        // begin-snippet: scheduler-harness
+        #region scheduler-harness
         var scheduler = new LocalSchedulerHarness(services.GetRequiredService<LocalScheduleDelivery>());
         await scheduler.AdvanceAsync(TimeSpan.FromHours(1), cancellationToken);
         await scheduler.WaitForIdleAsync(TimeSpan.FromSeconds(10), cancellationToken);
-        // end-snippet
+        #endregion
     }
 }
