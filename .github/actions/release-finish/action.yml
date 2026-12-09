@@ -4,6 +4,10 @@ inputs:
   artifact-id:
     description: Verified Actions artifact identifier
     required: true
+outputs:
+  released:
+    description: true when this run made the GitHub release public, false when it was public already
+    value: ${{ steps.finish.outputs.released }}
 runs:
   using: composite
   steps:
@@ -17,7 +21,8 @@ runs:
         artifact-ids: ${{ inputs.artifact-id }}
         path: certified
         digest-mismatch: error
-    - shell: bash
+    - id: finish
+      shell: bash
       run: |
         bash eng/release/check-current-tag.sh
         dotnet run --project eng/Bifrost.Release -c Release -- finish certified

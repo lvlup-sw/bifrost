@@ -41,6 +41,11 @@ internal static class SurvivorChecks
             fixture.Corrupt = true;
             Reject(() => Release.Program.Handoff(fixture, profile, target + "-corrupt"));
             fixture.Corrupt = false;
+            fixture.Unlisted = true;
+            Release.Program.Publish(fixture, profile, Path.GetRelativePath(Environment.CurrentDirectory, target));
+            if (fixture.Pushed.Count == 0) throw new InvalidDataException("Accepted-but-unlisted fixture executed no pushes.");
+            fixture.Unlisted = false;
+            fixture.Pushed.Clear();
             Release.Program.Publish(fixture, profile, Path.GetRelativePath(Environment.CurrentDirectory, target));
             var pushes = fixture.Pushed.Count;
             if (pushes == 0) throw new InvalidDataException("Registry fixture executed no pushes.");
@@ -50,8 +55,9 @@ internal static class SurvivorChecks
             Reject(() => Release.Program.Finish(fixture, target));
             if (fixture.Uploads != 0) throw new InvalidDataException("Finish uploaded into an already published release.");
             fixture.PublishedEmpty = false;
-            Release.Program.Finish(fixture, target);
+            if (!Release.Program.Finish(fixture, target)) throw new InvalidDataException("Finish did not report that it made the release public.");
             if (!fixture.Completed) throw new InvalidDataException("Offline release did not reconcile.");
+            if (Release.Program.Finish(fixture, target)) throw new InvalidDataException("A replay of a public release reported a new release.");
             fixture.CorruptAsset = true;
             Reject(() => Release.Program.Finish(fixture, target));
             fixture.CorruptAsset = false;
@@ -128,6 +134,11 @@ internal static class SurvivorChecks
         internal bool CorruptAsset { get; set; }
         internal bool Completed { get; set; }
         internal bool PublishedEmpty { get; set; }
+
+        /// <summary>Gets or sets whether a push succeeds while the registry does not list the package yet.</summary>
+        /// <remarks>nuget.org validates and indexes a package for many minutes after it accepts the push.
+        /// A registry read for a pushed file in this mode means the publisher polls, so the fixture refuses it.</remarks>
+        internal bool Unlisted { get; set; }
         internal int Uploads { get; private set; }
         internal int Requests { get; set; }
         internal HashSet<string> Pushed { get; } = [];
@@ -183,7 +194,7 @@ internal static class SurvivorChecks
                 if (!Path.IsPathFullyQualified(archive)) throw new InvalidDataException("Expected an absolute package path.");
                 var name = Path.GetFileName(archive);
                 if (!Pushed.Add(name)) throw new InvalidDataException("Duplicate publication.");
-                return (1, "", "lost fixture response after accepting bytes");
+                return Unlisted ? (0, "accepted", "") : (1, "", "lost fixture response after accepting bytes");
             }
 
             if (binary == "git") return (0, Commit, "");
@@ -265,6 +276,8 @@ internal static class SurvivorChecks
                 var id = ((string)row["id"]!).ToLowerInvariant();
                 var path = Uri.UnescapeDataString(uri.AbsolutePath);
                 var bytes = File.ReadAllBytes(Path.Combine(source.FullName, name));
+                if (Unlisted && Pushed.Contains(name) && path.Contains(id, StringComparison.Ordinal))
+                    throw new InvalidDataException("Publish polled the registry for " + name + " after an accepted push.");
                 if ((string?)row["kind"] == "npm" && uri.Host == "registry.npmjs.org")
                 {
                     if (path == "/" + name) return bytes;
