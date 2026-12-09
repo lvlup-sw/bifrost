@@ -233,6 +233,10 @@ public sealed record IsolatedWorkerLaunch(IsolatedWorkerRequest Request, string?
 {
     /// <summary>The durable launch id, which is the request's launch id.</summary>
     public Guid LaunchId => this.Request.LaunchId;
+
+    // Set only for the advance whose transaction reserved the launch: no runner can have run it, so a launcher may skip
+    // reading a stored result. Launch authority is still checked when the launch starts.
+    internal bool ReservedHere { get; init; }
 }
 
 /// <summary>How the supervisor asks a launcher to stop a launch.</summary>

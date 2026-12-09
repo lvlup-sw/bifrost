@@ -80,10 +80,11 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     public async ValueTask<IsolatedWorkerObservation> LookupAsync(IsolatedWorkerLaunch launch, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(launch);
-        return await this.LookupCoreAsync(launch.LaunchId, cancellationToken);
+        return await this.LookupCoreAsync(launch.LaunchId, launch.ReservedHere, cancellationToken);
     }
 
-    private async ValueTask<IsolatedWorkerObservation> LookupCoreAsync(Guid launchId, CancellationToken cancellationToken)
+    // A launch reserved by the current advance has no stored output yet, so its lookup is answered from memory.
+    private async ValueTask<IsolatedWorkerObservation> LookupCoreAsync(Guid launchId, bool reservedHere, CancellationToken cancellationToken)
     {
         if (this.stopped.ContainsKey(launchId))
         {
@@ -95,7 +96,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
             return Observe(launch);
         }
 
-        return await this.RestoreAsync(launchId, cancellationToken) is { } restored
+        return !reservedHere && await this.RestoreAsync(launchId, cancellationToken) is { } restored
             ? Observe(restored) : new IsolatedWorkerObservation(IsolatedWorkerState.Missing);
     }
 
@@ -118,7 +119,7 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
             return Observe(existing);
         }
 
-        if (await this.RestoreAsync(request.LaunchId, cancellationToken) is { } restored)
+        if (!launch.ReservedHere && await this.RestoreAsync(request.LaunchId, cancellationToken) is { } restored)
         {
             return Observe(restored);
         }
