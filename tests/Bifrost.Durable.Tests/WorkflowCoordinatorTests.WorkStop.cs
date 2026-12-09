@@ -34,7 +34,7 @@ public sealed partial class WorkflowCoordinatorTests
         var runner = new SupervisorRunner { LoseResponse = false };
         await using var fixture = await Fixture.StartAsync(service: compiled, effects: true,
             supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), remoteAccess: visits,
-            allocationLimits: new AllocationLimits(2, 2) { ReceiptRetention = TimeSpan.FromMicroseconds(1) });
+            allocationLimits: new AllocationLimits { Pool = 2, PerTenant = 2, ReceiptRetention = TimeSpan.FromMicroseconds(1) });
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
 

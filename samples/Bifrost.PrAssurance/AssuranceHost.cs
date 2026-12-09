@@ -85,9 +85,9 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
                     [service.Dispatcher],
-                    service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, job.Pool, new(poolCapacity, 1))
+                    service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, job.Pool, new() { Pool = poolCapacity, PerTenant = 1 })
                     {
-                        Pending = new(service.Dispatcher.Pools.Single(pool => pool.Key == job.Pool).Capacity, 4),
+                        Pending = new() { Pool = service.Dispatcher.Pools.Single(pool => pool.Key == job.Pool).Capacity, PerTenant = 4 },
                     })));
 
                 if (role.HasFlag(AssuranceRole.Coordinator))
@@ -115,8 +115,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                         options.Services.AddSingleton(limits ?? throw new ArgumentNullException(nameof(limits)));
                         if (automaticPolling)
                         {
-                            options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy(TimeSpan.FromSeconds(1),
-                                maxOwned: Math.Min(poolCapacity, 16), scanBatch: 64));
+                            options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy { Interval = TimeSpan.FromSeconds(1), MaxOwned = Math.Min(poolCapacity, 16), ScanBatch = 64 });
                         }
                         else
                         {

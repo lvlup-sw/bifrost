@@ -14,8 +14,8 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ArbitraryKeyCapacityAndReplayPreserveIndependentKeyAndTenantProgress(bool relaxed)
     {
         int projections = 0;
-        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits(8, 4),
-            allocationLimits: new AllocationLimits(4, 3) { FairnessKey = new(1, 1), RelaxedPriority = relaxed ? new(2, 8) : null },
+        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits { Pool = 8, PerTenant = 4 },
+            allocationLimits: new AllocationLimits { Pool = 4, PerTenant = 3, FairnessKey = new() { Pending = 1, Concurrency = 1 }, RelaxedPriority = relaxed ? new(2, 8) : null },
             fairnessKey: value =>
             {
                 Interlocked.Increment(ref projections);

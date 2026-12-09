@@ -10,7 +10,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task RelaxedPoolPersistsTopologyAndRotatesOnlyAmongEligibleTenants()
     {
-        var limits = new AllocationLimits(3, 1) { RelaxedPriority = new(3, 8) };
+        var limits = new AllocationLimits { Pool = 3, PerTenant = 1, RelaxedPriority = new(3, 8) };
         await using var fixture = await Fixture.StartAsync(allocationLimits: limits);
         var input = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var active = await Start("tenant-a", 1);
@@ -54,7 +54,7 @@ public sealed partial class WorkflowCoordinatorTests
         await allocator.SetGenerationAsync(tx, direct.Tenant, direct.Scope, direct.Generation);
         await Assert.That(await allocator.RecordIntentAsync(tx, direct)).IsEqualTo(IntentStatus.Recorded);
         var mismatch = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            allocator.AdmitAsync(tx, direct, new AllocationLimits(3, 1)));
+            allocator.AdmitAsync(tx, direct, new AllocationLimits { Pool = 3, PerTenant = 1 }));
         await Assert.That(mismatch!.Message).Contains("different priority topology");
 
         async Task<DispatchIntent> Start(string tenant, int value) =>

@@ -132,7 +132,7 @@ internal sealed class HandlerReentry(string database, string activation) : IWork
                 while(result.Disposition==SupervisorDisposition.Waiting);
                 predecessor=owner;
                 } while(result.Disposition==SupervisorDisposition.ScheduledRecheck);
-                var status=await client.GetStatusAsync(job,old.WorkId,ct);
+                var status=await client.GetStatusAsync(job.Ticket(old.WorkId), ct);
                 if(result.Disposition!=SupervisorDisposition.Committed || status?.State!=(input!=8001?JobStateV1.Succeeded:JobStateV1.ReviewRequired))
                     throw new InvalidOperationException($"Yield recovery {input} ended in {result.Disposition}/{status?.State}.");
             }

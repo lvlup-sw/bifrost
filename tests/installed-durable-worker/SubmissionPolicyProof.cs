@@ -85,7 +85,7 @@ internal static class SubmissionPolicyProof
             while ((claim = await supervisor2.ClaimAsync(Address(receipt), Guid.Parse(receipt.WorkId), ct)) is null) await Task.Delay(80, ct);
             if (receipt == delayed && new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(ct))!) < firstGrant)
                 throw new InvalidOperationException("Delayed grant preceded original timestamp after restart.");
-            while ((await client2.GetStatusAsync(job, Guid.Parse(receipt.WorkId), ct))?.State != expected)
+            while ((await client2.GetStatusAsync(job.Ticket(receipt), ct))?.State != expected)
             {
                 await supervisor2.AdvanceAsync(claim, ct);
                 await Task.Delay(40, ct);

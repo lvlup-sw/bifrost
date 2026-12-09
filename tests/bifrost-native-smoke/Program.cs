@@ -81,8 +81,8 @@ var clock = new ProbeClock();
 await using var local = new LocalDispatcher(dispatcher, bindings, compiled.Digest,
     new Dictionary<string, LocalPoolLimits>
     {
-        ["probe"] = new(1, 1, 1, TimeSpan.Zero),
-        ["keyed"] = new(4, 4, 2, TimeSpan.Zero) { FairnessKey = new(2, 1) },
+        ["probe"] = new() { Pending = 1, PendingPerTenant = 1, Concurrency = 1 },
+        ["keyed"] = new() { Pending = 4, PendingPerTenant = 4, Concurrency = 2, FairnessKey = new() { Pending = 2, Concurrency = 1 } },
     }, clock, capabilities: null, schedules: deliveryBindings,
     fairness: [LocalFairnessBinding.Create("keyed", "probe.key", RuntimeProbe.Schema, RuntimeProbe.KeyOf)]);
 local.SetPoolConcurrencyTarget("probe", 0);
@@ -259,14 +259,14 @@ public static partial class RuntimeProbe
         FairnessKey = new R.PoolKeySelector<string>("probe.value.v1", KeyOf),
     };
 
-    public static R.Job<string, string> Direct { get; } = new("direct", 1, "probe.value.v1", "probe.value.v1")
-        { Pool = Probe, HandlerKey = "probe.direct" };
+    public static R.Job<string, string> Direct { get; } = new("direct", 1)
+        { InputSchema = "probe.value.v1", ResultSchema = "probe.value.v1", Pool = Probe, HandlerKey = "probe.direct" };
 
-    public static R.Job<string, string> Scheduled { get; } = new("scheduled", 1, "probe.value.v1", "probe.value.v1")
-        { Pool = Probe, HandlerKey = "probe.scheduled" };
+    public static R.Job<string, string> Scheduled { get; } = new("scheduled", 1)
+        { InputSchema = "probe.value.v1", ResultSchema = "probe.value.v1", Pool = Probe, HandlerKey = "probe.scheduled" };
 
-    public static R.Job<string, string> Keyed { get; } = new("keyed", 1, "probe.value.v1", "probe.value.v1")
-        { Pool = KeyedPool, HandlerKey = "probe.keyed" };
+    public static R.Job<string, string> Keyed { get; } = new("keyed", 1)
+        { InputSchema = "probe.value.v1", ResultSchema = "probe.value.v1", Pool = KeyedPool, HandlerKey = "probe.keyed" };
 
     public static R.Schedule<string> Report { get; } = new("report", 1)
     {

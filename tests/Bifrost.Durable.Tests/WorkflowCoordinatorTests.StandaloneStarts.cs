@@ -34,7 +34,7 @@ public sealed partial class WorkflowCoordinatorTests
         var job = compiled.Worker.Jobs.Single();
         var key = new JobKeyV1(compiled.Worker.Header.ServiceKey, job.Key.Name, job.Key.Version);
         var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = decision };
-        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new(4, 4),
+        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new() { Pool = 4, PerTenant = 4 },
             supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), configureProducer: services =>
             {
                 services.AddSingleton<IJobStartPolicy>(new ProducerPolicy());
@@ -88,7 +88,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         ReceiptV1 receipt;
         var loss = new ProducerResponseLoss();
-        await using (var writer = await Fixture.StartAsync(service: compiled, allocationLimits: new AllocationLimits(1, 1) { ReceiptRetention = TimeSpan.FromMilliseconds(1) }, configureProducer: Configure, providerSchema: schema, transactionObserver: loss))
+        await using (var writer = await Fixture.StartAsync(service: compiled, allocationLimits: new AllocationLimits { Pool = 1, PerTenant = 1, ReceiptRetention = TimeSpan.FromMilliseconds(1) }, configureProducer: Configure, providerSchema: schema, transactionObserver: loss))
         {
             await using var first = writer.OpenEffectScope();
             var store = first.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
@@ -108,11 +108,11 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(full.Reason).IsEqualTo(JobStartFailure.Full);
         }
 
-        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new AllocationLimits(1, 1) { ReceiptRetention = TimeSpan.FromMilliseconds(1) }, configureProducer: Configure, providerSchema: schema,
+        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new AllocationLimits { Pool = 1, PerTenant = 1, ReceiptRetention = TimeSpan.FromMilliseconds(1) }, configureProducer: Configure, providerSchema: schema,
             workerInference: JsonSerializer.SerializeToElement(new { rotated = true }));
         await using var restarted = fixture.OpenEffectScope();
         var recovered = restarted.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
-        var results = restarted.ServiceProvider.GetRequiredService<IStandaloneJobResults>();
+        var results = restarted.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
         var lookup = new JobStartKeyV1(1, key, request.DeliveryKey);
         await Assert.That(((JobStartResult.Accepted)await recovered.RecoverAsync(caller, lookup, default)).Receipt).IsEqualTo(receipt);
         var mismatch = (JobStartResult.Rejected)await recovered.StartAsync(caller, request with { Input = Json(18) }, default);
@@ -157,7 +157,7 @@ public sealed partial class WorkflowCoordinatorTests
         var key = new JobKeyV1(compiled.Coordinator.Header.ServiceKey, job.Key.Name, job.Key.Version);
         var caller = new RemoteJobPrincipal("wait-" + Guid.NewGuid().ToString("N"), "author");
         var limits = NewSupervisorLimits() with { TenantProviderPermits = 1 };
-        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new(4, 4), supervisedRunner: runner,
+        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new() { Pool = 4, PerTenant = 4 }, supervisedRunner: runner,
             supervisedLimits: limits, configureProducer: services =>
             {
                 services.AddSingleton<IJobStartPolicy>(new ProducerPolicy());

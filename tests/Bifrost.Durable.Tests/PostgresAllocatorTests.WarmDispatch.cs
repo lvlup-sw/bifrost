@@ -128,7 +128,7 @@ public sealed partial class PostgresAllocatorTests
         await using var dataSource = await this.StartAsync();
         await using var connection = await dataSource.OpenConnectionAsync();
         string pool = $"warm-tail-{totalJobs}-{Guid.NewGuid():N}";
-        var limits = new AllocationLimits(32, 32) { RelaxedPriority = new(4, 16) };
+        var limits = new AllocationLimits { Pool = 32, PerTenant = 32, RelaxedPriority = new(4, 16) };
         await this.SeedWarmPoolAsync(connection, pool, limits, totalJobs, keyed: false);
 
         await using (var skew = new NpgsqlCommand(
@@ -159,10 +159,10 @@ public sealed partial class PostgresAllocatorTests
 
     private static AllocationLimits WarmLimits(string policy) => policy switch
     {
-        "Relaxed" => new(64, 64) { RelaxedPriority = new(4, 16) },
-        "KeyedRelaxed" => new(64, 64) { FairnessKey = new(256, 16), RelaxedPriority = new(4, 16) },
-        "Exact" => new(64, 64) { VirtualPriority = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), PoolWide: true) },
-        "Fifo" => new(64, 64) { FirstInFirstOut = true },
+        "Relaxed" => new() { Pool = 64, PerTenant = 64, RelaxedPriority = new(4, 16) },
+        "KeyedRelaxed" => new() { Pool = 64, PerTenant = 64, FairnessKey = new() { Pending = 256, Concurrency = 16 }, RelaxedPriority = new(4, 16) },
+        "Exact" => new() { Pool = 64, PerTenant = 64, VirtualPriority = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), PoolWide: true) },
+        "Fifo" => new() { Pool = 64, PerTenant = 64, FirstInFirstOut = true },
         _ => throw new ArgumentOutOfRangeException(nameof(policy)),
     };
 
@@ -206,7 +206,7 @@ public sealed partial class PostgresAllocatorTests
                 {
                     FairnessKey = keyed ? $"k{i % 8}" : null,
                 };
-                var recorded = await this.allocator.RecordWorkflowIntentAsync(tx, req, new(512, 512), i % 5, limits, default);
+                var recorded = await this.allocator.RecordWorkflowIntentAsync(tx, req, new() { Pool = 512, PerTenant = 512 }, i % 5, limits, default);
                 await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
             }
 

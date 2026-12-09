@@ -27,7 +27,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = CompileDurableSleepAndSignalWorkflow(includeSignal: false);
         await using var fixture = await Fixture.StartAsync(
             service: compiled,
-            allocationLimits: new(4, 4),
+            allocationLimits: new() { Pool = 4, PerTenant = 4 },
             customBindings: InvokeSleepAndSignalBindings);
         var run = fixture.NewRun();
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
@@ -79,7 +79,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = CompileDurableSleepAndSignalWorkflow(includeSignal: true);
         await using var fixture = await Fixture.StartAsync(
             service: compiled,
-            allocationLimits: new(4, 4),
+            allocationLimits: new() { Pool = 4, PerTenant = 4 },
             customBindings: InvokeSleepAndSignalBindings);
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
 
@@ -207,7 +207,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = CompileConsecutiveSignalWorkflow();
         await using var fixture = await Fixture.StartAsync(
             service: compiled,
-            allocationLimits: new(4, 4),
+            allocationLimits: new() { Pool = 4, PerTenant = 4 },
             customBindings: InvokeSleepAndSignalBindings);
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
 
@@ -239,7 +239,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = CompileDurableSleepAndSignalWorkflow(includeSignal: true, timedOutTarget: "timed-out-end");
         await using var fixture = await Fixture.StartAsync(
             service: compiled,
-            allocationLimits: new(4, 4),
+            allocationLimits: new() { Pool = 4, PerTenant = 4 },
             customBindings: InvokeSleepAndSignalBindings);
         var run = fixture.NewRun("tenant-timeout-end");
         var prepare = (await fixture.Coordinator.StartAsync(run, Json(4), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
@@ -262,7 +262,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = CompileDurableSleepAndSignalWorkflow(includeSignal: true);
         await using var fixture = await Fixture.StartAsync(
             service: compiled,
-            allocationLimits: new(4, 4),
+            allocationLimits: new() { Pool = 4, PerTenant = 4 },
             customBindings: InvokeSleepAndSignalBindings);
         var run = fixture.NewRun("tenant-client");
         await fixture.Coordinator.StartAsync(run, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));

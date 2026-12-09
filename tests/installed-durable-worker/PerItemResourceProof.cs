@@ -27,7 +27,7 @@ internal static class PerItemResourceProof
             Guid.Parse(((JobStartResult.Accepted)await destination.StartJobAsync(job, value, "resource-" + value, ct)).Receipt.WorkId);
         async Task Succeeded(Guid id)
         {
-            while ((await client.GetStatusAsync(job, id, ct))?.State != JobStateV1.Succeeded) await Task.Delay(40, ct);
+            while ((await client.GetStatusAsync(job.Ticket(id), ct))?.State != JobStateV1.Succeeded) await Task.Delay(40, ct);
         }
 
         await producer.Services.ChangeBifrostDependencyQuotaAsync(first, quota, quota, ct);

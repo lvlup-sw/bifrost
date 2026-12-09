@@ -71,13 +71,13 @@ public sealed class DmlOnlySchemaHostTests
             {
                 await allocator.SetGenerationAsync(first, request.Tenant, request.Scope, request.Generation, ct.Token);
                 await allocator.RecordIntentAsync(first, request, ct.Token);
-                var accepted = await allocator.AdmitAsync(first, request, new(2, 1), ct.Token);
+                var accepted = await allocator.AdmitAsync(first, request, new() { Pool = 2, PerTenant = 1 }, ct.Token);
                 await Assert.That(accepted.Status).IsEqualTo(AdmissionStatus.Accepted);
                 await first.CommitAsync(ct.Token);
             }
 
             await using var retry = await conn.BeginTransactionAsync(ct.Token);
-            var duplicate = await allocator.AdmitAsync(retry, request, new(2, 1), ct.Token);
+            var duplicate = await allocator.AdmitAsync(retry, request, new() { Pool = 2, PerTenant = 1 }, ct.Token);
             await Assert.That(duplicate.Status).IsEqualTo(AdmissionStatus.Duplicate);
             await retry.CommitAsync(ct.Token);
         }
@@ -91,7 +91,7 @@ public sealed class DmlOnlySchemaHostTests
     {
         options.Discovery.DisableConventionalDiscovery();
         options.Durability.Mode = DurabilityMode.Solo;
-        options.UseBifrostWorkflowPostgresql(connection, "schema_test_docs", "schema_test_messages", "schema_test_queues",
+        options.UseBifrostWorkflowPostgresql(connection, new DurableWorkflowSchemas { Documents = "schema_test_docs", Messages = "schema_test_messages", Queues = "schema_test_queues" },
             documents => documents.Schema.For<WorkflowTransactionVisit>());
         options.ListenToPostgresqlQueue("schema_test_ingress").UseDurableInbox();
     }).Build();

@@ -46,7 +46,7 @@ builder.Services.AddBifrostKeyedLocalExecution(
     worker,
     new Dictionary<string, LocalPoolLimits>
     {
-        [AgentTurnCatalog.Sessions.Key] = new(64, 64, 4, TimeSpan.Zero) { FairnessKey = new(8, 1) },
+        [AgentTurnCatalog.Sessions.Key] = new() { Pending = 64, PendingPerTenant = 64, Concurrency = 4, FairnessKey = new() { Pending = 8, Concurrency = 1 } },
     },
     [
         BifrostAgentFrameworkExtensions.CreateSessionFairnessBinding(
@@ -128,7 +128,7 @@ try
         workflowCompiled.Digest,
         new Dictionary<string, LocalPoolLimits>
         {
-            [SupportEscalationCatalog.Sessions.Key] = new(16, 16, 2, TimeSpan.Zero) { FairnessKey = new(4, 1) },
+            [SupportEscalationCatalog.Sessions.Key] = new() { Pending = 16, PendingPerTenant = 16, Concurrency = 2, FairnessKey = new() { Pending = 4, Concurrency = 1 } },
         },
         fixtureClock,
         capabilities: null,

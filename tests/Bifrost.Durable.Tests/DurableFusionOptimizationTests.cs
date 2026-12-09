@@ -333,7 +333,7 @@ public sealed class DurableFusionOptimizationTests
         var allocator = new PostgresAllocator();
         var invocationId = server.SampleInvocationId;
         var deadline = PostgresAllocator.ToPostgresTimestamp(new DateTimeOffset(2028, 8, 1, 0, 0, 0, TimeSpan.Zero));
-        var limits = new AllocationLimits(16, 16);
+        var limits = new AllocationLimits { Pool = 16, PerTenant = 16 };
 
         await using var conn = await dataSource.OpenConnectionAsync();
         await using (var tx = await conn.BeginTransactionAsync())
@@ -425,7 +425,7 @@ public sealed class DurableFusionOptimizationTests
         await Task.WhenAll(notifyTasks);
         await Assert.That(notifier.SentNotifyCommandCount).IsLessThanOrEqualTo(2L);
 
-        var limits = new AllocationLimits(8, 8);
+        var limits = new AllocationLimits { Pool = 8, PerTenant = 8 };
         server.PrepareIdleGrantGate();
         await using (var dispatcher = new PostgresWorkDispatcher(
             dataSource,
@@ -881,8 +881,8 @@ public sealed class DurableFusionOptimizationTests
 
         string pool = $"wake-live-{Guid.NewGuid():N}";
         string scope = $"scope-{Guid.NewGuid():N}";
-        var limits = new AllocationLimits(4, 4);
-        var pending = new WorkflowPendingLimits(32, 32);
+        var limits = new AllocationLimits { Pool = 4, PerTenant = 4 };
+        var pending = new WorkflowPendingLimits { Pool = 32, PerTenant = 32 };
         await using var notifier = new PostgresWakeNotifier(dataSource);
         await using var dispatcher = new PostgresWorkDispatcher(
             dataSource,
@@ -1227,7 +1227,7 @@ public sealed class DurableFusionOptimizationTests
             var catalog = new WorkflowActivationCatalog(new WorkflowActivation(manifest, compiled.Coordinator, bindings));
             var routes = new DurableDispatchRoutes(
                 [compiled.Dispatcher],
-                [new DurableJobRoute(compiled.Digest, worker.Key, PoolName, new AllocationLimits(32, 32)) { Pending = new WorkflowPendingLimits(128, 128) }]);
+                [new DurableJobRoute(compiled.Digest, worker.Key, PoolName, new AllocationLimits { Pool = 32, PerTenant = 32 }) { Pending = new WorkflowPendingLimits { Pool = 128, PerTenant = 128 } }]);
 
             static HostActivationCheck RoleCheck(RoleRequirements req, string digest) =>
                 new(
@@ -1243,9 +1243,7 @@ public sealed class DurableFusionOptimizationTests
                 {
                     opts.UseBifrostDurableWorkflow(
                         server.ConnectionString,
-                        "fusion_docs",
-                        "fusion_msg",
-                        "fusion_queue",
+                        new DurableWorkflowSchemas { Documents = "fusion_docs", Messages = "fusion_msg", Queues = "fusion_queue" },
                         configured =>
                         {
                             configured.EnableEagerAdmission = workflowOptions.EnableEagerAdmission;

@@ -91,10 +91,12 @@ public sealed class PostgresDispatchBenchmark
     private static async Task<Burst> MeasurePostgresAsync(NpgsqlDataSource source, PostgresAllocator allocator, int keys, Policy policy, CancellationToken ct, int clientCount, int round, bool grantNext)
     {
         string pool = Guid.NewGuid().ToString("N");
-        var limits = new AllocationLimits(Workers, Workers)
+        var limits = new AllocationLimits
         {
+            Pool = Workers,
+            PerTenant = Workers,
             FirstInFirstOut = policy == Policy.Fifo,
-            FairnessKey = keys > 0 ? new(Jobs, Workers) : null,
+            FairnessKey = keys > 0 ? new() { Pending = Jobs, Concurrency = Workers } : null,
             RelaxedPriority = policy is Policy.Relaxed or Policy.KeyedRelaxed ? new(Workers) : null,
             VirtualPriority = policy == Policy.Fifo ? null : new(policy == Policy.Keyed ? TimeSpan.Zero : TimeSpan.FromMinutes(1), TimeSpan.Zero, PoolWide: policy == Policy.Exact),
         };
@@ -112,7 +114,7 @@ public sealed class PostgresDispatchBenchmark
                     WorkClass = i % 7 == 0 ? PoolWorkClass.Interactive : i % 7 == 1 ? PoolWorkClass.Default : PoolWorkClass.Batch,
                 };
                 requests[i] = request;
-                if (await allocator.RecordWorkflowIntentAsync(tx, request, new(Jobs, Jobs), 0, limits, ct) != IntentStatus.Recorded)
+                if (await allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = Jobs, PerTenant = Jobs }, 0, limits, ct) != IntentStatus.Recorded)
                     throw new InvalidOperationException("The benchmark backlog was refused.");
             }
 

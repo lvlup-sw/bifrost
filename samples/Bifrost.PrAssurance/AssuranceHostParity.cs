@@ -85,7 +85,7 @@ internal static class AssuranceHostParity
 
     private static void ConfigureNative(WolverineOptions options, string database, AssuranceRole role)
     {
-        options.UseBifrostWorkflowPostgresql(database, "assurance_docs", "assurance_messages", "assurance_queue", store =>
+        options.UseBifrostWorkflowPostgresql(database, new DurableWorkflowSchemas { Documents = "assurance_docs", Messages = "assurance_messages", Queues = "assurance_queue" }, store =>
         {
             DurableWorkflowDocuments.Configure(store);
             store.Schema.For<AssuranceCaseUpdate>();

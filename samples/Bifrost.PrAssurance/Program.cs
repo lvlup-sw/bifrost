@@ -92,10 +92,7 @@ var publisherAuthority = role == AssuranceRole.Publisher ? Authority(AdvisoryPub
 var publisherPolicy = publisherAuthority is { } authority
     ? AdvisoryPublisher.Protection(authority, Required("BIFROST_ASSURANCE_REPOSITORY")) : null;
 var limits = role == AssuranceRole.Dispatcher
-    ? new SupervisorLimits(Required("BIFROST_ASSURANCE_BUDGET"), 1, 1,
-        long.Parse(Required("BIFROST_ASSURANCE_SPEND"), CultureInfo.InvariantCulture),
-        long.Parse(Required("BIFROST_ASSURANCE_SPEND_PER_LAUNCH"), CultureInfo.InvariantCulture),
-        1, TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(3))
+    ? new SupervisorLimits { Budget = Required("BIFROST_ASSURANCE_BUDGET"), CpuSlots = 1, ProviderPermits = 1, SpendLimit = long.Parse(Required("BIFROST_ASSURANCE_SPEND"), CultureInfo.InvariantCulture), LaunchSpend = long.Parse(Required("BIFROST_ASSURANCE_SPEND_PER_LAUNCH"), CultureInfo.InvariantCulture), WaitSlots = 1, ExternalWait = TimeSpan.FromMinutes(3), HeartbeatLease = TimeSpan.FromMinutes(1), ExecutionTimeout = TimeSpan.FromMinutes(3) }
     : null;
 using var ingressCertificate = args[0] == "--ingress"
     ? X509CertificateLoader.LoadPkcs12FromFile(Required("BIFROST_ASSURANCE_SERVER_CERTIFICATE"),

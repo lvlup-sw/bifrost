@@ -179,7 +179,7 @@ public sealed partial class PostgresAllocatorTests
         {
             FairnessKey = key,
         };
-        var recorded = await this.allocator.RecordWorkflowIntentAsync(tx, request, new(512, 512), 0, limits, default);
+        var recorded = await this.allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 512, PerTenant = 512 }, 0, limits, default);
         await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
     }
 

@@ -16,7 +16,7 @@ public sealed partial class PostgresAllocatorTests
     {
         await using var database = await this.StartAsync();
         await using var connection = await database.OpenConnectionAsync();
-        var limits = new AllocationLimits(4, 4) { FairnessKey = new(4, 1), RelaxedPriority = relaxed ? new(4, 1) : null };
+        var limits = new AllocationLimits { Pool = 4, PerTenant = 4, FairnessKey = new() { Pending = 4, Concurrency = 1 }, RelaxedPriority = relaxed ? new(4, 1) : null };
         var template = NewRequest();
         var stale = template with { FairnessKey = "a", Deadline = DateTimeOffset.UtcNow.AddMinutes(-1) };
         var cold = template with { FairnessKey = "b", InvocationId = Guid.NewGuid(), OperationKey = "cold" };
@@ -25,7 +25,7 @@ public sealed partial class PostgresAllocatorTests
         {
             await this.allocator.SetGenerationAsync(tx, template.Tenant, template.Scope, 1);
             foreach (var req in new[] { stale, cold, fresh })
-                await Assert.That(await this.allocator.RecordWorkflowIntentAsync(tx, req, new(4, 4), 0, limits, default)).IsEqualTo(IntentStatus.Recorded);
+                await Assert.That(await this.allocator.RecordWorkflowIntentAsync(tx, req, new() { Pool = 4, PerTenant = 4 }, 0, limits, default)).IsEqualTo(IntentStatus.Recorded);
             foreach (var req in new[] { cold, fresh })
             {
                 var next = await this.allocator.GrantNextWorkflowAsync(tx, template.Pool, limits, AuthorizeNative, default);
@@ -46,7 +46,7 @@ public sealed partial class PostgresAllocatorTests
         await using var connection = await database.OpenConnectionAsync();
         await using var blocker = await database.OpenConnectionAsync();
         var pool = Guid.NewGuid().ToString("N");
-        var limits = new AllocationLimits(3, 2) { FairnessKey = new(8, 1), RelaxedPriority = relaxed ? new(2, 2) : null };
+        var limits = new AllocationLimits { Pool = 3, PerTenant = 2, FairnessKey = new() { Pending = 8, Concurrency = 1 }, RelaxedPriority = relaxed ? new(2, 2) : null };
         var requests = new[] { ("a", "hot"), ("a", "hot"), ("a", "cold"), ("b", "hot"), ("b", "hot"), ("b", "cold") }
             .Select(item => NewRequest() with { Tenant = item.Item1, Scope = Guid.NewGuid().ToString("N"), Pool = pool, FairnessKey = item.Item2 }).ToArray();
         await InTransactionAsync(connection, async tx =>
@@ -54,7 +54,7 @@ public sealed partial class PostgresAllocatorTests
             foreach (var request in requests)
             {
                 await this.allocator.SetGenerationAsync(tx, request.Tenant, request.Scope, request.Generation);
-                await Assert.That(await this.allocator.RecordWorkflowIntentAsync(tx, request, new(8, 8), 0, limits, default))
+                await Assert.That(await this.allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 8, PerTenant = 8 }, 0, limits, default))
                     .IsEqualTo(IntentStatus.Recorded);
             }
 
@@ -111,14 +111,14 @@ public sealed partial class PostgresAllocatorTests
         await using var database = await this.StartAsync();
         await using var setup = await database.OpenConnectionAsync();
         var template = NewRequest() with { FairnessKey = "hot" };
-        var limits = new AllocationLimits(poolCap, tenantCap) { FairnessKey = new(8, keyCap), RelaxedPriority = new(2, 2) };
+        var limits = new AllocationLimits { Pool = poolCap, PerTenant = tenantCap, FairnessKey = new() { Pending = 8, Concurrency = keyCap }, RelaxedPriority = new(2, 2) };
         await InTransactionAsync(setup, async tx =>
         {
             await this.allocator.SetGenerationAsync(tx, template.Tenant, template.Scope, template.Generation);
             for (int i = 0; i < 8; i++)
             {
                 var request = template with { InvocationId = Guid.NewGuid(), OperationKey = $"op-{i}" };
-                await Assert.That(await this.allocator.RecordWorkflowIntentAsync(tx, request, new(8, 8), 0, limits, default))
+                await Assert.That(await this.allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 8, PerTenant = 8 }, 0, limits, default))
                     .IsEqualTo(IntentStatus.Recorded);
             }
 
@@ -153,7 +153,7 @@ public sealed partial class PostgresAllocatorTests
         await InTransactionAsync(connection, async tx =>
         {
             await this.allocator.SetGenerationAsync(tx, request.Tenant, request.Scope, request.Generation);
-            return await this.allocator.RecordWorkflowIntentAsync(tx, request, new(1, 1), 0, Limits, default);
+            return await this.allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 1, PerTenant = 1 }, 0, Limits, default);
         });
         var deferred = await InTransactionAsync(connection, tx => this.allocator.GrantNextWorkflowAsync(tx, request.Pool,
             Limits, (_, _) => ValueTask.FromResult<DateTimeOffset?>(null), default));

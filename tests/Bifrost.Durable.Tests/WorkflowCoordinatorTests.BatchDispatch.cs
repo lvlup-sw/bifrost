@@ -15,12 +15,12 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static Task<Fixture> StartBatchFixtureAsync(AllocationLimits limits, bool batchDispatch = true,
         Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null, bool eagerAdmission = false) =>
-        Fixture.StartAsync(listen: true, allocationLimits: limits, pending: new(64, 64), externalWork: externalWork, configureProducer: services =>
+        Fixture.StartAsync(listen: true, allocationLimits: limits, pending: new() { Pool = 64, PerTenant = 64 }, externalWork: externalWork, configureProducer: services =>
             services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = batchDispatch, EnableEagerAdmission = eagerAdmission }));
 
     private static Task<Fixture> StartPollingFixtureAsync(bool? batchDispatch) =>
         Fixture.StartAsync(supervisedRunner: new SupervisorRunner(), supervisedLimits: NewSupervisorLimits(),
-            polling: new SupervisorPollingPolicy(TimeSpan.FromMilliseconds(100), maxOwned: 1, scanBatch: 8),
+            polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(100), MaxOwned = 1, ScanBatch = 8 },
             configureProducer: batchDispatch is null ? null : services =>
                 services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = batchDispatch }));
 
@@ -29,7 +29,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task BatchGrantLinksEveryVisitWithItsLeaseInOneTransaction()
     {
-        await using var fixture = await StartBatchFixtureAsync(new(8, 8));
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 8, PerTenant = 8 });
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var started = new List<DispatchIntent>();
         for (int i = 0; i < 3; i++)
@@ -66,7 +66,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task BatchGrantTakesOnlyTheFreeCapacityAndAnOutcomePulsesInsteadOfRefilling()
     {
-        await using var fixture = await StartBatchFixtureAsync(new(2, 2));
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 2, PerTenant = 2 });
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var started = new List<DispatchIntent>();
         for (int i = 0; i < 3; i++)
@@ -90,7 +90,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task RejectedBatchRollsBackEveryGrantAndLeavesNoUnlinkedReceipt()
     {
-        await using var fixture = await StartBatchFixtureAsync(new(4, 4));
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 });
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), inputs))!;
         var second = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs))!;
@@ -113,7 +113,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task RecordedVisitInABatchHostWaitsWithOneTimerAtItsAdmissionDeadline()
     {
-        await using var fixture = await StartBatchFixtureAsync(new(1, 1));
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 1, PerTenant = 1 });
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(deadline)))!;
 
@@ -130,7 +130,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task APoolTheBatchCannotServeKeepsThePerVisitPathInABatchHost()
     {
-        await using var fixture = await StartBatchFixtureAsync(new(1, 1), externalWork: _ => new(TimeSpan.FromMinutes(2)));
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 1, PerTenant = 1 }, externalWork: _ => new(TimeSpan.FromMinutes(2)));
         var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
 
         var visit = (await fixture.ReadVisitAsync(intent.InvocationId))!;
@@ -143,7 +143,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task ABatchHostWithEagerAdmissionRecordsConcurrentVisitsWithoutAGrantInTheirTransaction()
     {
-        await using var fixture = await StartBatchFixtureAsync(new(4, 4), eagerAdmission: true);
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 }, eagerAdmission: true);
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var started = await Task.WhenAll(Enumerable.Range(0, 16).Select(i => fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs)));
 
@@ -174,7 +174,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task AHostThatDoesNotPollKeepsThePerVisitPathByDefault()
     {
-        await using var fixture = await Fixture.StartAsync(listen: true, allocationLimits: new(4, 4));
+        await using var fixture = await Fixture.StartAsync(listen: true, allocationLimits: new() { Pool = 4, PerTenant = 4 });
 
         await Assert.That(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default)).IsNull();
     }
@@ -182,7 +182,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task BatchGrantIsUnavailableWhenTheHostTurnsItOff()
     {
-        await using var fixture = await StartBatchFixtureAsync(new(4, 4), batchDispatch: false);
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 }, batchDispatch: false);
         var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
 
         await Assert.That(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default)).IsNull();
@@ -192,7 +192,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task AKeyTurnIsRetiredWhenItsLastPendingVisitIsGrantedAndSeededAgainOnTheNextRecord()
     {
-        await using var fixture = await StartBatchFixtureAsync(new(4, 4));
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 });
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), inputs);
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs);
@@ -210,12 +210,12 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task APostgresWorkDispatcherRefusesAPoolThatDurableRoutesFeed()
     {
-        await using var fixture = await StartBatchFixtureAsync(new(4, 4), batchDispatch: false);
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 }, batchDispatch: false);
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(fixture.Database);
         services.AddSingleton(fixture.Services.GetRequiredService<DurableDispatchRoutes>());
-        services.AddBifrostPostgresWorkDispatcher(fixture.PhysicalPool, new AllocationLimits(4, 4),
+        services.AddBifrostPostgresWorkDispatcher(fixture.PhysicalPool, new AllocationLimits { Pool = 4, PerTenant = 4 },
             static (_, _, _) => ValueTask.FromResult(new AllocationOutcome(AllocationOutcomeKind.Succeeded)));
         await using var provider = services.BuildServiceProvider();
 

@@ -16,7 +16,7 @@ public sealed partial class PostgresAllocatorTests
         string signals = Environment.GetEnvironmentVariable("BIFROST_GRANT_CRASH_SIGNALS")!;
         await using var database = await this.StartAsync();
         await using var before = await database.OpenConnectionAsync(ct);
-        var limits = new AllocationLimits(2, 2) { FairnessKey = new(4, 2), RelaxedPriority = new(4, 4) };
+        var limits = new AllocationLimits { Pool = 2, PerTenant = 2, FairnessKey = new() { Pending = 4, Concurrency = 2 }, RelaxedPriority = new(4, 4) };
         bool grantNext = Environment.GetEnvironmentVariable("BIFROST_PG_GRANT_MODE") == "next";
         var template = NewRequest();
         var requests = new[] { "hot", "hot", "cold", "cold" }.Select((key, index) => template with
@@ -28,7 +28,7 @@ public sealed partial class PostgresAllocatorTests
             await this.allocator.SetGenerationAsync(tx, template.Tenant, template.Scope, 1, ct);
             foreach (var request in requests)
             {
-                var recorded = await this.allocator.RecordWorkflowIntentAsync(tx, request, new(4, 4), 0, limits, ct);
+                var recorded = await this.allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 4, PerTenant = 4 }, 0, limits, ct);
                 await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
             }
 

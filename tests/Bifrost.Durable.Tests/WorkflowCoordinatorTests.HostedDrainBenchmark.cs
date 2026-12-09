@@ -79,7 +79,7 @@ public sealed partial class WorkflowCoordinatorTests
             var service = Compile();
             string pool = "drain-" + Guid.NewGuid().ToString("N");
             await using var fixture = await Fixture.StartAsync(listen: true, service: service, physicalPool: pool,
-                allocationLimits: new(slots, slots), pending: new(runs + 1024, runs + 1024),
+                allocationLimits: new() { Pool = slots, PerTenant = slots }, pending: new() { Pool = runs + 1024, PerTenant = runs + 1024 },
                 connectionString: settings.ConnectionString, productionFastPath: true,
                 configureProducer: services =>
                 {

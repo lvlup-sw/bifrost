@@ -73,7 +73,7 @@ internal static class PerVisitExternalPolicy
 
         async Task Until(Guid id, JobStateV1 state)
         {
-            while ((await client.GetStatusAsync(job, id, ct))?.State != state) await Task.Delay(40, ct);
+            while ((await client.GetStatusAsync(job.Ticket(id), ct))?.State != state) await Task.Delay(40, ct);
         }
 
         await Until(expired, JobStateV1.Failed);

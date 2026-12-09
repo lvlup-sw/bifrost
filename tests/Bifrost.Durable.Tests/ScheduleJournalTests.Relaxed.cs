@@ -36,10 +36,12 @@ public sealed partial class ScheduleJournalTests
         definition.Schedule("first", 1, job, CadenceDefinition.Once(now)).Input("schedule.input", Input);
         definition.Schedule("next", 1, job, CadenceDefinition.Once(now)).Input("schedule.input", Input);
         var compiled = ServiceCompiler.Compile(definition.Build()).Service!;
-        var route = new DurableJobRoute(compiled.Digest, job.Key, service, new(1, 1)
+        var route = new DurableJobRoute(compiled.Digest, job.Key, service, new()
         {
+            Pool = 1,
+            PerTenant = 1,
             RelaxedPriority = new(4),
-            FairnessKey = keyed ? new(1, 1) : null,
+            FairnessKey = keyed ? new() { Pending = 1, Concurrency = 1 } : null,
         });
         var bindings = new PostgresScheduleBindings(compiled.Dispatcher, compiled.Digest,
             [ScheduleProjection.Create("schedule.input", schema, ScheduleFairnessJson.Default.String, Input)], [route],

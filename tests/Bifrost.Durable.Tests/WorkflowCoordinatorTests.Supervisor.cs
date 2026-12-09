@@ -63,7 +63,7 @@ public sealed partial class WorkflowCoordinatorTests
         var runner = new SupervisorRunner { LoseResponse = false };
         var limits = NewSupervisorLimits();
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
-            allocationLimits: new(3, 3));
+            allocationLimits: new() { Pool = 3, PerTenant = 3 });
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var first = await StartSupervisedAsync(fixture);
@@ -199,10 +199,9 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ExpiredExternalWaitEntersReviewAndRetainsPermitUntilConfirmedStop()
     {
         var runner = new SupervisorRunner { LoseResponse = false, ConfirmStop = false };
-        var limits = new SupervisorLimits("external-" + Guid.NewGuid().ToString("N"), 1, 1, 6, 3, 1,
-            TimeSpan.FromMilliseconds(500), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(2));
+        var limits = new SupervisorLimits { Budget = "external-" + Guid.NewGuid().ToString("N"), CpuSlots = 1, ProviderPermits = 1, SpendLimit = 6, LaunchSpend = 3, WaitSlots = 1, ExternalWait = TimeSpan.FromMilliseconds(500), HeartbeatLease = TimeSpan.FromMinutes(1), ExecutionTimeout = TimeSpan.FromMinutes(2) };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
-            allocationLimits: new(2, 2));
+            allocationLimits: new() { Pool = 2, PerTenant = 2 });
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var first = await StartSupervisedAsync(fixture);
@@ -229,7 +228,7 @@ public sealed partial class WorkflowCoordinatorTests
         var runner = new SupervisorRunner { LoseResponse = false };
         var limits = NewSupervisorLimits() with { TenantProviderPermits = 1 };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
-            allocationLimits: new(4, 4));
+            allocationLimits: new() { Pool = 4, PerTenant = 4 });
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var first = await StartSupervisedAsync(fixture);
@@ -316,7 +315,7 @@ public sealed partial class WorkflowCoordinatorTests
         var runner = new SupervisorRunner { LoseResponse = false };
         var limits = NewSupervisorLimits();
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
-            allocationLimits: new(2, 2), supervisedRetry: true, effects: true, effectPlan: new SupervisorEffectPlan());
+            allocationLimits: new() { Pool = 2, PerTenant = 2 }, supervisedRetry: true, effects: true, effectPlan: new SupervisorEffectPlan());
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var incomplete = await StartSupervisedAsync(fixture);
@@ -365,7 +364,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var runner = new SupervisorRunner();
         var limits = NewSupervisorLimits();
-        var polling = new SupervisorPollingPolicy(TimeSpan.FromMilliseconds(100), maxOwned: 1, scanBatch: 8);
+        var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(100), MaxOwned = 1, ScanBatch = 8 };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, polling: polling);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
@@ -383,11 +382,10 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task SingleHostedPollingSlotRechecksTheLaunchHoldingTheOnlyProviderPermit()
     {
         var runner = new SupervisorRunner { LoseResponse = false };
-        var limits = new SupervisorLimits("test-" + Guid.NewGuid().ToString("N"), 1, 1, 6, 3, 1,
-            TimeSpan.FromMinutes(1), TimeSpan.FromMilliseconds(700), TimeSpan.FromMinutes(1));
-        var polling = new SupervisorPollingPolicy(TimeSpan.FromMilliseconds(40), maxOwned: 1, scanBatch: 8);
+        var limits = new SupervisorLimits { Budget = "test-" + Guid.NewGuid().ToString("N"), CpuSlots = 1, ProviderPermits = 1, SpendLimit = 6, LaunchSpend = 3, WaitSlots = 1, ExternalWait = TimeSpan.FromMinutes(1), HeartbeatLease = TimeSpan.FromMilliseconds(700), ExecutionTimeout = TimeSpan.FromMinutes(1) };
+        var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(40), MaxOwned = 1, ScanBatch = 8 };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, polling: polling,
-            allocationLimits: new(2, 2), terminalFirst: true);
+            allocationLimits: new() { Pool = 2, PerTenant = 2 }, terminalFirst: true);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), window))!;
@@ -459,7 +457,7 @@ public sealed partial class WorkflowCoordinatorTests
         var systemId = (string)(await systemQuery.ExecuteScalarAsync())!;
         await artifactCatalog.InitializeAsync(new RecoveryPosition(systemId, 1, "0/0"));
         var runner = new SupervisorRunner { LoseResponse = false, ExpectedRecoveryEpoch = epoch };
-        var polling = new SupervisorPollingPolicy(TimeSpan.FromMilliseconds(100), maxOwned: 1, scanBatch: 8);
+        var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(100), MaxOwned = 1, ScanBatch = 8 };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
             polling: polling, recovery: session, recoveryCatalog: artifactCatalog, recoveryArtifacts: authority);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
@@ -676,8 +674,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     private static SupervisorLimits NewSupervisorLimits() =>
-        new("test-" + Guid.NewGuid().ToString("N"), 1, 2, 6, 3, 1, TimeSpan.FromSeconds(15),
-            TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+        new SupervisorLimits { Budget = "test-" + Guid.NewGuid().ToString("N"), CpuSlots = 1, ProviderPermits = 2, SpendLimit = 6, LaunchSpend = 3, WaitSlots = 1, ExternalWait = TimeSpan.FromSeconds(15), HeartbeatLease = TimeSpan.FromMinutes(1), ExecutionTimeout = TimeSpan.FromMinutes(1) };
 
     private static async Task<SupervisedClaim> StartSupervisedAsync(Fixture fixture, string tenant = "tenant-test")
     {

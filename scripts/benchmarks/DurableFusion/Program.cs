@@ -224,10 +224,10 @@ public static class Program
 
             var activation = new WorkflowActivation(activationManifest, compiled.Coordinator, bindings);
             var catalog = new WorkflowActivationCatalog(activation);
-            var poolLimits = new AllocationLimits(64, 64);
+            var poolLimits = new AllocationLimits { Pool = 64, PerTenant = 64 };
             var routes = new DurableDispatchRoutes(
                 [compiled.Dispatcher],
-                [new DurableJobRoute(compiled.Digest, worker.Key, Pool, poolLimits) { Pending = new WorkflowPendingLimits(512, 512) }]);
+                [new DurableJobRoute(compiled.Digest, worker.Key, Pool, poolLimits) { Pending = new WorkflowPendingLimits { Pool = 512, PerTenant = 512 } }]);
 
             string rawJson103B = """{"jobId":"bench-0001","tenant":"tenant-fusion","items":[1,2,3,4,5],"mode":"interactive","ok":true}""";
             var sb = new StringBuilder(4096);
@@ -368,9 +368,7 @@ public static class Program
                     opts.Services.AddSingleton(new DurableCompletionBatchOptions { MaxBatchSize = 1 });
                     opts.UseBifrostDurableWorkflow(
                         connectionString,
-                        "fusion_docs",
-                        "fusion_messages",
-                        "fusion_queues",
+                        new DurableWorkflowSchemas { Documents = "fusion_docs", Messages = "fusion_messages", Queues = "fusion_queues" },
                         coordRole,
                         dispRole,
                         workRole);

@@ -31,7 +31,7 @@ public sealed partial class WorkflowCoordinatorTests
             if (schema.Length != 33 || schema[0] != 'h' || !Guid.TryParseExact(schema[1..], "N", out _))
                 throw new InvalidOperationException("Invalid staged workflow schema");
             string pool = "pool" + schema;
-            var limits = new AllocationLimits(4, 4) { FairnessKey = new(count, 1), RelaxedPriority = new(4, 4) };
+            var limits = new AllocationLimits { Pool = 4, PerTenant = 4, FairnessKey = new() { Pending = count, Concurrency = 1 }, RelaxedPriority = new(4, 4) };
             var visits = new Dictionary<Guid, DispatchAddress>();
             if (phase != "drain")
             {
@@ -126,7 +126,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             if (trace is not null) await File.WriteAllLinesAsync(path + ".trace.csv", trace.Events, timeout.Token);
 
-            Task<Fixture> Start(bool listen) => Fixture.StartAsync(listen: listen, terminalFirst: true, pending: new(count, count),
+            Task<Fixture> Start(bool listen) => Fixture.StartAsync(listen: listen, terminalFirst: true, pending: new() { Pool = count, PerTenant = count },
                 allocationLimits: limits, fairnessKey: i => (i % 8).ToString(System.Globalization.CultureInfo.InvariantCulture),
                 physicalPool: pool, providerSchema: schema, transactionObserver: listen ? trace : null, configureHost: options =>
                 {
