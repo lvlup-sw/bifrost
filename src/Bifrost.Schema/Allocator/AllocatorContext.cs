@@ -382,6 +382,7 @@ internal partial class AllocatorContext : DbContext
             entity.HasIndex(e => new { e.Pool, e.Tenant, e.DispatchKey, e.DispatchStripe, e.DispatchRank, e.Position }, "workflow_pending_lane_stripe_rank")
                 .HasFilter("(dispatch_stripe >= 0)")
                 .IncludeProperties(e => new { e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
+            entity.HasIndex(e => e.DispatchDeadline, "workflow_pending_deadline");
 
             entity.Property(e => e.Tenant)
                 .UseCollation("C")

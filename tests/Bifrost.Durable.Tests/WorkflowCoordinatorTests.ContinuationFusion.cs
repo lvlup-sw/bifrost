@@ -1,0 +1,285 @@
+// =============================================================================
+// <copyright file="WorkflowCoordinatorTests.ContinuationFusion.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+
+namespace Bifrost.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    /// <summary>
+    /// Verifies that co-located workflow execution fuses each step outcome with its continuation and direct-leased
+    /// successor, emitting zero <see cref="DurableOutcomeMessage"/> or <see cref="DurableAdmissionMessage"/> queue envelopes.
+    /// </summary>
+    [Test]
+    public async Task CoLocatedFusedContinuationEmitsZeroOutcomeOrAdmissionQueueMessages()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = timeout.Token;
+        int executedSteps = 0;
+
+        await using var fixture = await Fixture.StartAsync(
+            productionFastPath: true,
+            supervisedLimits: NewSupervisorLimits(),
+            polling: new SupervisorPollingPolicy
+            {
+                Interval = TimeSpan.FromMilliseconds(15),
+                MaxOwned = 8,
+                ScanBatch = 16,
+            },
+            effects: true,
+            effectPlan: new FixtureRerunEffectPlan(),
+            inProcessWorker: (input, _, _) =>
+            {
+                Interlocked.Increment(ref executedSteps);
+                return ValueTask.FromResult(input + 5);
+            });
+
+        var run = fixture.NewRun();
+        await fixture.Coordinator.StartAsync(run, Json(10), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+
+        await fixture.WaitForAsync("fused two-step completion", async () =>
+        {
+            await using var query = fixture.Documents.QuerySession();
+            var doc = await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
+        });
+
+        await Assert.That(Volatile.Read(ref executedSteps)).IsEqualTo(2);
+
+        string schemaPrefix = fixture.Documents.Options.DatabaseSchemaName[..^3];
+        long outgoingCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+            $"SELECT count(*) FROM {schemaPrefix}msg.wolverine_outgoing_envelopes"))!;
+        long outcomeQueueCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+            $"SELECT count(*) FROM {schemaPrefix}queue.wolverine_queue_bifrost_workflow_outcome"))!;
+        long admitQueueCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+            $"SELECT count(*) FROM {schemaPrefix}queue.wolverine_queue_bifrost_workflow_admit"))!;
+
+        await Assert.That(outgoingCount).IsEqualTo(0L);
+        await Assert.That(outcomeQueueCount).IsEqualTo(0L);
+        await Assert.That(admitQueueCount).IsEqualTo(0L);
+    }
+
+    /// <summary>
+    /// Verifies Gate G1-L: an unbatched (<c>MaxBatchSize = 1</c>) step completion commits its outcome and fused
+    /// continuation in at most one PostgreSQL transaction commit per step.
+    /// </summary>
+    [Test]
+    public async Task UnbatchedFusedStepCommitsInAtMostOneCommitPerStep()
+    {
+        var service = Compile();
+        var role = Fixture.Check(RoleArtifacts.Requirements(service.Dispatcher));
+        await using var fixture = await Fixture.StartAsync(
+            listen: true,
+            service: service,
+            productionFastPath: true,
+            allocationLimits: new() { Pool = 4, PerTenant = 4 },
+            pending: new() { Pool = 16, PerTenant = 16 },
+            configureProducer: services =>
+            {
+                services.AddSingleton(role);
+                services.AddSingleton(new DurableCompletionBatchOptions { MaxBatchSize = 1 });
+                services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = true });
+            });
+
+        var run = fixture.NewRun();
+        var firstIntent = (await fixture.Coordinator.StartAsync(run, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [role], TimeSpan.FromMinutes(1), 4, default))!;
+        await Assert.That(claims.Count).IsEqualTo(1);
+        var claim1 = claims[0];
+
+        var step1Outcome = await fixture.Writer.CompleteAsync(
+            firstIntent.Address,
+            claim1.WorkId,
+            claim1.LeaseId,
+            new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+            new DurableTypedResult(Schema, Json(2)));
+        await Assert.That(step1Outcome.Status).IsEqualTo(OutcomeStatus.Applied);
+
+        var advancedRun = (await fixture.ReadRunAsync(run))!;
+        await Assert.That(advancedRun.Revision).IsEqualTo(2L);
+        await Assert.That(advancedRun.CurrentInvocation).IsNotNull();
+        await Assert.That(advancedRun.CurrentInvocation).IsNotEqualTo(firstIntent.InvocationId);
+
+        string docSchema = fixture.Documents.Options.DatabaseSchemaName;
+        long distinctTransactions = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+            $"""
+            SELECT count(DISTINCT txid) FROM (
+                SELECT xmin::text AS txid FROM bifrost_allocation.outcome WHERE tenant = $1 AND work_id = $2
+                UNION ALL
+                SELECT xmin::text AS txid FROM {docSchema}.mt_doc_workflowrundocument WHERE id = $3
+                UNION ALL
+                SELECT xmin::text AS txid FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $4
+            ) AS fused_writes
+            """,
+            run.Tenant,
+            claim1.WorkId,
+            WorkflowRunDocument.Key(run),
+            advancedRun.CurrentInvocation!.Value))!;
+
+        await Assert.That(distinctTransactions).IsEqualTo(1L);
+    }
+
+    /// <summary>
+    /// Verifies that <see cref="DurableCompletionBatch"/> coalesces concurrent callers with distinct
+    /// <see cref="CancellationToken"/> instances into a single PostgreSQL commit.
+    /// </summary>
+    [Test]
+    public async Task CompletionBatchCoalescesConcurrentCallersWithDistinctCancellationTokens()
+    {
+        var barrier = new CompletionBarrier(null);
+        var service = Compile();
+        var role = Fixture.Check(RoleArtifacts.Requirements(service.Dispatcher));
+        await using var fixture = await Fixture.StartAsync(
+            service: service,
+            allocationLimits: new() { Pool = 4, PerTenant = 4 },
+            pending: new() { Pool = 16, PerTenant = 16 },
+            transactionObserver: barrier,
+            configureProducer: services =>
+            {
+                services.AddSingleton(role);
+                services.AddSingleton(new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 8 }));
+            });
+
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var startedA = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs))!;
+        var startedB = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), inputs))!;
+        var receiptA = (await fixture.Dispatcher.DispatchNextAsync(new(startedA.Address), null, default)).Receipt!;
+        var receiptB = (await fixture.Dispatcher.DispatchNextAsync(new(startedB.Address), null, default)).Receipt!;
+        var leaseA = (await fixture.ClaimAsync(startedA.Run.Tenant, receiptA.WorkId))!;
+        var leaseB = (await fixture.ClaimAsync(startedB.Run.Tenant, receiptB.WorkId))!;
+
+        using var ctsA = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        using var ctsB = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+
+        var taskA = fixture.Writer.CompleteAsync(
+            startedA.Address,
+            receiptA.WorkId,
+            leaseA.LeaseId,
+            new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+            new DurableTypedResult(Schema, Json(11)),
+            ctsA.Token);
+        await barrier.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var taskB = fixture.Writer.CompleteAsync(
+            startedB.Address,
+            receiptB.WorkId,
+            leaseB.LeaseId,
+            new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+            new DurableTypedResult(Schema, Json(22)),
+            ctsB.Token);
+        barrier.Continue.TrySetResult();
+
+        var outcomes = await Task.WhenAll(taskA, taskB);
+        await Assert.That(outcomes[0].Status).IsEqualTo(OutcomeStatus.Applied);
+        await Assert.That(outcomes[1].Status).IsEqualTo(OutcomeStatus.Applied);
+
+        bool sameTransaction = (bool)(await fixture.ExecuteEffectFixtureSqlAsync(
+            "SELECT count(DISTINCT xmin::text) = 1 FROM bifrost_allocation.intent WHERE work_id = ANY($1)",
+            new[] { receiptA.WorkId, receiptB.WorkId }))!;
+        await Assert.That(sameTransaction).IsTrue();
+    }
+
+    /// <summary>
+    /// Verifies that <see cref="WorkflowPendingDeadlineSweeper"/> transitions overdue batch-pool pending visits into
+    /// reconciliation without relying on per-visit scheduled admission outbox messages.
+    /// </summary>
+    [Test]
+    public async Task PendingDeadlineSweeperSettlesOverdueBatchPendingVisitsIntoReconciliation()
+    {
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 1, PerTenant = 1 });
+        var shortDeadline = DateTimeOffset.UtcNow.AddMilliseconds(80);
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(shortDeadline)))!;
+
+        await Task.Delay(TimeSpan.FromMilliseconds(160));
+
+        var sweeper = fixture.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>()
+            .OfType<WorkflowPendingDeadlineSweeper>()
+            .Single();
+        int settled = await sweeper.SweepOverdueAsync(fixture.Database, fixture.Documents, CancellationToken.None);
+        await Assert.That(settled).IsGreaterThanOrEqualTo(1);
+
+        var visit = (await fixture.ReadVisitAsync(intent.InvocationId))!;
+        await Assert.That(visit.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingReview);
+    }
+
+    /// <summary>
+    /// Verifies that interrupting a fused outcome-plus-continuation transaction at every checkpoint before commit
+    /// rolls back both the outcome and the cursor advance atomically, and retrying completes cleanly with zero lost,
+    /// duplicated, or orphaned steps.
+    /// </summary>
+    [Test]
+    [Arguments("outcome")]
+    [Arguments("workflow-result")]
+    [Arguments("workflow-continuation")]
+    [Arguments("documents")]
+    public async Task FusedOutcomeContinuationKillAtEveryCheckpointLeavesNoLostDuplicatedOrOrphanedStep(string cutWrite)
+    {
+        await using var fixture = await Fixture.StartAsync(
+            listen: true,
+            configureProducer: services =>
+            {
+                services.AddSingleton(new DurableWorkflowOptions
+                {
+                    EnableEagerOutcomeResume = true,
+                    FuseContinuationInOutcomeTransaction = true,
+                    AllowObserverOnFusedContinuation = true,
+                });
+            });
+
+        var run = fixture.NewRun();
+        var step1 = (await fixture.Coordinator.StartAsync(run, Json(3), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        Guid work1 = await fixture.WaitForAsync(
+            "step1 admission",
+            async () => (await fixture.ReadVisitAsync(step1.InvocationId))?.Visit.WorkId);
+        var lease1 = (await fixture.ClaimAsync(run.Tenant, work1))!;
+
+        fixture.Fault.Cut(ExecutionTransaction.Outcome, cutWrite);
+        await Assert.ThrowsAsync<FixtureFault>(() => fixture.Writer.CompleteAsync(
+            step1.Address,
+            work1,
+            lease1.LeaseId,
+            new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+            new DurableTypedResult(Schema, Json(13))));
+
+        var runAfterAbort = (await fixture.ReadRunAsync(run))!;
+        await Assert.That(runAfterAbort.Revision).IsEqualTo(1L);
+        await Assert.That(runAfterAbort.CurrentInvocation).IsEqualTo(step1.InvocationId);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+
+        var replayed = await fixture.Writer.CompleteAsync(
+            step1.Address,
+            work1,
+            lease1.LeaseId,
+            new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+            new DurableTypedResult(Schema, Json(13)));
+        await Assert.That(replayed.Status).IsEqualTo(OutcomeStatus.Applied);
+
+        var runAfterCommit = (await fixture.ReadRunAsync(run))!;
+        await Assert.That(runAfterCommit.Revision).IsEqualTo(2L);
+        await Assert.That(runAfterCommit.CurrentInvocation).IsNotNull();
+        await Assert.That(runAfterCommit.CurrentInvocation).IsNotEqualTo(step1.InvocationId);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(2L);
+
+        var duplicateRetry = await fixture.Writer.CompleteAsync(
+            step1.Address,
+            work1,
+            lease1.LeaseId,
+            new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+            new DurableTypedResult(Schema, Json(13)));
+        await Assert.That(duplicateRetry.Status).IsEqualTo(OutcomeStatus.Duplicate);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(2L);
+    }
+}

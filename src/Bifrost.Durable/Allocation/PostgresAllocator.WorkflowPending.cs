@@ -645,6 +645,21 @@ public sealed partial class PostgresAllocator
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.PerTenant);
         pending.ClassWatermarks?.Validate();
 
+        if (observer is null && !adoptExisting && sharePool)
+        {
+            var fastStatus = await TryRecordConfiguredBatchWorkflowIntentFastAsync(
+                transaction,
+                request,
+                pending,
+                priority,
+                limits,
+                cancellationToken);
+            if (fastStatus is { } resolvedFastStatus)
+            {
+                return resolvedFastStatus;
+            }
+        }
+
         const string savepoint = "bifrost_workflow_pending";
         await transaction.SaveAsync(savepoint, cancellationToken);
         var recorded = await this.RecordIntentAsync(transaction, request, cancellationToken);

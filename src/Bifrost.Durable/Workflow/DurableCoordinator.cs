@@ -168,11 +168,11 @@ public sealed partial class DurableCoordinator(
     private async Task<DispatchIntent?> StartCoreAsync(
         WorkflowTransactionContext context, Guid id, WorkflowRunIdentity requested, JsonElement initialState,
         WorkflowActivationInputs inputs, string? ingressActor, CancellationToken cancellationToken, WorkflowProducerOrigin? origin = null,
-        GenerationAdvanceResult? approvedGeneration = null, WorkflowWorkClass? workClass = null)
+        GenerationAdvanceResult? approvedGeneration = null, WorkflowWorkClass? workClass = null, bool skipExistingRunCheck = false)
     {
         var advance = approvedGeneration ?? await allocator.AdvanceGenerationAsync(context.Transaction, requested.Tenant, requested.Scope, requested.Generation,
             cancellationToken);
-        var existing = await context.Documents.LoadAsync<WorkflowRunDocument>(id, cancellationToken);
+        var existing = skipExistingRunCheck ? null : await context.Documents.LoadAsync<WorkflowRunDocument>(id, cancellationToken);
         if (existing is not null)
         {
             if (existing.Run with { ActivationId = requested.ActivationId } != requested ||
@@ -487,6 +487,16 @@ public sealed partial class DurableCoordinator(
     {
         var visit = routes.CreateVisit(intent, arm, workClass: execution.WorkClass);
         var route = visit.Route;
+        if (context.BatchDirectLeaseCollector is { } collector &&
+            transactions.FastPathEnabled &&
+            !route.Limits.FirstInFirstOut &&
+            transactions.DirectStepHub is { } hub &&
+            hub.TryGetDirectLeaseDuration(visit, out var directLeaseDuration))
+        {
+            collector.Add(new PendingDirectSuccessor(visit, recordedAt, directLeaseDuration));
+            return;
+        }
+
         var outcome = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
             route.Pending, route.Priority, route.Limits, cancellationToken, adoptExisting: false, sharePool: this.ServesBatch(context, route.Pool));
         await this.StageWorkflowVisitAsync(context, visit, outcome, recordedAt, cancellationToken);
@@ -559,8 +569,6 @@ public sealed partial class DurableCoordinator(
             var token = Guid.NewGuid();
             context.Documents.Insert(reservedVisit with { WakeAt = due, WakeToken = token, CapacityRetry = true });
             context.StagePoolWake(reservedVisit.Route.Pool);
-            await context.ScheduleTracedAsync(new DurableAdmissionMessage(document.Visit.Intent.Address, due, token), due);
-            await context.ObserveWriteAsync("admission-deadline", cancellationToken);
             return;
         }
 

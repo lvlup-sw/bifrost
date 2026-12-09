@@ -605,6 +605,8 @@ namespace Bifrost.Schema.Allocator.Migrations
 
                     NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "DispatchStripe", "DispatchRank", "Position" }, "workflow_pending_lane_stripe_rank"), new[] { "InvocationId", "DispatchScope", "DispatchGeneration", "DispatchDeadline" });
 
+                    b.HasIndex(new[] { "DispatchDeadline" }, "workflow_pending_deadline");
+
                     b.ToTable("workflow_pending", "bifrost_allocation");
                 });
 

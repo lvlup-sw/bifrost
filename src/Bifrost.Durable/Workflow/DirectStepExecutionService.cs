@@ -82,6 +82,7 @@ internal sealed partial class DirectStepExecutionService(
 
         var dataSource = DurableWorkflowRegistration.DataSource(rootServices);
         var wakeNotifier = rootServices.GetService<IPoolWakeNotifier>() ?? PostgresWakeNotifier.SharedFor(dataSource);
+        var directHub = rootServices.GetService<DirectStepExecutionHub>();
         await using var listenerScope = wakeNotifier.AcquireScope();
 
         var tasks = new List<Task>(pools.Length + 1)
@@ -101,6 +102,7 @@ internal sealed partial class DirectStepExecutionService(
                 stepExecutor,
                 dataSource,
                 wakeNotifier,
+                directHub,
                 stoppingToken));
         }
 
@@ -116,6 +118,7 @@ internal sealed partial class DirectStepExecutionService(
         IStepExecutor stepExecutor,
         NpgsqlDataSource dataSource,
         IPoolWakeNotifier wakeNotifier,
+        DirectStepExecutionHub? directHub,
         CancellationToken stoppingToken)
     {
         await using var pumpScope = scopes.CreateAsyncScope();
@@ -128,6 +131,49 @@ internal sealed partial class DirectStepExecutionService(
 
         int refillBatchFloor = Math.Max(1, Math.Min(32, maxInFlight / 4));
         TimeSpan refillCoalesceWait = TimeSpan.FromMilliseconds(1);
+
+        void SpawnClaimedVisit(ClaimedStepVisit item)
+        {
+            Interlocked.Increment(ref inFlight);
+            Guid workId = item.Claim.WorkId;
+            var task = this.ExecuteAndCompleteVisitAsync(
+                pool,
+                item,
+                executionTimeout,
+                stepExecutor,
+                pumpWriter,
+                dataSource,
+                wakeNotifier,
+                stoppingToken,
+                () =>
+                {
+                    runningTasks.TryRemove(workId, out _);
+                    Interlocked.Decrement(ref inFlight);
+                    slotReleased.Release();
+                });
+            runningTasks[workId] = task;
+        }
+
+        Task directReaderTask = Task.CompletedTask;
+        if (directHub is not null)
+        {
+            var reader = directHub.RegisterPool(pool, leaseDuration);
+            directReaderTask = Task.Run(
+                async () =>
+                {
+                    try
+                    {
+                        await foreach (var directClaim in reader.ReadAllAsync(stoppingToken))
+                        {
+                            SpawnClaimedVisit(directClaim);
+                        }
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    {
+                    }
+                },
+                CancellationToken.None);
+        }
 
         try
         {
@@ -147,6 +193,10 @@ internal sealed partial class DirectStepExecutionService(
                     await Task.Delay(refillCoalesceWait, stoppingToken);
                     DrainSignal(slotReleased);
                     room = maxInFlight - Volatile.Read(ref inFlight);
+                    if (room <= 0)
+                    {
+                        continue;
+                    }
                 }
 
                 long observedEpoch = wakeNotifier.ReadEpoch(pool);
@@ -191,24 +241,7 @@ internal sealed partial class DirectStepExecutionService(
                 idleSweepCounter = 0;
                 foreach (var item in claimed)
                 {
-                    Interlocked.Increment(ref inFlight);
-                    Guid workId = item.Claim.WorkId;
-                    var task = this.ExecuteAndCompleteVisitAsync(
-                        pool,
-                        item,
-                        executionTimeout,
-                        stepExecutor,
-                        pumpWriter,
-                        dataSource,
-                        wakeNotifier,
-                        stoppingToken,
-                        () =>
-                        {
-                            runningTasks.TryRemove(workId, out _);
-                            Interlocked.Decrement(ref inFlight);
-                            slotReleased.Release();
-                        });
-                    runningTasks[workId] = task;
+                    SpawnClaimedVisit(item);
                 }
             }
         }
@@ -217,6 +250,8 @@ internal sealed partial class DirectStepExecutionService(
         }
         finally
         {
+            directHub?.UnregisterPool(pool);
+            await directReaderTask;
             var remaining = runningTasks.Values.ToArray();
             if (remaining.Length > 0)
             {
@@ -329,10 +364,8 @@ internal sealed partial class DirectStepExecutionService(
             var intent = visit.Visit.Intent;
             if (intent.Run.ActivationId is not { } activationId || intent.Executable is not { } executable || intent.Job != executable.Job)
             {
-                await writer.CompleteAsync(
-                    claim.Address,
-                    claim.WorkId,
-                    claim.LeaseId,
+                await writer.CompleteClaimedVisitAsync(
+                    item,
                     new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "MissingPinnedActivationOrExecutable"),
                     result: null,
                     stoppingToken);
@@ -343,10 +376,8 @@ internal sealed partial class DirectStepExecutionService(
             var now = clock.GetUtcNow();
             if (visit.ExternalDeadline is { } externalDeadline && now >= externalDeadline)
             {
-                await writer.CompleteAsync(
-                    claim.Address,
-                    claim.WorkId,
-                    claim.LeaseId,
+                await writer.CompleteClaimedVisitAsync(
+                    item,
                     new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"),
                     result: null,
                     stoppingToken);
@@ -409,8 +440,7 @@ internal sealed partial class DirectStepExecutionService(
                 return;
             }
 
-            await writer.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, stepOutcome.Outcome, stepOutcome.Result, stoppingToken);
-            wakeNotifier.PulseLocal(pool);
+            await writer.CompleteClaimedVisitAsync(item, stepOutcome.Outcome, stepOutcome.Result, stoppingToken);
         }
         catch (OperationCanceledException) when (leaseCts.IsCancellationRequested)
         {

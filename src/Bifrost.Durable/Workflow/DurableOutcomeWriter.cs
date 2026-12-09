@@ -26,13 +26,14 @@ public interface IDurableResultReader
 public sealed record DurableTypedResult(string Schema, JsonElement Value);
 
 /// <summary>Commits a lease or operator outcome and its revision notification together.</summary>
-public sealed class DurableOutcomeWriter(
+public sealed partial class DurableOutcomeWriter(
     WorkflowTransactions transactions,
     PostgresAllocator allocator,
     IDurableResultReader readers,
     WorkflowActivationCatalog? activations)
 {
     private readonly DurableDispatcher dispatcher = new(transactions, allocator);
+    private DurableCoordinator? fusedCoordinator;
 
     /// <summary>Creates a writer for a host without an activation catalog.</summary>
     public DurableOutcomeWriter(WorkflowTransactions transactions, PostgresAllocator allocator, IDurableResultReader readers)
@@ -43,11 +44,26 @@ public sealed class DurableOutcomeWriter(
     /// <summary>Records an outcome from the active worker lease.</summary>
     public Task<OutcomeResult> CompleteAsync(
         DispatchAddress address, Guid workId, Guid leaseId, AllocationOutcome outcome, DurableTypedResult? result = null,
-        CancellationToken cancellationToken = default) =>
-        this.WriteAsync(address, workId, outcome, result,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(leaseId, Guid.Empty);
+        return this.WriteAsync(address, workId, outcome, result,
             (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
                 context.Transaction, address, activeGeneration, workId, leaseId, staged, cancellationToken),
-            cancellationToken, batchLeaseCompletion: true);
+            cancellationToken, batchLeaseCompletion: true, fastLeaseId: leaseId);
+    }
+
+    internal Task<OutcomeResult> CompleteClaimedVisitAsync(
+        ClaimedStepVisit claimed, AllocationOutcome outcome, DurableTypedResult? result,
+        CancellationToken cancellationToken)
+    {
+        var claim = claimed.Claim;
+        ArgumentOutOfRangeException.ThrowIfEqual(claim.LeaseId, Guid.Empty);
+        return this.WriteAsync(claim.Address, claim.WorkId, outcome, result,
+            (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
+                context.Transaction, claim.Address, activeGeneration, claim.WorkId, claim.LeaseId, staged, cancellationToken),
+            cancellationToken, batchLeaseCompletion: true, fastLeaseId: claim.LeaseId, preloadedVisit: claimed.Document);
+    }
 
     internal Task<OutcomeResult> CompleteWithEffectAsync(
         DispatchAddress address, Guid workId, Guid leaseId, DurableTypedResult result, WorkflowEffectIntent effect,
@@ -185,7 +201,7 @@ public sealed class DurableOutcomeWriter(
         DispatchAddress address, Guid workId, AllocationOutcome outcome, DurableTypedResult? result,
         Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
         CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
-        bool batchLeaseCompletion = false)
+        bool batchLeaseCompletion = false, Guid? fastLeaseId = null, WorkflowVisitDocument? preloadedVisit = null)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(outcome);
@@ -196,7 +212,11 @@ public sealed class DurableOutcomeWriter(
 
         if (batchLeaseCompletion && transactions.CompletionBatch is { } batch)
         {
-            return DurableExecutionTelemetry.ObserveOutcomeAsync(() => batch.SubmitAsync(transactions, address, Stage, cancellationToken));
+            FastBatchLeaseCompletion? fastCompletion = fastLeaseId is { } validLease && effect is null && inference is null
+                ? new FastBatchLeaseCompletion(this, address, workId, validLease, outcome, result, Stage, preloadedVisit)
+                : null;
+            return DurableExecutionTelemetry.ObserveOutcomeAsync(
+                () => batch.SubmitAsync(transactions, address, Stage, cancellationToken, fastCompletion));
         }
 
         return DurableExecutionTelemetry.ObserveOutcomeAsync(() => transactions.ExecuteScopedAsync(
@@ -319,6 +339,43 @@ public sealed class DurableOutcomeWriter(
         }
 
         var notice = new OutcomeNotification(address, workId, receipt.Revision);
+        if (transactions.CanFuseWithObserver &&
+            transactions.EagerBridge?.CanFuseContinuation(intent.Run) == true &&
+            this.TryGetFusedCoordinator() is { } coordinator)
+        {
+            var verifiedOutcome = BuildVerifiedOutcome(notice, receipt, intent.ResultSchema, result);
+            List<PendingDirectSuccessor>? singleCollector = transactions.FastPathEnabled && observed.CurrentOutcome is null
+                ? []
+                : null;
+            context.BatchDirectLeaseCollector = singleCollector;
+            try
+            {
+                await coordinator.ResumeInOutcomeTransactionAsync(
+                    context,
+                    document,
+                    activeGeneration,
+                    notice,
+                    receipt,
+                    verifiedOutcome,
+                    cancellationToken);
+            }
+            finally
+            {
+                context.BatchDirectLeaseCollector = null;
+            }
+
+            if (singleCollector is { Count: > 0 })
+            {
+                var freed = new Dictionary<(string Pool, string Tenant), int>
+                {
+                    [(document.Route.Pool, address.Tenant)] = 1,
+                };
+                await coordinator.FlushDirectLeaseBatchAsync(context, singleCollector, freed, cancellationToken);
+            }
+
+            return committed;
+        }
+
         await context.SendTracedAsync(new DurableOutcomeMessage(notice));
         await context.ObserveWriteAsync("outcome-notice", cancellationToken);
         if (transactions.FastPathEnabled && transactions.EagerBridge?.CanEagerResume(intent.Run) == true)
