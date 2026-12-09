@@ -132,7 +132,6 @@ public sealed class BuilderApiBaselineTests
                 line.StartsWith("Bifrost.Definitions.CompensationConfiguration", StringComparison.Ordinal) ||
                 line.StartsWith("static Bifrost.Definitions.CompensationConfiguration", StringComparison.Ordinal))
             .Select(static line => "*REMOVED*" + line);
-        // Other removals since the tag (convention fixes) are allowed; every retired builder line must be among them.
         var removed = unshipped.Where(static line => line.StartsWith("*REMOVED*", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
         var missing = expected.Where(line => !removed.Contains(line)).ToList();
         await Assert.That(missing).IsEmpty();
