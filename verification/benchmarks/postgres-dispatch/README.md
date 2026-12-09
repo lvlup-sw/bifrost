@@ -72,6 +72,8 @@ python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispa
 
 Skip an engine with `--bifrost-modes none`, `--external-modes none`, `--restate-modes none`, `--dbos-modes none` or `--skip-warp`, and the latency workload with `--latency-rates none`.
 
+A block that fails is logged under its round in `host.json` (`failed_blocks`) and the session continues. To rerun an interrupted session, pass the same output directory and arguments with `--resume-from-round N`: rounds before N are kept, and rounds N onward are rerun in the order the recorded seed gives them.
+
 To publish a session, copy `summary.csv`, `unified.csv` and `host.json` to `docs/architecture/benchmarks/` and refresh the benchmarks site with `scripts/benchmarks/postgres-dispatch-site-data.py <session dir>`.
 
 Results and analysis: [docs/architecture/benchmarks/postgres-dispatch-comparison.md](../../../docs/architecture/benchmarks/postgres-dispatch-comparison.md).
