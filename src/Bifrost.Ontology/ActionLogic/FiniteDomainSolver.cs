@@ -7,6 +7,9 @@ using System.Numerics;
 using System.Text;
 using System.Threading;
 
+// Also compiled into the netstandard2.0 generators, where ArgumentNullException.ThrowIfNull does not exist.
+#pragma warning disable CA1510
+
 namespace Bifrost.Ontology.ActionLogic;
 
 internal enum LogicDecisionKind

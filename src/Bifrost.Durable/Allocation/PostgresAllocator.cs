@@ -356,6 +356,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     public async Task<IntentStatus> RecordIntentAsync(
         NpgsqlTransaction transaction, AllocationRequest request, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(request);
+
         var fingerprint = Fingerprint(request);
         var generation = await LockGenerationAsync(transaction, request.Tenant, request.Scope, cancellationToken);
         if (generation != request.Generation)
@@ -400,8 +402,11 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     /// <returns>An admission disposition and any receipt.</returns>
     public Task<AdmissionResult> AdmitAsync(
         NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits,
-        CancellationToken cancellationToken = default) =>
-        this.AdmitCoreAsync(transaction, request, limits, workflow: false, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return this.AdmitCoreAsync(transaction, request, limits, workflow: false, cancellationToken);
+    }
 
     internal Task<AdmissionResult> AdmitWorkflowAsync(
         NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, CancellationToken cancellationToken,

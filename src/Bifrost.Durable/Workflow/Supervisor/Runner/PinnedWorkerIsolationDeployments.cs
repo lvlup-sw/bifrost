@@ -46,6 +46,7 @@ public sealed class PinnedWorkerIsolationDeployments : IWorkerIsolationDeploymen
     public static async Task<PinnedWorkerIsolationDeployments> LoadAsync(string path, string expectedSha256,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(expectedSha256);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!Path.IsPathFullyQualified(path))
         {

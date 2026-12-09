@@ -4,9 +4,6 @@ Bifrost.Inspector.BifrostInspectorCatalog.BifrostInspectorCatalog(Bifrost.Servic
 Bifrost.Inspector.BifrostInspectorCatalog.Service.get -> Bifrost.Services.Compilation.CompiledService!
 Bifrost.Inspector.BifrostInspectorCatalog.Service.init -> void
 Bifrost.Inspector.BifrostInspectorExtensions
-static Bifrost.Inspector.BifrostInspectorExtensions.AddBifrostDurableInspector(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! service, System.Action<Bifrost.Inspector.BifrostInspectorOptions!>? configure = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
-static Bifrost.Inspector.BifrostInspectorExtensions.AddBifrostInspector(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! service, System.Action<Bifrost.Inspector.BifrostInspectorOptions!>? configure = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
-static Bifrost.Inspector.BifrostInspectorExtensions.MapBifrostInspector(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! prefix = "/bifrost") -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
 Bifrost.Inspector.BifrostInspectorOptions
 Bifrost.Inspector.BifrostInspectorOptions.AllowAnonymousInProduction.get -> bool
 Bifrost.Inspector.BifrostInspectorOptions.AllowAnonymousInProduction.set -> void
@@ -278,6 +275,9 @@ Bifrost.Inspector.WorkflowNodeLayout.X.init -> void
 Bifrost.Inspector.WorkflowNodeLayout.Y.get -> double
 Bifrost.Inspector.WorkflowNodeLayout.Y.init -> void
 Bifrost.Inspector.WorkflowSvgGraphLayout
+static Bifrost.Inspector.BifrostInspectorExtensions.AddBifrostDurableInspector(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! service, System.Action<Bifrost.Inspector.BifrostInspectorOptions!>? configure = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Inspector.BifrostInspectorExtensions.AddBifrostInspector(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! service, System.Action<Bifrost.Inspector.BifrostInspectorOptions!>? configure = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Inspector.BifrostInspectorExtensions.MapBifrostInspector(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! prefix = "/bifrost") -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
 static Bifrost.Inspector.WorkflowSvgGraphLayout.Compute(Bifrost.Services.Compilation.WorkflowTransitionTable! table, Bifrost.Inspector.InspectorWorkflowRuntimeSnapshot? runtime = null) -> Bifrost.Inspector.WorkflowGraphLayout!
 static Bifrost.Inspector.WorkflowSvgGraphLayout.RenderSvg(Bifrost.Inspector.WorkflowGraphLayout! layout) -> string!
 static Bifrost.Inspector.WorkflowSvgGraphLayout.RenderSvg(Bifrost.Services.Compilation.WorkflowTransitionTable! table, Bifrost.Inspector.InspectorWorkflowRuntimeSnapshot? runtime = null) -> string!

@@ -91,10 +91,10 @@ public sealed class OntologyQueryTool
         double minRelevance = 0.7,
         string? distanceMetric = null,
         HybridQueryOptions? hybridOptions = null,
-        CancellationToken ct = default) =>
+        CancellationToken cancellationToken = default) =>
         QueryCoreAsync(
             objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery,
-            topK, minRelevance, distanceMetric, hybridOptions, cursor: null, ct);
+            topK, minRelevance, distanceMetric, hybridOptions, cursor: null, cancellationToken);
 
     /// <summary>
     /// Queries ontology objects by type, resuming a structural query from the
@@ -114,10 +114,10 @@ public sealed class OntologyQueryTool
         string? include,
         string? semanticQuery,
         string? cursor,
-        CancellationToken ct = default) =>
+        CancellationToken cancellationToken = default) =>
         QueryCoreAsync(
             objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery,
-            topK: 5, minRelevance: 0.7, distanceMetric: null, hybridOptions: null, cursor, ct);
+            topK: 5, minRelevance: 0.7, distanceMetric: null, hybridOptions: null, cursor, cancellationToken);
 
     // Validate at call entry so the caller observes argument faults synchronously
     // before any retrieval work is initiated (design §6.6).
@@ -138,7 +138,7 @@ public sealed class OntologyQueryTool
         string? distanceMetric,
         HybridQueryOptions? hybridOptions,
         string? cursor,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         hybridOptions?.Validate();
 
@@ -156,12 +156,12 @@ public sealed class OntologyQueryTool
             var request = new SemanticQueryRequest(
                 descriptor.Name, semanticQuery, topK, minRelevance, distanceMetric,
                 filter, traverseLink, interfaceName, include);
-            return await ExecuteSemanticQueryAsync(expression, request, hybridOptions, ct);
+            return await ExecuteSemanticQueryAsync(expression, request, hybridOptions, cancellationToken);
         }
 
         var offset = DecodeCursorOffset(cursor);
         var paged = new PageExpression(expression, offset, MaxPageSize + 1);
-        var result = await _objectSetProvider.ExecuteAsync<object>(paged, ct);
+        var result = await _objectSetProvider.ExecuteAsync<object>(paged, cancellationToken);
 
         var hasMore = result.Items.Count > MaxPageSize;
         IReadOnlyList<object> items;
@@ -239,12 +239,12 @@ public sealed class OntologyQueryTool
         string? objectId = null,
         DateTimeOffset? since = null,
         IReadOnlyList<string>? eventTypes = null,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         var query = new EventQuery(domain, objectType, objectId, since, eventTypes);
         var events = new List<OntologyEvent>();
 
-        await foreach (var evt in _eventStreamProvider.QueryEventsAsync(query, ct))
+        await foreach (var evt in _eventStreamProvider.QueryEventsAsync(query, cancellationToken))
         {
             events.Add(evt);
         }
@@ -260,7 +260,7 @@ public sealed class OntologyQueryTool
         ObjectSetExpression baseExpression,
         SemanticQueryRequest request,
         HybridQueryOptions? hybridOptions,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var metric = ParseDistanceMetric(request.DistanceMetric);
 
@@ -270,14 +270,14 @@ public sealed class OntologyQueryTool
         if (hybridOptions is null)
         {
             var dense = await _objectSetProvider
-                .ExecuteSimilarityAsync<object>(similarityExpression, ct);
+                .ExecuteSimilarityAsync<object>(similarityExpression, cancellationToken);
 
             return SemanticQueryResult.FromRequest(
                 request, dense.Items, dense.Scores, hybridMeta: null, CurrentMeta());
         }
 
         return await _hybridCoordinator
-            .ExecuteAsync(similarityExpression, request, hybridOptions, ct);
+            .ExecuteAsync(similarityExpression, request, hybridOptions, cancellationToken);
     }
 
     /// <summary>

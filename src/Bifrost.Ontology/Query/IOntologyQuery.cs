@@ -70,7 +70,7 @@ public interface IOntologyQuery
         string objectType,
         string objectId,
         ActionFacts? facts = null,
-        CancellationToken ct = default) =>
+        CancellationToken cancellationToken = default) =>
         throw new NotSupportedException(
             "Principal-aware action discovery requires a runtime relation resolver.");
 
@@ -84,7 +84,7 @@ public interface IOntologyQuery
         string objectType,
         string objectId,
         ActionFacts? facts = null,
-        CancellationToken ct = default) =>
+        CancellationToken cancellationToken = default) =>
         throw new NotSupportedException(
             "Principal-aware action discovery requires runtime predicate evaluators.");
 

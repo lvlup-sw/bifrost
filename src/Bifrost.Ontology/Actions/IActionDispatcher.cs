@@ -8,7 +8,7 @@ public interface IActionDispatcher
     /// <summary>
     /// Dispatches an action to the target identified by the context.
     /// </summary>
-    Task<ActionResult> DispatchAsync(ActionContext context, object request, CancellationToken ct = default);
+    Task<ActionResult> DispatchAsync(ActionContext context, object request, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Dispatches an action that must be declared <c>ReadOnly()</c>. Returns a
@@ -17,7 +17,7 @@ public interface IActionDispatcher
     /// to <see cref="DispatchAsync"/>.
     /// </summary>
     Task<ActionResult> DispatchReadOnlyAsync(
-        ActionContext context, object request, CancellationToken ct = default)
+        ActionContext context, object request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
@@ -29,6 +29,6 @@ public interface IActionDispatcher
                 Error: $"Action '{context.ActionName}' is not read-only."));
         }
 
-        return DispatchAsync(context, request, ct);
+        return DispatchAsync(context, request, cancellationToken);
     }
 }

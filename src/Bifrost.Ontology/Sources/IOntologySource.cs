@@ -26,10 +26,10 @@ public interface IOntologySource
     /// Replays the source's full state as a stream of deltas. Called once
     /// at <see cref="OntologyGraphBuilder.Build"/> time.
     /// </summary>
-    IAsyncEnumerable<OntologyDelta> LoadAsync(CancellationToken ct);
+    IAsyncEnumerable<OntologyDelta> LoadAsync(CancellationToken cancellationToken);
 
     /// <summary>
     /// Subscribes to incremental updates. Empty for static sources.
     /// </summary>
-    IAsyncEnumerable<OntologyDelta> SubscribeAsync(CancellationToken ct);
+    IAsyncEnumerable<OntologyDelta> SubscribeAsync(CancellationToken cancellationToken);
 }

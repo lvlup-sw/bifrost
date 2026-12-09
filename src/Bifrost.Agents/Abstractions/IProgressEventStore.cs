@@ -31,7 +31,7 @@ public interface IProgressEventStore
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="evt"/> is null.
     /// </exception>
-    Task AppendEventAsync(IProgressEvent evt, CancellationToken ct = default);
+    Task AppendEventAsync(IProgressEvent evt, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Appends multiple progress events to a workflow's event stream atomically.
@@ -43,7 +43,7 @@ public interface IProgressEventStore
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="events"/> is null.
     /// </exception>
-    Task AppendEventsAsync(Guid workflowId, IEnumerable<IProgressEvent> events, CancellationToken ct = default);
+    Task AppendEventsAsync(Guid workflowId, IEnumerable<IProgressEvent> events, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Retrieves all progress events for a specific workflow.
@@ -54,5 +54,5 @@ public interface IProgressEventStore
     /// <exception cref="ArgumentException">
     /// Thrown when <paramref name="workflowId"/> is empty.
     /// </exception>
-    Task<IReadOnlyList<IProgressEvent>> GetEventsAsync(Guid workflowId, CancellationToken ct = default);
+    Task<IReadOnlyList<IProgressEvent>> GetEventsAsync(Guid workflowId, CancellationToken cancellationToken = default);
 }

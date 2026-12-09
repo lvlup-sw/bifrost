@@ -10,7 +10,7 @@ internal sealed record AllocationActionAudit(AllocationReceipt Receipt, string A
 public sealed partial class PostgresAllocator
 {
     internal static async Task<AllocationActionAudit?> FindActionAuditAsync(
-        NpgsqlTransaction transaction, DispatchIntent intent, string pool, Guid workId, Guid decisionId, CancellationToken ct)
+        NpgsqlTransaction transaction, DispatchIntent intent, string pool, Guid workId, Guid decisionId, CancellationToken cancellationToken)
     {
         await using var command = ReadCommand(transaction, """
             SELECT i.invocation_id, i.work_id, i.admitted_at, o.actor,
@@ -22,13 +22,13 @@ public sealed partial class PostgresAllocator
                 AND i.pool = $5 AND i.operation_key = $6 AND i.work_id = $7 AND i.pruned_at IS NULL
                 AND o.decision_id = $8
             """, intent.Run.Tenant, intent.Run.Scope, intent.Run.Generation, intent.InvocationId, pool, intent.OperationKey, workId, decisionId);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct))
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        string? reason = await reader.IsDBNullAsync(4, ct) ? null : reader.GetString(4);
+        string? reason = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4);
         return new(ReadReceipt(reader), reader.GetString(3), reason, reader.GetInt64(5), reader.GetInt64(6),
             (AllocationOutcomeKind)reader.GetInt16(7), AsUtc(reader.GetDateTime(8)));
     }

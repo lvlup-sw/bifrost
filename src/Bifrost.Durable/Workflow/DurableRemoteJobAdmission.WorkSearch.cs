@@ -106,26 +106,26 @@ internal sealed partial class DurableRemoteJobAdmission
     }
 
     private async Task<IReadOnlyList<AllocationReceipt>> ReadSearchBatchAsync(
-        string tenant, RetainedWorkSelection selection, AllocationReceipt? cursor, CancellationToken ct, int limit = SearchBatchSize)
+        string tenant, RetainedWorkSelection selection, AllocationReceipt? cursor, CancellationToken cancellationToken, int limit = SearchBatchSize)
     {
-        await using var connection = await database.OpenConnectionAsync(ct);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         return selection.Generation is { } generation
             ? await PostgresAllocator.FindRetainedScopePageAsync(transaction, tenant, selection.Key, generation,
-                selection.AdmittedFrom, selection.AdmittedBefore, cursor, limit, ct)
+                selection.AdmittedFrom, selection.AdmittedBefore, cursor, limit, cancellationToken)
             : await PostgresAllocator.FindRetainedPoolPageAsync(transaction, tenant, selection.Key,
-                selection.AdmittedFrom, selection.AdmittedBefore, cursor, limit, ct);
+                selection.AdmittedFrom, selection.AdmittedBefore, cursor, limit, cancellationToken);
     }
 
     private async Task<AllocationStatusSnapshot?> ReadSearchStatusAsync(
-        WorkflowVisitDocument? visit, RetainedWorkSelection selection, Guid workId, CancellationToken ct)
+        WorkflowVisitDocument? visit, RetainedWorkSelection selection, Guid workId, CancellationToken cancellationToken)
     {
         if (visit is null || !selection.Contains(visit))
         {
             return null;
         }
 
-        var status = await this.ReadStatusAsync(visit, ct);
+        var status = await this.ReadStatusAsync(visit, cancellationToken);
         return status?.Receipt.WorkId == workId && status.Receipt.AdmittedAt >= selection.AdmittedFrom &&
             status.Receipt.AdmittedAt < selection.AdmittedBefore ? status : null;
     }

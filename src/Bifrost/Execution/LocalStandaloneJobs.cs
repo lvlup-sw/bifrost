@@ -264,15 +264,15 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
 
 internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPolicy policy, IServiceProviderIsService services) : IStandaloneJobStore, IStandaloneJobResults, IStandaloneJobCapabilities
 {
-    public async ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(RemoteJobPrincipal caller, JobKeyV1 job, CancellationToken ct) =>
-        await policy.AuthorizeAsync(caller, job, JobStartOperation.Read, ct) == JobStartAccess.Allowed && ledger.HasJob(job)
+    public async ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(RemoteJobPrincipal caller, JobKeyV1 job, CancellationToken cancellationToken) =>
+        await policy.AuthorizeAsync(caller, job, JobStartOperation.Read, cancellationToken) == JobStartAccess.Allowed && ledger.HasJob(job)
             ? new(false, ledger.Lifetime, false, false,
                 services.IsService(typeof(Bifrost.Services.Scheduling.IWorkflowScheduleOperations)),
                 services.IsService(typeof(IRemoteRevisionCheckedJobWorkStop))) : null;
 
-    public async ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal caller, JobStartV1 start, CancellationToken ct)
+    public async ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal caller, JobStartV1 start, CancellationToken cancellationToken)
     {
-        var denied = await this.DeniedAsync(caller, start.Job, JobStartOperation.Start, ct);
+        var denied = await this.DeniedAsync(caller, start.Job, JobStartOperation.Start, cancellationToken);
         if (denied is not null)
         {
             return denied;
@@ -290,26 +290,26 @@ internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPoli
             return new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
         }
 
-        var replayDenied = await this.DeniedAsync(caller, start.Job, JobStartOperation.Read, ct);
-        return await ledger.StartAsync(caller, start, replayDenied, ct);
+        var replayDenied = await this.DeniedAsync(caller, start.Job, JobStartOperation.Read, cancellationToken);
+        return await ledger.StartAsync(caller, start, replayDenied, cancellationToken);
     }
 
-    public async ValueTask<JobStartResult> RecoverAsync(RemoteJobPrincipal caller, JobStartKeyV1 key, CancellationToken ct)
+    public async ValueTask<JobStartResult> RecoverAsync(RemoteJobPrincipal caller, JobStartKeyV1 key, CancellationToken cancellationToken)
     {
-        var denied = await this.DeniedAsync(caller, key.Job, JobStartOperation.Read, ct);
+        var denied = await this.DeniedAsync(caller, key.Job, JobStartOperation.Read, cancellationToken);
         return denied ?? ledger.Recover(caller.TenantId, key);
     }
 
-    public async ValueTask<JobStatusV1?> GetStatusAsync(RemoteJobPrincipal caller, JobKeyV1 job, Guid id, CancellationToken ct) =>
-        await this.DeniedAsync(caller, job, JobStartOperation.Read, ct) is null ? ledger.Status(caller.TenantId, job, id) : null;
+    public async ValueTask<JobStatusV1?> GetStatusAsync(RemoteJobPrincipal caller, JobKeyV1 job, Guid id, CancellationToken cancellationToken) =>
+        await this.DeniedAsync(caller, job, JobStartOperation.Read, cancellationToken) is null ? ledger.Status(caller.TenantId, job, id) : null;
 
-    public async ValueTask<JobResultV1?> GetResultAsync(RemoteJobPrincipal caller, JobKeyV1 job, Guid id, CancellationToken ct) =>
-        await this.DeniedAsync(caller, job, JobStartOperation.Read, ct) is null ? await ledger.ResultAsync(caller.TenantId, job, id) : null;
+    public async ValueTask<JobResultV1?> GetResultAsync(RemoteJobPrincipal caller, JobKeyV1 job, Guid id, CancellationToken cancellationToken) =>
+        await this.DeniedAsync(caller, job, JobStartOperation.Read, cancellationToken) is null ? await ledger.ResultAsync(caller.TenantId, job, id) : null;
 
-    private async ValueTask<JobStartResult?> DeniedAsync(RemoteJobPrincipal caller, JobKeyV1 job, JobStartOperation operation, CancellationToken ct)
+    private async ValueTask<JobStartResult?> DeniedAsync(RemoteJobPrincipal caller, JobKeyV1 job, JobStartOperation operation, CancellationToken cancellationToken)
     {
-        ct.ThrowIfCancellationRequested();
-        return await policy.AuthorizeAsync(caller, job, operation, ct) switch
+        cancellationToken.ThrowIfCancellationRequested();
+        return await policy.AuthorizeAsync(caller, job, operation, cancellationToken) switch
         {
             JobStartAccess.Allowed => null,
             JobStartAccess.Forbidden => new JobStartResult.Rejected(JobStartFailure.Forbidden),

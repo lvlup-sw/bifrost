@@ -11,22 +11,22 @@ namespace Bifrost.Durable.Workflow.Recovery;
 internal static partial class RecoveryPostgresSnapshot
 {
     private static async Task ReadSupervisorArtifactsAsync(NpgsqlTransaction snapshot, string schema,
-        ImmutableArray<RecoveryArtifactRegistration>.Builder output, CancellationToken ct)
+        ImmutableArray<RecoveryArtifactRegistration>.Builder output, CancellationToken cancellationToken)
     {
         const string diagnostic = "snapshot-supervisor-artifact-unregistered";
         var table = $"{schema}.mt_doc_workflowsupervisorlaunch";
         await using (var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL"))
         {
             exists.Parameters.AddWithValue(table);
-            if (await exists.ExecuteScalarAsync(ct) is not true)
+            if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
             {
                 return;
             }
         }
 
         await using var command = Command(snapshot, $"SELECT data::text FROM {table} ORDER BY id");
-        await using var rows = await command.ExecuteReaderAsync(ct);
-        while (await rows.ReadAsync(ct))
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+        while (await rows.ReadAsync(cancellationToken))
         {
             using var document = Parse(rows.GetString(0), diagnostic);
             var artifactJson = ReadMember(document.RootElement, "Artifact", diagnostic, insensitive: true);

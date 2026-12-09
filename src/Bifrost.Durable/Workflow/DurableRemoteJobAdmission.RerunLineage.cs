@@ -49,7 +49,7 @@ internal sealed class DurableRerunLineage(DurableRemoteJobAdmission admissions, 
 internal sealed partial class DurableRemoteJobAdmission
 {
     internal async ValueTask<JobRerunLineageV1?> FindRerunLineageAsync(
-        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, IRemoteWorkflowRerunLineageAccess authority, CancellationToken ct)
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, IRemoteWorkflowRerunLineageAccess authority, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(job);
@@ -58,26 +58,26 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(ct);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-        var child = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct);
-        return child is null ? null : await this.ReadRerunLineageAsync(transaction, session, principal, job, child, authority, ct);
+        var child = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, cancellationToken);
+        return child is null ? null : await this.ReadRerunLineageAsync(transaction, session, principal, job, child, authority, cancellationToken);
     }
 
     private async Task<JobRerunLineageV1?> ReadRerunLineageAsync(NpgsqlTransaction transaction, IDocumentSession session,
         RemoteJobPrincipal principal, JobKeyV1 job, RetainedLineageVisit child, IRemoteWorkflowRerunLineageAccess authority,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         Guid workId = child.Receipt.WorkId;
         if (child.Document.RerunLineage is not { } lineage || lineage.ParentWorkId == workId || lineage.RootWorkId == workId ||
-            !await authority.AllowsAsync(principal, child.Document.Visit.Intent, ct))
+            !await authority.AllowsAsync(principal, child.Document.Visit.Intent, cancellationToken))
         {
             return null;
         }
 
         var replacement = child.Document.Visit.Intent;
-        var parent = await this.ReadLineageVisitAsync(transaction, session, principal, job, lineage.ParentWorkId, ct);
+        var parent = await this.ReadLineageVisitAsync(transaction, session, principal, job, lineage.ParentWorkId, cancellationToken);
         if (parent is not { Document.IssuedRerun: { } issued } || parent.Document.Visit.Intent.Run != replacement.Run ||
             (parent.Document.RerunLineage?.RootWorkId ?? parent.Receipt.WorkId) != lineage.RootWorkId ||
             issued.Request.Parent != parent.Document.Visit.Intent.Address || issued.Request.ParentWorkId != parent.Receipt.WorkId ||
@@ -88,30 +88,30 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var root = lineage.RootWorkId == lineage.ParentWorkId
             ? parent
-            : await this.ReadLineageVisitAsync(transaction, session, principal, job, lineage.RootWorkId, ct);
+            : await this.ReadLineageVisitAsync(transaction, session, principal, job, lineage.RootWorkId, cancellationToken);
         return root is { } retained && retained.Document.RerunLineage is null && retained.Document.Visit.Intent.Run == replacement.Run
             ? new(1, job, workId, lineage.ParentWorkId, lineage.RootWorkId)
             : null;
     }
 
     private async Task<RetainedLineageVisit?> ReadLineageVisitAsync(
-        NpgsqlTransaction transaction, IDocumentSession session, RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken ct)
+        NpgsqlTransaction transaction, IDocumentSession session, RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken)
     {
-        var id = await PostgresAllocator.FindRetainedInvocationAsync(transaction, principal.TenantId, workId, ct);
+        var id = await PostgresAllocator.FindRetainedInvocationAsync(transaction, principal.TenantId, workId, cancellationToken);
         if (id is not { } invocation)
         {
             return null;
         }
 
-        var visit = await session.LoadAsync<WorkflowVisitDocument>(invocation, ct);
+        var visit = await session.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken);
         if (visit is not { Visit: { WorkId: var linked, Intent: var intent } } || linked != workId || intent.InvocationId != invocation ||
             intent.Job.Name != job.Job || intent.Job.Version != job.Version ||
-            !await this.AllowsVisitAsync(principal, intent, submit: false, ct))
+            !await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken))
         {
             return null;
         }
 
-        var receipt = await allocator.FindReceiptAsync(transaction, intent.Run.Tenant, intent.Run.Scope, visit.Route.Pool, intent.OperationKey, ct);
+        var receipt = await allocator.FindReceiptAsync(transaction, intent.Run.Tenant, intent.Run.Scope, visit.Route.Pool, intent.OperationKey, cancellationToken);
         return receipt is { } retained && retained.InvocationId == invocation && retained.WorkId == workId ? new(visit, retained) : null;
     }
 

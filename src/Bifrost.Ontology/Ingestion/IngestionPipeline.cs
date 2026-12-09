@@ -57,7 +57,7 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
     // Phase 1: Chunk all texts
 
     /// <inheritdoc />
-    public async Task<IngestionResult> ExecuteAsync(IEnumerable<string> texts, CancellationToken ct = default)
+    public async Task<IngestionResult> ExecuteAsync(IEnumerable<string> texts, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(texts);
 
@@ -66,31 +66,31 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
         var allChunks = new List<TextChunk>();
         foreach (var text in texts)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             var chunks = _chunker.Chunk(text, _chunkOptions);
             allChunks.AddRange(chunks);
         }
 
-        return await ExecuteCoreAsync(allChunks, sw, ct);
+        return await ExecuteCoreAsync(allChunks, sw, cancellationToken);
     }
 
     // Phase 1: Chunk all texts
 
     /// <inheritdoc />
-    public async Task<IngestionResult> ExecuteAsync(IAsyncEnumerable<string> texts, CancellationToken ct = default)
+    public async Task<IngestionResult> ExecuteAsync(IAsyncEnumerable<string> texts, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(texts);
 
         var sw = Stopwatch.StartNew();
 
         var allChunks = new List<TextChunk>();
-        await foreach (var text in texts.WithCancellation(ct).ConfigureAwait(false))
+        await foreach (var text in texts.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
             var chunks = _chunker.Chunk(text, _chunkOptions);
             allChunks.AddRange(chunks);
         }
 
-        return await ExecuteCoreAsync(allChunks, sw, ct);
+        return await ExecuteCoreAsync(allChunks, sw, cancellationToken);
     }
 
     // Phase 2: Embed all chunk contents in a single batch
@@ -101,7 +101,7 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
     // when a descriptor name was configured, otherwise use the default overload
     // (conventional descriptor resolution).
     private async Task<IngestionResult> ExecuteCoreAsync(
-        List<TextChunk> allChunks, Stopwatch sw, CancellationToken ct)
+        List<TextChunk> allChunks, Stopwatch sw, CancellationToken cancellationToken)
     {
         var totalChunks = allChunks.Count;
 
@@ -114,7 +114,7 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
         _progress?.Report(new IngestionProgress(0, totalChunks, "Chunking"));
 
         var chunkContents = allChunks.Select(c => c.Content).ToList();
-        var embeddings = await _embedder.EmbedBatchAsync(chunkContents, ct);
+        var embeddings = await _embedder.EmbedBatchAsync(chunkContents, cancellationToken);
 
         if (embeddings.Count != totalChunks)
         {
@@ -127,18 +127,18 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
         var mappedItems = new List<T>(totalChunks);
         for (var i = 0; i < totalChunks; i++)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             var mapped = _mapper(allChunks[i], embeddings[i]);
             mappedItems.Add(mapped);
         }
 
         if (_descriptorName is not null)
         {
-            await _writer.StoreBatchAsync<T>(_descriptorName, mappedItems, ct);
+            await _writer.StoreBatchAsync<T>(_descriptorName, mappedItems, cancellationToken);
         }
         else
         {
-            await _writer.StoreBatchAsync<T>(mappedItems, ct);
+            await _writer.StoreBatchAsync<T>(mappedItems, cancellationToken);
         }
 
         _progress?.Report(new IngestionProgress(totalChunks, totalChunks, "Storing"));

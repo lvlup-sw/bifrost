@@ -154,7 +154,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
                 throw new InvalidOperationException(
                     $"Type '{typeof(T).FullName}' is not registered in the ontology graph. " +
                     $"Register it via Object<T>(...) in a DomainOntology, or use the explicit-name " +
-                    $"StoreAsync<T>(string descriptorName, T item, ct) overload.");
+                    $"StoreAsync<T>(string descriptorName, T item, cancellationToken) overload.");
             }
 
             if (names.Count == 1)
@@ -165,21 +165,21 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             throw new InvalidOperationException(
                 $"Type '{typeof(T).FullName}' has multiple registrations " +
                 $"({string.Join(", ", names.Select(n => $"'{n}'"))}). " +
-                $"Use StoreAsync<T>(string descriptorName, T item, ct) or " +
-                $"StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T> items, ct) " +
+                $"Use StoreAsync<T>(string descriptorName, T item, cancellationToken) or " +
+                $"StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T> items, cancellationToken) " +
                 $"to specify the target descriptor. To create the schema for every " +
-                $"registered descriptor at once, use the safe EnsureSchemaAsync<T>(ct) " +
-                $"overload (or EnsureAllSchemasAsync(ct) for the whole graph) — #132.");
+                $"registered descriptor at once, use the safe EnsureSchemaAsync<T>(cancellationToken) " +
+                $"overload (or EnsureAllSchemasAsync(cancellationToken) for the whole graph) — #132.");
         }
 
         return SqlGenerator.ObjectTableName(typeof(T).Name);
     }
 
-    Task<ObjectSetResult<T>> IKnowledgeSearchProvider.ReadScopedAsync<T>(PageExpression expression, CancellationToken ct)
-        => ExecuteReadAsync<T>(expression, exactScope: true, ct);
+    Task<ObjectSetResult<T>> IKnowledgeSearchProvider.ReadScopedAsync<T>(PageExpression expression, CancellationToken cancellationToken)
+        => ExecuteReadAsync<T>(expression, exactScope: true, cancellationToken);
 
     async Task<IReadOnlyList<ScopedAssociationRow>> IScopedAssociationReadProvider.ReadAssociationAsync<TEdge, TTarget>(
-        ScopedAssociationRead read, int limit, int offset, CancellationToken ct)
+        ScopedAssociationRead read, int limit, int offset, CancellationToken cancellationToken)
     {
         var parameters = new List<ExpressionTranslator.SqlParameter>();
         var source = ExpressionTranslator.TranslateFilters(read.SourceFilters, parameters)!;
@@ -190,8 +190,8 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         AddTranslatedParameters(cmd, parameters);
         cmd.Parameters.AddWithValue("sourceId", read.Path.SourceId);
         var rows = new List<ScopedAssociationRow>();
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
             var association = JsonSerializer.Deserialize<TEdge>(reader.GetString(0))
                 ?? throw new InvalidOperationException("The association row has no object.");
@@ -204,10 +204,10 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     }
 
     Task<ScoredObjectSetResult<T>> IKnowledgeSearchProvider.SearchVectorAsync<T>(
-        SimilarityExpression expression, CancellationToken ct) => ExecuteSimilarityCoreAsync<T>(expression, exactScope: true, ct);
+        SimilarityExpression expression, CancellationToken cancellationToken) => ExecuteSimilarityCoreAsync<T>(expression, exactScope: true, cancellationToken);
 
     async Task<ScoredObjectSetResult<T>> IKnowledgeSearchProvider.SearchLexicalAsync<T>(
-        ObjectSetExpression source, Expression<Func<T, string>> field, string query, int topK, CancellationToken ct)
+        ObjectSetExpression source, Expression<Func<T, string>> field, string query, int topK, CancellationToken cancellationToken)
     {
         if (field.Body is not MemberExpression property || property.Expression != field.Parameters[0])
         {
@@ -230,8 +230,8 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         var items = new List<T>();
         var scores = new List<double>();
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
             if (JsonSerializer.Deserialize<T>(reader.GetString(1)) is { } item)
             {
@@ -267,8 +267,8 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
     /// <inheritdoc />
     public async Task<ScoredObjectSetResult<T>> ExecuteSimilarityAsync<T>(
-        SimilarityExpression expression, CancellationToken ct = default) where T : class
-        => await ExecuteSimilarityCoreAsync<T>(expression, exactScope: false, ct);
+        SimilarityExpression expression, CancellationToken cancellationToken = default) where T : class
+        => await ExecuteSimilarityCoreAsync<T>(expression, exactScope: false, cancellationToken);
 
     // 1. Resolve table name from the expression's declared descriptor name
     //    (honors explicit names supplied via GetObjectSet<T>(descriptorName);
@@ -282,7 +282,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     // SET LOCAL is transaction-scoped: the knobs apply only inside this
     // transaction and never leak onto the pooled connection.
     private async Task<ScoredObjectSetResult<T>> ExecuteSimilarityCoreAsync<T>(
-        SimilarityExpression expression, bool exactScope, CancellationToken ct) where T : class
+        SimilarityExpression expression, bool exactScope, CancellationToken cancellationToken) where T : class
     {
         ArgumentNullException.ThrowIfNull(expression);
 
@@ -291,7 +291,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             : ResolveTableName(expression, _graph);
 
         var queryVector = expression.QueryVector
-            ?? await _embeddingProvider.EmbedAsync(expression.QueryText, ct);
+            ?? await _embeddingProvider.EmbedAsync(expression.QueryText, cancellationToken);
 
         ValidateEmbedding<T>(queryVector);
 
@@ -306,7 +306,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             BindScopedRankingKey(scopedCmd, expression.Source);
             var scopedItems = new List<T>(initialCapacity);
             var scopedScores = new List<double>(initialCapacity);
-            await ReadSimilarityRowsAsync(scopedCmd, expression, scopedItems, scopedScores, ct);
+            await ReadSimilarityRowsAsync(scopedCmd, expression, scopedItems, scopedScores, cancellationToken);
             return new(scopedItems, scopedItems.Count, ObjectSetInclusion.Properties, scopedScores);
         }
 
@@ -322,13 +322,13 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             var composedSql = SqlGenerator.BuildIterativeScanSimilarityQuery(
                 _options.Schema, tableName, expression.Metric, iterativeScan, whereClause);
 
-            await using var connection = await _dataSource.OpenConnectionAsync(ct);
-            await using var transaction = await connection.BeginTransactionAsync(ct);
+            await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             await using var scopedCmd = new NpgsqlCommand(composedSql, connection, transaction);
             BindSimilarityParameters(scopedCmd, queryVector, expression.TopK, filterParams);
 
-            await ReadSimilarityRowsAsync(scopedCmd, expression, items, scores, ct);
-            await transaction.CommitAsync(ct);
+            await ReadSimilarityRowsAsync(scopedCmd, expression, items, scores, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
 
             return new ScoredObjectSetResult<T>(items, items.Count, ObjectSetInclusion.Properties, scores);
         }
@@ -338,7 +338,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         await using var cmd = _dataSource.CreateCommand(sql);
         BindSimilarityParameters(cmd, queryVector, expression.TopK, filterParams);
 
-        await ReadSimilarityRowsAsync(cmd, expression, items, scores, ct);
+        await ReadSimilarityRowsAsync(cmd, expression, items, scores, cancellationToken);
 
         return new ScoredObjectSetResult<T>(items, items.Count, ObjectSetInclusion.Properties, scores);
     }
@@ -380,12 +380,12 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         SimilarityExpression expression,
         List<T> items,
         List<double> scores,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
         where T : class
     {
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         var rowIndex = 0;
-        while (await reader.ReadAsync(ct))
+        while (await reader.ReadAsync(cancellationToken))
         {
             var dataJson = reader.GetString(1);
             var distance = reader.GetDouble(2);
@@ -414,11 +414,11 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
     /// <inheritdoc />
     public Task<ObjectSetResult<T>> ExecuteAsync<T>(
-        ObjectSetExpression expression, CancellationToken ct = default) where T : class
-        => ExecuteReadAsync<T>(expression, exactScope: false, ct);
+        ObjectSetExpression expression, CancellationToken cancellationToken = default) where T : class
+        => ExecuteReadAsync<T>(expression, exactScope: false, cancellationToken);
 
     private async Task<ObjectSetResult<T>> ExecuteReadAsync<T>(
-        ObjectSetExpression expression, bool exactScope, CancellationToken ct) where T : class
+        ObjectSetExpression expression, bool exactScope, CancellationToken cancellationToken) where T : class
     {
         ArgumentNullException.ThrowIfNull(expression);
 
@@ -429,9 +429,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         await using var cmd = _dataSource.CreateCommand(sql);
         AddTranslatedParameters(cmd, parameters);
 
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         var rowIndex = 0;
-        while (await reader.ReadAsync(ct))
+        while (await reader.ReadAsync(cancellationToken))
         {
             rowIndex++;
             var dataJson = reader.GetString(1);
@@ -538,7 +538,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
     /// <inheritdoc />
     public async IAsyncEnumerable<T> StreamAsync<T>(
-        ObjectSetExpression expression, [EnumeratorCancellation] CancellationToken ct = default) where T : class
+        ObjectSetExpression expression, [EnumeratorCancellation] CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(expression);
 
@@ -547,9 +547,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         await using var cmd = _dataSource.CreateCommand(sql);
         AddTranslatedParameters(cmd, parameters);
 
-        await using var reader = await cmd.ExecuteReaderAsync(System.Data.CommandBehavior.SequentialAccess, ct);
+        await using var reader = await cmd.ExecuteReaderAsync(System.Data.CommandBehavior.SequentialAccess, cancellationToken);
         var rowIndex = 0;
-        while (await reader.ReadAsync(ct))
+        while (await reader.ReadAsync(cancellationToken))
         {
             rowIndex++;
             var dataJson = reader.GetString(1);
@@ -572,12 +572,12 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     // the explicit-name overload to disambiguate.
 
     /// <inheritdoc />
-    public Task StoreAsync<T>(T item, CancellationToken ct = default) where T : class
+    public Task StoreAsync<T>(T item, CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(item);
 
         var tableName = ResolveTableNameForDefaultOverload<T>(_graph);
-        return StoreAsyncCore<T>(tableName, item, ct);
+        return StoreAsyncCore<T>(tableName, item, cancellationToken);
     }
 
     // Default overload: resolve via the ontology graph's reverse index
@@ -585,38 +585,38 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     // the explicit-name overload to disambiguate.
 
     /// <inheritdoc />
-    public Task StoreBatchAsync<T>(IReadOnlyList<T> items, CancellationToken ct = default) where T : class
+    public Task StoreBatchAsync<T>(IReadOnlyList<T> items, CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(items);
 
         var tableName = ResolveTableNameForDefaultOverload<T>(_graph);
-        return StoreBatchAsyncCore<T>(tableName, items, ct);
+        return StoreBatchAsyncCore<T>(tableName, items, cancellationToken);
     }
 
     // Explicit-name overload: dispatch via the shared write-path helper so
     // the descriptor selects which physical partition to write to (bug #31).
 
     /// <inheritdoc />
-    public Task StoreAsync<T>(string descriptorName, T item, CancellationToken ct = default) where T : class
+    public Task StoreAsync<T>(string descriptorName, T item, CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(descriptorName);
         ArgumentNullException.ThrowIfNull(item);
 
         var tableName = ResolveTableNameForDescriptor(descriptorName);
-        return StoreAsyncCore<T>(tableName, item, ct);
+        return StoreAsyncCore<T>(tableName, item, cancellationToken);
     }
 
     // Explicit-name overload: dispatch via the shared write-path helper so
     // the descriptor selects which physical partition to write to (bug #31).
 
     /// <inheritdoc />
-    public Task StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T> items, CancellationToken ct = default) where T : class
+    public Task StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T> items, CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(descriptorName);
         ArgumentNullException.ThrowIfNull(items);
 
         var tableName = ResolveTableNameForDescriptor(descriptorName);
-        return StoreBatchAsyncCore<T>(tableName, items, ct);
+        return StoreBatchAsyncCore<T>(tableName, items, cancellationToken);
     }
 
     // Refuse an undeclared link up front (DR-7): the junction target is derived
@@ -659,7 +659,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// so its endpoint-first ordering is preserved without writing a row.
     /// </para>
     /// </remarks>
-    public async Task RelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken ct = default)
+    public async Task RelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(srcDescriptor);
         ArgumentNullException.ThrowIfNull(srcId);
@@ -677,7 +677,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         if (IsDisallowedSelfLoop(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId))
         {
-            await ValidateEndpointExistsAsync(srcDescriptor, source, srcId, "@srcId", ct);
+            await ValidateEndpointExistsAsync(srcDescriptor, source, srcId, "@srcId", cancellationToken);
             throw new SelfLoopNotAllowedException(srcDescriptor, srcId, linkName);
         }
 
@@ -700,7 +700,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             srcId,
             tgtDescriptor,
             tgtId,
-            ct);
+            cancellationToken);
     }
 
     // The statement always returns exactly one flags row; a missing row
@@ -727,7 +727,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         string srcId,
         string tgtDescriptor,
         string tgtId,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var batchCommand = new NpgsqlBatchCommand(sql);
         configureParameters(batchCommand.Parameters);
@@ -737,9 +737,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         bool srcExists;
         bool tgtExists;
-        await using (var reader = await batch.ExecuteReaderAsync(ct))
+        await using (var reader = await batch.ExecuteReaderAsync(cancellationToken))
         {
-            if (!await reader.ReadAsync(ct))
+            if (!await reader.ReadAsync(cancellationToken))
             {
                 throw new InvalidOperationException(
                     "Self-validating relate statement returned no endpoint-existence row.");
@@ -769,7 +769,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// give callers the round-trip cost the batch API exists to eliminate. The
     /// throw is unconditional and opens no connection.
     /// </remarks>
-    public Task RelateBatchAsync(IReadOnlyList<RelateRequest> requests, CancellationToken ct = default)
+    public Task RelateBatchAsync(IReadOnlyList<RelateRequest> requests, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(requests);
 
@@ -794,7 +794,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// business ids. Removing a relation that does not exist deletes zero rows —
     /// a no-op (no throw). INV-2: raw Npgsql only.
     /// </remarks>
-    public async Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken ct = default)
+    public async Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(srcDescriptor);
         ArgumentNullException.ThrowIfNull(srcId);
@@ -820,7 +820,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         await using var cmd = _dataSource.CreateCommand(sql);
         cmd.Parameters.AddWithValue("srcId", srcId);
         cmd.Parameters.AddWithValue("tgtId", tgtId);
-        await cmd.ExecuteNonQueryAsync(ct);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>
@@ -945,14 +945,14 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         RelateEndpoint endpoint,
         string id,
         string parameterName,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var sql = SqlGenerator.BuildEndpointExistsSql(
             _options.Schema, endpoint.TableName, endpoint.KeyProperty, parameterName);
 
         await using var cmd = _dataSource.CreateCommand(sql);
         cmd.Parameters.AddWithValue(parameterName.TrimStart('@'), id);
-        var exists = await cmd.ExecuteScalarAsync(ct) as bool?;
+        var exists = await cmd.ExecuteScalarAsync(cancellationToken) as bool?;
 
         if (exists != true)
         {
@@ -1026,7 +1026,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// exist deletes zero rows — a no-op (no throw), mirroring the in-memory
     /// store's attributed-unrelate posture. INV-2: raw Npgsql only.
     /// </remarks>
-    public async Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, string associationId, CancellationToken ct = default)
+    public async Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, string associationId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(srcDescriptor);
         ArgumentNullException.ThrowIfNull(srcId);
@@ -1045,7 +1045,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         await using var cmd = _dataSource.CreateCommand(sql);
         cmd.Parameters.AddWithValue("associationId", associationId);
-        await cmd.ExecuteNonQueryAsync(ct);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     // Resolve the association's endpoints to their role-named FK columns +
@@ -1078,7 +1078,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// association descriptor's endpoints (INV-8: identity by descriptor name,
     /// never <c>typeof</c>). INV-2: raw Npgsql only.
     /// </remarks>
-    public async Task RelateAsync<TRel>(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, TRel association, CancellationToken ct = default)
+    public async Task RelateAsync<TRel>(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, TRel association, CancellationToken cancellationToken = default)
         where TRel : class
     {
         ArgumentNullException.ThrowIfNull(srcDescriptor);
@@ -1095,7 +1095,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         if (IsDisallowedSelfLoop(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId))
         {
-            await ValidateEndpointExistsAsync(srcDescriptor, source, srcId, "@srcId", ct);
+            await ValidateEndpointExistsAsync(srcDescriptor, source, srcId, "@srcId", cancellationToken);
             throw new SelfLoopNotAllowedException(srcDescriptor, srcId, linkName);
         }
 
@@ -1123,7 +1123,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             srcId,
             tgtDescriptor,
             tgtId,
-            ct);
+            cancellationToken);
     }
 
     // Map the caller's src/tgt descriptor names onto the association's two
@@ -1320,7 +1320,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// <see cref="ResolveTableNameForDescriptor"/>) share a single SQL /
     /// parameter-binding code path.
     /// </summary>
-    private async Task StoreAsyncCore<T>(string tableName, T item, CancellationToken ct) where T : class
+    private async Task StoreAsyncCore<T>(string tableName, T item, CancellationToken cancellationToken) where T : class
     {
         var hasEmbedding = item is ISearchable;
         var sql = SqlGenerator.BuildInsertSql(_options.Schema, tableName, hasEmbedding);
@@ -1335,7 +1335,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             cmd.Parameters.AddWithValue("embedding", new Vector(searchable.Embedding));
         }
 
-        await cmd.ExecuteNonQueryAsync(ct);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>
@@ -1343,7 +1343,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// so both the default <see cref="StoreBatchAsync{T}(IReadOnlyList{T}, CancellationToken)"/>
     /// overload and the explicit-name overload share a single COPY pipeline.
     /// </summary>
-    private async Task StoreBatchAsyncCore<T>(string tableName, IReadOnlyList<T> items, CancellationToken ct) where T : class
+    private async Task StoreBatchAsyncCore<T>(string tableName, IReadOnlyList<T> items, CancellationToken cancellationToken) where T : class
     {
         if (items.Count == 0)
         {
@@ -1352,7 +1352,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         var hasEmbedding = items[0] is ISearchable;
 
-        await using var connection = await _dataSource.OpenConnectionAsync(ct);
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
 
         var qualifiedTable = $"{SqlGenerator.QuoteIdentifier(_options.Schema)}.{SqlGenerator.QuoteIdentifier(tableName)}";
         var copyColumns = hasEmbedding
@@ -1360,24 +1360,24 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             : $"{qualifiedTable} (id, data)";
 
         await using var writer = await connection.BeginBinaryImportAsync(
-            $"COPY {copyColumns} FROM STDIN (FORMAT BINARY)", ct);
+            $"COPY {copyColumns} FROM STDIN (FORMAT BINARY)", cancellationToken);
 
         foreach (var item in items)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
 
-            await writer.StartRowAsync(ct);
-            await writer.WriteAsync(Guid.NewGuid(), ct);
-            await writer.WriteAsync(JsonSerializer.Serialize(item), NpgsqlTypes.NpgsqlDbType.Jsonb, ct);
+            await writer.StartRowAsync(cancellationToken);
+            await writer.WriteAsync(Guid.NewGuid(), cancellationToken);
+            await writer.WriteAsync(JsonSerializer.Serialize(item), NpgsqlTypes.NpgsqlDbType.Jsonb, cancellationToken);
 
             if (item is ISearchable searchable)
             {
                 ValidateEmbedding<T>(searchable.Embedding);
-                await writer.WriteAsync(new Vector(searchable.Embedding), ct);
+                await writer.WriteAsync(new Vector(searchable.Embedding), cancellationToken);
             }
         }
 
-        await writer.CompleteAsync(ct);
+        await writer.CompleteAsync(cancellationToken);
     }
 
     /// <summary>
@@ -1396,11 +1396,11 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// <see cref="EnsureSchemaAsync{T}(CancellationToken)"/> overload (CS0121 guard).
     /// </param>
     /// <param name="ct">The cancellation token.</param>
-    public async Task EnsureSchemaAsync<T>(string? descriptorName, CancellationToken ct = default) where T : class
+    public async Task EnsureSchemaAsync<T>(string? descriptorName, CancellationToken cancellationToken = default) where T : class
     {
         var tableName = ResolveEnsureSchemaTableName<T>(descriptorName, _graph);
         var keyPropertyName = ResolveEnsureSchemaKeyProperty<T>(descriptorName, _graph);
-        await EnsureSchemaForTableAsync(tableName, keyPropertyName, ct);
+        await EnsureSchemaForTableAsync(tableName, keyPropertyName, cancellationToken);
     }
 
     // No graph (or unregistered): defer to the single-descriptor default
@@ -1427,19 +1427,19 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// (<c>typeof(T).Name</c> → snake_case), byte-identical to the pre-#132 behavior.
     /// INV-2: raw Npgsql DDL only.
     /// </remarks>
-    public async Task EnsureSchemaAsync<T>(CancellationToken ct = default) where T : class
+    public async Task EnsureSchemaAsync<T>(CancellationToken cancellationToken = default) where T : class
     {
         if (_graph is null
             || !_graph.ObjectTypeNamesByType.TryGetValue(typeof(T), out var descriptorNames)
             || descriptorNames.Count == 0)
         {
-            await EnsureSchemaAsync<T>(descriptorName: null, ct);
+            await EnsureSchemaAsync<T>(descriptorName: null, cancellationToken);
             return;
         }
 
         foreach (var descriptorName in descriptorNames)
         {
-            await EnsureSchemaAsync<T>(descriptorName, ct);
+            await EnsureSchemaAsync<T>(descriptorName, cancellationToken);
         }
     }
 
@@ -1450,41 +1450,41 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// and the individual implementors of an interface-typed link. A provider without
     /// a graph has nothing to provision.
     /// </remarks>
-    public async Task EnsureAllSchemasAsync(CancellationToken ct = default)
+    public async Task EnsureAllSchemasAsync(CancellationToken cancellationToken = default)
     {
         if (_graph is null || _graph.ObjectTypes.Count == 0)
         {
             return;
         }
 
-        var ddl = BuildGraphSchemaDdl(_graph, _options, _embeddingProvider.Dimensions, ct);
-        await ApplySchemaDdlAsync(ddl, ct);
+        var ddl = BuildGraphSchemaDdl(_graph, _options, _embeddingProvider.Dimensions, cancellationToken);
+        await ApplySchemaDdlAsync(ddl, cancellationToken);
     }
 
     // Serialize schema bootstrap calls within the database. Extension installation is
     // database-wide, and concurrent CREATE IF NOT EXISTS can still race in catalogs.
-    private async Task ApplySchemaDdlAsync(IReadOnlyList<string> ddl, CancellationToken ct)
+    private async Task ApplySchemaDdlAsync(IReadOnlyList<string> ddl, CancellationToken cancellationToken)
     {
-        await using var connection = await _dataSource.OpenConnectionAsync(ct);
-        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
         await using var command = new NpgsqlCommand(
             "SELECT pg_advisory_xact_lock(hashtextextended('Bifrost.Ontology.Npgsql.SchemaBootstrap', 0));",
             connection,
             transaction);
-        await command.ExecuteNonQueryAsync(ct);
+        await command.ExecuteNonQueryAsync(cancellationToken);
 
         foreach (var statement in ddl)
         {
             command.CommandText = statement;
-            await command.ExecuteNonQueryAsync(ct);
+            await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await transaction.CommitAsync(ct);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     internal static IReadOnlyList<string> BuildGraphSchemaDdl(
-        OntologyGraph graph, PgVectorOptions options, int dimensions, CancellationToken ct = default)
+        OntologyGraph graph, PgVectorOptions options, int dimensions, CancellationToken cancellationToken = default)
     {
         var ddl = new List<string>();
         var associations = new List<Descriptors.ObjectTypeDescriptor>();
@@ -1492,7 +1492,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         foreach (var descriptor in graph.ObjectTypes)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             var table = SqlGenerator.ObjectTableName(descriptor.Name);
             AddTableIdentity(table, $"object '{descriptor.DomainName}.{descriptor.Name}'");
 
@@ -1508,7 +1508,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         foreach (var association in associations)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             ddl.Add(SqlGenerator.BuildAssociationObjectTableDdl(options.Schema, association));
         }
 
@@ -1517,7 +1517,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             var sourceTable = SqlGenerator.ObjectTableName(source.Name);
             foreach (var link in source.Links)
             {
-                ct.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 var isPolymorphic = IsPolymorphicLink(graph, link);
                 var junctions = ResolveLinkTargetDescriptors(graph, link)
                     .Select(target => new JunctionTableDescriptor
@@ -1561,7 +1561,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// DDL shape in lockstep across the single-descriptor, per-type (all-descriptor),
     /// and graph-wide bootstrap paths. INV-2: raw Npgsql DDL only.
     /// </summary>
-    private Task EnsureSchemaForTableAsync(string tableName, string? keyPropertyName, CancellationToken ct)
+    private Task EnsureSchemaForTableAsync(string tableName, string? keyPropertyName, CancellationToken cancellationToken)
     {
         var ddl = SqlGenerator.BuildSchemaCreationDdl(
             _options.Schema,
@@ -1570,7 +1570,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             _options.IndexType,
             keyPropertyName: keyPropertyName);
 
-        return ApplySchemaDdlAsync([ddl], ct);
+        return ApplySchemaDdlAsync([ddl], cancellationToken);
     }
 
     // Resolve the descriptor NAME the same way the table name is resolved:

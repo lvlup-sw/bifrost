@@ -59,10 +59,10 @@ internal sealed partial class DurableRemoteJobAdmission
     internal async ValueTask<RemoteJobEffectFreeRerun> IssueReviewedRerunAsync(
         DurableCoordinator coordinator, IWorkflowWorkRerunAccess access, IWorkerEffectPlan? effects, WorkflowEffectJournal? journal,
         RemoteJobPrincipal principal, JobKeyV1 job, Guid parentWorkId, Guid decisionId, JobEffectFreeRerunRequestV1 request,
-        ReviewedExternalEffect? reviewed, CancellationToken ct)
+        ReviewedExternalEffect? reviewed, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var parent = await this.ResolveWorkAsync(principal, job, parentWorkId, ct);
+        var parent = await this.ResolveWorkAsync(principal, job, parentWorkId, cancellationToken);
         if (parent is null)
         {
             return new(RemoteJobEffectFreeRerunStatus.NotFound);
@@ -71,7 +71,7 @@ internal sealed partial class DurableRemoteJobAdmission
         var command = new WorkflowWorkRerun(parent.Visit.Intent.Address, parentWorkId, decisionId, request.ExpectedRevision, request.Reason)
             { ExternalEffect = reviewed };
         var authorization = new RemoteRerunAccess(this, access);
-        var result = await coordinator.IssueReviewedRerunAsync(principal, command, authorization, effects, journal, ct);
+        var result = await coordinator.IssueReviewedRerunAsync(principal, command, authorization, effects, journal, cancellationToken);
         return result.Status switch
         {
             WorkflowWorkRerunStatus.Issued or WorkflowWorkRerunStatus.Existing when result.Receipt is { } receipt =>

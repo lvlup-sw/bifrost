@@ -9,5 +9,5 @@ public interface IActionFactResolver
     /// </summary>
     ValueTask<ActionFacts?> ResolveAsync(
         ActionContext context,
-        CancellationToken ct = default);
+        CancellationToken cancellationToken = default);
 }

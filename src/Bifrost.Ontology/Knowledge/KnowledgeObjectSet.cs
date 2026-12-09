@@ -44,8 +44,8 @@ public sealed class KnowledgeObjectSet<T> where T : class
         ?? throw new NotSupportedException("The traversal target has no registered descriptor.");
 
     /// <summary>Materializes a bounded page of visible objects.</summary>
-    public Task<ObjectSetResult<T>> ReadAsync(int limit, int offset = 0, CancellationToken ct = default)
-        => _provider.ReadScopedAsync<T>(new PageExpression(_source.Expression, offset, limit), ct);
+    public Task<ObjectSetResult<T>> ReadAsync(int limit, int offset = 0, CancellationToken cancellationToken = default)
+        => _provider.ReadScopedAsync<T>(new PageExpression(_source.Expression, offset, limit), cancellationToken);
 
     /// <summary>Searches the visible set and records the host's retrieval profile with the result.</summary>
     /// <remarks>Lexical scores count occurrences of any complete query term, ignoring case and punctuation.</remarks>
@@ -56,8 +56,8 @@ public sealed class KnowledgeObjectSet<T> where T : class
         int topK,
         Expression<Func<T, string>>? lexicalField = null,
         double minimumVectorRelevance = 0.7,
-        CancellationToken ct = default) =>
-        (await SearchWithLegsAsync(profile, mode, query, topK, lexicalField, minimumVectorRelevance, ct)).Result;
+        CancellationToken cancellationToken = default) =>
+        (await SearchWithLegsAsync(profile, mode, query, topK, lexicalField, minimumVectorRelevance, cancellationToken)).Result;
 
     internal Task<KnowledgeSearchExecution<T>> SearchWithLegsAsync(
         KnowledgeRetrievalProfile profile,
@@ -66,8 +66,8 @@ public sealed class KnowledgeObjectSet<T> where T : class
         int topK,
         Expression<Func<T, string>>? lexicalField,
         double minimumVectorRelevance,
-        CancellationToken ct) =>
-        SearchCoreAsync(profile, mode, query, topK, lexicalField, minimumVectorRelevance, queryVector: null, ct);
+        CancellationToken cancellationToken) =>
+        SearchCoreAsync(profile, mode, query, topK, lexicalField, minimumVectorRelevance, queryVector: null, cancellationToken);
 
     /// <summary>Ranks visible objects using a supplied embedding for the selected model.</summary>
     /// <remarks>Supply both a lexical query and field to fuse the lexical and vector ranks.</remarks>
@@ -79,7 +79,7 @@ public sealed class KnowledgeObjectSet<T> where T : class
         string? lexicalQuery = null,
         Expression<Func<T, string>>? lexicalField = null,
         double minimumVectorRelevance = 0.7,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentException.ThrowIfNullOrWhiteSpace(embeddingModel);
@@ -101,7 +101,7 @@ public sealed class KnowledgeObjectSet<T> where T : class
 
         var mode = lexicalQuery is null ? KnowledgeSearchMode.Vector : KnowledgeSearchMode.Hybrid;
         return (await SearchCoreAsync(profile, mode, lexicalQuery ?? string.Empty, topK, lexicalField,
-            minimumVectorRelevance, vector, ct)).Result;
+            minimumVectorRelevance, vector, cancellationToken)).Result;
     }
 
     private async Task<KnowledgeSearchExecution<T>> SearchCoreAsync(
@@ -112,7 +112,7 @@ public sealed class KnowledgeObjectSet<T> where T : class
         Expression<Func<T, string>>? lexicalField,
         double minimumVectorRelevance,
         float[]? queryVector,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(profile);
         if (queryVector is null || mode != KnowledgeSearchMode.Vector)
@@ -148,14 +148,14 @@ public sealed class KnowledgeObjectSet<T> where T : class
         ImmutableArray<KnowledgeHit<T>> vector = [];
         if (mode != KnowledgeSearchMode.Vector)
         {
-            lexical = ToHits(await _provider.SearchLexicalAsync<T>(_source.Expression, lexicalField!, query, topK, ct));
+            lexical = ToHits(await _provider.SearchLexicalAsync<T>(_source.Expression, lexicalField!, query, topK, cancellationToken));
         }
 
         if (mode != KnowledgeSearchMode.Lexical)
         {
             var expression = new SimilarityExpression(_source.Expression, query, topK, minimumVectorRelevance,
                 queryVector: queryVector);
-            vector = ToHits(await _provider.SearchVectorAsync<T>(expression, ct));
+            vector = ToHits(await _provider.SearchVectorAsync<T>(expression, cancellationToken));
         }
 
         var hits = mode switch

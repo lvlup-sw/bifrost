@@ -32,21 +32,21 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
     // Adopt only a never-issued row belonging to this occurrence. A work ID or unknown prior lease
     // prevents creating a fresh worker entitlement for a possibly running external effect.
     internal async Task<WorkflowVisitDocument?> PrepareAsync(IDocumentSession session, NpgsqlTransaction tx, WorkflowOccurrence occurrence,
-        PostgresScheduleBindings.Binding binding, Guid id, CancellationToken ct)
+        PostgresScheduleBindings.Binding binding, Guid id, CancellationToken cancellationToken)
     {
         var scope = PostgresWorkflowScheduleJournal.GetRecoveryScope(occurrence.Scope);
         var origin = new ScheduledOrigin(occurrence.Scope.Key, occurrence.Generation, occurrence.RejectOnFull);
         var job = new JobKeyV1(occurrence.Scope.Service, occurrence.Job.Name, occurrence.Job.Version);
         var requested = new JobStartKeyV1(1, job, occurrence.Id);
         var address = new DispatchAddress(scope.Tenant, scope.Scope, occurrence.Generation, id);
-        var prior = await session.LoadAsync<WorkflowVisitDocument>(id, ct);
+        var prior = await session.LoadAsync<WorkflowVisitDocument>(id, cancellationToken);
         if (prior is not null)
         {
             return prior.Origin?.Key == requested && prior.Origin.Schedule == origin && prior.Visit.Intent.Address == address &&
                 prior.Visit.Intent.Run.GraphDigest == occurrence.GraphDigest ? prior : null;
         }
 
-        if (await PostgresAllocator.LockGenerationAsync(tx, scope.Tenant, scope.Scope, ct) != occurrence.Generation) return null;
+        if (await PostgresAllocator.LockGenerationAsync(tx, scope.Tenant, scope.Scope, cancellationToken) != occurrence.Generation) return null;
         string? oldPayload = null;
         await using (var legacy = new NpgsqlCommand("""
             SELECT payload, scope=$3 AND generation=$4 AND operation_key=$5 AND pool=$6 AND deadline=$7
@@ -63,10 +63,10 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
             legacy.Parameters.AddWithValue(occurrence.Id);
             legacy.Parameters.AddWithValue(binding.Route.Pool);
             legacy.Parameters.AddWithValue(occurrence.AdmissionDeadline.ToUniversalTime());
-            await using var row = await legacy.ExecuteReaderAsync(ct);
-            if (await row.ReadAsync(ct))
+            await using var row = await legacy.ExecuteReaderAsync(cancellationToken);
+            if (await row.ReadAsync(cancellationToken))
             {
-                if (await row.IsDBNullAsync(0, ct) || await row.IsDBNullAsync(1, ct) || !row.GetBoolean(1)) return null;
+                if (await row.IsDBNullAsync(0, cancellationToken) || await row.IsDBNullAsync(1, cancellationToken) || !row.GetBoolean(1)) return null;
                 oldPayload = row.GetString(0);
             }
         }

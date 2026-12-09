@@ -57,9 +57,9 @@ internal sealed class ActionPredicateEvaluator
         ActionFacts facts,
         ActionContext context,
         object? request,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
-        return BeginEvaluation(facts, context, request).EvaluateAsync(predicate, ct);
+        return BeginEvaluation(facts, context, request).EvaluateAsync(predicate, cancellationToken);
     }
 
     private static PredicateTruthValue EvaluateLocal(ActionPredicate predicate, ActionFacts facts) => predicate switch
@@ -85,9 +85,9 @@ internal sealed class ActionPredicateEvaluator
         ActionContext context,
         object? request,
         IDictionary<string, PredicateTruthValue> atomValues,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         switch (predicate)
         {
             case ConstantActionPredicate or PropertyComparisonPredicate or LinkExistsPredicate:
@@ -98,7 +98,7 @@ internal sealed class ActionPredicateEvaluator
                     relation,
                     context,
                     atomValues,
-                    ct);
+                    cancellationToken);
 
             case CustomPredicate custom:
                 return await EvaluateCustomAtomAsync(
@@ -107,7 +107,7 @@ internal sealed class ActionPredicateEvaluator
                     context,
                     request,
                     atomValues,
-                    ct);
+                    cancellationToken);
 
             case NotPredicate not:
                 return Negate(await EvaluateCoreAsync(
@@ -116,7 +116,7 @@ internal sealed class ActionPredicateEvaluator
                     context,
                     request,
                     atomValues,
-                    ct));
+                    cancellationToken));
 
             case AllPredicate all:
                 return await EvaluateAllAsync(
@@ -125,7 +125,7 @@ internal sealed class ActionPredicateEvaluator
                     context,
                     request,
                     atomValues,
-                    ct);
+                    cancellationToken);
 
             case AnyPredicate any:
                 return await EvaluateAnyAsync(
@@ -134,7 +134,7 @@ internal sealed class ActionPredicateEvaluator
                     context,
                     request,
                     atomValues,
-                    ct);
+                    cancellationToken);
 
             default:
                 return PredicateTruthValue.Indeterminate;
@@ -147,7 +147,7 @@ internal sealed class ActionPredicateEvaluator
         ActionContext context,
         object? request,
         IDictionary<string, PredicateTruthValue> atomValues,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var result = PredicateTruthValue.Satisfied;
         foreach (var operand in predicate.Operands)
@@ -158,7 +158,7 @@ internal sealed class ActionPredicateEvaluator
                 context,
                 request,
                 atomValues,
-                ct);
+                cancellationToken);
             if (current == PredicateTruthValue.Unsatisfied)
             {
                 return PredicateTruthValue.Unsatisfied;
@@ -179,7 +179,7 @@ internal sealed class ActionPredicateEvaluator
         ActionContext context,
         object? request,
         IDictionary<string, PredicateTruthValue> atomValues,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var result = PredicateTruthValue.Unsatisfied;
         foreach (var operand in predicate.Operands)
@@ -190,7 +190,7 @@ internal sealed class ActionPredicateEvaluator
                 context,
                 request,
                 atomValues,
-                ct);
+                cancellationToken);
             if (current == PredicateTruthValue.Satisfied)
             {
                 return PredicateTruthValue.Satisfied;
@@ -252,7 +252,7 @@ internal sealed class ActionPredicateEvaluator
     private async ValueTask<PredicateTruthValue> EvaluateRelationAsync(
         RelationHoldsPredicate predicate,
         ActionContext context,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (relationResolver is null)
         {
@@ -268,11 +268,11 @@ internal sealed class ActionPredicateEvaluator
         try
         {
             var precondition = CreateRelationPrecondition(predicate);
-            return await relationResolver.HoldsAsync(context, precondition, ct)
+            return await relationResolver.HoldsAsync(context, precondition, cancellationToken)
                 ? PredicateTruthValue.Satisfied
                 : PredicateTruthValue.Unsatisfied;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -293,14 +293,14 @@ internal sealed class ActionPredicateEvaluator
         RelationHoldsPredicate predicate,
         ActionContext context,
         IDictionary<string, PredicateTruthValue> atomValues,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (atomValues.TryGetValue(predicate.CanonicalToken, out var cached))
         {
             return cached;
         }
 
-        var result = await EvaluateRelationAsync(predicate, context, ct);
+        var result = await EvaluateRelationAsync(predicate, context, cancellationToken);
         atomValues[predicate.CanonicalToken] = result;
         return result;
     }
@@ -311,14 +311,14 @@ internal sealed class ActionPredicateEvaluator
         ActionContext context,
         object? request,
         IDictionary<string, PredicateTruthValue> atomValues,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (atomValues.TryGetValue(predicate.CanonicalToken, out var cached))
         {
             return cached;
         }
 
-        var result = await EvaluateCustomAsync(predicate, facts, context, request, ct);
+        var result = await EvaluateCustomAsync(predicate, facts, context, request, cancellationToken);
         atomValues[predicate.CanonicalToken] = result;
         return result;
     }
@@ -328,7 +328,7 @@ internal sealed class ActionPredicateEvaluator
         ActionFacts facts,
         ActionContext context,
         object? request,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (!customEvaluators.TryGetValue(predicate.EvaluatorKey, out var evaluator))
         {
@@ -357,7 +357,7 @@ internal sealed class ActionPredicateEvaluator
         {
             var result = await evaluator.EvaluateAsync(
                 new CustomActionPredicateContext(context, predicate, projectedFacts, request),
-                ct);
+                cancellationToken);
             if (Enum.IsDefined(result))
             {
                 return result;
@@ -372,7 +372,7 @@ internal sealed class ActionPredicateEvaluator
                 context.ActionName);
             return PredicateTruthValue.Indeterminate;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -561,10 +561,10 @@ internal sealed class ActionPredicateEvaluator
 
         internal ValueTask<PredicateTruthValue> EvaluateAsync(
             ActionPredicate predicate,
-            CancellationToken ct = default)
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(predicate);
-            return evaluator.EvaluateCoreAsync(predicate, facts, context, request, atomValues, ct);
+            return evaluator.EvaluateCoreAsync(predicate, facts, context, request, atomValues, cancellationToken);
         }
     }
 }

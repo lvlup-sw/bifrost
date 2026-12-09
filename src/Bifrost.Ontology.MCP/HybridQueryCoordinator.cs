@@ -69,12 +69,12 @@ internal sealed class HybridQueryCoordinator
         SimilarityExpression similarityExpression,
         SemanticQueryRequest request,
         HybridQueryOptions hybridOptions,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (!hybridOptions.EnableKeyword)
         {
             return await DenseOnlyAsync(
-                similarityExpression, request, new HybridMeta(Hybrid: false), ct);
+                similarityExpression, request, new HybridMeta(Hybrid: false), cancellationToken);
         }
 
         if (_keywordProvider is null)
@@ -86,20 +86,20 @@ internal sealed class HybridQueryCoordinator
             }
 
             var degradedMeta = new HybridMeta(Hybrid: false, Degraded: "no-keyword-provider");
-            return await DenseOnlyAsync(similarityExpression, request, degradedMeta, ct);
+            return await DenseOnlyAsync(similarityExpression, request, degradedMeta, cancellationToken);
         }
 
-        return await ExecuteHybridAsync(similarityExpression, request, hybridOptions, ct);
+        return await ExecuteHybridAsync(similarityExpression, request, hybridOptions, cancellationToken);
     }
 
     private async Task<SemanticQueryResult> DenseOnlyAsync(
         SimilarityExpression similarityExpression,
         SemanticQueryRequest request,
         HybridMeta hybridMeta,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var dense = await _objectSetProvider
-            .ExecuteSimilarityAsync<object>(similarityExpression, ct);
+            .ExecuteSimilarityAsync<object>(similarityExpression, cancellationToken);
 
         return SemanticQueryResult.FromRequest(
             request, dense.Items, dense.Scores, hybridMeta, ResponseMeta.ForGraph(_graph));
@@ -135,7 +135,7 @@ internal sealed class HybridQueryCoordinator
         SimilarityExpression similarityExpression,
         SemanticQueryRequest request,
         HybridQueryOptions hybridOptions,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var denseSimilarityExpression = hybridOptions.DenseTopK > similarityExpression.TopK
             ? new SimilarityExpression(
@@ -148,8 +148,8 @@ internal sealed class HybridQueryCoordinator
                 similarityExpression.QueryVector,
                 similarityExpression.Filters)
             : similarityExpression;
-        var denseTask = _objectSetProvider.ExecuteSimilarityAsync<object>(denseSimilarityExpression, ct);
-        var sparseTask = InvokeSparseLegAsync(request.SemanticQuery, request.ObjectType, hybridOptions.SparseTopK, ct);
+        var denseTask = _objectSetProvider.ExecuteSimilarityAsync<object>(denseSimilarityExpression, cancellationToken);
+        var sparseTask = InvokeSparseLegAsync(request.SemanticQuery, request.ObjectType, hybridOptions.SparseTopK, cancellationToken);
 
         try
         {
@@ -191,14 +191,14 @@ internal sealed class HybridQueryCoordinator
     /// sparse-failed degraded result.
     /// </summary>
     private async Task<IReadOnlyList<KeywordSearchResult>?> InvokeSparseLegAsync(
-        string query, string collection, int sparseTopK, CancellationToken ct)
+        string query, string collection, int sparseTopK, CancellationToken cancellationToken)
     {
         try
         {
             return await _keywordProvider!
-                .SearchAsync(new KeywordSearchRequest(query, collection, sparseTopK), ct);
+                .SearchAsync(new KeywordSearchRequest(query, collection, sparseTopK), cancellationToken);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }

@@ -19,8 +19,12 @@ public static class DurableAdmissionHandler
 {
     /// <summary>Runs one dispatcher transaction.</summary>
     public static Task Handle(
-        DurableAdmissionMessage message, DurableDispatcher dispatcher, IMessageContext context, CancellationToken cancellationToken) =>
-        dispatcher.DispatchNextAsync(message, context.Envelope, cancellationToken);
+        DurableAdmissionMessage message, DurableDispatcher dispatcher, IMessageContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(dispatcher);
+        return dispatcher.DispatchNextAsync(message, context.Envelope, cancellationToken);
+    }
 }
 
 /// <summary>Receives a committed outcome notice.</summary>
@@ -28,6 +32,11 @@ public static class DurableOutcomeHandler
 {
     /// <summary>Runs one coordinator continuation transaction.</summary>
     public static Task Handle(
-        DurableOutcomeMessage message, DurableCoordinator coordinator, IMessageContext context, CancellationToken cancellationToken) =>
-        coordinator.ResumeAsync(message.Notification, context.Envelope, cancellationToken);
+        DurableOutcomeMessage message, DurableCoordinator coordinator, IMessageContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(coordinator);
+        return coordinator.ResumeAsync(message.Notification, context.Envelope, cancellationToken);
+    }
 }

@@ -145,6 +145,8 @@ public sealed class OntologyOptions
 
     public OntologyOptions AddWorkflow(string workflowName, Action<WorkflowMetadataBuilder> configure)
     {
+        ArgumentNullException.ThrowIfNull(configure);
+
         var builder = new WorkflowMetadataBuilder(workflowName);
         configure(builder);
         _workflowMetadata.Add(builder);

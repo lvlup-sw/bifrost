@@ -23,6 +23,8 @@ public static class WorkflowScheduleDescriptor
     public static ScheduleDescriptorV1 Create(WorkflowScheduleState state, DateTimeOffset? acknowledged, DateTimeOffset? pending,
         WorkflowScheduleCadences? cadences)
     {
+        ArgumentNullException.ThrowIfNull(state);
+
         var definition = state.Schedule.Definition;
         var cadence = definition.Cadence;
         bool faulted = cadences?.IsFaulted(state) == true;

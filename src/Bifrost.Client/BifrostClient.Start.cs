@@ -9,12 +9,18 @@ namespace Bifrost.Client;
 public sealed partial class BifrostClient : IJobStartTransport, IJobResultTransport, IJobCapabilities
 {
     /// <inheritdoc/>
-    public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken cancellationToken = default) =>
-        this.SendStartAsync(start.Job, start.DeliveryKey, WireJson.Serialize(start), false, cancellationToken);
+    public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        return this.SendStartAsync(start.Job, start.DeliveryKey, WireJson.Serialize(start), false, cancellationToken);
+    }
 
     /// <inheritdoc/>
-    public ValueTask<JobStartResult> RecoverAsync(JobStartKeyV1 key, CancellationToken cancellationToken = default) =>
-        this.SendStartAsync(key.Job, key.DeliveryKey, WireJson.Serialize(key), true, cancellationToken);
+    public ValueTask<JobStartResult> RecoverAsync(JobStartKeyV1 key, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return this.SendStartAsync(key.Job, key.DeliveryKey, WireJson.Serialize(key), true, cancellationToken);
+    }
 
     /// <inheritdoc/>
     public async ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default)
@@ -43,6 +49,8 @@ public sealed partial class BifrostClient : IJobStartTransport, IJobResultTransp
     /// <inheritdoc/>
     public async ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(JobKeyV1 job, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(job);
+
         _ = WireJson.Serialize(job);
         using var request = new HttpRequestMessage(HttpMethod.Get,
             JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.StandaloneCapabilitiesPath(job));

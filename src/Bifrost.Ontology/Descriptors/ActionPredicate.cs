@@ -145,15 +145,8 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
         PredicateComparisonOperator comparison,
         PredicateLiteral value)
     {
-        if (property is null)
-        {
-            throw new ArgumentNullException(nameof(property));
-        }
-
-        if (value is null)
-        {
-            throw new ArgumentNullException(nameof(value));
-        }
+        ArgumentNullException.ThrowIfNull(property);
+        ArgumentNullException.ThrowIfNull(value);
 
         if (!Enum.IsDefined(typeof(PredicateComparisonOperator), comparison))
         {
@@ -175,10 +168,7 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
     public static ActionPredicate RelationHolds(string relationName, params string[] linkPath)
     {
         RequireName(relationName, nameof(relationName));
-        if (linkPath is null)
-        {
-            throw new ArgumentNullException(nameof(linkPath));
-        }
+        ArgumentNullException.ThrowIfNull(linkPath);
 
         for (var i = 0; i < linkPath.Length; i++)
         {
@@ -203,10 +193,7 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
     /// <summary>Creates a canonical negation.</summary>
     public static ActionPredicate Not(ActionPredicate operand)
     {
-        if (operand is null)
-        {
-            throw new ArgumentNullException(nameof(operand));
-        }
+        ArgumentNullException.ThrowIfNull(operand);
 
         return operand switch
         {
@@ -254,10 +241,7 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
 
     private static ActionPredicate NormalizeAggregate(IEnumerable<ActionPredicate> operands, bool all)
     {
-        if (operands is null)
-        {
-            throw new ArgumentNullException(nameof(operands));
-        }
+        ArgumentNullException.ThrowIfNull(operands);
 
         if (operands is IReadOnlyList<ActionPredicate> list)
         {

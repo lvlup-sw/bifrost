@@ -176,17 +176,17 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     // name produces a RootExpression whose RootObjectTypeName is typeof(T).Name.
 
     /// <inheritdoc />
-    public Task StoreAsync<T>(T item, CancellationToken ct = default) where T : class
-        => StoreAsync(typeof(T).Name, item, ct);
+    public Task StoreAsync<T>(T item, CancellationToken cancellationToken = default) where T : class
+        => StoreAsync(typeof(T).Name, item, cancellationToken);
 
     /// <inheritdoc />
-    public Task StoreBatchAsync<T>(IReadOnlyList<T> items, CancellationToken ct = default) where T : class
-        => StoreBatchAsync(typeof(T).Name, items, ct);
+    public Task StoreBatchAsync<T>(IReadOnlyList<T> items, CancellationToken cancellationToken = default) where T : class
+        => StoreBatchAsync(typeof(T).Name, items, cancellationToken);
 
     // Store embedding (or empty placeholder) to maintain index alignment with _items
 
     /// <inheritdoc />
-    public Task StoreAsync<T>(string descriptorName, T item, CancellationToken ct = default) where T : class
+    public Task StoreAsync<T>(string descriptorName, T item, CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(descriptorName);
         ArgumentNullException.ThrowIfNull(item);
@@ -203,29 +203,29 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     }
 
     /// <inheritdoc />
-    public async Task StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T> items, CancellationToken ct = default) where T : class
+    public async Task StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T> items, CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(descriptorName);
         ArgumentNullException.ThrowIfNull(items);
 
         foreach (var item in items)
         {
-            ct.ThrowIfCancellationRequested();
-            await StoreAsync(descriptorName, item, ct);
+            cancellationToken.ThrowIfCancellationRequested();
+            await StoreAsync(descriptorName, item, cancellationToken);
         }
     }
 
     // Plain (unattributed) DR-2 relate: no association object backs the row.
 
     /// <inheritdoc />
-    public Task RelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken ct = default)
+    public Task RelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(srcDescriptor);
         ArgumentNullException.ThrowIfNull(srcId);
         ArgumentNullException.ThrowIfNull(linkName);
         ArgumentNullException.ThrowIfNull(tgtDescriptor);
         ArgumentNullException.ThrowIfNull(tgtId);
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
         WriteRelationRow(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId, associationObjectId: null, associationDescriptor: null);
         return Task.CompletedTask;
@@ -252,13 +252,13 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     /// idempotency contract. The set-based fast path is an Npgsql concern (#115);
     /// in memory there is no round-trip to amortize.
     /// </remarks>
-    public async Task RelateBatchAsync(IReadOnlyList<RelateRequest> requests, CancellationToken ct = default)
+    public async Task RelateBatchAsync(IReadOnlyList<RelateRequest> requests, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(requests);
 
         for (var i = 0; i < requests.Count; i++)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             var request = requests[i];
 
             if (request is null)
@@ -275,7 +275,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
                     request.LinkName,
                     request.TargetDescriptor,
                     request.TargetId,
-                    ct);
+                    cancellationToken);
             }
             catch (Exception ex)
             {
@@ -313,7 +313,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         string tgtId,
         string associationDescriptor,
         TRel association,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
         where TRel : class
     {
         ArgumentNullException.ThrowIfNull(srcDescriptor);
@@ -323,7 +323,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         ArgumentNullException.ThrowIfNull(tgtId);
         ArgumentNullException.ThrowIfNull(associationDescriptor);
         ArgumentNullException.ThrowIfNull(association);
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
         ValidateEndpointExists(srcDescriptor, srcId);
         ValidateEndpointExists(tgtDescriptor, tgtId);
@@ -335,7 +335,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         {
             if (WriteRelationRow(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId, associationObjectId, associationDescriptor))
             {
-                store = StoreAsync(associationDescriptor, association, ct);
+                store = StoreAsync(associationDescriptor, association, cancellationToken);
             }
         }
 
@@ -428,14 +428,14 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     // attributed UnrelateAsync overload, which also cleans up the object.
 
     /// <inheritdoc />
-    public Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken ct = default)
+    public Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(srcDescriptor);
         ArgumentNullException.ThrowIfNull(srcId);
         ArgumentNullException.ThrowIfNull(linkName);
         ArgumentNullException.ThrowIfNull(tgtDescriptor);
         ArgumentNullException.ThrowIfNull(tgtId);
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
         lock (_relationsGate)
         {
@@ -466,7 +466,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     // another row still points at the same association object, it must survive.
 
     /// <inheritdoc />
-    public Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, string associationId, CancellationToken ct = default)
+    public Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, string associationId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(srcDescriptor);
         ArgumentNullException.ThrowIfNull(srcId);
@@ -475,7 +475,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         ArgumentNullException.ThrowIfNull(tgtId);
         ArgumentNullException.ThrowIfNull(associationDescriptor);
         ArgumentNullException.ThrowIfNull(associationId);
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
         lock (_relationsGate)
         {
@@ -743,13 +743,13 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     }
 
     /// <inheritdoc />
-    public Task<ObjectSetResult<T>> ExecuteAsync<T>(ObjectSetExpression expression, CancellationToken ct = default)
+    public Task<ObjectSetResult<T>> ExecuteAsync<T>(ObjectSetExpression expression, CancellationToken cancellationToken = default)
         where T : class
     {
         ArgumentNullException.ThrowIfNull(expression);
 
         var items = _evaluator is not null
-            ? _evaluator.Evaluate<T>(expression, GetSeededItems)
+            ? _evaluator.EvaluateList<T>(expression, GetSeededItems)
             : ApplyExpressionLegacy(GetSeededItems<T>(expression.RootObjectTypeName), expression);
 
         var result = new ObjectSetResult<T>(items, items.Count, ObjectSetInclusion.Properties);
@@ -759,17 +759,17 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     /// <inheritdoc />
     public async IAsyncEnumerable<T> StreamAsync<T>(
         ObjectSetExpression expression,
-        [EnumeratorCancellation] CancellationToken ct = default) where T : class
+        [EnumeratorCancellation] CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(expression);
 
         var items = _evaluator is not null
-            ? _evaluator.Evaluate<T>(expression, GetSeededItems)
+            ? _evaluator.EvaluateList<T>(expression, GetSeededItems)
             : ApplyExpressionLegacy(GetSeededItems<T>(expression.RootObjectTypeName), expression);
 
         foreach (var item in items)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             yield return item;
         }
 
@@ -779,24 +779,24 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     /// <inheritdoc />
     public async Task<ScoredObjectSetResult<T>> ExecuteSimilarityAsync<T>(
         SimilarityExpression expression,
-        CancellationToken ct = default) where T : class
-        => await ExecuteSimilarityCoreAsync<T>(expression, requireVectors: false, ct);
+        CancellationToken cancellationToken = default) where T : class
+        => await ExecuteSimilarityCoreAsync<T>(expression, requireVectors: false, cancellationToken);
 
-    Task<ObjectSetResult<T>> IKnowledgeSearchProvider.ReadScopedAsync<T>(PageExpression expression, CancellationToken ct)
+    Task<ObjectSetResult<T>> IKnowledgeSearchProvider.ReadScopedAsync<T>(PageExpression expression, CancellationToken cancellationToken)
     {
         RequireKnowledgeGraph();
-        return ExecuteAsync<T>(expression, ct);
+        return ExecuteAsync<T>(expression, cancellationToken);
     }
 
     Task<ScoredObjectSetResult<T>> IKnowledgeSearchProvider.SearchVectorAsync<T>(
-        SimilarityExpression expression, CancellationToken ct)
+        SimilarityExpression expression, CancellationToken cancellationToken)
     {
         RequireKnowledgeGraph();
-        return ExecuteSimilarityCoreAsync<T>(expression, requireVectors: true, ct);
+        return ExecuteSimilarityCoreAsync<T>(expression, requireVectors: true, cancellationToken);
     }
 
     async Task<ScoredObjectSetResult<T>> IKnowledgeSearchProvider.SearchLexicalAsync<T>(
-        ObjectSetExpression source, Expression<Func<T, string>> field, string query, int topK, CancellationToken ct)
+        ObjectSetExpression source, Expression<Func<T, string>> field, string query, int topK, CancellationToken cancellationToken)
     {
         RequireKnowledgeGraph();
         var terms = KnowledgeLexicalTerms.Read(query).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -806,7 +806,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         }
 
         var descriptor = _descriptorIndex![source.ScopedSelectionDescriptor];
-        var read = await ExecuteAsync<T>(source, ct);
+        var read = await ExecuteAsync<T>(source, cancellationToken);
         var selectText = field.Compile(preferInterpretation: true);
         var hits = read.Items
             .Select(item => (Item: item, Score: (double)KnowledgeLexicalTerms.Read(selectText(item)).Count(terms.Contains)))
@@ -834,7 +834,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     // When an embedding provider is available and non-placeholder embeddings exist, use cosine similarity
     // Fall back to keyword scoring for the legacy similarity API.
     private async Task<ScoredObjectSetResult<T>> ExecuteSimilarityCoreAsync<T>(
-        SimilarityExpression expression, bool requireVectors, CancellationToken ct)
+        SimilarityExpression expression, bool requireVectors, CancellationToken cancellationToken)
         where T : class
     {
         ArgumentNullException.ThrowIfNull(expression);
@@ -853,14 +853,14 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         }
 
         items = _evaluator is not null
-            ? _evaluator.Evaluate<T>(expression.Source, GetSeededItems)
+            ? _evaluator.EvaluateList<T>(expression.Source, GetSeededItems)
             : ApplyExpressionLegacy(items, expression.Source);
 
         if (_embeddingProvider is not null
             && _embeddings.TryGetValue(partitionKey, out var storedEmbeddings)
             && storedEmbeddings.Any(static e => e.Length > 0))
         {
-            return await ExecuteCosineSimilarityAsync(items, storedEmbeddings, partitionKey, expression, requireVectors, ct);
+            return await ExecuteCosineSimilarityAsync(items, storedEmbeddings, partitionKey, expression, requireVectors, cancellationToken);
         }
 
         if (requireVectors)
@@ -879,10 +879,10 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         string partitionKey,
         SimilarityExpression expression,
         bool requireVectors,
-        CancellationToken ct) where T : class
+        CancellationToken cancellationToken) where T : class
     {
         var queryEmbedding = expression.QueryVector
-            ?? await _embeddingProvider!.EmbedAsync(expression.QueryText, ct);
+            ?? await _embeddingProvider!.EmbedAsync(expression.QueryText, cancellationToken);
         if (requireVectors && (queryEmbedding.Length != _embeddingProvider!.Dimensions || !queryEmbedding.All(float.IsFinite)))
         {
             throw new InvalidOperationException("The query embedding does not match the provider's vector format.");
@@ -1095,9 +1095,9 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     /// there been a schema to create, descriptors would be keyed by resolved name,
     /// never <c>typeof</c>.
     /// </remarks>
-    public Task EnsureSchemaAsync<T>(CancellationToken ct = default) where T : class
+    public Task EnsureSchemaAsync<T>(CancellationToken cancellationToken = default) where T : class
     {
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         return Task.CompletedTask;
     }
 
@@ -1108,9 +1108,9 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     /// bootstrap is a no-op here. Present for parity with the Npgsql provider so the
     /// SAME startup call works against either backend.
     /// </remarks>
-    public Task EnsureAllSchemasAsync(CancellationToken ct = default)
+    public Task EnsureAllSchemasAsync(CancellationToken cancellationToken = default)
     {
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         return Task.CompletedTask;
     }
 

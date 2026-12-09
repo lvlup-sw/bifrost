@@ -83,8 +83,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         Func<NpgsqlTransaction, CancellationToken, Task<WorkflowScheduleState?>> FenceAndPrepare,
         Func<NpgsqlTransaction, CancellationToken, Task<bool>> FenceLegacyCleanup);
 
-    internal ValueTask<ScheduleRegistrationOutcome> ImportAsync(WorkflowSchedule schedule, ScheduleImport import, CancellationToken ct) =>
-        this.RegisterCoreAsync(schedule, null, ct, import);
+    internal ValueTask<ScheduleRegistrationOutcome> ImportAsync(WorkflowSchedule schedule, ScheduleImport import, CancellationToken cancellationToken) =>
+        this.RegisterCoreAsync(schedule, null, cancellationToken, import);
 
     /// <inheritdoc />
     public ValueTask<ScheduleRegistrationOutcome> CreateAsync(WorkflowSchedule schedule, CancellationToken cancellationToken = default) =>

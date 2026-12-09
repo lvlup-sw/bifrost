@@ -145,9 +145,9 @@ internal sealed partial class LocalWorkManagement(LocalDispatcher dispatcher, IL
     }
 
     private (string Pool, LocalWorkSnapshot Item)? Find(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId,
-        LocalManagementOperation operation, CancellationToken ct)
+        LocalManagementOperation operation, CancellationToken cancellationToken)
     {
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         return this.Pool(job) is { } pool && dispatcher.FindWork(pool, principal.TenantId, workId) is { } work &&
             work.Job.Name == job.Job && work.Job.Version == job.Version &&
             access.Allows(principal, job, pool, operation, work.Origin?.Scope, work) ? (pool, work) : null;

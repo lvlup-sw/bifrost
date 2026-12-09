@@ -86,12 +86,15 @@ public static class DurableWorkflowRegistration
         string messageSchema,
         string queueSchema,
         DurableWorkflowOptions? workflowOptions,
-        params HostActivationCheck[] roles) =>
-        options.UseBifrostDurableWorkflow(
+        params HostActivationCheck[] roles)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return options.UseBifrostDurableWorkflow(
             workflowOptions,
             roles,
             storage => storage.UseBifrostWorkflowPostgresql(
                 connectionString, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure));
+    }
 
     /// <summary>Registers durable workflow storage on a configured data source, message routes and the selected role listeners.</summary>
     /// <param name="options">Wolverine options for the durable host.</param>
@@ -137,12 +140,15 @@ public static class DurableWorkflowRegistration
         string messageSchema,
         string queueSchema,
         DurableWorkflowOptions? workflowOptions,
-        params HostActivationCheck[] roles) =>
-        options.UseBifrostDurableWorkflow(
+        params HostActivationCheck[] roles)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return options.UseBifrostDurableWorkflow(
             workflowOptions,
             roles,
             storage => storage.UseBifrostWorkflowPostgresql(
                 connectionString, configureDataSource, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure));
+    }
 
     /// <summary>Registers durable workflow storage on a data source from a factory, message routes and the selected role listeners.</summary>
     /// <param name="options">Wolverine options for the durable host.</param>
@@ -183,12 +189,15 @@ public static class DurableWorkflowRegistration
         string messageSchema,
         string queueSchema,
         DurableWorkflowOptions? workflowOptions,
-        params HostActivationCheck[] roles) =>
-        options.UseBifrostDurableWorkflow(
+        params HostActivationCheck[] roles)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return options.UseBifrostDurableWorkflow(
             workflowOptions,
             roles,
             storage => storage.UseBifrostWorkflowPostgresql(
                 dataSourceFactory, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure));
+    }
 
     private static WolverineOptions UseBifrostDurableWorkflow(
         this WolverineOptions options,
@@ -196,6 +205,7 @@ public static class DurableWorkflowRegistration
         HostActivationCheck[] roles,
         Action<WolverineOptions> useStorage)
     {
+        ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(roles);
         if (roles.Length == 0 || roles.Any(role => role is null || !Enum.IsDefined(role.Role)))
         {

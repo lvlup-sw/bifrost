@@ -769,11 +769,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 int idx, int sw, int sf, PreparedShardSession sess,
                 ConcurrentPriorityQueue<ShardedWorkItem, long> wq,
                 ChannelReader<AllocationCompletionItem> cr,
-                ShardedPumpState st, bool swd, long? ec, CancellationToken ct)
+                ShardedPumpState st, bool swd, long? ec, CancellationToken cancellationToken)
             {
                 try
                 {
-                    await this.RunShardPumpAsync(idx, sw, sf, sess, wq, cr, st, swd, ec, ct);
+                    await this.RunShardPumpAsync(idx, sw, sf, sess, wq, cr, st, swd, ec, cancellationToken);
                 }
                 catch
                 {

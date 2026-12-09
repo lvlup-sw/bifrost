@@ -238,7 +238,7 @@ public sealed partial class NdjsonStreamingTests
         var client = new BifrostClient(http);
 
         var roundTripped = await CollectAsync(client.StreamNdjsonAsync(
-            "custom/stream",
+            new Uri("custom/stream", UriKind.Relative),
             new NdjsonPayload("req", 1),
             NdjsonTestJsonContext.Default.NdjsonPayload,
             NdjsonTestJsonContext.Default.NdjsonPayload));
@@ -249,7 +249,7 @@ public sealed partial class NdjsonStreamingTests
         using var wrongTypeHttp = new HttpClient(wrongTypeHandler) { BaseAddress = new Uri("https://example.invalid/") };
         await Assert.ThrowsAsync<HttpRequestException>(async () =>
             await CollectAsync(new BifrostClient(wrongTypeHttp).StreamNdjsonAsync(
-                "custom/stream",
+                new Uri("custom/stream", UriKind.Relative),
                 new NdjsonPayload("req", 1),
                 NdjsonTestJsonContext.Default.NdjsonPayload,
                 NdjsonTestJsonContext.Default.NdjsonPayload)));
@@ -281,7 +281,7 @@ public sealed partial class NdjsonStreamingTests
 
         await Assert.ThrowsAsync<HttpRequestException>(async () =>
             await CollectAsync(client.StreamNdjsonAsync(
-                "custom/stream",
+                new Uri("custom/stream", UriKind.Relative),
                 new NdjsonPayload("req", 1),
                 NdjsonTestJsonContext.Default.NdjsonPayload,
                 NdjsonTestJsonContext.Default.NdjsonPayload)));

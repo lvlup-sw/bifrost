@@ -61,7 +61,7 @@ public sealed class KnowledgeCompositionTests
             var actor = new ActionPrincipal("User", identity.Actor) { GrantedAuthorities = [.. identity.Grants] };
             var scope = new KnowledgeScope(identity.Tenant, actor);
             var matches = await query.For<Note>(scope, Subject)
-                .SearchAsync(Profile, KnowledgeSearchMode.Lexical, request.Input, request.MaximumItems, note => note.Text, ct: cancellationToken);
+                .SearchAsync(Profile, KnowledgeSearchMode.Lexical, request.Input, request.MaximumItems, note => note.Text, cancellationToken: cancellationToken);
             foreach (var hit in matches.Hits)
             {
                 yield return new(hit.Item.Text, hit.ObjectId, hit.Item.Revision, matches.Profile.IndexVersion,

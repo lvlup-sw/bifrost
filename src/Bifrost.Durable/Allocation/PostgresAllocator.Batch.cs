@@ -346,7 +346,9 @@ public sealed partial class PostgresAllocator
         ValidateOutcome(outcome);
         if (outcome.Kind is AllocationOutcomeKind.Cancelled or AllocationOutcomeKind.Superseded)
         {
+#pragma warning disable CA2208 // The parameter name is the public batch argument this private helper validates.
             throw new ArgumentException("Worker leases cannot record cancellation or supersession.", "completions");
+#pragma warning restore CA2208
         }
 
         tenant = item.Tenant;

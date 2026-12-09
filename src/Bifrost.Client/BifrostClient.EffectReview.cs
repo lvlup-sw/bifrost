@@ -29,7 +29,7 @@ public sealed partial class BifrostClient
     public async Task<EffectReviewAuditV1?> ReadEffectReviewAuditAsync(string tenant, EffectReviewTarget target,
         CancellationToken cancellationToken = default)
     {
-        using var response = await this.httpClient.GetAsync(ReviewPath(tenant, target), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await this.httpClient.GetAsync(RelativeUri(ReviewPath(tenant, target)), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         var audit = await ReadJobResponseAsync<EffectReviewAuditV1>(response, MaxHistoryBytes, cancellationToken);
         return audit is null || JobHttpProtocol.Matches(tenant, target, audit.Receipt) ? audit
             : throw new HttpRequestException("The journal returned a different decision audit.");

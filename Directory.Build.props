@@ -50,6 +50,11 @@
     <!-- Enable new Microsoft Testing Platform integration for .NET 10+ -->
     <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
   </PropertyGroup>
+  <!-- U-9: the public API convention rules (stock CA analyzers) apply to every packable src/ library.
+       Item conditions are evaluated after every property, so IsPackable and PackAsTool from the project file are visible here. -->
+  <ItemGroup Condition="'$(IsPackable)' != 'false' And '$(PackAsTool)' != 'true' And $(_BifrostProjectPath.StartsWith('src/'))">
+    <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)eng/analyzers/api-conventions.globalconfig" />
+  </ItemGroup>
   <ItemGroup>
     <!-- Build tooling - Lvlup.Build provides analyzers -->
     <PackageReference Include="Lvlup.Build" PrivateAssets="all" />

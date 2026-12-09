@@ -26,13 +26,13 @@ internal sealed class ScopedInboundObjectSets(
     [RequiresUnreferencedCode("Runtime descriptor types are required by the MCP host.")]
     internal async Task<IReadOnlyList<(object Edge, object Target)>> ReadAssociationAsync(ObjectTypeDescriptor source,
         ObjectTypeDescriptor association, AssociationEndpoint origin, AssociationEndpoint destination, ObjectTypeDescriptor target,
-        TraversalRequest request, int offset, CancellationToken ct)
+        TraversalRequest request, int offset, CancellationToken cancellationToken)
     {
         var path = new ScopedAssociationPath(source, request.ObjectId, origin.Role, association, destination.Role, target,
             request.Depth, request.EdgeFilter);
         try
         {
-            var rows = await knowledge.ReadAssociationAsync(scope, path, OntologyTraverseTool.RowBudget + 1, offset, ct);
+            var rows = await knowledge.ReadAssociationAsync(scope, path, OntologyTraverseTool.RowBudget + 1, offset, cancellationToken);
             return rows.Select(row => (row.Edge, row.Target)).ToArray();
         }
         catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException or ArgumentException or FormatException)
@@ -43,7 +43,7 @@ internal sealed class ScopedInboundObjectSets(
 
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
-    public async Task<ObjectSetResult<T>> ExecuteAsync<T>(ObjectSetExpression expression, CancellationToken ct) where T : class
+    public async Task<ObjectSetResult<T>> ExecuteAsync<T>(ObjectSetExpression expression, CancellationToken cancellationToken) where T : class
     {
         if (expression is not PageExpression page)
         {
@@ -73,7 +73,7 @@ internal sealed class ScopedInboundObjectSets(
         try
         {
             var bounded = await knowledge.ReadByDescriptorAsync(
-                scope, descriptor, link, null, predicate, interfaceName, page.Limit, page.Offset, ct,
+                scope, descriptor, link, null, predicate, interfaceName, page.Limit, page.Offset, cancellationToken,
                 targetFilter is null ? null : target => ScopedOntologyFilter.Bind(target, targetFilter), remainingLinks);
             return new(bounded.Items.Cast<T>().ToArray(), bounded.TotalCount, bounded.Inclusion);
         }
@@ -93,7 +93,7 @@ internal sealed class ScopedInboundObjectSets(
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
     internal async Task<QueryResult> IncludeLinkedAsync(
-        string objectType, string? domain, string? filter, string link, CancellationToken ct)
+        string objectType, string? domain, string? filter, string link, CancellationToken cancellationToken)
     {
         var descriptors = graph.ObjectTypes.Where(type => type.Name == objectType && (domain is null || type.DomainName == domain))
             .Take(2).ToArray();
@@ -106,7 +106,7 @@ internal sealed class ScopedInboundObjectSets(
         {
             const int linkedLimit = 10;
             var anchor = ScopedOntologyFilter.RequireSourceId(source, filter);
-            var result = await knowledge.ReadLinkedInclusionAsync(scope, source, anchor, link, linkedLimit, ct);
+            var result = await knowledge.ReadLinkedInclusionAsync(scope, source, anchor, link, linkedLimit, cancellationToken);
             return new QueryResult(source.Name, result.SourceItems, ResponseMeta.ForGraph(graph))
             {
                 Filter = filter,
@@ -126,7 +126,7 @@ internal sealed class ScopedInboundObjectSets(
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
     internal async Task<SemanticQueryResult> SearchAsync(
         string objectType, string? domain, string query, string? filter, string? link,
-        string? requiredInterface, string? include, int? topK, CancellationToken ct)
+        string? requiredInterface, string? include, int? topK, CancellationToken cancellationToken)
     {
         var descriptors = graph.ObjectTypes.Where(type => type.Name == objectType && (domain is null || type.DomainName == domain))
             .Take(2).ToArray();
@@ -151,7 +151,7 @@ internal sealed class ScopedInboundObjectSets(
 
             var input = new ScopedOntologySearchInput(descriptor.Name, query, filter, link, requiredInterface, include, topK,
                 link is null ? predicate : null, linked);
-            return await search.SearchAsync(graph, knowledge, scope, input, ct);
+            return await search.SearchAsync(graph, knowledge, scope, input, cancellationToken);
         }
         catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException)
         {
@@ -161,11 +161,11 @@ internal sealed class ScopedInboundObjectSets(
 
     [RequiresDynamicCode("Runtime descriptor types are required by the MCP host.")]
     [RequiresUnreferencedCode("Runtime descriptor types are required by the MCP host.")]
-    internal async Task<bool> CanSeeAsync(ObjectTypeDescriptor descriptor, string id, CancellationToken ct)
+    internal async Task<bool> CanSeeAsync(ObjectTypeDescriptor descriptor, string id, CancellationToken cancellationToken)
     {
         try
         {
-            var result = await knowledge.ReadByDescriptorAsync(scope, descriptor, null, id, null, null, 2, 0, ct);
+            var result = await knowledge.ReadByDescriptorAsync(scope, descriptor, null, id, null, null, 2, 0, cancellationToken);
             return result.Items.Count == 1;
         }
         catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException)
@@ -174,15 +174,15 @@ internal sealed class ScopedInboundObjectSets(
         }
     }
 
-    public IAsyncEnumerable<T> StreamAsync<T>(ObjectSetExpression expression, CancellationToken ct) where T : class =>
+    public IAsyncEnumerable<T> StreamAsync<T>(ObjectSetExpression expression, CancellationToken cancellationToken) where T : class =>
         throw new NotSupportedException("Scoped MCP streaming is unavailable.");
 
-    public Task<ScoredObjectSetResult<T>> ExecuteSimilarityAsync<T>(SimilarityExpression expression, CancellationToken ct) where T : class =>
+    public Task<ScoredObjectSetResult<T>> ExecuteSimilarityAsync<T>(SimilarityExpression expression, CancellationToken cancellationToken) where T : class =>
         throw new NotSupportedException("Scoped MCP requires an approved semantic retrieval profile.");
 
-    public Task EnsureSchemaAsync<T>(CancellationToken ct) where T : class =>
+    public Task EnsureSchemaAsync<T>(CancellationToken cancellationToken) where T : class =>
         throw new NotSupportedException("MCP cannot provision schema.");
 
-    public Task EnsureAllSchemasAsync(CancellationToken ct) =>
+    public Task EnsureAllSchemasAsync(CancellationToken cancellationToken) =>
         throw new NotSupportedException("MCP cannot provision schema.");
 }

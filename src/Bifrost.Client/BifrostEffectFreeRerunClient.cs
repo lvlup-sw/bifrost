@@ -26,6 +26,7 @@ public sealed class BifrostEffectFreeRerunClient
     internal static async Task<RemoteJobEffectFreeRerun> SendAsync(HttpClient client, JobKeyV1 job, Guid parentWorkId,
         Guid decisionId, JobEffectFreeRerunRequestV1 request, Guid? caseId, long caseRevision, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(job);
         ArgumentOutOfRangeException.ThrowIfEqual(parentWorkId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfEqual(decisionId, Guid.Empty);

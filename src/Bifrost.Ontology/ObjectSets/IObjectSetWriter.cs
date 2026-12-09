@@ -19,7 +19,7 @@ public interface IObjectSetWriter
     /// <param name="item">The item to store.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A task that completes when the item has been written.</returns>
-    Task StoreAsync<T>(T item, CancellationToken ct = default) where T : class;
+    Task StoreAsync<T>(T item, CancellationToken cancellationToken = default) where T : class;
 
     /// <summary>
     /// Stores a batch of items in the backend under the conventionally-resolved
@@ -29,7 +29,7 @@ public interface IObjectSetWriter
     /// <param name="items">The items to store.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A task that completes when all items have been written.</returns>
-    Task StoreBatchAsync<T>(IReadOnlyList<T> items, CancellationToken ct = default) where T : class;
+    Task StoreBatchAsync<T>(IReadOnlyList<T> items, CancellationToken cancellationToken = default) where T : class;
 
     /// <summary>
     /// Stores a single item in the backend under the descriptor partition
@@ -44,7 +44,7 @@ public interface IObjectSetWriter
     /// <param name="item">The item to store.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A task that completes when the item has been written.</returns>
-    Task StoreAsync<T>(string descriptorName, T item, CancellationToken ct = default) where T : class;
+    Task StoreAsync<T>(string descriptorName, T item, CancellationToken cancellationToken = default) where T : class;
 
     /// <summary>
     /// Stores a batch of items in the backend under the descriptor partition
@@ -59,7 +59,7 @@ public interface IObjectSetWriter
     /// <param name="items">The items to store.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A task that completes when all items have been written.</returns>
-    Task StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T> items, CancellationToken ct = default) where T : class;
+    Task StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T> items, CancellationToken cancellationToken = default) where T : class;
 
     /// <summary>
     /// Materializes a relation (link instance) from the stored source instance
@@ -80,7 +80,7 @@ public interface IObjectSetWriter
     /// <param name="tgtId">Projected id of the target instance.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A task that completes when the relation has been written.</returns>
-    Task RelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken ct = default);
+    Task RelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Materializes a BATCH of pure-link relations (DR-13/R6) — the set-based
@@ -100,7 +100,7 @@ public interface IObjectSetWriter
     /// <param name="requests">The relations to materialize.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A task that completes when all relations have been written.</returns>
-    Task RelateBatchAsync(IReadOnlyList<RelateRequest> requests, CancellationToken ct = default);
+    Task RelateBatchAsync(IReadOnlyList<RelateRequest> requests, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Materializes an ATTRIBUTED relation (DR-4): a relation backed by a
@@ -136,7 +136,7 @@ public interface IObjectSetWriter
         string tgtId,
         string associationDescriptor,
         TRel association,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
         where TRel : class;
 
     /// <summary>
@@ -159,7 +159,7 @@ public interface IObjectSetWriter
     /// <see cref="UnrelateAsync(string, string, string, string, string, string, string, CancellationToken)"/>
     /// overload, which also deletes the orphaned association object.
     /// </remarks>
-    Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken ct = default);
+    Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Removes a previously-materialized ATTRIBUTED relation (DR-4): the single
@@ -186,5 +186,5 @@ public interface IObjectSetWriter
     /// <param name="associationId">Projected id of the association object backing the row.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A task that completes when the relation and association object have been removed.</returns>
-    Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, string associationId, CancellationToken ct = default);
+    Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, string associationId, CancellationToken cancellationToken = default);
 }

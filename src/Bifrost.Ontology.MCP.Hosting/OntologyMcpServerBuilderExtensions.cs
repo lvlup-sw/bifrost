@@ -255,9 +255,9 @@ public static class OntologyMcpServerBuilderExtensions
             _ => false,
         };
 
-        public ValueTask<bool> HasGrantAsync(string grant, CancellationToken ct) =>
+        public ValueTask<bool> HasGrantAsync(string grant, CancellationToken cancellationToken) =>
             scope.Actor.GrantedAuthorities.Contains(grant, StringComparer.Ordinal)
-                ? authorizer.HasGrantAsync(scope, grant, ct)
+                ? authorizer.HasGrantAsync(scope, grant, cancellationToken)
                 : ValueTask.FromResult(false);
 
         [RequiresDynamicCode("Runtime descriptor types are required by the MCP host.")]
@@ -270,23 +270,23 @@ public static class OntologyMcpServerBuilderExtensions
         {
             [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
             [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
-            public Task<ActionResult> DispatchAsync(ActionContext context, object request, CancellationToken ct = default) =>
-                binding.DispatchAsync(grant, context, request, ct);
+            public Task<ActionResult> DispatchAsync(ActionContext context, object request, CancellationToken cancellationToken = default) =>
+                binding.DispatchAsync(grant, context, request, cancellationToken);
         }
 
         [RequiresDynamicCode("Runtime descriptor types are required by the MCP host.")]
         [RequiresUnreferencedCode("Runtime descriptor types are required by the MCP host.")]
-        private async Task<ActionResult> DispatchAsync(string grant, ActionContext context, object request, CancellationToken ct)
+        private async Task<ActionResult> DispatchAsync(string grant, ActionContext context, object request, CancellationToken cancellationToken)
         {
             if (sets is null || actions is null || string.IsNullOrWhiteSpace(context.ObjectId) ||
                 graph.GetObjectType(context.Domain, context.ObjectType) is not { } descriptor ||
-                !await sets.CanSeeAsync(descriptor, context.ObjectId, ct) ||
-                !await this.HasGrantAsync(grant, ct))
+                !await sets.CanSeeAsync(descriptor, context.ObjectId, cancellationToken) ||
+                !await this.HasGrantAsync(grant, cancellationToken))
             {
                 return new ActionResult(false, Error: "Action target unavailable.");
             }
 
-            return await actions.DispatchAsync(scope, grant, context with { Principal = scope.Actor }, request, ct);
+            return await actions.DispatchAsync(scope, grant, context with { Principal = scope.Actor }, request, cancellationToken);
         }
     }
 

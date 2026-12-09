@@ -38,7 +38,7 @@ internal sealed class IsolatedInferenceArtifactReader(IIsolatedInferenceArtifact
     private const int MaximumArtifactBytes = 1_048_576;
 
     internal async ValueTask<WorkerInferenceCandidate?> ReadAsync(
-        IsolatedWorkerRequest request, WorkerResultArtifact artifact, JsonElement typedOutput, CancellationToken ct)
+        IsolatedWorkerRequest request, WorkerResultArtifact artifact, JsonElement typedOutput, CancellationToken cancellationToken)
     {
         var reference = artifact.Reference;
         if (request.IngressActor is null || reference.Length is < 1 or > MaximumArtifactBytes ||
@@ -49,14 +49,14 @@ internal sealed class IsolatedInferenceArtifactReader(IIsolatedInferenceArtifact
 
         try
         {
-            await using var stream = await store.OpenAsync(request, artifact, ct);
+            await using var stream = await store.OpenAsync(request, artifact, cancellationToken);
             if (stream is null)
             {
                 return null;
             }
 
             var bytes = new byte[(int)reference.Length + 1];
-            var length = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, ct);
+            var length = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, cancellationToken);
             if (length != reference.Length ||
                 Convert.ToHexStringLower(SHA256.HashData(bytes.AsSpan(0, length))) != reference.Sha256)
             {

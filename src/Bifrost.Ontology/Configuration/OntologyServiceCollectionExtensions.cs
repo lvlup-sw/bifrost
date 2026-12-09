@@ -37,6 +37,7 @@ public static class OntologyServiceCollectionExtensions
         this IServiceCollection services,
         Action<OntologyOptions> configure)
     {
+        ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configure);
 
         var options = new OntologyOptions();

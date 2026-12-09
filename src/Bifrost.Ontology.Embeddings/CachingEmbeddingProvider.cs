@@ -132,10 +132,12 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     public int Dimensions => _inner.Dimensions;
 
     /// <inheritdoc />
-    public async Task<float[]> EmbedAsync(string text, CancellationToken ct = default)
+    public async Task<float[]> EmbedAsync(string text, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(text);
+
         EmbeddingInput.ThrowIfTooLong(text);
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
         var normalizedText = NormalizeInput(text);
         var key = ComputeKey(normalizedText);
@@ -156,12 +158,12 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             if (_inflight.TryAdd(key, newEntry))
             {
                 _ = RunSingleInflightAsync(key, normalizedText, newEntry);
-                return await AwaitSingleWaiterAsync(key, newEntry, ct);
+                return await AwaitSingleWaiterAsync(key, newEntry, cancellationToken);
             }
 
             if (_inflight.TryGetValue(key, out var existingEntry) && existingEntry.TryAcquireWaiter())
             {
-                return await AwaitSingleWaiterAsync(key, existingEntry, ct);
+                return await AwaitSingleWaiterAsync(key, existingEntry, cancellationToken);
             }
         }
     }
@@ -169,7 +171,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     /// <inheritdoc />
     public async Task<IReadOnlyList<float[]>> EmbedBatchAsync(
         IReadOnlyList<string> texts,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(texts);
 
@@ -178,7 +180,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             EmbeddingInput.ThrowIfTooLong(texts[i], nameof(texts));
         }
 
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (texts.Count == 0)
         {
@@ -233,11 +235,11 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
 
         try
         {
-            await WhenAllOrFirstFailureAsync(batchEntries!, ct);
+            await WhenAllOrFirstFailureAsync(batchEntries!, cancellationToken);
             for (var i = 0; i < waitSlots.Count; i++)
             {
                 var (index, entry) = waitSlots[i];
-                results[index] = CopyVector(await entry.Completion.Task.WaitAsync(ct));
+                results[index] = CopyVector(await entry.Completion.Task.WaitAsync(cancellationToken));
             }
         }
         catch (Exception)
@@ -259,7 +261,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     /// </summary>
     private static async Task WhenAllOrFirstFailureAsync(
         Dictionary<EmbeddingCacheKey, InflightEntry> entries,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var tasks = new Task<float[]>[entries.Count];
         var n = 0;
@@ -292,7 +294,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                 TaskScheduler.Default);
         }
 
-        var winner = await Task.WhenAny(all, firstFailure.Task).WaitAsync(ct);
+        var winner = await Task.WhenAny(all, firstFailure.Task).WaitAsync(cancellationToken);
         if (!ReferenceEquals(winner, all))
         {
             await await firstFailure.Task;
@@ -387,11 +389,11 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     private async Task<float[]> AwaitSingleWaiterAsync(
         EmbeddingCacheKey key,
         InflightEntry entry,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         try
         {
-            var vector = await entry.Completion.Task.WaitAsync(ct);
+            var vector = await entry.Completion.Task.WaitAsync(cancellationToken);
             return CopyVector(vector);
         }
         catch (Exception)
@@ -639,11 +641,11 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     private async Task<float[]> FetchThroughL2OrInnerAsync(
         EmbeddingCacheKey key,
         string normalizedText,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (_hybridCache is null)
         {
-            var floatVector = await _inner.EmbedAsync(normalizedText, ct)
+            var floatVector = await _inner.EmbedAsync(normalizedText, cancellationToken)
                 ?? throw new InvalidOperationException("Underlying embedding provider returned a null vector.");
             ThrowIfWrongDimensions(floatVector);
             return CacheLocally(key, floatVector);
@@ -669,7 +671,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                     return ConvertToHalfBytes(halfVector);
                 },
                 _l2EntryOptions,
-                cancellationToken: ct);
+                cancellationToken: cancellationToken);
         }
         catch (UncacheableVectorException uncacheable)
         {
@@ -711,7 +713,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         }
     }
 
-    private async ValueTask<byte[]?> TryGetFromL2Async(EmbeddingCacheKey key, CancellationToken ct)
+    private async ValueTask<byte[]?> TryGetFromL2Async(EmbeddingCacheKey key, CancellationToken cancellationToken)
     {
         if (_hybridCache is null)
         {
@@ -722,7 +724,7 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             FormatL2Key(key),
             static _ => ValueTask.FromResult<byte[]?>(null),
             ReadOnlyProbeOptions,
-            cancellationToken: ct);
+            cancellationToken: cancellationToken);
     }
 
     private EmbeddingCacheKey ComputeKey(string normalizedText)

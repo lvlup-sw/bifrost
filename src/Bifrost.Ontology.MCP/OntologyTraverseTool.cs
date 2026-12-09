@@ -50,7 +50,7 @@ public sealed class OntologyTraverseTool
 
     internal delegate Task<IReadOnlyList<(object Edge, object Target)>> ReadScopedAssociation(
         ObjectTypeDescriptor source, ObjectTypeDescriptor association, AssociationEndpoint origin, AssociationEndpoint destination,
-        ObjectTypeDescriptor target, TraversalRequest request, int offset, CancellationToken ct);
+        ObjectTypeDescriptor target, TraversalRequest request, int offset, CancellationToken cancellationToken);
 
     internal sealed record ScopedTraversal(ReadScopedAssociation Read, int Offset, Func<int, string> Protect);
 
@@ -79,8 +79,8 @@ public sealed class OntologyTraverseTool
     /// result when the request fails closed-vocabulary validation.
     /// </returns>
     [RequiresUnreferencedCode("Edge-attribute filtering reflects over the association CLR type; not safe under trimming.")]
-    public Task<TraversalResult> TraverseAsync(TraversalRequest request, CancellationToken ct = default) =>
-        TraverseAsync(request, scoped: null, ct);
+    public Task<TraversalResult> TraverseAsync(TraversalRequest request, CancellationToken cancellationToken = default) =>
+        TraverseAsync(request, scoped: null, cancellationToken);
 
     // Closed-vocabulary validation. Each failure returns a structured error
     // result (the host maps it to isError:true) rather than throwing.
@@ -102,7 +102,7 @@ public sealed class OntologyTraverseTool
     // done in `long` so a crafted near-int.MaxValue decoded offset cannot
     // overflow `int` and corrupt the Truncated / NextCursor pagination state.
     [RequiresUnreferencedCode("Edge-attribute filtering reflects over the association CLR type; not safe under trimming.")]
-    internal async Task<TraversalResult> TraverseAsync(TraversalRequest request, ScopedTraversal? scoped, CancellationToken ct)
+    internal async Task<TraversalResult> TraverseAsync(TraversalRequest request, ScopedTraversal? scoped, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -182,7 +182,7 @@ public sealed class OntologyTraverseTool
                 return Error(meta, "The named association cannot be traversed from this endpoint at the requested depth.");
             }
 
-            var rows = await scoped.Read(sourceDescriptor, association, sourceRole, farRole, farDescriptor, request, scoped.Offset, ct);
+            var rows = await scoped.Read(sourceDescriptor, association, sourceRole, farRole, farDescriptor, request, scoped.Offset, cancellationToken);
             var readers = _cache.GetEdgeAttributeReaders(association);
             var pageCount = Math.Min(rows.Count, RowBudget);
             var scopePage = new List<TraversalEndpoint>(pageCount);
@@ -208,8 +208,8 @@ public sealed class OntologyTraverseTool
 
         var edgeExpression = BuildEdgeViewExpression(sourceDescriptor, request, association, farRole, farClrType);
 
-        var farResult = await _objectSetProvider.ExecuteAsync<object>(farExpression, ct);
-        var edgeResult = await _objectSetProvider.ExecuteAsync<object>(edgeExpression, ct);
+        var farResult = await _objectSetProvider.ExecuteAsync<object>(farExpression, cancellationToken);
+        var edgeResult = await _objectSetProvider.ExecuteAsync<object>(edgeExpression, cancellationToken);
 
         var edgeAttributeReaders = _cache.GetEdgeAttributeReaders(association);
 
