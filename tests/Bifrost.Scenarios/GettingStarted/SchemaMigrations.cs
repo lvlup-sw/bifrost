@@ -9,7 +9,7 @@ internal static class SchemaMigrations
 {
     internal static async Task MigrateAllocatorAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken)
     {
-        // begin-snippet: schema-migrate
+        #region schema-migrate
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var plan = await SchemaMigrator.PlanAsync("allocator", transaction, cancellationToken);
@@ -19,6 +19,6 @@ internal static class SchemaMigrations
         }
 
         await transaction.CommitAsync(cancellationToken);
-        // end-snippet
+        #endregion
     }
 }

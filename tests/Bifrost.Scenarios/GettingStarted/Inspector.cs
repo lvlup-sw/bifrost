@@ -9,12 +9,12 @@ internal static class Inspector
 {
     internal static WebApplication Build(WebApplicationBuilder builder)
     {
-        // begin-snippet: inspector
+        #region inspector
         builder.Services.AddBifrostInspector(Documents.CompiledService);
 
         var app = builder.Build();
         app.MapBifrostInspector("/bifrost");
-        // end-snippet
+        #endregion
         return app;
     }
 }

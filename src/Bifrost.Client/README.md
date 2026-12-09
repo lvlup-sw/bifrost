@@ -4,7 +4,7 @@ Create `BifrostClient` with an authenticated `HttpClient`. Use `client.Jobs(json
 
 ## Getting started
 
-Start the documents job on a host that maps `MapBifrostJobHttp` (see the [LevelUp.Bifrost.AspNetCore](../Bifrost.AspNetCore/README.md) example). Pass an `HttpClient` that carries the caller's credentials and the same source-generated JSON metadata the host uses. The calls are the ones an in-process producer makes on `IJobClient`.
+Start the documents job on a host that maps `MapBifrostJobHttp` (see the [LevelUp.Bifrost.AspNetCore](../Bifrost.AspNetCore/README.md) example). Pass an `HttpClient` that carries the caller's credentials and the same source-generated JSON metadata the host uses. The calls are the ones an in-process producer makes on `IJobClient`. A start that the policy conceals from this caller is rejected as NotFound.
 
 <!-- snippet: http-client -->
 ```csharp
@@ -12,7 +12,7 @@ var jobs = new BifrostClient(http).Jobs(AppJson.Default);
 var start = await jobs.StartJobAsync(Documents.Jobs.RenderV1, new RenderRequest("invoice-42"), "invoice-42", cancellationToken);
 if (start is not JobStartResult.Accepted { Receipt: var receipt })
 {
-    return null; // Rejected: NotFound when the policy conceals the job from this caller.
+    return null;
 }
 
 var ticket = Documents.Jobs.RenderV1.Ticket(receipt);

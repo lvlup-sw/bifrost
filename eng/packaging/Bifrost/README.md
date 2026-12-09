@@ -34,7 +34,7 @@ builder.Services.AddBifrost(Documents.CompiledService, AppJson.Default)
     .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();
 ```
 
-After the host starts, resolve `IJobClient` from a scope. Producers in the same process need no setup: until the application registers its own `RemoteJobPrincipal` and `IJobStartPolicy`, an in-process caller is allowed and every remote caller is denied. Keep the delivery key across retries. The start result carries the receipt, and the reads take that receipt.
+After the host starts, resolve `IJobClient` from a scope. Producers in the same process need no setup: until the application registers its own `RemoteJobPrincipal` and `IJobStartPolicy`, an in-process caller is allowed and every remote caller is denied. Keep the delivery key across retries. The start result carries the receipt, and the reads take that receipt. A rejected start says why, such as a full pool.
 
 <!-- snippet: local-submit -->
 ```csharp
@@ -42,7 +42,7 @@ var jobs = scope.ServiceProvider.GetRequiredService<IJobClient>();
 var start = await jobs.StartJobAsync(Documents.Jobs.RenderV1, new RenderRequest("invoice-42"), "invoice-42", cancellationToken);
 if (start is not JobStartResult.Accepted { Receipt: var receipt })
 {
-    return null; // Rejected: the start result says why, such as a full pool.
+    return null;
 }
 
 var ticket = Documents.Jobs.RenderV1.Ticket(receipt);

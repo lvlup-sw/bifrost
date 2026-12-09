@@ -21,7 +21,7 @@ internal static class DurableJobs
         HostActivationCheck dispatcher,
         HostActivationCheck worker)
     {
-        // begin-snippet: durable-in-process-worker
+        #region durable-in-process-worker
         builder.Services.AddBifrostDurableWorker(Documents.CompiledService.Worker, activation, activation.Workers, json)
             .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();
         builder.Services.AddBifrostInProcessWorker();
@@ -31,6 +31,6 @@ internal static class DurableJobs
             options.UseBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
             options.UseBifrostWorkflowSupervisor();
         });
-        // end-snippet
+        #endregion
     }
 }

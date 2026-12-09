@@ -6,8 +6,8 @@ namespace Bifrost.Scenarios;
 /// <summary>Keeps every README code block that names a scenario snippet equal to the compiled scenario.</summary>
 /// <remarks>
 /// A Markdown file opts a fenced block in with <c>&lt;!-- snippet: name --&gt;</c> (or several names separated by commas)
-/// on the line before the fence. Scenario files mark snippets with <c>// begin-snippet: name</c> and <c>// end-snippet</c>,
-/// the MarkdownSnippets convention, so the docs cannot drift from code that compiles and runs.
+/// on the line before the fence. Scenario files mark snippets with <c>#region name</c> and <c>#endregion</c>, a MarkdownSnippets
+/// convention that needs no comment inside a method body, so the docs cannot drift from code that compiles and runs.
 /// </remarks>
 public sealed partial class ReadmeSnippetTests
 {
@@ -104,7 +104,7 @@ public sealed partial class ReadmeSnippetTests
                 var begin = Begin().Match(lines[index]);
                 if (begin.Success)
                 {
-                    int end = Array.FindIndex(lines, index + 1, line => line.Trim() == "// end-snippet");
+                    int end = Array.FindIndex(lines, index + 1, line => line.Trim() == "#endregion");
                     var body = lines[(index + 1)..end];
                     int indent = body.Where(line => line.Trim().Length > 0).Min(line => line.Length - line.TrimStart().Length);
                     snippets.Add(begin.Groups[1].Value, string.Join('\n', body.Select(line => line.Length >= indent ? line[indent..] : line.Trim())).Trim('\n'));
@@ -141,6 +141,6 @@ public sealed partial class ReadmeSnippetTests
     [GeneratedRegex(@"<None Include=""([^""]*README\.md)"" Pack=""true""")]
     private static partial Regex PackedReadme();
 
-    [GeneratedRegex(@"^\s*// begin-snippet: ([\w\-]+)\s*$")]
+    [GeneratedRegex(@"^\s*#region ([\w\-]+)\s*$")]
     private static partial Regex Begin();
 }

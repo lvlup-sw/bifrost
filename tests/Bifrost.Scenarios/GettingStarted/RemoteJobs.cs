@@ -11,7 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Bifrost.Scenarios.GettingStarted;
 
-// begin-snippet: http-policy
+#region http-policy
 public sealed class TenantJobPolicy : IJobStartPolicy
 {
     public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal caller, JobKeyV1 job, JobStartOperation operation,
@@ -19,7 +19,7 @@ public sealed class TenantJobPolicy : IJobStartPolicy
         ValueTask.FromResult(caller.TenantId == "tenant-a" ? JobStartAccess.Allowed : JobStartAccess.Concealed);
 }
 
-// end-snippet
+#endregion
 
 internal static class RemoteJobs
 {
@@ -29,7 +29,7 @@ internal static class RemoteJobs
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
         builder.Services.AddSingleton(renderer);
         authenticate(builder);
-        // begin-snippet: http-host
+        #region http-host
         builder.Services.AddBifrostJobHttp();
         builder.Services.AddSingleton<IJobStartPolicy, TenantJobPolicy>();
         builder.Services.AddBifrost(Documents.CompiledService, AppJson.Default)
@@ -40,23 +40,23 @@ internal static class RemoteJobs
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostJobHttp();
-        // end-snippet
+        #endregion
         return app;
     }
 
     internal static async Task<JobObservation<Pdf>?> SubmitAsync(HttpClient http, CancellationToken cancellationToken)
     {
-        // begin-snippet: http-client
+        #region http-client
         var jobs = new BifrostClient(http).Jobs(AppJson.Default);
         var start = await jobs.StartJobAsync(Documents.Jobs.RenderV1, new RenderRequest("invoice-42"), "invoice-42", cancellationToken);
         if (start is not JobStartResult.Accepted { Receipt: var receipt })
         {
-            return null; // Rejected: NotFound when the policy conceals the job from this caller.
+            return null;
         }
 
         var ticket = Documents.Jobs.RenderV1.Ticket(receipt);
         var status = await jobs.GetStatusAsync(ticket, cancellationToken);
-        // end-snippet
+        #endregion
         while (status?.State is not JobStateV1.Succeeded)
         {
             await Task.Delay(10, cancellationToken);
