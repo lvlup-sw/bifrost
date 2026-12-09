@@ -5,6 +5,7 @@ using Marten;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Effects;
@@ -121,13 +122,58 @@ public static class DurableWorkRerunRegistration
     }
 
     /// <summary>Binds the issuer to the application's operator policy and registered pinned effect plan.</summary>
+    /// <remarks>
+    /// The host refuses to start unless <see cref="IWorkerEffectPlan"/> and <see cref="WorkflowEffectJournal"/> are registered,
+    /// because without them only cancelled work that never launched could be replaced. Register
+    /// <see cref="AddBifrostCancelledWorkReruns{TAccess}(IServiceCollection)"/> when that is all the application wants.
+    /// </remarks>
     public static IServiceCollection AddBifrostEffectFreeWorkReruns<TAccess>(this IServiceCollection services)
+        where TAccess : class, IWorkflowWorkRerunAccess
+    {
+        services.AddBifrostCancelledWorkReruns<TAccess>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EffectFreeRerunPreflight>());
+        return services;
+    }
+
+    /// <summary>Binds the issuer to the application's operator policy for replacing cancelled work that never launched.</summary>
+    /// <remarks>Needs no effect plan: work that never launched has no effects. Every other rerun answers ineligible.</remarks>
+    public static IServiceCollection AddBifrostCancelledWorkReruns<TAccess>(this IServiceCollection services)
         where TAccess : class, IWorkflowWorkRerunAccess
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddScoped<IWorkflowWorkRerunAccess, TAccess>();
         services.TryAddScoped<DurableWorkReruns>();
         return services;
+    }
+
+    // Without a pinned effect plan and its journal only unlaunched cancelled work can be replaced, so the host refuses to start.
+    private sealed class EffectFreeRerunPreflight(IServiceProviderIsService registered) : IHostedLifecycleService
+    {
+        public Task StartingAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var required in (Type[])[typeof(IWorkerEffectPlan), typeof(WorkflowEffectJournal)])
+            {
+                if (!registered.IsService(required))
+                {
+                    throw new InvalidOperationException(
+                        $"Effect-free work reruns are registered but {required.Name} is not, so every rerun of launched work would be ineligible. " +
+                        $"Register {required.Name}, or register AddBifrostCancelledWorkReruns to replace only cancelled work that never launched.");
+                }
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }
 

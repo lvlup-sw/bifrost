@@ -763,7 +763,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 if (operatorParity)
                 {
-                    options.Services.AddBifrostDurableRemoteEffectFreeReruns<ParityAuthority>();
+                    options.Services.AddBifrostDurableRemoteCancelledWorkReruns<ParityAuthority>();
                     options.Services.AddBifrostDurableWorkStop<ParityAuthority>();
                     options.Services.AddBifrostDurableWorkActionAudit<ParityAuthority>();
                 }

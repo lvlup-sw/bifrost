@@ -24,12 +24,22 @@ public static partial class DurableRemoteJobRegistration
     }
 
     /// <summary>Enables remote effect-free replacement with the application's explicit rerun grant.</summary>
+    /// <remarks>The host refuses to start unless the pinned effect plan and the effect journal are registered.</remarks>
     public static IServiceCollection AddBifrostDurableRemoteEffectFreeReruns<TAccess>(this IServiceCollection services)
         where TAccess : class, IWorkflowWorkRerunAccess
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.AddBifrostDurableRemoteJobAdmission();
         services.AddBifrostEffectFreeWorkReruns<TAccess>();
+        return services.AddBifrostDurableRemoteCancelledWorkReruns<TAccess>();
+    }
+
+    /// <summary>Enables remote replacement of cancelled work that never launched, with the application's explicit rerun grant.</summary>
+    public static IServiceCollection AddBifrostDurableRemoteCancelledWorkReruns<TAccess>(this IServiceCollection services)
+        where TAccess : class, IWorkflowWorkRerunAccess
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddBifrostDurableRemoteJobAdmission();
+        services.AddBifrostCancelledWorkReruns<TAccess>();
         services.TryAddScoped<IRemoteJobEffectFreeRerun, DurableRemoteEffectFreeReruns>();
         return services;
     }
