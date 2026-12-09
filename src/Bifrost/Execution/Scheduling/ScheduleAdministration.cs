@@ -23,49 +23,66 @@ public sealed record ScheduleChangePage(long Through, bool Partial, IReadOnlyLis
 /// <param name="Outcome">How the store answered the registration.</param>
 public sealed record ScheduleInstallation(string Key, ScheduleRegistrationOutcome Outcome);
 
+/// <summary>The compiled schedules to install and where to install them.</summary>
+/// <param name="Dispatcher">The compiled dispatcher manifest whose schedules are installed.</param>
+/// <param name="GraphDigest">The compiled graph digest the schedules bind.</param>
+/// <param name="Service">The schedule service.</param>
+/// <param name="Tenant">The tenant that owns the schedules.</param>
+/// <param name="Anchor">The anchor for a schedule that is not stored yet.</param>
+public sealed record CatalogScheduleInstallation(
+    DispatcherManifest Dispatcher, string GraphDigest, string Service, string Tenant, DateTimeOffset Anchor)
+{
+    /// <summary>Gets optional deployment settings for a schedule that is not stored yet.</summary>
+    /// <remarks>It may change only the windows and full-pool policy, not the scope, definition or digest.</remarks>
+    public Func<WorkflowSchedule, WorkflowSchedule>? Configure { get; init; }
+}
+
 /// <summary>Installs every schedule a compiled dispatcher declares.</summary>
 public static class WorkflowScheduleInstallation
 {
     /// <summary>
-    /// Installs each compiled schedule of <paramref name="dispatcher"/> idempotently and returns one outcome per schedule.
-    /// A schedule already stored keeps its anchor, windows and full-pool policy; a missing one is created at
-    /// <paramref name="anchor"/>; a graph digest change at the same generation is rebound; a lower stored generation is
-    /// replaced; a higher one is left alone.
+    /// Installs each compiled schedule idempotently and returns one outcome per schedule, in declaration order.
+    /// A stored schedule keeps its anchor, windows and full-pool policy; a missing one is created at the installation
+    /// anchor; the same generation with a new graph digest is rebound; a lower stored generation is replaced; a higher
+    /// one is left alone and answers <see cref="ScheduleRegistrationOutcome.Superseded"/>.
     /// </summary>
-    /// <typeparam name="TStore">A schedule store that registers and reads schedules.</typeparam>
     /// <param name="store">The schedule store.</param>
-    /// <param name="dispatcher">The compiled dispatcher manifest.</param>
-    /// <param name="graphDigest">The compiled graph digest the schedules bind.</param>
-    /// <param name="service">The schedule service.</param>
-    /// <param name="tenant">The tenant that owns the schedules.</param>
-    /// <param name="anchor">The anchor for a schedule that is not stored yet.</param>
-    /// <param name="configure">Optional deployment settings for a schedule that is not stored yet.</param>
+    /// <param name="installation">The compiled schedules and their target.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>One installation per compiled schedule, in declaration order.</returns>
-    public static async ValueTask<IReadOnlyList<ScheduleInstallation>> InstallCatalogSchedulesAsync<TStore>(this TStore store,
-        DispatcherManifest dispatcher, string graphDigest, string service, string tenant, DateTimeOffset anchor,
-        Func<WorkflowSchedule, WorkflowSchedule>? configure = null, CancellationToken cancellationToken = default)
-        where TStore : IWorkflowScheduleJournal, IWorkflowScheduleOperations
+    /// <returns>One installation per compiled schedule.</returns>
+    public static async ValueTask<IReadOnlyList<ScheduleInstallation>> InstallCatalogSchedulesAsync(
+        this IWorkflowScheduleAdministration store, CatalogScheduleInstallation installation, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(store);
-        ArgumentNullException.ThrowIfNull(dispatcher);
-        ArgumentException.ThrowIfNullOrWhiteSpace(graphDigest);
-        ArgumentException.ThrowIfNullOrWhiteSpace(service);
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
-        var installed = new List<ScheduleInstallation>(dispatcher.Schedules.Length);
-        foreach (var definition in dispatcher.Schedules)
+        ArgumentNullException.ThrowIfNull(installation);
+        ArgumentNullException.ThrowIfNull(installation.Dispatcher);
+        ArgumentException.ThrowIfNullOrWhiteSpace(installation.GraphDigest);
+        ArgumentException.ThrowIfNullOrWhiteSpace(installation.Service);
+        ArgumentException.ThrowIfNullOrWhiteSpace(installation.Tenant);
+        var installed = new List<ScheduleInstallation>(installation.Dispatcher.Schedules.Length);
+        foreach (var definition in installation.Dispatcher.Schedules)
         {
-            var scope = new ScheduleScope(service, tenant, definition.Key);
+            var scope = new ScheduleScope(installation.Service, installation.Tenant, definition.Key);
             var stored = await store.ReadScheduleAsync(scope, cancellationToken);
             var schedule = stored is null
-                ? (configure ?? (fresh => fresh))(new WorkflowSchedule(scope, definition, graphDigest, anchor))
-                : stored.Schedule with { Definition = definition, GraphDigest = graphDigest };
-            if (schedule.Scope != scope || schedule.Definition != definition || schedule.GraphDigest != graphDigest)
+                ? (installation.Configure ?? (fresh => fresh))(new WorkflowSchedule(scope, definition, installation.GraphDigest, installation.Anchor))
+                : stored.Schedule with { Definition = definition, GraphDigest = installation.GraphDigest };
+            if (schedule.Scope != scope || schedule.Definition != definition || schedule.GraphDigest != installation.GraphDigest)
             {
                 throw new InvalidOperationException("Schedule configuration may change only deployment settings, not the scope, definition or digest.");
             }
 
-            installed.Add(new(definition.Key, await store.RegisterAsync(schedule, cancellationToken)));
+            long generation = definition.Generation;
+            long storedGeneration = stored?.Schedule.Definition.Generation ?? 0;
+            var outcome = stored switch
+            {
+                null => await store.CreateAsync(schedule, cancellationToken),
+                _ when storedGeneration > generation => ScheduleRegistrationOutcome.Superseded,
+                _ when stored.Lifecycle == ScheduleLifecycle.Removed || storedGeneration == generation =>
+                    await store.CreateAsync(schedule, cancellationToken),
+                _ => await store.ReplaceAsync(new(storedGeneration, stored.Revision), schedule, cancellationToken),
+            };
+            installed.Add(new(definition.Key, outcome));
         }
 
         return installed;

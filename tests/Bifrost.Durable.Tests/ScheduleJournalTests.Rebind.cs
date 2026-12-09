@@ -138,8 +138,8 @@ public sealed partial class ScheduleJournalTests
     private static ValueTask<IReadOnlyList<ScheduleInstallation>> InstallAsync(Store store, DispatcherManifest dispatcher,
         string digest, string service, string tenant, DateTimeOffset anchor) => store.Raw switch
         {
-            PostgresWorkflowScheduleJournal stored => stored.InstallCatalogSchedulesAsync(dispatcher, digest, service, tenant, anchor),
-            InMemoryWorkflowScheduleJournal local => local.InstallCatalogSchedulesAsync(dispatcher, digest, service, tenant, anchor),
+            IWorkflowScheduleAdministration administration =>
+                administration.InstallCatalogSchedulesAsync(new(dispatcher, digest, service, tenant, anchor)),
             _ => throw new InvalidOperationException("Unknown journal."),
         };
 
