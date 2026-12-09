@@ -153,7 +153,7 @@ public static partial class JobHttpEndpoints
             case ScheduleOperatorActionV1.History:
                 var page = await store.ReadChangesAsync(scope, command.After ?? 0, checked((int)(command.Limit ?? 50)),
                     command.HistoryId is null ? null : Guid.Parse(command.HistoryId), ct);
-                receipt = receipt with { Outcome = "Found", Through = page.Through, PartialHistory = page.Partial, Changes = page.Changes, HistoryId = page.HistoryId?.ToString("D") };
+                receipt = receipt with { Outcome = "Found", Through = page.Through, PartialHistory = page.Partial, Changes = [.. page.Changes], HistoryId = page.HistoryId?.ToString("D") };
                 break;
         }
 

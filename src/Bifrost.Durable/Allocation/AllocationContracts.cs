@@ -324,6 +324,9 @@ public sealed record AllocationLease(Guid WorkId, Guid LeaseId, DateTimeOffset E
 /// <summary>The effective disposition of an allocation.</summary>
 public enum AllocationOutcomeKind : short
 {
+    /// <summary>No disposition. The default value; never stored.</summary>
+    None = 0,
+
     /// <summary>The worker committed a result.</summary>
     Succeeded = 1,
 

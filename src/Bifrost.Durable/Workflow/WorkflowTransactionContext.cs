@@ -177,8 +177,8 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         }
     }
 
-    internal Task WriteHistoryAsync(CancellationToken ct) => this.history is null
-        ? Task.CompletedTask : WorkflowHistoryRecorder.WriteAsync(this, this.history, ct);
+    internal Task WriteHistoryAsync(CancellationToken cancellationToken) => this.history is null
+        ? Task.CompletedTask : WorkflowHistoryRecorder.WriteAsync(this, this.history, cancellationToken);
 
     internal ValueTask ObserveAsync(
         TransactionMoment moment, CancellationToken cancellationToken, string? write = null) =>

@@ -6,7 +6,7 @@ public sealed partial class PostgresAllocator
 {
     internal static async Task<IReadOnlyList<AllocationReceipt>> FindRetainedScopePageAsync(
         NpgsqlTransaction transaction, string tenant, string scope, long generation, DateTimeOffset from, DateTimeOffset before,
-        AllocationReceipt? after, int limit, CancellationToken ct)
+        AllocationReceipt? after, int limit, CancellationToken cancellationToken)
     {
         await using var command = Command(transaction, """
             SELECT invocation_id, work_id, admitted_at
@@ -17,12 +17,12 @@ public sealed partial class PostgresAllocator
             LIMIT $8
             """, tenant, scope, generation, from.ToUniversalTime(), before.ToUniversalTime(),
             after?.AdmittedAt ?? from.ToUniversalTime(), after?.WorkId ?? Guid.Empty, limit);
-        return await ReadSearchReceiptsAsync(command, limit, ct);
+        return await ReadSearchReceiptsAsync(command, limit, cancellationToken);
     }
 
     internal static async Task<IReadOnlyList<AllocationReceipt>> FindRetainedPoolPageAsync(
         NpgsqlTransaction transaction, string tenant, string pool, DateTimeOffset from, DateTimeOffset before,
-        AllocationReceipt? after, int limit, CancellationToken ct)
+        AllocationReceipt? after, int limit, CancellationToken cancellationToken)
     {
         var exclusiveEnd = CeilingToPostgresTime(before);
         await using var command = Command(transaction, """
@@ -34,7 +34,7 @@ public sealed partial class PostgresAllocator
             LIMIT $7
             """, tenant, pool, CeilingToPostgresTime(from), exclusiveEnd,
             after?.AdmittedAt ?? exclusiveEnd, after?.WorkId ?? Guid.Empty, limit);
-        return await ReadSearchReceiptsAsync(command, limit, ct);
+        return await ReadSearchReceiptsAsync(command, limit, cancellationToken);
     }
 
     private static DateTimeOffset CeilingToPostgresTime(DateTimeOffset instant)
@@ -45,11 +45,11 @@ public sealed partial class PostgresAllocator
         return new(Math.Min(ceiling, DateTimeOffset.MaxValue.UtcTicks), TimeSpan.Zero);
     }
 
-    private static async Task<IReadOnlyList<AllocationReceipt>> ReadSearchReceiptsAsync(NpgsqlCommand command, int limit, CancellationToken ct)
+    private static async Task<IReadOnlyList<AllocationReceipt>> ReadSearchReceiptsAsync(NpgsqlCommand command, int limit, CancellationToken cancellationToken)
     {
-        await using var reader = await command.ExecuteReaderAsync(ct);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var receipts = new List<AllocationReceipt>(limit);
-        while (await reader.ReadAsync(ct))
+        while (await reader.ReadAsync(cancellationToken))
         {
             receipts.Add(ReadReceipt(reader));
         }

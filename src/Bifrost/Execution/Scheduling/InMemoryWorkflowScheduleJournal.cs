@@ -64,8 +64,11 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
     }
 
     /// <inheritdoc />
-    public ValueTask<ScheduleRegistrationOutcome> RegisterAsync(WorkflowSchedule schedule, CancellationToken cancellationToken = default) =>
-        this.RegisterCoreAsync(schedule, null, cancellationToken);
+    public ValueTask<ScheduleRegistrationOutcome> RegisterAsync(WorkflowSchedule schedule, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(schedule);
+        return this.RegisterCoreAsync(schedule, null, cancellationToken);
+    }
 
     /// <inheritdoc />
     public ValueTask<ScheduleRegistrationOutcome> ReplaceAsync(ScheduleVersion expected, WorkflowSchedule replacement,
@@ -76,8 +79,11 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
     }
 
     /// <inheritdoc />
-    public ValueTask<ScheduleRegistrationOutcome> CreateAsync(WorkflowSchedule schedule, CancellationToken cancellationToken = default) =>
-        this.RegisterCoreAsync(schedule, null, cancellationToken, createOnly: true);
+    public ValueTask<ScheduleRegistrationOutcome> CreateAsync(WorkflowSchedule schedule, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(schedule);
+        return this.RegisterCoreAsync(schedule, null, cancellationToken, createOnly: true);
+    }
 
     /// <inheritdoc />
     public ValueTask<ScheduleChangePage> ReadChangesAsync(ScheduleScope scope, long after, int limit, Guid? historyId = null, CancellationToken cancellationToken = default)
@@ -509,6 +515,8 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
     public ValueTask<ManualScheduleResult> TriggerAsync(ScheduleScope scope, ScheduleVersion expected, string requestId,
         DateTimeOffset now, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(scope);
+
         ScheduleOccurrenceCalculator.ValidateVersion(expected);
         cancellationToken.ThrowIfCancellationRequested();
         var id = ScheduleOccurrenceCalculator.ManualOccurrenceId(scope, requestId);
@@ -849,8 +857,11 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
 public static class ScheduleDeliveryRules
 {
     /// <summary>Returns the remaining delivery slots satisfying both journal dimensions.</summary>
-    public static int AvailableDeliveries(WorkflowScheduleLimits limits, long servicePending, long tenantPending) =>
-        (int)Math.Max(0, Math.Min(limits.PendingPerService - servicePending, limits.PendingPerTenant - tenantPending));
+    public static int AvailableDeliveries(WorkflowScheduleLimits limits, long servicePending, long tenantPending)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        return (int)Math.Max(0, Math.Min(limits.PendingPerService - servicePending, limits.PendingPerTenant - tenantPending));
+    }
 
     /// <summary>Validates tenant-specific registry page bounds and the exclusive schedule key.</summary>
     public static void ValidateSchedulePage(string service, string tenant, string? afterKey, int limit)
@@ -888,17 +899,17 @@ public static class ScheduleDeliveryRules
     /// <summary>Returns the selected receipts and an exclusive cursor when another receipt exists.</summary>
     /// <remarks>The journal supplies the ordered matches with at most one lookahead row.</remarks>
     public static WorkflowOccurrenceHistoryPage HistoryPage(ScheduleScope scope, WorkflowOccurrenceStatus? status,
-        List<WorkflowOccurrenceReceipt> matches, int limit)
+        IReadOnlyList<WorkflowOccurrenceReceipt> matches, int limit)
     {
-        WorkflowOccurrenceHistoryCursor? next = null;
-        if (matches.Count > limit)
+        ArgumentNullException.ThrowIfNull(matches);
+
+        if (matches.Count <= limit)
         {
-            var last = matches[limit - 1].Occurrence;
-            next = new(scope, status, last.NominalAt, last.Id);
-            matches.RemoveAt(limit);
+            return new([.. matches], null);
         }
 
-        return new(matches.AsReadOnly(), next);
+        var last = matches[limit - 1].Occurrence;
+        return new([.. matches.Take(limit)], new(scope, status, last.NominalAt, last.Id));
     }
 
     /// <summary>Validates and copies one bounded selection of exact occurrence IDs.</summary>

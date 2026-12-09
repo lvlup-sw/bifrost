@@ -206,7 +206,7 @@ internal static class LegacySchemaRename
     /// Routine bodies are not checked at creation, so a routine may name a sibling store that is renamed later.
     /// The control store also renames the Quartz epoch trigger in every scheduler schema its quartz_login table records.
     /// </remarks>
-    internal static async Task ApplyAsync(NpgsqlTransaction tx, string legacySchema, string targetSchema, CancellationToken ct)
+    internal static async Task ApplyAsync(NpgsqlTransaction tx, string legacySchema, string targetSchema, CancellationToken cancellationToken)
     {
         string previous;
         await using (var settings = new NpgsqlCommand(
@@ -216,14 +216,14 @@ internal static class LegacySchemaRename
         {
             settings.Parameters.AddWithValue(legacySchema);
             settings.Parameters.AddWithValue(targetSchema);
-            previous = (string)(await settings.ExecuteScalarAsync(ct))!;
+            previous = (string)(await settings.ExecuteScalarAsync(cancellationToken))!;
         }
 
         await using var rename = new NpgsqlCommand(RenameObjects, tx.Connection, tx);
-        await rename.ExecuteNonQueryAsync(ct);
+        await rename.ExecuteNonQueryAsync(cancellationToken);
         await using var restore = new NpgsqlCommand("SELECT pg_catalog.set_config('check_function_bodies', $1, true)", tx.Connection, tx);
         restore.Parameters.AddWithValue(previous);
-        await restore.ExecuteNonQueryAsync(ct);
+        await restore.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>The v4.0.0 schema name, advisory lock and shipped shape fingerprints of a store.</summary>

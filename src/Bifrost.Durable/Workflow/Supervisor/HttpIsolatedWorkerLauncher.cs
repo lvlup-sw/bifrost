@@ -106,11 +106,11 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
         return $"launches/{launchId:N}";
     }
 
-    private async Task<IsolatedWorkerObservation> SendAsync(HttpRequestMessage call, bool lookup, CancellationToken ct)
+    private async Task<IsolatedWorkerObservation> SendAsync(HttpRequestMessage call, bool lookup, CancellationToken cancellationToken)
     {
         try
         {
-            using var response = await this.client.SendAsync(call, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var response = await this.client.SendAsync(call, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
                 return new(lookup ? IsolatedWorkerState.Missing : IsolatedWorkerState.Unknown);
@@ -122,14 +122,14 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
             }
 
             response.EnsureSuccessStatusCode();
-            var observed = await response.Content.ReadFromJsonAsync(SupervisorWireContext.Default.IsolatedWorkerObservation, ct);
+            var observed = await response.Content.ReadFromJsonAsync(SupervisorWireContext.Default.IsolatedWorkerObservation, cancellationToken);
             return observed is not null && Enum.IsDefined(observed.State) ? observed : new(IsolatedWorkerState.Unknown);
         }
         catch (HttpRequestException error) when (error.StatusCode is null)
         {
             throw new WorkerLaunchUncertainException("The runner did not confirm its operation.", error);
         }
-        catch (OperationCanceledException error) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
         {
             throw new WorkerLaunchUncertainException("The runner response elapsed.", error);
         }

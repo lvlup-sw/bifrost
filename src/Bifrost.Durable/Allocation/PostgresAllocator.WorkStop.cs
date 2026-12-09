@@ -52,7 +52,7 @@ public sealed partial class PostgresAllocator
         """;
 
     internal async Task<OutcomeResult> RequestStopAsync(
-        NpgsqlTransaction transaction, string tenant, Guid workId, Guid decisionId, string actor, string reason, CancellationToken ct)
+        NpgsqlTransaction transaction, string tenant, Guid workId, Guid decisionId, string actor, string reason, CancellationToken cancellationToken)
     {
         ValidateKey(tenant, nameof(tenant));
         ValidateId(workId, nameof(workId));
@@ -60,7 +60,7 @@ public sealed partial class PostgresAllocator
         ValidateKey(actor, nameof(actor));
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
 
-        if (await LockWorkScopeAsync(transaction, tenant, workId, ct) is not { } scope)
+        if (await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken) is not { } scope)
         {
             return new(OutcomeStatus.UnknownWork);
         }
@@ -74,9 +74,9 @@ public sealed partial class PostgresAllocator
         AddTextParam(write, reason);
 
         AllocationOutcomeReceipt receipt;
-        await using (var reader = await write.ExecuteReaderAsync(ct))
+        await using (var reader = await write.ExecuteReaderAsync(cancellationToken))
         {
-            if (!await reader.ReadAsync(ct))
+            if (!await reader.ReadAsync(cancellationToken))
             {
                 return new(OutcomeStatus.Stale);
             }
@@ -84,7 +84,7 @@ public sealed partial class PostgresAllocator
             receipt = ReadOutcome(reader);
         }
 
-        await this.ObserveWriteAsync(ExecutionTransaction.Outcome, scope.InvocationId, "outcome", ct);
+        await this.ObserveWriteAsync(ExecutionTransaction.Outcome, scope.InvocationId, "outcome", cancellationToken);
         return new(OutcomeStatus.Applied, receipt);
     }
 }

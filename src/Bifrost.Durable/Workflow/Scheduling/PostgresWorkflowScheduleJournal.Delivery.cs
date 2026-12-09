@@ -292,11 +292,11 @@ public sealed partial class PostgresWorkflowScheduleJournal
         };
     }
 
-    private static async Task<bool> IsLeaseLiveAsync(NpgsqlTransaction transaction, ScheduleDeliveryClaim claim, CancellationToken ct)
+    private static async Task<bool> IsLeaseLiveAsync(NpgsqlTransaction transaction, ScheduleDeliveryClaim claim, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("SELECT clock_timestamp() < $1", transaction.Connection, transaction);
         command.Parameters.AddWithValue(claim.ExpiresAt.ToUniversalTime());
-        return await command.ExecuteScalarAsync(ct) is true;
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     private static bool UsesSharedPending(AllocationLimits limits) =>

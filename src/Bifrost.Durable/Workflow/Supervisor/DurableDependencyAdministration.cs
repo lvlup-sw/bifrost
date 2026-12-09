@@ -27,12 +27,12 @@ public static class DurableDependencyAdministration
 
         await using var scope = services.CreateAsyncScope();
         var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
-        await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, async (context, ct) =>
+        await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, async (context, cancellationToken) =>
         {
             await using var mutex = Mutex(context.Transaction, key, wait: true);
-            await mutex.ExecuteNonQueryAsync(ct);
-            var now = await DurableCoordinator.DatabaseNowAsync(context, ct);
-            var current = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, ct)
+            await mutex.ExecuteNonQueryAsync(cancellationToken);
+            var now = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
+            var current = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken)
                 ?? new(key, replacement, replacement.Burst, now);
             if (current.Quota != replacement)
             {
@@ -50,15 +50,15 @@ public static class DurableDependencyAdministration
         }, cancellationToken);
     }
 
-    internal static async Task<bool> TryLockAsync(NpgsqlTransaction transaction, string key, CancellationToken ct)
+    internal static async Task<bool> TryLockAsync(NpgsqlTransaction transaction, string key, CancellationToken cancellationToken)
     {
         await using var mutex = Mutex(transaction, key, wait: false);
-        return await mutex.ExecuteScalarAsync(ct) is true;
+        return await mutex.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     // Probe outside the protected write transaction. Each auto-commit query releases its lock and connection
     // before the delay. BeginOnce must acquire the same key again in the transaction that extends the lease.
-    internal static async Task WaitForRenewalAsync(NpgsqlDataSource source, string key, SupervisedClaim claim, CancellationToken ct)
+    internal static async Task WaitForRenewalAsync(NpgsqlDataSource source, string key, SupervisedClaim claim, CancellationToken cancellationToken)
     {
         int delay = 10;
         while (true)
@@ -76,9 +76,9 @@ public static class DurableDependencyAdministration
             check.Parameters.AddWithValue(claim.Address.InvocationId);
             check.Parameters.AddWithValue(claim.WorkId);
             check.Parameters.AddWithValue(claim.LeaseId);
-            if (await check.ExecuteScalarAsync(ct) is not false) return;
+            if (await check.ExecuteScalarAsync(cancellationToken) is not false) return;
 
-            await Task.Delay(TimeSpan.FromMilliseconds(delay), ct);
+            await Task.Delay(TimeSpan.FromMilliseconds(delay), cancellationToken);
             delay = Math.Min(delay * 2, 100);
         }
     }

@@ -45,7 +45,7 @@ internal static partial class RecoveryPostgresSnapshot
 
     // Older backups have only the integer histories. Include the EF adoption and
     // forward-migration identities in the physical snapshot when they are present.
-    private static async Task<string> ReadMigrationStateAsync(NpgsqlTransaction snapshot, ImmutableArray<string> schemas, CancellationToken ct)
+    private static async Task<string> ReadMigrationStateAsync(NpgsqlTransaction snapshot, ImmutableArray<string> schemas, CancellationToken cancellationToken)
     {
         var entries = ImmutableArray.CreateBuilder<string>();
         var seenSchemas = new HashSet<string>(StringComparer.Ordinal);
@@ -62,8 +62,8 @@ internal static partial class RecoveryPostgresSnapshot
                  ORDER BY n.nspname COLLATE "C"
                 """));
 
-            await using var rows = await discovery.ExecuteReaderAsync(ct);
-            while (await rows.ReadAsync(ct))
+            await using var rows = await discovery.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
             {
                 string text = rows.GetString(0);
                 entries.Add(text);
@@ -79,9 +79,9 @@ internal static partial class RecoveryPostgresSnapshot
                 throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
             }
 
-            if (await rows.NextResultAsync(ct))
+            if (await rows.NextResultAsync(cancellationToken))
             {
-                while (await rows.ReadAsync(ct))
+                while (await rows.ReadAsync(cancellationToken))
                 {
                     installed.Add(rows.GetString(0));
                 }
@@ -118,16 +118,16 @@ internal static partial class RecoveryPostgresSnapshot
                 details.BatchCommands.Add(exists);
             }
 
-            await using var reader = await details.ExecuteReaderAsync(ct);
+            await using var reader = await details.ExecuteReaderAsync(cancellationToken);
             for (int i = 0; i < installed.Count; i++)
             {
-                if (i > 0 && !await reader.NextResultAsync(ct))
+                if (i > 0 && !await reader.NextResultAsync(cancellationToken))
                 {
                     throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
                 }
 
                 bool any = false;
-                while (await reader.ReadAsync(ct))
+                while (await reader.ReadAsync(cancellationToken))
                 {
                     any = true;
                     entries.Add(reader.GetString(0));
@@ -141,8 +141,8 @@ internal static partial class RecoveryPostgresSnapshot
 
             foreach (string store in legacyStores)
             {
-                if (await reader.NextResultAsync(ct) &&
-                    await reader.ReadAsync(ct) &&
+                if (await reader.NextResultAsync(cancellationToken) &&
+                    await reader.ReadAsync(cancellationToken) &&
                     reader.GetBoolean(0))
                 {
                     presentHistoryStores.Add(store);
@@ -159,15 +159,15 @@ internal static partial class RecoveryPostgresSnapshot
                     $"SELECT jsonb_build_array('ef-migration', '{store}', \"MigrationId\", \"ProductVersion\")::text FROM bifrost_{store}_history.history ORDER BY \"MigrationId\" COLLATE \"C\""));
             }
 
-            await using var items = await historyBatch.ExecuteReaderAsync(ct);
+            await using var items = await historyBatch.ExecuteReaderAsync(cancellationToken);
             for (int i = 0; i < presentHistoryStores.Count; i++)
             {
-                if (i > 0 && !await items.NextResultAsync(ct))
+                if (i > 0 && !await items.NextResultAsync(cancellationToken))
                 {
                     break;
                 }
 
-                while (await items.ReadAsync(ct))
+                while (await items.ReadAsync(cancellationToken))
                 {
                     entries.Add(items.GetString(0));
                 }

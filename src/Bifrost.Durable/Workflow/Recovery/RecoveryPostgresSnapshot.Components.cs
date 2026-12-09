@@ -21,15 +21,15 @@ internal static partial class RecoveryPostgresSnapshot
     private static CachedActivation? lastVerifiedActivation;
 
     private static async Task<ImmutableArray<RecoveryComponentRequirement>> ReadComponentsAsync(NpgsqlTransaction snapshot,
-        RecoverySnapshotWitness witness, CancellationToken ct)
+        RecoverySnapshotWitness witness, CancellationToken cancellationToken)
     {
         var output = new HashSet<RecoveryComponentRequirement>();
         var schema = QuoteIdentifier(witness.Enrollment.DocumentSchema);
         IEnumerable<RecoveryComponentRequirement>? previousBatch = null;
         await using (var command = Command(snapshot, $"SELECT data::text FROM {schema}.mt_doc_workflowrundocument"))
-        await using (var rows = await command.ExecuteReaderAsync(ct))
+        await using (var rows = await command.ExecuteReaderAsync(cancellationToken))
         {
-            while (await rows.ReadAsync(ct))
+            while (await rows.ReadAsync(cancellationToken))
             {
                 using var document = Parse(rows.GetString(0), ActivationInvalid);
                 var batch = ReadActivation(document.RootElement);
@@ -46,7 +46,7 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
-        var migrationState = await ReadMigrationStateAsync(snapshot, witness.Enrollment.InventorySchemas, ct);
+        var migrationState = await ReadMigrationStateAsync(snapshot, witness.Enrollment.InventorySchemas, cancellationToken);
         output.Add(new($"database:{witness.Target.Position.SystemIdentifier}", RecoveryReferenceKind.MigrationManifest,
             "migration-state-v1", Digest(migrationState), migrationState));
         return [.. output.OrderBy(value => value.Scope, StringComparer.Ordinal).ThenBy(value => value.Kind)
@@ -54,13 +54,13 @@ internal static partial class RecoveryPostgresSnapshot
     }
 
     internal static async Task ReadTerminalSchemasAsync(NpgsqlTransaction snapshot, string documentSchema,
-        ImmutableArray<RecoveryComponentRequirement> definitions, ImmutableHashSet<string>.Builder schemas, CancellationToken ct)
+        ImmutableArray<RecoveryComponentRequirement> definitions, ImmutableHashSet<string>.Builder schemas, CancellationToken cancellationToken)
     {
         const string diagnostic = "terminal-receipt-uncovered";
         var schema = Identifier().IsMatch(documentSchema) ? QuoteIdentifier(documentSchema) : throw new RecoveryAssemblyFailure(diagnostic);
         using var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL");
         exists.Parameters.AddWithValue($"{schema}.mt_doc_workflowemissionreceipt");
-        if (await exists.ExecuteScalarAsync(ct) is not true)
+        if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
         {
             if (definitions.Any(d => d.Kind == RecoveryReferenceKind.SchemaReader &&
                 d.Component.EndsWith(":coordinatorReaders:" + Services.TerminalEmission.ReceiptSchema, StringComparison.Ordinal)))
@@ -74,8 +74,8 @@ internal static partial class RecoveryPostgresSnapshot
         var readers = definitions.Where(d => d.Kind == RecoveryReferenceKind.SchemaReader)
             .Select(d => (d.Scope, d.Component, d.Sha256)).ToHashSet();
         using var command = Command(snapshot, $"SELECT id, data::text FROM {schema}.mt_doc_workflowemissionreceipt");
-        await using var rows = await command.ExecuteReaderAsync(ct);
-        while (await rows.ReadAsync(ct))
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+        while (await rows.ReadAsync(cancellationToken))
         {
             WorkflowEmissionReceipt? receipt;
             try
@@ -112,14 +112,14 @@ internal static partial class RecoveryPostgresSnapshot
     private sealed record PinnedResult(DispatchAddress Address, string ActivationId, string ResultSchema);
 
     private static async Task<Dictionary<(string Tenant, Guid WorkId), PinnedResult>> ReadPinnedVisitsAsync(NpgsqlTransaction tx, string schema,
-        ImmutableArray<RecoveryComponentRequirement> definitions, CancellationToken ct)
+        ImmutableArray<RecoveryComponentRequirement> definitions, CancellationToken cancellationToken)
     {
         const string diagnostic = "visit-activation-uncovered";
         var known = definitions.Select(value => (value.Scope, value.Kind, value.Component, value.Sha256)).ToHashSet();
         var results = new Dictionary<(string Tenant, Guid WorkId), PinnedResult>();
         await using var command = Command(tx, $"SELECT data::text FROM {schema}.mt_doc_workflowvisitdocument");
-        await using var rows = await command.ExecuteReaderAsync(ct);
-        while (await rows.ReadAsync(ct))
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+        while (await rows.ReadAsync(cancellationToken))
         {
             using var document = Parse(rows.GetString(0), diagnostic);
             var visit = ReadMember(document.RootElement, "Visit", diagnostic, insensitive: true);

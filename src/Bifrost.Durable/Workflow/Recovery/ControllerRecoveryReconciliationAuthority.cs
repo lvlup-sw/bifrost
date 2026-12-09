@@ -23,6 +23,8 @@ public sealed class ControllerRecoveryReconciliationAuthority : IRecoveryReconci
     /// <inheritdoc/>
     public async ValueTask<RecoveryScopeEvidence> ReadScopeAsync(RecoveryEpoch epoch, RecoveryScope scope, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(epoch);
+
         var fence = await this.gate.ReadScopeFenceAsync(epoch, scope, cancellationToken);
         var request = new ControllerScopeRequest(Contract, epoch.Installation, epoch.Value, scope.Tenant, scope.Scope,
             fence.EvidenceId, fence.RestorePointId, fence.RestoredThrough, fence.FencedAt);

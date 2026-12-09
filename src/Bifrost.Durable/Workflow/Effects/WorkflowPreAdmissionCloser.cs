@@ -12,6 +12,10 @@ public sealed class WorkflowPreAdmissionCloser(PostgresAllocator allocator) : IW
     public async ValueTask<long?> CloseAsync(WorkflowTransactionContext context, DispatchAddress address,
         WorkflowPreAdmissionClosure closure, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentNullException.ThrowIfNull(closure);
+
         var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
         if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId is not null ||
             visit.Visit.Phase != DispatchPhase.AwaitingReview || visit.Visit.LastOutcomeRevision != 0 ||

@@ -47,8 +47,10 @@ public sealed partial class QuartzWakeTests
             await setup.ExecuteNonQueryAsync(ct);
         }
 
-        var bootstrap = CreateHost(journal, new QuartzWakeOptions(schema, controlConnection)
+        var bootstrap = CreateHost(journal, new QuartzWakeOptions
         {
+            Service = schema,
+            ConnectionString = controlConnection,
             TablePrefix = prefix,
             ProvisionQuartzSchema = true,
         });
@@ -128,13 +130,15 @@ public sealed partial class QuartzWakeTests
         await using var skippedFenceOwner = (IAsyncDisposable)skippedFence;
         await Assert.ThrowsAsync<RecoveryGateException>(() => skippedFence.StartAsync(ct));
 
-        QuartzWakeOptions Options(string login) => new(schema, new NpgsqlConnectionStringBuilder(controlConnection)
+        QuartzWakeOptions Options(string login) => new()
         {
-            Username = login,
-            Password = login == oldLogin ? oldPassword : newPassword,
-            Pooling = false,
-        }.ConnectionString)
-        {
+            Service = schema,
+            ConnectionString = new NpgsqlConnectionStringBuilder(controlConnection)
+            {
+                Username = login,
+                Password = login == oldLogin ? oldPassword : newPassword,
+                Pooling = false,
+            }.ConnectionString,
             TablePrefix = prefix,
             UseRecoveryFence = true,
             CalendarClock = new ExecutionHarness(due).Clock,

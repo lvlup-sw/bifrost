@@ -25,14 +25,14 @@ internal static class LegacyStoreData
         ORDER BY c.conname COLLATE "C"
         """;
 
-    internal static async Task VerifyAsync(NpgsqlTransaction tx, StoreDefinition store, int versionCount, CancellationToken ct)
+    internal static async Task VerifyAsync(NpgsqlTransaction tx, StoreDefinition store, int versionCount, CancellationToken cancellationToken)
     {
         var checks = new List<(string Name, string Sql)>();
         await using (var query = new NpgsqlCommand(ForeignKeyChecks, tx.Connection, tx))
         {
             query.Parameters.AddWithValue(store.Schema);
-            await using var rows = await query.ExecuteReaderAsync(ct);
-            while (await rows.ReadAsync(ct))
+            await using var rows = await query.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
             {
                 checks.Add((rows.GetString(0), rows.GetString(1)));
             }
@@ -48,7 +48,7 @@ internal static class LegacyStoreData
         foreach (var (name, sql) in checks)
         {
             await using var query = new NpgsqlCommand(sql, tx.Connection, tx);
-            if (await query.ExecuteScalarAsync(ct) is true)
+            if (await query.ExecuteScalarAsync(cancellationToken) is true)
             {
                 throw new InvalidOperationException($"Legacy {store.Name} data violates {name}.");
             }

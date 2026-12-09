@@ -33,7 +33,7 @@ public sealed partial class PostgresAllocator
     }
 
     internal static async Task<bool> ReleaseForExternalRecheckAsync(
-        NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, DateTimeOffset recheckAt, CancellationToken ct)
+        NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, DateTimeOffset recheckAt, CancellationToken cancellationToken)
     {
         await using var command = Command(transaction, """
             UPDATE bifrost_allocation.intent
@@ -41,7 +41,7 @@ public sealed partial class PostgresAllocator
             WHERE tenant = $1 AND work_id = $2 AND lease_id = $3 AND lease_expires_at > clock_timestamp()
                 AND outcome_kind IS NULL
             """, tenant, workId, leaseId, recheckAt.ToUniversalTime());
-        return await command.ExecuteNonQueryAsync(ct) == 1;
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
     internal static async Task<DateTimeOffset?> RenewSupervisedLeaseAsync(

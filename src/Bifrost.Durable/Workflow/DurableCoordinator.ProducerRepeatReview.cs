@@ -48,7 +48,7 @@ public static class DurableProducerRepeatRegistration
 public sealed partial class DurableCoordinator
 {
     internal Task<ProducerRepeatApproval?> ApproveProducerRepeatAsync(RemoteJobPrincipal principal, ProducerRepeatDecision review,
-        IProducerRepeatReviewAccess access, CancellationToken ct)
+        IProducerRepeatReviewAccess access, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(review);
@@ -83,7 +83,7 @@ public sealed partial class DurableCoordinator
                 context.Documents.Store(parent with { RepeatApproval = approval,
                     Visit = parent.Visit with { Phase = DispatchPhase.Completed, LastOutcomeRevision = receipt.Revision } });
                 return approval;
-            }, ct);
+            }, cancellationToken);
     }
 
     private static bool Bounded(string value, int limit) =>

@@ -63,9 +63,9 @@ public sealed class RecoveryInventoryAssembly(NpgsqlDataSource protectedWorkload
         left.DocumentSchema == right.DocumentSchema && left.InventorySchemas.ToHashSet(StringComparer.Ordinal).SetEquals(right.InventorySchemas)
         && left.ApplicationReferenceDomains.ToHashSet(StringComparer.Ordinal).SetEquals(right.ApplicationReferenceDomains);
 
-    private async Task<RecoverySnapshotWitness> WitnessAsync(RecoveryAssemblyTarget target, RecoverySnapshotRole role, CancellationToken ct)
+    private async Task<RecoverySnapshotWitness> WitnessAsync(RecoveryAssemblyTarget target, RecoverySnapshotRole role, CancellationToken cancellationToken)
     {
-        var witness = await this.authority.VerifySnapshotAsync(target, role, ct);
+        var witness = await this.authority.VerifySnapshotAsync(target, role, cancellationToken);
         if (witness is null || witness.Target != target || witness.Role != role || string.IsNullOrWhiteSpace(witness.Instance)
             || string.IsNullOrWhiteSpace(witness.EvidenceId) || witness.RetainUntil <= target.RecordedAt || witness.ArchivedThrough is null
             || !witness.ArchivedThrough.IsAtLeast(target.Position) || witness.Enrollment is null
@@ -79,13 +79,13 @@ public sealed class RecoveryInventoryAssembly(NpgsqlDataSource protectedWorkload
     }
 
     private async Task<ImmutableArray<RecoveryRetainedReference>> ReadReferencesAsync(NpgsqlDataSource database, RecoverySnapshotWitness witness,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
-        var snapshot = await RecoveryPostgresSnapshot.ReadAsync(database, witness, this.authority, ct);
+        var snapshot = await RecoveryPostgresSnapshot.ReadAsync(database, witness, this.authority, cancellationToken);
         var retained = ImmutableArray.CreateBuilder<RecoveryRetainedReference>();
         foreach (var requirement in snapshot.Components)
         {
-            var artifact = await this.authority.ResolveComponentAsync(requirement, ct);
+            var artifact = await this.authority.ResolveComponentAsync(requirement, cancellationToken);
             if (artifact?.Reference is not { } reference || reference.Scope != requirement.Scope || reference.Kind != requirement.Kind
                 || reference.Sha256 != requirement.Sha256)
             {
@@ -97,7 +97,7 @@ public sealed class RecoveryInventoryAssembly(NpgsqlDataSource protectedWorkload
 
         foreach (var registration in snapshot.ArtifactRegistrations)
         {
-            if (!await this.catalog.MatchesSnapshotRegistrationAsync(witness.Target.Position, registration, ct))
+            if (!await this.catalog.MatchesSnapshotRegistrationAsync(witness.Target.Position, registration, cancellationToken))
             {
                 throw new RecoveryAssemblyFailure("artifact-registration-unverified", registration.Reference.Scope, RecoveryReferenceKind.Object);
             }

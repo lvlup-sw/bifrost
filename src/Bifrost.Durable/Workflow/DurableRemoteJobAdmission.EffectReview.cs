@@ -51,7 +51,7 @@ internal sealed class DurableEffectReview(DurableRemoteJobAdmission admissions, 
 internal sealed partial class DurableRemoteJobAdmission
 {
     internal async ValueTask<EffectReviewResult> DecideEffectAsync(WorkflowEffectJournal journal, IWorkflowEffectReviewAccess access,
-        RemoteJobPrincipal principal, EffectReviewTarget target, EffectReviewCommandV1 command, CancellationToken ct)
+        RemoteJobPrincipal principal, EffectReviewTarget target, EffectReviewCommandV1 command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
         if (!EffectReviewCommand.IsValid(command))
@@ -60,7 +60,7 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         if (!this.CanAddressReview(principal, target) ||
-            await this.ResolveWorkAsync(principal, target.Job, target.WorkId, ct) is not { } initial)
+            await this.ResolveWorkAsync(principal, target.Job, target.WorkId, cancellationToken) is not { } initial)
         {
             return new(EffectReviewStatus.NotFound);
         }
@@ -84,7 +84,7 @@ internal sealed partial class DurableRemoteJobAdmission
         };
 
         bool authorized = false;
-        var receipt = await journal.DecideCoreAsync(initial.Visit.Intent.Address, target.CaseId, decision, completion, null, ct,
+        var receipt = await journal.DecideCoreAsync(initial.Visit.Intent.Address, target.CaseId, decision, completion, null, cancellationToken,
             async (context, effect, token) =>
             {
                 var visit = await this.ReadLineageVisitAsync(context.Transaction, context.Documents, principal, target.Job,
@@ -100,30 +100,30 @@ internal sealed partial class DurableRemoteJobAdmission
     }
 
     internal async ValueTask<EffectReviewAuditV1?> ReadEffectAuditAsync(IWorkflowEffectReviewAccess access,
-        RemoteJobPrincipal principal, EffectReviewTarget target, CancellationToken ct)
+        RemoteJobPrincipal principal, EffectReviewTarget target, CancellationToken cancellationToken)
     {
         if (!this.CanAddressReview(principal, target))
         {
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(ct);
-        await using var tx = await BeginLegacyWorkReadAsync(connection, ct);
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var tx = await BeginLegacyWorkReadAsync(connection, cancellationToken);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));
-        var visit = await this.ReadLineageVisitAsync(tx, session, principal, target.Job, target.WorkId, ct);
+        var visit = await this.ReadLineageVisitAsync(tx, session, principal, target.Job, target.WorkId, cancellationToken);
         if (visit is null)
         {
             return null;
         }
 
         var intent = visit.Document.Visit.Intent;
-        var effect = await WorkflowEffectJournal.ReadAdmittedCaseAsync(tx, intent.Address, target.CaseId, target.WorkId, ct);
-        if (effect is null || !await access.AllowsAuditAsync(tx, principal, intent, effect, target.DecisionId, ct))
+        var effect = await WorkflowEffectJournal.ReadAdmittedCaseAsync(tx, intent.Address, target.CaseId, target.WorkId, cancellationToken);
+        if (effect is null || !await access.AllowsAuditAsync(tx, principal, intent, effect, target.DecisionId, cancellationToken))
         {
             return null;
         }
 
-        var audit = await WorkflowEffectJournal.ReadDecisionAuditAsync(connection, tx, intent.Address, target.CaseId, target.DecisionId, ct);
+        var audit = await WorkflowEffectJournal.ReadDecisionAuditAsync(connection, tx, intent.Address, target.CaseId, target.DecisionId, cancellationToken);
         if (audit?.Receipt.CaseRevision is not { } revision)
         {
             return null;

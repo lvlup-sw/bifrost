@@ -32,7 +32,7 @@ opts.UseBifrostDurableWorkflow(
     documentSchema,
     messageSchema,
     queueSchema,
-    new DurableWorkflowOptions { EnableRemotePoolNotify = true },
+    workflow => workflow.EnableRemotePoolNotify = true,
     roles);
 opts.Services.AddBifrostDurableRedisWake(options =>
 {

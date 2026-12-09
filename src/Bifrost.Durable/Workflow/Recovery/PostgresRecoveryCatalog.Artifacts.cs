@@ -95,15 +95,15 @@ public sealed partial class PostgresRecoveryCatalog
     }
 
     internal async Task<bool> MatchesSnapshotRegistrationAsync(RecoveryPosition workload, RecoveryArtifactRegistration expected,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (expected.Id != ArtifactRegistrationId(workload, expected.Reference))
         {
             return false;
         }
 
-        await using var connection = await this.catalog.OpenConnectionAsync(ct);
-        if (await ReadCatalogSystemAsync(connection, ct) == workload.SystemIdentifier)
+        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
+        if (await ReadCatalogSystemAsync(connection, cancellationToken) == workload.SystemIdentifier)
         {
             return false;
         }
@@ -113,13 +113,13 @@ public sealed partial class PostgresRecoveryCatalog
             WHERE id = $1 AND retain_until > clock_timestamp()
             """, connection);
         command.Parameters.AddWithValue(expected.Id);
-        await using var row = await command.ExecuteReaderAsync(ct);
-        if (!await row.ReadAsync(ct))
+        await using var row = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await row.ReadAsync(cancellationToken))
         {
             return false;
         }
 
-        var storedPayload = await row.GetFieldValueAsync<byte[]>(0, ct);
+        var storedPayload = await row.GetFieldValueAsync<byte[]>(0, cancellationToken);
         var decodedPayload = this.TryDecodeCatalogBlob(storedPayload);
         return decodedPayload is not null && decodedPayload.AsSpan().SequenceEqual(
                 JsonSerializer.SerializeToUtf8Bytes(
@@ -128,9 +128,9 @@ public sealed partial class PostgresRecoveryCatalog
     }
 
     internal async Task<bool> VerifySavedArtifactAsync(RecoveryPosition workload, RecoveryArtifactRegistration registration,
-        bool recentlyVerified, CancellationToken ct)
+        bool recentlyVerified, CancellationToken cancellationToken)
     {
-        if (!await this.MatchesSnapshotRegistrationAsync(workload, registration, ct))
+        if (!await this.MatchesSnapshotRegistrationAsync(workload, registration, cancellationToken))
         {
             return false;
         }
@@ -140,9 +140,9 @@ public sealed partial class PostgresRecoveryCatalog
             return true;
         }
 
-        var verified = await this.verifier.VerifyReferenceAsync(registration.Reference, registration.RetainUntil, ct);
+        var verified = await this.verifier.VerifyReferenceAsync(registration.Reference, registration.RetainUntil, cancellationToken);
         return verified.Failure is null
-            && await this.MatchesSnapshotRegistrationAsync(workload, registration, ct);
+            && await this.MatchesSnapshotRegistrationAsync(workload, registration, cancellationToken);
     }
 
     private static string ArtifactRegistrationId(RecoveryPosition workload, RecoveryReference reference)

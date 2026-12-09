@@ -33,8 +33,11 @@ public sealed class TerminalRoutes(PostgresQueue destination)
 public abstract class TerminalRoute
 {
     /// <summary>Declares one message contract for the terminal queue.</summary>
-    public static TerminalRoute For<T>(MessageContract<T> contract) where T : class, IWorkflowTerminalMessage =>
-        new TypedRoute<T>(contract);
+    public static TerminalRoute For<T>(MessageContract<T> contract) where T : class, IWorkflowTerminalMessage
+    {
+        ArgumentNullException.ThrowIfNull(contract);
+        return new TypedRoute<T>(contract);
+    }
 
     internal abstract void Apply(WolverineOptions options, PostgresQueue destination, JsonSerializerOptions json, Func<string, string> digest);
 

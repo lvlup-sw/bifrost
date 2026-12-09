@@ -183,6 +183,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
     public LocalAdmission<TResult> TryDispatch<TRequest, TResult>(TypedJob<TRequest, TResult> job,
         LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(request);
+
         return this.Dispatch(job, request, null, cancellationToken);
     }
 
@@ -222,6 +225,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
     public LocalAdmission<TResult> TryDispatchRetained<TRequest, TResult>(TypedJob<TRequest, TResult> job,
         LocalDispatchRequest<TRequest> request, JsonTypeInfo<TRequest> metadata, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(metadata);
         ArgumentNullException.ThrowIfNull(request);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(request.Input, metadata);
@@ -440,16 +444,22 @@ public sealed class LocalDispatcher : IAsyncDisposable
     public LocalWorkSnapshot? FindWork(string pool, string tenant, Guid workId) => this.RequirePool(pool).FindWork(tenant, workId);
 
     /// <summary>Stops an exact queued work revision for a trusted operator, or replays its retained decision.</summary>
-    public LocalWorkSnapshot? StopQueuedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision) =>
-        this.RequirePool(pool).StopQueuedWork(tenant, workId, decision);
+    public LocalWorkSnapshot? StopQueuedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        return this.RequirePool(pool).StopQueuedWork(tenant, workId, decision);
+    }
 
     /// <summary>Reissues a frozen command only when the original was cancelled before execution. Exact replay returns the same child.</summary>
     public LocalWorkReplacement? RerunStoppedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision) =>
         this.TryRerunStoppedWork(pool, tenant, workId, decision).Replacement;
 
     /// <summary>Replays a retained unstarted command, reporting full, expired, conflict or ineligible distinctly.</summary>
-    public LocalWorkRerunResult TryRerunStoppedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision) =>
-        this.RequirePool(pool).RerunStoppedWork(tenant, workId, decision);
+    public LocalWorkRerunResult TryRerunStoppedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        return this.RequirePool(pool).RerunStoppedWork(tenant, workId, decision);
+    }
 
     /// <summary>Pages through retained local work in an authorized tenant and pool.</summary>
     public LocalWorkPage SearchWork(string pool, string tenant, LocalWorkQuery query, int limit = 50, LocalWorkCursor? cursor = null) =>

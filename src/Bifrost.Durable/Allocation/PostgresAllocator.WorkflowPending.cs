@@ -613,8 +613,12 @@ public sealed partial class PostgresAllocator
     /// <returns>Whether the intent and pending reservation were recorded, duplicated, conflicted, superseded or overloaded.</returns>
     public Task<IntentStatus> RecordWorkflowIntentAsync(
         NpgsqlTransaction transaction, AllocationRequest request, WorkflowPendingLimits pending, int priority,
-        AllocationLimits limits, CancellationToken cancellationToken = default) =>
-        this.RecordWorkflowIntentCoreAsync(transaction, request, pending, priority, limits, cancellationToken, adoptExisting: false);
+        AllocationLimits limits, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(request);
+        return this.RecordWorkflowIntentCoreAsync(transaction, request, pending, priority, limits, cancellationToken, adoptExisting: false);
+    }
 
     internal Task<IntentStatus> RecordWorkflowIntentAsync(
         NpgsqlTransaction transaction, AllocationRequest request, WorkflowPendingLimits pending, int priority,

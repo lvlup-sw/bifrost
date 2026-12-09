@@ -36,8 +36,13 @@ internal sealed partial class ParityScenario
         PrintTopology(routes.GetRelaxedTopology(route.Pool));
         var builder = CreateHost();
         builder.Services.AddSingleton(journal);
-        builder.Services.AddBifrostPostgresScheduleDelivery(new(ServiceId) { PollInterval = TimeSpan.FromMilliseconds(50) },
-            [new(graph.Dispatcher, graph.Digest, [ScheduleProjection.Create(Projection, job.Input, ParityJson.Default.String, Project)], [route])]);
+        builder.Services.AddBifrostPostgresScheduleDelivery(
+            [new(graph.Dispatcher, graph.Digest, [ScheduleProjection.Create(Projection, job.Input, ParityJson.Default.String, Project)], [route])],
+            options =>
+            {
+                options.Service = ServiceId;
+                options.PollInterval = TimeSpan.FromMilliseconds(50);
+            });
         using var host = builder.Build();
         await host.StartAsync(ct);
         try

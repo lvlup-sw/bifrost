@@ -45,7 +45,7 @@ public sealed class DurableDispatcher(
         var result = await DurableTracing.TraceAdmissionAsync(address, async () =>
         {
             var staged = await transactions.ExecuteInCallerTransactionAsync(ExecutionTransaction.Admit, address.InvocationId, transaction,
-                (context, ct) => this.AdmitCoreAsync(context, message, null, ct), cancellationToken);
+                (context, cancellationToken) => this.AdmitCoreAsync(context, message, null, cancellationToken), cancellationToken);
             commit = staged.Commit;
             return staged.Result;
         });
@@ -73,7 +73,7 @@ public sealed class DurableDispatcher(
         ArgumentNullException.ThrowIfNull(address);
         return DurableTracing.TraceAdmissionAsync(address, () => DurableExecutionTelemetry.ObserveAdmissionAsync(() => transactions.ExecuteScopedAsync(
             ExecutionTransaction.Admit, address.InvocationId, incoming, new RecoveryScope(address.Tenant, address.Scope),
-            (context, ct) => this.AdmitCoreAsync(context, message, pausedRetry, ct, grantNext: grantNext), cancellationToken)));
+            (context, cancellationToken) => this.AdmitCoreAsync(context, message, pausedRetry, cancellationToken, grantNext: grantNext), cancellationToken)));
     }
 
     // A pending scheduled visit may only be admitted together with settlement of its live occurrence claim.
@@ -183,21 +183,21 @@ public sealed class DurableDispatcher(
             try
             {
                 var claim = await transactions.ExecuteScopedAsync<SupervisedClaim?>(ExecutionTransaction.Admit, source.InvocationId, null,
-                    new(source.Tenant, source.Scope), async (context, ct) =>
+                    new(source.Tenant, source.Scope), async (context, cancellationToken) =>
                     {
-                        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(source.InvocationId, ct);
+                        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(source.InvocationId, cancellationToken);
                         if (document?.Visit.Intent.Address != source || document.Route.Pool != pool)
                         {
                             return null;
                         }
 
-                        var next = await this.GrantNextAsync(context, document, ct, visit => CanDispatch(roles, visit), settleSource: true);
+                        var next = await this.GrantNextAsync(context, document, cancellationToken, visit => CanDispatch(roles, visit), settleSource: true);
                         if (next.Address is not { } address || next.Result.Receipt is not { } receipt)
                         {
                             return null;
                         }
 
-                        var lease = await allocator.ClaimAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, ct);
+                        var lease = await allocator.ClaimAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, cancellationToken);
                         return lease is null ? null : new(address, receipt.WorkId, lease.LeaseId);
                     }, cancellationToken);
                 if (claim is not null)
@@ -229,15 +229,15 @@ public sealed class DurableDispatcher(
         try
         {
             return await transactions.ExecuteScopedAsync<IReadOnlyList<SupervisedClaim>>(ExecutionTransaction.Admit, Guid.NewGuid(), null, null,
-                async (context, ct) =>
+                async (context, cancellationToken) =>
                 {
-                    var grants = await allocator.GrantBatchAsync(context.Transaction, pool, wanted, limits, duration, ct);
+                    var grants = await allocator.GrantBatchAsync(context.Transaction, pool, wanted, limits, duration, cancellationToken);
                     if (grants.Count == 0)
                     {
                         return [];
                     }
 
-                    var visits = await context.Documents.LoadManyAsync<WorkflowVisitDocument>(ct, grants.Select(grant => grant.InvocationId));
+                    var visits = await context.Documents.LoadManyAsync<WorkflowVisitDocument>(cancellationToken, grants.Select(grant => grant.InvocationId));
                     var byId = new Dictionary<Guid, WorkflowVisitDocument>(visits.Count);
                     foreach (var visit in visits)
                     {
@@ -263,7 +263,7 @@ public sealed class DurableDispatcher(
                         claims.Add(new(visit.Visit.Intent.Address, grant.WorkId, lease.LeaseId));
                     }
 
-                    await context.ObserveWriteAsync("workflow-batch-link", ct);
+                    await context.ObserveWriteAsync("workflow-batch-link", cancellationToken);
                     return claims;
                 }, cancellationToken);
         }
@@ -336,10 +336,10 @@ public sealed class DurableDispatcher(
 
         return next;
 
-        async ValueTask<WorkflowGrantAuthorization?> AuthorizeAsync(DispatchAddress selected, PendingIntentFacts facts, CancellationToken ct)
+        async ValueTask<WorkflowGrantAuthorization?> AuthorizeAsync(DispatchAddress selected, PendingIntentFacts facts, CancellationToken cancellationToken)
         {
             owner = selected == address ? source :
-                await context.Documents.LoadAsync<WorkflowVisitDocument>(selected.InvocationId, ct);
+                await context.Documents.LoadAsync<WorkflowVisitDocument>(selected.InvocationId, cancellationToken);
             if (owner is null || owner.Visit.Intent.Address != selected || !IsReserved(owner) ||
                 owner.Route.Pool != source.Route.Pool || ((selected != address || settleSource) && owner.WakeAt.HasValue && !owner.CapacityRetry) ||
                 (accepts is not null && !accepts(owner)))
@@ -357,7 +357,7 @@ public sealed class DurableDispatcher(
             {
                 try
                 {
-                    ownerPermit = await context.EnlistChildScopeAsync(new(selected.Tenant, selected.Scope), selected.InvocationId, ct, RecoveryMutation.Claim);
+                    ownerPermit = await context.EnlistChildScopeAsync(new(selected.Tenant, selected.Scope), selected.InvocationId, cancellationToken, RecoveryMutation.Claim);
                 }
                 catch (RecoveryGateException exception) when (exception.ScopeQuarantined)
                 {

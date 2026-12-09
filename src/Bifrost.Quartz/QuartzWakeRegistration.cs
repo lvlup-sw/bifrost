@@ -17,56 +17,54 @@ using Bifrost.Services.Scheduling;
 namespace Bifrost.Quartz;
 
 /// <summary>Configuration for the bounded, persistent Quartz wake job.</summary>
-/// <param name="service">The compiled schedule service key.</param>
-/// <param name="connectionString">The Quartz PostgreSQL connection.</param>
-public sealed class QuartzWakeOptions(string service, string connectionString)
+public sealed class QuartzWakeOptions
 {
-    /// <summary>Gets the service whose journal receives wakes.</summary>
-    public string Service { get; } = service;
+    /// <summary>Gets or sets the compiled schedule service key whose journal receives wakes. Required.</summary>
+    public string Service { get; set; } = string.Empty;
 
-    /// <summary>Gets the PostgreSQL connection used by Quartz.</summary>
+    /// <summary>Gets or sets the PostgreSQL connection used by Quartz. Required.</summary>
     /// <remarks>
     /// With <see cref="ConfigureDataSource"/>, leave out the credential the callback supplies. With
     /// <see cref="DataSourceFactory"/>, the factory's data source supplies every connection.
     /// </remarks>
-    public string ConnectionString { get; } = connectionString;
+    public string ConnectionString { get; set; } = string.Empty;
 
-    /// <summary>Gets a callback that configures the data source Bifrost builds from <see cref="ConnectionString"/>.</summary>
+    /// <summary>Gets or sets a callback that configures the data source Bifrost builds from <see cref="ConnectionString"/>.</summary>
     /// <remarks>
     /// This follows Npgsql's <c>AddNpgsqlDataSource(connectionString, dataSourceBuilderAction)</c>. Use it when the connection
     /// string cannot hold the credential, such as a Microsoft Entra or managed-identity token refreshed with
     /// <c>UsePeriodicPasswordProvider</c>. Quartz and the recovery fence then open every connection from that data source,
     /// and the host disposes it. Set at most one of this and <see cref="DataSourceFactory"/>.
     /// </remarks>
-    public Action<IServiceProvider, NpgsqlDataSourceBuilder>? ConfigureDataSource { get; init; }
+    public Action<IServiceProvider, NpgsqlDataSourceBuilder>? ConfigureDataSource { get; set; }
 
-    /// <summary>Gets a factory that returns a data source built elsewhere, such as one registered by Aspire.</summary>
+    /// <summary>Gets or sets a factory that returns a data source built elsewhere, such as one registered by Aspire.</summary>
     /// <remarks>
     /// The factory runs once, when the scheduler first needs a connection. Bifrost does not dispose its result.
     /// Set at most one of this and <see cref="ConfigureDataSource"/>.
     /// </remarks>
-    public Func<IServiceProvider, NpgsqlDataSource>? DataSourceFactory { get; init; }
+    public Func<IServiceProvider, NpgsqlDataSource>? DataSourceFactory { get; set; }
 
-    /// <summary>Gets the real-time wake interval.</summary>
-    public TimeSpan WakeInterval { get; init; } = TimeSpan.FromSeconds(1);
+    /// <summary>Gets or sets the real-time wake interval.</summary>
+    public TimeSpan WakeInterval { get; set; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>Gets the scheduler idle wait period.</summary>
-    public TimeSpan IdleWaitTime { get; init; } = TimeSpan.FromSeconds(5);
+    /// <summary>Gets or sets the scheduler idle wait period.</summary>
+    public TimeSpan IdleWaitTime { get; set; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>Gets the maximum schedule count per bounded wake.</summary>
-    public int WakeLimit { get; init; } = 100;
+    /// <summary>Gets or sets the maximum schedule count per bounded wake.</summary>
+    public int WakeLimit { get; set; } = 100;
 
-    /// <summary>Gets the Quartz SQL table prefix.</summary>
-    public string TablePrefix { get; init; } = "qrtz_";
+    /// <summary>Gets or sets the Quartz SQL table prefix.</summary>
+    public string TablePrefix { get; set; } = "qrtz_";
 
-    /// <summary>Gets the explicit calendar clock. Quartz itself always wakes in real time.</summary>
-    public TimeProvider? CalendarClock { get; init; }
+    /// <summary>Gets or sets the explicit calendar clock. Quartz itself always wakes in real time.</summary>
+    public TimeProvider? CalendarClock { get; set; }
 
-    /// <summary>Gets whether Quartz can provision missing tables.</summary>
-    public bool ProvisionQuartzSchema { get; init; }
+    /// <summary>Gets or sets whether Quartz can provision missing tables.</summary>
+    public bool ProvisionQuartzSchema { get; set; }
 
-    /// <summary>Gets whether the persistent store is enrolled in the PostgreSQL recovery epoch fence.</summary>
-    public bool UseRecoveryFence { get; init; }
+    /// <summary>Gets or sets whether the persistent store is enrolled in the PostgreSQL recovery epoch fence.</summary>
+    public bool UseRecoveryFence { get; set; }
 
     internal bool UsesDataSource => this.ConfigureDataSource is not null || this.DataSourceFactory is not null;
 
@@ -78,10 +76,15 @@ public sealed class QuartzWakeOptions(string service, string connectionString)
 public static class QuartzWakeRegistration
 {
     /// <summary>Registers one clustered polling job for a previously configured schedule journal.</summary>
-    public static IServiceCollection AddBifrostQuartzWake(this IServiceCollection services, QuartzWakeOptions options)
+    /// <param name="services">The host's service collection.</param>
+    /// <param name="configure">Sets the wake options. The options are validated when this method runs.</param>
+    /// <returns>The same <paramref name="services"/>, for chaining.</returns>
+    public static IServiceCollection AddBifrostQuartzWake(this IServiceCollection services, Action<QuartzWakeOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(services);
-        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(configure);
+        var options = new QuartzWakeOptions();
+        configure(options);
         _ = new OperationKey(options.Service);
         ArgumentException.ThrowIfNullOrWhiteSpace(options.ConnectionString);
         ArgumentOutOfRangeException.ThrowIfLessThan(options.WakeInterval, TimeSpan.FromMilliseconds(10));
@@ -89,12 +92,12 @@ public static class QuartzWakeRegistration
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.WakeLimit);
         if (options.ConfigureDataSource is not null && options.DataSourceFactory is not null)
         {
-            throw new ArgumentException("Set either ConfigureDataSource or DataSourceFactory, not both.", nameof(options));
+            throw new ArgumentException("Set either ConfigureDataSource or DataSourceFactory, not both.", nameof(configure));
         }
 
         if (!ValidPrefix(options.TablePrefix))
         {
-            throw new ArgumentException("Use qrtz_ or a lowercase PostgreSQL schema followed by .qrtz_.", nameof(options));
+            throw new ArgumentException("Use qrtz_ or a lowercase PostgreSQL schema followed by .qrtz_.", nameof(configure));
         }
 
         if (options.UseRecoveryFence)
@@ -102,7 +105,7 @@ public static class QuartzWakeRegistration
             _ = PostgresQuartzRecoveryFence.RequireSchema(options.TablePrefix);
             if (options.ProvisionQuartzSchema)
             {
-                throw new ArgumentException("An operator must provision the recovery-protected Quartz schema before startup.", nameof(options));
+                throw new ArgumentException("An operator must provision the recovery-protected Quartz schema before startup.", nameof(configure));
             }
         }
 

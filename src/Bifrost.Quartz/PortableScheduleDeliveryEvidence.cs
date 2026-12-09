@@ -48,6 +48,9 @@ public sealed record PortableScheduleInboxEvidence(Guid WorkId, DateTimeOffset? 
 /// <summary>The definitive outcomes stored in the original portable admission rejection ledger.</summary>
 public enum PortableScheduleRejectionOutcome
 {
+    /// <summary>No rejection. The default value; never stored.</summary>
+    None = 0,
+
     /// <summary>The destination reached its admission limit under fail-on-full policy.</summary>
     Full = 4,
 

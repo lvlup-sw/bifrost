@@ -169,9 +169,12 @@ internal static class NamedDependencies
                 {
                     options.Services.AddSingleton<ITransactionObserver>(schedule.Fault);
                     options.Services.AddBifrostPostgresSchedules();
-                    options.Services.AddBifrostPostgresScheduleDelivery(new(compiled.Dispatcher.Header.ServiceKey)
-                        { PollInterval = schedule.Deliver ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromHours(1), RetryDelay = TimeSpan.FromMilliseconds(80) },
-                        [schedule.Bindings]);
+                    options.Services.AddBifrostPostgresScheduleDelivery([schedule.Bindings], delivery =>
+                    {
+                        delivery.Service = compiled.Dispatcher.Header.ServiceKey;
+                        delivery.PollInterval = schedule.Deliver ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromHours(1);
+                        delivery.RetryDelay = TimeSpan.FromMilliseconds(80);
+                    });
                 }
                 if (effects is not null) options.Services.AddSingleton(effects);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
@@ -182,7 +185,7 @@ internal static class NamedDependencies
                 options.Services.AddSingleton<IWorkerEffectReconciler>(provider);
                 if (scalingPoller.HasValue)
                 {
-                    options.Services.AddDurableWorkerScaling(partition, 1, new WorkerScalingOptions(0, 8, 4, 8,
+                    options.Services.AddDurableWorkerScaling(partition, 1, new WorkerScalingPolicy(0, 8, 4, 8,
                         TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
                 }
                 if (scalingPoller == false) options.UseBifrostWorkflowSupervisor();

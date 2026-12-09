@@ -28,6 +28,9 @@ using Bifrost.Services;
 
 using Cronos;
 
+// Also compiled into the netstandard2.0 generators, where ArgumentNullException.ThrowIfNull does not exist.
+#pragma warning disable CA1510
+
 #if BIFROST_ANALYZER
 namespace Bifrost.Generators.ServiceModel.Scheduling;
 #else
@@ -448,6 +451,11 @@ public static class ScheduleOccurrenceCalculator
     /// <summary>Builds a manual occurrence from the installed deployment settings.</summary>
     public static WorkflowOccurrence ManualOccurrence(WorkflowScheduleState state, string requestId, DateTimeOffset now)
     {
+        if (state is null)
+        {
+            throw new ArgumentNullException(nameof(state));
+        }
+
         now = CanonicalUtc(now);
         return Occurrence(state.Schedule, now, now, ManualOccurrenceId(state.Schedule.Scope, requestId)) with
         {
