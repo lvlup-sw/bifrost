@@ -21,7 +21,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
     // A scheduled workflow start is staged in the same PostgreSQL transaction that settles the occurrence,
     // so a committed Delivered row always names a committed run and a redelivery replays the same start.
     // The schedule is the grant: the host's start policy is not consulted, and the run starts under the
-    // schedule's own principal with no start facts.
+    // schedule's own principal with no start facts. A run with no first invocation still has a stable identity: the
+    // start's delivery record.
     internal async Task StartScheduledWorkflowAsync(ScheduleDeliveryClaim claim, PostgresScheduleBindings.Binding binding,
         DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken)
     {
@@ -82,7 +83,6 @@ public sealed partial class PostgresWorkflowScheduleJournal
             _ => null,
         };
 
-        // A run with no first invocation still has a stable identity: the start's delivery record.
         Guid? workId = result is WorkflowStartResult.Accepted accepted
             ? accepted.Receipt.FirstInvocation ?? DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, occurrence.Id)
             : null;

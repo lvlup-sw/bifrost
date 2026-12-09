@@ -12,6 +12,7 @@ namespace Bifrost.Generators.Services;
 internal static partial class ServiceDeclarationPipeline
 {
     // Each compiled schedule's local delivery, built from its declared target and Input projection, so a local host needs no hand-written bindings.
+    // The generated class reads each schedule's Target and Input, so a catalog with a private schedule keeps hand-written bindings.
     private static void EmitScheduleBindings(List<(string HintName, string Source)> sources, INamedTypeSymbol catalog, CompiledService service,
         IReadOnlyList<ScheduleTargetEmission> targets)
     {
@@ -19,7 +20,6 @@ internal static partial class ServiceDeclarationPipeline
         if (schedules.IsDefaultOrEmpty || schedules.Any(schedule => targets.All(target => target.Key != schedule.Key)) ||
             targets.Any(target => catalog.GetMembers(target.Property).FirstOrDefault() is not { DeclaredAccessibility: Accessibility.Public or Accessibility.Internal }))
         {
-            // The generated class reads each schedule's Target and Input, so a private schedule keeps hand-written bindings.
             return;
         }
 

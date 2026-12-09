@@ -19,6 +19,7 @@ public sealed partial class WorkflowCoordinatorTests
 {
     // S1: a workflow schedule starts exactly one durable run per occurrence, in the claim's transaction,
     // under the schedule's own principal and without consulting the host's workflow start policy.
+    // A second delivery of the same occurrence replays the committed start instead of opening another run.
     [Test]
     public async Task WorkflowScheduleStartsOneDurableRunPerOccurrence()
     {
@@ -82,7 +83,6 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(run.Scope).IsEqualTo($"schedule-nightly-{trigger.OccurrenceId}");
             await Assert.That(JsonSerializer.Deserialize<int>(visit.Visit.Intent.InputBytes.AsSpan())).IsEqualTo(5);
 
-            // A second delivery of the same occurrence replays the committed start instead of opening another run.
             await using var replayScope = fixture.OpenEffectScope();
             var coordinator = replayScope.ServiceProvider.GetRequiredService<DurableCoordinator>();
             var replay = await coordinator.StartProducerAsync(new RemoteJobPrincipal(tenant, "schedule:nightly"),

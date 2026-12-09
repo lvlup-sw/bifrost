@@ -57,6 +57,10 @@ public sealed class PostgresScheduleBindings
     }
 
     /// <summary>Requires the exact compiled occurrence projection, routes and their typed fairness projections.</summary>
+    /// <remarks>
+    /// For a workflow schedule, the compiler proved the projection output is the workflow's state schema (BF112), and the
+    /// coordinator checks it again when it stages the start.
+    /// </remarks>
     public PostgresScheduleBindings(DispatcherManifest manifest, string graphDigest,
         IEnumerable<ScheduleProjection> projections, IEnumerable<DurableJobRoute> routes, IEnumerable<DurableFairnessBinding> fairness)
     {
@@ -77,8 +81,6 @@ public sealed class PostgresScheduleBindings
         {
             if (schedule.Target == ScheduleTargetKind.Workflow)
             {
-                // The compiler proved the projection output is the workflow's state schema (BF112),
-                // and the coordinator checks it again when it stages the start.
                 if (schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } flowContract ||
                     !byHandler.TryGetValue(flowContract.Id, out var flowProjection) || flowContract.OutputSchema != flowProjection.Output)
                 {
@@ -250,9 +252,9 @@ public static partial class PostgresScheduleRegistration
         private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
         private readonly string[] graphs = [.. bindings.Keys];
 
+        // A workflow schedule starts its runs through this host's coordinator; fail before the first claim without one.
         public override Task StartAsync(CancellationToken cancellationToken)
         {
-            // A workflow schedule starts its runs through this host's coordinator; fail before the first claim without one.
             if (bindings.Values.Any(binding => binding.StartsWorkflows) && !services.IsService(typeof(DurableCoordinator)))
             {
                 throw new InvalidOperationException(

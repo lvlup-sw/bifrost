@@ -192,6 +192,7 @@ public sealed class LocalScheduleBindings
     }
 
     // The generated bindings of the catalog that compiled this service, or null when its assembly registered none.
+    // A factory that throws ArgumentException belongs to another catalog with the same service key, so the search goes on.
     internal static LocalScheduleBindings? CreateGenerated(CompiledService compiled, JsonSerializerOptions? serializers)
     {
         if (compiled.Dispatcher.Schedules.IsDefaultOrEmpty || !Generated.TryGetValue(compiled.Dispatcher.Header.ServiceKey, out var factories))
@@ -208,7 +209,6 @@ public sealed class LocalScheduleBindings
             }
             catch (ArgumentException) when (factories.Length > 1)
             {
-                // Another catalog with the same service key; keep looking for the one that compiled this graph.
                 continue;
             }
 
