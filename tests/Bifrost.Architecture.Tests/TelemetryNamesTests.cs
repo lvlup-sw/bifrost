@@ -1,5 +1,5 @@
 // =============================================================================
-// <copyright file="TelemetryNameTests.cs" company="Levelup Software">
+// <copyright file="TelemetryNamesTests.cs" company="Levelup Software">
 // Copyright (c) Levelup Software. All rights reserved.
 // </copyright>
 // =============================================================================
@@ -9,12 +9,14 @@ using System.Text.RegularExpressions;
 namespace Bifrost.Architecture.Tests;
 
 /// <summary>
-/// Keeps the telemetry names the Aspire integration advertises equal to the meters and
-/// activity sources the product code declares, so a dashboard never subscribes to a name
-/// nothing emits and never misses one that is emitted.
+/// Keeps the published telemetry names (core <c>BifrostTelemetry</c>, compiled from one shared list that the Aspire
+/// integration also compiles) equal to the meters and activity sources the product code creates, so a host never subscribes
+/// to a name nothing emits and never misses one that is emitted.
 /// </summary>
-public sealed class TelemetryNameTests
+public sealed class TelemetryNamesTests
 {
+    private const string NamesFile = "src/Shared/Telemetry/BifrostTelemetryNames.cs";
+
     private const string AspireFile = "src/Bifrost.Aspire/BifrostAspireExtensions.cs";
 
     private static readonly Regex Declaration = new(
@@ -25,33 +27,43 @@ public sealed class TelemetryNameTests
         @"const\s+string\s+(?<id>\w+)\s*=\s*""(?<value>[^""]+)""",
         RegexOptions.CultureInvariant);
 
-    /// <summary>Verifies the advertised meters match the declared meters.</summary>
+    /// <summary>Verifies the published meters match the meters created under src.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
-    public async Task AspireMeterListMatchesDeclaredMeters()
+    public async Task PublishedMeterListMatchesDeclaredMeters()
     {
         var declared = Declared("Meter");
-        var advertised = Advertised("MeterNames");
-        await Assert.That(advertised).IsEquivalentTo(declared)
-            .Because($"Aspire lists [{string.Join(", ", advertised)}] but src declares [{string.Join(", ", declared)}].");
+        var published = Published("Meters");
+        await Assert.That(published).IsEquivalentTo(declared)
+            .Because($"BifrostTelemetry lists [{string.Join(", ", published)}] but src declares [{string.Join(", ", declared)}].");
     }
 
-    /// <summary>Verifies the advertised activity sources match the declared sources.</summary>
+    /// <summary>Verifies the published activity sources match the sources created under src.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
-    public async Task AspireActivitySourceListMatchesDeclaredSources()
+    public async Task PublishedActivitySourceListMatchesDeclaredSources()
     {
         var declared = Declared("ActivitySource");
-        var advertised = Advertised("ActivitySourceNames");
-        await Assert.That(advertised).IsEquivalentTo(declared)
-            .Because($"Aspire lists [{string.Join(", ", advertised)}] but src declares [{string.Join(", ", declared)}].");
+        var published = Published("ActivitySources");
+        await Assert.That(published).IsEquivalentTo(declared)
+            .Because($"BifrostTelemetry lists [{string.Join(", ", published)}] but src declares [{string.Join(", ", declared)}].");
     }
 
-    private static string[] Advertised(string constant)
+    /// <summary>Verifies the Aspire integration builds its lists from the shared names rather than its own literals.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task AspireListsAreTheSharedNames()
     {
         var text = File.ReadAllText(RepoTree.RequireFile(AspireFile));
+        await Assert.That(text).Contains("MeterNames = Bifrost.Diagnostics.BifrostTelemetryNames.Meters;");
+        await Assert.That(text).Contains("ActivitySourceNames = Bifrost.Diagnostics.BifrostTelemetryNames.ActivitySources;");
+    }
+
+    private static string[] Published(string constant)
+    {
+        var text = File.ReadAllText(RepoTree.RequireFile(NamesFile));
         var match = Constant.Matches(text).FirstOrDefault(item => item.Groups["id"].Value == constant)
-            ?? throw new InvalidOperationException($"{AspireFile} has no {constant} constant.");
+            ?? throw new InvalidOperationException($"{NamesFile} has no {constant} constant.");
         return match.Groups["value"].Value.Split(',').Order(StringComparer.Ordinal).ToArray();
     }
 

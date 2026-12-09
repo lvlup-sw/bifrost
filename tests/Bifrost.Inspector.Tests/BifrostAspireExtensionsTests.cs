@@ -96,6 +96,28 @@ public sealed class BifrostAspireExtensionsTests
     }
 
     [Test]
+    public async Task WithBifrostTelemetryPublishesCoreNamesAndNoExperimentalVariablesOutsideRunMode()
+    {
+        var builder = DistributedApplication.CreateBuilder(["--operation", "publish", "--publisher", "manifest", "--output-path", Path.GetTempPath()]);
+        await Assert.That(builder.ExecutionContext.IsPublishMode).IsTrue();
+        var resource = builder.AddContainer("order-worker", "bifrost/order-worker", "latest")
+            .WithBifrostTelemetry();
+
+        var envVars = new Dictionary<string, object>(StringComparer.Ordinal);
+        var context = new EnvironmentCallbackContext(builder.ExecutionContext, resource.Resource, envVars);
+        foreach (var annotation in resource.Resource.Annotations.OfType<EnvironmentCallbackAnnotation>())
+        {
+            await annotation.Callback(context);
+        }
+
+        await Assert.That(envVars[BifrostAspireExtensions.MetersVariable].ToString()!.Split(','))
+            .IsEquivalentTo(Bifrost.Diagnostics.BifrostTelemetry.MeterNames);
+        await Assert.That(envVars[BifrostAspireExtensions.ActivitySourcesVariable].ToString()!.Split(','))
+            .IsEquivalentTo(Bifrost.Diagnostics.BifrostTelemetry.ActivitySourceNames);
+        await Assert.That(envVars.Keys.Where(key => key.StartsWith("OTEL_DOTNET_EXPERIMENTAL_", StringComparison.Ordinal))).IsEmpty();
+    }
+
+    [Test]
     public async Task WithBifrostOperatorCommandsRegistersBurstProbeAndHealthRefreshHttpCommands()
     {
         var builder = DistributedApplication.CreateBuilder();

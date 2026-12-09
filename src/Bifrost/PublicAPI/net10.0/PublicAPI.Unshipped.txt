@@ -1,4 +1,5 @@
 #nullable enable
+Bifrost.Diagnostics.BifrostTelemetry
 Bifrost.Execution.BifrostServiceBuilder.UseLocalExecution() -> Bifrost.Execution.BifrostServiceBuilder!
 Bifrost.Execution.BifrostServiceBuilder.UseLocalExecution(System.Action<Bifrost.Execution.LocalExecutionOptions!>! configure) -> Bifrost.Execution.BifrostServiceBuilder!
 *REMOVED*Bifrost.Execution.BifrostServiceBuilder.UseLocalExecution(System.Collections.Generic.IReadOnlyDictionary<string!, Bifrost.Execution.LocalPoolLimits!>? limits = null, Bifrost.Execution.LocalReceiptOptions? receipts = null, Bifrost.Execution.Scheduling.LocalScheduleBindings? schedules = null, System.Collections.Generic.IReadOnlySet<string!>? capabilities = null, string! file = "", int line = 0) -> Bifrost.Execution.BifrostServiceBuilder!
@@ -33,6 +34,8 @@ Bifrost.Services.Routes.Job<TRequest, TResult>.Job(string! key, int version) -> 
 *REMOVED*Bifrost.Services.Routes.Job<TRequest, TResult>.Job(string! key, int version, string! inputSchema, string! resultSchema) -> void
 Bifrost.Services.Routes.Job<TRequest, TResult>.ResultSchema.init -> void
 *REMOVED*Bifrost.Services.Routes.PendingCapacity.PendingCapacity(int Default, int Minimum, int Maximum) -> void
+static Bifrost.Diagnostics.BifrostTelemetry.ActivitySourceNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
+static Bifrost.Diagnostics.BifrostTelemetry.MeterNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
 static Bifrost.Execution.BifrostRegistration.AddBifrost(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! compiled, System.Text.Json.Serialization.JsonSerializerContext! serializers) -> Bifrost.Execution.BifrostServiceBuilder!
 static Bifrost.Execution.HostPreflightRegistration.AddBifrostHostProfile(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.HostProfile! profile, Bifrost.Services.Compilation.HostWorkerDeployment? workerDeployment = null, Bifrost.Services.Compilation.HostConfigurationSource? source = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 *REMOVED*static Bifrost.Execution.HostPreflightRegistration.AddBifrostHostProfile(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.HostProfile! profile, Bifrost.Services.Compilation.HostWorkerDeployment? workerDeployment = null, Bifrost.Services.Compilation.HostConfigurationSource? source = null, string! file = "", int line = 0) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
