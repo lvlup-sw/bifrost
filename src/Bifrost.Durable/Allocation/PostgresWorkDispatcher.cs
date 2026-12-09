@@ -90,7 +90,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(handler);
-        var resolved = options ?? new PostgresWorkDispatcherOptions();
+        // Copy the options so a caller that mutates its instance later cannot change the run loop or skip validation.
+        var resolved = (options ?? new PostgresWorkDispatcherOptions()) with { };
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(resolved.WorkerCount);
         ArgumentOutOfRangeException.ThrowIfNegative(resolved.PrefetchPerWorker);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(resolved.MaxGrantBatchSize);
