@@ -114,10 +114,66 @@ def capture(cmd: list[str], cwd: Path | None = None) -> str:
         return ""
 
 
-def write_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str]) -> None:
-    """Records the host the session ran on, so the numbers can be read against the hardware that produced them."""
+def calibrate_fsync(engine: str, store_cpus: str, out: Path) -> dict[str, object]:
+    """Measures synchronous WAL sync latency on the PostgreSQL container data volume via pg_test_fsync."""
+    cid, pinned_mode = start_pinned_container(
+        engine,
+        store_cpus,
+        ["-e", f"POSTGRES_PASSWORD={secrets.token_hex(16)}", POSTGRES_IMAGE, "sleep", "120"],
+    )
+    try:
+        raw = subprocess.check_output(
+            [engine, "exec", cid, "pg_test_fsync", "-f", "/var/lib/postgresql/data/pg_test_fsync.out", "--secs-per-test=2"],
+            text=True,
+            stderr=subprocess.STDOUT,
+        )
+        (out / "pg_test_fsync.txt").write_text(raw, encoding="utf-8")
+        methods: dict[str, dict[str, float]] = {}
+        in_single_8k = False
+        for line in raw.splitlines():
+            if "Compare file sync methods using one 8kB write:" in line:
+                in_single_8k = True
+                continue
+            if in_single_8k and line.startswith("Compare "):
+                break
+            if in_single_8k:
+                parts = line.split()
+                if len(parts) == 5 and parts[2] == "ops/sec" and parts[4] == "usecs/op":
+                    methods[parts[0]] = {
+                        "ops_per_sec": float(parts[1]),
+                        "usecs_per_op": float(parts[3]),
+                    }
+        return {
+            "pin_mode": pinned_mode,
+            "single_8kb_write": methods,
+        }
+    finally:
+        subprocess.run([engine, "kill", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        subprocess.run([engine, "rm", "-f", "-v", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+def start_pinned_container(engine: str, store_cpus: str, tail_args: list[str], extra_run_args: list[str] | None = None) -> tuple[str, str]:
+    """Starts a container pinned to store_cpus via cgroup cpuset or host taskset when rootless cpuset is undelegated."""
+    base = [engine, "run", "-d", "--memory=4g", *(extra_run_args or [])]
+    probe = subprocess.run([*base, f"--cpuset-cpus={store_cpus}", *tail_args], capture_output=True, text=True)
+    if probe.returncode == 0:
+        return probe.stdout.strip(), "cgroup-cpuset"
+    if "cpuset" not in probe.stderr:
+        raise RuntimeError(f"Container start failed ({probe.returncode}): {probe.stderr.strip()}")
+    cpu_count = max(1, len(parse_cpuset(store_cpus)))
+    cid = subprocess.check_output([*base, f"--cpus={cpu_count}", *tail_args], text=True).strip()
+    pid = subprocess.check_output([engine, "inspect", "--format", "{{.State.Pid}}", cid], text=True).strip()
+    subprocess.run(["taskset", "-apc", store_cpus, pid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    return cid, "host-taskset+cpus-quota"
+
+
+def write_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str], bifrost_commit: str, bifrost_describe: str) -> None:
+    """Records the host, immutable Bifrost SHA, and WAL fsync calibration the session ran under."""
+    fsync_calibration = calibrate_fsync(args.engine, args.store_cpus, out)
     host = {
         "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "bifrost_commit": bifrost_commit,
+        "bifrost_describe": bifrost_describe,
         "platform": platform.platform(),
         "kernel": capture(["uname", "-r"]),
         "lscpu": capture(["lscpu"]),
@@ -132,6 +188,7 @@ def write_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str]) 
         "repeats": args.repeats,
         "order_seed": args.seed,
         "postgres_settings": POSTGRES_SETTINGS,
+        "pg_test_fsync": fsync_calibration,
         "tools": tools,
     }
     (out / "host.json").write_text(json.dumps(host, indent=2) + "\n", encoding="utf-8")
@@ -152,10 +209,10 @@ class Postgres:
     def __init__(self, engine: str, store_cpus: str, out: Path) -> None:
         self.engine = engine
         self.password = secrets.token_hex(20)
-        cmd = [engine, "run", "-d", f"--cpuset-cpus={store_cpus}", "--memory=4g", "-p", "127.0.0.1::5432", "-e", f"POSTGRES_PASSWORD={self.password}", POSTGRES_IMAGE]
+        tail = ["-p", "127.0.0.1::5432", "-e", f"POSTGRES_PASSWORD={self.password}", POSTGRES_IMAGE]
         for key, value in POSTGRES_SETTINGS.items():
-            cmd += ["-c", f"{key}={value}"]
-        self.cid = subprocess.check_output(cmd, text=True).strip()
+            tail += ["-c", f"{key}={value}"]
+        self.cid, _ = start_pinned_container(engine, store_cpus, tail)
         try:
             # The image's entrypoint runs a temporary, socket-only server for initdb and then restarts, so every
             # call goes over TCP, which only the final server accepts.
@@ -191,6 +248,7 @@ class Postgres:
         return subprocess.check_output([*self.exec_psql(), "-c", sql], text=True)
 
     def close(self) -> None:
+        subprocess.run([self.engine, "kill", self.cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         subprocess.run([self.engine, "rm", "-f", "-v", self.cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
@@ -271,6 +329,7 @@ def main() -> None:
     pin = [taskset, "-c", args.worker_cpus]
     env = {**os.environ, "DOTNET_PROCESSOR_COUNT": str(worker_count), "GOMAXPROCS": str(worker_count)}
     bifrost_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    bifrost_describe = capture(["git", "describe", "--tags", "--always", "--dirty"], cwd=ROOT)
 
     run_bifrost = args.bifrost_modes.lower() != "none"
     run_external = args.external_modes.lower() != "none"
@@ -312,7 +371,7 @@ def main() -> None:
         tools["go"] = capture([go, "env", "GOVERSION"], cwd=DBOS_DIR)
 
     if not resuming:
-        write_host_json(out, args, tools)
+        write_host_json(out, args, tools, bifrost_commit, bifrost_describe)
     rng = random.Random(args.seed)
     round_log: list[dict[str, object]] = []
 
