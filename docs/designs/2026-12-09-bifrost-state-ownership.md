@@ -3,22 +3,74 @@
 - **Date:** 2026-12-09
 - **Tracked by:** #395 (epic) · #396 (phase 1 spike) · #397 (Bifrost Server design record, draft)
 - **Status:** Proposed. Research only; no runtime code changes.
-- **Grounded on:** `main` at `7c71715` (4.1.0-rc.6 surface); Restate docs and blog posts as read on 2026-12-09
+- **Grounded on:** `main` at `7c71715` (4.1.0-rc.6 surface); Restate docs and blog posts as read on 2026-12-09; the 2026-12-09 benchmark session in #459
 - **Builds on:** `docs/designs/2026-12-08-bifrost-server-deployment.md` in #397. Read that record first; this one does not repeat it.
 
 ## Recommendation
 
-**Keep PostgreSQL as the system of record and build the stateless Bifrost Server from #397, with the five refinements below. Do not build a Bifrost-owned log and state store now.** Write the integrated design down (this record does), and revisit it only when one of the tripwires in [When to revisit](#when-to-revisit) fires.
+**Keep PostgreSQL as the system of record. Do not build a Bifrost-owned log and state store. Fix the durable workflow path before building the Bifrost Server from #397, then build the server with the five refinements below.** Write the integrated design down (this record does), and revisit it only when one of the tripwires in [When to revisit](#when-to-revisit) fires.
 
 The reasons, in order of weight:
 
-1. **The workload does not need it.** Bifrost's target is agentic workflows. A step that calls a model runs for hundreds of milliseconds to minutes, so 2 to 4 ms of durable overhead per step is under 1% of the step. An integrated log wins on per-action latency and write amplification, which matter for fine-grained actions, not for coarse agent steps.
-2. **On the measured workload, PostgreSQL already leads.** On the 2026-12-08 host, Bifrost `Relaxed` drained 2,048 jobs in 231.9 ms against Restate's 363.1 to 390.9 ms ([write-volume page](../architecture/benchmarks/postgres-dispatch-write-volume.md)). Restate's real advantages are elsewhere: WAL bytes per job, and horizontal scale past one primary.
+1. **PostgreSQL is not the bottleneck. Bifrost's workflow path is.** On dispatched jobs, Bifrost on PostgreSQL beats Restate on throughput (12,576 against 4,785 jobs/s), CPU per job (0.152 against 0.316 ms) and p99 under load (#459). On three-step durable workflows Bifrost is 163× behind Restate. DBOS, which also runs on PostgreSQL, is 36× ahead of Bifrost on the same host. The cost is in Bifrost's supervisor path (36 commits and 16 ms of store CPU per step), not in the store. A Bifrost-owned log would not remove that cost. See [Synthesis](#synthesis-with-the-2026-12-09-benchmarks).
+2. **Agent steps hide latency, not cost.** A model call of hundreds of milliseconds hides a few milliseconds of durable latency. It does not hide 16 ms of store CPU per step. That cost caps a 2-vCPU PostgreSQL near 125 steps/s, and 68 steps/s was measured. An integrated log wins on per-action latency and write amplification, which matter for fine-grained actions. The workflow fix matters for every workload.
 3. **The integrated store moves the hardest operations problem onto us and onto every customer.** Restate needs volumes, a Raft metadata quorum, an object store for snapshots, and its own backup story, and it still has no automated restore for a multi-node cluster ([data backup](https://docs.restate.dev/operate/data-backup)). Every Bifrost customer already knows how to back up, restore, fail over and query PostgreSQL, and every cloud sells it managed.
 4. **It costs the one feature Restate cannot match.** Admitting a workflow in the application's own transaction (`IPostgresRemoteJobAdmission.SubmitAsync`) gives exactly-once handoff from business data to workflow with no outbox. An integrated store breaks that and makes every caller write an idempotency key and a retry loop.
 5. **It is an amendment to U-1, not an extension of it.** U-1 says durable execution runs only through `Bifrost.Durable` on PostgreSQL, Marten and the Wolverine outbox. An integrated store is either a replacement runtime (a 5.0 break with a data migration for every persisted run) or a parallel runtime (which U-1 forbids).
 
 [Appendix A](#appendix-a-restate-in-depth) reviews Restate's capabilities, friction, operations and release history from primary sources, and it supports this recommendation.
+
+## Synthesis with the 2026-12-09 benchmarks
+
+This section brings together three sources: this record, the benchmark session in #459, and the benchmark plan that #459 executed ("Bifrost competitive benchmark plan (post stack 437)"). All figures below are #459 medians of five interleaved rounds on one 4-vCPU host. The store runs on 2 vCPUs.
+
+### Where the three sources agree
+
+- **Dispatch on PostgreSQL is competitive, and it is efficient.** At 20,000 jobs, `Relaxed` drains 12,576 jobs/s: 2.63× Restate `default` and 3.06× DBOS. Total CPU is 0.152 ms per job against Restate's 0.316 ms. The plan's lead 6 ("store CPU is 3× Warp") is closed: measured store CPU is 0.140 ms per job, below Warp's 0.152 ms. This confirms reasons 3 and 4 above. PostgreSQL does not cost Bifrost throughput or CPU on the job path.
+- **Tail latency under load favours Bifrost.** At 4,000 jobs/s offered, `Relaxed` is the only engine that keeps up in all five rounds (p99 66.5 ms). Restate's p99 is 409 ms, and it fell behind in 2 of 5 runs. This supports the Appendix A6 positioning on admission and fairness.
+- **Write volume is still Restate's structural advantage:** 805 bytes per job against Bifrost's 2,646. This record already names it, and it matters only at volumes that are not a current goal.
+- **The workflow path is the real gap.** The plan's lead 1 is confirmed at a larger size than the plan expected.
+
+### Where they conflict, and how this record changes
+
+| Claim in this record before #459 | What #459 measured | Change |
+| --- | --- | --- |
+| A durable step costs "2 to 4 ms", one commit (R3) | The paved supervised workflow path costs 225 statements, 36 commits, 16 ms of store CPU and 11 ms of worker CPU per step. Throughput is 23 runs/s (68 steps/s) from 64 to 2,048 runs. | Reasons 1 and 2 are rewritten above. R3 becomes a target, not a description. |
+| "On the measured workload, PostgreSQL already leads" | True for jobs. False for workflows: Restate does 3,750 runs/s and DBOS 825 runs/s. | The lead is restated per workload. |
+| Server-mode latency of 3.3 to 3.9 ms per step, modelled on fsync cost | At 100 jobs/s, Bifrost's p50 is 8.8 ms (`Fifo`), and 7.5 ms of that is the time to handler entry. The wake path dominates, not the commit. Restate's p50 is 5.7 ms. | Drop the fsync model. Build the server-mode latency budget on the measured wake path (#459 headroom item 4). |
+| The plan expected a 375 to 600 steps/s workflow host (PR 415 batch executor) | The paved path a user wires (`UseBifrostWorkflowSupervisor` with the in-process worker) ran at 68 steps/s. | There are two workflow paths with a 5 to 9× gap. The server must sit on the fast one, or the paved one must be fixed. |
+
+### Does the workflow gap argue for owning the state?
+
+No, and #459's own data shows why:
+
+- **DBOS is the control.** It runs on PostgreSQL 16 on the same host and the same CPU pins. It completes 2,474 steps/s with 28 statements, 4.6 commits and 1.6 ms of store CPU per run. Bifrost spends 676 statements, 108 commits and 48 ms per run. The store is the same, so the 36× gap is in Bifrost's implementation.
+- **#459 names the cause.** Each run takes seven transaction-scoped advisory locks. `SupervisorStore.LockBudgetAsync` takes the pool's single shared budget lock for each launch and each settlement. In a 512-run cell those locks took 11 s of the 19 s of statement time. About 50 pool checkouts per run each send Npgsql's seven-statement session reset, which is roughly 360 of the 676 statements.
+- **Restate's lead has two parts, and only one needs a log.** Restate runs a run's three steps as journal entries of one invocation, so its workflow rate (11,249 steps/s) is above its job rate. Bifrost can get the same effect on PostgreSQL by committing a step's outcome, the next step's admission and its lease in one transaction. That is R3's one-commit-per-step target. Restate's remaining advantage, the bytes written per action, is the part that needs a log, and it is not where the 163× goes.
+
+### Consolidated recommendation
+
+1. **Keep PostgreSQL. Do not build a Bifrost-owned log.** Nothing in #459 fires a tripwire in [When to revisit](#when-to-revisit). Dispatch already uses less CPU per job than Restate, and DBOS shows that PostgreSQL workflows can run at more than 2,000 steps/s on this host.
+2. **Make the workflow path the next performance work, ahead of the server.** The server pushes every step through the workflow path, so a slow path makes a slow server. In order: shard the supervisor budget lock or take it only near a limit; stop the per-checkout session reset (hold one connection per settlement, or turn off reset on close where it is safe); then merge outcome, next admission and lease into one commit per step.
+3. **Gate Bifrost Server phase 2 on a measured workflow target.** On the #459 host, W2 must reach at least DBOS's 825 runs/s at 2,048 runs, with at most 2 commits and 1 ms of store CPU per step. Add this gate to #395 next to the existing "server-mode benchmark against the Restate arm" gate.
+4. **Fix the wake path before any latency claim.** Handler entry takes 7.5 to 8.3 ms at 100 jobs/s. Measure the listener-to-claim hop (#459 item 4) and publish server-mode latency only from measurement.
+5. **Keep the positioning from Appendix A6.** Lead with dispatch throughput, CPU per job, tail latency under load, admission and fairness, and transactional admission. Do not claim workflow parity until item 3's gate is met.
+
+### Benchmark provenance and rc.5, rc.6 and GA
+
+#459 says the session ran against `main` "after the allocator stack in #437", at Bifrost `ac3c5f2`. That commit no longer exists: the branch was rebased, and GitHub cannot resolve it. The run is described elsewhere as rc.5 (`205e1b4`). The changes after rc.5 that touch measured code are:
+
+| Change | In | Effect on #459 figures |
+| --- | --- | --- |
+| #435: the in-process worker writes each completed launch output to a Marten document (`InProcessLaunchOutputDocument`), registered by default when a document store exists | rc.6 | **W2 only.** It adds at least one commit and a few statements per step to the supervised path. Against 36 commits per step that is about 3%. The direction of every conclusion holds, but the published W2 row must match the shipped code. |
+| #436, #435 and #433: U-9 API changes (`init` to `set`, `Action<TOptions>` registration, renames) | rc.6 | None. Defaults such as `CompletionBatchSize = 128`, `CompletionFlushInterval = 2 ms` and `PrefetchPerWorker = 31` are unchanged. |
+| #451: getting-started API audit | `main`, after rc.6 | None on runtime behaviour. The benches were ported to it, so they build on `main`. |
+| Allocator migrations 25 (ordered key-turn locks) and 26 (concurrent workflow recording) | before rc.5 | Already in the measured code |
+
+4.1.0 GA is not tagged. Before #459's figures go into the README or release notes:
+
+- Re-run W2 and one W1 headline arm on the GA tag, and record the full commit SHA in `host.json`.
+- Add the `pg_test_fsync` probe that the plan dropped. It is still the input that R3's commit-cost model needs.
 
 The integrated store is the right answer for a different product: a multi-tenant managed cloud at high volume, multi-region active-active, or fine-grained durable actions above roughly 50,000 actions a second. None of those is a current goal.
 
@@ -63,6 +115,8 @@ In server mode that code lives in the handler. There are three ways to handle it
 **Proposal:** B1 as the default, with B2 only for merge bindings, and B3 deferred. Add this to the #396 protocol spike. It is the main reason a Restate-style handler, where control flow lives in handler code, is simpler to serve than a Bifrost graph.
 
 ### R3. Count one commit per step, not two
+
+> **Update after #459:** the dispatch path below is close to one commit per job, but the paved workflow path measured 36 commits per step. Read this section as the target for the workflow fix. See [Synthesis](#synthesis-with-the-2026-12-09-benchmarks).
 
 The #397 sequence diagram shows a lease grant (step 3) and an outcome commit (step 6) per step. On the hot path the next grant rides on the outcome's handoff: "at 2,048 jobs almost every claim rides on a handoff, which still commits synchronously" ([write-volume page](../architecture/benchmarks/postgres-dispatch-write-volume.md)). The latency model should charge one synchronous commit per steady-state step, plus one for admission. That lowers the modelled server-mode total. It also makes the comparison with Restate's one quorum append per action fair.
 
@@ -211,10 +265,10 @@ There are three ways to stage it:
 
 | Workload | Better fit | Why |
 | --- | --- | --- |
-| Agent workflows with model and tool steps of 100 ms to minutes | **PostgreSQL** | Durable overhead is noise. Same-transaction admission, SQL audit and an operations story the customer already has. |
+| Agent workflows with model and tool steps of 100 ms to minutes | **PostgreSQL**, after the workflow fix | Durable latency is noise next to a model call. Same-transaction admission, SQL audit and an operations story the customer already has. Today's workflow path caps a 2-vCPU store near 68 steps/s (#459), so the fix in the [consolidated recommendation](#consolidated-recommendation) comes first. |
 | .NET services that keep business data in PostgreSQL | **PostgreSQL** | Atomic admission. One database to back up. |
 | Regulated workloads that need audit queries and point-in-time recovery | **PostgreSQL** | SQL over receipts and history. Standard point-in-time recovery. |
-| Moderate throughput, up to about 10,000 steps a second per primary on modest hardware | **PostgreSQL** | Measured: Bifrost `Relaxed` reached 7,700 to 8,200 completions/s at 20,000 jobs on 4 vCPUs ([comparison](../architecture/benchmarks/postgres-dispatch-comparison.md)) |
+| Dispatched jobs at up to about 10,000 a second per primary on modest hardware | **PostgreSQL** | Measured: Bifrost `Relaxed` reached 12,576 jobs/s at 20,000 jobs on a 2-vCPU store, at 0.152 ms of CPU per job (#459) |
 | Polyglot teams with no PostgreSQL and serverless handlers | Either | The server with a dedicated managed PostgreSQL covers it. The integrated store removes the database, but adds a cluster to run. |
 | Fine-grained durable actions, many per request, above roughly 50,000 actions a second | **Integrated** | Lower write amplification (Restate 0.79 KB of log per job against Bifrost's 5.68 KB of WAL, [PERFORMANCE.md](../architecture/benchmarks/PERFORMANCE.md)) and horizontal partitions |
 | Multi-region active-active | **Integrated** | A PostgreSQL primary is single-region for writes |
