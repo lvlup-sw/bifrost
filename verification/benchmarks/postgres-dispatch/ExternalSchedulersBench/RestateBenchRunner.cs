@@ -16,6 +16,8 @@ using Microsoft.Extensions.Logging;
 using Restate.Sdk;
 using Restate.Sdk.Hosting;
 
+using PostgresDispatchBench;
+
 namespace ExternalSchedulersBench;
 
 internal static class RestateBenchRunner
@@ -397,7 +399,7 @@ internal static class RestateBenchRunner
 
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{mode},Restate-1.8.1,{jobs},{drainSeconds:F4},{drainRate:F1},{handlerSeconds:F4},{handlerRate:F1},{eventSeconds:F4},{eventRate:F1},,{(double)records / jobs:F3},{(double)walBytes / jobs:F1},{cpuMs / jobs:F3},{(double)syncs / jobs:F4}");
+            $"{mode},Restate-1.8.1,{jobs},{drainSeconds:F4},{drainRate:F1},{handlerSeconds:F4},{handlerRate:F1},{eventSeconds:F4},{eventRate:F1},,{(double)records / jobs:F3},{(double)walBytes / jobs:F1},{cpuMs / jobs:F3},{(double)syncs / jobs:F4},{cpuMs / jobs:F4},{BenchCpu.MsPerJob(before.WorkerCpuNs, after.WorkerCpuNs, jobs)}");
     }
 
     private static async Task WarmupAsync(IRestateGates gates, HttpClient http, int ingressPort, int adminPort, bool isVirtualObject, int warmJobs)
@@ -620,7 +622,8 @@ internal static class RestateBenchRunner
         long stimeTicks = long.Parse(fields[12], CultureInfo.InvariantCulture);
         double serverCpuMs = (utimeTicks + stimeTicks) * 10.0;
 
-        return new RestateCounters(walSyncs, bifrostRecords, walBytes, serverCpuMs);
+        long workerCpuNs = BenchCpu.ProcessCpuNs() + (RestateGoEndpoint.ActiveProcessId is { } pid ? BenchCpu.ProcessCpuNs(pid) : 0);
+        return new RestateCounters(walSyncs, bifrostRecords, walBytes, serverCpuMs, workerCpuNs);
     }
 
     private static long ParsePrometheusLong(string line)
@@ -685,5 +688,6 @@ internal static class RestateBenchRunner
         long WalSyncs,
         long BifrostRecords,
         long WalBytes,
-        double ServerCpuMs);
+        double ServerCpuMs,
+        long WorkerCpuNs);
 }

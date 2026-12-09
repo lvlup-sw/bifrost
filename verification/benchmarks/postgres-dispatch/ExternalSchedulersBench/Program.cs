@@ -12,6 +12,8 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
+using PostgresDispatchBench;
+
 using TickerQ.DependencyInjection;
 using TickerQ.EntityFrameworkCore.DbContextFactory;
 using TickerQ.EntityFrameworkCore.DependencyInjection;
@@ -110,7 +112,7 @@ internal static class Program
         await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
         await EmitLineAsync(
             fileWriter,
-            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job");
+            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job");
 
         string selfExe = Environment.ProcessPath ?? throw new InvalidOperationException("ProcessPath unavailable.");
         string selfDll = Path.Combine(AppContext.BaseDirectory, "ExternalSchedulersBench.dll");
@@ -156,7 +158,7 @@ internal static class Program
         await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
         await EmitLineAsync(
             fileWriter,
-            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,run");
+            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,run");
 
         foreach (string mode in modes)
         {
@@ -206,6 +208,8 @@ internal static class Program
             double dbMs = double.Parse(timing[5], CultureInfo.InvariantCulture);
             double eventSeconds = double.Parse(timing[6], CultureInfo.InvariantCulture);
             long walSyncs = long.Parse(timing[7], CultureInfo.InvariantCulture);
+            long storeCpuNs = long.Parse(timing[8], CultureInfo.InvariantCulture);
+            long workerCpuNs = long.Parse(timing[9], CultureInfo.InvariantCulture);
 
             double drainRate = jobs / drainSeconds;
             double handlerRate = jobs / handlerSeconds;
@@ -214,7 +218,7 @@ internal static class Program
 
             return string.Create(
                 CultureInfo.InvariantCulture,
-                $"{mode},{engine},{jobs},{drainSeconds:F4},{drainRate:F1},{handlerSeconds:F4},{handlerRate:F1},{eventSeconds:F4},{eventRate:F1},{(double)commits / jobs:F4},{(double)statements / jobs:F3},{(double)walBytes / jobs:F1},{dbMs / jobs:F3},{(double)walSyncs / jobs:F4}");
+                $"{mode},{engine},{jobs},{drainSeconds:F4},{drainRate:F1},{handlerSeconds:F4},{handlerRate:F1},{eventSeconds:F4},{eventRate:F1},{(double)commits / jobs:F4},{(double)statements / jobs:F3},{(double)walBytes / jobs:F1},{dbMs / jobs:F3},{(double)walSyncs / jobs:F4},{BenchCpu.MsPerJob(storeCpuNs < 0 ? -1 : 0, storeCpuNs, jobs)},{BenchCpu.MsPerJob(0, workerCpuNs, jobs)}");
         }
         finally
         {
@@ -262,6 +266,7 @@ internal static class Program
         await Task.Delay(TimeSpan.FromMilliseconds(1200));
         await CheckpointAndResetCountersAsync(monitorConn);
         var before = await ReadCountersAsync(monitorConn, dbName);
+        var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
 
         BenchJobs.Reset(jobs);
         long startTick;
@@ -295,11 +300,12 @@ internal static class Program
         await WaitTickerQDurableDoneAsync(harnessConn, tableSql, jobs, TimeSpan.FromMinutes(5));
         double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
         double handlerSeconds = BenchJobs.ElapsedSecondsFrom(startTick, drainSeconds);
+        var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
         await workerHost.StopAsync();
 
         var after = await ReadCountersAsync(monitorConn, dbName);
         double eventSeconds = await ReadTickerQEventSpanAsync(harnessConn, tableSql, jobs);
-        WriteTiming(drainSeconds, handlerSeconds, before, after, eventSeconds);
+        WriteTiming(drainSeconds, handlerSeconds, before, after, eventSeconds, cpuBefore, cpuAfter);
     }
 
     /// <summary>
@@ -359,6 +365,7 @@ internal static class Program
         await Task.Delay(TimeSpan.FromMilliseconds(1200));
         await CheckpointAndResetCountersAsync(monitorConn);
         var before = await ReadCountersAsync(monitorConn, dbName);
+        var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
 
         BenchJobs.Reset(jobs);
         long startTick;
@@ -382,14 +389,15 @@ internal static class Program
         await WaitHangfireSucceededAsync(harnessConn, jobs, TimeSpan.FromMinutes(5));
         double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
         double handlerSeconds = BenchJobs.ElapsedSecondsFrom(startTick, drainSeconds);
+        var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
         server.SendStop();
 
         var after = await ReadCountersAsync(monitorConn, dbName);
         double eventSeconds = await ReadHangfireEventSpanAsync(harnessConn, jobs);
-        WriteTiming(drainSeconds, handlerSeconds, before, after, eventSeconds);
+        WriteTiming(drainSeconds, handlerSeconds, before, after, eventSeconds, cpuBefore, cpuAfter);
     }
 
-    private static void WriteTiming(double drainSeconds, double handlerSeconds, Counters before, Counters after, double eventSeconds)
+    private static void WriteTiming(double drainSeconds, double handlerSeconds, Counters before, Counters after, double eventSeconds, CpuSnapshot cpuBefore, CpuSnapshot cpuAfter)
     {
         long commits = Math.Max(0, after.Commits - before.Commits);
         long statements = Math.Max(0, after.Statements - before.Statements);
@@ -398,7 +406,7 @@ internal static class Program
         long walSyncs = Math.Max(0, after.WalSyncs - before.WalSyncs);
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"TIMING:{drainSeconds:F6},{handlerSeconds:F6},{commits},{statements},{walBytes},{dbMs:F3},{eventSeconds:F6},{walSyncs}"));
+            $"TIMING:{drainSeconds:F6},{handlerSeconds:F6},{commits},{statements},{walBytes},{dbMs:F3},{eventSeconds:F6},{walSyncs},{(cpuBefore.StoreNs < 0 || cpuAfter.StoreNs < 0 ? -1 : cpuAfter.StoreNs - cpuBefore.StoreNs)},{cpuAfter.WorkerNs - cpuBefore.WorkerNs}"));
     }
 
     private static string MonitorConnFor(string harnessConn, out string dbName)

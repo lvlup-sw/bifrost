@@ -9,6 +9,8 @@ using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution;
 
+using PostgresDispatchBench;
+
 namespace BifrostBench;
 
 internal static class Program
@@ -55,7 +57,7 @@ internal static class Program
         await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
         await EmitLineAsync(
             fileWriter,
-            "mode,policy,jobs,drain_s,drain_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,first_handler_s,wal_syncs_per_job,run");
+            "mode,policy,jobs,drain_s,drain_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,first_handler_s,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,run");
 
         foreach (string mode in modes)
         {
@@ -123,6 +125,8 @@ internal static class Program
             double drainSeconds;
             NpgsqlDataSource? coldDataSource = cold ? NpgsqlDataSource.Create(benchConn) : null;
             Counters before;
+            CpuSnapshot cpuBefore;
+            CpuSnapshot cpuAfter;
             string? walStart = null;
             try
             {
@@ -181,8 +185,11 @@ internal static class Program
                             startTick = Stopwatch.GetTimestamp();
                         },
                         pendingCapacity: capacity);
+                    // The backlog is committed and draining; the few milliseconds before this reading are not counted.
+                    cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
                     completed = await runTask - HostedWarmupJobs;
                     drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
+                    cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
                 }
                 else
                 {
@@ -190,10 +197,12 @@ internal static class Program
                     await CheckpointAndResetCountersAsync(monitorConn);
                     before = await ReadCountersAsync(monitorConn, dbName);
                     walStart = await ReadWalLsnAsync(monitorConn);
+                    cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
 
                     startTick = Stopwatch.GetTimestamp();
                     completed = await dispatcher.DrainAsync();
                     drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
+                    cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
                 }
 
                 if (completed != jobs)
@@ -233,7 +242,7 @@ internal static class Program
 
             return string.Create(
                 CultureInfo.InvariantCulture,
-                $"{mode},{policy},{jobs},{drainSeconds:F4},{drainRate:F1},{eventSeconds:F4},{eventRate:F1},{(double)commits / jobs:F4},{(double)statements / jobs:F3},{(double)walBytes / jobs:F1},{dbMs / jobs:F3},{firstHandlerSeconds:F4},{(double)walSyncs / jobs:F4}");
+                $"{mode},{policy},{jobs},{drainSeconds:F4},{drainRate:F1},{eventSeconds:F4},{eventRate:F1},{(double)commits / jobs:F4},{(double)statements / jobs:F3},{(double)walBytes / jobs:F1},{dbMs / jobs:F3},{firstHandlerSeconds:F4},{(double)walSyncs / jobs:F4},{BenchCpu.MsPerJob(cpuBefore.StoreNs, cpuAfter.StoreNs, jobs)},{BenchCpu.MsPerJob(cpuBefore.WorkerNs, cpuAfter.WorkerNs, jobs)}");
         }
         finally
         {

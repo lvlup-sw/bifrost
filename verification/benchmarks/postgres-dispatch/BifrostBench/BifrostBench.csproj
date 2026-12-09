@@ -6,6 +6,7 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
     <ProjectReference Include="../../../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
   </ItemGroup>
 </Project>

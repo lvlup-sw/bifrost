@@ -61,6 +61,13 @@ POSTGRES_SETTINGS = {
     "pg_stat_statements.track": "top",
     "pg_stat_statements.track_planning": "off",
 }
+# The PostgreSQL container's own cgroup CPU counter, read through SQL (Shared/BenchCpu.cs and DbosBench/cpu.go use the same query).
+STORE_CPU_SQL = (
+    "SELECT coalesce("
+    "CASE WHEN (pg_stat_file('/sys/fs/cgroup/cpu.stat', true)).modification IS NOT NULL THEN pg_read_file('/sys/fs/cgroup/cpu.stat') END, "
+    "CASE WHEN (pg_stat_file('/sys/fs/cgroup/cpuacct/cpuacct.usage', true)).modification IS NOT NULL THEN pg_read_file('/sys/fs/cgroup/cpuacct/cpuacct.usage') END, "
+    "'')"
+)
 ASSERTED_SETTINGS = ("fsync", "synchronous_commit", "full_page_writes", "shared_buffers", "max_wal_size", "pg_stat_statements.track_planning")
 
 
@@ -380,6 +387,18 @@ def parse_cpuset(spec: str) -> set[int]:
     return cpus
 
 
+def store_cpu_ns(pg: "Postgres") -> int:
+    """The PostgreSQL container's CPU in nanoseconds, or -1 when its cgroup counter cannot be read."""
+    text = pg.psql(STORE_CPU_SQL)
+    for line in text.splitlines():
+        if line.startswith("usage_usec "):
+            return int(line.split()[1]) * 1000
+    try:
+        return int(text.strip())
+    except ValueError:
+        return -1
+
+
 def run_warp_round(pg: Postgres, dotnet: str, warp_dir: Path, out: Path, depths_csv: str, rnd: int, pin: list[str], env: dict[str, str]) -> None:
     """Runs upstream Warp.Comparison at 4 workers, at its README benchmark's 10 workers, and at its default worker count."""
     warp_out = out / "warp"
@@ -409,10 +428,16 @@ def run_warp_round(pg: Postgres, dotnet: str, warp_dir: Path, out: Path, depths_
                 pg.psql("CHECKPOINT")
                 # Warp.Comparison reports its own counters but not WAL fsyncs, so read them around the whole process;
                 # the count includes Warp's own seeding, a handful of transactions.
+                # Store CPU is read the same way, so it is an upper bound that includes Warp's seeding. Worker CPU is
+                # left out: around the whole process it is mostly .NET start-up.
                 syncs_before = int(pg.psql("SELECT wal_sync FROM pg_stat_wal").strip())
+                store_before = store_cpu_ns(pg)
                 subprocess.run(cmd, check=True, env=env)
+                store_after = store_cpu_ns(pg)
                 syncs = int(pg.psql("SELECT wal_sync FROM pg_stat_wal").strip()) - syncs_before
                 (warp_out / f"{arm}_{label}_{size}_r{rnd}.syncs").write_text(str(syncs), encoding="utf-8")
+                store = store_after - store_before if store_before >= 0 and store_after >= 0 else -1
+                (warp_out / f"{arm}_{label}_{size}_r{rnd}.cpu").write_text(str(store), encoding="utf-8")
                 pg.psql(f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{db_name}' AND pid <> pg_backend_pid()")
                 pg.psql(f"DROP DATABASE IF EXISTS {db_name}")
 
@@ -453,7 +478,17 @@ def write_summary_csv(out: Path) -> None:
     with unified.open(encoding="utf-8") as f:
         for r in csv.DictReader(f):
             groups.setdefault((r["family"], r["arm"], r["mode"], r["jobs"]), []).append(r)
-    counters = ["event_per_s", "commits_per_job", "wal_syncs_per_job", "stmts_per_job", "wal_b_per_job", "db_ms_per_job", "first_handler_s"]
+    counters = [
+        "event_per_s",
+        "commits_per_job",
+        "wal_syncs_per_job",
+        "stmts_per_job",
+        "wal_b_per_job",
+        "db_ms_per_job",
+        "store_cpu_ms_per_job",
+        "worker_cpu_ms_per_job",
+        "first_handler_s",
+    ]
     fieldnames = [
         "family",
         "arm",
@@ -511,6 +546,8 @@ def write_unified_csv(out: Path) -> None:
         "stmts_per_job",
         "wal_b_per_job",
         "db_ms_per_job",
+        "store_cpu_ms_per_job",
+        "worker_cpu_ms_per_job",
         "first_handler_s",
         "run",
     ]
@@ -534,6 +571,8 @@ def write_unified_csv(out: Path) -> None:
                         "stmts_per_job": r["stmts_per_job"],
                         "wal_b_per_job": r["wal_b_per_job"],
                         "db_ms_per_job": r["db_ms_per_job"],
+                        "store_cpu_ms_per_job": r.get("store_cpu_ms_per_job", ""),
+                        "worker_cpu_ms_per_job": r.get("worker_cpu_ms_per_job", ""),
                         "first_handler_s": r.get("first_handler_s", ""),
                         "run": r.get("run", "1"),
                     }
@@ -565,6 +604,8 @@ def write_unified_csv(out: Path) -> None:
                             "stmts_per_job": r["stmts_per_job"],
                             "wal_b_per_job": r["wal_b_per_job"],
                             "db_ms_per_job": r["db_ms_per_job"],
+                            "store_cpu_ms_per_job": r.get("store_cpu_ms_per_job", ""),
+                            "worker_cpu_ms_per_job": r.get("worker_cpu_ms_per_job", ""),
                             "first_handler_s": "",
                             "run": r.get("run", "1"),
                         }
@@ -576,6 +617,10 @@ def write_unified_csv(out: Path) -> None:
             stem = p.stem
             engine, workers, _size, rnd = stem.rsplit("_", 3)
             drain_rate = d["jobs"] / d["drainSeconds"]
+            store_cpu = ""
+            if p.with_suffix(".cpu").exists():
+                store_ns = int(p.with_suffix(".cpu").read_text())
+                store_cpu = f"{store_ns / 1e6 / d['jobs']:.4f}" if store_ns >= 0 else ""
             rows.append(
                 {
                     "family": "Warp",
@@ -591,6 +636,8 @@ def write_unified_csv(out: Path) -> None:
                     "stmts_per_job": f"{d['statementsPerJob']:.3f}",
                     "wal_b_per_job": f"{d['walBytesPerJob']:.1f}",
                     "db_ms_per_job": f"{d['dbMsPerJob']:.3f}",
+                    "store_cpu_ms_per_job": store_cpu,
+                    "worker_cpu_ms_per_job": "",
                     "first_handler_s": "",
                     "run": rnd.lstrip("r"),
                 }

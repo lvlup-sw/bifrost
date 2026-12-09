@@ -171,7 +171,7 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 		defer f.Close()
 		out = io.MultiWriter(os.Stdout, f)
 	}
-	fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job")
+	fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job")
 
 	self, err := os.Executable()
 	if err != nil {
@@ -311,6 +311,10 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	if err != nil {
 		return err
 	}
+	cpuBefore, err := readCPU(ctx, monitor)
+	if err != nil {
+		return err
+	}
 
 	handled.Store(0)
 	lastHandleNs.Store(0)
@@ -341,6 +345,10 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	}
 	drain := time.Since(clockStart).Seconds()
 	handler := time.Duration(lastHandleNs.Load()).Seconds()
+	cpuAfter, err := readCPU(ctx, monitor)
+	if err != nil {
+		return err
+	}
 
 	if err := dbos.Shutdown(worker, 10*time.Second); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
@@ -370,13 +378,15 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	if eventSpan > 0 {
 		eventRate = n / eventSpan
 	}
-	fmt.Printf("ROW:%s,DBOS-Go-1.10.0,%d,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f,%.4f,%.3f,%.1f,%.3f,%.4f\n",
+	fmt.Printf("ROW:%s,DBOS-Go-1.10.0,%d,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f,%.4f,%.3f,%.1f,%.3f,%.4f,%s,%s\n",
 		mode, jobs, drain, drainRate, handler, handlerRate, eventSpan, eventRate,
 		float64(max64(0, after.commits-before.commits))/n,
 		float64(max64(0, after.statements-before.statements))/n,
 		float64(max64(0, after.walBytes-before.walBytes))/n,
 		maxf(0, after.dbMs-before.dbMs)/n,
-		float64(max64(0, after.walSyncs-before.walSyncs))/n)
+		float64(max64(0, after.walSyncs-before.walSyncs))/n,
+		msPerJob(cpuBefore.storeNs, cpuAfter.storeNs, jobs),
+		msPerJob(cpuBefore.workerNs, cpuAfter.workerNs, jobs))
 	return nil
 }
 
