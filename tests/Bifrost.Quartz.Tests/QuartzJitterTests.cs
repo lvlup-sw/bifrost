@@ -92,7 +92,7 @@ public sealed partial class QuartzWakeTests
         postgres.Services.AddBifrostPostgresScheduleDelivery(
             [new(graph.Dispatcher, graph.Digest,
                 [ScheduleProjection.Create("report.request", schema, JitterTestJson.Default.String, ProjectJitteredOccurrence)],
-                [new DurableJobRoute(graph.Digest, typedJob.Key, scope.Service, new(1, 1))])],
+                [new DurableJobRoute(graph.Digest, typedJob.Key, scope.Service, new() { Pool = 1, PerTenant = 1 })])],
             options =>
             {
                 options.Service = scope.Service;

@@ -88,7 +88,7 @@ public sealed partial class ScheduleJournalTests
         {
             var durable = host.Services.GetRequiredService<PostgresWorkflowScheduleJournal>();
             var lease = (await durable.ClaimAsync(scope.Service, now, Lease, ct))!;
-            var receipt = await durable.AdmitAsync(lease, new(graph.Digest, new("report", 1), scope.Service, new(4, 4)),
+            var receipt = await durable.AdmitAsync(lease, new(graph.Digest, new("report", 1), scope.Service, new() { Pool = 4, PerTenant = 4 }),
                 JsonSerializer.SerializeToElement("report"), now, Lease, ct);
             await Assert.That(receipt?.Status).IsEqualTo(AdmissionStatus.Accepted);
         }
@@ -180,7 +180,7 @@ public sealed partial class ScheduleJournalTests
             return Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
                 options.Discovery.DisableConventionalDiscovery();
-                options.UseBifrostWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+                options.UseBifrostWorkflowPostgresql(AllocationConnectionString, new DurableWorkflowSchemas { Documents = prefix + "_doc", Messages = prefix + "_msg", Queues = prefix + "_queue" });
                 options.Services.AddBifrostPostgresSchedules();
             }).Build();
         }

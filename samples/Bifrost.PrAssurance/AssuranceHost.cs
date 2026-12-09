@@ -85,9 +85,9 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
                     [service.Dispatcher],
-                    service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, job.Pool, new(poolCapacity, 1))
+                    service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, job.Pool, new() { Pool = poolCapacity, PerTenant = 1 })
                     {
-                        Pending = new(service.Dispatcher.Pools.Single(pool => pool.Key == job.Pool).Capacity, 4),
+                        Pending = new() { Pool = service.Dispatcher.Pools.Single(pool => pool.Key == job.Pool).Capacity, PerTenant = 4 },
                     })));
 
                 if (role.HasFlag(AssuranceRole.Coordinator))

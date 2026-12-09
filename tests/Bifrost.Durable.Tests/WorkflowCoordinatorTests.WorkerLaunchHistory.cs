@@ -27,7 +27,7 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var compiled = Compile(supervisedRetry: true);
         var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
-        var options = new AllocationLimits(4, 4) { ReceiptRetention = TimeSpan.FromMicroseconds(1) };
+        var options = new AllocationLimits { Pool = 4, PerTenant = 4, ReceiptRetention = TimeSpan.FromMicroseconds(1) };
         await using var fixture = await Fixture.StartAsync(service: compiled, supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
             allocationLimits: options);
         var supervisor = fixture.Supervisor;

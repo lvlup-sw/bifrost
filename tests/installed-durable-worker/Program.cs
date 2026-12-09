@@ -48,12 +48,12 @@ IHost Build(RemoteJobPrincipal caller, bool supervise, string? supervisionBudget
 {
     var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
     {
-        options.UseBifrostDurableWorkflow(database, store + "doc", store + "msg", store + "queue", role);
+        options.UseBifrostDurableWorkflow(database, new DurableWorkflowSchemas { Documents = store + "doc", Messages = store + "msg", Queues = store + "queue" }, role);
         options.Services.AddScoped(_ => caller);
         options.Services.AddSingleton<IJobStartPolicy, Grant>();
         options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
             .UseDurableExecution(new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
-                new DurableDispatchRoutes([compiled.Dispatcher], [new(compiled.Digest, worker.Key, store, new(2, 2))]))
+                new DurableDispatchRoutes([compiled.Dispatcher], [new(compiled.Digest, worker.Key, store, new() { Pool = 2, PerTenant = 2 })]))
             .BindInput(job, value => value >= 0);
         options.Services.AddBifrostDurableRemoteJobAdmission();
         options.Services.AddScoped<IRemoteWorkflowVisitAccess, OperatorAccess>();

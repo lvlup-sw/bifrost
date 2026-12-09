@@ -429,7 +429,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
         });
         services.AddBifrostPostgresWorkDispatcher(
             "redis-pool",
-            new AllocationLimits(4, 4),
+            new AllocationLimits { Pool = 4, PerTenant = 4 },
             (_, _, _) => ValueTask.FromResult(new AllocationOutcome(AllocationOutcomeKind.Succeeded)));
 
         await using var provider = services.BuildServiceProvider();

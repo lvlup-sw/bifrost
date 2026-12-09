@@ -21,7 +21,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(true)]
     public async Task WinningApprovalParksAndRecoversAllForkSiblingsTogether(bool child)
     {
-        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits(2, 2),
+        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits { Pool = 2, PerTenant = 2 },
             service: CompileApprovalFork(child));
         var run = fixture.NewRun();
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
@@ -92,7 +92,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task ParkedSiblingRecoveryRechecksItsDeadlineAfterTakingThePoolLock()
     {
-        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits(2, 2),
+        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits { Pool = 2, PerTenant = 2 },
             service: CompileApprovalFork(child: false));
         var run = fixture.NewRun();
         var blocker = (await fixture.Coordinator.StartAsync(run with
@@ -146,8 +146,8 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task ParkedForkArmRecoversItsSuccessorWhileItsSiblingCompletes()
     {
-        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits(2, 2),
-            allocationLimits: new(8, 8), service: CompileApprovalFork(child: false, chained: true));
+        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits { Pool = 2, PerTenant = 2 },
+            allocationLimits: new() { Pool = 8, PerTenant = 8 }, service: CompileApprovalFork(child: false, chained: true));
         var run = fixture.NewRun();
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         await fixture.Coordinator.StartAsync(run, Json(2), inputs);

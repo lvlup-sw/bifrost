@@ -21,7 +21,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = CompileLoopAsyncCompensationWorkflow();
         await using var fixture = await Fixture.StartAsync(
             service: compiled,
-            allocationLimits: new(4, 4),
+            allocationLimits: new() { Pool = 4, PerTenant = 4 },
             customBindings: InvokeMultiVisitBindings);
         var run = fixture.NewRun();
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
@@ -96,7 +96,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(
             service: compiled,
             fork: true,
-            allocationLimits: new(4, 4),
+            allocationLimits: new() { Pool = 4, PerTenant = 4 },
             customBindings: InvokeMultiVisitBindings);
         var run = fixture.NewRun();
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
@@ -175,7 +175,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = CompileThreeStepRollbackWorkflow();
         await using var fixture = await Fixture.StartAsync(
             service: compiled,
-            allocationLimits: new(4, 4),
+            allocationLimits: new() { Pool = 4, PerTenant = 4 },
             customBindings: InvokeMultiVisitBindings);
         var run = fixture.NewRun();
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));

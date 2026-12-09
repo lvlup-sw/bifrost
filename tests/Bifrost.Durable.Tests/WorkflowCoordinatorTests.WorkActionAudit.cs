@@ -30,7 +30,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled, remoteAccess: operatorAccess,
             configureProducer: services => services.AddBifrostDurableWorkHistory(),
-            allocationLimits: new AllocationLimits(4, 4) { ReceiptRetention = TimeSpan.FromMicroseconds(1) });
+            allocationLimits: new AllocationLimits { Pool = 4, PerTenant = 4, ReceiptRetention = TimeSpan.FromMicroseconds(1) });
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();

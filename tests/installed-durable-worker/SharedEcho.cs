@@ -39,12 +39,12 @@ internal static class SharedEcho
         string partition = "e" + Guid.NewGuid().ToString("N");
         using var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
         {
-            options.UseBifrostDurableWorkflow(database, partition + "doc", partition + "msg", partition + "queue", role);
+            options.UseBifrostDurableWorkflow(database, new DurableWorkflowSchemas { Documents = partition + "doc", Messages = partition + "msg", Queues = partition + "queue" }, role);
             options.Services.AddScoped(_ => new RemoteJobPrincipal("tenant-a", "producer"));
             options.Services.AddSingleton<IJobStartPolicy, SamplePolicy>();
             options.Services.AddBifrost(compiled, SampleJson.Default.Options)
                 .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
-                    new([compiled.Dispatcher], [new(compiled.Digest, contract.Key, partition, new(2, 2))]))
+                    new([compiled.Dispatcher], [new(compiled.Digest, contract.Key, partition, new() { Pool = 2, PerTenant = 2 })]))
                 .BindInput(job);
             options.Services.AddSingleton<IDurableResultReader, EchoResultReader>();
             options.Services.AddSingleton(new SupervisorLimits(partition, 1, 1, 10, 1, 1, TimeSpan.FromSeconds(30),

@@ -25,7 +25,7 @@ public sealed partial class WorkflowCoordinatorTests
         var barrier = new CompletionBarrier(crashSignals);
         var service = Compile();
         var role = Fixture.Check(RoleArtifacts.Requirements(service.Dispatcher));
-        await using var fixture = await Fixture.StartAsync(service: service, allocationLimits: new(2, 2), pending: new(8, 8),
+        await using var fixture = await Fixture.StartAsync(service: service, allocationLimits: new() { Pool = 2, PerTenant = 2 }, pending: new() { Pool = 8, PerTenant = 8 },
             transactionObserver: barrier, configureProducer: services =>
             {
                 services.AddSingleton(role);
@@ -130,8 +130,8 @@ public sealed partial class WorkflowCoordinatorTests
         var service = Compile(keyed: true, relaxed: true);
         var role = Fixture.Check(RoleArtifacts.Requirements(service.Dispatcher));
         var slot = new SupervisorRefillSlot { Duration = TimeSpan.FromMinutes(1), Pools = [pool] };
-        await using var fixture = await Fixture.StartAsync(service: service, physicalPool: pool, pending: new(8, 8),
-            allocationLimits: new(1, 1) { FairnessKey = new(8, 1), RelaxedPriority = new(4, 4) },
+        await using var fixture = await Fixture.StartAsync(service: service, physicalPool: pool, pending: new() { Pool = 8, PerTenant = 8 },
+            allocationLimits: new() { Pool = 1, PerTenant = 1, FairnessKey = new() { Pending = 8, Concurrency = 1 }, RelaxedPriority = new(4, 4) },
             fairnessKey: value => value.ToString(), configureProducer: services =>
             {
                 services.AddSingleton(role);
@@ -169,7 +169,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task OutOfOrderWakeCommitsWinnerAndSourceRetryTogether()
     {
-        await using var fixture = await Fixture.StartAsync(pending: new(4, 4), allocationLimits: new(1, 1));
+        await using var fixture = await Fixture.StartAsync(pending: new() { Pool = 4, PerTenant = 4 }, allocationLimits: new() { Pool = 1, PerTenant = 1 });
         var input = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var winner = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-a"), Json(0), input))!;
         var source = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-b"), Json(1), input))!;
@@ -197,7 +197,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(true)]
     public async Task OnlyCapacityRetriesCanBeServedByAnotherWake(bool paused)
     {
-        await using var fixture = await Fixture.StartAsync(pending: new(4, 4), allocationLimits: new(1, 1),
+        await using var fixture = await Fixture.StartAsync(pending: new() { Pool = 4, PerTenant = 4 }, allocationLimits: new() { Pool = 1, PerTenant = 1 },
             configureProducer: services => services.AddSingleton<DurableCapacityWakes>());
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var active = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), window))!;
@@ -230,7 +230,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task CommittedReleasesRefillDifferentSlotsAfterRetriesChange()
     {
-        await using var fixture = await Fixture.StartAsync(pending: new(8, 8), allocationLimits: new(2, 2),
+        await using var fixture = await Fixture.StartAsync(pending: new() { Pool = 8, PerTenant = 8 }, allocationLimits: new() { Pool = 2, PerTenant = 2 },
             configureProducer: services => services.AddSingleton<DurableCapacityWakes>());
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var releases = new List<DurableAdmissionMessage>();
@@ -273,7 +273,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"grant-next-{Guid.NewGuid():N}");
-        await using var fixture = await Fixture.StartAsync(pending: new(4, 4), allocationLimits: new(1, 1), recovery: new(gate, epoch));
+        await using var fixture = await Fixture.StartAsync(pending: new() { Pool = 4, PerTenant = 4 }, allocationLimits: new() { Pool = 1, PerTenant = 1 }, recovery: new(gate, epoch));
         var input = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var winner = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-a"), Json(0), input))!;
         var source = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-b"), Json(1), input))!;

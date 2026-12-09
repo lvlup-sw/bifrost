@@ -189,10 +189,14 @@ public sealed record AllocationRequest
 }
 
 /// <summary>Concurrent admission limits for a pool.</summary>
-/// <param name="Pool">Total active allocations in the pool.</param>
-/// <param name="PerTenant">Active allocations per tenant in the pool.</param>
-public readonly record struct AllocationLimits(int Pool, int PerTenant)
+public readonly record struct AllocationLimits
 {
+    /// <summary>Gets the total active allocations in the pool.</summary>
+    public required int Pool { get; init; }
+
+    /// <summary>Gets the active allocations per tenant in the pool.</summary>
+    public required int PerTenant { get; init; }
+
     /// <summary>Dispatch eligible reservations in database insertion order across the physical pool.</summary>
     public bool FirstInFirstOut { get; init; }
 
@@ -231,7 +235,14 @@ public sealed record DurableRelaxedPriority(int SelectorCount, int? StripeCount 
 }
 
 /// <summary>Bounds pending reservations and active work for one key within a tenant.</summary>
-public sealed record DurableFairnessLimits(int Pending, int Concurrency);
+public sealed record DurableFairnessLimits
+{
+    /// <summary>Gets the maximum pending reservations for one key.</summary>
+    public required int Pending { get; init; }
+
+    /// <summary>Gets the maximum active work for one key.</summary>
+    public required int Concurrency { get; init; }
+}
 
 /// <summary>How the request to record an intent was resolved.</summary>
 public enum IntentStatus

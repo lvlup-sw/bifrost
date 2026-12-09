@@ -133,7 +133,7 @@ public sealed partial class ScheduleJournalTests
             return Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
                 options.Discovery.DisableConventionalDiscovery();
-                options.UseBifrostWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+                options.UseBifrostWorkflowPostgresql(AllocationConnectionString, new DurableWorkflowSchemas { Documents = prefix + "_doc", Messages = prefix + "_msg", Queues = prefix + "_queue" });
                 options.Services.AddBifrostPostgresSchedules();
             }).Build();
         }

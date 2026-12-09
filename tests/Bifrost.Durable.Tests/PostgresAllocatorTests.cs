@@ -8,7 +8,7 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class PostgresAllocatorTests
 {
     private const string DatabaseVariable = "BIFROST_ALLOCATION_TEST_CONN";
-    private static readonly AllocationLimits Limits = new(10, 2);
+    private static readonly AllocationLimits Limits = new() { Pool = 10, PerTenant = 2 };
     private static readonly AllocationOutcome Success = new(AllocationOutcomeKind.Succeeded, "immutable/result");
 
     private readonly PostgresAllocator allocator = new();
@@ -19,7 +19,7 @@ public sealed partial class PostgresAllocatorTests
         await using var dataSource = await this.StartAsync();
         await using var connection = await dataSource.OpenConnectionAsync();
         var keyed = NewRequest() with { FairnessKey = "project/ω" };
-        var limits = Limits with { FairnessKey = new(1, 1) };
+        var limits = Limits with { FairnessKey = new() { Pending = 1, Concurrency = 1 } };
         await InTransactionAsync(connection, tx => this.RecordAsync(tx, keyed));
         var accepted = await InTransactionAsync(connection, tx => this.allocator.AdmitAsync(tx, keyed, limits));
         await Assert.That(accepted.Status).IsEqualTo(AdmissionStatus.Accepted);
@@ -216,12 +216,12 @@ public sealed partial class PostgresAllocatorTests
         var work = await this.AdmitAsync(owner, request);
         await InTransactionAsync(owner, tx => this.allocator.RecordIntentAsync(tx, second));
         await InTransactionAsync(owner, tx => this.RecordAsync(tx, third));
-        var limits = new AllocationLimits(2, 1);
+        var limits = new AllocationLimits { Pool = 2, PerTenant = 1 };
         await Assert.That((await InTransactionAsync(owner, tx => this.allocator.AdmitAsync(tx, second, limits))).Status)
             .IsEqualTo(AdmissionStatus.Full);
         await Assert.That((await InTransactionAsync(owner, tx => this.allocator.AdmitAsync(tx, third, limits))).Status)
             .IsEqualTo(AdmissionStatus.Accepted);
-        await Assert.That((await InTransactionAsync(owner, tx => this.allocator.AdmitAsync(tx, second, new(2, 2)))).Status)
+        await Assert.That((await InTransactionAsync(owner, tx => this.allocator.AdmitAsync(tx, second, new() { Pool = 2, PerTenant = 2 }))).Status)
             .IsEqualTo(AdmissionStatus.Full);
 
         var decision = new AllocationDecision(Guid.NewGuid(), 0, "operator", "operator request",

@@ -21,7 +21,7 @@ public sealed partial class WorkflowCoordinatorTests
         int minimum = 1;
         var input = RemoteJobInput.Create(key, declared.InputSchema, FixtureFairnessJson.Default.Int32, value => value >= minimum);
         await using var fixture = await Fixture.StartAsync(service: compiled, typedInput: input,
-            allocationLimits: new(4, 4) { MaximumAdmissionWindow = TimeSpan.FromMinutes(10), ReceiptRetention = TimeSpan.FromHours(1) });
+            allocationLimits: new() { Pool = 4, PerTenant = 4, MaximumAdmissionWindow = TimeSpan.FromMinutes(10), ReceiptRetention = TimeSpan.FromHours(1) });
         var direct = fixture.TypedAdmission(key);
         var run = fixture.NewRun();
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
@@ -129,7 +129,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task RouteCeilingCountsAllTenantReservationsAndReplaysAtCapacity()
     {
         string pool = "shared-" + Guid.NewGuid().ToString("N");
-        var limits = new WorkflowPendingLimits(6, 4);
+        var limits = new WorkflowPendingLimits { Pool = 6, PerTenant = 4 };
         await using var batch = await Fixture.StartAsync(pending: limits with { RoutePerTenant = 2 }, physicalPool: pool);
         await using var interactive = await Fixture.StartAsync(pending: limits, physicalPool: pool);
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
@@ -153,7 +153,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ClassWatermarksRejectBatchBeforeThePoolIsFullAndKeepHeadroomForInteractive()
     {
         string pool = "classes-" + Guid.NewGuid().ToString("N");
-        var limits = new WorkflowPendingLimits(4, 4) { ClassWatermarks = new(Batch: 0.5, Default: 0.75) };
+        var limits = new WorkflowPendingLimits { Pool = 4, PerTenant = 4, ClassWatermarks = new() { Batch = 0.5, Default = 0.75 } };
         await using var batch = await Fixture.StartAsync(pending: limits, physicalPool: pool, workClass: WorkflowWorkClass.Batch);
         await using var interactive = await Fixture.StartAsync(pending: limits, physicalPool: pool, workClass: WorkflowWorkClass.Interactive);
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
@@ -175,7 +175,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task RunsCarryTheCallersWorkClassAheadOfTheRouteClass()
     {
-        var limits = new WorkflowPendingLimits(4, 4) { ClassWatermarks = new(Batch: 0.5, Default: 0.75) };
+        var limits = new WorkflowPendingLimits { Pool = 4, PerTenant = 4, ClassWatermarks = new() { Batch = 0.5, Default = 0.75 } };
         await using var fixture = await Fixture.StartAsync(pending: limits, workClass: WorkflowWorkClass.Default);
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var batch = new List<Bifrost.Execution.Continuation.DispatchIntent?>();
@@ -201,9 +201,9 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task ClassWatermarksMustIncreaseFromBatchToInteractive()
     {
-        await Assert.That(new DurableClassWatermarks(Batch: 0.29).Ceiling(100, PoolWorkClass.Batch)).IsEqualTo(29);
-        await Assert.That(new DurableClassWatermarks(Batch: 0.01).Ceiling(10, PoolWorkClass.Batch)).IsEqualTo(1);
-        await Assert.That(() => new DurableClassWatermarks(Batch: 0.9, Default: 0.5).Validate()).Throws<ArgumentException>();
-        await Assert.That(() => new DurableClassWatermarks(Interactive: 1.5).Validate()).Throws<ArgumentException>();
+        await Assert.That(new DurableClassWatermarks { Batch = 0.29 }.Ceiling(100, PoolWorkClass.Batch)).IsEqualTo(29);
+        await Assert.That(new DurableClassWatermarks { Batch = 0.01 }.Ceiling(10, PoolWorkClass.Batch)).IsEqualTo(1);
+        await Assert.That(() => new DurableClassWatermarks { Batch = 0.9, Default = 0.5 }.Validate()).Throws<ArgumentException>();
+        await Assert.That(() => new DurableClassWatermarks { Interactive = 1.5 }.Validate()).Throws<ArgumentException>();
     }
 }

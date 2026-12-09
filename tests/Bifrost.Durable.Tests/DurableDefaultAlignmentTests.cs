@@ -75,9 +75,7 @@ public sealed class DurableDefaultAlignmentTests
         using var host = Host.CreateDefaultBuilder()
             .UseWolverine(opts => opts.UseBifrostDurableWorkflow(
                 SampleConnectionString,
-                "test_docs",
-                "test_messages",
-                "test_queues",
+                new DurableWorkflowSchemas { Documents = "test_docs", Messages = "test_messages", Queues = "test_queues" },
                 coordinatorCheck,
                 dispatcherCheck))
             .Build();
@@ -102,9 +100,7 @@ public sealed class DurableDefaultAlignmentTests
         staticOptions.Services.AddSingleton(new DurableCompletionBatchOptions { MaxBatchSize = 16 });
         staticOptions.UseBifrostDurableWorkflow(
             SampleConnectionString,
-            "test_docs",
-            "test_messages",
-            "test_queues",
+            new DurableWorkflowSchemas { Documents = "test_docs", Messages = "test_messages", Queues = "test_queues" },
             coordinatorCheck);
 
         await Assert.That(staticOptions.CodeGeneration.TypeLoadMode).IsEqualTo(TypeLoadMode.Static);
@@ -134,12 +130,12 @@ public sealed class DurableDefaultAlignmentTests
         services.AddSingleton(dataSource);
         services.AddBifrostPostgresWorkDispatcher(
             "orders",
-            new AllocationLimits(16, 4) { RelaxedPriority = new DurableRelaxedPriority(4) },
+            new AllocationLimits { Pool = 16, PerTenant = 4, RelaxedPriority = new DurableRelaxedPriority(4) },
             static (_, _, _) => ValueTask.FromResult(new AllocationOutcome(AllocationOutcomeKind.Succeeded)));
 
         await Assert.That(() => services.AddBifrostPostgresWorkDispatcher(
             "orders",
-            new AllocationLimits(16, 4) { RelaxedPriority = new DurableRelaxedPriority(4) },
+            new AllocationLimits { Pool = 16, PerTenant = 4, RelaxedPriority = new DurableRelaxedPriority(4) },
             static (_, _, _) => ValueTask.FromResult(new AllocationOutcome(AllocationOutcomeKind.Succeeded))))
             .Throws<InvalidOperationException>();
 

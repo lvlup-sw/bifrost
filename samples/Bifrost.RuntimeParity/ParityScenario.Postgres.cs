@@ -29,7 +29,7 @@ internal sealed partial class ParityScenario
         var job = Report.ToTypedJob();
         var worker = new WorkerBindings(graph.Worker, graph.Digest).Bind(job, Report.HandlerKey,
             (_, input, _) => ValueTask.FromResult(Hash(input))).Build();
-        var limits = new AllocationLimits(1, 1);
+        var limits = new AllocationLimits { Pool = 1, PerTenant = 1 };
         var route = new DurableJobRoute(graph.Digest, job.Key, $"runtime-parity:{this.scope.Tenant}",
             limits with { RelaxedPriority = new(1) });
         var routes = new DurableDispatchRoutes([graph.Dispatcher], [route]);

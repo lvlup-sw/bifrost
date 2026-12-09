@@ -72,12 +72,12 @@ public sealed partial class PostgresAllocatorTests
         string batchPool = $"batch-{policy}-{runTag}";
         AllocationLimits limits = policy switch
         {
-            "fifo" => new(4, 2) { FirstInFirstOut = true },
-            "exact" => new(4, 2) { VirtualPriority = new(TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(50), PoolWide: true) },
-            "relaxed" => new(4, 2) { RelaxedPriority = new(4, 4) },
-            "keyed" => new(4, 3) { FairnessKey = new(32, 1) },
-            "keyed-exact" => new(4, 3) { FairnessKey = new(32, 1), VirtualPriority = new(TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(50)) },
-            "keyed-relaxed" => new(4, 3) { FairnessKey = new(32, 1), RelaxedPriority = new(4, 4) },
+            "fifo" => new() { Pool = 4, PerTenant = 2, FirstInFirstOut = true },
+            "exact" => new() { Pool = 4, PerTenant = 2, VirtualPriority = new(TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(50), PoolWide: true) },
+            "relaxed" => new() { Pool = 4, PerTenant = 2, RelaxedPriority = new(4, 4) },
+            "keyed" => new() { Pool = 4, PerTenant = 3, FairnessKey = new() { Pending = 32, Concurrency = 1 } },
+            "keyed-exact" => new() { Pool = 4, PerTenant = 3, FairnessKey = new() { Pending = 32, Concurrency = 1 }, VirtualPriority = new(TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(50)) },
+            "keyed-relaxed" => new() { Pool = 4, PerTenant = 3, FairnessKey = new() { Pending = 32, Concurrency = 1 }, RelaxedPriority = new(4, 4) },
             _ => throw new ArgumentOutOfRangeException(nameof(policy)),
         };
 
@@ -120,7 +120,7 @@ public sealed partial class PostgresAllocatorTests
                         WorkClass = limits.VirtualPriority is not null ? workClass : PoolWorkClass.Default,
                     };
                     int priority = usePriority ? (i * 7) % 11 : 0;
-                    var status = await this.allocator.RecordWorkflowIntentAsync(tx, req, new(64, 64), priority, limits, default);
+                    var status = await this.allocator.RecordWorkflowIntentAsync(tx, req, new() { Pool = 64, PerTenant = 64 }, priority, limits, default);
                     await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
                 }
 
@@ -220,9 +220,11 @@ public sealed partial class PostgresAllocatorTests
         string pool = $"disp-{label}-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
         int window = prefetchPerWorker == 0 ? 4 : prefetchPerWorker < 0 ? 128 : 20;
-        var limits = new AllocationLimits(window, window)
+        var limits = new AllocationLimits
         {
-            FairnessKey = new(256, prefetchPerWorker == 0 ? 1 : prefetchPerWorker < 0 ? 16 : 4),
+            Pool = window,
+            PerTenant = window,
+            FairnessKey = new() { Pending = 256, Concurrency = prefetchPerWorker == 0 ? 1 : prefetchPerWorker < 0 ? 16 : 4 },
             RelaxedPriority = new(4, 8),
         };
 
@@ -247,7 +249,7 @@ public sealed partial class PostgresAllocatorTests
                 {
                     FairnessKey = $"k{i % 8}",
                 };
-                var recorded = await this.allocator.RecordWorkflowIntentAsync(tx, req, new(256, 256), i % 5, limits, default);
+                var recorded = await this.allocator.RecordWorkflowIntentAsync(tx, req, new() { Pool = 256, PerTenant = 256 }, i % 5, limits, default);
                 await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
             }
 
@@ -328,8 +330,10 @@ public sealed partial class PostgresAllocatorTests
 
         string pool = $"sharded-steal-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
-        var limits = new AllocationLimits(32, 32)
+        var limits = new AllocationLimits
         {
+            Pool = 32,
+            PerTenant = 32,
             RelaxedPriority = new(4, 16),
         };
 
@@ -349,7 +353,7 @@ public sealed partial class PostgresAllocatorTests
                     $"op-{pool}-{i}",
                     $"{{\"job\":{i}}}",
                     deadline);
-                var recorded = await this.allocator.RecordWorkflowIntentAsync(tx, req, new(256, 256), i % 8, limits, default);
+                var recorded = await this.allocator.RecordWorkflowIntentAsync(tx, req, new() { Pool = 256, PerTenant = 256 }, i % 8, limits, default);
                 await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
             }
 
@@ -418,8 +422,10 @@ public sealed partial class PostgresAllocatorTests
 
         string pool = $"fast-claim-fallback-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
-        var limits = new AllocationLimits(8, 8)
+        var limits = new AllocationLimits
         {
+            Pool = 8,
+            PerTenant = 8,
             RelaxedPriority = new(2, 4),
         };
         var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
@@ -430,7 +436,7 @@ public sealed partial class PostgresAllocatorTests
             for (int i = 0; i < 2; i++)
             {
                 var req = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, $"op-{i}", "{}", deadline);
-                await Assert.That(await this.allocator.RecordWorkflowIntentAsync(tx, req, new(16, 16), 0, limits, default))
+                await Assert.That(await this.allocator.RecordWorkflowIntentAsync(tx, req, new() { Pool = 16, PerTenant = 16 }, 0, limits, default))
                     .IsEqualTo(IntentStatus.Recorded);
             }
 
@@ -541,9 +547,11 @@ public sealed partial class PostgresAllocatorTests
         await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
         string pool = $"empty-grant-{Guid.NewGuid():N}";
         string scopeName = $"scope-{pool}";
-        var limits = new AllocationLimits(128, 128)
+        var limits = new AllocationLimits
         {
-            FairnessKey = new(256, 32),
+            Pool = 128,
+            PerTenant = 128,
+            FairnessKey = new() { Pending = 256, Concurrency = 32 },
             VirtualPriority = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)),
         };
         const int jobs = 64;
@@ -574,7 +582,7 @@ public sealed partial class PostgresAllocatorTests
                         FairnessKey = $"k{i % 8}",
                     };
                     var recorded = await this.allocator.RecordWorkflowIntentAsync(
-                        tx, request, new WorkflowPendingLimits(jobs + 16, jobs + 16), 0, limits);
+                        tx, request, new WorkflowPendingLimits { Pool = jobs + 16, PerTenant = jobs + 16 }, 0, limits);
                     await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
                 }
 

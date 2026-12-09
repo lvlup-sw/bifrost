@@ -138,7 +138,7 @@ public sealed partial class ScheduleJournalTests
 
             var compiled = ServiceCompiler.Compile(definition.Build()).Service
                 ?? throw new InvalidOperationException("The keyed schedule fixture must compile.");
-            var route = new DurableJobRoute(compiled.Digest, job.Key, $"pool-{Guid.NewGuid():N}", new(4, 3) { FairnessKey = new(1, 1) });
+            var route = new DurableJobRoute(compiled.Digest, job.Key, $"pool-{Guid.NewGuid():N}", new() { Pool = 4, PerTenant = 3, FairnessKey = new() { Pending = 1, Concurrency = 1 } });
             var codec = ScheduleFairnessJson.Default.String;
             var bindings = new PostgresScheduleBindings(compiled.Dispatcher, compiled.Digest,
                 [ScheduleProjection.Create("schedule.input", schema, codec, Project)], [route],

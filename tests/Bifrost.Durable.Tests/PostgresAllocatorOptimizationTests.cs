@@ -211,9 +211,11 @@ public sealed class PostgresAllocatorOptimizationTests
         await using var dataSource = server.CreateDataSource();
         await using var connection = await dataSource.OpenConnectionAsync();
         var allocator = new PostgresAllocator();
-        var limits = new AllocationLimits(64, 32)
+        var limits = new AllocationLimits
         {
-            FairnessKey = new DurableFairnessLimits(256, 8),
+            Pool = 64,
+            PerTenant = 32,
+            FairnessKey = new DurableFairnessLimits { Pending = 256, Concurrency = 8 },
             RelaxedPriority = new DurableRelaxedPriority(4, 16),
         };
 
@@ -390,8 +392,8 @@ public sealed class PostgresAllocatorOptimizationTests
         await using var connection = await dataSource.OpenConnectionAsync();
         var allocator = new PostgresAllocator();
 
-        var batchLimits = new AllocationLimits(2, 2);
-        var interactiveLimits = new AllocationLimits(4, 4);
+        var batchLimits = new AllocationLimits { Pool = 2, PerTenant = 2 };
+        var interactiveLimits = new AllocationLimits { Pool = 4, PerTenant = 4 };
 
         await using (var tx = await connection.BeginTransactionAsync())
         {
@@ -431,9 +433,11 @@ public sealed class PostgresAllocatorOptimizationTests
             await Assert.That(server.FusedGrantCallCount).IsEqualTo(2);
         }
 
-        var mismatchedLimits = new AllocationLimits(2, 2)
+        var mismatchedLimits = new AllocationLimits
         {
-            FairnessKey = new DurableFairnessLimits(4, 1),
+            Pool = 2,
+            PerTenant = 2,
+            FairnessKey = new DurableFairnessLimits { Pending = 4, Concurrency = 1 },
             RelaxedPriority = new DurableRelaxedPriority(0),
         };
 
@@ -584,9 +588,11 @@ public sealed class PostgresAllocatorOptimizationTests
         await using var dataSource = server.CreateDataSource();
         await using var connection = await dataSource.OpenConnectionAsync();
 
-        var relaxedLimits = new AllocationLimits(32, 16)
+        var relaxedLimits = new AllocationLimits
         {
-            FairnessKey = new DurableFairnessLimits(256, 8),
+            Pool = 32,
+            PerTenant = 16,
+            FairnessKey = new DurableFairnessLimits { Pending = 256, Concurrency = 8 },
             RelaxedPriority = new DurableRelaxedPriority(4, 16),
             ReceiptRetention = TimeSpan.FromMinutes(10),
             MaximumAdmissionWindow = TimeSpan.FromMinutes(30),
@@ -685,13 +691,13 @@ public sealed class PostgresAllocatorOptimizationTests
         }
 
         var allocator = new PostgresAllocator();
-        var pendingBounds = new WorkflowPendingLimits(128, 64);
+        var pendingBounds = new WorkflowPendingLimits { Pool = 128, PerTenant = 64 };
         var unkeyedSample = sample with { FairnessKey = null };
 
         await using (var tx = await connection.BeginTransactionAsync())
         {
             var fifoStatus = await allocator.RecordWorkflowIntentAsync(
-                tx, unkeyedSample, pendingBounds, 3, new AllocationLimits(8, 4) { FirstInFirstOut = true });
+                tx, unkeyedSample, pendingBounds, 3, new AllocationLimits { Pool = 8, PerTenant = 4, FirstInFirstOut = true });
             await Assert.That(fifoStatus).IsEqualTo(IntentStatus.Recorded);
             await Assert.That(server.LastRecordedInitialStripe).IsEqualTo(-10002);
 
@@ -700,7 +706,7 @@ public sealed class PostgresAllocatorOptimizationTests
                 unkeyedSample,
                 pendingBounds,
                 3,
-                new AllocationLimits(8, 4) { VirtualPriority = new DurableVirtualPriority(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), PoolWide: true) });
+                new AllocationLimits { Pool = 8, PerTenant = 4, VirtualPriority = new DurableVirtualPriority(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), PoolWide: true) });
             await Assert.That(poolRankStatus).IsEqualTo(IntentStatus.Recorded);
             await Assert.That(server.LastRecordedInitialStripe).IsEqualTo(-10001);
 
@@ -714,7 +720,7 @@ public sealed class PostgresAllocatorOptimizationTests
                 sample,
                 pendingBounds,
                 3,
-                new AllocationLimits(8, 4) { FairnessKey = new DurableFairnessLimits(64, 4) });
+                new AllocationLimits { Pool = 8, PerTenant = 4, FairnessKey = new DurableFairnessLimits { Pending = 64, Concurrency = 4 } });
             await Assert.That(exactStatus).IsEqualTo(IntentStatus.Recorded);
             await Assert.That(server.LastRecordedInitialStripe).IsEqualTo(0);
 
@@ -725,7 +731,7 @@ public sealed class PostgresAllocatorOptimizationTests
             _ = await allocator.GrantNextWorkflowAsync(
                 tx,
                 sample.Pool,
-                new AllocationLimits(8, 4) { FirstInFirstOut = true },
+                new AllocationLimits { Pool = 8, PerTenant = 4, FirstInFirstOut = true },
                 static (_, _) => ValueTask.FromResult<DateTimeOffset?>(null),
                 CancellationToken.None);
             await Assert.That(server.LastSelectionSql).Contains("p.dispatch_stripe = -2");
@@ -733,7 +739,7 @@ public sealed class PostgresAllocatorOptimizationTests
             _ = await allocator.GrantNextWorkflowAsync(
                 tx,
                 sample.Pool,
-                new AllocationLimits(8, 4) { VirtualPriority = new DurableVirtualPriority(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), PoolWide: true) },
+                new AllocationLimits { Pool = 8, PerTenant = 4, VirtualPriority = new DurableVirtualPriority(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), PoolWide: true) },
                 static (_, _) => ValueTask.FromResult<DateTimeOffset?>(null),
                 CancellationToken.None);
             await Assert.That(server.LastSelectionSql).Contains("p.dispatch_stripe = -1");
@@ -741,7 +747,7 @@ public sealed class PostgresAllocatorOptimizationTests
             _ = await allocator.GrantNextWorkflowAsync(
                 tx,
                 sample.Pool,
-                new AllocationLimits(8, 4) { FairnessKey = new DurableFairnessLimits(64, 4) },
+                new AllocationLimits { Pool = 8, PerTenant = 4, FairnessKey = new DurableFairnessLimits { Pending = 64, Concurrency = 4 } },
                 static (_, _) => ValueTask.FromResult<DateTimeOffset?>(null),
                 CancellationToken.None);
             await Assert.That(server.LastSelectionSql).Contains("p.dispatch_stripe >= 0");
@@ -783,8 +789,8 @@ public sealed class PostgresAllocatorOptimizationTests
         await using var dataSource = server.CreateDataSource();
         await using var connection = await dataSource.OpenConnectionAsync();
         var allocator = new PostgresAllocator();
-        var limits = new AllocationLimits(8, 4);
-        var relaxedLimits = new AllocationLimits(8, 4) { RelaxedPriority = new DurableRelaxedPriority(4, 16) };
+        var limits = new AllocationLimits { Pool = 8, PerTenant = 4 };
+        var relaxedLimits = new AllocationLimits { Pool = 8, PerTenant = 4, RelaxedPriority = new DurableRelaxedPriority(4, 16) };
         await using var session = await PostgresWorkDispatcher.PreparedBatchSession.CreateAsync(
             connection,
             "pool-param",

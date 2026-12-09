@@ -14,7 +14,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var access = new FixturePoolSearchAccess();
         await using var fixture = await Fixture.StartAsync(remoteAccess: access, poolSearchAccess: access,
-            allocationLimits: new AllocationLimits(12, 12) { ReceiptRetention = TimeSpan.FromMicroseconds(1) });
+            allocationLimits: new AllocationLimits { Pool = 12, PerTenant = 12, ReceiptRetention = TimeSpan.FromMicroseconds(1) });
         var firstRun = fixture.NewRun();
         var principal = new RemoteJobPrincipal(firstRun.Tenant, "producer");
         var from = DateTimeOffset.UtcNow.AddMinutes(-1);

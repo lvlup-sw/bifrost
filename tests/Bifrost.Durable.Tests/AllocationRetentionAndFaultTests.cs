@@ -102,7 +102,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(retry.Receipt).IsEqualTo(secondReceipt.Receipt);
         var newVisit = first with { Generation = 2, InvocationId = Guid.NewGuid(), OperationKey = "new" };
         await InTransactionAsync(admission, tx => this.RecordAsync(tx, newVisit));
-        var withFreedCapacity = await InTransactionAsync(admission, tx => this.allocator.AdmitAsync(tx, newVisit, new(1, 1)));
+        var withFreedCapacity = await InTransactionAsync(admission, tx => this.allocator.AdmitAsync(tx, newVisit, new() { Pool = 1, PerTenant = 1 }));
         await Assert.That(withFreedCapacity.Status).IsEqualTo(AdmissionStatus.Accepted);
 
         var duplicateAdvance = await InTransactionAsync(admission,

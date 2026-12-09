@@ -157,7 +157,7 @@ internal static class NamedDependencies
             requirements.SchemaIds, requirements.Header.RequiredCapabilities, requirements.Resources), ServiceRole.Dispatcher,
             compiled.Digest, HostConfigurationSource.CSharp("NamedDependencies.cs", 1));
         var partition = "q" + Guid.NewGuid().ToString("N");
-        var routes = compiled.Dispatcher.Jobs.Select(job => new DurableJobRoute(compiled.Digest, job.Key, partition, new(16, 16))
+        var routes = compiled.Dispatcher.Jobs.Select(job => new DurableJobRoute(compiled.Digest, job.Key, partition, new() { Pool = 16, PerTenant = 16 })
         {
             DependencyQuota = job.Dependency is null ? null : job.Dependency == "meter" ? new(4, 2, 0.25m) : new(1, 32, 32),
             ReleaseDependencyWhileParked = job.Dependency == "lookup",
@@ -168,7 +168,7 @@ internal static class NamedDependencies
         {
             var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
             {
-                options.UseBifrostDurableWorkflow(connection ?? restricted ?? database, partition + "doc", partition + "msg", partition + "queue", role);
+                options.UseBifrostDurableWorkflow(connection ?? restricted ?? database, new DurableWorkflowSchemas { Documents = partition + "doc", Messages = partition + "msg", Queues = partition + "queue" }, role);
                 options.Services.AddScoped(_ => new RemoteJobPrincipal(tenant.Value ?? "tenant", "producer"));
                 options.Services.AddSingleton<IJobStartPolicy, Grant>();
                 options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
@@ -408,7 +408,7 @@ internal static class NamedDependencies
         }
         partition = "t" + Guid.NewGuid().ToString("N");
         var crossPoolRoutes = routes.Select(route => route with {
-            Pool = route.Job.Name == "shared" ? partition + "x" : partition, Limits = new(256, 128),
+            Pool = route.Job.Name == "shared" ? partition + "x" : partition, Limits = new() { Pool = 256, PerTenant = 128 },
             DependencyQuota = route.DependencyQuota is null ? null : route.Job.Name == "claim" ? new(10, 1, 0.001m) : new(2, 10, 0.001m),
         }).ToArray();
         using (var holder = Dispatcher(crossPoolRoutes, database))
@@ -443,7 +443,7 @@ internal static class NamedDependencies
         }
         sharedResume.TrySetResult();
         partition = "v" + Guid.NewGuid().ToString("N");
-        var backlogRoutes = routes.Select(route => route with { Pool = partition, Limits = new(2000, 1500) }).ToArray();
+        var backlogRoutes = routes.Select(route => route with { Pool = partition, Limits = new() { Pool = 2000, PerTenant = 1500 } }).ToArray();
         using (var backlog = Dispatcher(backlogRoutes, database, scalingPoller: false))
         {
             await backlog.Services.MigrateBifrostWorkflowStorageAsync(ct);
@@ -461,7 +461,7 @@ internal static class NamedDependencies
             binding => Dispatcher(routes.Select(route => route with { Pool = partition }).ToArray(), database, false, submission: binding),
             handlerEnvelopes, seen.ContainsKey, ct);
         partition = "z" + Guid.NewGuid().ToString("N");
-        var scheduledRoutes = routes.Select(route => route with { Pool = partition, Limits = new(1, 1) }).ToArray();
+        var scheduledRoutes = routes.Select(route => route with { Pool = partition, Limits = new() { Pool = 1, PerTenant = 1 } }).ToArray();
         await ScheduledVisitProof.VerifyAsync(database, partition, compiled, plain, scheduledRoutes,
             options => Dispatcher(scheduledRoutes, database, options.Deliver ? null : false, schedule: options),
             handlerEnvelopes, ct);

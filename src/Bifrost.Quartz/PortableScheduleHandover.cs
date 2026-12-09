@@ -9,7 +9,17 @@ public sealed record PortableScheduleSource(
     string RuntimeNamespace, Guid RuntimeGeneration, string Tenant, string ScheduleId, Guid Generation, long Version);
 
 /// <summary>Effective settings supplied from the original scheduler's deployment configuration.</summary>
-public sealed record PortableScheduleSourceSettings(TimeSpan MinimumCadence, TimeSpan LateThreshold, TimeSpan DefaultAdmissionWindow);
+public sealed record PortableScheduleSourceSettings
+{
+    /// <summary>Gets the shortest cadence the original scheduler accepted.</summary>
+    public required TimeSpan MinimumCadence { get; init; }
+
+    /// <summary>Gets how late a wake could be before the original scheduler counted it as missed.</summary>
+    public required TimeSpan LateThreshold { get; init; }
+
+    /// <summary>Gets the admission window the original scheduler applied when a schedule set none.</summary>
+    public required TimeSpan DefaultAdmissionWindow { get; init; }
+}
 
 /// <summary>The original nominal and actual wake clocks and one-based ordinal.</summary>
 public sealed record PortableScheduleCursor(DateTimeOffset NominalAt, DateTimeOffset DueAt, long Ordinal);
