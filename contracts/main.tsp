@@ -709,7 +709,7 @@ model JobWorkHistoryV1 {
 }
 
 @doc("A schedule operation scoped to the service, authenticated tenant and calendar.")
-enum ScheduleOperatorActionV1 { register, replace, pause, resume, remove, trigger, state, occurrence, history }
+enum ScheduleOperatorActionV1 { register, replace, pause, resume, remove, trigger, state, occurrence, history, occurrences }
 
 @doc("A schedule mutation or read. Target generations refer only to host-installed definitions.")
 model ScheduleOperatorRequestV1 {
@@ -726,6 +726,21 @@ model ScheduleOperatorRequestV1 {
   after?: NonnegativeInteger;
   limit?: SequenceNumber;
   historyId?: DashedUuid;
+  status?: ScheduleOccurrenceStatusV1;
+  cursor?: string;
+}
+
+@doc("The last committed delivery disposition of a recorded occurrence.")
+enum ScheduleOccurrenceStatusV1 { pending, delivered, needsReview, superseded, rejected, throttled }
+
+@doc("A retained occurrence of the calendar, in any generation.")
+model ScheduleOccurrenceV1 {
+  occurrenceId: string;
+  generation: SequenceNumber;
+  nominalAt: UtcInstant;
+  status: ScheduleOccurrenceStatusV1;
+  workId?: DashedUuid;
+  reason?: string;
 }
 
 @doc("A committed schedule change in the exact calendar's revision sequence.")
@@ -761,6 +776,8 @@ model ScheduleOperatorReceiptV1 {
   historyId?: DashedUuid;
   partialHistory?: boolean;
   @maxItems(100) changes?: ScheduleChangeV1[];
+  @maxItems(100) occurrences?: ScheduleOccurrenceV1[];
+  nextCursor?: string;
 }
 
 @doc("The exact installed calendar cadence. Durations use the invariant .NET constant duration format.")

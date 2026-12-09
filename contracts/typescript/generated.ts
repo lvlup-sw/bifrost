@@ -587,7 +587,18 @@ export interface ScheduleDiscoveryQueryV1 {
   readonly cursor?: string;
 }
 
-export type ScheduleOperatorActionV1 = "register" | "replace" | "pause" | "resume" | "remove" | "trigger" | "state" | "occurrence" | "history";
+export type ScheduleOccurrenceStatusV1 = "pending" | "delivered" | "needsReview" | "superseded" | "rejected" | "throttled";
+
+export interface ScheduleOccurrenceV1 {
+  readonly occurrenceId: string;
+  readonly generation: SequenceNumber;
+  readonly nominalAt: UtcInstant;
+  readonly status: ScheduleOccurrenceStatusV1;
+  readonly workId?: DashedUuid;
+  readonly reason?: string;
+}
+
+export type ScheduleOperatorActionV1 = "register" | "replace" | "pause" | "resume" | "remove" | "trigger" | "state" | "occurrence" | "history" | "occurrences";
 
 export interface ScheduleOperatorReceiptV1 {
   readonly schemaVersion: 1;
@@ -607,6 +618,8 @@ export interface ScheduleOperatorReceiptV1 {
   readonly historyId?: DashedUuid;
   readonly partialHistory?: boolean;
   readonly changes?: ReadonlyArray<ScheduleChangeV1>;
+  readonly occurrences?: ReadonlyArray<ScheduleOccurrenceV1>;
+  readonly nextCursor?: string;
 }
 
 export interface ScheduleOperatorRequestV1 {
@@ -623,6 +636,8 @@ export interface ScheduleOperatorRequestV1 {
   readonly after?: NonnegativeInteger;
   readonly limit?: SequenceNumber;
   readonly historyId?: DashedUuid;
+  readonly status?: ScheduleOccurrenceStatusV1;
+  readonly cursor?: string;
 }
 
 export type SequenceNumber = number;
@@ -703,6 +718,8 @@ export interface WireTypes {
   readonly ScheduleDescriptorV1: ScheduleDescriptorV1;
   readonly ScheduleDiscoveryPageV1: ScheduleDiscoveryPageV1;
   readonly ScheduleDiscoveryQueryV1: ScheduleDiscoveryQueryV1;
+  readonly ScheduleOccurrenceStatusV1: ScheduleOccurrenceStatusV1;
+  readonly ScheduleOccurrenceV1: ScheduleOccurrenceV1;
   readonly ScheduleOperatorActionV1: ScheduleOperatorActionV1;
   readonly ScheduleOperatorReceiptV1: ScheduleOperatorReceiptV1;
   readonly ScheduleOperatorRequestV1: ScheduleOperatorRequestV1;
@@ -778,6 +795,8 @@ export const schemaIds = {
   ScheduleDescriptorV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleDescriptorV1.json",
   ScheduleDiscoveryPageV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleDiscoveryPageV1.json",
   ScheduleDiscoveryQueryV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleDiscoveryQueryV1.json",
+  ScheduleOccurrenceStatusV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleOccurrenceStatusV1.json",
+  ScheduleOccurrenceV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleOccurrenceV1.json",
   ScheduleOperatorActionV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorActionV1.json",
   ScheduleOperatorReceiptV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorReceiptV1.json",
   ScheduleOperatorRequestV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorRequestV1.json",
@@ -3144,6 +3163,53 @@ export const schemaDocuments = {
     "description": "Select one named calendar or request a bounded ordinal page in the approved tenant and service.",
     "additionalProperties": false
   },
+  "ScheduleOccurrenceStatusV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleOccurrenceStatusV1.json",
+    "type": "string",
+    "enum": [
+      "pending",
+      "delivered",
+      "needsReview",
+      "superseded",
+      "rejected",
+      "throttled"
+    ],
+    "description": "The last committed delivery disposition of a recorded occurrence."
+  },
+  "ScheduleOccurrenceV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleOccurrenceV1.json",
+    "type": "object",
+    "properties": {
+      "occurrenceId": {
+        "type": "string"
+      },
+      "generation": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "nominalAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "status": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ScheduleOccurrenceStatusV1.json"
+      },
+      "workId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "occurrenceId",
+      "generation",
+      "nominalAt",
+      "status"
+    ],
+    "description": "A retained occurrence of the calendar, in any generation.",
+    "additionalProperties": false
+  },
   "ScheduleOperatorActionV1": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorActionV1.json",
@@ -3157,7 +3223,8 @@ export const schemaDocuments = {
       "trigger",
       "state",
       "occurrence",
-      "history"
+      "history",
+      "occurrences"
     ],
     "description": "A schedule operation scoped to the service, authenticated tenant and calendar."
   },
@@ -3221,6 +3288,16 @@ export const schemaDocuments = {
           "$ref": "https://schemas.lvlup.software/bifrost/v1/ScheduleChangeV1.json"
         },
         "maxItems": 100
+      },
+      "occurrences": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/ScheduleOccurrenceV1.json"
+        },
+        "maxItems": 100
+      },
+      "nextCursor": {
+        "type": "string"
       }
     },
     "required": [
@@ -3278,6 +3355,12 @@ export const schemaDocuments = {
       },
       "historyId": {
         "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "status": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ScheduleOccurrenceStatusV1.json"
+      },
+      "cursor": {
+        "type": "string"
       }
     },
     "required": [

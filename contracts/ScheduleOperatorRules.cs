@@ -18,7 +18,11 @@ public static class ScheduleOperatorRules
             (action == ScheduleOperatorActionV1.Occurrence ? Named(command.OccurrenceId) : command.OccurrenceId is null) &&
             (action == ScheduleOperatorActionV1.History ? command.After is not < 0 && command.Limit is not (< 1 or > 100) &&
                 (command.After is not > 0 || command.HistoryId is not null) && (command.HistoryId is null || Guid.TryParseExact(command.HistoryId, "D", out _)) :
-                command.After is null && command.Limit is null && command.HistoryId is null);
+                command.After is null && command.HistoryId is null &&
+                (action == ScheduleOperatorActionV1.Occurrences ? command.Limit is not (< 1 or > 100) : command.Limit is null)) &&
+            (action == ScheduleOperatorActionV1.Occurrences
+                ? (command.Status is null || Enum.IsDefined(command.Status.Value)) && command.Cursor is null or { Length: > 0 and <= 1024 }
+                : command.Status is null && command.Cursor is null);
     }
 
     /// <summary>Validates an exact lookup or a bounded directory seek.</summary>

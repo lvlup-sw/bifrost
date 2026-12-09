@@ -155,10 +155,52 @@ public static partial class JobHttpEndpoints
                     command.HistoryId is null ? null : Guid.Parse(command.HistoryId), ct);
                 receipt = receipt with { Outcome = "Found", Through = page.Through, PartialHistory = page.Partial, Changes = [.. page.Changes], HistoryId = page.HistoryId?.ToString("D") };
                 break;
+            case ScheduleOperatorActionV1.Occurrences:
+                var history = store as IWorkflowScheduleHistory ?? context.RequestServices.GetService<IWorkflowScheduleHistory>() ??
+                    throw new InvalidOperationException("The configured schedule journal does not provide occurrence history.");
+                var status = command.Status is { } wireStatus ? ToStatus(wireStatus) : (WorkflowOccurrenceStatus?)null;
+                WorkflowOccurrenceHistoryCursor? cursor = null;
+                if (command.Cursor is not null && !ScheduleOccurrenceCursor.TryDecode(command.Cursor, scope, status, out cursor))
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    return;
+                }
+
+                var occurrences = await history.ReadHistoryAsync(scope, status, cursor, checked((int)(command.Limit ?? 50)),
+                    WorkflowOccurrenceHistoryOrder.NewestFirst, ct);
+                receipt = receipt with
+                {
+                    Outcome = "Found",
+                    Occurrences = [.. occurrences.Occurrences.Select(item => new ScheduleOccurrenceV1(item.Occurrence.Id, item.Occurrence.Generation,
+                        item.Occurrence.NominalAt, ToWire(item.Status), item.WorkId?.ToString("D"), item.Reason))],
+                    NextCursor = occurrences.NextCursor is { } next ? ScheduleOccurrenceCursor.Encode(next) : null,
+                };
+                break;
         }
 
         await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(receipt), ct);
     }
+
+    private static ScheduleOccurrenceStatusV1 ToWire(WorkflowOccurrenceStatus status) => status switch
+    {
+        WorkflowOccurrenceStatus.Pending => ScheduleOccurrenceStatusV1.Pending,
+        WorkflowOccurrenceStatus.Delivered => ScheduleOccurrenceStatusV1.Delivered,
+        WorkflowOccurrenceStatus.NeedsReview => ScheduleOccurrenceStatusV1.NeedsReview,
+        WorkflowOccurrenceStatus.Superseded => ScheduleOccurrenceStatusV1.Superseded,
+        WorkflowOccurrenceStatus.Rejected => ScheduleOccurrenceStatusV1.Rejected,
+        WorkflowOccurrenceStatus.Throttled => ScheduleOccurrenceStatusV1.Throttled,
+        _ => throw new InvalidOperationException("The journal returned an unknown occurrence status."),
+    };
+
+    private static WorkflowOccurrenceStatus ToStatus(ScheduleOccurrenceStatusV1 status) => status switch
+    {
+        ScheduleOccurrenceStatusV1.Pending => WorkflowOccurrenceStatus.Pending,
+        ScheduleOccurrenceStatusV1.Delivered => WorkflowOccurrenceStatus.Delivered,
+        ScheduleOccurrenceStatusV1.NeedsReview => WorkflowOccurrenceStatus.NeedsReview,
+        ScheduleOccurrenceStatusV1.Superseded => WorkflowOccurrenceStatus.Superseded,
+        ScheduleOccurrenceStatusV1.Rejected => WorkflowOccurrenceStatus.Rejected,
+        _ => WorkflowOccurrenceStatus.Throttled,
+    };
 
     private static ScheduleOperatorReceiptV1 WithState(ScheduleOperatorReceiptV1 receipt, WorkflowScheduleState? state) =>
         state is null ? receipt : receipt with { Generation = state.Schedule.Definition.Generation, Revision = state.Revision,

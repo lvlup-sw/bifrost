@@ -16,6 +16,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
     private static readonly Comparison<WorkflowScheduleState> ScheduleKeyComparison =
         static (a, b) => string.CompareOrdinal(a.Schedule.Scope.Key, b.Schedule.Scope.Key);
     private static readonly Comparison<WorkflowOccurrenceReceipt> ReceiptComparison = CompareReceipts;
+    private static readonly Comparison<WorkflowOccurrenceReceipt> ReverseReceiptComparison = static (left, right) => CompareReceipts(right, left);
     private static readonly Comparison<Delivery> ConfirmedDeliveryComparison = CompareConfirmedDeliveries;
 
     private readonly Lock gate = new();
@@ -626,16 +627,18 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
 
     /// <inheritdoc />
     public ValueTask<WorkflowOccurrenceHistoryPage> ReadHistoryAsync(ScheduleScope scope, WorkflowOccurrenceStatus? status = null,
-        WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, CancellationToken cancellationToken = default)
+        WorkflowOccurrenceHistoryCursor? after = null, int limit = 100,
+        WorkflowOccurrenceHistoryOrder order = WorkflowOccurrenceHistoryOrder.OldestFirst, CancellationToken cancellationToken = default)
     {
-        ScheduleDeliveryRules.ValidateHistoryPage(scope, status, after, limit);
+        ScheduleDeliveryRules.ValidateHistoryPage(scope, status, after, limit, order);
+        bool newestFirst = order == WorkflowOccurrenceHistoryOrder.NewestFirst;
         cancellationToken.ThrowIfCancellationRequested();
         lock (this.gate)
         {
             var matches = new List<WorkflowOccurrenceReceipt>();
             foreach (var delivery in this.deliveries.Values)
             {
-                if (MatchesHistoryFilter(delivery.Occurrence, delivery.Status, scope, status, after))
+                if (MatchesHistoryFilter(delivery.Occurrence, delivery.Status, scope, status, after, newestFirst))
                 {
                     matches.Add(Receipt(delivery));
                 }
@@ -643,19 +646,19 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
 
             foreach (var receipt in this.archive.Values)
             {
-                if (MatchesHistoryFilter(receipt.Occurrence, receipt.Status, scope, status, after))
+                if (MatchesHistoryFilter(receipt.Occurrence, receipt.Status, scope, status, after, newestFirst))
                 {
                     matches.Add(receipt);
                 }
             }
 
-            matches.Sort(ReceiptComparison);
+            matches.Sort(newestFirst ? ReverseReceiptComparison : ReceiptComparison);
             if (matches.Count > limit + 1)
             {
                 matches.RemoveRange(limit + 1, matches.Count - (limit + 1));
             }
 
-            return ValueTask.FromResult(ScheduleDeliveryRules.HistoryPage(scope, status, matches, limit));
+            return ValueTask.FromResult(ScheduleDeliveryRules.HistoryPage(scope, status, matches, limit, order));
         }
     }
 
@@ -664,12 +667,15 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         WorkflowOccurrenceStatus actual,
         ScheduleScope scope,
         WorkflowOccurrenceStatus? status,
-        WorkflowOccurrenceHistoryCursor? after) =>
+        WorkflowOccurrenceHistoryCursor? after,
+        bool newestFirst) =>
         occurrence.Scope == scope
         && (!status.HasValue || actual == status.Value)
-        && (after is null
-            || occurrence.NominalAt > after.NominalAt
-            || (occurrence.NominalAt == after.NominalAt && string.CompareOrdinal(occurrence.Id, after.OccurrenceId) > 0));
+        && (after is null || (newestFirst
+            ? occurrence.NominalAt < after.NominalAt
+                || (occurrence.NominalAt == after.NominalAt && string.CompareOrdinal(occurrence.Id, after.OccurrenceId) < 0)
+            : occurrence.NominalAt > after.NominalAt
+                || (occurrence.NominalAt == after.NominalAt && string.CompareOrdinal(occurrence.Id, after.OccurrenceId) > 0)));
 
     /// <inheritdoc />
     public ValueTask<IReadOnlyList<string>> ArchiveDeliveredAsync(ScheduleScope scope, IReadOnlyCollection<string> occurrenceIds,
@@ -937,7 +943,7 @@ public static class ScheduleDeliveryRules
 
     /// <summary>Validates a bounded history seek within the trusted scope and requested status.</summary>
     public static void ValidateHistoryPage(ScheduleScope scope, WorkflowOccurrenceStatus? status,
-        WorkflowOccurrenceHistoryCursor? after, int limit)
+        WorkflowOccurrenceHistoryCursor? after, int limit, WorkflowOccurrenceHistoryOrder order)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ValidateSchedulePage(scope.Service, scope.Tenant, scope.Key, limit);
@@ -946,7 +952,12 @@ public static class ScheduleDeliveryRules
             throw new ArgumentOutOfRangeException(nameof(status));
         }
 
-        if (after is not null && (after.Scope != scope || after.Status != status ||
+        if (!Enum.IsDefined(order))
+        {
+            throw new ArgumentOutOfRangeException(nameof(order));
+        }
+
+        if (after is not null && (after.Scope != scope || after.Status != status || after.Order != order ||
             after.NominalAt.Offset != TimeSpan.Zero || after.NominalAt != ScheduleOccurrenceCalculator.CanonicalUtc(after.NominalAt) ||
             !IsCanonicalHex64(after.OccurrenceId)))
         {
@@ -957,7 +968,7 @@ public static class ScheduleDeliveryRules
     /// <summary>Returns the selected receipts and an exclusive cursor when another receipt exists.</summary>
     /// <remarks>The journal supplies the ordered matches with at most one lookahead row.</remarks>
     public static WorkflowOccurrenceHistoryPage HistoryPage(ScheduleScope scope, WorkflowOccurrenceStatus? status,
-        IReadOnlyList<WorkflowOccurrenceReceipt> matches, int limit)
+        IReadOnlyList<WorkflowOccurrenceReceipt> matches, int limit, WorkflowOccurrenceHistoryOrder order)
     {
         ArgumentNullException.ThrowIfNull(matches);
 
@@ -967,7 +978,7 @@ public static class ScheduleDeliveryRules
         }
 
         var last = matches[limit - 1].Occurrence;
-        return new([.. matches.Take(limit)], new(scope, status, last.NominalAt, last.Id));
+        return new([.. matches.Take(limit)], new(scope, status, last.NominalAt, last.Id) { Order = order });
     }
 
     /// <summary>Validates and copies one bounded selection of exact occurrence IDs.</summary>

@@ -11,7 +11,8 @@
     "trigger",
     "state",
     "occurrence",
-    "history"
+    "history",
+    "occurrences"
   ],
   "description": "A schedule operation scoped to the service, authenticated tenant and calendar."
 }
