@@ -21,7 +21,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         int deferrals = 0;
         runner.StartAnswer = _ => Interlocked.Increment(ref deferrals) <= 5
-            ? IsolatedWorkerObservation.Deferred(DateTimeOffset.UtcNow.AddSeconds(2), "provider rate limit") : null;
+            ? IsolatedWorkerObservation.Deferred(DateTimeOffset.UtcNow.AddMinutes(1), "provider rate limit") : null;
         var claim = await StartSupervisedAsync(fixture);
 
         for (int deferral = 1; deferral <= 5; deferral++)
@@ -45,8 +45,8 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             var retryAt = stored.GetProperty("RetryAt").GetDateTimeOffset();
-            await Assert.That(retryAt).IsGreaterThan(DateTimeOffset.UtcNow.AddSeconds(-2));
-            claim = await ReclaimDeferredAsync(fixture, supervisor, claim, retryAt);
+            await Assert.That(retryAt).IsGreaterThan(DateTimeOffset.UtcNow.AddSeconds(30));
+            claim = await ReclaimDeferredAsync(fixture, supervisor, claim, deferred.LaunchId.Value);
         }
 
         var started = await supervisor.AdvanceAsync(claim);
@@ -61,18 +61,42 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(runner.StartCount).IsEqualTo(1);
     }
 
-    // A deferred launch resumes only once its retry time has passed, so wait for it before the recheck is made due.
+    // A deferred launch resumes only once its retry time has passed on the database clock. Move the stored retry time to
+    // that clock's present instead of waiting for it, then make the recheck due.
     private static async Task<SupervisedClaim> ReclaimDeferredAsync(
-        Fixture fixture, AttemptSupervisor supervisor, SupervisedClaim claim, DateTimeOffset retryAt)
+        Fixture fixture, AttemptSupervisor supervisor, SupervisedClaim claim, Guid launchId)
     {
-        var wait = retryAt - DateTimeOffset.UtcNow + TimeSpan.FromMilliseconds(100);
-        if (wait > TimeSpan.Zero)
+        var now = await DatabaseNowAsync(fixture);
+        await using (var session = fixture.Documents.LightweightSession())
         {
-            await Task.Delay(wait);
+            var launch = (await session.LoadAsync<WorkflowSupervisorLaunch>(launchId))!;
+            session.Store(launch with { RetryAt = now });
+            await session.SaveChangesAsync();
         }
 
+        await fixture.ExecuteEffectFixtureSqlAsync(
+            "UPDATE bifrost_allocation.intent SET supervisor_retry_at = $3 WHERE tenant = $1 AND work_id = $2 AND supervisor_retry_at IS NOT NULL",
+            claim.Address.Tenant, claim.WorkId, now);
         return await ReclaimAsync(fixture, supervisor, claim);
     }
+
+    // The external deadline is pinned on the stored launch and compared with the database clock. Move it, and the recheck it
+    // bounds, to that clock's present instead of waiting for it.
+    private static async Task ElapseExternalDeadlineAsync(Fixture fixture, SupervisedClaim claim, Guid launchId)
+    {
+        var now = await DatabaseNowAsync(fixture);
+        await using (var session = fixture.Documents.LightweightSession())
+        {
+            var launch = (await session.LoadAsync<WorkflowSupervisorLaunch>(launchId))!;
+            session.Store(launch with { WaitUntil = now, RecheckAt = now });
+            await session.SaveChangesAsync();
+        }
+
+        await fixture.MakeExternalRecheckDueAsync(claim);
+    }
+
+    private static async Task<DateTimeOffset> DatabaseNowAsync(Fixture fixture) =>
+        new((DateTime)(await fixture.ExecuteEffectFixtureSqlAsync("SELECT clock_timestamp()"))!, TimeSpan.Zero);
 
     [Test]
     public async Task DeferralAtOrPastTheExternalDeadlineFailsTheWork()
@@ -124,7 +148,7 @@ public sealed partial class WorkflowCoordinatorTests
         ExternalDeadlineOutcome policy, bool confirmed, AllocationOutcomeKind expected)
     {
         var runner = new SupervisorRunner { LoseResponse = false, ConfirmStop = confirmed };
-        var limits = NewSupervisorLimits() with { ExternalWait = TimeSpan.FromMilliseconds(500) };
+        var limits = NewSupervisorLimits();
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
             configureRoute: route => route with { ExternalDeadlineOutcome = policy });
         var supervisor = fixture.Supervisor;
@@ -136,7 +160,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         runner.Wait(launch, DateTimeOffset.UtcNow.AddMinutes(30));
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
-        await Task.Delay(TimeSpan.FromMilliseconds(550));
+        await Assert.That(await supervisor.ClaimAsync(claim.Address, claim.WorkId)).IsNull();
+        await ElapseExternalDeadlineAsync(fixture, claim, launch);
         var due = (await supervisor.ClaimAsync(claim.Address, claim.WorkId))!;
         await Assert.That((await supervisor.AdvanceAsync(due)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome;

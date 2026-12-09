@@ -113,7 +113,9 @@ public sealed partial class WorkflowCoordinatorTests
             .IsEqualTo(IsolatedWorkerState.Missing);
     }
 
+    // The listener is process-wide, so it shares a constraint key with the tracing suite, which captures spans by name alone.
     [Test]
+    [NotInParallel(nameof(DurableTracingTests))]
     public async Task InProcessHandlerFaultIsLoggedOnceAndRecordedOnTheLaunchSpan()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
@@ -121,6 +123,7 @@ public sealed partial class WorkflowCoordinatorTests
         var marker = "handler fault " + Guid.NewGuid().ToString("N");
         var log = new HandlerFaultLog();
         var spans = new ConcurrentQueue<Activity>();
+        var faulted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var listener = new ActivityListener
         {
             ShouldListenTo = source => source.Name == BifrostDurableTelemetry.ActivitySourceName,
@@ -130,6 +133,7 @@ public sealed partial class WorkflowCoordinatorTests
                 if (activity.OperationName == "bifrost.durable.in_process.execute" && activity.StatusDescription == nameof(InvalidOperationException))
                 {
                     spans.Enqueue(activity);
+                    faulted.TrySetResult();
                 }
             },
         };
@@ -139,11 +143,12 @@ public sealed partial class WorkflowCoordinatorTests
             inProcessWorker: (_, _, _) => throw new InvalidOperationException(marker));
         var claim = await StartSupervisedAsync(fixture);
         var launch = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
+        await faulted.Task.WaitAsync(ct);
 
         var disposition = SupervisorDisposition.Waiting;
         while (disposition == SupervisorDisposition.Waiting)
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
+            await Task.Yield();
             disposition = (await fixture.Supervisor.AdvanceAsync(claim, ct)).Disposition;
         }
 
