@@ -72,3 +72,16 @@ Layout rules: `src/` holds product projects only, and every test project lives u
 - **Focus Areas**: Security vulnerabilities, code quality, dependency hygiene
 - **Ignore Patterns**: `**/bin/`, `**/obj/`, `**/node_modules/`, `.git/`, `TestResults/`, `coverage/`, `packages/`
 - **Severity Threshold**: Report Medium and above
+
+
+<!-- remit:binding:start -->
+<!-- remit-managed: remit on-ramp | source binding/standard/block.md | content-sha256:a51c4b0ff5b6173d -->
+This project uses **Remit** for SDLC workflow governance. Remit is a
+local CLI with two workflow verbs. `remit prepare` compiles one capsule for
+the workflow, and `remit settle` judges the evidence of the work against
+that capsule. Between the two calls, do the work with the tools of this
+harness. Read a page of the capsule with
+`remit capsule`, and read a stored workflow with
+`remit describe <featureId>`. The Remit event store is the record of
+workflow state. Do not keep process state in other files.
+<!-- remit:binding:end -->

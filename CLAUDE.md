@@ -137,3 +137,9 @@ Two tag trains, contracts first: `contracts-vX.Y.Z` publishes `LevelUp.Bifrost.C
 | Published documentation source | `docs/src/content/docs/` (learn, guide, reference, examples) |
 | Contracts package README | `src/Bifrost.Platform.Contracts/README.md` |
 | Roadmap tracker | lvlup-sw/bifrost#153 |
+
+
+<!-- remit:binding:start -->
+<!-- remit-managed: remit on-ramp shim | imports AGENTS.md | content-sha256:918b1c90559355ef -->
+@AGENTS.md
+<!-- remit:binding:end -->
