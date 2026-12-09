@@ -90,8 +90,9 @@ docs/workflow-state/
 # Git worktrees
 .worktrees/
 
-# Claude Code
-.claude/
+# Claude Code (settings.json is shared: it registers the push gate)
+.claude/*
+!.claude/settings.json
 ~/.claude/
 .serena/
 

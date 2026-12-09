@@ -26,5 +26,7 @@ verification:
   # This list replaces the detected checks and runs in order.
   staticAnalysis:
     build: dotnet build bifrost.slnx
+    # Conventions and quality gates: the Buildkite steps that dotnet build does not cover.
+    gates: bash scripts/ci/fast-gates.sh
   integration:
     command: dotnet test --solution bifrost.slnx
