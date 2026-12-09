@@ -402,6 +402,7 @@ public static class DurableWorkflowRegistration
         }
 
         DurableSchemaPreflight.Register(options.Services, "allocator");
+        options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostResourceSource, DurableHostResources>());
         options.Services.AddKeyedSingleton<NpgsqlDataSource>(
             WorkflowDataSource, (services, _) => dataSourceFactory(services));
         options.Services.AddMarten(services =>

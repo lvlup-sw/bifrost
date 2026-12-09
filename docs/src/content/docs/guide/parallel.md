@@ -4,6 +4,10 @@ title: "Parallel Execution"
 
 # Parallel Execution
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 When workflow steps are independent, running them sequentially wastes time. Financial analysis can examine fundamentals, technicals, and market position simultaneously. Document processing can extract text, images, and metadata in parallel. This tutorial shows you how to use Fork and Join for concurrent execution.
 
 ## What You Will Build

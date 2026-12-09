@@ -16,6 +16,7 @@ collects the mechanical grep and structural patterns per invariant.
 | [U-6](U-6-sealed-by-default.md) | INV-6 | DSL and descriptor types are sealed by default | blocking |
 | [U-7](U-7-immutable-record-state.md) | INV-7 | Immutable record state; step results never mutate their input | blocking |
 | [U-8](U-8-polyglot-identity.md) | INV-8 | Polyglot identity: `ClrType` or `SymbolKey`, both first-class | blocking |
+| [U-9](U-9-idiomatic-dotnet-public-api.md) | — | The public API follows .NET conventions, and every shipped member is tracked in a PublicAPI baseline | blocking |
 
 ## Two representations, one catalog
 

@@ -4,6 +4,10 @@ title: "Branching: Conditional Routing in Workflows"
 
 # Branching: Conditional Routing in Workflows
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 ## The Problem: One Size Doesn't Fit All
 
 Your insurance company processes claims. Auto claims need vehicle inspection. Property claims need on-site assessment. Health claims need medical review. Each type follows a different path.

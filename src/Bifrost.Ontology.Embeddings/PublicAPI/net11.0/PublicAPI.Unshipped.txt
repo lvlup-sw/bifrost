@@ -1,0 +1,37 @@
+#nullable enable
+Bifrost.Ontology.Embeddings.CachingEmbeddingOptions
+Bifrost.Ontology.Embeddings.CachingEmbeddingOptions.CachingEmbeddingOptions() -> void
+Bifrost.Ontology.Embeddings.CachingEmbeddingOptions.Capacity.get -> int
+Bifrost.Ontology.Embeddings.CachingEmbeddingOptions.Capacity.set -> void
+Bifrost.Ontology.Embeddings.CachingEmbeddingOptions.L2Expiration.get -> System.TimeSpan?
+Bifrost.Ontology.Embeddings.CachingEmbeddingOptions.L2Expiration.set -> void
+Bifrost.Ontology.Embeddings.CachingEmbeddingOptions.Model.get -> string!
+Bifrost.Ontology.Embeddings.CachingEmbeddingOptions.Model.set -> void
+Bifrost.Ontology.Embeddings.CachingEmbeddingProvider
+Bifrost.Ontology.Embeddings.CachingEmbeddingProvider.CachingEmbeddingProvider(Bifrost.Ontology.Embeddings.IEmbeddingProvider! inner, Bifrost.Ontology.Embeddings.CachingEmbeddingOptions? options = null, Microsoft.Extensions.Caching.Hybrid.HybridCache? hybridCache = null) -> void
+Bifrost.Ontology.Embeddings.CachingEmbeddingProvider.CachingEmbeddingProvider(Bifrost.Ontology.Embeddings.IEmbeddingProvider! inner, Microsoft.Extensions.Options.IOptions<Bifrost.Ontology.Embeddings.CachingEmbeddingOptions!>! options, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.Embeddings.CachingEmbeddingProvider!>! logger, Microsoft.Extensions.Caching.Hybrid.HybridCache? hybridCache = null) -> void
+Bifrost.Ontology.Embeddings.CachingEmbeddingProvider.Dimensions.get -> int
+Bifrost.Ontology.Embeddings.CachingEmbeddingProvider.EmbedAsync(string! text, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<float[]!>!
+Bifrost.Ontology.Embeddings.CachingEmbeddingProvider.EmbedBatchAsync(System.Collections.Generic.IReadOnlyList<string!>! texts, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<float[]!>!>!
+Bifrost.Ontology.Embeddings.EmbeddingServiceCollectionExtensions
+static Bifrost.Ontology.Embeddings.EmbeddingServiceCollectionExtensions.AddEmbeddingCaching(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Bifrost.Ontology.Embeddings.CachingEmbeddingOptions!>? configure = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Ontology.Embeddings.EmbeddingServiceCollectionExtensions.AddOpenAiEmbeddings(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+Bifrost.Ontology.Embeddings.OpenAiCompatibleEmbeddingProvider
+Bifrost.Ontology.Embeddings.OpenAiCompatibleEmbeddingProvider.Dimensions.get -> int
+Bifrost.Ontology.Embeddings.OpenAiCompatibleEmbeddingProvider.EmbedAsync(string! text, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<float[]!>!
+Bifrost.Ontology.Embeddings.OpenAiCompatibleEmbeddingProvider.EmbedBatchAsync(System.Collections.Generic.IReadOnlyList<string!>! texts, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<float[]!>!>!
+Bifrost.Ontology.Embeddings.OpenAiCompatibleEmbeddingProvider.OpenAiCompatibleEmbeddingProvider(System.Net.Http.HttpClient! httpClient, Microsoft.Extensions.Options.IOptions<Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions!>! options, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.Embeddings.OpenAiCompatibleEmbeddingProvider!>! logger) -> void
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.ApiKey.get -> string!
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.ApiKey.set -> void
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.BatchSize.get -> int
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.BatchSize.set -> void
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.Dimensions.get -> int
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.Dimensions.set -> void
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.Endpoint.get -> string!
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.Endpoint.set -> void
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.Model.get -> string!
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.Model.set -> void
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.OpenAiEmbeddingOptions() -> void
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.Timeout.get -> System.TimeSpan
+Bifrost.Ontology.Embeddings.OpenAiEmbeddingOptions.Timeout.set -> void

@@ -155,6 +155,7 @@ internal static partial class ServiceDeclarationPipeline
         {
             var includesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.Routes.IncludesWorkflowAttribute");
             var genericIncludesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.IncludesWorkflowAttribute`1");
+            var bindingsFromAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.Routes.BindingsFromAttribute");
             var hasJobHandleType = compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null;
             Dictionary<SyntaxTree, SemanticModel>? semanticModels = null;
             foreach (var candidate in declarations)
@@ -211,12 +212,14 @@ internal static partial class ServiceDeclarationPipeline
                     }
                 }
 
+                var bindingSources = BindingSources(catalog, bindingsFromAttribute);
                 var service = CompileRoutes(
                     diagnostics,
                     workflowProofs,
                     compilation,
                     catalog,
                     includes,
+                    bindingSources,
                     modules,
                     ct,
                     out var handleTypes,
@@ -231,7 +234,8 @@ internal static partial class ServiceDeclarationPipeline
                         EmitTypedHandles(sources, catalog, service, handleTypes, offsets, reviews);
                     }
 
-                    EmitContinuationBindings(sources, diagnostics, compilation, catalog, service, bindings);
+                    EmitContinuationBindings(sources, diagnostics, compilation, catalog, service,
+                        WithBindingSources(compilation, bindings, bindingSources));
                 }
             }
         }
@@ -347,6 +351,7 @@ internal static partial class ServiceDeclarationPipeline
         Compilation compilation,
         INamedTypeSymbol catalog,
         AttributeData[] includes,
+        IReadOnlyList<INamedTypeSymbol> bindingSources,
         IReadOnlyDictionary<VersionedKey, ServiceDefinition> modules,
         CancellationToken ct,
         out Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> handleTypes,
@@ -354,7 +359,7 @@ internal static partial class ServiceDeclarationPipeline
         out IReadOnlyList<ApprovalReviewContract> reviews,
         out IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings)
     {
-        var binder = new DeclarationInterpreter(compilation, null, ct);
+        var binder = new DeclarationInterpreter(compilation, bindingSources.Select(source => source.ContainingAssembly), ct);
         bindings = binder.Bindings;
         handleTypes = binder.HandleTypes;
         reviews = binder.ApprovalReviews;

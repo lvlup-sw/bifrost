@@ -6,7 +6,6 @@
 
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 
 using Bifrost.Definitions;
 using Bifrost.Services;
@@ -16,7 +15,9 @@ using Bifrost.Tests.FixtureExport;
 namespace Bifrost.Tests.PublicApi;
 
 /// <summary>
-/// Builder and promoted workflow API-stability gate for <c>src/Bifrost</c>.
+/// Retired-builder and promoted workflow checks on the <c>src/Bifrost</c> PublicAPI baseline. The baseline
+/// tracks the whole public surface (U-9); these tests keep the retired 4.0 signatures recorded as removed and
+/// review the members of the cross-product definition and step types line by line.
 /// </summary>
 [NotInParallel("PublicAPI.Shipped.txt-mutation")]
 public sealed class BuilderApiBaselineTests
@@ -78,32 +79,6 @@ public sealed class BuilderApiBaselineTests
         typeof(VisitPolicy<>),
     ];
 
-    private static readonly string[] HistoricalEntrypointFileStems =
-    [
-        "IWorkflowBuilder",
-        "IBranchBuilder",
-        "ILoopBuilder",
-        "IForkJoinBuilder",
-        "IApprovalBuilder",
-        "IFailureBuilder",
-        "IStepConfiguration",
-    ];
-
-    private static readonly string[] TrackedBuilderFileStems =
-    [
-        .. HistoricalEntrypointFileStems,
-        "ILoopForkJoinBuilder",
-        "IApprovalRejectionBuilder",
-        "IApprovalEscalationBuilder",
-    ];
-
-    private static readonly string[] EditorConfigDefinitionFileStems =
-    [
-        "WorkflowActionReference",
-        "StepDefinition",
-        "CompensationConfiguration",
-    ];
-
     private static readonly string[] ActiveDefinitionFileStems =
     [
         "WorkflowActionReference",
@@ -127,9 +102,6 @@ public sealed class BuilderApiBaselineTests
     private static string UnshippedBaselinePath { get; } = Path.Combine(
         FixturePaths.RepoRoot, "src", "Bifrost", "PublicAPI", CurrentTfm, "PublicAPI.Unshipped.txt");
 
-    private static string EditorConfigPath { get; } = Path.Combine(
-        FixturePaths.RepoRoot, "src", "Bifrost", ".editorconfig");
-
     [Test]
     public async Task ShippedBaseline_Exists()
     {
@@ -148,42 +120,6 @@ public sealed class BuilderApiBaselineTests
     }
 
     [Test]
-    public async Task ShippedBaseline_DeclaresOnlyTrackedBuilderAndStepDefinitionTypes_Inv1()
-    {
-        var baseline = await File.ReadAllTextAsync(ShippedBaselinePath);
-        var nonDirectiveLines = baseline
-            .Split('\n')
-            .Select(static l => l.Trim())
-            .Where(static l => l.Length > 0 && !l.StartsWith('#'))
-            .ToArray();
-
-        foreach (var line in nonDirectiveLines)
-        {
-            var hasReviewedOwner = line.StartsWith("Bifrost.Builders.", StringComparison.Ordinal) ||
-                line.StartsWith("Bifrost.Definitions.StepDefinition", StringComparison.Ordinal) ||
-                line.StartsWith("static Bifrost.Definitions.StepDefinition", StringComparison.Ordinal) ||
-                line.StartsWith("Bifrost.Definitions.CompensationConfiguration", StringComparison.Ordinal) ||
-                line.StartsWith("static Bifrost.Definitions.CompensationConfiguration", StringComparison.Ordinal) ||
-                line.StartsWith("Bifrost.Steps.StepContext", StringComparison.Ordinal) ||
-                line.StartsWith("static Bifrost.Steps.StepContext", StringComparison.Ordinal) ||
-                line.StartsWith("Bifrost.Definitions.WorkflowActionReference", StringComparison.Ordinal) ||
-                line.StartsWith("static Bifrost.Definitions.WorkflowActionReference", StringComparison.Ordinal);
-
-            await Assert.That(hasReviewedOwner).IsTrue();
-        }
-
-        var typeDeclarationLines = nonDirectiveLines
-            .Where(static l => !l.Contains("->", StringComparison.Ordinal))
-            .ToArray();
-
-        await Assert.That(typeDeclarationLines.Length).IsEqualTo(14);
-        await Assert.That(typeDeclarationLines).Contains("Bifrost.Definitions.StepDefinition");
-        await Assert.That(typeDeclarationLines).Contains("Bifrost.Definitions.WorkflowActionReference");
-        await Assert.That(typeDeclarationLines).Contains("Bifrost.Definitions.CompensationConfiguration");
-        await Assert.That(typeDeclarationLines).Contains("Bifrost.Steps.StepContext");
-    }
-
-    [Test]
     public async Task FourPointZeroRetiresEveryPreviouslyTrackedBuilderAndLegacyDefinitionSignature()
     {
         var shipped = await File.ReadAllLinesAsync(ShippedBaselinePath);
@@ -196,64 +132,9 @@ public sealed class BuilderApiBaselineTests
                 line.StartsWith("Bifrost.Definitions.CompensationConfiguration", StringComparison.Ordinal) ||
                 line.StartsWith("static Bifrost.Definitions.CompensationConfiguration", StringComparison.Ordinal))
             .Select(static line => "*REMOVED*" + line);
-        var removed = unshipped.Where(static line => line.StartsWith("*REMOVED*", StringComparison.Ordinal));
-        await Assert.That(removed).IsEquivalentTo(expected);
-    }
-
-    [Test]
-    public async Task HistoricalEntrypoints_RemainExactlySeven()
-    {
-        await Assert.That(HistoricalEntrypointFileStems.Length).IsEqualTo(7);
-        await Assert.That(HistoricalEntrypointFqnPrefixes.Length).IsEqualTo(7);
-    }
-
-    [Test]
-    public async Task EditorConfig_ReEnableGlob_ExactlyMatchesTrackedBuilders()
-    {
-        var glob = await ReadEditorConfigBuilderGlobStemsAsync();
-
-        var expected = TrackedBuilderFileStems
-            .OrderBy(static s => s, StringComparer.Ordinal)
-            .ToArray();
-        var actual = glob
-            .OrderBy(static s => s, StringComparer.Ordinal)
-            .ToArray();
-
-        await Assert.That(actual).IsEquivalentTo(expected);
-    }
-
-    [Test]
-    public async Task EditorConfig_DefinitionReEnableSections_ExactlyMatchAllowlist()
-    {
-        var text = await File.ReadAllTextAsync(EditorConfigPath);
-        var matches = Regex.Matches(
-            text,
-            @"\[Definitions/(?<stem>[^\]/{},]+)\.cs\]",
-            RegexOptions.None,
-            TimeSpan.FromSeconds(2));
-
-        var actual = matches
-            .Select(static match => match.Groups["stem"].Value)
-            .ToArray();
-
-        await Assert.That(actual).IsEquivalentTo(EditorConfigDefinitionFileStems);
-    }
-
-    [Test]
-    public async Task EditorConfig_StepReEnableSections_ExactlyMatchAllowlist()
-    {
-        var text = await File.ReadAllTextAsync(EditorConfigPath);
-        var matches = Regex.Matches(
-            text,
-            @"\[Steps/(?<stem>[^\]/{},]+)\.cs\]",
-            RegexOptions.None,
-            TimeSpan.FromSeconds(2));
-
-        var actual = matches
-            .Select(static match => match.Groups["stem"].Value)
-            .ToArray();
-
-        await Assert.That(actual).IsEquivalentTo(TrackedStepFileStems);
+        var removed = unshipped.Where(static line => line.StartsWith("*REMOVED*", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
+        var missing = expected.Where(line => !removed.Contains(line)).ToList();
+        await Assert.That(missing).IsEmpty();
     }
 
     [Test]
@@ -289,7 +170,7 @@ public sealed class BuilderApiBaselineTests
     }
 
     [Test]
-    public async Task ApiBaselines_DeclareOnlyReviewedTopLevelTypes()
+    public async Task ApiBaselines_DeclareEveryPromotedWorkflowType()
     {
         var shipped = await File.ReadAllTextAsync(ShippedBaselinePath);
         var unshipped = await File.ReadAllTextAsync(UnshippedBaselinePath);
@@ -313,7 +194,8 @@ public sealed class BuilderApiBaselineTests
             ])
             .ToArray();
 
-        await Assert.That(declarations).IsEquivalentTo(expected);
+        var missing = expected.Where(type => !declarations.Contains(type, StringComparer.Ordinal)).ToArray();
+        await Assert.That(missing).IsEmpty();
         await Assert.That(RetiredShippedTypeDeclarations.All(removedSet.Contains)).IsTrue();
     }
 
@@ -330,23 +212,6 @@ public sealed class BuilderApiBaselineTests
         await Assert.That(property.SetMethod?.IsPublic).IsTrue();
         await Assert.That(property.SetMethod!.ReturnParameter.GetRequiredCustomModifiers())
             .Contains(typeof(IsExternalInit));
-    }
-
-    private static async Task<string[]> ReadEditorConfigBuilderGlobStemsAsync()
-    {
-        var text = await File.ReadAllTextAsync(EditorConfigPath);
-
-        var match = Regex.Match(
-            text,
-            @"\[Abstractions/\{(?<stems>[^}]+)\}\.cs\]",
-            RegexOptions.None,
-            TimeSpan.FromSeconds(2));
-
-        await Assert.That(match.Success).IsTrue();
-
-        return match.Groups["stems"].Value
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToArray();
     }
 
     private static readonly string[] ReviewedMemberOwners =

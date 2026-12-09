@@ -57,7 +57,7 @@ The core package containing the property declarations for workflows and all foun
 
 | Type | Purpose |
 |------|---------|
-| `StepPlan<TState>` | Ordered typed workflow declaration |
+| `[Service]` catalog | Property declaration of pools, jobs, schedules and workflows |
 | `IWorkflowStep<TState>` | Interface for implementing workflow steps |
 | `IWorkflowDefinition<TState>` | Interface for workflow definition classes |
 | `StepResult<TState>` | Result type returned from step execution |
@@ -97,12 +97,10 @@ Roslyn source generators that transform property declarations into type-safe art
 
 | Artifact | Description |
 |----------|-------------|
-| Phase Enum | Type-safe enumeration of workflow phases |
-| Commands | Wolverine message types for step transitions |
-| Events | Marten event types for audit trail |
-| Saga Class | Complete Wolverine saga with handlers |
-| State Reducers | Property merge logic based on `[Append]`/`[Merge]` attributes |
-| DI Extensions | Service registration helpers |
+| Service graph and digest | The validated `ServiceDefinition` a host activates |
+| Role manifest | The coordinator, dispatcher or worker manifest selected by `BifrostServiceRole` |
+| Typed handles | Job and workflow handles for binding and starting work |
+| Continuation bindings | `{Catalog}ContinuationBindings`, which calls the workflows' `[Binding]` methods |
 
 ### Compiler Diagnostics
 

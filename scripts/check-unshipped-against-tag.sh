@@ -4,7 +4,7 @@
 #
 # PublicAPI baseline placement gate for src/Bifrost (PR #206 follow-up).
 #
-# Convention (documented in src/Bifrost/.editorconfig and
+# Convention (documented in CONTRIBUTING.md and
 # BuilderApiBaselineTests.cs): PublicAPI.Shipped.txt lists members that exist
 # in the last NuGet release (the newest v* tag); PublicAPI.Unshipped.txt lists
 # members added since. The PublicApiAnalyzers accept a member declared in

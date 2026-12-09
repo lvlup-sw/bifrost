@@ -1775,9 +1775,6 @@ Bifrost.Durable.Workflow.Supervisor.SupervisorResult.Disposition.init -> void
 Bifrost.Durable.Workflow.Supervisor.SupervisorResult.LaunchId.get -> System.Guid?
 Bifrost.Durable.Workflow.Supervisor.SupervisorResult.LaunchId.init -> void
 Bifrost.Durable.Workflow.Supervisor.SupervisorResult.SupervisorResult(Bifrost.Durable.Workflow.Supervisor.SupervisorDisposition Disposition, System.Guid? LaunchId = null) -> void
-Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext
-Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.SupervisorWireContext() -> void
-Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.SupervisorWireContext(System.Text.Json.JsonSerializerOptions! options) -> void
 Bifrost.Durable.Workflow.Supervisor.WorkerEffectDecision
 Bifrost.Durable.Workflow.Supervisor.WorkerEffectDecision.Occurred = 1 -> Bifrost.Durable.Workflow.Supervisor.WorkerEffectDecision
 Bifrost.Durable.Workflow.Supervisor.WorkerEffectDecision.SafeToRetry = 0 -> Bifrost.Durable.Workflow.Supervisor.WorkerEffectDecision
@@ -2428,7 +2425,6 @@ const Bifrost.Durable.Workflow.DurableCoordinator.RecoverPendingGrant = "workflo
 const Bifrost.Durable.Workflow.DurableWorkflowRegistration.AdmissionQueue = "bifrost_workflow_admit" -> string!
 const Bifrost.Durable.Workflow.DurableWorkflowRegistration.OutcomeQueue = "bifrost_workflow_outcome" -> string!
 override Bifrost.Durable.Allocation.AllocationRequest.GetHashCode() -> int
-override Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.GetTypeInfo(System.Type! type) -> System.Text.Json.Serialization.Metadata.JsonTypeInfo?
 override Bifrost.Durable.Workflow.WorkflowWorkSearchPage.Equals(object? obj) -> bool (forwarded, contained in Bifrost.Contracts)
 override Bifrost.Durable.Workflow.WorkflowWorkSearchPage.GetHashCode() -> int (forwarded, contained in Bifrost.Contracts)
 override Bifrost.Durable.Workflow.WorkflowWorkSearchPage.ToString() -> string! (forwarded, contained in Bifrost.Contracts)
@@ -2513,7 +2509,6 @@ static Bifrost.Durable.Workflow.Supervisor.SupervisorRegistration.AddBifrostIsol
 static Bifrost.Durable.Workflow.Supervisor.SupervisorRegistration.AddDurableWorkerScaling(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! pool, int tenantConcurrency, Bifrost.Durable.WorkerScalingOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.Supervisor.SupervisorRegistration.UseBifrostWorkflowSupervisor(this Wolverine.WolverineOptions! options) -> Wolverine.WolverineOptions!
 static Bifrost.Durable.Workflow.Supervisor.SupervisorRegistration.UseBifrostWorkflowSupervisor(this Wolverine.WolverineOptions! options, Bifrost.Durable.Workflow.Supervisor.SupervisorPollingPolicy! polling) -> Wolverine.WolverineOptions!
-static Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.Default.get -> Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext!
 static Bifrost.Durable.Workflow.TerminalMessageRegistration.AddWorkflowTerminalMessage<T>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! schema, int version, string! readerDigest, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T!>! codec) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.WorkflowBufferedSignalDocument.Key(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, string! signalName, string! deliveryId) -> System.Guid
 static Bifrost.Durable.Workflow.WorkflowEmissionReceipt.Key(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, long revision, string! end) -> System.Guid
@@ -2525,39 +2520,10 @@ static Bifrost.Durable.Workflow.WorkflowWorkSearchPage.operator !=(Bifrost.Durab
 static Bifrost.Durable.Workflow.WorkflowWorkSearchPage.operator ==(Bifrost.Durable.Workflow.WorkflowWorkSearchPage? left, Bifrost.Durable.Workflow.WorkflowWorkSearchPage? right) -> bool (forwarded, contained in Bifrost.Contracts)
 static Bifrost.Durable.Workflow.WorkflowWorkSearchQuery.operator !=(Bifrost.Durable.Workflow.WorkflowWorkSearchQuery? left, Bifrost.Durable.Workflow.WorkflowWorkSearchQuery? right) -> bool (forwarded, contained in Bifrost.Contracts)
 static Bifrost.Durable.Workflow.WorkflowWorkSearchQuery.operator ==(Bifrost.Durable.Workflow.WorkflowWorkSearchQuery? left, Bifrost.Durable.Workflow.WorkflowWorkSearchQuery? right) -> bool (forwarded, contained in Bifrost.Contracts)
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.ActivatedJobExecutable.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Services.Compilation.ActivatedJobExecutable>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.ArtifactRefV1.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Contracts.ArtifactRefV1>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.Boolean.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<bool>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.DateTimeOffset.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<System.DateTimeOffset>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.DispatchAddress.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Execution.Continuation.DispatchAddress>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.DurableAttemptProgress.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Execution.DurableAttemptProgress>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.DurableSubmittedWork.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Execution.DurableSubmittedWork>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.Guid.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<System.Guid>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.Int32.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<int>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.Int64.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<long>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.IsolatedWorkerObservation.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.IsolatedWorkerRequest.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.IsolatedWorkerState.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerState>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.JsonElement.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<System.Text.Json.JsonElement>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.NullableDateTimeOffset.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<System.DateTimeOffset?>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.NullableGuid.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<System.Guid?>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.NullableInt64.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<long?>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.NullableTimeSpan.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<System.TimeSpan?>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.PoolWorkClass.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Execution.PoolWorkClass>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.RecoveryEpoch.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Recovery.RecoveryEpoch>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.RecoveryScope.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Recovery.RecoveryScope>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.String.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<string>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.SupervisedClaim.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.SupervisedClaim>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.TimeSpan.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<System.TimeSpan>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.VersionedKey.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Services.VersionedKey>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.WorkerLaunchCommand.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.WorkerLaunchCommand>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.WorkerResultArtifact.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.WorkerResultArtifact>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.WorkerRetireCommand.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.WorkerRetireCommand>
-~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.WorkerStopCommand.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.WorkerStopCommand>
 Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher
 Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.Dispose() -> void
 Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.EnforcesLaunchAuthority.get -> bool
-Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.InProcessWorkerLauncher(Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlers! handlers, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory! scopes, System.TimeProvider? clock = null) -> void
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.InProcessWorkerLauncher(Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlers! handlers, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory! scopes, Marten.IDocumentStore? outputs = null, System.TimeProvider? clock = null) -> void
 Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.LookupAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
 Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.StartAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest! request, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
 Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.StopAsync(System.Guid launchId, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>

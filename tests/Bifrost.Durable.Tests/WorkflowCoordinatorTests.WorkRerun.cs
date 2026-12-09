@@ -201,6 +201,67 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    public async Task ReviewedForkArmRerunReplacesTheArmAndReachesTheJoin()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        var runner = new SupervisorRunner { LoseResponse = false };
+        await using var fixture = await Fixture.StartAsync(
+            supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), fork: true, effects: true,
+            effectPlan: new FixtureRerunEffectPlan(), rerunAccess: new FixtureRerunAccess());
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var run = fixture.NewRun();
+        await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
+        var frame = await ReadFrameAsync();
+        var left = await ClaimArmAsync(frame.Arms[0]);
+        var launch = await supervisor.AdvanceAsync(left, ct);
+        runner.Succeed(launch.LaunchId!.Value, 13);
+        await Assert.That((await supervisor.AdvanceAsync(left, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await fixture.Coordinator.ResumeAsync(new(left.Address, left.WorkId, 1), cancellationToken: ct);
+        await Assert.That((await fixture.ReadVisitAsync(left.Address.InvocationId))!.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingReview);
+
+        await using var scope = fixture.OpenEffectScope();
+        var reruns = scope.ServiceProvider.GetRequiredService<DurableWorkReruns>();
+        var principal = new RemoteJobPrincipal(run.Tenant, "operator");
+        var issued = await reruns.IssueAsync(principal, new(left.Address, left.WorkId, Guid.NewGuid(), 1, "Rerun the reviewed arm."), ct);
+        await Assert.That(issued.Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
+        var child = issued.Receipt!;
+        var replacedArm = (await ReadFrameAsync()).Arms[0];
+        await Assert.That(replacedArm.Invocation).IsEqualTo(child.Child.InvocationId);
+        await Assert.That((await fixture.ReadVisitAsync(child.Child.InvocationId))!.ForkArm).IsEqualTo(new WorkflowForkArmAddress(frame.Id, 0));
+
+        var replacement = (await supervisor.ClaimAsync(child.Child, child.Allocation.WorkId, ct))!;
+        var relaunch = await supervisor.AdvanceAsync(replacement, ct);
+        runner.Succeed(relaunch.LaunchId!.Value, 27);
+        await Assert.That((await supervisor.AdvanceAsync(replacement, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await fixture.Coordinator.ResumeAsync(new(replacement.Address, replacement.WorkId, 1), cancellationToken: ct);
+
+        var right = await ClaimArmAsync(frame.Arms[1]);
+        var rightLaunch = await supervisor.AdvanceAsync(right, ct);
+        runner.Succeed(rightLaunch.LaunchId!.Value, 27);
+        await Assert.That((await supervisor.AdvanceAsync(right, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await fixture.Coordinator.ResumeAsync(new(right.Address, right.WorkId, 1), cancellationToken: ct);
+
+        await Assert.That((await ReadFrameAsync()).Joined).IsTrue();
+        var stale = await reruns.IssueAsync(principal, new(left.Address, left.WorkId, Guid.NewGuid(), 1, "The arm moved on."), ct);
+        await Assert.That(stale.Status).IsNotEqualTo(WorkflowWorkRerunStatus.Issued);
+
+        async Task<WorkflowForkDocument> ReadFrameAsync()
+        {
+            await using var documents = fixture.Documents.QuerySession();
+            return await Marten.QueryableExtensions.SingleAsync(documents.Query<WorkflowForkDocument>(), ct);
+        }
+
+        async Task<SupervisedClaim> ClaimArmAsync(WorkflowForkArmState arm)
+        {
+            var intent = (await fixture.ReadVisitAsync(arm.Invocation!.Value))!.Visit.Intent;
+            var work = await fixture.WaitForAsync("fork arm admission", async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
+            return (await supervisor.ClaimAsync(intent.Address, work, ct))!;
+        }
+    }
+
+    [Test]
     public async Task ReviewedExternalRerunRetainsCaseAndRejectsASecondSendWithoutFreshProof()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));

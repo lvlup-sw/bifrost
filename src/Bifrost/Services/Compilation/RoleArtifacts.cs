@@ -51,7 +51,7 @@ public static class RoleArtifacts
     {
         var catalog = JsonSerializer.Deserialize(json, CompilerJsonContext.Default.CompiledJobCatalog);
         RequireRole(catalog?.Header, role, schemaVersion, graphDigest);
-        if (catalog!.NormalizationVersion is not (1 or 2) || catalog.Jobs.IsDefault)
+        if (catalog!.NormalizationVersion is < 1 or > ServiceCompiler.CurrentNormalizationVersion || catalog.Jobs.IsDefault)
         {
             throw new JsonException("The compiled job catalog is incomplete or uses an unsupported normalization.");
         }

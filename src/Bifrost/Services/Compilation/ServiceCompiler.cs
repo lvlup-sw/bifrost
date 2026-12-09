@@ -26,7 +26,14 @@ public static class ServiceCompiler
     public const int FormatVersion = 1;
 
     /// <summary>The latest canonical normalization contract for a service graph.</summary>
-    public const int CurrentNormalizationVersion = 2;
+    /// <remarks>
+    /// Version 2 fills the five dispatch outcome edges and keeps join sources in declared order.
+    /// Version 3 also normalizes the line endings of each custom cadence payload, so a CRLF checkout compiles to the same digest.
+    /// A graph keeps the version it declares, so selecting a newer version is a deliberate change of graph identity.
+    /// </remarks>
+    public const int CurrentNormalizationVersion = 3;
+
+    internal const int OrderedJoinNormalizationVersion = 2;
 
     /// <summary>Compiles a portable JSON declaration with the same graph validation as C# authoring.</summary>
     public static ServiceCompilation CompileJson(string json, IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules = null)

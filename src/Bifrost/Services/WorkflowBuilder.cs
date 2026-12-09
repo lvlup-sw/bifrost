@@ -249,7 +249,7 @@ internal sealed class WorkflowBuilder<TState>
 
     internal WorkflowDefinition Build() => new(this.Key, this.State.Id, this.entry ?? this.nodes.FirstOrDefault()?.Key,
         [.. this.nodes.OrderBy(node => node.Key, StringComparer.Ordinal).Select(node =>
-            this.Service.NormalizationVersion is not 2 && node.Kind == NodeKind.Join
+            this.Service.NormalizationVersion is null or 1 && node.Kind == NodeKind.Join
                 ? node with { JoinSources = [.. node.JoinSources.OrderBy(static item => item, StringComparer.Ordinal)] } : node)]);
 
     private int NodeIndex(string key)

@@ -24,16 +24,17 @@ When creating or updating a pull request, follow [the repository PR writing inst
 
 - **Microsoft.Extensions.AI** - AI abstractions for LLM integration
 - **Microsoft.CodeAnalysis** - Roslyn APIs for source generation
-- **Wolverine** - Saga orchestration (external runtime dependency)
-- **Marten** - Event sourcing with PostgreSQL (external runtime dependency)
+- **Wolverine** - Transactional outbox and messaging for `Bifrost.Durable` (external runtime dependency; no sagas)
+- **Marten** - Document storage for durable runs and visits on PostgreSQL (external runtime dependency)
 
 ## Code Organization
 
 ```
 bifrost.slnx, Directory.Build.props, Directory.Build.targets, Directory.Packages.props, global.json
 src/
-├── Bifrost/                   # Core workflow declarations: Abstractions, Builders, Definitions, Steps, Orchestration, Selection, Contracts (wire projection)
-├── Bifrost.Generators/        # Roslyn source generator (saga / extensions / state-reducer emitters, .workflow.json import)
+├── Bifrost/                   # Core catalogs and routes, service compiler, local workflow runner, host preflight, Contracts (wire projection)
+├── Bifrost.Generators/        # Roslyn source generator (service catalog compiler, role manifests, continuation bindings, .service.json import)
+├── Bifrost.Durable/           # Durable coordinator, allocator and supervisor on PostgreSQL + Marten + Wolverine outbox
 ├── Bifrost.Platform.Contracts/         # TypeSpec sources, Generated/*.g.cs, schemas/, fixture corpus — the shared IR spine
 ├── Bifrost.Contracts.Codegen/ # TypeSpec -> C# / JSON Schema / docs emitter
 ├── Bifrost.Ontology/          # Descriptor model, graph builder, object sets, action calculus
@@ -48,7 +49,7 @@ tests/
 samples/                         # runnable examples (ProjectReference into src/)
 scripts/                         # codegen, schema diff, packed-artifact probes, drift checks
 docs/                            # Astro + Starlight site (src/content/docs/) + adrs/ architecture/ designs/ plans/ specs/ research/ handoffs/ diagnostics/
-.exarchos/invariants.md          # machine-readable invariants catalog (U-1..U-8); .exarchos.yml registers it
+.exarchos/invariants.md          # machine-readable invariants catalog (U-1..U-9); .exarchos.yml registers it
 .agents/skills/                  # agent skills (design-invariants indexes docs/architecture/invariants/)
 ```
 

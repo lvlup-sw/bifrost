@@ -57,7 +57,7 @@
   <Import Project="../../eng/packaging/Bundle.targets" />
 
   <PropertyGroup>
-    <NoWarn>$(NoWarn);RS0026;RS0027;RS0041</NoWarn>
+    <NoWarn>$(NoWarn);RS0026;RS0027</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers">

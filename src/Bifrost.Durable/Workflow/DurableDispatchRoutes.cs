@@ -69,6 +69,7 @@ public sealed class DurableDispatchRoutes
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableDependencyBinding> dependencies;
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableSubmissionBinding> submissions;
     private readonly FrozenDictionary<string, int> poolCeilings;
+    private readonly FrozenDictionary<string, FrozenDictionary<VersionedKey, DispatchJobContract>> graphJobs;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, AllocationLimits?> batchLimits = new(StringComparer.Ordinal);
 
     /// <summary>Registers routes that satisfy the compiled jobs in the active and retained graphs.</summary>
@@ -290,6 +291,7 @@ public sealed class DurableDispatchRoutes
         }
 
         this.fairness = resolved.ToFrozenDictionary();
+        this.graphJobs = jobs.ToFrozenDictionary(graph => graph.Key, graph => graph.Value.Jobs, StringComparer.Ordinal);
         this.poolCeilings = this.routes.Values
             .GroupBy(route => route.Pool, StringComparer.Ordinal)
             .ToFrozenDictionary(group => group.Key, group => group.Max(route => route.Limits.Pool), StringComparer.Ordinal);
@@ -341,6 +343,32 @@ public sealed class DurableDispatchRoutes
     }
 
     internal FrozenDictionary<string, DurableDependencyQuota> NamedDependencies { get; }
+
+    internal IEnumerable<LogicalResource> ConfiguredResources(string graphDigest)
+    {
+        if (!this.graphJobs.TryGetValue(graphDigest, out var jobs))
+        {
+            yield break;
+        }
+
+        foreach (var route in this.routes.Values)
+        {
+            if (route.GraphDigest != graphDigest || !jobs.TryGetValue(route.Job, out var job))
+            {
+                continue;
+            }
+
+            yield return new LogicalResource(LogicalResourceKind.Pool, job.Pool);
+            if (job.Dependency is { } dependency && this.ProvidesDependency(route, dependency))
+            {
+                yield return new LogicalResource(LogicalResourceKind.Dependency, dependency);
+            }
+        }
+    }
+
+    private bool ProvidesDependency(DurableJobRoute route, string dependency) =>
+        route.DependencyQuota is not null || route.Dependency is not null || route.LogicalDependency is not null ||
+        this.dependencies.ContainsKey((route.GraphDigest, route.Job)) || this.NamedDependencies.ContainsKey(dependency);
 
     internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values
         .Where(route => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();

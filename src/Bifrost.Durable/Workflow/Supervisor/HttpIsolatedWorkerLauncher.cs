@@ -158,4 +158,4 @@ public sealed record WorkerRetireCommand(RecoveryScope Scope, RecoveryEpoch Reco
 [JsonSerializable(typeof(WorkerStopCommand))]
 [JsonSerializable(typeof(WorkerRetireCommand))]
 [JsonSerializable(typeof(IsolatedWorkerObservation))]
-public sealed partial class SupervisorWireContext : JsonSerializerContext;
+internal sealed partial class SupervisorWireContext : JsonSerializerContext;

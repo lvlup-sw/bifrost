@@ -4,6 +4,10 @@ title: "Code Review Workflow"
 
 # Code Review Workflow
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 An automated pull request review workflow demonstrating Fork/Join for parallel analysis, conditional branching, human approval, and event sourcing for audit trails.
 
 ## Overview
