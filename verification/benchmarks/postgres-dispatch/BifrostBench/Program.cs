@@ -13,7 +13,7 @@ using PostgresDispatchBench;
 
 namespace BifrostBench;
 
-internal static class Program
+internal static partial class Program
 {
     private const string HarnessTag = "comparison-harness";
     private const string CommentPrefix = "/* " + HarnessTag + " */ ";
@@ -43,14 +43,14 @@ internal static class Program
 
         string monitorConn = $"{host};Database=postgres;Application Name={HarnessTag}";
         string[] allPolicies = ["Fifo", "Exact", "Relaxed", "Keyed", "KeyedExact", "KeyedRelaxed"];
-        string[] allModes = ["default", "cold", "hosted", "strict4", "window20", "window32", "window64", "asyncgrant"];
+        string[] allModes = ["default", "cold", "hosted", "strict4", "window20", "window32", "window64", "asyncgrant", "latency"];
 
         string[] policies = allPolicies
             .Where(p => string.Equals(policyFilter, "all", StringComparison.OrdinalIgnoreCase)
                 || policyFilter.Split(',').Any(f => string.Equals(p, f, StringComparison.OrdinalIgnoreCase)))
             .ToArray();
         string[] modes = allModes
-            .Where(m => (string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase) && m != "asyncgrant")
+            .Where(m => (string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase) && m is not "asyncgrant" and not "latency")
                 || modeFilter.Split(',').Any(f => string.Equals(m, f, StringComparison.OrdinalIgnoreCase)))
             .ToArray();
 
@@ -61,6 +61,19 @@ internal static class Program
 
         foreach (string mode in modes)
         {
+            if (mode == "latency")
+            {
+                foreach (string policy in policies)
+                {
+                    foreach (int rate in BenchLatency.Rates())
+                    {
+                        await RunLatencyCellAsync(host, monitorConn, policy, rate);
+                    }
+                }
+
+                continue;
+            }
+
             foreach (string policy in policies)
             {
                 foreach (int jobs in depths)
