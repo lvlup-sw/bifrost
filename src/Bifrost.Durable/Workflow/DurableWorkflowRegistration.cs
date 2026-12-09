@@ -39,6 +39,7 @@ public static class DurableWorkflowRegistration
     private const int DefaultMaxAutoPrepare = 64;
     private const int DefaultAutoPrepareMinUsages = 2;
     private static readonly object WorkflowDataSource = new();
+    private static readonly object ListenerDataSource = new();
     internal static readonly TimeSpan DefaultQueuePollingInterval = TimeSpan.FromMilliseconds(100);
 
     /// <summary>The PostgreSQL queue for persisted admission wakes.</summary>
@@ -260,8 +261,17 @@ public static class DurableWorkflowRegistration
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         var normalizedConnectionString = ApplyDefaultDataSourceSettings(connectionString).ConnectionString;
+        var listenerConnectionString = BuildUnpooledListenerConnectionString(normalizedConnectionString);
+        options.Services.AddKeyedSingleton<NpgsqlDataSource>(
+            ListenerDataSource, (_, _) => NpgsqlDataSource.Create(listenerConnectionString));
         return options.UseBifrostWorkflowPostgresql(
-            _ => NpgsqlDataSource.Create(normalizedConnectionString),
+            services =>
+            {
+                var source = NpgsqlDataSource.Create(normalizedConnectionString);
+                PostgresWakeNotifier.BindDedicatedListenerDataSource(
+                    source, services.GetRequiredKeyedService<NpgsqlDataSource>(ListenerDataSource));
+                return source;
+            },
             schemas,
             configureDocuments,
             wolverine => wolverine.UsePostgresqlPersistenceAndTransport(normalizedConnectionString, schemas.Messages, schemas.Queues));
@@ -299,12 +309,26 @@ public static class DurableWorkflowRegistration
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         ArgumentNullException.ThrowIfNull(configureDataSource);
         var normalizedConnectionString = ApplyDefaultDataSourceSettings(connectionString).ConnectionString;
+        options.Services.AddKeyedSingleton<NpgsqlDataSource>(
+            ListenerDataSource,
+            (services, _) =>
+            {
+                var listenerBuilder = new NpgsqlDataSourceBuilder(normalizedConnectionString);
+                configureDataSource(services, listenerBuilder);
+                listenerBuilder.ConnectionStringBuilder.Pooling = false;
+                listenerBuilder.ConnectionStringBuilder.NoResetOnClose = false;
+                listenerBuilder.ConnectionStringBuilder.MaxAutoPrepare = 0;
+                return listenerBuilder.Build();
+            });
         return options.UseBifrostWorkflowPostgresql(
             services =>
             {
                 var builder = new NpgsqlDataSourceBuilder(normalizedConnectionString);
                 configureDataSource(services, builder);
-                return builder.Build();
+                var source = builder.Build();
+                PostgresWakeNotifier.BindDedicatedListenerDataSource(
+                    source, services.GetRequiredKeyedService<NpgsqlDataSource>(ListenerDataSource));
+                return source;
             },
             schemas,
             configureDocuments,
@@ -496,12 +520,13 @@ public static class DurableWorkflowRegistration
     /// </remarks>
     internal static void ApplyDefaultDataSourceSettings(NpgsqlConnectionStringBuilder builder)
     {
-        if (builder.NoResetOnClose)
+        var raw = new DbConnectionStringBuilder { ConnectionString = builder.ConnectionString };
+        bool explicitNoResetOnClose = raw.ContainsKey("No Reset On Close") || raw.ContainsKey("NoResetOnClose");
+        if (!explicitNoResetOnClose)
         {
-            return;
+            builder.NoResetOnClose = true;
         }
 
-        var raw = new DbConnectionStringBuilder { ConnectionString = builder.ConnectionString };
         bool explicitMaxAutoPrepare = raw.ContainsKey("Max Auto Prepare") || raw.ContainsKey("MaxAutoPrepare");
         if (!explicitMaxAutoPrepare)
         {
@@ -513,6 +538,17 @@ public static class DurableWorkflowRegistration
         {
             builder.AutoPrepareMinUsages = DefaultAutoPrepareMinUsages;
         }
+    }
+
+    private static string BuildUnpooledListenerConnectionString(string connectionString)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(connectionString)
+        {
+            Pooling = false,
+            NoResetOnClose = false,
+            MaxAutoPrepare = 0,
+        };
+        return builder.ConnectionString;
     }
 
     private static void ValidateSchema(string schema)

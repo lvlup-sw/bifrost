@@ -34,7 +34,13 @@ internal sealed class QuartzWakeDataSource : IAsyncDisposable
             return new(factory(services) ?? throw new InvalidOperationException("The Quartz data source factory returned null."), owned: false);
         }
 
+        var raw = new DbConnectionStringBuilder { ConnectionString = options.ConnectionString };
         var builder = new NpgsqlDataSourceBuilder(options.ConnectionString);
+        if (!raw.ContainsKey("No Reset On Close") && !raw.ContainsKey("NoResetOnClose"))
+        {
+            builder.ConnectionStringBuilder.NoResetOnClose = true;
+        }
+
         options.ConfigureDataSource!(services, builder);
         return new(builder.Build(), owned: true);
     }

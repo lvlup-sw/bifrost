@@ -1,0 +1,266 @@
+// =============================================================================
+// <copyright file="SessionStateOnPooledConnectionsTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Text.RegularExpressions;
+
+namespace Bifrost.Architecture.Tests;
+
+/// <summary>
+/// Guards the <c>NoResetOnClose = true</c> assumption on Bifrost PostgreSQL data sources by banning
+/// session-scoped PostgreSQL state on pooled connections across <c>src/</c>: session <c>SET</c> /
+/// <c>set_config(..., false)</c>, <c>LISTEN</c> outside <c>PostgresWakeNotifier</c>, temporary tables,
+/// and session-scoped advisory locks.
+/// </summary>
+public sealed class SessionStateOnPooledConnectionsTests
+{
+    private const string WakeNotifierPath = "src/Bifrost.Durable/Allocation/PostgresWakeNotifier.cs";
+
+    private static readonly Regex ListenStatement = new(
+        @"(?:^|[;\r\n])\s*LISTEN\s+[A-Za-z_][A-Za-z0-9_]*\b",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex TempTableStatement = new(
+        @"\bCREATE\s+(?:(?:LOCAL|GLOBAL)\s+)?TEMP(?:ORARY)?\s+TABLE\b|\bINTO\s+(?:(?:LOCAL|GLOBAL)\s+)?TEMP(?:ORARY)?\s+(?:TABLE\s+)?[A-Za-z_]",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex SessionAdvisoryLock = new(
+        @"\bpg_(?:try_)?advisory_lock(?:_shared)?\s*\(",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex SessionSetConfig = new(
+        @"\bset_config\s*\(\s*(?<name>'[^']*'|\$[0-9]+|[A-Za-z_][A-Za-z0-9_.]*)\s*,[^)]*,\s*false\s*\)",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex SessionSetCommand = new(
+        @"(?:^|;)\s*(?:SET|set)\s+(?:(?:SESSION|session)\s+)?(?!LOCAL\b|local\b|TRANSACTION\b|transaction\b|CONSTRAINTS\b|constraints\b)(?<guc>[a-z_][a-z0-9_.]*)\s*(?:=\s*\S|(?:TO|to)\s+(?:'|DEFAULT\b|default\b|ON\b|on\b|OFF\b|off\b|TRUE\b|true\b|FALSE\b|false\b|[0-9]|[a-z_][a-z0-9_]*\s*(?:;|,|\r|\n|$)))",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Verifies that no C# SQL literal in <c>src/</c> mutates session-scoped PostgreSQL state on pooled connections,
+    /// except <c>PostgresWakeNotifier</c>'s dedicated listener and the transaction-ID-tagged <c>bifrost.turn_lock_high</c>.
+    /// </summary>
+    [Test]
+    public async Task PooledPostgresConnectionsNeverMutateSessionScopedState()
+    {
+        var files = RepoTree.Files("src", "*.cs");
+        await Assert.That(files).IsNotEmpty();
+
+        var violations = new List<Hit>();
+        int seenAllowedListen = 0;
+        int seenAllowedTurnLockHigh = 0;
+
+        foreach (string file in files)
+        {
+            string relative = RepoTree.Relative(file);
+            string source = File.ReadAllText(file);
+            if (!source.Contains("LISTEN", StringComparison.OrdinalIgnoreCase)
+                && !source.Contains("TEMP", StringComparison.OrdinalIgnoreCase)
+                && !source.Contains("advisory_lock", StringComparison.OrdinalIgnoreCase)
+                && !source.Contains("set_config", StringComparison.OrdinalIgnoreCase)
+                && !source.Contains("SET ", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            foreach (var (text, line) in ExtractStringLiterals(source))
+            {
+                if (ListenStatement.IsMatch(text))
+                {
+                    if (string.Equals(relative, WakeNotifierPath, StringComparison.Ordinal))
+                    {
+                        seenAllowedListen++;
+                    }
+                    else
+                    {
+                        violations.Add(new Hit(relative, line, "LISTEN outside PostgresWakeNotifier: " + TrimSingleLine(text)));
+                    }
+                }
+
+                if (TempTableStatement.IsMatch(text))
+                {
+                    violations.Add(new Hit(relative, line, "Temporary table on pooled connection: " + TrimSingleLine(text)));
+                }
+
+                if (SessionAdvisoryLock.IsMatch(text))
+                {
+                    violations.Add(new Hit(relative, line, "Session-scoped advisory lock (use pg_advisory_xact_lock): " + TrimSingleLine(text)));
+                }
+
+                foreach (Match match in SessionSetConfig.Matches(text))
+                {
+                    string settingName = match.Groups["name"].Value;
+                    if (string.Equals(settingName, "'bifrost.turn_lock_high'", StringComparison.Ordinal))
+                    {
+                        seenAllowedTurnLockHigh++;
+                    }
+                    else
+                    {
+                        violations.Add(new Hit(relative, line, $"Session set_config({settingName}, ..., false): " + TrimSingleLine(match.Value)));
+                    }
+                }
+
+                foreach (Match match in SessionSetCommand.Matches(text))
+                {
+                    if (IsFunctionHeaderGucAttachment(text, match.Index))
+                    {
+                        continue;
+                    }
+
+                    violations.Add(new Hit(relative, line, "Session SET command (use SET LOCAL): " + TrimSingleLine(match.Value)));
+                }
+            }
+        }
+
+        await Assert.That(seenAllowedListen).IsGreaterThan(0)
+            .Because("the scan must locate PostgresWakeNotifier's LISTEN literal so the rule cannot silently go blind");
+        await Assert.That(seenAllowedTurnLockHigh).IsGreaterThan(0)
+            .Because("the scan must locate bifrost.turn_lock_high in Allocator migrations so set_config(..., false) coverage is proven");
+        await Assert.That(violations).IsEmpty()
+            .Because($"NoResetOnClose=true requires zero session-scoped state on pooled connections:\n{RepoTree.Format(violations)}");
+    }
+
+    private static IEnumerable<(string Text, int Line)> ExtractStringLiterals(string source)
+    {
+        int i = 0;
+        int line = 1;
+        while (i < source.Length)
+        {
+            char c = source[i];
+            char next = i + 1 < source.Length ? source[i + 1] : '\0';
+            if (c == '\n')
+            {
+                line++;
+                i++;
+            }
+            else if (c == '/' && next == '/')
+            {
+                int end = source.IndexOf('\n', i + 2);
+                i = end < 0 ? source.Length : end;
+            }
+            else if (c == '/' && next == '*')
+            {
+                int close = source.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                int end = close < 0 ? source.Length : close + 2;
+                line += CountNewlines(source, i, end);
+                i = end;
+            }
+            else if (c == '"' && next == '"' && i + 2 < source.Length && source[i + 2] == '"')
+            {
+                int quotes = 0;
+                while (i + quotes < source.Length && source[i + quotes] == '"')
+                {
+                    quotes++;
+                }
+
+                string fence = new('"', quotes);
+                int close = source.IndexOf(fence, i + quotes, StringComparison.Ordinal);
+                int contentEnd = close < 0 ? source.Length : close;
+                int literalEnd = close < 0 ? source.Length : close + quotes;
+                int startLine = line;
+                yield return (source.Substring(i + quotes, contentEnd - (i + quotes)), startLine);
+                line += CountNewlines(source, i, literalEnd);
+                i = literalEnd;
+            }
+            else if (c == '@' && next == '"')
+            {
+                int startLine = line;
+                int cursor = i + 2;
+                while (cursor < source.Length)
+                {
+                    if (source[cursor] == '"')
+                    {
+                        if (cursor + 1 < source.Length && source[cursor + 1] == '"')
+                        {
+                            cursor += 2;
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    cursor++;
+                }
+
+                string content = source.Substring(i + 2, cursor - (i + 2)).Replace("\"\"", "\"", StringComparison.Ordinal);
+                yield return (content, startLine);
+                int literalEnd = Math.Min(source.Length, cursor + 1);
+                line += CountNewlines(source, i, literalEnd);
+                i = literalEnd;
+            }
+            else if (c == '"')
+            {
+                int startLine = line;
+                int cursor = i + 1;
+                while (cursor < source.Length)
+                {
+                    if (source[cursor] == '\\')
+                    {
+                        cursor += 2;
+                        continue;
+                    }
+
+                    if (source[cursor] == '"' || source[cursor] == '\n')
+                    {
+                        break;
+                    }
+
+                    cursor++;
+                }
+
+                yield return (source.Substring(i + 1, Math.Max(0, Math.Min(cursor, source.Length) - (i + 1))), startLine);
+                int literalEnd = Math.Min(source.Length, cursor + 1);
+                line += CountNewlines(source, i, literalEnd);
+                i = literalEnd;
+            }
+            else if (c == '\'')
+            {
+                int cursor = i + 1;
+                if (cursor < source.Length && source[cursor] == '\\')
+                {
+                    cursor++;
+                }
+
+                int close = source.IndexOf('\'', Math.Min(cursor + 1, source.Length));
+                int end = close < 0 || close - i > 12 ? i + 1 : close + 1;
+                line += CountNewlines(source, i, end);
+                i = end;
+            }
+            else
+            {
+                i++;
+            }
+        }
+    }
+
+    private static int CountNewlines(string source, int start, int end)
+    {
+        int count = 0;
+        for (int idx = start; idx < end && idx < source.Length; idx++)
+        {
+            if (source[idx] == '\n')
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private static bool IsFunctionHeaderGucAttachment(string sql, int setIndex)
+    {
+        int stmtStart = sql.LastIndexOf(';', Math.Max(0, setIndex - 1));
+        string prefix = sql.Substring(stmtStart + 1, setIndex - (stmtStart + 1));
+        return prefix.Contains("ALTER FUNCTION", StringComparison.OrdinalIgnoreCase)
+            || prefix.Contains("CREATE FUNCTION", StringComparison.OrdinalIgnoreCase)
+            || prefix.Contains("CREATE OR REPLACE FUNCTION", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string TrimSingleLine(string value)
+    {
+        string collapsed = Regex.Replace(value.Trim(), @"\s+", " ");
+        return collapsed.Length <= 120 ? collapsed : collapsed[..120] + "...";
+    }
+}
