@@ -103,9 +103,11 @@ internal static class Program
             "hangfire-strict4",
             "hangfire-w32",
             "hangfire-w128",
+            "tickerq-latency",
+            "hangfire-latency",
         ];
         string[] modes = allModes
-            .Where(m => string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase)
+            .Where(m => (string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase) && !m.EndsWith("-latency", StringComparison.Ordinal))
                 || modeFilter.Split(',').Any(f => string.Equals(m, f, StringComparison.OrdinalIgnoreCase)))
             .ToArray();
 
@@ -119,6 +121,17 @@ internal static class Program
 
         foreach (string mode in modes)
         {
+            if (mode.EndsWith("-latency", StringComparison.Ordinal))
+            {
+                // A latency cell runs once per offered rate (passed in place of the depth) and writes per-job rows only.
+                foreach (int rate in BenchLatency.Rates())
+                {
+                    await OrchestrateCellAsync(selfExe, selfDll, pgHost, monitorConn, mode, rate);
+                }
+
+                continue;
+            }
+
             foreach (int jobs in depths)
             {
                 string row = await OrchestrateCellAsync(selfExe, selfDll, pgHost, monitorConn, mode, jobs);
@@ -162,6 +175,17 @@ internal static class Program
 
         foreach (string mode in modes)
         {
+            if (mode.EndsWith("-latency", StringComparison.Ordinal))
+            {
+                // A latency cell runs once per offered rate, each in a fresh container; it writes per-job rows, not a drain row.
+                foreach (int rate in BenchLatency.Rates())
+                {
+                    await RestateBenchRunner.RunCellInFreshContainerAsync(containerEngine, restateImage, mode, rate, storeCpuset);
+                }
+
+                continue;
+            }
+
             foreach (int jobs in depths)
             {
                 for (int run = 1; run <= repeats; run++)
@@ -198,6 +222,11 @@ internal static class Program
                 selfDll,
                 [hangfire ? "--child-hangfire" : "--child-tickerq", workerConn, harnessConn, mode, jobs.ToString(CultureInfo.InvariantCulture)],
                 TimeSpan.FromMinutes(15));
+
+            if (mode.EndsWith("-latency", StringComparison.Ordinal))
+            {
+                return string.Empty;
+            }
 
             string[] timing = ParseTaggedLine(runOut, "TIMING:").Split(',');
             double drainSeconds = double.Parse(timing[0], CultureInfo.InvariantCulture);
@@ -255,6 +284,13 @@ internal static class Program
         await BenchJobs.WaitHandledAsync(TimeSpan.FromMinutes(2));
         await WaitTickerQDurableDoneAsync(harnessConn, tableSql, WarmupJobs, TimeSpan.FromMinutes(2));
         await ClearJobsAsync(harnessConn, tableSql);
+
+        if (mode == "tickerq-latency")
+        {
+            await RunTickerQLatencyAsync(workerHost, harnessConn, tableSql, rate: jobs);
+            await workerHost.StopAsync();
+            return;
+        }
 
         bool live = mode == "tickerq-live";
         if (!live)
@@ -322,7 +358,7 @@ internal static class Program
         string monitorConn = MonitorConnFor(harnessConn, out string dbName);
         int? workers = mode switch
         {
-            "hangfire-default" => null,
+            "hangfire-default" or "hangfire-latency" => null,
             "hangfire-strict4" => 4,
             "hangfire-w32" => 32,
             "hangfire-w128" => 128,
@@ -359,6 +395,12 @@ internal static class Program
         await BenchJobs.WaitHandledAsync(TimeSpan.FromMinutes(2));
         await WaitHangfireSucceededAsync(harnessConn, WarmupJobs, TimeSpan.FromMinutes(2));
         await ClearHangfireJobsAsync(harnessConn);
+        if (mode == "hangfire-latency")
+        {
+            await RunHangfireLatencyAsync(storage, harnessConn, rate: jobs);
+            server.SendStop();
+            return;
+        }
 
         await PreloadHangfireAsync(storage, jobs, "parked");
         await VacuumAnalyzeAsync(harnessConn);
@@ -469,7 +511,7 @@ internal static class Program
     {
         int? concurrency = mode switch
         {
-            "tickerq-default" or "tickerq-live" => null,
+            "tickerq-default" or "tickerq-live" or "tickerq-latency" => null,
             "tickerq-strict4" => 4,
             "tickerq-w32" => 32,
             "tickerq-w128" => 128,
@@ -506,6 +548,104 @@ internal static class Program
                 throw res.Exception ?? new InvalidOperationException("TickerQ AddBatchAsync failed.");
             }
         }
+    }
+
+    /// <summary>Paced latency through <c>AddBatchAsync</c>, each arrival batch due immediately; completion is the row's <c>ExecutedAt</c>.</summary>
+    private static async Task RunTickerQLatencyAsync(IHost host, string harnessConn, string tableSql, int rate)
+    {
+        var plan = BenchLatency.Plan(rate);
+        var ids = new Guid[plan.TotalJobs];
+        var index = new Dictionary<Guid, int>(plan.TotalJobs);
+        for (int i = 0; i < ids.Length; i++)
+        {
+            ids[i] = Guid.NewGuid();
+            index[ids[i]] = i;
+        }
+
+        BenchJobs.Reset(plan.TotalJobs);
+        long startNs = await BenchLatency.RunProducerAsync(
+            plan,
+            async (first, count) =>
+            {
+                DateTime due = DateTime.UtcNow;
+                var batch = new List<TimeTickerEntity>(count);
+                for (int i = first; i < first + count; i++)
+                {
+                    batch.Add(new TimeTickerEntity { Id = ids[i], Function = "Noop", ExecutionTime = due });
+                }
+
+                using var scope = host.Services.CreateScope();
+                var manager = scope.ServiceProvider.GetRequiredService<ITimeTickerManager<TimeTickerEntity>>();
+                var res = await manager.AddBatchAsync(batch, CancellationToken.None);
+                if (!res.IsSucceeded)
+                {
+                    throw res.Exception ?? new InvalidOperationException("TickerQ AddBatchAsync failed.");
+                }
+            },
+            CancellationToken.None);
+        await BenchJobs.WaitHandledAsync(TimeSpan.FromMinutes(10));
+        await WaitTickerQDurableDoneAsync(harnessConn, tableSql, plan.TotalJobs, TimeSpan.FromMinutes(5));
+        long[] completeNs = await ReadLatencyCompletionsAsync(
+            harnessConn,
+            CommentPrefix + $"SELECT \"Id\"::text, (extract(epoch FROM \"ExecutedAt\") * 1000000)::bigint FROM {tableSql} WHERE \"Status\" IN (3, 4)",
+            id => index.TryGetValue(Guid.Parse(id), out int i) ? i : -1,
+            plan.TotalJobs);
+        await BenchLatency.WriteAsync(BenchLatency.PathFor("TickerQ", "tickerq-latency", rate), plan, startNs, null, completeNs);
+    }
+
+    /// <summary>
+    /// Paced latency through <c>BackgroundJobClient.Create</c> onto the watched queue, eight creates at a time; completion is
+    /// the job's <c>Succeeded</c> state row.
+    /// </summary>
+    private static async Task RunHangfireLatencyAsync(JobStorage storage, string harnessConn, int rate)
+    {
+        var plan = BenchLatency.Plan(rate);
+        var jobIds = new string[plan.TotalJobs];
+        var client = new BackgroundJobClient(storage);
+        BenchJobs.Reset(plan.TotalJobs);
+        long startNs = await BenchLatency.RunProducerAsync(
+            plan,
+            (first, count) => Parallel.ForAsync(first, first + count, new ParallelOptions { MaxDegreeOfParallelism = 8 }, (i, _) =>
+            {
+                jobIds[i] = client.Create(() => HangfireBenchJobs.Noop(), new Hangfire.States.EnqueuedState("default"));
+                return ValueTask.CompletedTask;
+            }),
+            CancellationToken.None);
+        await BenchJobs.WaitHandledAsync(TimeSpan.FromMinutes(10));
+        await WaitHangfireSucceededAsync(harnessConn, plan.TotalJobs, TimeSpan.FromMinutes(5));
+        var index = new Dictionary<string, int>(plan.TotalJobs, StringComparer.Ordinal);
+        for (int i = 0; i < jobIds.Length; i++)
+        {
+            index[jobIds[i]] = i;
+        }
+
+        long[] completeNs = await ReadLatencyCompletionsAsync(
+            harnessConn,
+            CommentPrefix + "SELECT jobid::text, (extract(epoch FROM createdat) * 1000000)::bigint FROM hangfire.state WHERE name = 'Succeeded'",
+            id => index.TryGetValue(id, out int i) ? i : -1,
+            plan.TotalJobs);
+        await BenchLatency.WriteAsync(BenchLatency.PathFor("Hangfire", "hangfire-latency", rate), plan, startNs, null, completeNs);
+    }
+
+    /// <summary>Reads (id, completion microseconds since the epoch) rows into per-job Unix nanoseconds.</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "Harness-built SQL.")]
+    private static async Task<long[]> ReadLatencyCompletionsAsync(string harnessConn, string sql, Func<string, int> indexOf, int total)
+    {
+        long[] completeNs = new long[total];
+        await using var conn = new NpgsqlConnection(harnessConn);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        await using var r = await cmd.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+        {
+            int i = indexOf(r.GetString(0));
+            if (i >= 0)
+            {
+                completeNs[i] = r.GetInt64(1) * 1000;
+            }
+        }
+
+        return completeNs;
     }
 
     private static async Task PreloadHangfireAsync(JobStorage storage, int jobs, string queue)

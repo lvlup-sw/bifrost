@@ -62,7 +62,7 @@ const (
 )
 
 // allModes lists the arms in output order.
-var allModes = []string{"dbos-default", "dbos-local-w4", "dbos-local-w32", "dbos-keyed-local", "dbos-keyed-poll10", "dbos-keyed", "dbos-workflow"}
+var allModes = []string{"dbos-default", "dbos-local-w4", "dbos-local-w32", "dbos-keyed-local", "dbos-keyed-poll10", "dbos-keyed", "dbos-workflow", "dbos-latency"}
 
 // queueOptions maps a mode to its DBOS queue configuration.
 //
@@ -79,7 +79,7 @@ var allModes = []string{"dbos-default", "dbos-local-w4", "dbos-local-w32", "dbos
 //   - dbos-workflow: dbos-default's queue, running a workflow of three durable steps (RunAsStep) per run.
 func queueOptions(mode string) ([]dbos.QueueOption, bool) {
 	switch mode {
-	case "dbos-default", "dbos-workflow":
+	case "dbos-default", "dbos-workflow", "dbos-latency":
 		return nil, false
 	case "dbos-local-w4":
 		return []dbos.QueueOption{dbos.WithWorkerConcurrency(4), dbos.WithQueueBasePollingInterval(10 * time.Millisecond)}, false
@@ -178,7 +178,7 @@ func mustAtoi(s string) int {
 func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 	var modes []string
 	for _, m := range allModes {
-		if strings.EqualFold(modeFilter, "all") || containsFold(strings.Split(modeFilter, ","), m) {
+		if (strings.EqualFold(modeFilter, "all") && m != "dbos-latency") || containsFold(strings.Split(modeFilter, ","), m) {
 			modes = append(modes, m)
 		}
 	}
@@ -206,7 +206,12 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 	}
 	seq := 0
 	for _, mode := range modes {
-		for _, jobs := range depths {
+		cells := depths
+		if mode == "dbos-latency" {
+			// A latency cell runs once per offered rate, passed in place of the depth; it writes per-job rows only.
+			cells = latencyRates()
+		}
+		for _, jobs := range cells {
 			seq++
 			dbName := fmt.Sprintf("dbb_%s_%d_%d", strings.ReplaceAll(mode, "-", "_"), jobs, seq)
 			if err := recreateDatabase(baseURL, dbName); err != nil {
@@ -221,6 +226,9 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 			}
 			if dropErr != nil {
 				return dropErr
+			}
+			if mode == "dbos-latency" {
+				continue
 			}
 			row, err := taggedLine(string(stdout), "ROW:")
 			if err != nil {
@@ -309,6 +317,14 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	}
 	if err := waitSucceeded(ctx, harness, "warm-%", warmupJobs, 2*time.Minute); err != nil {
 		return fmt.Errorf("warmup drain: %w", err)
+	}
+
+	if mode == "dbos-latency" {
+		err := runLatency(ctx, workerURL, harness, jobs)
+		if shutdownErr := dbos.Shutdown(worker, 10*time.Second); err == nil && shutdownErr != nil {
+			err = shutdownErr
+		}
+		return err
 	}
 
 	// Preload the measured backlog through the official client onto a queue no

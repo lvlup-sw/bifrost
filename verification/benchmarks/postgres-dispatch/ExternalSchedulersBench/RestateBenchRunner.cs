@@ -38,6 +38,7 @@ internal static class RestateBenchRunner
         "restate-go-default-p4",
         "restate-workflow",
         "restate-go-workflow",
+        "restate-latency",
     ];
 
     /// <summary>Partition count for the tuned arm, which matches the store's two vCPUs better than the 24-partition default.</summary>
@@ -158,6 +159,12 @@ internal static class RestateBenchRunner
                 bool isKeyedRules = mode == "restate-keyed-rules";
 
                 await WarmupAsync(gates, http, ingressPort, adminPort, isVirtualObject, 200);
+
+                if (mode.EndsWith("-latency", StringComparison.Ordinal))
+                {
+                    await RunLatencyAsync(gates, http, ingressPort, adminPort, mode, rate: jobs);
+                    return string.Empty;
+                }
 
                 if (isLiveSend)
                 {
@@ -422,6 +429,74 @@ internal static class RestateBenchRunner
 
         await gates.WaitJobsCompletedAsync(cts.Token);
         await WaitDurableCompletedAsync(http, adminPort, serviceName, "Run", warmJobs, cts.Token);
+    }
+
+    /// <summary>
+    /// One paced-latency cell at <paramref name="rate"/> jobs per second through the default (unlimited) service. Each
+    /// send is acknowledged once the invocation is in Restate's log; completion time is the server's
+    /// <c>sys_invocation.completed_at</c>, joined to the arrival by the invocation ID the send returned.
+    /// </summary>
+    private static async Task RunLatencyAsync(IRestateGates gates, HttpClient http, int ingressPort, int adminPort, string mode, int rate)
+    {
+        var plan = BenchLatency.Plan(rate);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+        long sinceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1;
+        await gates.ResetAsync(expectedJobs: plan.TotalJobs, expectedHolds: 0);
+        string url = $"http://127.0.0.1:{ingressPort}/restate/send/DispatchBenchService/Run";
+        var invocations = new string[plan.TotalJobs];
+        long startNs = await BenchLatency.RunProducerAsync(
+            plan,
+            (first, count) => Task.WhenAll(Enumerable.Range(first, count).Select(async i =>
+                invocations[i] = await SendForIdAsync(http, url, i.ToString(CultureInfo.InvariantCulture), cts.Token))),
+            cts.Token);
+        await gates.WaitJobsCompletedAsync(cts.Token);
+        await WaitDurableCompletedAsync(http, adminPort, "DispatchBenchService", "Run", plan.TotalJobs, cts.Token, sinceMs);
+
+        var index = new Dictionary<string, int>(plan.TotalJobs, StringComparer.Ordinal);
+        for (int i = 0; i < invocations.Length; i++)
+        {
+            index[invocations[i]] = i;
+        }
+
+        long[] completeNs = new long[plan.TotalJobs];
+        string sql = $"SELECT id, CAST(completed_at AS BIGINT) AS completed_ms FROM sys_invocation WHERE target_service_name = 'DispatchBenchService' AND target_handler_name = 'Run' AND status = 'completed' AND CAST(created_at AS BIGINT) >= {sinceMs}";
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{adminPort}/query")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { query = sql }), Encoding.UTF8, JsonMediaType),
+        };
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var resp = await http.SendAsync(req, cts.Token);
+        resp.EnsureSuccessStatusCode();
+        await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
+        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
+        foreach (var row in doc.RootElement.GetProperty("rows").EnumerateArray())
+        {
+            if (index.TryGetValue(row.GetProperty("id").GetString()!, out int i))
+            {
+                completeNs[i] = row.GetProperty("completed_ms").GetInt64() * 1_000_000;
+            }
+        }
+
+        await BenchLatency.WriteAsync(BenchLatency.PathFor("Restate", mode, rate), plan, startNs, null, completeNs);
+    }
+
+    private static async Task<string> SendForIdAsync(HttpClient http, string url, string jsonPayload, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+            Content = new StringContent(jsonPayload, Encoding.UTF8, JsonMediaType),
+        };
+        using var resp = await http.SendAsync(req, ct);
+        string body = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"Restate ingress POST {url} failed ({(int)resp.StatusCode}): {body}");
+        }
+
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.GetProperty("invocationId").GetString()!;
     }
 
     private static async Task SendBatchAsync(

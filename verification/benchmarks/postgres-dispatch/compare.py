@@ -38,11 +38,17 @@ WARP_DLL = Path("src/benchmarks/Warp.Comparison/bin/Release/net10.0/Warp.Compari
 DEFAULT_BIFROST_MODES = "default,hosted,cold,strict4,window32"
 DEFAULT_BIFROST_POLICIES = "Fifo,Relaxed,KeyedRelaxed"
 DEFAULT_EXTERNAL_MODES = "all"
-DEFAULT_DBOS_MODES = "dbos-default,dbos-local-w4,dbos-local-w32,dbos-keyed-local,dbos-keyed-poll10"
+DEFAULT_DBOS_MODES = "dbos-default,dbos-local-w4,dbos-local-w32,dbos-keyed-local,dbos-keyed-poll10,dbos-workflow"
 DEFAULT_RESTATE_MODES = (
     "restate-strict4,restate-w32,restate-w128,restate-default,restate-default-p4,"
-    "restate-keyed-rules,restate-go-default,restate-go-default-p4"
+    "restate-keyed-rules,restate-go-default,restate-go-default-p4,restate-workflow,restate-go-workflow"
 )
+WORKFLOW_STEPS = 3
+# The paced-latency workload: each engine's headline arm under open-loop arrivals (see Shared/BenchLatency.cs).
+LATENCY_BIFROST_POLICIES = "Relaxed,Fifo"
+LATENCY_EXTERNAL_MODES = "tickerq-latency,hangfire-latency"
+LATENCY_RESTATE_MODES = "restate-latency"
+LATENCY_DBOS_MODES = "dbos-latency"
 WARP_ENGINES = ("warp-dispatcher", "warp-dispatcher-prefetch")
 WARP_WORKERS = ("4", "10", "default")
 
@@ -236,6 +242,8 @@ def main() -> None:
     parser.add_argument("--store-cpus", default="0,1", help="CPU set for the PostgreSQL and Restate containers.")
     parser.add_argument("--worker-cpus", default="2-5", help="CPU set for every worker, driver and SDK endpoint process.")
     parser.add_argument("--seed", type=int, default=None, help="Seed for the per-round engine order (recorded in host.json).")
+    parser.add_argument("--latency-rates", default="100,1000,4000", help="Offered jobs/s for the paced-latency workload (or 'none' to skip it).")
+    parser.add_argument("--latency-seconds", default="20", help="Measured seconds per latency cell, after a 3 s ramp.")
     args = parser.parse_args()
     if args.seed is None:
         args.seed = secrets.randbelow(2**31)
@@ -328,13 +336,26 @@ def main() -> None:
             blocks.append("warp")
         if run_restate:
             blocks.append("restate")
+        run_latency = args.latency_rates.lower() != "none"
+        if run_latency:
+            # One latency block per engine, shuffled with the drain blocks; each gets its own fresh store.
+            blocks += [f"{b}-latency" for b in ("bifrost", "external", "dbos", "restate") if b in blocks]
+            env.update({"BENCH_LATENCY_RATES": args.latency_rates, "BENCH_LATENCY_SECONDS": args.latency_seconds, "BENCH_LATENCY_DIR": str(out / "latency")})
 
         for rnd in range(1, args.repeats + 1):
             order = blocks[:]
             rng.shuffle(order)
             round_log.append({"round": rnd, "order": order, "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")})
             print(f"=== round {rnd}/{args.repeats}: {' -> '.join(order)}", flush=True)
+            env["BENCH_ROUND"] = str(rnd)
             for block in order:
+                if block == "restate-latency":
+                    subprocess.run(
+                        [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, LATENCY_RESTATE_MODES, "64", str(out / f"restate-latency.r{rnd}.csv"), "1", args.store_cpus],
+                        check=True,
+                        env=env,
+                    )
+                    continue
                 if block == "restate":
                     subprocess.run(
                         [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, args.restate_modes, args.depths, str(out / f"restate.r{rnd}.csv"), "1", args.store_cpus],
@@ -361,6 +382,20 @@ def main() -> None:
                         subprocess.run([*pin, str(dbos_bin), pg.url, args.dbos_modes, args.depths, str(out / f"dbos.r{rnd}.csv")], check=True, env=env)
                     elif block == "warp":
                         run_warp_round(pg, dotnet, warp_dir, out, args.depths, rnd, pin, env)
+                    elif block == "bifrost-latency":
+                        subprocess.run(
+                            [*pin, dotnet, str(bifrost_dll), pg.conn, "latency", LATENCY_BIFROST_POLICIES, "64", str(out / f"bifrost-latency.r{rnd}.csv"), "1"],
+                            check=True,
+                            env=env,
+                        )
+                    elif block == "external-latency":
+                        subprocess.run(
+                            [*pin, dotnet, str(external_dll), pg.conn, LATENCY_EXTERNAL_MODES, "64", str(out / f"external-latency.r{rnd}.csv")],
+                            check=True,
+                            env=env,
+                        )
+                    elif block == "dbos-latency":
+                        subprocess.run([*pin, str(dbos_bin), pg.url, LATENCY_DBOS_MODES, "64", str(out / f"dbos-latency.r{rnd}.csv")], check=True, env=env)
                 finally:
                     pg.close()
 
@@ -371,6 +406,7 @@ def main() -> None:
     finish_host_json(out, round_log)
     write_unified_csv(out)
     write_summary_csv(out)
+    write_latency_csv(out)
 
 
 def parse_cpuset(spec: str) -> set[int]:
@@ -502,6 +538,7 @@ def write_summary_csv(out: Path) -> None:
         "spread",
         "bimodal",
         "drain_s_median",
+        "steps_per_s_median",
         *(f"{c}_median" for c in counters),
     ]
     with (out / "summary.csv").open("w", newline="", encoding="utf-8") as f:
@@ -523,10 +560,69 @@ def write_summary_csv(out: Path) -> None:
                 # A cell whose fastest run is 1.5x its slowest has two regimes, not noise around one value.
                 "bimodal": "yes" if rates[-1] / rates[0] >= 1.5 else "",
                 "drain_s_median": f"{median_of([float(r['drain_s']) for r in runs]):.4f}",
+                # Workflow arms run three durable steps per job; every other arm runs one.
+                "steps_per_s_median": f"{median_of(rates) * (WORKFLOW_STEPS if 'workflow' in arm or mode == 'workflow' else 1):.1f}",
             }
             for c in counters:
                 vals = [float(r[c]) for r in runs if r.get(c) not in (None, "")]
                 row[f"{c}_median"] = f"{median_of(vals):.4f}" if vals else ""
+            w.writerow(row)
+
+
+def percentile(sorted_values: list[float], q: float) -> float:
+    """Nearest-rank percentile of an ascending list."""
+    return sorted_values[min(len(sorted_values) - 1, max(0, int(round(q * len(sorted_values) + 0.5)) - 1))]
+
+
+def latency_cell(path: Path, rate: int) -> dict[str, object]:
+    """Percentiles of one latency cell's per-job file, its achieved completion rate, and whether it kept up."""
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    complete = [(int(r["job"]), float(r["complete_ms"])) for r in rows if r["complete_ms"]]
+    handler = sorted(float(r["handler_ms"]) for r in rows if r["handler_ms"])
+    lat = sorted(v for _, v in complete)
+    # Completion instants relative to the producer start: due time plus latency.
+    done_at = sorted(i / rate + v / 1000.0 for i, v in complete)
+    achieved = (len(done_at) - 1) / (done_at[-1] - done_at[0]) if len(done_at) > 1 and done_at[-1] > done_at[0] else 0.0
+    tenth = max(1, len(complete) // 10)
+    first = sorted(v for _, v in complete[:tenth])
+    last = sorted(v for _, v in complete[-tenth:])
+    # Saturated: the engine finished slower than jobs arrived, or its queue kept growing through the window.
+    saturated = len(complete) < len(rows) or achieved < 0.95 * rate or percentile(last, 0.5) > 2 * percentile(first, 0.5) + 50
+    cell: dict[str, object] = {"jobs": len(rows), "completed": len(complete), "achieved_per_s": achieved, "saturated": saturated}
+    for name, q in (("p50", 0.5), ("p90", 0.9), ("p99", 0.99), ("p999", 0.999)):
+        cell[f"complete_{name}_ms"] = percentile(lat, q)
+    cell["complete_max_ms"] = lat[-1]
+    cell["handler_p50_ms"] = percentile(handler, 0.5) if handler else None
+    cell["handler_p99_ms"] = percentile(handler, 0.99) if handler else None
+    return cell
+
+
+def write_latency_csv(out: Path) -> None:
+    """latency.csv: one row per latency cell and round; latency-summary.csv: the median of each figure across rounds."""
+    files = sorted((out / "latency").glob("*.csv")) if (out / "latency").exists() else []
+    if not files:
+        return
+    cells: dict[tuple[str, str, int], list[dict[str, object]]] = {}
+    per_round = []
+    for p in files:
+        family, arm, rate, rnd = p.stem.split("__")
+        cell = latency_cell(p, int(rate))
+        cells.setdefault((family, arm, int(rate)), []).append(cell)
+        per_round.append({"family": family, "arm": arm, "offered_per_s": rate, "run": rnd.lstrip("r"), **cell})
+    figures = ["achieved_per_s", "complete_p50_ms", "complete_p90_ms", "complete_p99_ms", "complete_p999_ms", "complete_max_ms", "handler_p50_ms", "handler_p99_ms"]
+    with (out / "latency.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["family", "arm", "offered_per_s", "run", "jobs", "completed", "saturated", *figures])
+        w.writeheader()
+        for r in per_round:
+            w.writerow({k: (f"{v:.3f}" if isinstance(v, float) else v) for k, v in r.items()})
+    with (out / "latency-summary.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["family", "arm", "offered_per_s", "runs", "saturated_runs", *(f"{c}_median" for c in figures)])
+        w.writeheader()
+        for (family, arm, rate), runs in sorted(cells.items(), key=lambda kv: (kv[0][2], kv[0][0], kv[0][1])):
+            row: dict[str, object] = {"family": family, "arm": arm, "offered_per_s": rate, "runs": len(runs), "saturated_runs": sum(1 for r in runs if r["saturated"])}
+            for c in figures:
+                vals = [float(r[c]) for r in runs if r[c] is not None]
+                row[f"{c}_median"] = f"{median_of(vals):.3f}" if vals else ""
             w.writerow(row)
 
 
