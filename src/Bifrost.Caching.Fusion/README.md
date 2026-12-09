@@ -17,6 +17,7 @@ Default distributed `HybridCache` implementation for Bifrost, powered by `ZiggyC
 
 ## Usage
 
+<!-- snippet: fusion-cache -->
 ```csharp
 services.AddBifrostFusionCache(options =>
 {

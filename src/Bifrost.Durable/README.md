@@ -29,7 +29,7 @@ options.UseBifrostDurableWorkflow(
             TimeSpan.FromMinutes(30),
             TimeSpan.FromSeconds(5));
     },
-    documentSchema, messageSchema, queueSchema, roles);
+    new DurableWorkflowSchemas { Documents = documentSchema, Messages = messageSchema, Queues = queueSchema }, roles);
 ```
 
 To use a data source that is built elsewhere, such as one from `AddNpgsqlDataSource` or Aspire, pass a factory instead: `services => services.GetRequiredKeyedService<NpgsqlDataSource>("workflows")`. Bifrost applies no defaults to that data source.
@@ -168,14 +168,16 @@ Both sets use the same PostgreSQL connection and run `MigrateBifrostWorkflowStor
 
 When every bound handler is trusted to share the supervisor's process, one host can run both roles. Bind the handlers with `AddBifrostDurableWorker`, call `AddBifrostInProcessWorker`, register the worker role, and then call `UseBifrostWorkflowSupervisor`. The supervisor then accepts the worker role. `InProcessWorkerLauncher` replaces the default launcher and artifact verifier:
 
+<!-- snippet: durable-in-process-worker -->
 ```csharp
-builder.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, json)
-    .Bind(Jobs.RenderV1, (services, input, attempt, ct) => services.GetRequiredService<Renderer>().RenderAsync(input, attempt, ct));
+builder.Services.AddBifrostDurableWorker(Documents.CompiledService.Worker, activation, activation.Workers, json)
+    .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();
 builder.Services.AddBifrostInProcessWorker();
 builder.UseWolverine(options =>
 {
-    options.UseBifrostDurableWorkflow(connectionString, "docs", "messages", "queues", coordinator, dispatcher, worker);
-    options.UseBifrostWorkflowSupervisor(polling);
+    var schemas = new DurableWorkflowSchemas { Documents = "documents", Messages = "messages", Queues = "queues" };
+    options.UseBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
+    options.UseBifrostWorkflowSupervisor();
 });
 ```
 

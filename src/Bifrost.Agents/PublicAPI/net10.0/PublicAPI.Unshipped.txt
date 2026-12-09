@@ -1,1 +1,7 @@
 #nullable enable
+*REMOVED*Bifrost.Agents.Workers.AgentLimits.AgentLimits(int evidenceItems, int evidenceBytes, int toolCalls, int toolInputBytes = 16384, int toolOutputBytes = 65536) -> void
+Bifrost.Agents.Workers.AgentLimits.EvidenceBytes.init -> void
+Bifrost.Agents.Workers.AgentLimits.EvidenceItems.init -> void
+Bifrost.Agents.Workers.AgentLimits.ToolCalls.init -> void
+Bifrost.Agents.Workers.AgentLimits.ToolInputBytes.init -> void
+Bifrost.Agents.Workers.AgentLimits.ToolOutputBytes.init -> void

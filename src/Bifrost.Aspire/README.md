@@ -4,18 +4,15 @@
 
 ## Usage
 
+<!-- snippet: aspire-apphost -->
 ```csharp
-using Bifrost.Aspire;
-
 var builder = DistributedApplication.CreateBuilder(args);
 
-var api = builder.AddProject<Projects.BifrostStarter_Api>("api")
+builder.AddProject("api", "../Documents.Api/Documents.Api.csproj")
     .WithHttpEndpoint(name: "http")
     .WithBifrostInspector()
     .WithBifrostTelemetry()
     .WithBifrostOperatorCommands();
-
-builder.Build().Run();
 ```
 
 ## Capabilities

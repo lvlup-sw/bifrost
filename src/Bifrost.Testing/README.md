@@ -13,6 +13,13 @@ For compiled local schedules, register a shared `FakeTimeProvider` as the host's
 pools to settle. `WaitForIdleAsync` also accepts a real-time timeout, so an
 unreleased handler can fail the test while the simulated clock is stationary.
 
+<!-- snippet: scheduler-harness -->
+```csharp
+var scheduler = new LocalSchedulerHarness(services.GetRequiredService<LocalScheduleDelivery>());
+await scheduler.AdvanceAsync(TimeSpan.FromHours(1), cancellationToken);
+await scheduler.WaitForIdleAsync(TimeSpan.FromSeconds(10), cancellationToken);
+```
+
 To observe local calendar changes, register a `LocalScheduleEventLog` with a
 bounded capacity in the execution host. Read or follow one exact schedule
 scope using `Read` or `Observe`. Resume from the returned cursor and handle

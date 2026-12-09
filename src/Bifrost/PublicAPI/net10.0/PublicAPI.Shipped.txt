@@ -18,6 +18,7 @@ abstract Bifrost.Services.Routes.SuccessRoute<TState>.Then<TRequest, TResult>(Bi
 abstract Bifrost.Services.Routes.WorkflowDefinition<TState>.Define(Bifrost.Services.Routes.WorkflowRoute<TState>! flow) -> void
 abstract Bifrost.Services.Routes.WorkflowRoute<TState>.StartWith(Bifrost.Services.Routes.Approval! approval) -> Bifrost.Services.Routes.ApprovalRoute<TState>!
 abstract Bifrost.Services.Routes.WorkflowRoute<TState>.StartWith<TRequest, TResult>(Bifrost.Services.Routes.Dispatch<TState, TRequest, TResult>! dispatch) -> Bifrost.Services.Routes.SuccessRoute<TState>!
+abstract Bifrost.Services.Workflow<TState>.Flow.get -> Bifrost.Services.WorkflowPlan<TState>!
 Bifrost.Abstractions.IAgentSelector
 Bifrost.Abstractions.IAgentSelector.RecordOutcomeAsync(string! agentId, string! taskCategory, Bifrost.Selection.AgentOutcome! outcome, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Primitives.Result<Bifrost.Primitives.Unit>>!
 Bifrost.Abstractions.IAgentSelector.SelectAgentAsync(Bifrost.Selection.AgentSelectionContext! context, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Primitives.Result<Bifrost.Selection.AgentSelection!>>!
@@ -593,6 +594,8 @@ Bifrost.Execution.HostPreflightRegistration
 Bifrost.Execution.IAttemptStepMemoizer
 Bifrost.Execution.IAttemptStepMemoizer.StoreIfAbsentAsync(Bifrost.Execution.AttemptStepKey! key, System.Text.Json.JsonElement value, string? schemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement>
 Bifrost.Execution.IAttemptStepMemoizer.TryReadAsync(Bifrost.Execution.AttemptStepKey! key, string? expectedSchemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement?>
+Bifrost.Execution.IHostResourceSource
+Bifrost.Execution.IHostResourceSource.GetConfiguredResources(Bifrost.Services.Compilation.HostActivationCheck! activation) -> System.Collections.Generic.IReadOnlyCollection<Bifrost.Services.Compilation.LogicalResource!>?
 Bifrost.Execution.IHostRolePreflight
 Bifrost.Execution.IHostRolePreflight.HasRoleRegistration.get -> bool
 Bifrost.Execution.IHostWorkerDeploymentSource
@@ -1281,11 +1284,13 @@ Bifrost.Execution.Scheduling.LocalScheduleRetentionPolicy.Scope.get -> Bifrost.S
 Bifrost.Execution.Scheduling.LocalScheduleRetentionPolicy.Scope.init -> void
 Bifrost.Execution.Scheduling.LocalScheduleRetentionRegistration
 Bifrost.Execution.Scheduling.ScheduleChangePage
+Bifrost.Execution.Scheduling.ScheduleChangePage.Changes.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Contracts.ScheduleChangeV1!>!
 Bifrost.Execution.Scheduling.ScheduleChangePage.Changes.init -> void
 Bifrost.Execution.Scheduling.ScheduleChangePage.HistoryId.get -> System.Guid?
 Bifrost.Execution.Scheduling.ScheduleChangePage.HistoryId.init -> void
 Bifrost.Execution.Scheduling.ScheduleChangePage.Partial.get -> bool
 Bifrost.Execution.Scheduling.ScheduleChangePage.Partial.init -> void
+Bifrost.Execution.Scheduling.ScheduleChangePage.ScheduleChangePage(long Through, bool Partial, System.Collections.Generic.IReadOnlyList<Bifrost.Contracts.ScheduleChangeV1!>! Changes, System.Guid? HistoryId) -> void
 Bifrost.Execution.Scheduling.ScheduleChangePage.Through.get -> long
 Bifrost.Execution.Scheduling.ScheduleChangePage.Through.init -> void
 Bifrost.Execution.Scheduling.ScheduleDeliveryRules
@@ -1656,6 +1661,7 @@ Bifrost.Primitives.ErrorType.TooManyRequests = 10 -> Bifrost.Primitives.ErrorTyp
 Bifrost.Primitives.ErrorType.Unauthorized = 2 -> Bifrost.Primitives.ErrorType
 Bifrost.Primitives.ErrorType.Validation = 1 -> Bifrost.Primitives.ErrorType
 Bifrost.Primitives.Result<T>
+Bifrost.Primitives.Result<T>.Equals(Bifrost.Primitives.Result<T> other) -> bool
 Bifrost.Primitives.Result<T>.Error.get -> Bifrost.Primitives.Error!
 Bifrost.Primitives.Result<T>.IsFailure.get -> bool
 Bifrost.Primitives.Result<T>.IsSuccess.get -> bool
@@ -1728,6 +1734,7 @@ Bifrost.Selection.TaskCategory.Testing = 9 -> Bifrost.Selection.TaskCategory
 Bifrost.Selection.TaskCategory.TextGeneration = 7 -> Bifrost.Selection.TaskCategory
 Bifrost.Selection.TaskCategory.WebSearch = 3 -> Bifrost.Selection.TaskCategory
 Bifrost.Selection.TaskCategoryClassifier
+Bifrost.Selection.TaskCategoryClassifier.Classify(string? taskDescription) -> Bifrost.Selection.TaskCategory
 Bifrost.Selection.TaskCategoryClassifier.TaskCategoryClassifier() -> void
 Bifrost.Selection.TaskFeatures
 Bifrost.Selection.TaskFeatures.Category.get -> Bifrost.Selection.TaskCategory
@@ -2279,12 +2286,17 @@ Bifrost.Services.ForkArm.Label.get -> string!
 Bifrost.Services.ForkArm.Label.init -> void
 Bifrost.Services.ForkArm.Target.get -> string!
 Bifrost.Services.ForkArm.Target.init -> void
+Bifrost.Services.IncludesWorkflowAttribute<TWorkflow>
+Bifrost.Services.IncludesWorkflowAttribute<TWorkflow>.IncludesWorkflowAttribute() -> void
+Bifrost.Services.IncludesWorkflowAttribute<TWorkflow>.Workflow.get -> System.Type!
 Bifrost.Services.IntervalJitter
 Bifrost.Services.IntervalJitter.Fraction.get -> double
 Bifrost.Services.IntervalJitter.Fraction.init -> void
 Bifrost.Services.IntervalJitter.IntervalJitter(double Fraction, System.TimeSpan MinimumSpacing) -> void
 Bifrost.Services.IntervalJitter.MinimumSpacing.get -> System.TimeSpan
 Bifrost.Services.IntervalJitter.MinimumSpacing.init -> void
+Bifrost.Services.IWorkflow
+Bifrost.Services.IWorkflow<TState>
 Bifrost.Services.IWorkflowTerminalMessage
 Bifrost.Services.IWorkflowTerminalMessage.EmissionId.get -> System.Guid
 Bifrost.Services.JobDefinition
@@ -2470,6 +2482,9 @@ Bifrost.Services.Routes.ApprovalRoute<TState>.IfRejectedOrTimedOut(Bifrost.Servi
 Bifrost.Services.Routes.BindingAttribute
 Bifrost.Services.Routes.BindingAttribute.BindingAttribute(string! id) -> void
 Bifrost.Services.Routes.BindingAttribute.Id.get -> string!
+Bifrost.Services.Routes.BindingsFromAttribute
+Bifrost.Services.Routes.BindingsFromAttribute.Bindings.get -> System.Type!
+Bifrost.Services.Routes.BindingsFromAttribute.BindingsFromAttribute(System.Type! bindings) -> void
 Bifrost.Services.Routes.Branch
 Bifrost.Services.Routes.Branch.Branch() -> void
 Bifrost.Services.Routes.Branch<TState>
@@ -3037,194 +3052,6 @@ Bifrost.Services.VersionedKey
 Bifrost.Services.VersionedKey.Name.get -> string!
 Bifrost.Services.VersionedKey.Version.get -> int
 Bifrost.Services.VersionedKey.VersionedKey(string! name, int version) -> void
-Bifrost.Services.WorkflowDefinition
-Bifrost.Services.WorkflowDefinition.Entry.get -> string?
-Bifrost.Services.WorkflowDefinition.Entry.init -> void
-Bifrost.Services.WorkflowDefinition.Key.get -> Bifrost.Services.VersionedKey!
-Bifrost.Services.WorkflowDefinition.Key.init -> void
-Bifrost.Services.WorkflowDefinition.Nodes.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Services.NodeDefinition!>
-Bifrost.Services.WorkflowDefinition.Nodes.init -> void
-Bifrost.Services.WorkflowDefinition.StateSchema.get -> string!
-Bifrost.Services.WorkflowDefinition.StateSchema.init -> void
-Bifrost.Services.WorkflowDefinition.WorkflowDefinition(Bifrost.Services.VersionedKey! Key, string! StateSchema, string? Entry, System.Collections.Immutable.ImmutableArray<Bifrost.Services.NodeDefinition!> Nodes) -> void
-Bifrost.Steps.StepContext
-Bifrost.Steps.StepContext.CorrelationId.get -> string!
-Bifrost.Steps.StepContext.CorrelationId.init -> void
-Bifrost.Steps.StepContext.CurrentPhase.get -> string!
-Bifrost.Steps.StepContext.CurrentPhase.init -> void
-Bifrost.Steps.StepContext.ExecutionId.get -> System.Guid
-Bifrost.Steps.StepContext.ExecutionId.init -> void
-Bifrost.Steps.StepContext.IsCompensation.get -> bool
-Bifrost.Steps.StepContext.RetryCount.get -> int
-Bifrost.Steps.StepContext.RetryCount.init -> void
-Bifrost.Steps.StepContext.RollbackId.get -> System.Guid?
-Bifrost.Steps.StepContext.RollbackId.init -> void
-Bifrost.Steps.StepContext.StepName.get -> string!
-Bifrost.Steps.StepContext.StepName.init -> void
-Bifrost.Steps.StepContext.Timestamp.get -> System.DateTimeOffset
-Bifrost.Steps.StepContext.Timestamp.init -> void
-Bifrost.Steps.StepContext.WorkflowId.get -> System.Guid
-Bifrost.Steps.StepContext.WorkflowId.init -> void
-Bifrost.Steps.StepResult<TState>
-Bifrost.Steps.StepResult<TState>.Confidence.get -> double?
-Bifrost.Steps.StepResult<TState>.Confidence.init -> void
-Bifrost.Steps.StepResult<TState>.Metadata.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object!>?
-Bifrost.Steps.StepResult<TState>.Metadata.init -> void
-Bifrost.Steps.StepResult<TState>.StepResult(TState! UpdatedState, double? Confidence = null, System.Collections.Generic.IReadOnlyDictionary<string!, object!>? Metadata = null) -> void
-Bifrost.Steps.StepResult<TState>.UpdatedState.get -> TState!
-Bifrost.Steps.StepResult<TState>.UpdatedState.init -> void
-Bifrost.Steps.StepResult<TState>.WithMetadata(System.Collections.Generic.IReadOnlyDictionary<string!, object!>! metadata) -> Bifrost.Steps.StepResult<TState!>!
-const Bifrost.Execution.RelaxedDispatchTopology.AlgorithmVersion = 1 -> int
-const Bifrost.Selection.AgentBelief.DefaultPriorAlpha = 2 -> double
-const Bifrost.Selection.AgentBelief.DefaultPriorBeta = 2 -> double
-const Bifrost.Selection.TaskFeatures.ComplexThreshold = 0.7 -> double
-const Bifrost.Selection.TaskFeatures.SimpleThreshold = 0.3 -> double
-const Bifrost.Services.Compilation.ServiceCompiler.FormatVersion = 1 -> int
-const Bifrost.Services.PlatformSchemas.Boolean = "bifrost.boolean.v1" -> string!
-const Bifrost.Services.PlatformSchemas.Cancellation = "bifrost.cancellation.v1" -> string!
-const Bifrost.Services.PlatformSchemas.Compensation = "bifrost.compensation.v1" -> string!
-const Bifrost.Services.PlatformSchemas.Duration = "bifrost.duration.v1" -> string!
-const Bifrost.Services.PlatformSchemas.Failure = "bifrost.failure.v1" -> string!
-const Bifrost.Services.PlatformSchemas.FairnessKey = "bifrost.fairness-key.v1" -> string!
-const Bifrost.Services.PlatformSchemas.Instant = "bifrost.instant.v1" -> string!
-const Bifrost.Services.PlatformSchemas.JoinArms = "bifrost.join-arms.v1" -> string!
-const Bifrost.Services.PlatformSchemas.Occurrence = "bifrost.occurrence.v1" -> string!
-const Bifrost.Services.PlatformSchemas.OperationKey = "bifrost.operation-key.v1" -> string!
-const Bifrost.Services.PlatformSchemas.ReviewRequired = "bifrost.review-required.v1" -> string!
-const Bifrost.Services.PlatformSchemas.Supersession = "bifrost.supersession.v1" -> string!
-const Bifrost.Services.PlatformSchemas.Tenant = "bifrost.tenant.v1" -> string!
-const Bifrost.Services.TerminalEmission.Capability = "bifrost.terminal-emission.postgresql.v1" -> string!
-const Bifrost.Services.TerminalEmission.ReceiptSchema = "bifrost.terminal-receipt.v1" -> string!
-override Bifrost.Primitives.Unit.Equals(object? obj) -> bool
-override Bifrost.Primitives.Unit.GetHashCode() -> int
-override Bifrost.Primitives.Unit.ToString() -> string!
-override Bifrost.Services.Compilation.HostPreflightDiagnostic.ToString() -> string!
-override Bifrost.Services.Routes.ApprovalReview<TApprover>.ApproverType.get -> System.Type!
-static Bifrost.Configuration.BudgetOptions.CreateDevelopmentDefaults() -> Bifrost.Configuration.BudgetOptions!
-static Bifrost.Configuration.BudgetOptions.CreateProductionDefaults() -> Bifrost.Configuration.BudgetOptions!
-static Bifrost.Configuration.BudgetOptions.Key.get -> string!
-static Bifrost.Configuration.LoopDetectionOptions.CreateDevelopmentDefaults() -> Bifrost.Configuration.LoopDetectionOptions!
-static Bifrost.Configuration.LoopDetectionOptions.CreateProductionDefaults() -> Bifrost.Configuration.LoopDetectionOptions!
-static Bifrost.Configuration.LoopDetectionOptions.Key.get -> string!
-static Bifrost.Execution.BifrostRegistration.AddBifrost(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! compiled, System.Text.Json.JsonSerializerOptions! serializers) -> Bifrost.Execution.BifrostServiceBuilder!
-static Bifrost.Execution.BifrostRegistration.AddBifrostJobClient(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Text.Json.JsonSerializerOptions! serializers) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
-static Bifrost.Execution.Continuation.WorkflowActivationInputs.Capture(System.DateTimeOffset capturedAt, System.Text.Json.JsonElement facts) -> Bifrost.Execution.Continuation.WorkflowActivationInputs!
-static Bifrost.Execution.DispatchRank.Create(long admittedAtMicroseconds, long admissionSequence, Bifrost.Execution.PoolWorkClass workClass, System.TimeSpan interactiveCredit) -> Bifrost.Execution.DispatchRank
-static Bifrost.Execution.DispatchRank.Create(long admittedAtMicroseconds, long admissionSequence, Bifrost.Execution.PoolWorkClass workClass, System.TimeSpan interactiveCredit, System.TimeSpan batchPenalty) -> Bifrost.Execution.DispatchRank
-static Bifrost.Execution.DispatchRank.operator <(Bifrost.Execution.DispatchRank left, Bifrost.Execution.DispatchRank right) -> bool
-static Bifrost.Execution.DispatchRank.operator <=(Bifrost.Execution.DispatchRank left, Bifrost.Execution.DispatchRank right) -> bool
-static Bifrost.Execution.DispatchRank.operator >(Bifrost.Execution.DispatchRank left, Bifrost.Execution.DispatchRank right) -> bool
-static Bifrost.Execution.DispatchRank.operator >=(Bifrost.Execution.DispatchRank left, Bifrost.Execution.DispatchRank right) -> bool
-static Bifrost.Execution.HostPreflightRegistration.AddBifrostHostPreflight(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.HostActivationCheck! activation) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
-static Bifrost.Execution.HostPreflightRegistration.AddBifrostHostProfile(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.HostProfile! profile, Bifrost.Services.Compilation.HostWorkerDeployment? workerDeployment = null, Bifrost.Services.Compilation.HostConfigurationSource? source = null, string! file = "", int line = 0) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
-static Bifrost.Execution.HostPreflightRegistration.CheckStartupAsync(System.IServiceProvider! services, Bifrost.Services.Compilation.HostActivationCheck! activation, Bifrost.Execution.HostDeploymentProfile? deployment, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Services.Compilation.HostPreflightReport!>!
-static Bifrost.Execution.LocalExecutionRegistration.AddBifrostKeyedLocalExecution(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! compiled, Bifrost.Execution.BoundWorker! worker, System.Collections.Generic.IReadOnlyDictionary<string!, Bifrost.Execution.LocalPoolLimits!>! limits, System.Collections.Generic.IEnumerable<Bifrost.Execution.LocalFairnessBinding!>! fairness, System.Collections.Generic.IReadOnlySet<string!>? capabilities = null, Bifrost.Execution.Scheduling.LocalScheduleBindings? schedules = null, string! file = "", int line = 0) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
-static Bifrost.Execution.LocalExecutionRegistration.AddBifrostLocalExecution(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! compiled, Bifrost.Execution.BoundWorker! worker, System.Collections.Generic.IReadOnlyDictionary<string!, Bifrost.Execution.LocalPoolLimits!>! limits, System.Collections.Generic.IReadOnlySet<string!>? capabilities = null, Bifrost.Execution.Scheduling.LocalScheduleBindings? schedules = null, string! file = "", int line = 0) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
-static Bifrost.Execution.LocalFairnessBinding.Create<T>(string! pool, string! binding, Bifrost.Services.Schema<T>! input, System.Func<T, string!>! select) -> Bifrost.Execution.LocalFairnessBinding!
-static Bifrost.Execution.PortableJobHandles.ResolveJob<TRequest, TResult>(this Bifrost.Services.Compilation.CompiledJobCatalog! catalog, Bifrost.Services.VersionedKey! key, Bifrost.Services.Schema<TRequest>! input, Bifrost.Services.Schema<TResult>! result) -> Bifrost.Contracts.JobHandle<TRequest, TResult>!
-static Bifrost.Execution.PortableJobHandles.ToTypedJob<TRequest, TResult>(this Bifrost.Services.Routes.Job<TRequest, TResult>! declaration) -> Bifrost.Execution.TypedJob<TRequest, TResult>!
-static Bifrost.Execution.Scheduling.LocalScheduleBinding.Create<TRequest, TResult>(string! schedule, string! projection, Bifrost.Execution.TypedJob<TRequest, TResult>! job, Bifrost.Execution.PoolWorkClass workClass, System.Func<Bifrost.Services.ScheduleOccurrence!, TRequest>! project) -> Bifrost.Execution.Scheduling.LocalScheduleBinding!
-static Bifrost.Execution.Scheduling.LocalScheduleBinding.Create<TRequest, TResult>(string! schedule, string! projection, Bifrost.Execution.TypedJob<TRequest, TResult>! job, System.Func<Bifrost.Services.ScheduleOccurrence!, TRequest>! project) -> Bifrost.Execution.Scheduling.LocalScheduleBinding!
-static Bifrost.Execution.Scheduling.LocalScheduleRetentionRegistration.AddBifrostLocalScheduleRetention(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Collections.Generic.IEnumerable<Bifrost.Execution.Scheduling.LocalScheduleRetentionPolicy!>! policies, System.TimeSpan sweepInterval, int batchSize = 32) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
-static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.ArchiveIds(Bifrost.Services.Scheduling.ScheduleScope! scope, System.Collections.Generic.IReadOnlyCollection<string!>! occurrenceIds) -> string![]!
-static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.AvailableDeliveries(Bifrost.Services.Scheduling.WorkflowScheduleLimits! limits, long servicePending, long tenantPending) -> int
-static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.ExpireAt(System.DateTimeOffset now, System.TimeSpan lease) -> System.DateTimeOffset
-static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.RetryAt(Bifrost.Services.Scheduling.ScheduleSettlement settlement, System.DateTimeOffset now, System.DateTimeOffset? retryAt) -> System.DateTimeOffset?
-static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.ValidateHistoryPage(Bifrost.Services.Scheduling.ScheduleScope! scope, Bifrost.Services.Scheduling.WorkflowOccurrenceStatus? status, Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryCursor? after, int limit) -> void
-static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.ValidateLease(System.TimeSpan lease) -> void
-static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.ValidateSchedulePage(string! service, string! tenant, string? afterKey, int limit) -> void
-static Bifrost.Execution.Scheduling.WorkflowScheduleCadenceRegistration.AddBifrostScheduleCadence<T>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Func<System.IServiceProvider!, T!>! factory) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
-static Bifrost.Execution.Scheduling.WorkflowScheduleDescriptor.Create(Bifrost.Services.Scheduling.WorkflowScheduleState! state, System.DateTimeOffset? acknowledged, System.DateTimeOffset? pending) -> Bifrost.Contracts.ScheduleDescriptorV1!
-static Bifrost.Execution.Scheduling.WorkflowScheduleDescriptor.Create(Bifrost.Services.Scheduling.WorkflowScheduleState! state, System.DateTimeOffset? acknowledged, System.DateTimeOffset? pending, Bifrost.Execution.Scheduling.WorkflowScheduleCadences? cadences) -> Bifrost.Contracts.ScheduleDescriptorV1!
-static Bifrost.Orchestration.Budget.BudgetGuardResult.Blocked(string! reason) -> Bifrost.Orchestration.Budget.BudgetGuardResult!
-static Bifrost.Orchestration.Budget.BudgetGuardResult.Success() -> Bifrost.Orchestration.Budget.BudgetGuardResult!
-static Bifrost.Orchestration.Budget.BudgetGuardResult.Warning(string! reason) -> Bifrost.Orchestration.Budget.BudgetGuardResult!
-static Bifrost.Orchestration.Ledgers.ProgressEntry.Create(string! taskId, string! executorId, string! action, bool progressMade, string? output = null) -> Bifrost.Orchestration.Ledgers.ProgressEntry!
-static Bifrost.Orchestration.Ledgers.ProgressEntry.FromSignal(string! taskId, Bifrost.Orchestration.Ledgers.ExecutorSignal! signal, string! action) -> Bifrost.Orchestration.Ledgers.ProgressEntry!
-static Bifrost.Orchestration.Ledgers.ProgressLedgerMetrics.Empty.get -> Bifrost.Orchestration.Ledgers.ProgressLedgerMetrics!
-static Bifrost.Orchestration.Ledgers.TaskEntry.Create(string! description, int priority = 0, System.Collections.Generic.IReadOnlyList<string!>? dependencies = null) -> Bifrost.Orchestration.Ledgers.TaskEntry!
-static Bifrost.Orchestration.Ledgers.TaskEntry.CreateWithId(string! taskId, string! description, int priority = 0, System.Collections.Generic.IReadOnlyList<string!>? dependencies = null) -> Bifrost.Orchestration.Ledgers.TaskEntry!
-static Bifrost.Orchestration.LoopDetection.LoopDetectionResult.Detected(Bifrost.Orchestration.LoopDetection.LoopType loopType, double confidence, Bifrost.Orchestration.LoopDetection.LoopRecoveryStrategy strategy, string? diagnosticMessage = null) -> Bifrost.Orchestration.LoopDetection.LoopDetectionResult!
-static Bifrost.Orchestration.LoopDetection.LoopDetectionResult.GetDefaultStrategy(Bifrost.Orchestration.LoopDetection.LoopType loopType) -> Bifrost.Orchestration.LoopDetection.LoopRecoveryStrategy
-static Bifrost.Orchestration.LoopDetection.LoopDetectionResult.NoLoop(double confidence = 0, string? diagnosticMessage = null) -> Bifrost.Orchestration.LoopDetection.LoopDetectionResult!
-static Bifrost.Primitives.Error.Create(Bifrost.Primitives.ErrorType errorType, string! code, string! message) -> Bifrost.Primitives.Error!
-static Bifrost.Primitives.Error.Create(string! code, string! message) -> Bifrost.Primitives.Error!
-static Bifrost.Primitives.Result<T>.Failure(Bifrost.Primitives.Error! error) -> Bifrost.Primitives.Result<T>
-static Bifrost.Primitives.Result<T>.implicit operator Bifrost.Primitives.Result<T>(Bifrost.Primitives.Error! error) -> Bifrost.Primitives.Result<T>
-static Bifrost.Primitives.Result<T>.implicit operator Bifrost.Primitives.Result<T>(T value) -> Bifrost.Primitives.Result<T>
-static Bifrost.Primitives.Result<T>.Success(T value) -> Bifrost.Primitives.Result<T>
-static Bifrost.Primitives.Unit.operator !=(Bifrost.Primitives.Unit left, Bifrost.Primitives.Unit right) -> bool
-static Bifrost.Primitives.Unit.operator ==(Bifrost.Primitives.Unit left, Bifrost.Primitives.Unit right) -> bool
-static Bifrost.Selection.AgentBelief.CreatePrior(string! agentId, string! taskCategory) -> Bifrost.Selection.AgentBelief!
-static Bifrost.Selection.AgentOutcome.Failed(double? confidence = null, System.TimeSpan? duration = null, int? tokensConsumed = null) -> Bifrost.Selection.AgentOutcome!
-static Bifrost.Selection.AgentOutcome.Succeeded(double? confidence = null, System.TimeSpan? duration = null, int? tokensConsumed = null) -> Bifrost.Selection.AgentOutcome!
-static Bifrost.Selection.TaskFeatures.CreateDefault() -> Bifrost.Selection.TaskFeatures!
-static Bifrost.Selection.TaskFeatures.CreateForCategory(Bifrost.Selection.TaskCategory category) -> Bifrost.Selection.TaskFeatures!
-static Bifrost.Services.CadenceDefinition.CronExpression(string! expression) -> Bifrost.Services.CadenceDefinition!
-static Bifrost.Services.CadenceDefinition.Custom(string! id, int version, string! payloadJson, System.TimeSpan minimumSpacing) -> Bifrost.Services.CadenceDefinition!
-static Bifrost.Services.CadenceDefinition.Every(System.TimeSpan interval) -> Bifrost.Services.CadenceDefinition!
-static Bifrost.Services.CadenceDefinition.Every(System.TimeSpan interval, double jitter, System.TimeSpan minimumSpacing) -> Bifrost.Services.CadenceDefinition!
-static Bifrost.Services.CadenceDefinition.Once(System.DateTimeOffset at) -> Bifrost.Services.CadenceDefinition!
-static Bifrost.Services.Compilation.ActivationManifest.Create(Bifrost.Services.Compilation.CoordinatorManifest! coordinator, Bifrost.Services.Compilation.WorkerManifest! worker, string! coordinatorArtifact, System.Collections.Generic.IEnumerable<Bifrost.Services.Compilation.ActivationComponent!>! coordinatorBindings, System.Collections.Generic.IEnumerable<Bifrost.Services.Compilation.ActivationComponent!>! coordinatorReaders, System.Collections.Generic.IEnumerable<Bifrost.Services.Compilation.ActivatedJobExecutable!>! workerExecutables, System.Text.Json.JsonElement effectiveSettings) -> Bifrost.Services.Compilation.ActivationManifest!
-static Bifrost.Services.Compilation.GraphExport.ToDot(Bifrost.Services.Compilation.CompiledService! service) -> string!
-static Bifrost.Services.Compilation.HostConfigurationSource.CSharp(string! file = "", int line = 0) -> Bifrost.Services.Compilation.HostConfigurationSource!
-static Bifrost.Services.Compilation.HostConfigurationSource.Json.get -> Bifrost.Services.Compilation.HostConfigurationSource!
-static Bifrost.Services.Compilation.HostPreflight.Check(Bifrost.Services.Compilation.HostActivationCheck! activation, Bifrost.Services.Compilation.HostProfile! profile, Bifrost.Services.Compilation.HostWorkerDeployment? workerDeployment = null, Bifrost.Services.Compilation.HostConfigurationSource? deploymentSource = null) -> Bifrost.Services.Compilation.HostPreflightReport!
-static Bifrost.Services.Compilation.HostPreflight.Check(Bifrost.Services.Compilation.RoleRequirements! requirements, Bifrost.Services.Compilation.HostRegistration! registration, Bifrost.Services.Compilation.HostExecutionMode requiredMode) -> System.Collections.Immutable.ImmutableArray<Bifrost.Services.Compilation.CompilerDiagnostic!>
-static Bifrost.Services.Compilation.HostPreflight.CheckExecutable(Bifrost.Services.Compilation.HostActivationCheck! activation, Bifrost.Services.Compilation.ActivationManifest? executable) -> Bifrost.Services.Compilation.HostPreflightDiagnostic?
-static Bifrost.Services.Compilation.HostProfile.Development.get -> Bifrost.Services.Compilation.HostProfile!
-static Bifrost.Services.Compilation.HostProfile.Production.get -> Bifrost.Services.Compilation.HostProfile!
-static Bifrost.Services.Compilation.RoleArtifacts.CheckCompatibility(Bifrost.Services.Compilation.RoleManifestHeader! header, Bifrost.Services.ServiceRole expectedRole, int expectedRoleSchema, string! expectedDigest) -> Bifrost.Services.Compilation.CompilerDiagnostic?
-static Bifrost.Services.Compilation.RoleArtifacts.ReadCoordinator(string! json, int roleSchemaVersion, string! graphDigest) -> Bifrost.Services.Compilation.CoordinatorManifest!
-static Bifrost.Services.Compilation.RoleArtifacts.ReadDispatcher(string! json, int roleSchemaVersion, string! graphDigest) -> Bifrost.Services.Compilation.DispatcherManifest!
-static Bifrost.Services.Compilation.RoleArtifacts.ReadJobCatalog(string! json, Bifrost.Services.ServiceRole role, int schemaVersion, string! graphDigest) -> Bifrost.Services.Compilation.CompiledJobCatalog!
-static Bifrost.Services.Compilation.RoleArtifacts.ReadRequirements(string! json, Bifrost.Services.ServiceRole role, int schemaVersion, string! graphDigest) -> Bifrost.Services.Compilation.RoleRequirements!
-static Bifrost.Services.Compilation.RoleArtifacts.ReadWorker(string! json, int roleSchemaVersion, string! graphDigest) -> Bifrost.Services.Compilation.WorkerManifest!
-static Bifrost.Services.Compilation.RoleArtifacts.Requirements(Bifrost.Services.Compilation.CoordinatorManifest! manifest) -> Bifrost.Services.Compilation.RoleRequirements!
-static Bifrost.Services.Compilation.RoleArtifacts.Requirements(Bifrost.Services.Compilation.DispatcherManifest! manifest) -> Bifrost.Services.Compilation.RoleRequirements!
-static Bifrost.Services.Compilation.RoleArtifacts.Requirements(Bifrost.Services.Compilation.WorkerManifest! manifest) -> Bifrost.Services.Compilation.RoleRequirements!
-static Bifrost.Services.Compilation.RoleArtifacts.TransitionsFor(Bifrost.Services.Compilation.CoordinatorManifest! manifest, Bifrost.Services.VersionedKey! workflow) -> Bifrost.Services.Compilation.WorkflowTransitionTable!
-static Bifrost.Services.Compilation.RoleArtifacts.Write(Bifrost.Services.Compilation.CompiledJobCatalog! catalog) -> string!
-static Bifrost.Services.Compilation.RoleArtifacts.Write(Bifrost.Services.Compilation.CoordinatorManifest! manifest) -> string!
-static Bifrost.Services.Compilation.RoleArtifacts.Write(Bifrost.Services.Compilation.DispatcherManifest! manifest) -> string!
-static Bifrost.Services.Compilation.RoleArtifacts.Write(Bifrost.Services.Compilation.RoleRequirements! requirements) -> string!
-static Bifrost.Services.Compilation.RoleArtifacts.Write(Bifrost.Services.Compilation.WorkerManifest! manifest) -> string!
-static Bifrost.Services.Compilation.ServiceCompiler.Compile(Bifrost.Services.ServiceDefinition! definition, System.Collections.Generic.IReadOnlyDictionary<Bifrost.Services.VersionedKey!, Bifrost.Services.ServiceDefinition!>? modules = null) -> Bifrost.Services.Compilation.ServiceCompilation!
-static Bifrost.Services.Compilation.ServiceCompiler.CompileJson(string! json, System.Collections.Generic.IReadOnlyDictionary<Bifrost.Services.VersionedKey!, Bifrost.Services.ServiceDefinition!>? modules = null) -> Bifrost.Services.Compilation.ServiceCompilation!
-static Bifrost.Services.Compilation.ServiceCompiler.ReadPortableJson(string! json, out Bifrost.Services.Compilation.CompilerDiagnostic? diagnostic) -> Bifrost.Services.ServiceDefinition?
-static Bifrost.Services.Routes.Compensation<TState>.FromJob<TRequest, TResult>(string! key, Bifrost.Services.Routes.Job<TRequest, TResult>! job, System.Func<TState, Bifrost.Services.CompensationContext!, TRequest>! request, System.Func<TState, TResult, TState>? onSuccess = null, System.Func<TState, Bifrost.Services.CompensationContext!, Bifrost.Services.OperationKey!>? operationKey = null, System.Func<TState, Bifrost.Services.CompensationContext!, System.DateTimeOffset>? admissionDeadline = null, Bifrost.Services.RetryPolicy? retry = null, Bifrost.Definitions.WorkflowActionReference? inverseAction = null) -> Bifrost.Services.Routes.Compensation<TState>!
-static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.CanonicalUtc(System.DateTimeOffset instant) -> System.DateTimeOffset
-static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.ChangeLifecycle(Bifrost.Services.Scheduling.WorkflowScheduleState? current, Bifrost.Services.Scheduling.ScheduleVersion expected, Bifrost.Services.Scheduling.ScheduleControl control) -> Bifrost.Services.Scheduling.ScheduleControlResult!
-static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.CheckReplacement(Bifrost.Services.Scheduling.WorkflowScheduleState? current, Bifrost.Services.Scheduling.ScheduleVersion expected) -> Bifrost.Services.Scheduling.ScheduleRegistrationOutcome?
-static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.Initialize(Bifrost.Services.Scheduling.WorkflowSchedule! schedule) -> Bifrost.Services.Scheduling.WorkflowScheduleState!
-static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.IsValid(Bifrost.Services.ScheduleDefinition! definition) -> bool
-static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.ManualOccurrence(Bifrost.Services.Scheduling.WorkflowScheduleState! state, string! requestId, System.DateTimeOffset now) -> Bifrost.Services.Scheduling.WorkflowOccurrence!
-static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.ManualOccurrenceId(Bifrost.Services.Scheduling.ScheduleScope! scope, string! requestId) -> string!
-static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.OccurrenceId(Bifrost.Services.Scheduling.ScheduleScope! scope, long generation, System.DateTimeOffset nominal) -> string!
-static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.Reconcile(Bifrost.Services.Scheduling.WorkflowScheduleState! state, System.DateTimeOffset now) -> Bifrost.Services.Scheduling.WorkflowSchedulePlan!
-static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.RegistrationFingerprint(Bifrost.Services.Scheduling.WorkflowSchedule! schedule) -> string!
-static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.ValidateReplacement(Bifrost.Services.Scheduling.WorkflowSchedule! replacement, Bifrost.Services.Scheduling.ScheduleVersion expected) -> void
-static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.ValidateVersion(Bifrost.Services.Scheduling.ScheduleVersion version) -> void
-static Bifrost.Steps.StepContext.Create(System.Guid workflowId, string! stepName, string! currentPhase) -> Bifrost.Steps.StepContext!
-static Bifrost.Steps.StepResult<TState>.FromState(TState! state) -> Bifrost.Steps.StepResult<TState!>!
-static Bifrost.Steps.StepResult<TState>.WithConfidence(TState! state, double confidence) -> Bifrost.Steps.StepResult<TState!>!
-static readonly Bifrost.Primitives.Error.None -> Bifrost.Primitives.Error!
-static readonly Bifrost.Primitives.Unit.Value -> Bifrost.Primitives.Unit
-abstract Bifrost.Services.Workflow<TState>.Flow.get -> Bifrost.Services.WorkflowPlan<TState>!
-Bifrost.Execution.IHostResourceSource
-Bifrost.Execution.IHostResourceSource.GetConfiguredResources(Bifrost.Services.Compilation.HostActivationCheck! activation) -> System.Collections.Generic.IReadOnlyCollection<Bifrost.Services.Compilation.LogicalResource!>?
-Bifrost.Execution.Scheduling.ScheduleChangePage.Changes.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Contracts.ScheduleChangeV1!>!
-Bifrost.Execution.Scheduling.ScheduleChangePage.ScheduleChangePage(long Through, bool Partial, System.Collections.Generic.IReadOnlyList<Bifrost.Contracts.ScheduleChangeV1!>! Changes, System.Guid? HistoryId) -> void
-Bifrost.Primitives.Result<T>.Equals(Bifrost.Primitives.Result<T> other) -> bool
-Bifrost.Selection.TaskCategoryClassifier.Classify(string? taskDescription) -> Bifrost.Selection.TaskCategory
-Bifrost.Services.IncludesWorkflowAttribute<TWorkflow>
-Bifrost.Services.IncludesWorkflowAttribute<TWorkflow>.IncludesWorkflowAttribute() -> void
-Bifrost.Services.IncludesWorkflowAttribute<TWorkflow>.Workflow.get -> System.Type!
-Bifrost.Services.IWorkflow
-Bifrost.Services.IWorkflow<TState>
-Bifrost.Services.Routes.BindingsFromAttribute
-Bifrost.Services.Routes.BindingsFromAttribute.Bindings.get -> System.Type!
-Bifrost.Services.Routes.BindingsFromAttribute.BindingsFromAttribute(System.Type! bindings) -> void
 Bifrost.Services.VisitPolicy<TState>
 Bifrost.Services.VisitPolicy<TState>.Action.get -> Bifrost.Definitions.WorkflowActionReference?
 Bifrost.Services.VisitPolicy<TState>.Action.init -> void
@@ -3258,6 +3085,16 @@ Bifrost.Services.WorkflowCallItem<TState, TChild, TWorkflow>.OnCompleted.get -> 
 Bifrost.Services.WorkflowCallItem<TState>
 Bifrost.Services.WorkflowCallItem<TState>.NextLabel.get -> string?
 Bifrost.Services.WorkflowCallItem<TState>.WorkflowType.get -> System.Type!
+Bifrost.Services.WorkflowDefinition
+Bifrost.Services.WorkflowDefinition.Entry.get -> string?
+Bifrost.Services.WorkflowDefinition.Entry.init -> void
+Bifrost.Services.WorkflowDefinition.Key.get -> Bifrost.Services.VersionedKey!
+Bifrost.Services.WorkflowDefinition.Key.init -> void
+Bifrost.Services.WorkflowDefinition.Nodes.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Services.NodeDefinition!>
+Bifrost.Services.WorkflowDefinition.Nodes.init -> void
+Bifrost.Services.WorkflowDefinition.StateSchema.get -> string!
+Bifrost.Services.WorkflowDefinition.StateSchema.init -> void
+Bifrost.Services.WorkflowDefinition.WorkflowDefinition(Bifrost.Services.VersionedKey! Key, string! StateSchema, string? Entry, System.Collections.Immutable.ImmutableArray<Bifrost.Services.NodeDefinition!> Nodes) -> void
 Bifrost.Services.WorkflowDelayItem<TState>
 Bifrost.Services.WorkflowDelayItem<TState>.Duration.get -> System.TimeSpan?
 Bifrost.Services.WorkflowDelayItem<TState>.NextLabel.get -> string?
@@ -3351,12 +3188,170 @@ Bifrost.Services.WorkflowTerminalTarget<TState>
 Bifrost.Services.WorkflowTerminalTarget<TState>.Emit.get -> System.Delegate?
 Bifrost.Services.WorkflowTerminalTarget<TState>.MessageSchema.get -> string?
 Bifrost.Services.WorkflowTerminalTarget<TState>.MessageVersion.get -> int?
+Bifrost.Steps.StepContext
+Bifrost.Steps.StepContext.CorrelationId.get -> string!
+Bifrost.Steps.StepContext.CorrelationId.init -> void
+Bifrost.Steps.StepContext.CurrentPhase.get -> string!
+Bifrost.Steps.StepContext.CurrentPhase.init -> void
+Bifrost.Steps.StepContext.ExecutionId.get -> System.Guid
+Bifrost.Steps.StepContext.ExecutionId.init -> void
+Bifrost.Steps.StepContext.IsCompensation.get -> bool
+Bifrost.Steps.StepContext.RetryCount.get -> int
+Bifrost.Steps.StepContext.RetryCount.init -> void
+Bifrost.Steps.StepContext.RollbackId.get -> System.Guid?
+Bifrost.Steps.StepContext.RollbackId.init -> void
+Bifrost.Steps.StepContext.StepName.get -> string!
+Bifrost.Steps.StepContext.StepName.init -> void
+Bifrost.Steps.StepContext.Timestamp.get -> System.DateTimeOffset
+Bifrost.Steps.StepContext.Timestamp.init -> void
+Bifrost.Steps.StepContext.WorkflowId.get -> System.Guid
+Bifrost.Steps.StepContext.WorkflowId.init -> void
+Bifrost.Steps.StepResult<TState>
+Bifrost.Steps.StepResult<TState>.Confidence.get -> double?
+Bifrost.Steps.StepResult<TState>.Confidence.init -> void
+Bifrost.Steps.StepResult<TState>.Metadata.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object!>?
+Bifrost.Steps.StepResult<TState>.Metadata.init -> void
+Bifrost.Steps.StepResult<TState>.StepResult(TState! UpdatedState, double? Confidence = null, System.Collections.Generic.IReadOnlyDictionary<string!, object!>? Metadata = null) -> void
+Bifrost.Steps.StepResult<TState>.UpdatedState.get -> TState!
+Bifrost.Steps.StepResult<TState>.UpdatedState.init -> void
+Bifrost.Steps.StepResult<TState>.WithMetadata(System.Collections.Generic.IReadOnlyDictionary<string!, object!>! metadata) -> Bifrost.Steps.StepResult<TState!>!
+const Bifrost.Execution.RelaxedDispatchTopology.AlgorithmVersion = 1 -> int
+const Bifrost.Selection.AgentBelief.DefaultPriorAlpha = 2 -> double
+const Bifrost.Selection.AgentBelief.DefaultPriorBeta = 2 -> double
+const Bifrost.Selection.TaskFeatures.ComplexThreshold = 0.7 -> double
+const Bifrost.Selection.TaskFeatures.SimpleThreshold = 0.3 -> double
 const Bifrost.Services.Compilation.ServiceCompiler.CurrentNormalizationVersion = 3 -> int
+const Bifrost.Services.Compilation.ServiceCompiler.FormatVersion = 1 -> int
+const Bifrost.Services.PlatformSchemas.Boolean = "bifrost.boolean.v1" -> string!
+const Bifrost.Services.PlatformSchemas.Cancellation = "bifrost.cancellation.v1" -> string!
+const Bifrost.Services.PlatformSchemas.Compensation = "bifrost.compensation.v1" -> string!
+const Bifrost.Services.PlatformSchemas.Duration = "bifrost.duration.v1" -> string!
+const Bifrost.Services.PlatformSchemas.Failure = "bifrost.failure.v1" -> string!
+const Bifrost.Services.PlatformSchemas.FairnessKey = "bifrost.fairness-key.v1" -> string!
+const Bifrost.Services.PlatformSchemas.Instant = "bifrost.instant.v1" -> string!
+const Bifrost.Services.PlatformSchemas.JoinArms = "bifrost.join-arms.v1" -> string!
+const Bifrost.Services.PlatformSchemas.Occurrence = "bifrost.occurrence.v1" -> string!
+const Bifrost.Services.PlatformSchemas.OperationKey = "bifrost.operation-key.v1" -> string!
+const Bifrost.Services.PlatformSchemas.ReviewRequired = "bifrost.review-required.v1" -> string!
+const Bifrost.Services.PlatformSchemas.Supersession = "bifrost.supersession.v1" -> string!
+const Bifrost.Services.PlatformSchemas.Tenant = "bifrost.tenant.v1" -> string!
+const Bifrost.Services.TerminalEmission.Capability = "bifrost.terminal-emission.postgresql.v1" -> string!
+const Bifrost.Services.TerminalEmission.ReceiptSchema = "bifrost.terminal-receipt.v1" -> string!
 override Bifrost.Primitives.Result<T>.Equals(object? obj) -> bool
 override Bifrost.Primitives.Result<T>.GetHashCode() -> int
+override Bifrost.Primitives.Unit.Equals(object? obj) -> bool
+override Bifrost.Primitives.Unit.GetHashCode() -> int
+override Bifrost.Primitives.Unit.ToString() -> string!
+override Bifrost.Services.Compilation.HostPreflightDiagnostic.ToString() -> string!
+override Bifrost.Services.Routes.ApprovalReview<TApprover>.ApproverType.get -> System.Type!
+static Bifrost.Configuration.BudgetOptions.CreateDevelopmentDefaults() -> Bifrost.Configuration.BudgetOptions!
+static Bifrost.Configuration.BudgetOptions.CreateProductionDefaults() -> Bifrost.Configuration.BudgetOptions!
+static Bifrost.Configuration.BudgetOptions.Key.get -> string!
+static Bifrost.Configuration.LoopDetectionOptions.CreateDevelopmentDefaults() -> Bifrost.Configuration.LoopDetectionOptions!
+static Bifrost.Configuration.LoopDetectionOptions.CreateProductionDefaults() -> Bifrost.Configuration.LoopDetectionOptions!
+static Bifrost.Configuration.LoopDetectionOptions.Key.get -> string!
+static Bifrost.Execution.BifrostRegistration.AddBifrost(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! compiled, System.Text.Json.JsonSerializerOptions! serializers) -> Bifrost.Execution.BifrostServiceBuilder!
+static Bifrost.Execution.BifrostRegistration.AddBifrostJobClient(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Text.Json.JsonSerializerOptions! serializers) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Execution.Continuation.WorkflowActivationInputs.Capture(System.DateTimeOffset capturedAt, System.Text.Json.JsonElement facts) -> Bifrost.Execution.Continuation.WorkflowActivationInputs!
+static Bifrost.Execution.DispatchRank.Create(long admittedAtMicroseconds, long admissionSequence, Bifrost.Execution.PoolWorkClass workClass, System.TimeSpan interactiveCredit) -> Bifrost.Execution.DispatchRank
+static Bifrost.Execution.DispatchRank.Create(long admittedAtMicroseconds, long admissionSequence, Bifrost.Execution.PoolWorkClass workClass, System.TimeSpan interactiveCredit, System.TimeSpan batchPenalty) -> Bifrost.Execution.DispatchRank
+static Bifrost.Execution.DispatchRank.operator <(Bifrost.Execution.DispatchRank left, Bifrost.Execution.DispatchRank right) -> bool
+static Bifrost.Execution.DispatchRank.operator <=(Bifrost.Execution.DispatchRank left, Bifrost.Execution.DispatchRank right) -> bool
+static Bifrost.Execution.DispatchRank.operator >(Bifrost.Execution.DispatchRank left, Bifrost.Execution.DispatchRank right) -> bool
+static Bifrost.Execution.DispatchRank.operator >=(Bifrost.Execution.DispatchRank left, Bifrost.Execution.DispatchRank right) -> bool
+static Bifrost.Execution.HostPreflightRegistration.AddBifrostHostPreflight(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.HostActivationCheck! activation) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Execution.HostPreflightRegistration.AddBifrostHostProfile(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.HostProfile! profile, Bifrost.Services.Compilation.HostWorkerDeployment? workerDeployment = null, Bifrost.Services.Compilation.HostConfigurationSource? source = null, string! file = "", int line = 0) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Execution.HostPreflightRegistration.CheckStartupAsync(System.IServiceProvider! services, Bifrost.Services.Compilation.HostActivationCheck! activation, Bifrost.Execution.HostDeploymentProfile? deployment, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Services.Compilation.HostPreflightReport!>!
+static Bifrost.Execution.LocalExecutionRegistration.AddBifrostKeyedLocalExecution(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! compiled, Bifrost.Execution.BoundWorker! worker, System.Collections.Generic.IReadOnlyDictionary<string!, Bifrost.Execution.LocalPoolLimits!>! limits, System.Collections.Generic.IEnumerable<Bifrost.Execution.LocalFairnessBinding!>! fairness, System.Collections.Generic.IReadOnlySet<string!>? capabilities = null, Bifrost.Execution.Scheduling.LocalScheduleBindings? schedules = null, string! file = "", int line = 0) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Execution.LocalExecutionRegistration.AddBifrostLocalExecution(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! compiled, Bifrost.Execution.BoundWorker! worker, System.Collections.Generic.IReadOnlyDictionary<string!, Bifrost.Execution.LocalPoolLimits!>! limits, System.Collections.Generic.IReadOnlySet<string!>? capabilities = null, Bifrost.Execution.Scheduling.LocalScheduleBindings? schedules = null, string! file = "", int line = 0) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Execution.LocalFairnessBinding.Create<T>(string! pool, string! binding, Bifrost.Services.Schema<T>! input, System.Func<T, string!>! select) -> Bifrost.Execution.LocalFairnessBinding!
+static Bifrost.Execution.PortableJobHandles.ResolveJob<TRequest, TResult>(this Bifrost.Services.Compilation.CompiledJobCatalog! catalog, Bifrost.Services.VersionedKey! key, Bifrost.Services.Schema<TRequest>! input, Bifrost.Services.Schema<TResult>! result) -> Bifrost.Contracts.JobHandle<TRequest, TResult>!
+static Bifrost.Execution.PortableJobHandles.ToTypedJob<TRequest, TResult>(this Bifrost.Services.Routes.Job<TRequest, TResult>! declaration) -> Bifrost.Execution.TypedJob<TRequest, TResult>!
+static Bifrost.Execution.Scheduling.LocalScheduleBinding.Create<TRequest, TResult>(string! schedule, string! projection, Bifrost.Execution.TypedJob<TRequest, TResult>! job, Bifrost.Execution.PoolWorkClass workClass, System.Func<Bifrost.Services.ScheduleOccurrence!, TRequest>! project) -> Bifrost.Execution.Scheduling.LocalScheduleBinding!
+static Bifrost.Execution.Scheduling.LocalScheduleBinding.Create<TRequest, TResult>(string! schedule, string! projection, Bifrost.Execution.TypedJob<TRequest, TResult>! job, System.Func<Bifrost.Services.ScheduleOccurrence!, TRequest>! project) -> Bifrost.Execution.Scheduling.LocalScheduleBinding!
+static Bifrost.Execution.Scheduling.LocalScheduleRetentionRegistration.AddBifrostLocalScheduleRetention(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Collections.Generic.IEnumerable<Bifrost.Execution.Scheduling.LocalScheduleRetentionPolicy!>! policies, System.TimeSpan sweepInterval, int batchSize = 32) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.ArchiveIds(Bifrost.Services.Scheduling.ScheduleScope! scope, System.Collections.Generic.IReadOnlyCollection<string!>! occurrenceIds) -> string![]!
+static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.AvailableDeliveries(Bifrost.Services.Scheduling.WorkflowScheduleLimits! limits, long servicePending, long tenantPending) -> int
+static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.ExpireAt(System.DateTimeOffset now, System.TimeSpan lease) -> System.DateTimeOffset
 static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.HistoryPage(Bifrost.Services.Scheduling.ScheduleScope! scope, Bifrost.Services.Scheduling.WorkflowOccurrenceStatus? status, System.Collections.Generic.IReadOnlyList<Bifrost.Services.Scheduling.WorkflowOccurrenceReceipt!>! matches, int limit) -> Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryPage!
+static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.RetryAt(Bifrost.Services.Scheduling.ScheduleSettlement settlement, System.DateTimeOffset now, System.DateTimeOffset? retryAt) -> System.DateTimeOffset?
+static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.ValidateHistoryPage(Bifrost.Services.Scheduling.ScheduleScope! scope, Bifrost.Services.Scheduling.WorkflowOccurrenceStatus? status, Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryCursor? after, int limit) -> void
+static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.ValidateLease(System.TimeSpan lease) -> void
+static Bifrost.Execution.Scheduling.ScheduleDeliveryRules.ValidateSchedulePage(string! service, string! tenant, string? afterKey, int limit) -> void
+static Bifrost.Execution.Scheduling.WorkflowScheduleCadenceRegistration.AddBifrostScheduleCadence<T>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Func<System.IServiceProvider!, T!>! factory) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Execution.Scheduling.WorkflowScheduleDescriptor.Create(Bifrost.Services.Scheduling.WorkflowScheduleState! state, System.DateTimeOffset? acknowledged, System.DateTimeOffset? pending) -> Bifrost.Contracts.ScheduleDescriptorV1!
+static Bifrost.Execution.Scheduling.WorkflowScheduleDescriptor.Create(Bifrost.Services.Scheduling.WorkflowScheduleState! state, System.DateTimeOffset? acknowledged, System.DateTimeOffset? pending, Bifrost.Execution.Scheduling.WorkflowScheduleCadences? cadences) -> Bifrost.Contracts.ScheduleDescriptorV1!
+static Bifrost.Orchestration.Budget.BudgetGuardResult.Blocked(string! reason) -> Bifrost.Orchestration.Budget.BudgetGuardResult!
+static Bifrost.Orchestration.Budget.BudgetGuardResult.Success() -> Bifrost.Orchestration.Budget.BudgetGuardResult!
+static Bifrost.Orchestration.Budget.BudgetGuardResult.Warning(string! reason) -> Bifrost.Orchestration.Budget.BudgetGuardResult!
+static Bifrost.Orchestration.Ledgers.ProgressEntry.Create(string! taskId, string! executorId, string! action, bool progressMade, string? output = null) -> Bifrost.Orchestration.Ledgers.ProgressEntry!
+static Bifrost.Orchestration.Ledgers.ProgressEntry.FromSignal(string! taskId, Bifrost.Orchestration.Ledgers.ExecutorSignal! signal, string! action) -> Bifrost.Orchestration.Ledgers.ProgressEntry!
+static Bifrost.Orchestration.Ledgers.ProgressLedgerMetrics.Empty.get -> Bifrost.Orchestration.Ledgers.ProgressLedgerMetrics!
+static Bifrost.Orchestration.Ledgers.TaskEntry.Create(string! description, int priority = 0, System.Collections.Generic.IReadOnlyList<string!>? dependencies = null) -> Bifrost.Orchestration.Ledgers.TaskEntry!
+static Bifrost.Orchestration.Ledgers.TaskEntry.CreateWithId(string! taskId, string! description, int priority = 0, System.Collections.Generic.IReadOnlyList<string!>? dependencies = null) -> Bifrost.Orchestration.Ledgers.TaskEntry!
+static Bifrost.Orchestration.LoopDetection.LoopDetectionResult.Detected(Bifrost.Orchestration.LoopDetection.LoopType loopType, double confidence, Bifrost.Orchestration.LoopDetection.LoopRecoveryStrategy strategy, string? diagnosticMessage = null) -> Bifrost.Orchestration.LoopDetection.LoopDetectionResult!
+static Bifrost.Orchestration.LoopDetection.LoopDetectionResult.GetDefaultStrategy(Bifrost.Orchestration.LoopDetection.LoopType loopType) -> Bifrost.Orchestration.LoopDetection.LoopRecoveryStrategy
+static Bifrost.Orchestration.LoopDetection.LoopDetectionResult.NoLoop(double confidence = 0, string? diagnosticMessage = null) -> Bifrost.Orchestration.LoopDetection.LoopDetectionResult!
+static Bifrost.Primitives.Error.Create(Bifrost.Primitives.ErrorType errorType, string! code, string! message) -> Bifrost.Primitives.Error!
+static Bifrost.Primitives.Error.Create(string! code, string! message) -> Bifrost.Primitives.Error!
+static Bifrost.Primitives.Result<T>.Failure(Bifrost.Primitives.Error! error) -> Bifrost.Primitives.Result<T>
+static Bifrost.Primitives.Result<T>.implicit operator Bifrost.Primitives.Result<T>(Bifrost.Primitives.Error! error) -> Bifrost.Primitives.Result<T>
+static Bifrost.Primitives.Result<T>.implicit operator Bifrost.Primitives.Result<T>(T value) -> Bifrost.Primitives.Result<T>
 static Bifrost.Primitives.Result<T>.operator !=(Bifrost.Primitives.Result<T> left, Bifrost.Primitives.Result<T> right) -> bool
 static Bifrost.Primitives.Result<T>.operator ==(Bifrost.Primitives.Result<T> left, Bifrost.Primitives.Result<T> right) -> bool
+static Bifrost.Primitives.Result<T>.Success(T value) -> Bifrost.Primitives.Result<T>
+static Bifrost.Primitives.Unit.operator !=(Bifrost.Primitives.Unit left, Bifrost.Primitives.Unit right) -> bool
+static Bifrost.Primitives.Unit.operator ==(Bifrost.Primitives.Unit left, Bifrost.Primitives.Unit right) -> bool
+static Bifrost.Selection.AgentBelief.CreatePrior(string! agentId, string! taskCategory) -> Bifrost.Selection.AgentBelief!
+static Bifrost.Selection.AgentOutcome.Failed(double? confidence = null, System.TimeSpan? duration = null, int? tokensConsumed = null) -> Bifrost.Selection.AgentOutcome!
+static Bifrost.Selection.AgentOutcome.Succeeded(double? confidence = null, System.TimeSpan? duration = null, int? tokensConsumed = null) -> Bifrost.Selection.AgentOutcome!
+static Bifrost.Selection.TaskFeatures.CreateDefault() -> Bifrost.Selection.TaskFeatures!
+static Bifrost.Selection.TaskFeatures.CreateForCategory(Bifrost.Selection.TaskCategory category) -> Bifrost.Selection.TaskFeatures!
+static Bifrost.Services.CadenceDefinition.CronExpression(string! expression) -> Bifrost.Services.CadenceDefinition!
+static Bifrost.Services.CadenceDefinition.Custom(string! id, int version, string! payloadJson, System.TimeSpan minimumSpacing) -> Bifrost.Services.CadenceDefinition!
+static Bifrost.Services.CadenceDefinition.Every(System.TimeSpan interval) -> Bifrost.Services.CadenceDefinition!
+static Bifrost.Services.CadenceDefinition.Every(System.TimeSpan interval, double jitter, System.TimeSpan minimumSpacing) -> Bifrost.Services.CadenceDefinition!
+static Bifrost.Services.CadenceDefinition.Once(System.DateTimeOffset at) -> Bifrost.Services.CadenceDefinition!
+static Bifrost.Services.Compilation.ActivationManifest.Create(Bifrost.Services.Compilation.CoordinatorManifest! coordinator, Bifrost.Services.Compilation.WorkerManifest! worker, string! coordinatorArtifact, System.Collections.Generic.IEnumerable<Bifrost.Services.Compilation.ActivationComponent!>! coordinatorBindings, System.Collections.Generic.IEnumerable<Bifrost.Services.Compilation.ActivationComponent!>! coordinatorReaders, System.Collections.Generic.IEnumerable<Bifrost.Services.Compilation.ActivatedJobExecutable!>! workerExecutables, System.Text.Json.JsonElement effectiveSettings) -> Bifrost.Services.Compilation.ActivationManifest!
+static Bifrost.Services.Compilation.GraphExport.ToDot(Bifrost.Services.Compilation.CompiledService! service) -> string!
+static Bifrost.Services.Compilation.HostConfigurationSource.CSharp(string! file = "", int line = 0) -> Bifrost.Services.Compilation.HostConfigurationSource!
+static Bifrost.Services.Compilation.HostConfigurationSource.Json.get -> Bifrost.Services.Compilation.HostConfigurationSource!
+static Bifrost.Services.Compilation.HostPreflight.Check(Bifrost.Services.Compilation.HostActivationCheck! activation, Bifrost.Services.Compilation.HostProfile! profile, Bifrost.Services.Compilation.HostWorkerDeployment? workerDeployment = null, Bifrost.Services.Compilation.HostConfigurationSource? deploymentSource = null) -> Bifrost.Services.Compilation.HostPreflightReport!
+static Bifrost.Services.Compilation.HostPreflight.Check(Bifrost.Services.Compilation.RoleRequirements! requirements, Bifrost.Services.Compilation.HostRegistration! registration, Bifrost.Services.Compilation.HostExecutionMode requiredMode) -> System.Collections.Immutable.ImmutableArray<Bifrost.Services.Compilation.CompilerDiagnostic!>
+static Bifrost.Services.Compilation.HostPreflight.CheckExecutable(Bifrost.Services.Compilation.HostActivationCheck! activation, Bifrost.Services.Compilation.ActivationManifest? executable) -> Bifrost.Services.Compilation.HostPreflightDiagnostic?
+static Bifrost.Services.Compilation.HostProfile.Development.get -> Bifrost.Services.Compilation.HostProfile!
+static Bifrost.Services.Compilation.HostProfile.Production.get -> Bifrost.Services.Compilation.HostProfile!
+static Bifrost.Services.Compilation.RoleArtifacts.CheckCompatibility(Bifrost.Services.Compilation.RoleManifestHeader! header, Bifrost.Services.ServiceRole expectedRole, int expectedRoleSchema, string! expectedDigest) -> Bifrost.Services.Compilation.CompilerDiagnostic?
+static Bifrost.Services.Compilation.RoleArtifacts.ReadCoordinator(string! json, int roleSchemaVersion, string! graphDigest) -> Bifrost.Services.Compilation.CoordinatorManifest!
+static Bifrost.Services.Compilation.RoleArtifacts.ReadDispatcher(string! json, int roleSchemaVersion, string! graphDigest) -> Bifrost.Services.Compilation.DispatcherManifest!
+static Bifrost.Services.Compilation.RoleArtifacts.ReadJobCatalog(string! json, Bifrost.Services.ServiceRole role, int schemaVersion, string! graphDigest) -> Bifrost.Services.Compilation.CompiledJobCatalog!
+static Bifrost.Services.Compilation.RoleArtifacts.ReadRequirements(string! json, Bifrost.Services.ServiceRole role, int schemaVersion, string! graphDigest) -> Bifrost.Services.Compilation.RoleRequirements!
+static Bifrost.Services.Compilation.RoleArtifacts.ReadWorker(string! json, int roleSchemaVersion, string! graphDigest) -> Bifrost.Services.Compilation.WorkerManifest!
+static Bifrost.Services.Compilation.RoleArtifacts.Requirements(Bifrost.Services.Compilation.CoordinatorManifest! manifest) -> Bifrost.Services.Compilation.RoleRequirements!
+static Bifrost.Services.Compilation.RoleArtifacts.Requirements(Bifrost.Services.Compilation.DispatcherManifest! manifest) -> Bifrost.Services.Compilation.RoleRequirements!
+static Bifrost.Services.Compilation.RoleArtifacts.Requirements(Bifrost.Services.Compilation.WorkerManifest! manifest) -> Bifrost.Services.Compilation.RoleRequirements!
+static Bifrost.Services.Compilation.RoleArtifacts.TransitionsFor(Bifrost.Services.Compilation.CoordinatorManifest! manifest, Bifrost.Services.VersionedKey! workflow) -> Bifrost.Services.Compilation.WorkflowTransitionTable!
+static Bifrost.Services.Compilation.RoleArtifacts.Write(Bifrost.Services.Compilation.CompiledJobCatalog! catalog) -> string!
+static Bifrost.Services.Compilation.RoleArtifacts.Write(Bifrost.Services.Compilation.CoordinatorManifest! manifest) -> string!
+static Bifrost.Services.Compilation.RoleArtifacts.Write(Bifrost.Services.Compilation.DispatcherManifest! manifest) -> string!
+static Bifrost.Services.Compilation.RoleArtifacts.Write(Bifrost.Services.Compilation.RoleRequirements! requirements) -> string!
+static Bifrost.Services.Compilation.RoleArtifacts.Write(Bifrost.Services.Compilation.WorkerManifest! manifest) -> string!
+static Bifrost.Services.Compilation.ServiceCompiler.Compile(Bifrost.Services.ServiceDefinition! definition, System.Collections.Generic.IReadOnlyDictionary<Bifrost.Services.VersionedKey!, Bifrost.Services.ServiceDefinition!>? modules = null) -> Bifrost.Services.Compilation.ServiceCompilation!
+static Bifrost.Services.Compilation.ServiceCompiler.CompileJson(string! json, System.Collections.Generic.IReadOnlyDictionary<Bifrost.Services.VersionedKey!, Bifrost.Services.ServiceDefinition!>? modules = null) -> Bifrost.Services.Compilation.ServiceCompilation!
+static Bifrost.Services.Compilation.ServiceCompiler.ReadPortableJson(string! json, out Bifrost.Services.Compilation.CompilerDiagnostic? diagnostic) -> Bifrost.Services.ServiceDefinition?
+static Bifrost.Services.Routes.Compensation<TState>.FromJob<TRequest, TResult>(string! key, Bifrost.Services.Routes.Job<TRequest, TResult>! job, System.Func<TState, Bifrost.Services.CompensationContext!, TRequest>! request, System.Func<TState, TResult, TState>? onSuccess = null, System.Func<TState, Bifrost.Services.CompensationContext!, Bifrost.Services.OperationKey!>? operationKey = null, System.Func<TState, Bifrost.Services.CompensationContext!, System.DateTimeOffset>? admissionDeadline = null, Bifrost.Services.RetryPolicy? retry = null, Bifrost.Definitions.WorkflowActionReference? inverseAction = null) -> Bifrost.Services.Routes.Compensation<TState>!
+static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.CanonicalUtc(System.DateTimeOffset instant) -> System.DateTimeOffset
+static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.ChangeLifecycle(Bifrost.Services.Scheduling.WorkflowScheduleState? current, Bifrost.Services.Scheduling.ScheduleVersion expected, Bifrost.Services.Scheduling.ScheduleControl control) -> Bifrost.Services.Scheduling.ScheduleControlResult!
+static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.CheckReplacement(Bifrost.Services.Scheduling.WorkflowScheduleState? current, Bifrost.Services.Scheduling.ScheduleVersion expected) -> Bifrost.Services.Scheduling.ScheduleRegistrationOutcome?
+static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.Initialize(Bifrost.Services.Scheduling.WorkflowSchedule! schedule) -> Bifrost.Services.Scheduling.WorkflowScheduleState!
+static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.IsValid(Bifrost.Services.ScheduleDefinition! definition) -> bool
+static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.ManualOccurrence(Bifrost.Services.Scheduling.WorkflowScheduleState! state, string! requestId, System.DateTimeOffset now) -> Bifrost.Services.Scheduling.WorkflowOccurrence!
+static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.ManualOccurrenceId(Bifrost.Services.Scheduling.ScheduleScope! scope, string! requestId) -> string!
+static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.OccurrenceId(Bifrost.Services.Scheduling.ScheduleScope! scope, long generation, System.DateTimeOffset nominal) -> string!
+static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.Reconcile(Bifrost.Services.Scheduling.WorkflowScheduleState! state, System.DateTimeOffset now) -> Bifrost.Services.Scheduling.WorkflowSchedulePlan!
+static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.RegistrationFingerprint(Bifrost.Services.Scheduling.WorkflowSchedule! schedule) -> string!
+static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.ValidateReplacement(Bifrost.Services.Scheduling.WorkflowSchedule! replacement, Bifrost.Services.Scheduling.ScheduleVersion expected) -> void
+static Bifrost.Services.Scheduling.ScheduleOccurrenceCalculator.ValidateVersion(Bifrost.Services.Scheduling.ScheduleVersion version) -> void
 static Bifrost.Services.Workflow<TState>.Approve(string! key, string! grant, System.TimeSpan? timeout = null, Bifrost.Services.WorkflowFlowBranch<TState>? onRejectedOrTimedOut = null, Bifrost.Services.Routes.ApprovalReview? review = null, string? approvedLabel = null, string? rejectedLabel = null, Bifrost.Services.VisitPolicy<TState>? policy = null) -> Bifrost.Services.WorkflowApprovalItem<TState>!
 static Bifrost.Services.Workflow<TState>.Arm(string! label, Bifrost.Services.WorkflowPlan<TState>! flow) -> Bifrost.Services.WorkflowFlowArm<TState>!
 static Bifrost.Services.Workflow<TState>.AwaitSignal<TPayload>(string! key, string! signalName, Bifrost.Services.Routes.MessageContract<TPayload>! contract, System.Func<TState, TPayload, TState>! onSignaled, System.TimeSpan? timeout = null, System.Func<TState, TState>? onTimedOut = null, Bifrost.Services.WorkflowFlowBranch<TState>? ifTimedOut = null, string? signaledLabel = null, string? timedOutLabel = null, Bifrost.Services.VisitPolicy<TState>? policy = null) -> Bifrost.Services.WorkflowSignalItem<TState, TPayload>!
@@ -3384,3 +3379,8 @@ static Bifrost.Services.WorkflowOutcomeTarget<TState>.To(string? targetKey, stri
 static Bifrost.Services.WorkflowPlanCollection.Create<TState>(System.ReadOnlySpan<Bifrost.Services.WorkflowFlowItem<TState>!> items) -> Bifrost.Services.WorkflowPlan<TState>!
 static Bifrost.Services.WorkflowPlanCollection.CreateArm<TState>(System.ReadOnlySpan<Bifrost.Services.WorkflowFlowItem<TState>!> items) -> Bifrost.Services.WorkflowFlowArm<TState>!
 static Bifrost.Services.WorkflowPlanCollection.CreateBranch<TState>(System.ReadOnlySpan<Bifrost.Services.WorkflowFlowItem<TState>!> items) -> Bifrost.Services.WorkflowFlowBranch<TState>!
+static Bifrost.Steps.StepContext.Create(System.Guid workflowId, string! stepName, string! currentPhase) -> Bifrost.Steps.StepContext!
+static Bifrost.Steps.StepResult<TState>.FromState(TState! state) -> Bifrost.Steps.StepResult<TState!>!
+static Bifrost.Steps.StepResult<TState>.WithConfidence(TState! state, double confidence) -> Bifrost.Steps.StepResult<TState!>!
+static readonly Bifrost.Primitives.Error.None -> Bifrost.Primitives.Error!
+static readonly Bifrost.Primitives.Unit.Value -> Bifrost.Primitives.Unit

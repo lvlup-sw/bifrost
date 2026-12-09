@@ -12,6 +12,7 @@ dotnet add package LevelUp.Bifrost.Ontology.Embeddings
 
 ## Register the provider
 
+<!-- snippet: openai-embeddings -->
 ```csharp
 services.AddOpenAiEmbeddings(options =>
 {

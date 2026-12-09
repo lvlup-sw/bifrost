@@ -233,7 +233,8 @@ Each job is a typed handler. The host binds every generated job handle to its ha
 
 ```csharp
 var jobs = builder.Services.AddBifrost(compiled, ContentJson.Default.Options)
-    .UseLocalExecution(limits);
+    .UseLocalExecution(options => options.ConfigurePool(ContentCatalog.Editorial,
+        limits => limits with { Pending = 16, PendingPerTenant = 16, Concurrency = 1, TerminalHistoryCapacity = 64 }));
 jobs.For(ContentCatalog.Jobs.GenerateDraftV1).Use<GenerateDraft>();
 jobs.For(ContentCatalog.Jobs.AiReviewV1).Use<AiReviewContent>();
 jobs.For(ContentCatalog.Jobs.AwaitApprovalV1).Use<AwaitHumanApproval>();

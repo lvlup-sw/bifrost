@@ -51,26 +51,25 @@ Start with `LevelUp.Bifrost` in a single process:
 dotnet add package LevelUp.Bifrost
 ```
 
-Declare a job once and bind a handler to it. The generator emits the typed handle `Documents.Jobs.RenderV1`, so callers and handlers can't drift apart. [Declare, bind and submit](eng/packaging/Bifrost/README.md#declare-bind-and-submit)
+Declare a job once and bind a handler to it. The generator emits the typed handle `Documents.Jobs.RenderV1`, so callers and handlers can't drift apart. The wire schemas and handler key default from the job's key and version, and `Use<T>()` registers the handler. [Declare, bind and submit](eng/packaging/Bifrost/README.md#declare-bind-and-submit)
 
+<!-- snippet: local-declare, local-register -->
 ```csharp
 [Service("documents")]
 public static partial class Documents
 {
     public static Pool Renders { get; } = new("renders");
 
-    public static Job<RenderRequest, Pdf> Render { get; } =
-        new("render", 1, "render.input.v1", "render.output.v1") { Pool = Renders, HandlerKey = "render.run" };
+    public static Job<RenderRequest, Pdf> Render { get; } = new("render", 1) { Pool = Renders };
 }
 
 public sealed class PdfRenderer(IRenderer renderer) : IJobHandler<RenderRequest, Pdf>
 {
-    public ValueTask<Pdf> HandleAsync(RenderRequest request, JobAttemptContext context, CancellationToken ct) =>
-        renderer.RenderAsync(request, ct);
+    public ValueTask<Pdf> HandleAsync(RenderRequest request, JobAttemptContext context, CancellationToken cancellationToken) =>
+        renderer.RenderAsync(request, cancellationToken);
 }
 
-builder.Services.AddScoped<PdfRenderer>();
-builder.Services.AddBifrost(Documents.CompiledService, AppJson.Default.Options)
+builder.Services.AddBifrost(Documents.CompiledService, AppJson.Default)
     .UseLocalExecution()
     .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();
 ```

@@ -4,10 +4,9 @@ Zero-external-dependency, CSP-clean (`default-src 'self'`), `.NET Aspire` Fluent
 
 ## Usage
 
+<!-- snippet: inspector -->
 ```csharp
-using Bifrost.Inspector;
-
-builder.Services.AddBifrostInspector(OrderCatalog.CompiledService);
+builder.Services.AddBifrostInspector(Documents.CompiledService);
 
 var app = builder.Build();
 app.MapBifrostInspector("/bifrost");

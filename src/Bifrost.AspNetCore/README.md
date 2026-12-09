@@ -2,6 +2,38 @@
 
 Register `AddBifrostJobHttp`, typed jobs from the dispatcher manifest, and an `IJobAdmissionStore`. Map the endpoints with `MapBifrostJobHttp`. The host authenticates callers and configures authorization for each job operation.
 
+## Getting started
+
+Expose the documents job from the [LevelUp.Bifrost getting-started example](../../eng/packaging/Bifrost/README.md) over HTTP. The application's authentication supplies the tenant claim (`JobHttpClaimsResolver.TenantClaim`); an `IJobStartPolicy` decides which callers may start, recover and read each job. A caller the policy conceals sees `NotFound`, as if the job did not exist.
+
+<!-- snippet: http-policy -->
+```csharp
+public sealed class TenantJobPolicy : IJobStartPolicy
+{
+    public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal caller, JobKeyV1 job, JobStartOperation operation,
+        CancellationToken cancellationToken) =>
+        ValueTask.FromResult(caller.TenantId == "tenant-a" ? JobStartAccess.Allowed : JobStartAccess.Concealed);
+}
+```
+
+<!-- snippet: http-host -->
+```csharp
+builder.Services.AddBifrostJobHttp();
+builder.Services.AddSingleton<IJobStartPolicy, TenantJobPolicy>();
+builder.Services.AddBifrost(Documents.CompiledService, AppJson.Default)
+    .UseLocalExecution()
+    .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();
+
+var app = builder.Build();
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapBifrostJobHttp();
+```
+
+The [LevelUp.Bifrost.Client](../Bifrost.Client/README.md) example starts the job from another process.
+
+## Reference
+
 Use `UseBifrostRemoteJobAdmission` to select a carrier-independent `IRemoteJobAdmission` backend. For a visit already issued by a durable coordinator, the dispatcher host can use `AddBifrostDurableRemoteJobAdmission` and register `IRemoteWorkflowVisitAccess` to check the authenticated producer against the exact tenant, scope and generation. It admits and looks up the same allocator receipt as Wolverine delivery.
 
 When an `IRemoteJobStatus` reader is registered, `MapBifrostJobHttp` also maps `POST /bifrost/v1/jobs/status`. Configure `JobHttpOperation.Status` in the job policy. The request uses the original `JobRequestV1` and `Idempotency-Key` header. The durable reader applies the same current visit policy as receipt lookup and returns the exact retained receipt, live state and committed outcome revision. Missing, pruned or inaccessible visits return no status.

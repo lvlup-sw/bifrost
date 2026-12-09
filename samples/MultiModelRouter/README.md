@@ -194,7 +194,8 @@ The host binds each generated job handle to its typed handler:
 
 ```csharp
 var jobs = builder.Services.AddBifrost(compiled, RouterJson.Default.Options)
-    .UseLocalExecution(limits);
+    .UseLocalExecution(options => options.ConfigurePool(RouterCatalog.Routing,
+        limits => limits with { Pending = 16, PendingPerTenant = 16, Concurrency = 1, TerminalHistoryCapacity = 64 }));
 jobs.For(RouterCatalog.Jobs.AnswerV1).Use<AnswerQuery>();
 jobs.For(RouterCatalog.Jobs.FeedbackV1).Use<RecordFeedback>();
 ```

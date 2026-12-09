@@ -2,6 +2,25 @@
 
 Create `BifrostClient` with an authenticated `HttpClient`. Use `client.Jobs(jsonOptions)` to start or recover typed jobs, `client.Inspection` to read capabilities, native or archived history, and `client.Operations` for stop, rerun and effect decisions. Each request uses that same authenticated transport. The host checks the grant for the requested operation. Preserve the original request, operation key, and deadline when retrying. After an ambiguous response the client looks up the exact retained receipt once.
 
+## Getting started
+
+Start the documents job on a host that maps `MapBifrostJobHttp` (see the [LevelUp.Bifrost.AspNetCore](../Bifrost.AspNetCore/README.md) example). Pass an `HttpClient` that carries the caller's credentials and the same source-generated JSON metadata the host uses. The calls are the ones an in-process producer makes on `IJobClient`.
+
+<!-- snippet: http-client -->
+```csharp
+var jobs = new BifrostClient(http).Jobs(AppJson.Default);
+var start = await jobs.StartJobAsync(Documents.Jobs.RenderV1, new RenderRequest("invoice-42"), "invoice-42", cancellationToken);
+if (start is not JobStartResult.Accepted { Receipt: var receipt })
+{
+    return null; // Rejected: NotFound when the policy conceals the job from this caller.
+}
+
+var ticket = Documents.Jobs.RenderV1.Ticket(receipt);
+var status = await jobs.GetStatusAsync(ticket, cancellationToken);
+```
+
+## Reference
+
 Call `client.Inspection.GetCapabilitiesAsync(job)` before offering optional actions. The reply describes the host. Each operator request still requires its own grant for the job and tenant.
 
 | Carrier | Receipts and history | Operator actions |
