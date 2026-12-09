@@ -1,6 +1,10 @@
+using System.Text.Json;
+
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
 
 namespace Bifrost.Durable.Tests;
 
@@ -59,6 +63,56 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.Succeeded);
         await Assert.That(runner.StartCount).IsEqualTo(1);
+    }
+
+    // A deferred start ran no handler, so a resumable handler's first real execution still sees attempt 1 and no previous yield.
+    // A launch that did run and failed still advances the attempt for the retry after it.
+    [Test]
+    public async Task DeferredResumableStartDoesNotAdvanceTheHandlerAttempt()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
+            supervisedRetry: true, effects: true, effectPlan: new EffectFreeReentryPlan(),
+            configureRoute: route => route with { HandlerReentryPolicy = EffectFreeReentryPlan.Policy });
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        int starts = 0;
+        runner.StartAnswer = _ => Interlocked.Increment(ref starts) == 1
+            ? IsolatedWorkerObservation.Deferred(DateTimeOffset.UtcNow.AddMilliseconds(500), "provider rate limit") : null;
+        var claim = await StartSupervisedAsync(fixture);
+
+        var first = await supervisor.AdvanceAsync(claim);
+        await Assert.That(first.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        var stored = await fixture.ReadSupervisorLaunchAsync(first.LaunchId!.Value);
+        await Assert.That(stored.GetProperty("Deferred").GetBoolean()).IsTrue();
+        claim = await ReclaimDeferredAsync(fixture, supervisor, claim, stored.GetProperty("RetryAt").GetDateTimeOffset());
+
+        var started = await supervisor.AdvanceAsync(claim);
+        await Assert.That(started.Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+        var request = runner.RequestFor(started.LaunchId!.Value);
+        await Assert.That(request.PreviousYield).IsNull();
+        await Assert.That(request.DurableProgress).IsEqualTo(new DurableAttemptProgress(1, 0, 0, null));
+
+        runner.Fail(started.LaunchId.Value);
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+        var retried = await supervisor.AdvanceAsync(claim);
+        await Assert.That(retried.LaunchId).IsNotEqualTo(started.LaunchId);
+        await Assert.That(runner.ProgressFor(retried.LaunchId!.Value)).IsEqualTo(new DurableAttemptProgress(2, 1, 0, null));
+    }
+
+    // A resumable policy over an effect-free job that never yields, so every launch is a first execution or a retry.
+    private sealed class EffectFreeReentryPlan : IWorkerHandlerReentryPlan
+    {
+        internal const string Policy = "fixture-effect-free-reentry-v1";
+
+        public bool Supports(IsolatedWorkerRequest request) => request.HandlerReentryPolicy == Policy;
+
+        public IReadOnlyCollection<WorkflowEffectIntent>? Describe(IsolatedWorkerRequest request) => [];
+
+        public DurableHandlerYield? ReadYield(IsolatedWorkerRequest request, JsonElement verifiedResult) => null;
+
+        public ValueTask<bool> CanResumeAsync(WorkflowTransactionContext context, SupervisedClaim claim, IsolatedWorkerRequest previous,
+            WorkerResultArtifact artifact, CancellationToken cancellationToken) => ValueTask.FromResult(false);
     }
 
     // A deferred launch resumes only once its retry time has passed, so wait for it before the recheck is made due.

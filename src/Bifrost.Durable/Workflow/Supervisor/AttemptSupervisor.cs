@@ -596,7 +596,8 @@ public sealed class AttemptSupervisor
 
     // Every launcher call goes through this method; an architecture test refuses any other call site. The call is traced, bounded
     // by the launcher timeout and, when it changes provider state, fenced by the recovery permit. A launcher fault or timeout never
-    // escapes: a lookup reads as Unknown, and a start or stop as uncertain, which keeps the claim and its reservations.
+    // escapes: a lookup reads as Unknown, and a start or stop as uncertain, which keeps the claim and its reservations. A launcher's
+    // own uncertain answer to a lookup is also Unknown, so the claim takes the unknown-recheck backoff. A recovery gate always escapes.
     private async ValueTask<IsolatedWorkerObservation> CallLauncherAsync(WorkflowSupervisorLaunch launch, LauncherCall call, string? trace,
         Func<IIsolatedWorkerLauncher, CancellationToken, ValueTask<IsolatedWorkerObservation>> invoke,
         Func<IsolatedWorkerObservation, bool>? acknowledged, CancellationToken cancellationToken, bool retired = false)
@@ -628,7 +629,8 @@ public sealed class AttemptSupervisor
         {
             throw;
         }
-        catch (Exception error) when (error is not (WorkerLaunchUncertainException or RecoveryGateException))
+        catch (Exception error) when (error is not RecoveryGateException &&
+            (call == LauncherCall.Lookup || error is not WorkerLaunchUncertainException))
         {
             if (call == LauncherCall.Lookup)
             {

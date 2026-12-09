@@ -328,6 +328,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
     // Lease grants count independently of provider launches. An externally parked operation may acquire another lease.
     // A pre-journal lease has no certified grant ordinal.
+    // A resumable handler counts handler executions, so a provider-deferred launch, which ran nothing, passes its counters on unchanged.
     private static async Task<DurableAttemptProgress?> ReadProgressAsync(WorkflowTransactionContext context, SupervisedClaim claim,
         WorkflowSupervisorLaunch? previous, DateTimeOffset? horizon, bool handlerReentry, CancellationToken cancellationToken)
     {
@@ -345,6 +346,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         if (previous is null) return new(handlerReentry ? 1 : attempt, 0, 0, horizon);
         if (previous.Request.DurableProgress is { } prior)
         {
+            if (handlerReentry && previous.Deferred) return prior with { ExternalDeadline = horizon };
             long waits = handlerReentry ? (previous.YieldedLease.HasValue ? 1 : 0) : previous.WaitCount;
             return new(handlerReentry ? checked(prior.Attempt + 1) : attempt, checked(prior.FailureCount + (previous.Outcome == AllocationOutcomeKind.Failed ? 1 : 0)),
                 checked(prior.WaitCount + waits), horizon);

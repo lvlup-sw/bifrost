@@ -1,6 +1,7 @@
 using System.Text.Json;
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
 
 namespace Bifrost.Durable.Tests;
@@ -108,6 +109,36 @@ public sealed partial class WorkflowCoordinatorTests
         claim = await ReclaimAsync(fixture, supervisor, claim);
 
         runner.Wait(launch);
+        runner.Succeed(launch, 27);
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+    }
+
+    // The HTTP launcher reports a lost connection, an elapsed response or a malformed body as an uncertain launch. On a lookup
+    // that is still only Unknown: the claim backs off and is released, while a recovery gate still stops the supervisor.
+    [Test]
+    public async Task UncertainLauncherLookupReadsAsUnknownAndBacksOff()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+
+        runner.Interpose = (call, _, _) => call == "lookup"
+            ? throw new WorkerLaunchUncertainException("The runner did not confirm its operation.") : Task.CompletedTask;
+        var unknown = await supervisor.AdvanceAsync(claim);
+        await Assert.That(unknown.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        await Assert.That(await supervisor.ClaimAsync(claim.Address, claim.WorkId)).IsNull();
+        await Assert.That((await fixture.ReadSupervisorLaunchAsync(launch)).GetProperty("UnknownCount").GetInt32()).IsEqualTo(1);
+        claim = await ReclaimAsync(fixture, supervisor, claim);
+
+        runner.Interpose = (call, _, _) => call == "lookup"
+            ? throw new RecoveryGateException("The recovery epoch moved.") : Task.CompletedTask;
+        await Assert.That(async () => await supervisor.AdvanceAsync(claim))
+            .Throws<RecoveryGateException>();
+
+        runner.Interpose = null;
         runner.Succeed(launch, 27);
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
     }
