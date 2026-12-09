@@ -4,6 +4,10 @@ title: "Your First Workflow"
 
 # Your First Workflow
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 In this tutorial, you will build a complete order processing workflow that validates orders, processes payments, fulfills shipments, and sends confirmations. This example demonstrates the core patterns you will use in every Bifrost application.
 
 ## What You Will Build
@@ -232,7 +236,7 @@ The generated `ProcessOrderSaga` handles the command and dispatches the first st
 
 ## Next Steps
 
-For property examples of branching, parallel paths, loops and approvals, see [typed step plans](../typed-step-plans/). These tutorials show each control-flow pattern in context.
+For branching, parallel paths, loops and approvals in the current declaration form, see [workflow routes](../workflow-routes/). These tutorials show each control-flow pattern in context.
 
 - [Branching](./branching) - Route to different paths based on conditions
 - [Parallel Execution](./parallel) - Run independent steps concurrently

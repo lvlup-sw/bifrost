@@ -4,6 +4,10 @@ title: "Examples & Learning Paths"
 
 # Examples & Learning Paths
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 Learn to build agentic workflows through structured tutorials that teach you to **think** about workflow design, not just copy code.
 
 ---
@@ -174,7 +178,7 @@ app.Run();
 | **State is immutable** | Enables replay, debugging, concurrency safety |
 | **Steps are resolved via DI** | Testability, loose coupling |
 | **Failures are explicit** | `StepResult.Fail()` not exceptions |
-| **Workflows survive restarts** | Durability via Wolverine saga persistence |
+| **Workflows survive restarts** | Runs and visits persisted by `DurableCoordinator` in PostgreSQL |
 | **Everything is audited** | Events capture all state transitions |
 
 ---

@@ -21,6 +21,18 @@ public sealed class ServiceCompilerTests
     };
 
     [Test]
+    [Arguments(null, false)]
+    [Arguments(2, false)]
+    [Arguments(3, true)]
+    public async Task CustomCadencePayloadLineEndingsShareADigestFromNormalizationVersionThree(int? version, bool shared)
+    {
+        var lineFeed = CadenceDigest(version, "{\n  \"minutes\": 1\n}");
+        var carriageReturn = CadenceDigest(version, "{\r\n  \"minutes\": 1\r\n}");
+
+        await Assert.That(lineFeed == carriageReturn).IsEqualTo(shared);
+    }
+
+    [Test]
     public async Task DurableStandaloneAttemptsRoundTripAndValidatePortableBudgets()
     {
         var declaration = Service.Create("standalone");
@@ -248,4 +260,21 @@ public sealed class ServiceCompilerTests
         AssuranceDeclaration.Define(service);
         return service.Build();
     }
+
+    private static string CadenceDigest(int? version, string payload)
+    {
+        var declaration = Service.Create("calendar");
+        if (version is { } selected)
+        {
+            declaration.NormalizeWith(selected);
+        }
+
+        var text = new Schema<string>("calendar.input");
+        var job = declaration.Job("report", 1, text, text).In(declaration.Pool("reports")).Handler("report");
+        declaration.Schedule("weekly", 1, job, CadenceDefinition.Custom("office", 1, payload, TimeSpan.FromMinutes(1)))
+            .Input("calendar.request", ScheduleName);
+        return ServiceCompiler.Compile(declaration.Build()).Service!.Digest;
+    }
+
+    private static string ScheduleName(ScheduleOccurrence occurrence) => occurrence.Schedule;
 }

@@ -14,6 +14,19 @@ public sealed class IncludesWorkflowAttribute(Type workflow) : Attribute
     public Type Workflow { get; } = workflow;
 }
 
+/// <summary>Names a type whose static <see cref="BindingAttribute"/> methods implement bindings a service catalog requires.</summary>
+/// <remarks>
+/// Use it for bindings that live in another assembly, including the implementations of a portable module's binding ids. The
+/// generator then accepts route references to methods in that type's assembly and calls those methods from the generated
+/// continuation bindings. A binding the catalog's own assembly declares takes precedence over one with the same id.
+/// </remarks>
+[AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
+public sealed class BindingsFromAttribute(Type bindings) : Attribute
+{
+    /// <summary>Gets the type that declares the binding methods.</summary>
+    public Type Bindings { get; } = bindings;
+}
+
 /// <summary>Identifies a durable node independently of its C# property name.</summary>
 [AttributeUsage(AttributeTargets.Property)]
 public sealed class NodeAttribute(string key) : Attribute

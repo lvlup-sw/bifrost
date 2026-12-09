@@ -5,6 +5,10 @@ outline: deep
 
 # Core Concepts
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 Understanding these fundamental concepts will help you design effective workflows with Bifrost.
 
 ## Workflow

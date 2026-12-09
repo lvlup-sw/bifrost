@@ -10,7 +10,7 @@ Bifrost integrates with proven .NET infrastructure. This reference covers setup 
 
 | Integration | Purpose | Required |
 |-------------|---------|----------|
-| [Wolverine](https://wolverine.netlify.app/) | Saga orchestration, message routing, transactional outbox | Yes |
+| [Wolverine](https://wolverine.netlify.app/) | Message routing, transactional inbox and outbox for the durable runtime | Yes |
 | [Marten](https://martendb.io/) | Event sourcing, projections, time-travel queries | Yes |
 | [PostgreSQL](https://www.postgresql.org/) | Persistence for both Wolverine and Marten | Yes |
 | [Microsoft.Extensions.AI](https://learn.microsoft.com/en-us/dotnet/ai/) | LLM integration via IChatClient | For AI workflows |
@@ -19,40 +19,18 @@ Bifrost integrates with proven .NET infrastructure. This reference covers setup 
 
 ## Wolverine
 
-Wolverine provides saga orchestration for workflow execution.
+Wolverine carries the durable runtime's messages. `Bifrost.Durable` uses its PostgreSQL inbox, outbox and queues for admissions, outcomes and terminal emissions. Workflows do not become Wolverine sagas.
 
-### How Workflows Become Sagas
+### How workflows run
 
-Every workflow definition is compiled into a Wolverine saga at build time:
+The source generator compiles each `[Service]` catalog into a service graph and the host's role manifest:
 
 ```text
-Workflow Definition -> Source Generator -> Wolverine Saga
-     (DSL)              (compile-time)      (runtime)
+[Service] catalog -> Source Generator -> ServiceDefinition + role manifest -> DurableCoordinator
+  (properties)        (compile-time)       (graph digest)                     (runtime)
 ```
 
-The source generator produces:
-- A saga class with `[SagaIdentity]` for workflow instance tracking
-- Command handlers for each step transition
-- Automatic message cascading between steps
-
-### Generated Message Types
-
-```csharp
-// Generated command for a step
-public record ExecuteProcessPaymentCommand(
-    [property: SagaIdentity] Guid WorkflowId);
-
-// Handler in the saga
-public async Task<ExecuteFulfillOrderCommand> Handle(
-    ExecuteProcessPaymentCommand command,
-    ProcessPayment step,
-    CancellationToken ct)
-{
-    var result = await step.ExecuteAsync(State, ct);
-    State = StateReducer.Reduce(State, result.StateUpdate);
-    return new ExecuteFulfillOrderCommand(WorkflowId);
-}
-```
+`DurableCoordinator` keeps each run, visit and fork frame as a Marten document in the same PostgreSQL transaction as the allocator rows and the outgoing Wolverine messages. See [workflow routes](../workflow-routes/) for the declaration rules.
 
 ### Transactional Outbox
 
@@ -133,7 +111,7 @@ Both Wolverine and Marten use PostgreSQL as their persistence layer.
 
 | Table/Schema | Content |
 |--------------|---------|
-| `wolverine_*` | Saga state, outbox messages, dead letters |
+| `wolverine_*` | Inbox and outbox messages, dead letters |
 | `mt_events` | Event streams (append-only) |
 | `mt_doc_*` | Document projections (read models) |
 | `mt_streams` | Stream metadata and version tracking |
@@ -237,7 +215,7 @@ builder.Services.AddMarten(opts =>
     opts.AutoCreateSchemaObjects = AutoCreate.All;
 });
 
-// Wolverine (saga orchestration)
+// Wolverine (durable messaging)
 builder.Services.AddWolverineWithMarten(opts =>
 {
     opts.PersistenceConnection(connectionString);

@@ -122,11 +122,16 @@
 *REMOVED*static Bifrost.Definitions.CompensationConfiguration.Create<TStep>(Bifrost.Definitions.WorkflowActionReference! inverseAction) -> Bifrost.Definitions.CompensationConfiguration!
 *REMOVED*static Bifrost.Definitions.StepDefinition.Create(System.Type! stepType, string? customName = null, string? instanceName = null) -> Bifrost.Definitions.StepDefinition!
 *REMOVED*static Bifrost.Definitions.StepDefinition.CreateFromLambda(string! stepName, System.Delegate! lambdaDelegate) -> Bifrost.Definitions.StepDefinition!
+Bifrost.Execution.IHostResourceSource
+Bifrost.Execution.IHostResourceSource.GetConfiguredResources(Bifrost.Services.Compilation.HostActivationCheck! activation) -> System.Collections.Generic.IReadOnlyCollection<Bifrost.Services.Compilation.LogicalResource!>?
 Bifrost.Services.IWorkflow
 Bifrost.Services.IWorkflow<TState>
 Bifrost.Services.IncludesWorkflowAttribute<TWorkflow>
 Bifrost.Services.IncludesWorkflowAttribute<TWorkflow>.IncludesWorkflowAttribute() -> void
 Bifrost.Services.IncludesWorkflowAttribute<TWorkflow>.Workflow.get -> System.Type!
+Bifrost.Services.Routes.BindingsFromAttribute
+Bifrost.Services.Routes.BindingsFromAttribute.Bindings.get -> System.Type!
+Bifrost.Services.Routes.BindingsFromAttribute.BindingsFromAttribute(System.Type! bindings) -> void
 Bifrost.Services.VisitPolicy<TState>
 Bifrost.Services.VisitPolicy<TState>.Action.get -> Bifrost.Definitions.WorkflowActionReference?
 Bifrost.Services.VisitPolicy<TState>.Action.init -> void
@@ -254,6 +259,7 @@ Bifrost.Services.WorkflowTerminalTarget<TState>.Emit.get -> System.Delegate?
 Bifrost.Services.WorkflowTerminalTarget<TState>.MessageSchema.get -> string?
 Bifrost.Services.WorkflowTerminalTarget<TState>.MessageVersion.get -> int?
 abstract Bifrost.Services.Workflow<TState>.Flow.get -> Bifrost.Services.WorkflowPlan<TState>!
+const Bifrost.Services.Compilation.ServiceCompiler.CurrentNormalizationVersion = 3 -> int
 static Bifrost.Services.Workflow<TState>.Approve(string! key, string! grant, System.TimeSpan? timeout = null, Bifrost.Services.WorkflowFlowBranch<TState>? onRejectedOrTimedOut = null, Bifrost.Services.Routes.ApprovalReview? review = null, string? approvedLabel = null, string? rejectedLabel = null, Bifrost.Services.VisitPolicy<TState>? policy = null) -> Bifrost.Services.WorkflowApprovalItem<TState>!
 static Bifrost.Services.Workflow<TState>.Arm(string! label, Bifrost.Services.WorkflowPlan<TState>! flow) -> Bifrost.Services.WorkflowFlowArm<TState>!
 static Bifrost.Services.Workflow<TState>.AwaitSignal<TPayload>(string! key, string! signalName, Bifrost.Services.Routes.MessageContract<TPayload>! contract, System.Func<TState, TPayload, TState>! onSignaled, System.TimeSpan? timeout = null, System.Func<TState, TState>? onTimedOut = null, Bifrost.Services.WorkflowFlowBranch<TState>? ifTimedOut = null, string? signaledLabel = null, string? timedOutLabel = null, Bifrost.Services.VisitPolicy<TState>? policy = null) -> Bifrost.Services.WorkflowSignalItem<TState, TPayload>!
@@ -281,3 +287,4 @@ static Bifrost.Services.WorkflowOutcomeTarget<TState>.implicit operator Bifrost.
 static Bifrost.Services.WorkflowPlanCollection.Create<TState>(System.ReadOnlySpan<Bifrost.Services.WorkflowFlowItem<TState>!> items) -> Bifrost.Services.WorkflowPlan<TState>!
 static Bifrost.Services.WorkflowPlanCollection.CreateArm<TState>(System.ReadOnlySpan<Bifrost.Services.WorkflowFlowItem<TState>!> items) -> Bifrost.Services.WorkflowFlowArm<TState>!
 static Bifrost.Services.WorkflowPlanCollection.CreateBranch<TState>(System.ReadOnlySpan<Bifrost.Services.WorkflowFlowItem<TState>!> items) -> Bifrost.Services.WorkflowFlowBranch<TState>!
+*REMOVED*const Bifrost.Services.Compilation.ServiceCompiler.CurrentNormalizationVersion = 2 -> int

@@ -101,13 +101,13 @@ public class DeterministicChecksTests
                 && !directory.Equals("tests/Bifrost.Architecture.Tests", StringComparison.Ordinal))
             .ToList();
 
-    /// <summary>U-1 / 1.1: no class outside the emitter derives from Wolverine's Saga.</summary>
+    /// <summary>U-1 / 1.1: no class derives from Wolverine's Saga.</summary>
     [Test]
     public async Task Check_1_1_NoHandAuthoredSagasOutsideTheEmitter()
     {
         var hits = RepoTree.Grep(RepoTree.Files(ProjectsThatMayNotDeclareASaga, "*.cs"), SagaBase);
 
-        await AssertNoHits("1.1", "sagas are emitted by SagaEmitter only; no hand-authored ': Saga' base", hits);
+        await AssertNoHits("1.1", "workflows run on DurableCoordinator; no ': Saga' base", hits);
     }
 
     /// <summary>U-1 / 1.2: the core authoring project takes no Wolverine or Marten PackageReference.</summary>

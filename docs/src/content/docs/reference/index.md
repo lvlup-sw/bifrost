@@ -33,7 +33,7 @@ The Reference section provides detailed, factual documentation for looking up sp
 | Package | Contents |
 |---------|----------|
 | [Workflow API](/reference/api/workflow) | `Workflow<TState>`, `IWorkflowStep<TState>`, `StepResult<TState>`, state attributes |
-| [Generators](/reference/api/generators) | Source generator outputs: enums, commands, events, sagas |
+| [Generators](/reference/api/generators) | Source generator outputs: service graph, role manifests, typed handles, continuation bindings |
 | [Infrastructure](/reference/api/infrastructure) | Thompson Sampling, loop detection, budget guard |
 | [Agents](/reference/api/agents) | `IAgentStep<TState>`, `AgentStepContext`, IChatClient integration |
 | [RAG](/reference/api/rag) | `IVectorSearchAdapter`, `SearchResult`, vector store adapters |

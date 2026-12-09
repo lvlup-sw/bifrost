@@ -97,7 +97,7 @@ internal static partial class GraphValidator
         var pools = NormalizeSorted(graph.Pools, ComparePools, out var poolsChanged);
         var jobs = NormalizeSorted(graph.Jobs, CompareJobs, out var jobsChanged);
         var workflows = NormalizeWorkflows(graph.Workflows, effectiveNorm, out var workflowsChanged);
-        var schedules = NormalizeSchedules(graph.Schedules, out var schedulesChanged);
+        var schedules = NormalizeSchedules(graph.Schedules, effectiveNorm, out var schedulesChanged);
         var capabilities = NormalizeSorted(graph.RequiredCapabilities, CompareStrings, out var capsChanged);
         var roles = NormalizeRoles(graph.RoleContracts, out var rolesChanged);
         var imports = NormalizeSorted(graph.Imports, CompareImports, out var importsChanged);
@@ -172,7 +172,7 @@ internal static partial class GraphValidator
             Add(errors, "BF102", "formatVersion", "Unsupported service graph format version.");
         }
 
-        if (graph.NormalizationVersion is not (null or ServiceCompiler.CurrentNormalizationVersion))
+        if (graph.NormalizationVersion is not null and not (>= ServiceCompiler.OrderedJoinNormalizationVersion and <= ServiceCompiler.CurrentNormalizationVersion))
         {
             Add(errors, "BF102", "normalizationVersion", "Unsupported service graph normalization version.");
         }
@@ -301,6 +301,7 @@ internal static partial class GraphValidator
 
     private static ImmutableArray<ScheduleDefinition> NormalizeSchedules(
         ImmutableArray<ScheduleDefinition> source,
+        int normalization,
         out bool changed)
     {
         if (source.IsDefault)
@@ -314,7 +315,7 @@ internal static partial class GraphValidator
         {
             for (var i = 0; i < source.Length; i++)
             {
-                if (source[i] is { TimeZone: null })
+                if (!ReferenceEquals(NormalizeSchedule(source[i], normalization), source[i]))
                 {
                     needsChange = true;
                     break;
@@ -331,14 +332,36 @@ internal static partial class GraphValidator
         var copy = new ScheduleDefinition[source.Length];
         for (var i = 0; i < source.Length; i++)
         {
-            var s = source[i];
-            copy[i] = s is { TimeZone: null } ? s with { TimeZone = "UTC" } : s;
+            copy[i] = NormalizeSchedule(source[i], normalization);
         }
 
         Array.Sort(copy, CompareSchedules!);
         changed = true;
         return WrapImmutable(copy);
     }
+
+    private static ScheduleDefinition NormalizeSchedule(ScheduleDefinition schedule, int normalization)
+    {
+        if (schedule is null)
+        {
+            return schedule!;
+        }
+
+        var normalized = schedule is { TimeZone: null } ? schedule with { TimeZone = "UTC" } : schedule;
+        if (normalization < ServiceCompiler.CurrentNormalizationVersion
+            || normalized.Cadence?.Registration is not { PayloadJson: { } payload } registration
+            || payload.IndexOf('\r') < 0)
+        {
+            return normalized;
+        }
+
+        return normalized with
+        {
+            Cadence = normalized.Cadence with { Registration = registration with { PayloadJson = WithLineFeeds(payload) } },
+        };
+    }
+
+    private static string WithLineFeeds(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n');
 
     private static ImmutableArray<RoleContractDefinition> NormalizeRoles(
         ImmutableArray<RoleContractDefinition> source,
@@ -507,7 +530,7 @@ internal static partial class GraphValidator
                 normalizedEdges = edges;
             }
         }
-        else if (node.Kind == NodeKind.Dispatch && normalization == ServiceCompiler.CurrentNormalizationVersion)
+        else if (node.Kind == NodeKind.Dispatch && normalization >= ServiceCompiler.OrderedJoinNormalizationVersion)
         {
             if (!edges.IsDefault
                 && edges.Length == 5

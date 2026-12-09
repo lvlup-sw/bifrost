@@ -196,7 +196,7 @@ public sealed partial class DurableCoordinator
         var original = parent.Visit.Intent;
         var run = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(original.Run), ct);
         var origin = parent.Origin;
-        if (parent.ForkArm is not null || (origin is null ? run?.Run != original.Run : run is not null) || original.Executable is null ||
+        if ((origin is null ? run?.Run != original.Run : run is not null) || original.Executable is null ||
             original.Run.ActivationId is not { } activationId || activations.Find(activationId) is not { } activation ||
             activation.Manifest.CanonicalJson != (origin?.ActivationManifest ?? run!.ActivationManifest) ||
             !activation.Manifest.Workers.Contains(original.Executable))
@@ -204,12 +204,15 @@ public sealed partial class DurableCoordinator
             return new(WorkflowWorkRerunStatus.Ineligible);
         }
 
-        bool current = origin is not null || run!.CurrentInvocation == original.InvocationId && run.CursorId == original.CursorId && run.NextNode == original.Node;
+        var frame = parent.ForkArm is { } arm ? await FindCurrentArmAsync(context, run, original, arm, ct) : null;
+        bool current = parent.ForkArm is not null
+            ? frame is not null
+            : origin is not null || run!.CurrentInvocation == original.InvocationId && run.CursorId == original.CursorId && run.NextNode == original.Node;
         var latestLaunch = await context.Documents.Query<WorkflowSupervisorLaunch>().Where(launch => launch.WorkId == request.ParentWorkId)
             .OrderByDescending(launch => launch.Number).FirstOrDefaultAsync(ct);
         if (observed.CurrentOutcome.Outcome.Kind == AllocationOutcomeKind.Cancelled)
         {
-            if (run is null || request.ExternalEffect is not null || latestLaunch is not null || parent.StopDecisionId is null ||
+            if (run is null || parent.ForkArm is not null || request.ExternalEffect is not null || latestLaunch is not null || parent.StopDecisionId is null ||
                 parent.EffectTransfer is not null || !parent.Visit.CancellationRequested || parent.StoppedCursor is null ||
                 await WorkflowEffectJournal.HasVisitEffectCasesAsync(context, address, ct, unclaimed: true))
             {
@@ -271,7 +274,23 @@ public sealed partial class DurableCoordinator
             return new(WorkflowWorkRerunStatus.Ineligible);
         }
 
-        return await this.StageRerunAsync(context, principal, request, parent, run, latestLaunch.Request.EffectId, transfer, ct);
+        return await this.StageRerunAsync(context, principal, request, parent, run, latestLaunch.Request.EffectId, transfer, ct, frame: frame);
+    }
+
+    private static async Task<WorkflowForkDocument?> FindCurrentArmAsync(
+        WorkflowTransactionContext context, WorkflowRunDocument? run, DispatchIntent original, WorkflowForkArmAddress address,
+        CancellationToken ct)
+    {
+        if (run is null || run.CursorId != address.Fork || run.Rollback is not null)
+        {
+            return null;
+        }
+
+        var frame = await context.Documents.LoadAsync<WorkflowForkDocument>(address.Fork, ct);
+        return frame is { Joined: false } && frame.Run == run.Run && address.Index >= 0 && address.Index < frame.Arms.Length &&
+            frame.Arms[address.Index] is { Terminal: null } state && state.Invocation == original.InvocationId &&
+            state.Cursor == original.CursorId && state.Node == original.Node
+            ? frame : null;
     }
 
     private static bool MatchesRerunInput(DispatchIntent original, JsonElement input)
@@ -283,14 +302,14 @@ public sealed partial class DurableCoordinator
     private async Task<WorkflowWorkRerunResult> StageRerunAsync(
         WorkflowTransactionContext context, RemoteJobPrincipal principal, WorkflowWorkRerun request,
         WorkflowVisitDocument parent, WorkflowRunDocument? run, Guid effectId, WorkflowEffectTransfer? transfer, CancellationToken ct,
-        bool cancelled = false, bool forkRun = false)
+        bool cancelled = false, bool forkRun = false, WorkflowForkDocument? frame = null)
     {
         var original = parent.Visit.Intent;
         var invocation = Guid.NewGuid();
         var target = forkRun ? original.Run with { Scope = $"{ChildScopePrefix}rerun:{invocation:N}", Generation = 1 } : original.Run;
         var replacement = original with { Run = target, InvocationId = invocation, CursorId = Guid.NewGuid(), OperationKey = invocation.ToString("N") };
         if (routes.Find(original.Run.GraphDigest, original.Job) is null) return new(WorkflowWorkRerunStatus.Ineligible);
-        var child = routes.CreateVisit(replacement, replay: parent) with { Origin = parent.Origin };
+        var child = routes.CreateVisit(replacement, parent.ForkArm, replay: parent) with { Origin = parent.Origin };
         if (child.Route != parent.Route || child.FairnessKey != parent.FairnessKey)
         {
             return new(WorkflowWorkRerunStatus.Ineligible);
@@ -366,6 +385,14 @@ public sealed partial class DurableCoordinator
             {
                 IngressActor = run.IngressActor,
             });
+        }
+        else if (frame is not null && parent.ForkArm is { Index: var index } && run is not null)
+        {
+            context.Documents.Store(frame with
+            {
+                Arms = frame.Arms.SetItem(index, frame.Arms[index] with { Invocation = invocation, Cursor = replacement.CursorId }),
+            });
+            context.Documents.Store(run with { Revision = checked(run.Revision + 1) });
         }
         else if (run is not null)
         {

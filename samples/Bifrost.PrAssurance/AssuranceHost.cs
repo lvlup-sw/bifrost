@@ -177,7 +177,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
 
     private static HostActivationCheck Check(RoleRequirements requirements, string activation) =>
         new(requirements, new HostRegistration(HostExecutionMode.Durable, requirements.Bindings, requirements.SchemaIds,
-            requirements.Header.RequiredCapabilities, requirements.Resources), requirements.Header.Role, requirements.Header.GraphDigest,
+            requirements.Header.RequiredCapabilities, []), requirements.Header.Role, requirements.Header.GraphDigest,
             HostConfigurationSource.CSharp(), requirements.Header.RoleSchemaVersion) { ActivationId = activation };
 }
 

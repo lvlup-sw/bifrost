@@ -4,6 +4,10 @@ title: "Basic Workflow: Sequential Step Execution"
 
 # Basic Workflow: Sequential Step Execution
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 ## The Problem: Business Logic Scattered Across Services
 
 Your e-commerce system processes orders. Payment must complete before shipping. Shipping must complete before confirmation. These aren't arbitrary constraints—they reflect real business dependencies.

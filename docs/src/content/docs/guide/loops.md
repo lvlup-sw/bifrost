@@ -4,6 +4,10 @@ title: "Iterative Refinement"
 
 # Iterative Refinement
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 AI-generated content rarely achieves production quality on the first attempt. Code needs debugging. Articles need editing. Designs need revision. This tutorial shows you how to use `Repeat<TState>` for quality-driven iteration, where workflows repeat until a threshold is met or a maximum iteration count is reached.
 
 ## What You Will Build

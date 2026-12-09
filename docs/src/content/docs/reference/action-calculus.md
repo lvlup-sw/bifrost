@@ -2,6 +2,10 @@
 title: Typed action calculus
 description: Typed predicates, post-state guarantees, composition, behavioral refinement, workflow bindings, derived compensation, and runtime enforcement for ontology actions.
 ---
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 
 An ontology action is an immutable state-transition contract. Its
 `ActionSubject` gives it a language-neutral owner, hard requirements describe

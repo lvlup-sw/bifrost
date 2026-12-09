@@ -5,6 +5,8 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
+using Marten;
+
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -22,27 +24,39 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 /// them for every launch exactly as it does for an isolated runner, including any dependency quota of the job's route.
 /// </para>
 /// <para>
-/// Launch state lives in memory and is dropped once the launch's execution deadline has passed, when the supervisor no
-/// longer looks it up. After a process restart a reserved launch reads as missing, and the supervisor starts it
-/// again under the same effect identity, so handlers must be idempotent on <see cref="Execution.JobAttemptContext.EffectId"/>.
+/// Running launches live in memory. When the host has durable workflow storage, the launcher also records each completed
+/// output there before reporting it, until a day after the launch's execution deadline. After a process restart a completed
+/// launch therefore still reads as succeeded, and the supervisor collects its output without running the handler again.
+/// A launch that was still running when the process stopped reads as missing, and the supervisor starts it again under the
+/// same effect identity, so handlers must be idempotent on <see cref="Execution.JobAttemptContext.EffectId"/>.
 /// </para>
 /// </remarks>
 public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IDisposable
 {
     private const string ObjectVersion = "in-process";
     private static readonly TimeSpan RetainedStop = TimeSpan.FromDays(1);
+    private static readonly TimeSpan RetainedOutput = TimeSpan.FromDays(1);
+    private static readonly TimeSpan SweepInterval = TimeSpan.FromHours(1);
     private readonly DurableWorkerHandlers handlers;
     private readonly IServiceScopeFactory scopes;
     private readonly TimeProvider clock;
+    private readonly IDocumentStore? outputs;
     private readonly ConcurrentDictionary<Guid, Launch> launches = new();
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> stopped = new();
     private readonly CancellationTokenSource disposal = new();
+    private long nextSweep;
 
-    /// <summary>Runs launches on the bound handlers and verifies each launch's authority against the supervisor first.</summary>
-    public InProcessWorkerLauncher(DurableWorkerHandlers handlers, IServiceScopeFactory scopes, TimeProvider? clock = null)
+    /// <summary>Runs launches on the bound handlers and keeps their completed outputs in durable workflow storage across restarts.</summary>
+    /// <param name="handlers">The handlers bound in this process.</param>
+    /// <param name="scopes">Creates the scopes used to verify launch authority.</param>
+    /// <param name="outputs">The durable workflow document store, or null to keep outputs in memory only.</param>
+    /// <param name="clock">The clock for execution deadlines, or the system clock.</param>
+    public InProcessWorkerLauncher(DurableWorkerHandlers handlers, IServiceScopeFactory scopes, IDocumentStore? outputs = null,
+        TimeProvider? clock = null)
     {
         this.handlers = handlers ?? throw new ArgumentNullException(nameof(handlers));
         this.scopes = scopes ?? throw new ArgumentNullException(nameof(scopes));
+        this.outputs = outputs;
         this.clock = clock ?? TimeProvider.System;
     }
 
@@ -50,15 +64,20 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
     public bool EnforcesLaunchAuthority => true;
 
     /// <inheritdoc/>
-    public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
+    public async ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
     {
         if (this.stopped.ContainsKey(launchId))
         {
-            return ValueTask.FromResult(Stopped());
+            return Stopped();
         }
 
-        return ValueTask.FromResult(this.launches.TryGetValue(launchId, out var launch)
-            ? Observe(launch) : new IsolatedWorkerObservation(IsolatedWorkerState.Missing));
+        if (this.launches.TryGetValue(launchId, out var launch))
+        {
+            return Observe(launch);
+        }
+
+        return await this.RestoreAsync(launchId, cancellationToken) is { } restored
+            ? Observe(restored) : new IsolatedWorkerObservation(IsolatedWorkerState.Missing);
     }
 
     /// <inheritdoc/>
@@ -79,6 +98,11 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
             return Observe(existing);
         }
 
+        if (await this.RestoreAsync(request.LaunchId, cancellationToken) is { } restored)
+        {
+            return Observe(restored);
+        }
+
         var remaining = request.ExecutionDeadline - this.clock.GetUtcNow();
         if (remaining <= TimeSpan.Zero || !await this.VerifyAuthorityAsync(authority, request.LaunchId, cancellationToken))
         {
@@ -95,7 +119,7 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
         }
 
         lifetime.CancelAfter(remaining);
-        launch.Run(this.handlers);
+        launch.Run(this.handlers, this.RecordAsync);
         return Observe(launch);
     }
 
@@ -108,13 +132,16 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
         this.StopCoreAsync(launchId, cancellationToken);
 
     /// <inheritdoc/>
-    public ValueTask<bool> VerifyAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact, JsonElement result,
+    public async ValueTask<bool> VerifyAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact, JsonElement result,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(artifact);
-        return ValueTask.FromResult(this.launches.TryGetValue(request.LaunchId, out var launch) && launch.Request.EffectId == request.EffectId &&
-            launch.Output is { Value: var output } && artifact == CreateArtifact(request, output) && JsonElement.DeepEquals(output, result));
+        var completed = this.launches.TryGetValue(request.LaunchId, out var launch)
+            ? launch.Completed
+            : await this.RestoreAsync(request.LaunchId, cancellationToken);
+        return completed is { } output && output.EffectId == request.EffectId &&
+            artifact == CreateArtifact(request.LaunchId, output.Value) && JsonElement.DeepEquals(output.Value, result);
     }
 
     /// <summary>Cancels every running launch when the host shuts down.</summary>
@@ -157,9 +184,55 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
             .VerifyLaunchAuthorityAsync(authority, launchId, cancellationToken);
     }
 
+    private async Task RecordAsync(IsolatedWorkerRequest request, JsonElement output)
+    {
+        if (this.outputs is null)
+        {
+            return;
+        }
+
+        await using var session = this.outputs.LightweightSession();
+        session.Store(new InProcessLaunchOutputDocument(request.LaunchId, request.EffectId, request.ActivationId,
+            request.Executable.ArtifactDigest, output.GetRawText(), request.ExecutionDeadline + RetainedOutput));
+        await session.SaveChangesAsync(CancellationToken.None);
+    }
+
+    private async Task<CompletedOutput?> RestoreAsync(Guid launchId, CancellationToken cancellationToken)
+    {
+        if (this.outputs is null)
+        {
+            return null;
+        }
+
+        await using var session = this.outputs.QuerySession();
+        var document = await session.LoadAsync<InProcessLaunchOutputDocument>(launchId, cancellationToken);
+        if (document is null || document.ExpiresAt < this.clock.GetUtcNow())
+        {
+            return null;
+        }
+
+        using var parsed = JsonDocument.Parse(document.ResultJson);
+        return new(document.Id, document.EffectId, document.ActivationId, document.ExecutableDigest, parsed.RootElement.Clone());
+    }
+
+    private async Task SweepAsync(DateTimeOffset now)
+    {
+        if (this.outputs is null || now.UtcTicks < Interlocked.Read(ref this.nextSweep))
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref this.nextSweep, (now + SweepInterval).UtcTicks);
+        await using var session = this.outputs.LightweightSession();
+        session.DeleteWhere<InProcessLaunchOutputDocument>(document => document.ExpiresAt < now);
+        await session.SaveChangesAsync(this.disposal.Token);
+    }
+
     private void Prune()
     {
         var now = this.clock.GetUtcNow();
+        _ = this.SweepAsync(now).ContinueWith(static sweep => _ = sweep.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         foreach (var (id, launch) in this.launches)
         {
             if (launch.Request.ExecutionDeadline < now && launch.Execution is { IsCompleted: true } &&
@@ -182,26 +255,31 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
 
     private static IsolatedWorkerObservation Observe(Launch launch)
     {
-        if (launch.Output is { Value: var output })
+        if (launch.Completed is { } completed)
         {
-            return new(IsolatedWorkerState.Succeeded, 0, CreateArtifact(launch.Request, output), output,
-                launch.Request.ActivationId, launch.Request.Executable.ArtifactDigest);
+            return Observe(completed);
         }
 
         return launch.Execution is { IsCompleted: true }
             ? new(IsolatedWorkerState.Failed, ActualSpend: 0) : new(IsolatedWorkerState.Running);
     }
 
-    private static WorkerResultArtifact CreateArtifact(IsolatedWorkerRequest request, JsonElement result)
+    private static IsolatedWorkerObservation Observe(CompletedOutput completed) =>
+        new(IsolatedWorkerState.Succeeded, 0, CreateArtifact(completed.LaunchId, completed.Value), completed.Value,
+            completed.ActivationId, completed.ExecutableDigest);
+
+    private static WorkerResultArtifact CreateArtifact(Guid launchId, JsonElement result)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(result, DurableDefaultJsonContext.Default.JsonElement);
-        return new(new ArtifactRefV1(1, $"in-process/{request.LaunchId:N}", Convert.ToHexStringLower(SHA256.HashData(bytes)),
+        return new(new ArtifactRefV1(1, $"in-process/{launchId:N}", Convert.ToHexStringLower(SHA256.HashData(bytes)),
             "application/json", bytes.Length), ObjectVersion);
     }
 
+    private sealed record CompletedOutput(Guid LaunchId, Guid EffectId, string ActivationId, string ExecutableDigest, JsonElement Value);
+
     private sealed class Launch(IsolatedWorkerRequest request, CancellationTokenSource lifetime)
     {
-        private StrongBox<JsonElement>? output;
+        private CompletedOutput? completed;
 
         public IsolatedWorkerRequest Request { get; } = request;
 
@@ -209,13 +287,18 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
 
         public Task? Execution { get; private set; }
 
-        public StrongBox<JsonElement>? Output => Volatile.Read(ref this.output);
+        public CompletedOutput? Completed => Volatile.Read(ref this.completed);
 
-        public void Run(DurableWorkerHandlers handlers)
+        public void Run(DurableWorkerHandlers handlers, Func<IsolatedWorkerRequest, JsonElement, Task> record)
         {
             var token = this.Lifetime.Token;
             this.Execution = Task.Run(async () =>
-                Volatile.Write(ref this.output, new((await handlers.InvokeAsync(this.Request, token)).Clone())), token);
+            {
+                var output = (await handlers.InvokeAsync(this.Request, token)).Clone();
+                await record(this.Request, output);
+                Volatile.Write(ref this.completed, new(this.Request.LaunchId, this.Request.EffectId, this.Request.ActivationId,
+                    this.Request.Executable.ArtifactDigest, output));
+            }, token);
         }
     }
 }
@@ -245,13 +328,17 @@ public static class InProcessWorkerRegistration
         }
 
         services.AddSingleton(provider => new InProcessWorkerLauncher(provider.GetRequiredService<DurableWorkerHandlers>(),
-            provider.GetRequiredService<IServiceScopeFactory>(), provider.GetService<TimeProvider>()));
+            provider.GetRequiredService<IServiceScopeFactory>(), provider.GetService<IDocumentStore>(), provider.GetService<TimeProvider>()));
         services.AddSingleton<IIsolatedWorkerLauncher>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
         services.TryAddSingleton<IWorkerArtifactVerifier>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
         services.AddSingleton<InProcessWorkerHosting>();
         return services;
     }
 }
+
+/// <summary>A completed in-process launch output kept until a day after the launch's execution deadline.</summary>
+internal sealed record InProcessLaunchOutputDocument(
+    Guid Id, Guid EffectId, string ActivationId, string ExecutableDigest, string ResultJson, DateTimeOffset ExpiresAt);
 
 /// <summary>Marks a host whose supervisor runs worker handlers in its own process.</summary>
 internal sealed class InProcessWorkerHosting;

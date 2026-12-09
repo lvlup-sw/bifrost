@@ -281,3 +281,10 @@ static Bifrost.Services.WorkflowOutcomeTarget<TState>.implicit operator Bifrost.
 static Bifrost.Services.WorkflowPlanCollection.Create<TState>(System.ReadOnlySpan<Bifrost.Services.WorkflowFlowItem<TState>!> items) -> Bifrost.Services.WorkflowPlan<TState>!
 static Bifrost.Services.WorkflowPlanCollection.CreateArm<TState>(System.ReadOnlySpan<Bifrost.Services.WorkflowFlowItem<TState>!> items) -> Bifrost.Services.WorkflowFlowArm<TState>!
 static Bifrost.Services.WorkflowPlanCollection.CreateBranch<TState>(System.ReadOnlySpan<Bifrost.Services.WorkflowFlowItem<TState>!> items) -> Bifrost.Services.WorkflowFlowBranch<TState>!
+Bifrost.Execution.IHostResourceSource
+Bifrost.Execution.IHostResourceSource.GetConfiguredResources(Bifrost.Services.Compilation.HostActivationCheck! activation) -> System.Collections.Generic.IReadOnlyCollection<Bifrost.Services.Compilation.LogicalResource!>?
+Bifrost.Services.Routes.BindingsFromAttribute
+Bifrost.Services.Routes.BindingsFromAttribute.Bindings.get -> System.Type!
+Bifrost.Services.Routes.BindingsFromAttribute.BindingsFromAttribute(System.Type! bindings) -> void
+const Bifrost.Services.Compilation.ServiceCompiler.CurrentNormalizationVersion = 3 -> int
+*REMOVED*const Bifrost.Services.Compilation.ServiceCompiler.CurrentNormalizationVersion = 2 -> int

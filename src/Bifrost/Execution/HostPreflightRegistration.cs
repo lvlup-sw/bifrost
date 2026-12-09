@@ -30,6 +30,19 @@ public interface IHostWorkerDeploymentSource
         CancellationToken cancellationToken = default) => this.GetDeploymentAsync(serviceKey, graphDigest, cancellationToken);
 }
 
+/// <summary>Reports the logical resources a backend actually configured for a compiled role.</summary>
+/// <remarks>
+/// When a source serves a role, preflight compares the role's requirements with the resources the source reports and ignores
+/// <see cref="HostRegistration.Resources"/>, so a registration copied from the requirements cannot pass a check it never made.
+/// </remarks>
+public interface IHostResourceSource
+{
+    /// <summary>Returns the configured resources for the role, or null when this source does not serve it.</summary>
+    /// <param name="activation">The compiled role and the host's registration.</param>
+    /// <returns>The configured logical resources, or null.</returns>
+    IReadOnlyCollection<LogicalResource>? GetConfiguredResources(HostActivationCheck activation);
+}
+
 /// <summary>A starting-phase validator that has access to the host's compiled role registrations.</summary>
 public interface IHostRolePreflight : IHostedLifecycleService
 {
@@ -101,6 +114,7 @@ public static class HostPreflightRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(activation);
         cancellationToken.ThrowIfCancellationRequested();
+        activation = WithConfiguredResources(services, activation);
         var profile = deployment?.Profile ?? HostProfile.Development;
         var configured = HostPreflight.Check(activation, profile with { RequiresWorkerDeployment = false });
         if (!configured.IsConfigurationValid)
@@ -136,6 +150,22 @@ public static class HostPreflightRegistration
 
         cancellationToken.ThrowIfCancellationRequested();
         return HostPreflight.Check(activation, profile, worker, source);
+    }
+
+    private static HostActivationCheck WithConfiguredResources(IServiceProvider services, HostActivationCheck activation)
+    {
+        HashSet<LogicalResource>? configured = null;
+        foreach (var source in services.GetServices<IHostResourceSource>())
+        {
+            if (source.GetConfiguredResources(activation) is { } resources)
+            {
+                (configured ??= []).UnionWith(resources);
+            }
+        }
+
+        return configured is null
+            ? activation
+            : activation with { Registration = activation.Registration with { Resources = [.. configured] } };
     }
 
     private sealed class HostPreflightLifecycle(IServiceProvider services,

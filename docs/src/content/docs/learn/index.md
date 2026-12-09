@@ -5,6 +5,10 @@ outline: deep
 
 # Why Bifrost
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 Bifrost provides deterministic orchestration for probabilistic AI agents. It bridges the gap between flexible agent frameworks and battle-tested workflow engines, giving you the best of both worlds.
 
 ## The Problem
@@ -77,7 +81,7 @@ Rather than reinventing durability primitives, Bifrost builds on proven .NET inf
 
 ## Key Features
 
-- **Property-based C#** - Ordered step plans for Wolverine sagas and named routes for portable services
+- **Property-based C#** - `[Service]` catalogs and named routes compiled into versioned service graphs
 - **Compile-time Validation** - Invalid workflows fail at build time, not runtime
 - **Thompson Sampling** - Intelligent agent selection using contextual multi-armed bandits
 - **Confidence Routing** - Automatic escalation to human review for low-confidence decisions

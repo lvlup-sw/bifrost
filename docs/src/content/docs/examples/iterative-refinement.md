@@ -4,6 +4,10 @@ title: "Iterative Refinement: Quality-Driven Loops"
 
 # Iterative Refinement: Quality-Driven Loops
 
+:::caution[Written for the retired typed step plans]
+This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
+:::
+
 ## The Problem: AI Gets It Wrong on the First Try
 
 You've asked an LLM to generate a report, article, or code. The output is... okay. Not great. It misses nuances, uses awkward phrasing, or contains subtle errors.
