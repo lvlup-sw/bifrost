@@ -449,9 +449,18 @@ internal static class RestateBenchRunner
             (first, count) => Task.WhenAll(Enumerable.Range(first, count).Select(async i =>
                 invocations[i] = await SendForIdAsync(http, url, i.ToString(CultureInfo.InvariantCulture), cts.Token))),
             cts.Token);
-        await gates.WaitJobsCompletedAsync(cts.Token);
-        await WaitDurableCompletedAsync(http, adminPort, "DispatchBenchService", "Run", plan.TotalJobs, cts.Token, sinceMs);
+        try
+        {
+            await gates.WaitJobsCompletedAsync(cts.Token);
+            await WaitDurableCompletedAsync(http, adminPort, "DispatchBenchService", "Run", plan.TotalJobs, cts.Token, sinceMs);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            // Record the jobs that did complete; compare.py marks a cell with missing completions saturated.
+            await Console.Error.WriteLineAsync($"{mode} {rate}/s: not every job was durable within the cell budget; recording the completed ones.");
+        }
 
+        using var read = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var index = new Dictionary<string, int>(plan.TotalJobs, StringComparer.Ordinal);
         for (int i = 0; i < invocations.Length; i++)
         {
@@ -465,10 +474,10 @@ internal static class RestateBenchRunner
             Content = new StringContent(JsonSerializer.Serialize(new { query = sql }), Encoding.UTF8, JsonMediaType),
         };
         req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        using var resp = await http.SendAsync(req, cts.Token);
+        using var resp = await http.SendAsync(req, read.Token);
         resp.EnsureSuccessStatusCode();
-        await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
-        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
+        await using var stream = await resp.Content.ReadAsStreamAsync(read.Token);
+        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: read.Token);
         foreach (var row in doc.RootElement.GetProperty("rows").EnumerateArray())
         {
             if (index.TryGetValue(row.GetProperty("id").GetString()!, out int i))

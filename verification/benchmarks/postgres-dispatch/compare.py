@@ -245,15 +245,20 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=None, help="Seed for the per-round engine order (recorded in host.json).")
     parser.add_argument("--bifrost-workflow-depths", default="64,2048", help="Runs per Bifrost workflow cell (or 'none' to skip the arm).")
     parser.add_argument("--latency-rates", default="100,1000,4000", help="Offered jobs/s for the paced-latency workload (or 'none' to skip it).")
+    parser.add_argument("--resume-from-round", type=int, default=1, help="Rerun an interrupted session in OUT from this round, keeping the earlier rounds (reuses the recorded seed).")
     parser.add_argument("--latency-seconds", default="20", help="Measured seconds per latency cell, after a 3 s ramp.")
     args = parser.parse_args()
+    resuming = args.resume_from_round > 1
+    if resuming:
+        # The per-round engine order comes from the seed, so a resumed session replays the orders the original drew.
+        args.seed = json.loads((args.out / "host.json").read_text(encoding="utf-8"))["order_seed"]
     if args.seed is None:
         args.seed = secrets.randbelow(2**31)
     if args.repeats % 2 == 0:
         print(f"warning: --repeats {args.repeats} is even; summary.csv reports the mean of the two middle runs", flush=True)
 
     out = args.out.resolve()
-    out.mkdir(parents=True, exist_ok=False)
+    out.mkdir(parents=True, exist_ok=resuming)
     dotnet = shutil.which(args.dotnet)
     if not dotnet:
         raise RuntimeError(".NET 10 SDK is required")
@@ -306,7 +311,8 @@ def main() -> None:
         # The modules pin go 1.26; with GOTOOLCHAIN=auto the go command may run a newer toolchain than its own.
         tools["go"] = capture([go, "env", "GOVERSION"], cwd=DBOS_DIR)
 
-    write_host_json(out, args, tools)
+    if not resuming:
+        write_host_json(out, args, tools)
     rng = random.Random(args.seed)
     round_log: list[dict[str, object]] = []
 
@@ -354,65 +360,75 @@ def main() -> None:
         for rnd in range(1, args.repeats + 1):
             order = blocks[:]
             rng.shuffle(order)
-            round_log.append({"round": rnd, "order": order, "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")})
+            if rnd < args.resume_from_round:
+                round_log.append({"round": rnd, "order": order, "kept_from_interrupted_session": True})
+                continue
+            for stale in [*out.glob(f"*.r{rnd}.csv"), *(out / "latency").glob(f"*__r{rnd}.csv"), *(out / "warp").glob(f"*_r{rnd}.*")]:
+                stale.unlink()
+            round_log.append({"round": rnd, "order": order, "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "failed_blocks": []})
             print(f"=== round {rnd}/{args.repeats}: {' -> '.join(order)}", flush=True)
             env["BENCH_ROUND"] = str(rnd)
             for block in order:
-                if block == "restate-latency":
-                    subprocess.run(
-                        [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, LATENCY_RESTATE_MODES, "64", str(out / f"restate-latency.r{rnd}.csv"), "1", args.store_cpus],
-                        check=True,
-                        env=env,
-                    )
-                    continue
-                if block == "restate":
-                    subprocess.run(
-                        [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, args.restate_modes, args.depths, str(out / f"restate.r{rnd}.csv"), "1", args.store_cpus],
-                        check=True,
-                        env=env,
-                    )
-                    continue
-                pg = Postgres(args.engine, args.store_cpus, out)
                 try:
-                    if block == "bifrost":
+                    if block == "restate-latency":
                         subprocess.run(
-                            [*pin, dotnet, str(bifrost_dll), pg.conn, args.bifrost_modes, args.bifrost_policies, args.depths, str(out / f"bifrost.r{rnd}.csv"), "1"],
+                            [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, LATENCY_RESTATE_MODES, "64", str(out / f"restate-latency.r{rnd}.csv"), "1", args.store_cpus],
                             check=True,
                             env=env,
                         )
-                    elif block == "bifrost-workflow":
+                        continue
+                    if block == "restate":
                         subprocess.run(
-                            [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, args.bifrost_workflow_depths, str(out / f"bifrost-workflow.r{rnd}.csv")],
+                            [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, args.restate_modes, args.depths, str(out / f"restate.r{rnd}.csv"), "1", args.store_cpus],
                             check=True,
                             env=env,
                         )
-                    elif block == "external":
-                        subprocess.run(
-                            [*pin, dotnet, str(external_dll), pg.conn, args.external_modes, args.depths, str(out / f"external.r{rnd}.csv")],
-                            check=True,
-                            env=env,
-                        )
-                    elif block == "dbos":
-                        # DBOS runs as a Go process (no official .NET SDK); fresh database per cell.
-                        subprocess.run([*pin, str(dbos_bin), pg.url, args.dbos_modes, args.depths, str(out / f"dbos.r{rnd}.csv")], check=True, env=env)
-                    elif block == "warp":
-                        run_warp_round(pg, dotnet, warp_dir, out, args.depths, rnd, pin, env)
-                    elif block == "bifrost-latency":
-                        subprocess.run(
-                            [*pin, dotnet, str(bifrost_dll), pg.conn, "latency", LATENCY_BIFROST_POLICIES, "64", str(out / f"bifrost-latency.r{rnd}.csv"), "1"],
-                            check=True,
-                            env=env,
-                        )
-                    elif block == "external-latency":
-                        subprocess.run(
-                            [*pin, dotnet, str(external_dll), pg.conn, LATENCY_EXTERNAL_MODES, "64", str(out / f"external-latency.r{rnd}.csv")],
-                            check=True,
-                            env=env,
-                        )
-                    elif block == "dbos-latency":
-                        subprocess.run([*pin, str(dbos_bin), pg.url, LATENCY_DBOS_MODES, "64", str(out / f"dbos-latency.r{rnd}.csv")], check=True, env=env)
-                finally:
-                    pg.close()
+                        continue
+                    pg = Postgres(args.engine, args.store_cpus, out)
+                    try:
+                        if block == "bifrost":
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_dll), pg.conn, args.bifrost_modes, args.bifrost_policies, args.depths, str(out / f"bifrost.r{rnd}.csv"), "1"],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "bifrost-workflow":
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, args.bifrost_workflow_depths, str(out / f"bifrost-workflow.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "external":
+                            subprocess.run(
+                                [*pin, dotnet, str(external_dll), pg.conn, args.external_modes, args.depths, str(out / f"external.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "dbos":
+                            # DBOS runs as a Go process (no official .NET SDK); fresh database per cell.
+                            subprocess.run([*pin, str(dbos_bin), pg.url, args.dbos_modes, args.depths, str(out / f"dbos.r{rnd}.csv")], check=True, env=env)
+                        elif block == "warp":
+                            run_warp_round(pg, dotnet, warp_dir, out, args.depths, rnd, pin, env)
+                        elif block == "bifrost-latency":
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_dll), pg.conn, "latency", LATENCY_BIFROST_POLICIES, "64", str(out / f"bifrost-latency.r{rnd}.csv"), "1"],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "external-latency":
+                            subprocess.run(
+                                [*pin, dotnet, str(external_dll), pg.conn, LATENCY_EXTERNAL_MODES, "64", str(out / f"external-latency.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "dbos-latency":
+                            subprocess.run([*pin, str(dbos_bin), pg.url, LATENCY_DBOS_MODES, "64", str(out / f"dbos-latency.r{rnd}.csv")], check=True, env=env)
+                    finally:
+                        pg.close()
+                except subprocess.CalledProcessError as error:
+                    # One failed block costs its own cells, not the session; the round log records it.
+                    print(f"block {block} failed in round {rnd}: {error}", flush=True)
+                    round_log[-1]["failed_blocks"].append(block)
 
     merge_rounds(out, "bifrost", args.repeats)
     merge_rounds(out, "bifrost-workflow", args.repeats)
