@@ -245,6 +245,8 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
     }
 
     // Moves the stored schedule and its undelivered occurrences to the new digest; cadence, wake and revision stay as they were.
+    // A live claim names the old occurrence and can no longer settle, so its lease is released with the change; otherwise the
+    // occurrence would wait out that lease and could pass its deadline undelivered.
     private ScheduleRegistrationOutcome RebindLocked(ScheduleEntry current, WorkflowSchedule schedule, string fingerprint)
     {
         var digest = schedule.GraphDigest;
@@ -256,6 +258,8 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
                 && delivery.Occurrence.Generation == schedule.Definition.Generation)
             {
                 delivery.Occurrence = delivery.Occurrence with { GraphDigest = digest };
+                delivery.Lease = Guid.Empty;
+                delivery.LeaseExpiresAt = DateTimeOffset.MinValue;
             }
         }
 

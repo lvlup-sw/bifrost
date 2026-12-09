@@ -24,14 +24,24 @@ public sealed record ScheduleChangePage(long Through, bool Partial, IReadOnlyLis
 public sealed record ScheduleInstallation(string Key, ScheduleRegistrationOutcome Outcome);
 
 /// <summary>The compiled schedules to install and where to install them.</summary>
-/// <param name="Dispatcher">The compiled dispatcher manifest whose schedules are installed.</param>
-/// <param name="GraphDigest">The compiled graph digest the schedules bind.</param>
-/// <param name="Service">The schedule service.</param>
-/// <param name="Tenant">The tenant that owns the schedules.</param>
-/// <param name="Anchor">The anchor for a schedule that is not stored yet.</param>
-public sealed record CatalogScheduleInstallation(
-    DispatcherManifest Dispatcher, string GraphDigest, string Service, string Tenant, DateTimeOffset Anchor)
+/// <remarks>The members are named, not positional: the digest, service and tenant are all strings, and a swap would still compile.</remarks>
+public sealed record CatalogScheduleInstallation
 {
+    /// <summary>Gets the compiled dispatcher manifest whose schedules are installed.</summary>
+    public required DispatcherManifest Dispatcher { get; init; }
+
+    /// <summary>Gets the compiled graph digest the schedules bind.</summary>
+    public required string GraphDigest { get; init; }
+
+    /// <summary>Gets the schedule service.</summary>
+    public required string Service { get; init; }
+
+    /// <summary>Gets the tenant that owns the schedules.</summary>
+    public required string Tenant { get; init; }
+
+    /// <summary>Gets the anchor for a schedule that is not stored yet.</summary>
+    public required DateTimeOffset Anchor { get; init; }
+
     /// <summary>Gets optional deployment settings for a schedule that is not stored yet.</summary>
     /// <remarks>It may change only the windows and full-pool policy, not the scope, definition or digest.</remarks>
     public Func<WorkflowSchedule, WorkflowSchedule>? Configure { get; init; }

@@ -43,6 +43,39 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(claim.Occurrence.Generation).IsEqualTo(3L);
     }
 
+    // A rebind changes the pinned occurrence a live claim names, so that claim can never settle; the rebind must release
+    // its lease, or the occurrence waits out the lease and can pass its deadline undelivered.
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task RebindingReleasesTheStaleClaimSoTheOccurrenceIsClaimableAtOnceUnderTheNewDigest(bool postgres)
+    {
+        await using var source = DataSource();
+        var journal = await JournalAsync(source, postgres, new WorkflowScheduleLimits());
+        var now = DateTimeOffset.UtcNow;
+        var lease = TimeSpan.FromSeconds(30);
+        var schedule = EveryMinute(now, generation: 2);
+        await Assert.That(await journal.RegisterAsync(schedule)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        await Assert.That(await journal.ReconcileAsync((await journal.ReadScheduleAsync(schedule.Scope))!.Wake!, now)).IsGreaterThanOrEqualTo(1);
+        var stale = (await journal.ClaimAsync(schedule.Scope.Service, now, lease))!;
+        await Assert.That(stale).IsNotNull();
+
+        await Assert.That(await journal.RegisterAsync(schedule with { GraphDigest = NewDigest })).IsEqualTo(ScheduleRegistrationOutcome.Rebound);
+        var later = now.AddSeconds(1);
+        var fresh = postgres
+            ? await ((PostgresWorkflowScheduleJournal)journal.Raw).ClaimCompatibleAsync(schedule.Scope.Service, [NewDigest], later, lease)
+            : await journal.ClaimAsync(schedule.Scope.Service, later, lease);
+        await Assert.That(fresh).IsNotNull();
+        await Assert.That(fresh!.Occurrence.Id).IsEqualTo(stale.Occurrence.Id);
+        await Assert.That(fresh.Occurrence.GraphDigest).IsEqualTo(NewDigest);
+        await Assert.That(fresh.Occurrence.Projection).IsEqualTo(stale.Occurrence.Projection);
+        await Assert.That(fresh.Occurrence.AdmissionDeadline).IsEqualTo(stale.Occurrence.AdmissionDeadline);
+        await Assert.That(await journal.SettleAsync(stale, ScheduleSettlement.Delivered, later)).IsFalse();
+        await Assert.That(await journal.SettleAsync(fresh, ScheduleSettlement.Delivered, later)).IsTrue();
+        await Assert.That((await journal.ReadOccurrenceAsync(schedule.Scope, fresh.Occurrence.Id))!.Status)
+            .IsEqualTo(WorkflowOccurrenceStatus.Delivered);
+    }
+
     [Test]
     [Arguments(true)]
     [Arguments(false)]
@@ -139,7 +172,10 @@ public sealed partial class ScheduleJournalTests
         string digest, string service, string tenant, DateTimeOffset anchor) => store.Raw switch
         {
             IWorkflowScheduleAdministration administration =>
-                administration.InstallCatalogSchedulesAsync(new(dispatcher, digest, service, tenant, anchor)),
+                administration.InstallCatalogSchedulesAsync(new()
+                {
+                    Dispatcher = dispatcher, GraphDigest = digest, Service = service, Tenant = tenant, Anchor = anchor,
+                }),
             _ => throw new InvalidOperationException("Unknown journal."),
         };
 
@@ -170,4 +206,10 @@ internal sealed class Store(object raw)
 
     public ValueTask<ScheduleDeliveryClaim?> ClaimAsync(string service, DateTimeOffset now, TimeSpan lease) =>
         this.Journal.ClaimAsync(service, now, lease);
+
+    public ValueTask<bool> SettleAsync(ScheduleDeliveryClaim claim, ScheduleSettlement settlement, DateTimeOffset now) =>
+        this.Journal.SettleAsync(claim, settlement, now);
+
+    public ValueTask<WorkflowOccurrenceReceipt?> ReadOccurrenceAsync(ScheduleScope scope, string occurrenceId) =>
+        this.Operations.ReadOccurrenceAsync(scope, occurrenceId);
 }
