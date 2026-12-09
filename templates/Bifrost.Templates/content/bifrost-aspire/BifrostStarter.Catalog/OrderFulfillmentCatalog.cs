@@ -32,13 +32,15 @@ public static partial class OrderFulfillmentCatalog
     {
         Ordering = PoolOrdering.TenantRotationRelaxedPriority,
         PerTenantConcurrency = 2,
-        PendingCapacity = new(64, 1, 256),
+        PendingCapacity = new() { Default = 64, Minimum = 1, Maximum = 256 },
         FairnessKey = new PoolKeySelector<OrderRequest>(OrderRequestSchema, SelectCustomerKey),
     };
 
     public static Job<OrderRequest, PricedOrder> ValidateAndPrice { get; } =
-        new("validate-and-price", 1, OrderRequestSchema, PricedOrderSchema)
+        new("validate-and-price", 1)
         {
+            InputSchema = OrderRequestSchema,
+            ResultSchema = PricedOrderSchema,
             Pool = KeyedRelaxed,
             HandlerKey = "orders.validate-and-price",
             Recovery = JobRecovery.Idempotent,

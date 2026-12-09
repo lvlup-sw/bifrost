@@ -9,8 +9,9 @@ public static partial class Echo
 {
     public static R.Pool Echoes { get; } = new("echoes") { PerTenantConcurrency = 1 };
 
-    public static R.Job<EchoRequest, string> EchoJob { get; } = new("echo", 1, "echo.input.v1", "echo.output.v1")
+    public static R.Job<EchoRequest, string> EchoJob { get; } = new("echo", 1)
     {
+        ResultSchema = "echo.output.v1",
         Pool = Echoes,
         HandlerKey = "echo.run",
         Recovery = JobRecovery.Idempotent,

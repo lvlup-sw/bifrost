@@ -45,8 +45,16 @@ public sealed class BindingAttribute(string id) : Attribute
     public string Id { get; } = id;
 }
 
-/// <summary>Declares pending capacity and deployment limits.</summary>
-public sealed record PendingCapacity(int Default, int Minimum, int Maximum);
+/// <summary>Declares pending capacity and the range a deployment may choose from.</summary>
+public sealed record PendingCapacity
+{
+    /// <summary>Gets the pending capacity used when deployment does not choose one.</summary>
+    public required int Default { get; init; }
+    /// <summary>Gets the smallest pending capacity a deployment may choose.</summary>
+    public required int Minimum { get; init; }
+    /// <summary>Gets the largest pending capacity a deployment may choose.</summary>
+    public required int Maximum { get; init; }
+}
 
 /// <summary>Describes a pool using the existing service builder defaults.</summary>
 public sealed class Pool(string key)
@@ -66,23 +74,26 @@ public sealed class Pool(string key)
     public PendingCapacity? PendingCapacity { get; init; }
 }
 
-/// <summary>Describes a job with explicit wire schemas, including contracts from other assemblies.</summary>
-public sealed class Job<TRequest, TResult>(string key, int version, string inputSchema, string resultSchema)
-    : IScheduledJob<TRequest>
+/// <summary>Describes a versioned job. Its wire schemas and worker binding default from its key and version.</summary>
+/// <remarks>
+/// Set <see cref="InputSchema"/>, <see cref="ResultSchema"/> or <see cref="HandlerKey"/> only to adopt an existing contract,
+/// such as one shared with another assembly or another runtime.
+/// </remarks>
+public sealed class Job<TRequest, TResult>(string key, int version) : IScheduledJob<TRequest>
 {
     /// <summary>Gets the portable job key.</summary>
     public string Key { get; } = key;
     /// <summary>Gets the job version.</summary>
     public int Version { get; } = version;
-    /// <summary>Gets the request schema ID.</summary>
-    public string InputSchema { get; } = inputSchema;
-    /// <summary>Gets the result schema ID.</summary>
-    public string ResultSchema { get; } = resultSchema;
+    /// <summary>Gets the request schema ID. The default is <c>{key}.input.v{version}</c>.</summary>
+    public string InputSchema { get; init; } = DefaultSchema(key, "input", version);
+    /// <summary>Gets the result schema ID. The default is <c>{key}.result.v{version}</c>.</summary>
+    public string ResultSchema { get; init; } = DefaultSchema(key, "result", version);
 
     /// <summary>Gets the pool that admits this job.</summary>
     public required Pool Pool { get; init; }
-    /// <summary>Gets the worker binding ID.</summary>
-    public required string HandlerKey { get; init; }
+    /// <summary>Gets the worker binding ID. The default is the job key.</summary>
+    public string HandlerKey { get; init; } = key;
     /// <summary>Gets the recovery policy for this job.</summary>
     public JobRecovery Recovery { get; init; }
     /// <summary>Gets the logical dependency that deployment supplies.</summary>
@@ -91,6 +102,9 @@ public sealed class Job<TRequest, TResult>(string key, int version, string input
     public TimeSpan? ReceiptRetention { get; init; }
     /// <summary>Gets the attempt budget for a durable standalone invocation.</summary>
     public RetryPolicy? StandaloneRetry { get; init; }
+
+    internal static string DefaultSchema(string key, string role, int version) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{key}.{role}.v{version}");
 }
 
 /// <summary>Defines the entry and edges between the workflow's named properties.</summary>

@@ -870,7 +870,10 @@ public sealed partial class LocalExecutionTests
         {
             ["work"] = new(32, 2, 4, TimeSpan.Zero)
             {
-                PriorityAdmission = new(Batch: 0.125, Default: 0.75, Interactive: 1.0),
+                Pending = 32,
+                PendingPerTenant = 2,
+                Concurrency = 4,
+                PriorityAdmission = new() { Batch = 0.125, Default = 0.75, Interactive = 1.0 },
             },
         };
 
@@ -1092,7 +1095,7 @@ public sealed partial class LocalExecutionTests
         var poolLimits = new LocalPoolLimits(4, 4, 1, TimeSpan.Zero)
         {
             RelaxedStripeCount = 1,
-            PriorityAdmission = usePriorityAdmission ? new LocalPriorityAdmissionPolicy(Batch: 0.5, Default: 0.75, Interactive: 1.0) : null,
+            PriorityAdmission = usePriorityAdmission ? new LocalPriorityAdmissionPolicy { Batch = 0.5, Default = 0.75, Interactive = 1.0 } : null,
         };
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {

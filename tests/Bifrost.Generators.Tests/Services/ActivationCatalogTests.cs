@@ -25,8 +25,8 @@ public sealed class ActivationCatalogTests
         {
             public static Pool Pool { get; } = new("pool");
             public static ServiceOptions Options { get; } = new() { NormalizationVersion = 2 };
-            public static Job<string, string> First { get; } = new("first", 1, "request", "result") { Pool = Pool, HandlerKey = "handler-first" };
-            public static Job<string, string> Second { get; } = new("second", 1, "request", "result") { Pool = Pool, HandlerKey = "handler-second" };
+            public static Job<string, string> First { get; } = new("first", 1) { InputSchema = "request", ResultSchema = "result", Pool = Pool, HandlerKey = "handler-first" };
+            public static Job<string, string> Second { get; } = new("second", 1) { InputSchema = "request", ResultSchema = "result", Pool = Pool, HandlerKey = "handler-second" };
         }
 
         [Workflow("choose", 1, "state")]

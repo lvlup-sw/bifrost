@@ -25,36 +25,46 @@ public static partial class DependencyJobs
 
     public static R.Pool Work { get; } = new("work");
 
-    public static R.Job<int, int> Retained { get; } = new("retained", 1, "number", "number")
+    public static R.Job<int, int> Retained { get; } = new("retained", 1)
     {
+        InputSchema = "number",
+        ResultSchema = "number",
         Pool = Work,
         HandlerKey = "retained.execute",
         Dependency = "renderer",
     };
 
-    public static R.Job<int, int> Claim { get; } = new("claim", 1, "number", "number")
+    public static R.Job<int, int> Claim { get; } = new("claim", 1)
     {
+        InputSchema = "number",
+        ResultSchema = "number",
         Pool = Work,
         HandlerKey = "claim.execute",
         Dependency = "lookup",
     };
 
-    public static R.Job<int, int> Plain { get; } = new("plain", 1, "number", "number")
+    public static R.Job<int, int> Plain { get; } = new("plain", 1)
     {
+        InputSchema = "number",
+        ResultSchema = "number",
         Pool = Work,
         HandlerKey = "plain.execute",
         StandaloneRetry = new(3, TimeSpan.Zero),
     };
 
-    public static R.Job<int, int> Shared { get; } = new("shared", 1, "number", "number")
+    public static R.Job<int, int> Shared { get; } = new("shared", 1)
     {
+        InputSchema = "number",
+        ResultSchema = "number",
         Pool = Work,
         HandlerKey = "shared.execute",
         Dependency = "renderer",
     };
 
-    public static R.Job<int, int> Burst { get; } = new("burst", 1, "number", "number")
+    public static R.Job<int, int> Burst { get; } = new("burst", 1)
     {
+        InputSchema = "number",
+        ResultSchema = "number",
         Pool = Work,
         HandlerKey = "burst.execute",
         Dependency = "meter",

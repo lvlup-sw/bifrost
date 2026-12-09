@@ -26,19 +26,23 @@ internal static partial class OrderExportDefinition
     public static Pool Exports { get; } = new(Pool)
     {
         PerTenantConcurrency = 1,
-        PendingCapacity = new(8, 1, 64),
+        PendingCapacity = new() { Default = 8, Minimum = 1, Maximum = 64 },
     };
 
-    public static Job<ExportRequest, ExportResult> WriteCsv { get; } = new("write-csv", 2, InputSchema, ResultSchema)
+    public static Job<ExportRequest, ExportResult> WriteCsv { get; } = new("write-csv", 2)
     {
+        InputSchema = InputSchema,
+        ResultSchema = ResultSchema,
         Pool = Exports,
         HandlerKey = "orders.export.write",
         Recovery = JobRecovery.Idempotent,
         ReceiptRetention = TimeSpan.FromDays(1),
     };
 
-    public static Job<ExportRequest, ExportResult> Preview { get; } = new("preview-orders", 1, InputSchema, PreviewSchema)
+    public static Job<ExportRequest, ExportResult> Preview { get; } = new("preview-orders", 1)
     {
+        InputSchema = InputSchema,
+        ResultSchema = PreviewSchema,
         Pool = Exports,
         HandlerKey = "orders.export.preview",
         Recovery = JobRecovery.Idempotent,

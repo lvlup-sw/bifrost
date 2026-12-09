@@ -259,14 +259,14 @@ public static partial class RuntimeProbe
         FairnessKey = new R.PoolKeySelector<string>("probe.value.v1", KeyOf),
     };
 
-    public static R.Job<string, string> Direct { get; } = new("direct", 1, "probe.value.v1", "probe.value.v1")
-        { Pool = Probe, HandlerKey = "probe.direct" };
+    public static R.Job<string, string> Direct { get; } = new("direct", 1)
+        { InputSchema = "probe.value.v1", ResultSchema = "probe.value.v1", Pool = Probe, HandlerKey = "probe.direct" };
 
-    public static R.Job<string, string> Scheduled { get; } = new("scheduled", 1, "probe.value.v1", "probe.value.v1")
-        { Pool = Probe, HandlerKey = "probe.scheduled" };
+    public static R.Job<string, string> Scheduled { get; } = new("scheduled", 1)
+        { InputSchema = "probe.value.v1", ResultSchema = "probe.value.v1", Pool = Probe, HandlerKey = "probe.scheduled" };
 
-    public static R.Job<string, string> Keyed { get; } = new("keyed", 1, "probe.value.v1", "probe.value.v1")
-        { Pool = KeyedPool, HandlerKey = "probe.keyed" };
+    public static R.Job<string, string> Keyed { get; } = new("keyed", 1)
+        { InputSchema = "probe.value.v1", ResultSchema = "probe.value.v1", Pool = KeyedPool, HandlerKey = "probe.keyed" };
 
     public static R.Schedule<string> Report { get; } = new("report", 1)
     {

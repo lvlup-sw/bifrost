@@ -13,8 +13,10 @@ namespace Bifrost.Durable.Tests;
 internal static partial class RestartRoutes
 {
     internal static R.Pool Logical { get; } = new("logical");
-    internal static R.Job<int, int> Execute { get; } = new("execute", 1, "durable.value", "durable.value")
+    internal static R.Job<int, int> Execute { get; } = new("execute", 1)
     {
+        InputSchema = "durable.value",
+        ResultSchema = "durable.value",
         Pool = Logical,
         HandlerKey = "durable.execute",
     };

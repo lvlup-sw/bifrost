@@ -11,22 +11,22 @@ internal static partial class Assurance
     public static Pool Reviews { get; } = new("reviews")
     {
         PerTenantConcurrency = 1,
-        PendingCapacity = new(16, 1, 64),
+        PendingCapacity = new() { Default = 16, Minimum = 1, Maximum = 64 },
     };
 
     public static Pool Repairs { get; } = new("repairs")
     {
         PerTenantConcurrency = 1,
-        PendingCapacity = new(8, 1, 32),
+        PendingCapacity = new() { Default = 8, Minimum = 1, Maximum = 32 },
     };
 
     public static Job<ReviewRequest, Report> Review { get; } =
-        new("static-review", 1, "assurance.review-request.v1", "assurance.evidence-artifact.v1")
-        { Pool = Reviews, HandlerKey = "assurance.static-review", Recovery = JobRecovery.Idempotent };
+        new("static-review", 1)
+        { InputSchema = "assurance.review-request.v1", ResultSchema = "assurance.evidence-artifact.v1", Pool = Reviews, HandlerKey = "assurance.static-review", Recovery = JobRecovery.Idempotent };
 
     public static Job<RepairRequest, Patch> Repair { get; } =
-        new("prepare-patch", 1, "assurance.repair-request.v1", "assurance.patch.v1")
-        { Pool = Repairs, HandlerKey = "assurance.repair.run" };
+        new("prepare-patch", 1)
+        { InputSchema = "assurance.repair-request.v1", ResultSchema = "assurance.patch.v1", Pool = Repairs, HandlerKey = "assurance.repair.run" };
 }
 
 [Workflow("review-generation", 1, "assurance.evaluation.v1")]

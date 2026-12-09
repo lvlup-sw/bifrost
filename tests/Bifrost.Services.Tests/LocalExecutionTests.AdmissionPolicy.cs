@@ -94,7 +94,7 @@ public sealed partial class LocalExecutionTests
                 }
                 else
                 {
-                    limits["shared"] = limits["shared"] with { PriorityAdmission = new(0.96, 0.95, 1) };
+                    limits["shared"] = limits["shared"] with { PriorityAdmission = new() { Batch = 0.96, Default = 0.95, Interactive = 1 } };
                     Assert.Throws<ArgumentException>(() => Open());
                 }
             }

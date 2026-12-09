@@ -143,7 +143,7 @@ public sealed partial class ServiceDeclarationTests
     [Test]
     [Arguments("assurance.repair.apply", "assurance.repair.admin")]
     [Arguments("FromHours(24)", "FromHours(12)")]
-    [Arguments("new(\"prepare-patch\", 1,", "new(\"prepare-patch\", 2,")]
+    [Arguments("new(\"prepare-patch\", 1)", "new(\"prepare-patch\", 2)")]
     [Arguments("FinishWith(Authorized)", "FinishWith(Closed)")]
     [Arguments("repair.attach-patch", "repair.attach-v2")]
     public async Task SemanticEditsChangeGraphOrRejectUnreachableNode(string before, string after)
@@ -161,13 +161,13 @@ public sealed partial class ServiceDeclarationTests
     }
 
     [Test]
-    [Arguments("Assurance.Repair,", "new(\"foreign\", 1, \"input\", \"output\") { Pool = Assurance.Repairs, HandlerKey = \"other\" },")]
+    [Arguments("Assurance.Repair,", "new(\"foreign\", 1) { InputSchema = \"input\", ResultSchema = \"output\", Pool = Assurance.Repairs, HandlerKey = \"other\" },")]
     [Arguments("Request = Bindings.RepairRequest", "Request = state => Bindings.RepairRequest(state)")]
     [Arguments("Then(ApprovePatch)", "Then(AuthorizeSpend)")]
     [Arguments("Timeout = TimeSpan.FromHours(24)", "Timeout = TimeSpan.FromHours(DateTime.UtcNow.Hour)")]
     [Arguments("[Node(\"approve-patch\")]", "[Node(\"authorize-repair\")]")]
     [Arguments("ApprovePatch { get; } = new()", "ApprovePatch => new()")]
-    [Arguments("PendingCapacity = new(8, 1, 32)", "PendingCapacity = new(8, 1, 32) { Maximum = 64 }")]
+    [Arguments("PendingCapacity = new() { Default = 8, Minimum = 1, Maximum = 32 }", "PendingCapacity = new PendingCapacity { Default = 8, Minimum = 1, Maximum = 32 } with { Maximum = 64 }")]
     [Arguments("flow.StartWith(AuthorizeSpend)", "flow.StartWith(new RepairFinding().AuthorizeSpend)")]
     [Arguments(".IfRejectedOrTimedOut(Closed)", "")]
     [Arguments("class Assurance\n{", "class Assurance\n{\n    static Assurance() { }")]

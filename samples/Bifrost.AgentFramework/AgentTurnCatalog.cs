@@ -14,8 +14,10 @@ internal static partial class AgentTurnCatalog
         FairnessKey = new PoolKeySelector<AgentTurn>("agent-turn.request", ConversationKey),
     };
 
-    internal static Job<AgentTurn, TurnResult> Turn { get; } = new("turn", 1, "agent-turn.request", "agent-turn.result")
+    internal static Job<AgentTurn, TurnResult> Turn { get; } = new("turn", 1)
     {
+        InputSchema = "agent-turn.request",
+        ResultSchema = "agent-turn.result",
         Pool = Sessions,
         HandlerKey = "agent.turn",
     };

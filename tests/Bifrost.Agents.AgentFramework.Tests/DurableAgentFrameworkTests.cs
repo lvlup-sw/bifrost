@@ -151,8 +151,10 @@ internal static partial class SupportAgentTestService
     public static MessageContract<string> ReplyContract { get; } = new(ReplySchemaId, 1);
 
     public static Job<AgentTurnEnvelope, AgentTurnOutcome> RunTurn { get; } =
-        new("run-turn", 1, TurnInSchemaId, TurnOutSchemaId)
+        new("run-turn", 1)
         {
+            InputSchema = TurnInSchemaId,
+            ResultSchema = TurnOutSchemaId,
             Pool = Sessions,
             HandlerKey = "support.run-turn",
             Recovery = JobRecovery.Idempotent,

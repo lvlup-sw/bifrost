@@ -20,8 +20,10 @@ public sealed partial class LocalExecutionTests
     [Test]
     public async Task PropertyDeclaredJobPreservesVersionAndBothSchemasForLocalDispatch()
     {
-        var declaration = new Routes.Job<int, string>("convert", 3, "number.v2", "text.v1")
+        var declaration = new Routes.Job<int, string>("convert", 3)
         {
+            InputSchema = "number.v2",
+            ResultSchema = "text.v1",
             Pool = new("conversion"),
             HandlerKey = "convert.number",
         };

@@ -12,14 +12,18 @@ internal static partial class RouterCatalog
         PerTenantConcurrency = 1,
     };
 
-    internal static Job<string, RouterAnswer> Answer { get; } = new("answer", 1, "router.query", "router.answer")
+    internal static Job<string, RouterAnswer> Answer { get; } = new("answer", 1)
     {
+        InputSchema = "router.query",
+        ResultSchema = "router.answer",
         Pool = Routing,
         HandlerKey = "router.answer",
     };
 
-    internal static Job<RouterState, RouterState> Feedback { get; } = new("feedback", 1, "router.state", "router.state")
+    internal static Job<RouterState, RouterState> Feedback { get; } = new("feedback", 1)
     {
+        InputSchema = "router.state",
+        ResultSchema = "router.state",
         Pool = Routing,
         HandlerKey = "router.feedback",
     };

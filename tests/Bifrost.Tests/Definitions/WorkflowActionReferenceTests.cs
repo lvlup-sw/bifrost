@@ -113,8 +113,8 @@ public sealed class WorkflowActionReferenceTests
     private sealed class SampleWorkflow : Workflow<int>
     {
         private static readonly Pool MainPool = new("pool-a");
-        private static readonly Job<int, int> ChargeJob = new("charge-job", 1, "req.v1", "res.v1") { Pool = MainPool, HandlerKey = "worker.charge" };
-        private static readonly Job<int, int> RefundJob = new("refund-job", 1, "req.v1", "res.v1") { Pool = MainPool, HandlerKey = "worker.refund" };
+        private static readonly Job<int, int> ChargeJob = new("charge-job", 1) { InputSchema = "req.v1", ResultSchema = "res.v1", Pool = MainPool, HandlerKey = "worker.charge" };
+        private static readonly Job<int, int> RefundJob = new("refund-job", 1) { InputSchema = "req.v1", ResultSchema = "res.v1", Pool = MainPool, HandlerKey = "worker.refund" };
 
         public override WorkflowPlan<int> Flow =>
         [
