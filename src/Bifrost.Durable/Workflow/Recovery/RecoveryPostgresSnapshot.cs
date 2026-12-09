@@ -46,7 +46,15 @@ internal static partial class RecoveryPostgresSnapshot
         await InitializeReadOnlyAndCheckPositionAsync(connection, snapshot, witness, cancellationToken);
         var definitions = await ReadComponentsAsync(snapshot, witness, cancellationToken);
         var schema = QuoteIdentifier(witness.Enrollment.DocumentSchema);
-        var visits = await ReadPinnedVisitsAsync(snapshot, schema, definitions, cancellationToken);
+        var (visits, directIntents) = await ReadPinnedVisitsAsync(snapshot, schema, definitions, cancellationToken);
+        var coveredActivations = definitions
+            .Where(d => d.Kind == RecoveryReferenceKind.ActivationManifest)
+            .Select(d => (d.Scope, d.Component))
+            .ToHashSet();
+        var coveredWorkerResultSchemas = definitions
+            .Where(d => d.Kind == RecoveryReferenceKind.SchemaReader && d.Component.EndsWith(":result", StringComparison.Ordinal))
+            .Select(d => (d.Scope, ActivationId: d.Component[..d.Component.IndexOf(':', StringComparison.Ordinal)]))
+            .ToHashSet();
         var resultSchemas = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
         var receipts = new List<ResultReceipt>();
         await using (var readResults = Command(snapshot, $"SELECT data::text FROM {schema}.mt_doc_workflowresultdocument"))
@@ -62,17 +70,36 @@ internal static partial class RecoveryPostgresSnapshot
                 var location = ReadMember(payload.RootElement, "Address", diagnostic, insensitive: true);
                 var address = ReadDispatchAddress(location, location, diagnostic);
                 if (id.Length <= 33 || id[32] != ':' || !Guid.TryParseExact(id.AsSpan(0, 32), "N", out Guid work)
-                    || !long.TryParse(id.AsSpan(33), NumberStyles.None, CultureInfo.InvariantCulture, out long revision) || revision <= 0
-                    || !visits.TryGetValue((address.Tenant, work), out var pin) || pin.Address != address
-                    || pin.ActivationId != activationId || pin.ResultSchema != resultSchema)
+                    || !long.TryParse(id.AsSpan(33), NumberStyles.None, CultureInfo.InvariantCulture, out long revision) || revision <= 0)
+                {
+                    throw new RecoveryAssemblyFailure(diagnostic);
+                }
+
+                if (visits.TryGetValue((address.Tenant, work), out var pin))
+                {
+                    if (pin.Address != address || pin.ActivationId != activationId || pin.ResultSchema != resultSchema)
+                    {
+                        throw new RecoveryAssemblyFailure(diagnostic);
+                    }
+                }
+                else if (!directIntents.TryGetValue((address.Tenant, work), out var directAddr) ||
+                         directAddr != address ||
+                         !coveredActivations.Contains((address.Tenant, activationId)) ||
+                         !coveredWorkerResultSchemas.Contains((address.Tenant, activationId)))
                 {
                     throw new RecoveryAssemblyFailure(diagnostic);
                 }
 
                 const string digestDiagnostic = "result-digest-mismatch";
-                string json = ReadText(payload.RootElement, "Json", digestDiagnostic, insensitive: true);
                 string digest = ReadText(payload.RootElement, "Digest", digestDiagnostic, insensitive: true);
-                if (!DigestEquals(json, digest))
+                var jsonMember = ReadMember(payload.RootElement, "Json", digestDiagnostic, insensitive: true);
+                var payloadMember = ReadMember(payload.RootElement, "Payload", digestDiagnostic, insensitive: true);
+                bool validDigest = jsonMember.ValueKind == JsonValueKind.String && jsonMember.GetString() is { Length: > 0 } legacyJson
+                    ? DigestEquals(legacyJson, digest)
+                    : jsonMember.ValueKind == JsonValueKind.String && payloadMember.ValueKind != JsonValueKind.Undefined
+                        ? CanonicalJsonDigest.MatchesHex(payloadMember, digest)
+                        : throw new RecoveryAssemblyFailure(digestDiagnostic, address.Tenant);
+                if (!validDigest)
                 {
                     throw new RecoveryAssemblyFailure(digestDiagnostic, address.Tenant);
                 }

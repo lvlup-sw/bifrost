@@ -125,7 +125,7 @@ internal sealed partial class DurableRemoteJobAdmission
         WorkflowStoppedCursor? cursor = null;
         if (stopReceipt.Outcome.Kind == AllocationOutcomeKind.Cancelled && visit.ForkArm is null)
         {
-            var run = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(intent.Run), cancellationToken);
+            var run = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(intent.Run), cancellationToken);
             if (run?.Run == intent.Run && run.CurrentInvocation == intent.InvocationId && run.NextNode == intent.Node && run.CursorId == intent.CursorId)
             {
                 cursor = new(run.State.Clone(), run.LoopIterations);

@@ -197,7 +197,7 @@ public sealed partial class DurableCoordinator
                     return new(DurableSignalDeliveryStatus.Ignored);
                 }
 
-                var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+                var document = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
                 if (document is null || document.Run != run || document.TerminalOutcome is not null || document.NextNode is null)
                 {
                     return new(DurableSignalDeliveryStatus.Ignored);
@@ -340,7 +340,7 @@ public sealed partial class DurableCoordinator
                     return new(null);
                 }
 
-                var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+                var document = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
                 if (document is null || document.Run != run)
                 {
                     return new(null);
@@ -456,7 +456,7 @@ public sealed partial class DurableCoordinator
                     return false;
                 }
 
-                var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+                var document = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
                 var ticket = await context.Documents.LoadAsync<WorkflowSignalCursorDocument>(cursorId, ct);
                 if (document is null
                     || document.Run != run

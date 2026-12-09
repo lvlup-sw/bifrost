@@ -76,6 +76,7 @@ public sealed partial class WorkflowTransactions
         HashSet<string>? stagedPoolWakes;
         List<OutcomeNotification>? stagedOutcomeResumes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
+        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
         await using (var session = this.documents.LightweightSession(
             SessionOptions.ForTransaction(transaction, shouldAutoCommit: false)))
         {
@@ -95,10 +96,11 @@ public sealed partial class WorkflowTransactions
             stagedPoolWakes = context.TakeStagedPoolWakes();
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
             stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
+            stagedActivations = context.TakeStagedActivations();
         }
 
         return (result, new CallerTransactionCommit(
-            () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims)));
+            () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations)));
     }
 
     private void ValidateCallerTransaction(NpgsqlTransaction transaction)

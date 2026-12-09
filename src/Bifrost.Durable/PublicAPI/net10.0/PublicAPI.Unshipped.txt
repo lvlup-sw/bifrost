@@ -182,4 +182,26 @@ Bifrost.Durable.Workflow.StepExecutionRequest.SubmittedWork.get -> Bifrost.Execu
 Bifrost.Durable.Workflow.StepExecutionRequest.SubmittedWork.init -> void
 Bifrost.Durable.Workflow.StepExecutionRequest.WorkId.get -> System.Guid
 Bifrost.Durable.Workflow.StepExecutionRequest.WorkId.init -> void
+Bifrost.Durable.Workflow.WorkflowActivationDocument
+Bifrost.Durable.Workflow.WorkflowActivationDocument.CanonicalJson.get -> string!
+Bifrost.Durable.Workflow.WorkflowActivationDocument.CanonicalJson.init -> void
+Bifrost.Durable.Workflow.WorkflowActivationDocument.GraphDigest.get -> string!
+Bifrost.Durable.Workflow.WorkflowActivationDocument.GraphDigest.init -> void
+Bifrost.Durable.Workflow.WorkflowActivationDocument.Id.get -> string!
+Bifrost.Durable.Workflow.WorkflowActivationDocument.Id.init -> void
+Bifrost.Durable.Workflow.WorkflowActivationDocument.Service.get -> string!
+Bifrost.Durable.Workflow.WorkflowActivationDocument.Service.init -> void
+Bifrost.Durable.Workflow.WorkflowActivationDocument.WorkflowActivationDocument(string! Id, string! GraphDigest, string! Service, string! CanonicalJson) -> void
+Bifrost.Durable.Workflow.WorkflowDeliveryDocument.InitialState.get -> System.Text.Json.JsonElement?
+Bifrost.Durable.Workflow.WorkflowDeliveryDocument.InitialState.init -> void
+Bifrost.Durable.Workflow.WorkflowResultDocument.Payload.get -> System.Text.Json.JsonElement?
+Bifrost.Durable.Workflow.WorkflowResultDocument.Payload.init -> void
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.Id.get -> System.Guid
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.Id.init -> void
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.InitialState.get -> System.Text.Json.JsonElement
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.InitialState.init -> void
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.Run.get -> Bifrost.Execution.Continuation.WorkflowRunIdentity!
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.Run.init -> void
+Bifrost.Durable.Workflow.WorkflowRunSeedDocument.WorkflowRunSeedDocument(System.Guid Id, Bifrost.Execution.Continuation.WorkflowRunIdentity! Run, System.Text.Json.JsonElement InitialState) -> void
 static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostStepExecution(this Wolverine.WolverineOptions! options, System.Action<Bifrost.Durable.Workflow.StepExecutionOptions!>? configure = null) -> Wolverine.WolverineOptions!

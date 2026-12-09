@@ -396,9 +396,14 @@ public sealed class DurableStandaloneJobStore(
             return null;
         }
 
+        JsonElement resultPayload = stored is null
+            ? default
+            : stored.Payload is { ValueKind: not JsonValueKind.Undefined } payloadEl && string.IsNullOrEmpty(stored.Json)
+                ? payloadEl.Clone()
+                : JsonSerializer.Deserialize(stored.Json, DurableDefaultJsonContext.Default.JsonElement);
         return new(1, job, principal.TenantId, receipt.InvocationId, receipt.WorkId, receipt.Generation,
             status.Revision, kind.Value, stored?.Schema,
-            stored is null ? default : JsonSerializer.Deserialize(stored.Json, DurableDefaultJsonContext.Default.JsonElement),
+            resultPayload,
             evidence?.Artifact?.Reference);
     }
 

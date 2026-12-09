@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 using Bifrost.Contracts;
 using Npgsql;
@@ -26,7 +27,12 @@ public sealed record DurableWorkflowStartGrant(JobStartAccess Access, JsonElemen
 }
 
 /// <summary>Retains the original delivery address across graph, policy and generation changes.</summary>
-public sealed record WorkflowDeliveryDocument(Guid Id, WorkflowRunIdentity Run, string DeliveryKey, string StateSchema, string Service);
+public sealed record WorkflowDeliveryDocument(Guid Id, WorkflowRunIdentity Run, string DeliveryKey, string StateSchema, string Service)
+{
+    /// <summary>The immutable initial state payload captured with this producer delivery.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? InitialState { get; init; }
+}
 
 /// <summary>Immutable producer identity recorded beside the first transition.</summary>
 public sealed record WorkflowProducerOrigin(string DeliveryKey, string StateSchema);
@@ -320,7 +326,10 @@ public sealed partial class DurableCoordinator
                     context.RefuseOverloadedVisits = false;
                 }
 
-                context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service));
+                context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service)
+                {
+                    InitialState = state.Clone(),
+                });
                 return new WorkflowStartResult.Accepted(Receipt(run, job.Service, fastFirst?.InvocationId), false);
             }
         }
@@ -336,12 +345,13 @@ public sealed partial class DurableCoordinator
         if (saved is not null)
         {
             var prior = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(saved.Run), token);
+            bool stateMatches = saved.InitialState is { ValueKind: not JsonValueKind.Undefined } savedInitial
+                ? JsonElement.DeepEquals(savedInitial, state)
+                : prior is not null && await WorkflowActivationStore.MatchesInitialStateAsync(context.Documents, prior, state, token);
             return prior?.ProducerOrigin == origin && saved.Run.Tenant == principal.TenantId && saved.Run.Workflow == key &&
                 saved.Run.Scope == scope && saved.Run.Generation == grant.Generation &&
                 saved.Service == job.Service &&
-                JsonElement.DeepEquals(
-                    JsonSerializer.Deserialize(prior.InitialState, DurableDefaultJsonContext.Default.JsonElement),
-                    state)
+                stateMatches
                 ? new WorkflowStartResult.Accepted(Receipt(saved.Run, saved.Service, prior.FirstInvocation), true)
                 : new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
         }
@@ -383,7 +393,10 @@ public sealed partial class DurableCoordinator
         }
 
         await context.Transaction.ReleaseAsync(savepoint, token);
-        context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service));
+        context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service)
+        {
+            InitialState = state.Clone(),
+        });
         return new WorkflowStartResult.Accepted(Receipt(run, job.Service, first?.InvocationId), false);
     }
 

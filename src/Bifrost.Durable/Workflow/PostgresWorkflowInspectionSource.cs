@@ -69,6 +69,11 @@ internal sealed class PostgresWorkflowInspectionSource(
                 .Take(maxRuns - openRuns.Count)
                 .ToListAsync(cancellationToken);
         List<WorkflowRunDocument> runDocs = [.. openRuns, .. closedRuns];
+        await WorkflowActivationStore.OverlayOpenRunCursorsAsync(
+            dataSource,
+            documents.Options.DatabaseSchemaName,
+            runDocs,
+            cancellationToken);
 
         var runIds = runDocs.Select(doc => doc.Id).ToArray();
         var historyDocs = runIds.Length == 0

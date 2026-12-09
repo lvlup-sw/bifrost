@@ -44,7 +44,14 @@ public sealed partial class DurableOutcomeWriter
             }
         }
 
-        if (missingVisitIds is { Count: > 0 })
+        if (missingVisitIds is { Count: 1 })
+        {
+            if (await context.Documents.LoadAsync<WorkflowVisitDocument>(missingVisitIds[0], cancellationToken) is { } singleVisit)
+            {
+                visitById[singleVisit.Id] = singleVisit;
+            }
+        }
+        else if (missingVisitIds is { Count: > 1 })
         {
             var visits = await context.Documents.LoadManyAsync<WorkflowVisitDocument>(cancellationToken, missingVisitIds);
             foreach (var visit in visits)
@@ -55,7 +62,7 @@ public sealed partial class DurableOutcomeWriter
 
         var batchEntries = new List<CompleteLeaseBatchEntry>(count);
         var batchIndices = new List<int>(count);
-        var resultJsons = new string?[count];
+        var hasResults = new bool[count];
         var fallbackIndices = new List<int>();
 
         for (int i = 0; i < count; i++)
@@ -63,10 +70,22 @@ public sealed partial class DurableOutcomeWriter
             var item = items[i];
             if (!visitById.TryGetValue(item.Address.InvocationId, out var visit) ||
                 visit.Visit.Intent.Address != item.Address ||
-                visit.Visit.WorkId != item.WorkId)
+                (visit.Visit.WorkId is not null && visit.Visit.WorkId != item.WorkId))
             {
                 fallbackIndices.Add(i);
                 continue;
+            }
+
+            if (visit.Visit.WorkId is null)
+            {
+                visit = visit with
+                {
+                    Visit = visit.Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = item.WorkId },
+                    WakeAt = null,
+                    WakeToken = null,
+                    CapacityRetry = false,
+                };
+                visitById[visit.Id] = visit;
             }
 
             if (item.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
@@ -76,8 +95,8 @@ public sealed partial class DurableOutcomeWriter
                 continue;
             }
 
-            string? json = item.Writer.ValidateAndDigestResult(visit.Visit.Intent, item.Outcome, item.Result, out string? digest);
-            resultJsons[i] = json;
+            bool hasResult = item.Writer.ValidateAndDigestResult(visit.Visit.Intent, item.Outcome, item.Result, out string? digest);
+            hasResults[i] = hasResult;
             batchIndices.Add(i);
             batchEntries.Add(new CompleteLeaseBatchEntry(
                 item.Address,
@@ -115,8 +134,7 @@ public sealed partial class DurableOutcomeWriter
                 var outcomeResult = new OutcomeResult(OutcomeStatus.Applied, receipt);
                 results[idx] = outcomeResult;
 
-                string? resultJson = entry.OutcomeKind == AllocationOutcomeKind.Succeeded ? resultJsons[idx] : null;
-                if (resultJson is not null)
+                if (entry.OutcomeKind == AllocationOutcomeKind.Succeeded && hasResults[idx] && item.Result is not null)
                 {
                     context.Documents.Insert(new WorkflowResultDocument(
                         WorkflowResultDocument.Key(item.WorkId, revision),
@@ -124,7 +142,10 @@ public sealed partial class DurableOutcomeWriter
                         intent.Run.ActivationId!,
                         intent.ResultSchema,
                         entry.ResultReference!,
-                        resultJson));
+                        string.Empty)
+                    {
+                        Payload = item.Result.Value.Clone(),
+                    });
                 }
 
                 long activeGeneration = row.ActiveGeneration ?? item.Address.Generation;
@@ -159,11 +180,6 @@ public sealed partial class DurableOutcomeWriter
                     await context.SendTracedAsync(new DurableOutcomeMessage(notice));
                     if (transactions.EagerBridge?.CanEagerResume(intent.Run) == true)
                     {
-                        if (resultJson is not null && item.Result is not null)
-                        {
-                            DurableCoordinator.CacheVerifiedResult(entry.ResultReference!, resultJson, item.Result.Value);
-                        }
-
                         context.StageEagerOutcomeResume(notice);
                     }
                 }
@@ -177,12 +193,12 @@ public sealed partial class DurableOutcomeWriter
                     distinctRunIds.Add(WorkflowRunDocument.Key(fusable[i].Visit.Visit.Intent.Run));
                 }
 
-                var loadedRuns = await context.Documents.LoadManyAsync<WorkflowRunDocument>(cancellationToken, distinctRunIds);
-                var runById = new Dictionary<Guid, WorkflowRunDocument>(loadedRuns.Count);
-                foreach (var runDoc in loadedRuns)
-                {
-                    runById[runDoc.Id] = runDoc;
-                }
+                var runById = await WorkflowActivationStore.LoadRunsWithCursorBatchAsync(
+                    context,
+                    transactions.DataSource,
+                    transactions.DocumentStore,
+                    distinctRunIds,
+                    cancellationToken);
 
                 var directCollector = new List<PendingDirectSuccessor>(fusable.Count);
                 context.BatchDirectLeaseCollector = directCollector;

@@ -237,6 +237,11 @@ public sealed partial class DurableOutcomeWriter(
         }
 
         var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
+        if (document is not null)
+        {
+            document = WorkflowActivationStore.ReconcileVisit(document, observed);
+        }
+
         if (document?.Visit.Intent.Address != address || document.Visit.WorkId != workId)
         {
             return new OutcomeResult(OutcomeStatus.UnknownWork);
@@ -266,7 +271,7 @@ public sealed partial class DurableOutcomeWriter(
             }
         }
 
-        string? resultJson = this.ValidateAndDigestResult(intent, outcome, result, out string? resultDigest);
+        bool hasResult = this.ValidateAndDigestResult(intent, outcome, result, out string? resultDigest);
         var staged = outcome with { ResultReference = resultDigest };
         long activeGeneration = observed.ActiveGeneration;
         var committed = effect is null
@@ -274,7 +279,7 @@ public sealed partial class DurableOutcomeWriter(
             : await CompleteEffectOutcomeAsync(context, address, activeGeneration, workId, staged, effect, write, cancellationToken);
         if (committed.Receipt?.Outcome.Kind != AllocationOutcomeKind.Succeeded)
         {
-            resultJson = null;
+            hasResult = false;
         }
 
         if (committed.Receipt is not { } receipt)
@@ -318,11 +323,14 @@ public sealed partial class DurableOutcomeWriter(
             return committed;
         }
 
-        if (resultJson is not null)
+        if (hasResult && result is not null)
         {
             context.Documents.Insert(new WorkflowResultDocument(
                 WorkflowResultDocument.Key(workId, receipt.Revision), address, intent.Run.ActivationId!,
-                intent.ResultSchema, receipt.Outcome.ResultReference!, resultJson));
+                intent.ResultSchema, receipt.Outcome.ResultReference!, string.Empty)
+            {
+                Payload = result.Value.Clone(),
+            });
             await context.ObserveWriteAsync("workflow-result", cancellationToken);
         }
 
@@ -380,11 +388,6 @@ public sealed partial class DurableOutcomeWriter(
         await context.ObserveWriteAsync("outcome-notice", cancellationToken);
         if (transactions.FastPathEnabled && transactions.EagerBridge?.CanEagerResume(intent.Run) == true)
         {
-            if (resultJson is not null && result is not null)
-            {
-                DurableCoordinator.CacheVerifiedResult(receipt.Outcome.ResultReference!, resultJson, result.Value);
-            }
-
             context.StageEagerOutcomeResume(notice);
         }
 
@@ -412,7 +415,17 @@ public sealed partial class DurableOutcomeWriter(
 
         var saved = await context.Documents.LoadAsync<WorkflowRunDocument>(
             WorkflowRunDocument.Key(intent.Run), cancellationToken);
-        return saved?.Run != intent.Run || InferenceCompletion.RequiresEvidence(saved, intent.Job);
+        if (saved?.Run != intent.Run)
+        {
+            return true;
+        }
+
+        string? manifestJson = await WorkflowActivationStore.ReadManifestJsonAsync(
+            context.Documents,
+            saved,
+            activations,
+            cancellationToken);
+        return manifestJson is null || InferenceCompletion.RequiresEvidence(manifestJson, intent.Job);
     }
 
     private static async Task<OutcomeResult> CompleteEffectOutcomeAsync(
@@ -441,10 +454,7 @@ public sealed partial class DurableOutcomeWriter(
                 Reason: "The activation's selected effect does not have an exact applied journal event."), cancellationToken);
     }
 
-    private string? ValidateResult(DispatchIntent intent, AllocationOutcome outcome, DurableTypedResult? result) =>
-        this.ValidateAndDigestResult(intent, outcome, result, out _);
-
-    private string? ValidateAndDigestResult(
+    private bool ValidateAndDigestResult(
         DispatchIntent intent,
         AllocationOutcome outcome,
         DurableTypedResult? result,
@@ -455,7 +465,7 @@ public sealed partial class DurableOutcomeWriter(
         {
             return result is not null || outcome.ResultReference is not null
                 ? throw new ArgumentException("Only success can carry a typed result.", nameof(result))
-                : null;
+                : false;
         }
 
         if (result is null || result.Value.ValueKind == JsonValueKind.Undefined ||
@@ -475,17 +485,29 @@ public sealed partial class DurableOutcomeWriter(
             EnsureUniqueElementProperties(result.Value, depth: 1);
         }
 
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(rawUtf8, hash);
-        computedDigest = Convert.ToHexStringLower(hash);
+        _ = StrictUtf8.GetCharCount(rawUtf8);
+        string canonicalDigest = CanonicalJsonDigest.ComputeHex(result.Value);
+        if (outcome.ResultReference is not null)
+        {
+            string rawDigest = CanonicalJsonDigest.ComputeRawUtf8Hex(rawUtf8);
+            if (outcome.ResultReference != canonicalDigest && outcome.ResultReference != rawDigest)
+            {
+                throw new ArgumentException("The result does not match the activation's pinned result contract.", nameof(result));
+            }
 
-        if (!readers.Accepts(result.Schema, executable.ResultReaderDigest, result.Value) ||
-            (outcome.ResultReference is not null && outcome.ResultReference != computedDigest))
+            computedDigest = outcome.ResultReference;
+        }
+        else
+        {
+            computedDigest = canonicalDigest;
+        }
+
+        if (!readers.Accepts(result.Schema, executable.ResultReaderDigest, result.Value))
         {
             throw new ArgumentException("The result does not match the activation's pinned result contract.", nameof(result));
         }
 
-        return StrictUtf8.GetString(rawUtf8);
+        return true;
     }
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);

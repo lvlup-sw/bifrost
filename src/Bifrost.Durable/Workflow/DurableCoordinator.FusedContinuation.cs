@@ -35,7 +35,12 @@ public sealed partial class DurableCoordinator
 
         var visit = document.Visit;
         var run = preloadedRun
-            ?? await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(visit.Intent.Run), cancellationToken);
+            ?? await WorkflowActivationStore.LoadRunWithCursorAsync(
+                context,
+                transactions.DataSource,
+                transactions.DocumentStore,
+                WorkflowRunDocument.Key(visit.Intent.Run),
+                cancellationToken);
         if (run is null || run.Run != visit.Intent.Run)
         {
             return Reconcile("The workflow generation is missing or does not match the visit.");
@@ -121,8 +126,8 @@ public sealed partial class DurableCoordinator
             {
                 candidates[i] = new DirectLeaseCandidate(
                     DurableDispatchRoutes.Request(poolItems[i].Visit),
-                    Guid.NewGuid(),
-                    Guid.NewGuid());
+                    Guid.CreateVersion7(),
+                    Guid.CreateVersion7());
             }
 
             var leased = await PostgresAllocator.HandOffFreedSlotsBatchAsync(
@@ -138,7 +143,7 @@ public sealed partial class DurableCoordinator
             {
                 if (leased.TryGetValue(i, out DateTimeOffset admittedAt))
                 {
-                    StageDirectLeasedVisit(context, poolItems[i].Visit, candidates[i].WorkId, candidates[i].LeaseId, admittedAt);
+                    this.StageDirectLeasedVisit(context, poolItems[i].Visit, candidates[i].WorkId, candidates[i].LeaseId, admittedAt);
                 }
                 else
                 {
@@ -164,7 +169,7 @@ public sealed partial class DurableCoordinator
         }
     }
 
-    private static void StageDirectLeasedVisit(
+    private void StageDirectLeasedVisit(
         WorkflowTransactionContext context,
         WorkflowVisitDocument visit,
         Guid workId,
@@ -179,7 +184,14 @@ public sealed partial class DurableCoordinator
             WakeToken = null,
             CapacityRetry = false,
         };
-        context.Documents.Insert(linked);
+        if (!transactions.FastPathEnabled ||
+            visit.Origin is not null ||
+            visit.ForkArm is not null ||
+            visit.CompensationOf is not null)
+        {
+            context.Documents.Insert(linked);
+        }
+
         context.StageCommittedAdmission(new AdmissionResult(AdmissionStatus.Accepted, receipt));
         context.StageDirectStepClaim(
             visit.Route.Pool,
