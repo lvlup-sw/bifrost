@@ -493,19 +493,13 @@ public static class ActionCalculus
     public static ActionCompositionAnalysis AnalyzeSequential(
         AuthorityLattice authorityLattice,
         params ActionCompositionOperand[] operands) =>
-        AnalyzeSequential(authorityLattice, CancellationToken.None, operands);
+        AnalyzeSequentialCore(authorityLattice, operands, CancellationToken.None);
 
-    /// <summary>Analyzes a statically materializable operand sequence without throwing.</summary>
+    /// <summary>Analyzes an operand sequence, with optional cooperative proof cancellation, without throwing.</summary>
     public static ActionCompositionAnalysis AnalyzeSequential(
         AuthorityLattice authorityLattice,
-        IEnumerable<ActionCompositionOperand> operands) =>
-        AnalyzeSequential(authorityLattice, CancellationToken.None, operands);
-
-    /// <summary>Analyzes an operand sequence with cooperative proof cancellation.</summary>
-    public static ActionCompositionAnalysis AnalyzeSequential(
-        AuthorityLattice authorityLattice,
-        CancellationToken cancellationToken,
-        IEnumerable<ActionCompositionOperand> operands)
+        IEnumerable<ActionCompositionOperand> operands,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(operands);
         cancellationToken.ThrowIfCancellationRequested();
@@ -517,14 +511,13 @@ public static class ActionCalculus
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return AnalyzeSequential(authorityLattice, cancellationToken, materialized.ToArray());
+        return AnalyzeSequentialCore(authorityLattice, materialized.ToArray(), cancellationToken);
     }
 
-    /// <summary>Analyzes a flattened sequence with cooperative proof cancellation.</summary>
-    public static ActionCompositionAnalysis AnalyzeSequential(
+    private static ActionCompositionAnalysis AnalyzeSequentialCore(
         AuthorityLattice authorityLattice,
-        CancellationToken cancellationToken,
-        params ActionCompositionOperand[] operands)
+        ActionCompositionOperand[] operands,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(authorityLattice);
         ArgumentNullException.ThrowIfNull(operands);

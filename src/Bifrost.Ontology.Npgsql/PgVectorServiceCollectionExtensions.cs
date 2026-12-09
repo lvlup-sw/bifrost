@@ -103,6 +103,33 @@ public static class PgVectorServiceCollectionExtensions
         return options;
     }
 
+    /// <summary>
+    /// Registers pgvector-backed object sets on a data source built elsewhere, such as one registered by Aspire.
+    /// </summary>
+    /// <remarks>
+    /// The factory runs once, when the provider is first resolved. Its data source must map pgvector
+    /// (<c>NpgsqlDataSourceBuilder.UseVector()</c>). Bifrost does not dispose it.
+    /// </remarks>
+    /// <param name="options">The ontology options being configured.</param>
+    /// <param name="dataSourceFactory">Returns the data source for the pgvector database.</param>
+    /// <returns>The ontology options for chaining.</returns>
+    [RequiresDynamicCode("PgVectorObjectSetProvider uses JSON serialization which requires dynamic code.")]
+    [RequiresUnreferencedCode("PgVectorObjectSetProvider uses JSON serialization which requires unreferenced code.")]
+    public static OntologyOptions UsePgVector(this OntologyOptions options, Func<IServiceProvider, NpgsqlDataSource> dataSourceFactory)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(dataSourceFactory);
+
+        options.AddServiceRegistration(services =>
+        {
+            services.AddSingleton<PgVectorObjectSetProvider>(sp => CreateProvider(sp, dataSourceFactory(sp)));
+            services.AddSingleton<IObjectSetProvider>(sp => sp.GetRequiredService<PgVectorObjectSetProvider>());
+            services.AddSingleton<IObjectSetWriter>(sp => sp.GetRequiredService<PgVectorObjectSetProvider>());
+        });
+
+        return options;
+    }
+
     private static NpgsqlDataSource BuildDataSource(
         IServiceProvider services,
         string connectionString,
@@ -127,9 +154,13 @@ public static class PgVectorServiceCollectionExtensions
     /// </summary>
     [RequiresDynamicCode("PgVectorObjectSetProvider uses JSON serialization which requires dynamic code.")]
     [RequiresUnreferencedCode("PgVectorObjectSetProvider uses JSON serialization which requires unreferenced code.")]
-    private static PgVectorObjectSetProvider CreateProvider(IServiceProvider sp)
+    private static PgVectorObjectSetProvider CreateProvider(IServiceProvider sp) =>
+        CreateProvider(sp, sp.GetRequiredService<NpgsqlDataSource>());
+
+    [RequiresDynamicCode("PgVectorObjectSetProvider uses JSON serialization which requires dynamic code.")]
+    [RequiresUnreferencedCode("PgVectorObjectSetProvider uses JSON serialization which requires unreferenced code.")]
+    private static PgVectorObjectSetProvider CreateProvider(IServiceProvider sp, NpgsqlDataSource dataSource)
     {
-        var dataSource = sp.GetRequiredService<NpgsqlDataSource>();
         var embeddingProvider = sp.GetRequiredService<IEmbeddingProvider>();
         var providerOptions = sp.GetRequiredService<IOptions<PgVectorOptions>>();
         var logger = sp.GetRequiredService<ILogger<PgVectorObjectSetProvider>>();

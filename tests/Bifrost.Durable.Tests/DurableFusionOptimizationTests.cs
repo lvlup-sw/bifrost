@@ -1246,7 +1246,13 @@ public sealed class DurableFusionOptimizationTests
                         "fusion_docs",
                         "fusion_msg",
                         "fusion_queue",
-                        workflowOptions,
+                        configured =>
+                        {
+                            configured.EnableEagerAdmission = workflowOptions.EnableEagerAdmission;
+                            configured.EnableEagerOutcomeResume = workflowOptions.EnableEagerOutcomeResume;
+                            configured.EnableRemotePoolNotify = workflowOptions.EnableRemotePoolNotify;
+                            configured.BatchDispatch = workflowOptions.BatchDispatch;
+                        },
                         RoleCheck(RoleArtifacts.Requirements(compiled.Coordinator), compiled.Digest),
                         RoleCheck(RoleArtifacts.Requirements(compiled.Dispatcher), compiled.Digest),
                         RoleCheck(RoleArtifacts.Requirements(compiled.Worker), compiled.Digest));

@@ -39,8 +39,10 @@ public sealed partial class QuartzWakeTests
             new("report", 1, new("report", 1), CadenceDefinition.CronExpression(spring ? "30 2 * * *" : "30 1 * * *"), "America/New_York",
                 MissedOccurrencePolicy.Coalesce, null, new("report.request", [PlatformSchemas.Occurrence], "report.input")),
             new('a', 64), anchor, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(10));
-        var options = new QuartzWakeOptions(scope.Service, connectionString)
+        var options = new QuartzWakeOptions
         {
+            Service = scope.Service,
+            ConnectionString = connectionString,
             ProvisionQuartzSchema = true,
             WakeInterval = TimeSpan.FromMilliseconds(100),
             IdleWaitTime = TimeSpan.FromSeconds(1),
@@ -82,7 +84,7 @@ public sealed partial class QuartzWakeTests
     [Test]
     public async Task ClusteredStartupRejectsAnInMemoryScheduleJournal()
     {
-        var options = new QuartzWakeOptions("local-only", "Host=127.0.0.1;Database=unused");
+        var options = new QuartzWakeOptions { Service = "local-only", ConnectionString = "Host=127.0.0.1;Database=unused" };
         var host = CreateHost(new InMemoryWorkflowScheduleJournal(), options);
         await using var owner = (IAsyncDisposable)host;
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync());
@@ -98,7 +100,7 @@ public sealed partial class QuartzWakeTests
         builder.Logging.ClearProviders();
         builder.Services.Configure<HostOptions>(host => host.ServicesStartConcurrently = true);
         builder.Services.AddSingleton<IWorkflowScheduleJournal>(new PostgresWorkflowScheduleJournal(source));
-        builder.Services.AddBifrostQuartzWake(new QuartzWakeOptions("protected", connection));
+        builder.Services.AddBifrostQuartzWake(new QuartzWakeOptions { Service = "protected", ConnectionString = connection });
         builder.Services.AddSingleton(new RecoveryRuntimeSession(new UnusedGate(), new("fixture", 1)));
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;

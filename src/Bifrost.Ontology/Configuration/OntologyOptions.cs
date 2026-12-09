@@ -48,7 +48,7 @@ public sealed class OntologyOptions
     /// through MSBuild via the <c>OntologyEnableHygieneHints</c> property
     /// when consumers route it.
     /// </summary>
-    public bool EnableHygieneHints { get; init; }
+    public bool EnableHygieneHints { get; set; }
 
     public OntologyOptions AddDomain<T>()
         where T : DomainOntology, new()

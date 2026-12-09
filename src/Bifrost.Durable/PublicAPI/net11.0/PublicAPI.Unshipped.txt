@@ -1,18 +1,94 @@
 #nullable enable
 Bifrost.Durable.Allocation.AllocationOutcomeKind.None = 0 -> Bifrost.Durable.Allocation.AllocationOutcomeKind
+*REMOVED*Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.AsynchronousGrantCommit.init -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.AsynchronousGrantCommit.set -> void
+*REMOVED*Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.CompletionBatchSize.init -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.CompletionBatchSize.set -> void
+*REMOVED*Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.CompletionFlushInterval.init -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.CompletionFlushInterval.set -> void
+*REMOVED*Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.EnableListenNotifyWake.init -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.EnableListenNotifyWake.set -> void
+*REMOVED*Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.LeaseDuration.init -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.LeaseDuration.set -> void
+*REMOVED*Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.MaxGrantBatchSize.init -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.MaxGrantBatchSize.set -> void
+*REMOVED*Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.MaxShardSessions.init -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.MaxShardSessions.set -> void
+*REMOVED*Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.PollDelay.init -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.PollDelay.set -> void
+*REMOVED*Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.PrefetchPerWorker.init -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.PrefetchPerWorker.set -> void
+*REMOVED*Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.WakeNotifier.init -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.WakeNotifier.set -> void
+*REMOVED*Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.WorkerCount.init -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.WorkerCount.set -> void
+*REMOVED*Bifrost.Durable.DurableWorkerScaling.DurableWorkerScaling(string! pool, Bifrost.Durable.IWorkerDemandSource! source, int tenantConcurrency, Bifrost.Durable.WorkerScalingOptions! options, System.TimeProvider? timeProvider = null) -> void
+Bifrost.Durable.DurableWorkerScaling.DurableWorkerScaling(string! pool, Bifrost.Durable.IWorkerDemandSource! source, int tenantConcurrency, Bifrost.Durable.WorkerScalingPolicy! policy, System.TimeProvider? timeProvider = null) -> void
+*REMOVED*Bifrost.Durable.WorkerScalingOptions
+*REMOVED*Bifrost.Durable.WorkerScalingOptions.Cooldown.get -> System.TimeSpan
+*REMOVED*Bifrost.Durable.WorkerScalingOptions.EffectiveMaxWorkers.get -> int
+*REMOVED*Bifrost.Durable.WorkerScalingOptions.IdleAfter.get -> System.TimeSpan
+*REMOVED*Bifrost.Durable.WorkerScalingOptions.MaxWorkers.get -> int
+*REMOVED*Bifrost.Durable.WorkerScalingOptions.MinWorkers.get -> int
+*REMOVED*Bifrost.Durable.WorkerScalingOptions.ResourceCapacity.get -> int
+*REMOVED*Bifrost.Durable.WorkerScalingOptions.ScaleUpAfter.get -> System.TimeSpan
+*REMOVED*Bifrost.Durable.WorkerScalingOptions.Step.get -> int
+*REMOVED*Bifrost.Durable.WorkerScalingOptions.WorkerScalingOptions(int minWorkers, int maxWorkers, int resourceCapacity, int step = 1, System.TimeSpan? scaleUpAfter = null, System.TimeSpan? idleAfter = null, System.TimeSpan? cooldown = null) -> void
+Bifrost.Durable.WorkerScalingPolicy
+Bifrost.Durable.WorkerScalingPolicy.Cooldown.get -> System.TimeSpan
+Bifrost.Durable.WorkerScalingPolicy.EffectiveMaxWorkers.get -> int
+Bifrost.Durable.WorkerScalingPolicy.IdleAfter.get -> System.TimeSpan
+Bifrost.Durable.WorkerScalingPolicy.MaxWorkers.get -> int
+Bifrost.Durable.WorkerScalingPolicy.MinWorkers.get -> int
+Bifrost.Durable.WorkerScalingPolicy.ResourceCapacity.get -> int
+Bifrost.Durable.WorkerScalingPolicy.ScaleUpAfter.get -> System.TimeSpan
+Bifrost.Durable.WorkerScalingPolicy.Step.get -> int
+Bifrost.Durable.WorkerScalingPolicy.WorkerScalingPolicy(int minWorkers, int maxWorkers, int resourceCapacity, int step = 1, System.TimeSpan? scaleUpAfter = null, System.TimeSpan? idleAfter = null, System.TimeSpan? cooldown = null) -> void
 Bifrost.Durable.Workflow.DurableImportedWorkStop.RequestStopAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Durable.Workflow.RetainedBifrostWork! original, long sourceRevision, long nativeRevision, System.Guid decision, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Execution.RemoteJobWorkStop!>
 *REMOVED*Bifrost.Durable.Workflow.DurableImportedWorkStop.RequestStopAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Durable.Workflow.RetainedBifrostWork! original, long sourceRevision, long nativeRevision, System.Guid decision, string! reason, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Execution.RemoteJobWorkStop!>
+*REMOVED*Bifrost.Durable.Workflow.DurableWorkflowOptions.BatchDispatch.init -> void
+Bifrost.Durable.Workflow.DurableWorkflowOptions.BatchDispatch.set -> void
+*REMOVED*Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerAdmission.init -> void
+Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerAdmission.set -> void
+*REMOVED*Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerOutcomeResume.init -> void
+Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableEagerOutcomeResume.set -> void
+*REMOVED*Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableRemotePoolNotify.init -> void
+Bifrost.Durable.Workflow.DurableWorkflowOptions.EnableRemotePoolNotify.set -> void
 Bifrost.Durable.Workflow.IImportedWorkStopAccess.AllowsAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Durable.Workflow.ImportedWorkHandoff! handoff, System.Guid decision, string! reason, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
 *REMOVED*Bifrost.Durable.Workflow.IImportedWorkStopAccess.AllowsAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Durable.Workflow.ImportedWorkHandoff! handoff, System.Guid decision, string! reason, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<bool>
 Bifrost.Durable.Workflow.IRemoteWorkflowWorkStopAccess.AllowsAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Execution.Continuation.DispatchIntent! intent, System.Guid decisionId, string! reason, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
 *REMOVED*Bifrost.Durable.Workflow.IRemoteWorkflowWorkStopAccess.AllowsAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Execution.Continuation.DispatchIntent! intent, System.Guid decisionId, string! reason, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<bool>
 Bifrost.Durable.Workflow.Recovery.RecoveryReferenceKind.None = 0 -> Bifrost.Durable.Workflow.Recovery.RecoveryReferenceKind
+*REMOVED*Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions.BatchSize.init -> void
+Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions.BatchSize.set -> void
+*REMOVED*Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions.ClaimLease.init -> void
+Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions.ClaimLease.set -> void
+*REMOVED*Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions.PollInterval.init -> void
+Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions.PollInterval.set -> void
+Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions.PostgresScheduleDeliveryOptions() -> void
+*REMOVED*Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions.PostgresScheduleDeliveryOptions(string! Service) -> void
+*REMOVED*Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions.RetryDelay.init -> void
+Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions.RetryDelay.set -> void
+*REMOVED*Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions.Service.init -> void
+Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions.Service.set -> void
 Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.InProcessWorkerLauncher(Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlers! handlers, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory! scopes, Marten.IDocumentStore? outputs = null, System.TimeProvider? clock = null) -> void
 *REMOVED*Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.InProcessWorkerLauncher(Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlers! handlers, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory! scopes, System.TimeProvider? clock = null) -> void
 *REMOVED*Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext
 *REMOVED*Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.SupervisorWireContext() -> void
 *REMOVED*Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.SupervisorWireContext(System.Text.Json.JsonSerializerOptions! options) -> void
 *REMOVED*override Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.GetTypeInfo(System.Type! type) -> System.Text.Json.Serialization.Metadata.JsonTypeInfo?
+*REMOVED*static Bifrost.Durable.Allocation.PostgresWorkDispatcherRegistration.AddBifrostPostgresWorkDispatcher(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! pool, Bifrost.Durable.Allocation.AllocationLimits limits, System.Func<System.IServiceProvider!, Bifrost.Durable.Allocation.AllocatedWorkGrant!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Bifrost.Durable.Allocation.AllocationOutcome!>>! handler, Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions? options = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Durable.Allocation.PostgresWorkDispatcherRegistration.AddBifrostPostgresWorkDispatcher(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! pool, Bifrost.Durable.Allocation.AllocationLimits limits, System.Func<System.IServiceProvider!, Bifrost.Durable.Allocation.AllocatedWorkGrant!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Bifrost.Durable.Allocation.AllocationOutcome!>>! handler, System.Action<Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions!>? configure = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+*REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, string! documentSchema, string! messageSchema, string! queueSchema, Bifrost.Durable.Workflow.DurableWorkflowOptions? workflowOptions, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, string! documentSchema, string! messageSchema, string! queueSchema, System.Action<Bifrost.Durable.Workflow.DurableWorkflowOptions!>! configureWorkflow, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+*REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, string! documentSchema, string! messageSchema, string! queueSchema, Bifrost.Durable.Workflow.DurableWorkflowOptions? workflowOptions, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, string! documentSchema, string! messageSchema, string! queueSchema, System.Action<Bifrost.Durable.Workflow.DurableWorkflowOptions!>! configureWorkflow, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+*REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, string! documentSchema, string! messageSchema, string! queueSchema, Bifrost.Durable.Workflow.DurableWorkflowOptions? workflowOptions, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, string! documentSchema, string! messageSchema, string! queueSchema, System.Action<Bifrost.Durable.Workflow.DurableWorkflowOptions!>! configureWorkflow, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
+*REMOVED*static Bifrost.Durable.Workflow.Scheduling.PostgresScheduleRegistration.AddBifrostPostgresScheduleDelivery(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions! options, System.Collections.Generic.IEnumerable<Bifrost.Durable.Workflow.Scheduling.PostgresScheduleBindings!>! bindings) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Durable.Workflow.Scheduling.PostgresScheduleRegistration.AddBifrostPostgresScheduleDelivery(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Collections.Generic.IEnumerable<Bifrost.Durable.Workflow.Scheduling.PostgresScheduleBindings!>! bindings, System.Action<Bifrost.Durable.Workflow.Scheduling.PostgresScheduleDeliveryOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+*REMOVED*static Bifrost.Durable.Workflow.Supervisor.SupervisorRegistration.AddDurableWorkerScaling(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! pool, int tenantConcurrency, Bifrost.Durable.WorkerScalingOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Durable.Workflow.Supervisor.SupervisorRegistration.AddDurableWorkerScaling(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! pool, int tenantConcurrency, Bifrost.Durable.WorkerScalingPolicy! policy) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 *REMOVED*static Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.Default.get -> Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext!
 *REMOVED*~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.ActivatedJobExecutable.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Services.Compilation.ActivatedJobExecutable>
 *REMOVED*~Bifrost.Durable.Workflow.Supervisor.SupervisorWireContext.ArtifactRefV1.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Contracts.ArtifactRefV1>

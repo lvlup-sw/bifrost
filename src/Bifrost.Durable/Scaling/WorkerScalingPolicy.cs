@@ -1,5 +1,5 @@
 // =============================================================================
-// <copyright file="WorkerScalingOptions.cs" company="Levelup Software">
+// <copyright file="WorkerScalingPolicy.cs" company="Levelup Software">
 // Copyright (c) Levelup Software. All rights reserved.
 // </copyright>
 // =============================================================================
@@ -7,7 +7,7 @@
 namespace Bifrost.Durable;
 
 /// <summary>Defines the worker target limits and timing for one pool.</summary>
-public sealed record WorkerScalingOptions
+public sealed record WorkerScalingPolicy
 {
     /// <summary>Initializes scaling settings for one pool.</summary>
     /// <param name="minWorkers">The minimum desired worker target, subject to downstream capacity.</param>
@@ -17,7 +17,7 @@ public sealed record WorkerScalingOptions
     /// <param name="scaleUpAfter">How long higher demand should persist before growing. Defaults to two seconds.</param>
     /// <param name="idleAfter">How long lower demand should persist before shrinking. Defaults to ten seconds.</param>
     /// <param name="cooldown">Minimum time between target changes. Defaults to one second.</param>
-    public WorkerScalingOptions(
+    public WorkerScalingPolicy(
         int minWorkers,
         int maxWorkers,
         int resourceCapacity,

@@ -15,34 +15,34 @@ namespace Bifrost.Durable.Allocation;
 public sealed record PostgresWorkDispatcherOptions
 {
     /// <summary>Number of concurrent in-process worker tasks executing leased allocations.</summary>
-    public int WorkerCount { get; init; } = Math.Clamp(Environment.ProcessorCount, 1, 16);
+    public int WorkerCount { get; set; } = Math.Clamp(Environment.ProcessorCount, 1, 16);
 
     /// <summary>Additional prefetched leases buffered per worker when pool capacity allows.</summary>
-    public int PrefetchPerWorker { get; init; } = 31;
+    public int PrefetchPerWorker { get; set; } = 31;
 
     /// <summary>Maximum workflow allocations claimed in a single database grant or handoff statement.</summary>
-    public int MaxGrantBatchSize { get; init; } = 128;
+    public int MaxGrantBatchSize { get; set; } = 128;
 
     /// <summary>Maximum completed leases flushed together in one database batch.</summary>
-    public int CompletionBatchSize { get; init; } = 128;
+    public int CompletionBatchSize { get; set; } = 128;
 
     /// <summary>Maximum concurrent database shard sessions opened for relaxed priority pools.</summary>
-    public int MaxShardSessions { get; init; } = 2;
+    public int MaxShardSessions { get; set; } = 2;
 
     /// <summary>Maximum time a completed lease waits in memory while workers remain busy with prefetched work.</summary>
-    public TimeSpan CompletionFlushInterval { get; init; } = TimeSpan.FromMilliseconds(2);
+    public TimeSpan CompletionFlushInterval { get; set; } = TimeSpan.FromMilliseconds(2);
 
     /// <summary>Worker lease duration requested on each claimed allocation.</summary>
-    public TimeSpan LeaseDuration { get; init; } = TimeSpan.FromMinutes(5);
+    public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>Idle backoff between empty grant polls when running continuously.</summary>
-    public TimeSpan PollDelay { get; init; } = TimeSpan.FromMilliseconds(5);
+    public TimeSpan PollDelay { get; set; } = TimeSpan.FromMilliseconds(5);
 
     /// <summary>Enables multiplexed PostgreSQL <c>LISTEN</c>/<c>NOTIFY</c> wakeups before falling back to <see cref="PollDelay"/>.</summary>
-    public bool EnableListenNotifyWake { get; init; } = true;
+    public bool EnableListenNotifyWake { get; set; } = true;
 
     /// <summary>Optional explicit <see cref="IPoolWakeNotifier"/> instance; defaults to <see cref="PostgresWakeNotifier.SharedFor"/> when enabled.</summary>
-    public IPoolWakeNotifier? WakeNotifier { get; init; }
+    public IPoolWakeNotifier? WakeNotifier { get; set; }
 
     /// <summary>
     /// Commits grant-only statements with <c>synchronous_commit = off</c>, so a claim does not wait for a WAL flush. Off by default.
@@ -53,7 +53,7 @@ public sealed record PostgresWorkDispatcherOptions
     /// PostgreSQL crashes, claims from roughly the last three <c>wal_writer_delay</c> intervals can be lost. Those
     /// reservations return to pending and run again, so a handler can run twice. Delivery stays at-least-once.
     /// </remarks>
-    public bool AsynchronousGrantCommit { get; init; }
+    public bool AsynchronousGrantCommit { get; set; }
 }
 
 /// <summary>High-throughput PostgreSQL workflow pool dispatcher using prepared set-based grant, completion and handoff batches.</summary>

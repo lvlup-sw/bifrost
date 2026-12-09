@@ -63,12 +63,10 @@ public static class DurableWorkflowRegistration
         string queueSchema,
         params HostActivationCheck[] roles) =>
         options.UseBifrostDurableWorkflow(
-            connectionString,
-            documentSchema,
-            messageSchema,
-            queueSchema,
-            workflowOptions: null,
-            roles);
+            configureWorkflow: null,
+            roles,
+            storage => storage.UseBifrostWorkflowPostgresql(
+                connectionString, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure));
 
     /// <summary>Registers durable workflow storage, message routes, co-located fast-path options and the selected role listeners.</summary>
     /// <param name="options">Wolverine options for the durable host.</param>
@@ -76,7 +74,7 @@ public static class DurableWorkflowRegistration
     /// <param name="documentSchema">Marten document schema.</param>
     /// <param name="messageSchema">Wolverine inbox and outbox schema.</param>
     /// <param name="queueSchema">Wolverine transport schema.</param>
-    /// <param name="workflowOptions">Optional eager co-located fast-path and pool wake configuration.</param>
+    /// <param name="configureWorkflow">Sets the eager co-located fast-path and pool wake options. Runs once, when this method runs.</param>
     /// <param name="roles">The compiled roles hosted in this process.</param>
     /// <returns>The same Wolverine options.</returns>
     public static WolverineOptions UseBifrostDurableWorkflow(
@@ -85,12 +83,13 @@ public static class DurableWorkflowRegistration
         string documentSchema,
         string messageSchema,
         string queueSchema,
-        DurableWorkflowOptions? workflowOptions,
+        Action<DurableWorkflowOptions> configureWorkflow,
         params HostActivationCheck[] roles)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(configureWorkflow);
         return options.UseBifrostDurableWorkflow(
-            workflowOptions,
+            configureWorkflow,
             roles,
             storage => storage.UseBifrostWorkflowPostgresql(
                 connectionString, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure));
@@ -114,13 +113,10 @@ public static class DurableWorkflowRegistration
         string queueSchema,
         params HostActivationCheck[] roles) =>
         options.UseBifrostDurableWorkflow(
-            connectionString,
-            configureDataSource,
-            documentSchema,
-            messageSchema,
-            queueSchema,
-            workflowOptions: null,
-            roles);
+            configureWorkflow: null,
+            roles,
+            storage => storage.UseBifrostWorkflowPostgresql(
+                connectionString, configureDataSource, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure));
 
     /// <summary>Registers durable workflow storage on a configured data source, message routes, co-located fast-path options and the selected role listeners.</summary>
     /// <param name="options">Wolverine options for the durable host.</param>
@@ -129,7 +125,7 @@ public static class DurableWorkflowRegistration
     /// <param name="documentSchema">Marten document schema.</param>
     /// <param name="messageSchema">Wolverine inbox and outbox schema.</param>
     /// <param name="queueSchema">Wolverine transport schema.</param>
-    /// <param name="workflowOptions">Optional eager co-located fast-path and pool wake configuration.</param>
+    /// <param name="configureWorkflow">Sets the eager co-located fast-path and pool wake options. Runs once, when this method runs.</param>
     /// <param name="roles">The compiled roles hosted in this process.</param>
     /// <returns>The same Wolverine options.</returns>
     public static WolverineOptions UseBifrostDurableWorkflow(
@@ -139,12 +135,13 @@ public static class DurableWorkflowRegistration
         string documentSchema,
         string messageSchema,
         string queueSchema,
-        DurableWorkflowOptions? workflowOptions,
+        Action<DurableWorkflowOptions> configureWorkflow,
         params HostActivationCheck[] roles)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(configureWorkflow);
         return options.UseBifrostDurableWorkflow(
-            workflowOptions,
+            configureWorkflow,
             roles,
             storage => storage.UseBifrostWorkflowPostgresql(
                 connectionString, configureDataSource, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure));
@@ -166,12 +163,10 @@ public static class DurableWorkflowRegistration
         string queueSchema,
         params HostActivationCheck[] roles) =>
         options.UseBifrostDurableWorkflow(
-            dataSourceFactory,
-            documentSchema,
-            messageSchema,
-            queueSchema,
-            workflowOptions: null,
-            roles);
+            configureWorkflow: null,
+            roles,
+            storage => storage.UseBifrostWorkflowPostgresql(
+                dataSourceFactory, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure));
 
     /// <summary>Registers durable workflow storage on a data source from a factory, message routes, co-located fast-path options and the selected role listeners.</summary>
     /// <param name="options">Wolverine options for the durable host.</param>
@@ -179,7 +174,7 @@ public static class DurableWorkflowRegistration
     /// <param name="documentSchema">Marten document schema.</param>
     /// <param name="messageSchema">Wolverine inbox and outbox schema.</param>
     /// <param name="queueSchema">Wolverine transport schema.</param>
-    /// <param name="workflowOptions">Optional eager co-located fast-path and pool wake configuration.</param>
+    /// <param name="configureWorkflow">Sets the eager co-located fast-path and pool wake options. Runs once, when this method runs.</param>
     /// <param name="roles">The compiled roles hosted in this process.</param>
     /// <returns>The same Wolverine options.</returns>
     public static WolverineOptions UseBifrostDurableWorkflow(
@@ -188,12 +183,13 @@ public static class DurableWorkflowRegistration
         string documentSchema,
         string messageSchema,
         string queueSchema,
-        DurableWorkflowOptions? workflowOptions,
+        Action<DurableWorkflowOptions> configureWorkflow,
         params HostActivationCheck[] roles)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(configureWorkflow);
         return options.UseBifrostDurableWorkflow(
-            workflowOptions,
+            configureWorkflow,
             roles,
             storage => storage.UseBifrostWorkflowPostgresql(
                 dataSourceFactory, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure));
@@ -201,7 +197,7 @@ public static class DurableWorkflowRegistration
 
     private static WolverineOptions UseBifrostDurableWorkflow(
         this WolverineOptions options,
-        DurableWorkflowOptions? workflowOptions,
+        Action<DurableWorkflowOptions>? configureWorkflow,
         HostActivationCheck[] roles,
         Action<WolverineOptions> useStorage)
     {
@@ -212,8 +208,10 @@ public static class DurableWorkflowRegistration
             throw new ArgumentException("Register at least one valid durable workflow role.", nameof(roles));
         }
 
-        if (workflowOptions is not null)
+        if (configureWorkflow is not null)
         {
+            var workflowOptions = new DurableWorkflowOptions();
+            configureWorkflow(workflowOptions);
             options.Services.AddSingleton(workflowOptions);
         }
         else

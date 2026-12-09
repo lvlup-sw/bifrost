@@ -715,8 +715,8 @@ public sealed class TypedActionCalculusTests
             .Throws<OperationCanceledException>();
         await Assert.That(() => ActionCalculus.AnalyzeSequential(
                 EmptyLattice,
-                source.Token,
-                Action("canceled")))
+                [Action("canceled")],
+                source.Token))
             .Throws<OperationCanceledException>();
     }
 
@@ -735,8 +735,8 @@ public sealed class TypedActionCalculusTests
 
         await Assert.That(() => ActionCalculus.AnalyzeSequential(
                 EmptyLattice,
-                source.Token,
-                Operands()))
+                Operands(),
+                source.Token))
             .Throws<OperationCanceledException>();
     }
 
