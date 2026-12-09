@@ -117,6 +117,92 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(runner.Received.Count(entry => entry.Call == "retire")).IsZero();
     }
 
+    [Test]
+    public async Task AFreshLaunchStartsWithoutClockOrSupervisorAuthorityTransactions()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var counter = new TransactionCounter();
+        var limits = BudgetLimits(cpu: 2, providers: 2, spendLimit: 10, launchSpend: 1);
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, transactionObserver: counter);
+        runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var invocation = claim.Address.InvocationId.ToString("N");
+        int before = counter.Begun.Count;
+
+        var started = await fixture.Supervisor.AdvanceAsync(claim);
+
+        await Assert.That(started.LaunchId).IsNotNull();
+        await Assert.That(runner.StartCount).IsEqualTo(1);
+        // The begin transaction and the runner's own authority check at acceptance; no clock or supervisor pre-check.
+        await Assert.That(counter.Begun.Skip(before).Count(checkpoint => checkpoint.InvocationId == invocation)).IsEqualTo(2);
+        await Assert.That(runner.Received.Where(entry => entry.Call is "lookup" or "start").All(entry => entry.Launch.ReservedHere)).IsTrue();
+
+        before = counter.Begun.Count;
+        runner.Succeed(started.LaunchId!.Value, 27);
+        await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await Assert.That(runner.Received.Last(entry => entry.Call == "lookup").Launch.ReservedHere).IsFalse();
+    }
+
+    [Test]
+    public async Task AFreshLaunchWhoseLeaseIsTakenOverIsRefusedAtStart()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var limits = BudgetLimits(cpu: 2, providers: 2, spendLimit: 10, launchSpend: 1);
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits);
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var replacement = fixture.NewSupervisor(runner, limits);
+        SupervisedClaim? takeover = null;
+        runner.Interpose = async (call, _, _) =>
+        {
+            if (call == "start" && takeover is null)
+            {
+                await fixture.ExpireLeaseAsync(claim);
+                takeover = await replacement.ClaimAsync(claim.Address, claim.WorkId);
+            }
+        };
+
+        var result = await supervisor.AdvanceAsync(claim);
+
+        await Assert.That(takeover).IsNotNull();
+        await Assert.That(result.Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+        await Assert.That(runner.StartCount).IsZero();
+        runner.Interpose = null;
+        await Assert.That((await replacement.AdvanceAsync(takeover!)).LaunchId).IsEqualTo(result.LaunchId);
+        await Assert.That(runner.StartCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task InProcessLookupOfAFreshLaunchSkipsTheStoredOutputButARestartRestoresIt()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = timeout.Token;
+        int runs = 0;
+        await using var fixture = await Fixture.StartAsync(supervisedLimits: NewSupervisorLimits(), terminalFirst: true, effects: true,
+            effectPlan: new FixtureRerunEffectPlan(), inProcessWorker: (input, _, _) =>
+            {
+                Interlocked.Increment(ref runs);
+                return ValueTask.FromResult(27);
+            });
+        var claim = await StartSupervisedAsync(fixture);
+        var launch = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
+        await using var session = fixture.Documents.QuerySession();
+        var request = (await session.LoadAsync<WorkflowSupervisorLaunch>(launch, ct))!.Request;
+        await fixture.WaitForAsync("stored in-process output", async () =>
+            (await session.LoadAsync<InProcessLaunchOutputDocument>(launch, ct))?.Id);
+
+        await using var scope = fixture.OpenEffectScope();
+        using var restarted = new InProcessWorkerLauncher(scope.ServiceProvider.GetRequiredService<DurableWorkerHandlers>(),
+            scope.ServiceProvider.GetRequiredService<IServiceScopeFactory>(), fixture.Documents);
+        var fresh = new IsolatedWorkerLaunch(request) { ReservedHere = true };
+        await Assert.That((await restarted.LookupAsync(fresh, ct)).State).IsEqualTo(IsolatedWorkerState.Missing);
+        var restored = await restarted.LookupAsync(new IsolatedWorkerLaunch(request), ct);
+        await Assert.That(restored.State).IsEqualTo(IsolatedWorkerState.Succeeded);
+        await Assert.That(restored.Result.GetInt32()).IsEqualTo(27);
+        await Assert.That(Volatile.Read(ref runs)).IsEqualTo(1);
+    }
+
     private static SupervisorLimits BudgetLimits(int cpu, int providers, long spendLimit, long launchSpend) =>
         new()
         {

@@ -53,6 +53,12 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
     internal sealed record BeginResult(SupervisorDisposition Disposition, WorkflowSupervisorLaunch? Launch, AllocationOutcome? BeforeLaunchOutcome = null)
     {
         internal string? BusyDependency { get; init; }
+
+        /// <summary>The database time read by the transaction that renewed the lease, or null when it was not renewed.</summary>
+        internal DateTimeOffset? Now { get; init; }
+
+        /// <summary>True when this transaction reserved the launch, so no runner can have seen it yet.</summary>
+        internal bool Fresh { get; init; }
     }
 
     // Release the workload transaction, recovery permit and scope locks before waiting for this resource.
@@ -182,7 +188,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                         context.Documents.Store(last);
                     }
 
-                    return new(SupervisorDisposition.Waiting, last);
+                    return new(SupervisorDisposition.Waiting, last) { Now = now };
                 }
 
                 if (resume)
@@ -343,7 +349,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 }
 
                 await context.ObserveWriteAsync("supervisor-launch-reserved", cancellationToken);
-                return new(SupervisorDisposition.Waiting, launch);
+                return new(SupervisorDisposition.Waiting, launch) { Now = now, Fresh = true };
             }, cancellationToken);
 
     // Lease grants count independently of provider launches. An externally parked operation may acquire another lease.
