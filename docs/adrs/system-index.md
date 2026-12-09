@@ -1,6 +1,6 @@
 # Bifrost System Index
 
-Entry-point reference mapping every named component and concept in `lvlup-sw/bifrost` to its authoritative location. Current release: **3.0.0-rc.1** (thirteen product packages) and **Contracts 0.12.0**, both tagged on `f7a7264` (2026-09-09); see [CHANGELOG](../../CHANGELOG.md#300-rc1---2026-09-09) and the [consumer-upgrade handoff](../handoffs/2026-09-09-3.0.0-rc.1-consumer-upgrade.md).
+Entry-point reference mapping every named component and concept in `lvlup-sw/bifrost` to its authoritative location. Current release: **3.0.0-rc.1** (then thirteen product packages; the current product roster is `eng/release/roster.json`) and **Contracts 0.12.0**, both tagged on `f7a7264` (2026-09-09); see [CHANGELOG](../../CHANGELOG.md#300-rc1---2026-09-09) and the [consumer-upgrade handoff](../handoffs/2026-09-09-3.0.0-rc.1-consumer-upgrade.md).
 
 ---
 
@@ -123,7 +123,7 @@ flowchart LR
     end
 
     subgraph Ship["Artifacts"]
-        PKG["13 product packages (v*)"]
+        PKG["product packages (v*)"]
         CON["Bifrost.Contracts (contracts-v*)<br/>records + JSON Schema + fixtures"]
     end
 
@@ -163,7 +163,7 @@ The ontology line never depends on the workflow line's runtime (U-2); the workfl
 
 | Train | Tag | Workflow | Versioning | Gates before push | Current |
 |-------|-----|----------|------------|-------------------|---------|
-| Product (13 packages) | `v*` — e.g. `v3.0.0-rc.1` | [publish.yml](../../.github/workflows/publish.yml) | MinVer from the tag | restore, Release build, every test project except `*Contracts.Tests*` and `*Benchmarks.Tests*`, `dotnet pack`, then the Contracts nupkg is **removed** from the output so it is never pushed ungated; OIDC login; push each package with its paired symbols and stop on a duplicate; git-cliff notes (`.github/cliff.toml`); GitHub Release marked pre-release and not "latest" when the tag carries a hyphen; legacy package ids deprecated | **3.0.0-rc.1** on `f7a7264`, 2026-09-09 |
+| Product (`eng/release/roster.json`) | `v*` — e.g. `v3.0.0-rc.1` | [publish.yml](../../.github/workflows/publish.yml) | MinVer from the tag | restore, Release build, every test project except `*Contracts.Tests*` and `*Benchmarks.Tests*`, `dotnet pack`, then the Contracts nupkg is **removed** from the output so it is never pushed ungated; OIDC login; push each package with its paired symbols and stop on a duplicate; git-cliff notes (`.github/cliff.toml`); GitHub Release marked pre-release and not "latest" when the tag carries a hyphen; legacy package ids deprecated | **3.0.0-rc.1** on `f7a7264`, 2026-09-09 |
 | Contracts (1 package) | `contracts-v*` — e.g. `contracts-v0.12.0` | [publish-contracts.yml](../../.github/workflows/publish-contracts.yml) | pinned `<ContractsVersion>` (`MinVerSkip`); the tag must equal it | checkout equals the tagged commit; tag equals the pin; `npm ci` + `scripts/contracts-codegen.sh` regenerate-and-diff over `Generated/`, `schemas/`, `src/Bifrost.Ontology/Contracts/Generated`, `docs/diagnostics`; Contracts test suite; breaking-change diff against the newest **stable** version on nuget.org with the allowlist; fixture corpus ≥ 100 cases; pack; OIDC push with no duplicate skipping | **0.12.0** on `f7a7264`, 2026-09-09 |
 
 **Ordering.** Contracts first, then the product: the core package's nuspec depends on the pinned Contracts version, and the product workflow deliberately drops the Contracts nupkg so the four Contracts gates cannot be bypassed. **Consumer-first for Contracts.** The generated enum converters throw on an unknown member, so consumers restore the new Contracts version before any producer emits new `AGWF` tokens or new predicate discriminators. `CHANGELOG.md` at the root is hand-rolled per release; the package changelog is `src/Bifrost.Platform.Contracts/CHANGELOG.md`. Procedure, consumer table, and what was not verified: [2026-09-09 consumer-upgrade handoff](../handoffs/2026-09-09-3.0.0-rc.1-consumer-upgrade.md).

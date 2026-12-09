@@ -115,7 +115,7 @@ The invariants catalog is `docs/architecture/invariants/` (U-1..U-9, one file ea
 
 ## Releases
 
-Two tag trains, contracts first: `contracts-vX.Y.Z` publishes `LevelUp.Bifrost.Contracts` (must equal the pinned `<ContractsVersion>`); `vX.Y.Z` publishes the thirteen product packages (MinVer, `MinVerTagPrefix=v`, pre-release when the tag has a hyphen). Both publish through nuget.org Trusted Publishing behind the `nuget-publish` environment approval — see the Security section of `AGENTS.md`. `CHANGELOG.md` is hand-rolled; the consumer notice goes in `docs/handoffs/`.
+Two tag trains, contracts first: `contracts-vX.Y.Z` publishes `LevelUp.Bifrost.Contracts` (must equal the pinned `<ContractsVersion>`); `vX.Y.Z` publishes the product packages listed in `eng/release/roster.json` (MinVer, `MinVerTagPrefix=v`, pre-release when the tag has a hyphen). Both publish through nuget.org Trusted Publishing behind the `nuget-publish` environment approval — see the Security section of `AGENTS.md`. `CHANGELOG.md` is hand-rolled; the consumer notice goes in `docs/handoffs/`.
 
 ## Documentation Index
 

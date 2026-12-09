@@ -548,9 +548,9 @@ public class DeterministicChecksTests
         return api;
     }
 
-    private static IEnumerable<Hit> ReadBaseline(string relativePath) =>
-        File.Exists(RepoTree.Absolute(relativePath))
-            ? File.ReadAllLines(RepoTree.Absolute(relativePath)).Select((text, index) => new Hit(relativePath, index + 1, text.Trim()))
+    private static IEnumerable<Hit> ReadBaseline(string path) =>
+        File.Exists(path)
+            ? File.ReadAllLines(path).Select((text, index) => new Hit(RepoTree.Relative(path), index + 1, text.Trim()))
             : [];
 
     /// <summary>
