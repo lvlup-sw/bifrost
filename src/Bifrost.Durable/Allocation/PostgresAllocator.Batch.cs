@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Data;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -330,6 +331,7 @@ public sealed partial class PostgresAllocator
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [SuppressMessage("Usage", "CA2208:Instantiate argument exceptions correctly", Justification = "The parameter name is the public batch argument this private helper validates.")]
     private static void UnpackAndValidateCompletion(
         in AllocationCompletionItem item,
         out string tenant,
@@ -346,9 +348,7 @@ public sealed partial class PostgresAllocator
         ValidateOutcome(outcome);
         if (outcome.Kind is AllocationOutcomeKind.Cancelled or AllocationOutcomeKind.Superseded)
         {
-#pragma warning disable CA2208 // The parameter name is the public batch argument this private helper validates.
             throw new ArgumentException("Worker leases cannot record cancellation or supersession.", "completions");
-#pragma warning restore CA2208
         }
 
         tenant = item.Tenant;

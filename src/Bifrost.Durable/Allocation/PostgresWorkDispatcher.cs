@@ -80,7 +80,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     /// <param name="pool">Execution pool identifier.</param>
     /// <param name="limits">Configured pool limits and dispatch policy.</param>
     /// <param name="handler">Worker callback returning the terminal outcome for a leased allocation.</param>
-    /// <param name="options">Optional concurrency, prefetch, lease and batching settings.</param>
+    /// <param name="options">Optional concurrency, prefetch, lease and batching settings. The dispatcher copies them, so later changes to this instance have no effect.</param>
     public PostgresWorkDispatcher(
         NpgsqlDataSource dataSource,
         string pool,
@@ -90,7 +90,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(handler);
-        // Copy the options so a caller that mutates its instance later cannot change the run loop or skip validation.
         var resolved = (options ?? new PostgresWorkDispatcherOptions()) with { };
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(resolved.WorkerCount);
         ArgumentOutOfRangeException.ThrowIfNegative(resolved.PrefetchPerWorker);
