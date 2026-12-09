@@ -14,6 +14,7 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 public sealed record SupervisorLimits
 {
     private static readonly TimeSpan Tick = TimeSpan.FromMicroseconds(1);
+    private static readonly TimeSpan DefaultLauncherCallTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>Enroll runners that accept dispatcher-recorded progress in their strict launch payload.</summary>
     public bool IncludeHandlerProgress { get; init; }
@@ -64,6 +65,17 @@ public sealed record SupervisorLimits
     /// <summary>The deployment default for jobs that omit an execution timeout.</summary>
     public required TimeSpan ExecutionTimeout { get; init => field = AtLeastTick(value); }
 
+    /// <summary>The longest the supervisor waits for one launcher call before it treats the call as uncertain.</summary>
+    /// <remarks>
+    /// When unset, the supervisor uses 30 seconds or a third of <see cref="HeartbeatLease"/>, whichever is shorter. An explicit
+    /// value must be less than half the heartbeat lease, so a slow provider call can never let a claim's lease lapse. A timed-out
+    /// lookup reads as <see cref="IsolatedWorkerState.Unknown"/>, and a timed-out start or stop as uncertain. The value is a
+    /// per-host setting and is not part of the budget limits that hosts sharing a budget must agree on.
+    /// </remarks>
+    public TimeSpan? LauncherCallTimeout { get; init => field = value is { } timeout ? AtLeastTick(timeout) : null; }
+
+    internal TimeSpan EffectiveLauncherCallTimeout => LauncherCallTimeout ?? TimeSpan.FromTicks(Math.Min(DefaultLauncherCallTimeout.Ticks, HeartbeatLease.Ticks / 3));
+
     internal SupervisorLimits Validated()
     {
         if (LaunchSpend > SpendLimit)
@@ -71,8 +83,17 @@ public sealed record SupervisorLimits
             throw new ArgumentOutOfRangeException(nameof(LaunchSpend), LaunchSpend, "LaunchSpend cannot exceed SpendLimit.");
         }
 
+        if (LauncherCallTimeout is { } timeout && timeout >= HeartbeatLease / 2)
+        {
+            throw new ArgumentOutOfRangeException(nameof(LauncherCallTimeout), timeout,
+                $"LauncherCallTimeout ({timeout}) must be less than half of HeartbeatLease ({HeartbeatLease}).");
+        }
+
         return this;
     }
+
+    // The settings that hosts sharing one budget document must agree on.
+    internal SupervisorLimits Pinned => this with { IncludeHandlerProgress = false, LauncherCallTimeout = null };
 
     private static int Positive(int value, [System.Runtime.CompilerServices.CallerMemberName] string name = "")
     {

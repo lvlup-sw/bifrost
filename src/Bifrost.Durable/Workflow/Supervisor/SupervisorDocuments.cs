@@ -40,6 +40,9 @@ internal sealed record WorkflowSupervisorLaunch(
 
     public DateTimeOffset? DependencyWakeUntil { get; init; }
 
+    /// <summary>Consecutive unknown observations, which set the backoff before the next look.</summary>
+    public int UnknownCount { get; init; }
+
     internal DateTimeOffset? ExternalDeadline => WaitUntil < InheritedWaitUntil ? WaitUntil : InheritedWaitUntil ?? WaitUntil;
 }
 

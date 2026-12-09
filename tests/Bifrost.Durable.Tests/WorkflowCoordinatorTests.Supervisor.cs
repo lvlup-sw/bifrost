@@ -721,10 +721,18 @@ public sealed partial class WorkflowCoordinatorTests
 
         public ConcurrentQueue<(string Call, string? Reference)> ReceivedReferences { get; } = new();
 
-        public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, string? externalReference, CancellationToken cancellationToken)
+        // Runs before every lookup and start the supervisor makes, so a test can make the launcher throw or hang.
+        public Func<string, Guid, CancellationToken, Task>? Interpose { get; set; }
+
+        public async ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, string? externalReference, CancellationToken cancellationToken)
         {
             this.ReceivedReferences.Enqueue(("lookup", externalReference));
-            return this.LookupAsync(launchId, cancellationToken);
+            if (this.Interpose is { } interpose)
+            {
+                await interpose("lookup", launchId, cancellationToken);
+            }
+
+            return await this.LookupAsync(launchId, cancellationToken);
         }
 
         public ValueTask<IsolatedWorkerObservation> StopAsync(
@@ -737,6 +745,11 @@ public sealed partial class WorkflowCoordinatorTests
         public async ValueTask<IsolatedWorkerObservation> StartAsync(
             IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken)
         {
+            if (this.Interpose is { } interpose)
+            {
+                await interpose("start", request.LaunchId, cancellationToken);
+            }
+
             if (request.RecoveryEpoch != this.ExpectedRecoveryEpoch ||
                 !await this.VerifyAuthority(authority, request.LaunchId, cancellationToken))
             {
@@ -776,6 +789,8 @@ public sealed partial class WorkflowCoordinatorTests
         public Guid? LaunchFor(DispatchAddress address) => this.launches.Values
             .FirstOrDefault(value => value.Request.Address == address).Request?.LaunchId;
 
+        public Guid OnlyLaunch() => this.launches.Keys.Single();
+
         public int CountFor(DispatchAddress address) => this.launches.Values.Count(value => value.Request.Address == address);
 
         public DurableAttemptProgress? ProgressFor(Guid launchId) => this.launches[launchId].Request.DurableProgress;
@@ -788,6 +803,9 @@ public sealed partial class WorkflowCoordinatorTests
             this.Observe(launchId, new IsolatedWorkerObservation(IsolatedWorkerState.ExternalWait) { RecheckAt = recheckAt, WaitReason = "renderer busy", RecoveryEpoch = reportedEpoch });
 
         public void Fail(Guid launchId) => this.Observe(launchId, new(IsolatedWorkerState.Failed));
+
+        public void Unknown(Guid launchId, DateTimeOffset? recheckAt = null) =>
+            this.Observe(launchId, new IsolatedWorkerObservation(IsolatedWorkerState.Unknown) { RecheckAt = recheckAt });
 
         public void Succeed(Guid launchId, int result)
         {

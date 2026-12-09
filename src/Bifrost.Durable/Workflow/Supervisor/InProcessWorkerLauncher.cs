@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -9,6 +10,8 @@ using Marten;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Bifrost.Durable.Workflow.Supervisor;
 
@@ -31,8 +34,12 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 /// A launch that was still running when the process stopped reads as missing, and the supervisor starts it again under the
 /// same effect identity, so handlers must be idempotent on <see cref="Execution.JobAttemptContext.EffectId"/>.
 /// </para>
+/// <para>
+/// A handler that throws is logged once with its exception, and the launch's execution span records the exception with an
+/// error status, before the launch reads as failed.
+/// </para>
 /// </remarks>
-public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IDisposable
+public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IDisposable
 {
     private const string ObjectVersion = "in-process";
     private static readonly TimeSpan RetainedStop = TimeSpan.FromDays(1);
@@ -44,6 +51,7 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
     private readonly IServiceScopeFactory scopes;
     private readonly TimeProvider clock;
     private readonly IDocumentStore? outputs;
+    private readonly ILogger<InProcessWorkerLauncher> logger;
     private readonly ConcurrentDictionary<Guid, Launch> launches = new();
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> stopped = new();
     private readonly CancellationTokenSource disposal = new();
@@ -54,13 +62,15 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
     /// <param name="scopes">Creates the scopes used to verify launch authority.</param>
     /// <param name="outputs">The durable workflow document store, or null to keep outputs in memory only.</param>
     /// <param name="clock">The clock for execution deadlines, or the system clock.</param>
+    /// <param name="logger">Logs handler failures, or null to discard them.</param>
     public InProcessWorkerLauncher(DurableWorkerHandlers handlers, IServiceScopeFactory scopes, IDocumentStore? outputs = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null, ILogger<InProcessWorkerLauncher>? logger = null)
     {
         this.handlers = handlers ?? throw new ArgumentNullException(nameof(handlers));
         this.scopes = scopes ?? throw new ArgumentNullException(nameof(scopes));
         this.outputs = outputs;
         this.clock = clock ?? TimeProvider.System;
+        this.logger = logger ?? NullLogger<InProcessWorkerLauncher>.Instance;
     }
 
     /// <inheritdoc/>
@@ -122,7 +132,7 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
         }
 
         lifetime.CancelAfter(remaining);
-        launch.Run(this.handlers, this.RecordAsync);
+        launch.Run(this.handlers, this.RecordAsync, this.ReportFault, Activity.Current?.Context ?? default);
         return Observe(launch);
     }
 
@@ -256,6 +266,13 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
 
     private static IsolatedWorkerObservation Stopped() => new(IsolatedWorkerState.Stopped, ActualSpend: 0);
 
+    private void ReportFault(IsolatedWorkerRequest request, Exception error) =>
+        LogHandlerFailed(this.logger, request.Executable.Job.Name, request.LaunchId, request.EffectId, error.GetType().Name, error);
+
+    [LoggerMessage(EventId = 1210, Level = LogLevel.Error,
+        Message = "In-process handler for job {Job} failed in launch {LaunchId} (effect {EffectId}) with {ErrorType}.")]
+    private static partial void LogHandlerFailed(ILogger logger, string job, Guid launchId, Guid effectId, string errorType, Exception error);
+
     private static IsolatedWorkerObservation Observe(Launch launch)
     {
         if (launch.Completed is { } completed)
@@ -314,16 +331,27 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
 
         public CompletedOutput? Completed => Volatile.Read(ref this.completed);
 
-        public void Run(DurableWorkerHandlers handlers, Func<IsolatedWorkerRequest, JsonElement, Task> record)
+        public void Run(DurableWorkerHandlers handlers, Func<IsolatedWorkerRequest, JsonElement, Task> record,
+            Action<IsolatedWorkerRequest, Exception> fault, ActivityContext parent)
         {
             var token = this.Lifetime.Token;
-            this.Execution = Task.Run(async () =>
+            this.Execution = Task.Run(() => DurableTracing.TraceInProcessAsync(parent, this.Request, async () =>
             {
-                var output = (await handlers.InvokeAsync(this.Request, token)).Clone();
+                JsonElement output;
+                try
+                {
+                    output = (await handlers.InvokeAsync(this.Request, token)).Clone();
+                }
+                catch (Exception error) when (!token.IsCancellationRequested)
+                {
+                    fault(this.Request, error);
+                    throw;
+                }
+
                 await PersistAsync(() => record(this.Request, output), token);
                 Volatile.Write(ref this.completed, new(this.Request.LaunchId, this.Request.EffectId, this.Request.ActivationId,
                     this.Request.Executable.ArtifactDigest, output));
-            }, token);
+            }), token);
         }
     }
 }
@@ -353,7 +381,8 @@ public static class InProcessWorkerRegistration
         }
 
         services.AddSingleton(provider => new InProcessWorkerLauncher(provider.GetRequiredService<DurableWorkerHandlers>(),
-            provider.GetRequiredService<IServiceScopeFactory>(), provider.GetService<IDocumentStore>(), provider.GetService<TimeProvider>()));
+            provider.GetRequiredService<IServiceScopeFactory>(), provider.GetService<IDocumentStore>(), provider.GetService<TimeProvider>(),
+            provider.GetService<ILogger<InProcessWorkerLauncher>>()));
         services.AddSingleton<IIsolatedWorkerLauncher>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
         services.TryAddSingleton<IWorkerArtifactVerifier>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
         services.AddSingleton<InProcessWorkerHosting>();

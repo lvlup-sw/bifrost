@@ -499,6 +499,55 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             return recorded;
         }, cancellationToken);
 
+    internal static readonly TimeSpan FirstUnknownRecheck = TimeSpan.FromSeconds(1);
+    internal static readonly TimeSpan MaxUnknownRecheck = TimeSpan.FromSeconds(60);
+
+    internal static TimeSpan UnknownBackoff(int previous) =>
+        TimeSpan.FromTicks(Math.Min(MaxUnknownRecheck.Ticks, FirstUnknownRecheck.Ticks << Math.Min(previous, 6)));
+
+    /// <summary>
+    /// Releases the claim until the next look at a launch whose provider state is unknown: at the launcher's requested time, or
+    /// after a backoff that doubles from one second to a minute for consecutive unknown observations. The look never passes the
+    /// launch's execution or external deadline, where the normal deadline handling takes over.
+    /// </summary>
+    internal Task<bool> RecheckUnknownAsync(SupervisedClaim claim, Guid launchId, DateTimeOffset? requested, CancellationToken cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        {
+            var now = await RenewAsync(context, claim, null, cancellationToken);
+            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
+            if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed)
+            {
+                return false;
+            }
+
+            var at = requested ?? now!.Value + UnknownBackoff(launch.UnknownCount);
+            if (at > launch.Request.ExecutionDeadline) at = launch.Request.ExecutionDeadline;
+            if (launch.ExternalDeadline is { } external && at > external) at = external;
+            if (at <= now || !await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction, claim.Address.Tenant,
+                claim.WorkId, claim.LeaseId, at, cancellationToken))
+            {
+                return false;
+            }
+
+            context.Documents.Store(launch with { UnknownCount = launch.UnknownCount + 1 });
+            await context.ObserveWriteAsync("supervisor-unknown-recheck", cancellationToken);
+            return true;
+        }, cancellationToken);
+
+    /// <summary>Restarts the unknown-state backoff once the provider answers again.</summary>
+    internal Task ClearUnknownAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
+        {
+            var now = await RenewAsync(context, claim, null, cancellationToken);
+            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
+            if (launch is { UnknownCount: > 0 } && launch.WorkId == claim.WorkId)
+            {
+                context.Documents.Store(launch with { UnknownCount = 0 });
+            }
+
+            return true;
+        }, cancellationToken);
+
     internal sealed record CompletedYield(long Spend, WorkerResultArtifact Artifact, RecoveryArtifactRegistration? Registration);
 
     internal Task<bool> WaitAsync(SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation, CancellationToken cancellationToken,
@@ -808,7 +857,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         mutex.Parameters.AddWithValue(limits.Budget);
         await mutex.ExecuteNonQueryAsync(cancellationToken);
         var budget = await context.Documents.LoadAsync<WorkflowSupervisorBudget>(limits.Budget, cancellationToken);
-        if (budget is not null && budget.Limits with { IncludeHandlerProgress = limits.IncludeHandlerProgress } != limits)
+        if (budget is not null && budget.Limits.Pinned != limits.Pinned)
         {
             throw new InvalidOperationException("The shared supervisor budget already has different pinned limits.");
         }

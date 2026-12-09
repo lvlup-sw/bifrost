@@ -29,6 +29,7 @@ public sealed class AttemptSupervisor
     private readonly WorkflowActivationCatalog? activations;
     private readonly DurableInferenceCompletion? inference;
     private readonly IsolatedInferenceArtifactReader? inferenceArtifact;
+    private readonly TimeSpan launcherTimeout;
 
     /// <summary>Composes a trusted supervisor with verified launch and result adapters.</summary>
     public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, IDocumentStore documents,
@@ -49,6 +50,7 @@ public sealed class AttemptSupervisor
         ArgumentNullException.ThrowIfNull(allocator);
         ArgumentNullException.ThrowIfNull(limits);
         limits.Validated();
+        this.launcherTimeout = limits.EffectiveLauncherCallTimeout;
         if (limits.TenantProviderPermits is { } tenantPermits)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(tenantPermits, 1);
@@ -155,13 +157,12 @@ public sealed class AttemptSupervisor
                     continue;
                 }
 
-                var runner = this.LauncherFor(launch);
-                var stopped = await this.CallRunnerAsync(launch, ct => DurableTracing.TraceRunnerAsync(DurableTracing.Stop, launch,
-                        () => this.recovery is { } session
-                            ? runner.StopRetiredAsync(launch.Id, launch.ExternalReference, SupervisorStore.Scope(launch.Request.Address),
-                                session.Epoch, ct)
-                            : runner.StopRetiredAsync(launch.Id, launch.ExternalReference, ct), retired: true),
-                    observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken);
+                var stopped = await this.CallLauncherAsync(launch, LauncherCall.Stop, DurableTracing.Stop,
+                    (guarded, ct) => this.recovery is { } session
+                        ? guarded.StopRetiredAsync(launch.Id, launch.ExternalReference, SupervisorStore.Scope(launch.Request.Address),
+                            session.Epoch, ct)
+                        : guarded.StopRetiredAsync(launch.Id, launch.ExternalReference, ct),
+                    observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken, retired: true);
                 if (stopped is { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } &&
                     await this.store.SettleRetiredAsync(launch, spend, cancellationToken) &&
                     ++settled == limit)
@@ -234,27 +235,28 @@ public sealed class AttemptSupervisor
 
         if (launch.Request.RecoveryEpoch != this.recovery?.Epoch || now >= launch.Request.ExecutionDeadline)
         {
-            return await this.StopAsync(claim, launch, cancellationToken);
+            return await this.StopLaunchAsync(claim, launch, cancellationToken);
         }
 
-        var runner = this.LauncherFor(launch);
-        var seen = await DurableTracing.TraceRunnerAsync(DurableTracing.Recheck, launch,
-            () => runner.LookupAsync(launch.Id, launch.ExternalReference, cancellationToken));
+        var seen = await this.CallLauncherAsync(launch, LauncherCall.Lookup, DurableTracing.Recheck,
+            (guarded, ct) => guarded.LookupAsync(launch.Id, launch.ExternalReference, ct), null, cancellationToken);
         if (this.recovery is { } current && seen.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown) &&
             seen.RecoveryEpoch != current.Epoch)
         {
             return new(SupervisorDisposition.Waiting, launch.Id);
         }
 
+        bool started = false;
         if (seen.State == IsolatedWorkerState.Missing && launch.Phase == SupervisorLaunchPhase.Reserved)
         {
+            started = true;
             if (!await this.VerifyLaunchAuthorityAsync(claim, launch.Id, cancellationToken))
             {
                 return new(SupervisorDisposition.Waiting, launch.Id);
             }
 
-            seen = await this.CallRunnerAsync(launch, ct => DurableTracing.TraceRunnerAsync(DurableTracing.Launch, launch,
-                    () => runner.StartAsync(launch.Request, claim, ct)),
+            seen = await this.CallLauncherAsync(launch, LauncherCall.Start, DurableTracing.Launch,
+                (guarded, ct) => guarded.StartAsync(launch.Request, claim, ct),
                 observed => observed.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown),
                 cancellationToken);
         }
@@ -265,14 +267,20 @@ public sealed class AttemptSupervisor
         }
 
         launch = kept;
+        if (launch.UnknownCount > 0 && seen.State != IsolatedWorkerState.Unknown)
+        {
+            await this.store.ClearUnknownAsync(claim, launch.Id, cancellationToken);
+            launch = launch with { UnknownCount = 0 };
+        }
+
         switch (seen.State)
         {
             case IsolatedWorkerState.Running when launch.Phase == SupervisorLaunchPhase.ExternalWait:
-                return await this.StopAsync(claim, launch, cancellationToken);
+                return await this.StopLaunchAsync(claim, launch, cancellationToken);
             case IsolatedWorkerState.ExternalWait:
                 if (!await this.store.WaitAsync(claim, launch.Id, seen, cancellationToken))
                 {
-                    return await this.StopAsync(claim, launch, cancellationToken);
+                    return await this.StopLaunchAsync(claim, launch, cancellationToken);
                 }
 
                 if (seen.RecheckAt.HasValue)
@@ -284,9 +292,16 @@ public sealed class AttemptSupervisor
             case IsolatedWorkerState.Succeeded:
                 return await this.CompleteAsync(claim, launch, seen, cancellationToken);
             case IsolatedWorkerState.Failed:
-                return await this.StopAsync(claim, launch, cancellationToken);
+                return await this.StopLaunchAsync(claim, launch, cancellationToken);
             case IsolatedWorkerState.Stopped:
                 return await this.RecordStoppedAsync(claim, launch, seen, cancellationToken);
+            // An unknown start keeps the claim: the next advance looks the launch up, and only an unknown lookup backs off.
+            case IsolatedWorkerState.Unknown when started:
+                return new(SupervisorDisposition.Waiting, launch.Id);
+            case IsolatedWorkerState.Unknown:
+                return await this.store.RecheckUnknownAsync(claim, launch.Id, seen.RecheckAt, cancellationToken)
+                    ? new(SupervisorDisposition.ScheduledRecheck, launch.Id)
+                    : new(SupervisorDisposition.Waiting, launch.Id);
         }
 
         return new(SupervisorDisposition.Waiting, launch.Id);
@@ -378,7 +393,7 @@ public sealed class AttemptSupervisor
     {
         try
         {
-            var result = await this.StopAsync(claim, launch, cancellationToken);
+            var result = await this.StopLaunchAsync(claim, launch, cancellationToken);
             if (result.Disposition != SupervisorDisposition.Waiting)
             {
                 return result;
@@ -395,7 +410,7 @@ public sealed class AttemptSupervisor
             ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost, launch.Id);
     }
 
-    private Task<SupervisorResult> StopAsync(
+    private Task<SupervisorResult> StopLaunchAsync(
         SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken) =>
         DurableTracing.TraceSupervisionAsync(DurableTracing.Stop, claim, launch, () => this.StopCoreAsync(claim, launch, cancellationToken));
 
@@ -407,10 +422,10 @@ public sealed class AttemptSupervisor
             return new(SupervisorDisposition.LeaseLost, launch.Id);
         }
 
-        var runner = this.LauncherFor(launch);
-        var seen = await this.CallRunnerAsync(launch, ct => this.recovery is { } session
-                ? runner.StopAsync(launch.Id, launch.ExternalReference, claim, session.Epoch, ct)
-                : runner.StopAsync(launch.Id, launch.ExternalReference, claim, ct),
+        // The enclosing supervision span already traces this stop, so the call adds no runner span.
+        var seen = await this.CallLauncherAsync(launch, LauncherCall.Stop, null, (guarded, ct) => this.recovery is { } session
+                ? guarded.StopAsync(launch.Id, launch.ExternalReference, claim, session.Epoch, ct)
+                : guarded.StopAsync(launch.Id, launch.ExternalReference, claim, ct),
             observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken);
         return seen.State == IsolatedWorkerState.Stopped
             ? await this.RecordStoppedAsync(claim, launch, seen, cancellationToken)
@@ -519,6 +534,75 @@ public sealed class AttemptSupervisor
         launch.RequiresInferenceEvidence || launch.InferenceCandidate is not null ||
         (this.activations?.Find(launch.Request.ActivationId) is { } activation &&
          InferenceCompletion.RequiresEvidence(activation.Manifest.EffectiveSettings, launch.Request.Executable.Job));
+
+    private enum LauncherCall
+    {
+        Lookup,
+        Start,
+        Stop,
+    }
+
+    // Every launcher call goes through this method; an architecture test refuses any other call site. The call is traced, bounded
+    // by the launcher timeout and, when it changes provider state, fenced by the recovery permit. A launcher fault or timeout never
+    // escapes: a lookup reads as Unknown, and a start or stop as uncertain, which keeps the claim and its reservations.
+    private async ValueTask<IsolatedWorkerObservation> CallLauncherAsync(WorkflowSupervisorLaunch launch, LauncherCall call, string? trace,
+        Func<IIsolatedWorkerLauncher, CancellationToken, ValueTask<IsolatedWorkerObservation>> invoke,
+        Func<IsolatedWorkerObservation, bool>? acknowledged, CancellationToken cancellationToken, bool retired = false)
+    {
+        var target = this.LauncherFor(launch);
+        return call == LauncherCall.Lookup
+            ? await this.BoundAsync(launch, call, trace, target, invoke, cancellationToken, retired)
+            : await this.CallRunnerAsync(launch, ct => this.BoundAsync(launch, call, trace, target, invoke, ct, retired),
+                acknowledged ?? throw new ArgumentNullException(nameof(acknowledged)), cancellationToken);
+    }
+
+    private async ValueTask<IsolatedWorkerObservation> BoundAsync(WorkflowSupervisorLaunch launch, LauncherCall call, string? trace,
+        IIsolatedWorkerLauncher target, Func<IIsolatedWorkerLauncher, CancellationToken, ValueTask<IsolatedWorkerObservation>> invoke,
+        CancellationToken cancellationToken, bool retired)
+    {
+        // The wait, not the launcher, enforces the bound: a launcher that ignores its token is abandoned at the timeout, and its
+        // token source lives until the abandoned call ends so a late registration cannot observe a disposed source.
+        var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        bounded.CancelAfter(this.launcherTimeout);
+        Task<IsolatedWorkerObservation>? running = null;
+        try
+        {
+            running = trace is null
+                ? invoke(target, bounded.Token).AsTask()
+                : DurableTracing.TraceRunnerAsync(trace, launch, () => invoke(target, bounded.Token), retired).AsTask();
+            return await running.WaitAsync(bounded.Token);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error) when (error is not (WorkerLaunchUncertainException or RecoveryGateException))
+        {
+            if (call == LauncherCall.Lookup)
+            {
+                return new(IsolatedWorkerState.Unknown);
+            }
+
+            throw new WorkerLaunchUncertainException(bounded.IsCancellationRequested
+                ? $"The launcher {call} call did not finish within {this.launcherTimeout}."
+                : $"The launcher {call} call failed with {error.GetType().Name}.", error);
+        }
+        finally
+        {
+            if (running is null || running.IsCompleted)
+            {
+                bounded.Dispose();
+            }
+            else
+            {
+                _ = running.ContinueWith(static (abandoned, state) =>
+                {
+                    _ = abandoned.Exception;
+                    ((CancellationTokenSource)state!).Dispose();
+                }, bounded, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+        }
+    }
 
     private async ValueTask<IsolatedWorkerObservation> CallRunnerAsync(WorkflowSupervisorLaunch launch,
         Func<CancellationToken, ValueTask<IsolatedWorkerObservation>> mutate, Func<IsolatedWorkerObservation, bool> acknowledged,

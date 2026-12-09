@@ -19,12 +19,16 @@ Bifrost.Durable.Workflow.DurableWorkflowSchemas.Messages.init -> void
 Bifrost.Durable.Workflow.DurableWorkflowSchemas.Queues.get -> string!
 Bifrost.Durable.Workflow.DurableWorkflowSchemas.Queues.init -> void
 Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder.Services.get -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+*REMOVED*Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.InProcessWorkerLauncher(Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlers! handlers, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory! scopes, Marten.IDocumentStore? outputs = null, System.TimeProvider? clock = null) -> void
+Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher.InProcessWorkerLauncher(Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlers! handlers, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory! scopes, Marten.IDocumentStore? outputs = null, System.TimeProvider? clock = null, Microsoft.Extensions.Logging.ILogger<Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher!>? logger = null) -> void
 Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.Budget.init -> void
 Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.CpuSlots.init -> void
 Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.ExecutionTimeout.init -> void
 Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.ExternalWait.init -> void
 Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.HeartbeatLease.init -> void
 Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.LaunchSpend.init -> void
+Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.LauncherCallTimeout.get -> System.TimeSpan?
+Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.LauncherCallTimeout.init -> void
 Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.ProviderPermits.init -> void
 Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.SpendLimit.init -> void
 *REMOVED*Bifrost.Durable.Workflow.Supervisor.SupervisorLimits.SupervisorLimits(string! budget, int cpuSlots, int providerPermits, long spendLimit, long launchSpend, int waitSlots, System.TimeSpan externalWait, System.TimeSpan heartbeatLease, System.TimeSpan executionTimeout) -> void
