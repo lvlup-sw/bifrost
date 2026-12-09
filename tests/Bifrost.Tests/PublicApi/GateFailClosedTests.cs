@@ -82,6 +82,16 @@ public sealed class GateFailClosedTests
     private static string PlacementScriptPath { get; } = Path.Combine(
         FixturePaths.RepoRoot, "scripts", "check-unshipped-against-tag.sh");
 
+    private static string RolledScriptPath { get; } = Path.Combine(
+        FixturePaths.RepoRoot, "scripts", "check-public-api-rolled.sh");
+
+    private static string ShipScriptPath { get; } = Path.Combine(
+        FixturePaths.RepoRoot, "scripts", "ship-public-api.py");
+
+    /// <summary>A member added after the fixture tag; it belongs in Unshipped until a release rolls it.</summary>
+    private const string FixtureNewLine =
+        "Bifrost.Builders.IBranchBuilder<TState>.Otherwise() -> void";
+
     private const string BifrostProject = "src/Bifrost/Bifrost.csproj";
 
     private const string OntologyProject = "src/Bifrost.Ontology/Bifrost.Ontology.csproj";
@@ -357,6 +367,116 @@ public sealed class GateFailClosedTests
         await Assert.That(output).Contains("baseline files missing for net11.0");
     }
 
+    /// <summary>
+    /// The release check refuses a commit that still lists a member in Unshipped. A tag on such a
+    /// commit makes the placement gate fail on every later PR (v4.1.0-rc.5, rc.6 and rc.7, repaired by #500),
+    /// so <c>eng/release/pack.sh</c> runs this check before it packs a product tag.
+    /// </summary>
+    [Test]
+    public async Task RolledGate_FailsClosed_WhenAnUnshippedEntryRemains()
+    {
+        using var fixture = await GitFixture.CreateAsync(tagged: true);
+
+        await fixture.WriteUnshippedForTfmAsync("net11.0", FixtureBaselineHeader, FixtureNewLine);
+
+        var (exitCode, output) = await RunScriptAsync(fixture.Root, RolledScriptPath);
+
+        await Assert.That(exitCode).IsEqualTo(1);
+        await Assert.That(output).Contains("src/Bifrost/PublicAPI/net11.0/PublicAPI.Unshipped.txt::1 unshipped entry");
+        await Assert.That(output).DoesNotContain("src/Bifrost/PublicAPI/net10.0/PublicAPI.Unshipped.txt::");
+        await Assert.That(output).Contains("python3 scripts/ship-public-api.py --all");
+    }
+
+    /// <summary>
+    /// <c>ship-public-api.py --all</c> is the step <c>eng/release/release.sh</c> runs in the release PR.
+    /// It moves additions to Shipped, applies <c>*REMOVED*</c> lines, and leaves a commit the release check accepts.
+    /// </summary>
+    [Test]
+    public async Task RolledGate_Passes_AfterShipPublicApiAllRollsTheBaselines()
+    {
+        using var fixture = await GitFixture.CreateAsync(tagged: true);
+
+        await fixture.WriteUnshippedAsync(FixtureBaselineHeader, FixtureNewLine, "*REMOVED*" + FixtureTagShippedLine);
+
+        var (shipExit, shipOutput) = await RunProcessAsync("python3", fixture.Root, ShipScriptPath, "--all");
+        var (exitCode, output) = await RunScriptAsync(fixture.Root, RolledScriptPath);
+        var shipped = await File.ReadAllTextAsync(
+            Path.Combine(fixture.Root, "src", "Bifrost", "PublicAPI", "net10.0", "PublicAPI.Shipped.txt"));
+        var unshipped = await File.ReadAllTextAsync(
+            Path.Combine(fixture.Root, "src", "Bifrost", "PublicAPI", "net10.0", "PublicAPI.Unshipped.txt"));
+
+        await Assert.That(shipExit).IsEqualTo(0).Because(shipOutput);
+        await Assert.That(exitCode).IsEqualTo(0).Because(output);
+        await Assert.That(shipped).IsEqualTo(FixtureBaselineHeader + "\n" + FixtureNewLine + "\n");
+        await Assert.That(unshipped).IsEqualTo(FixtureBaselineHeader + "\n");
+    }
+
+    /// <summary>
+    /// A PR that declares a new product tag in <c>eng/release/candidate.json</c> must roll every baseline
+    /// in the same change. This is the shape of #497, which declared v4.1.0-rc.7 with 484 unshipped lines.
+    /// </summary>
+    [Test]
+    public async Task RolledGate_DeclaredSince_FailsClosed_WhenANewProductTagIsDeclaredWithoutRolling()
+    {
+        using var fixture = await GitFixture.CreateAsync(tagged: true);
+        await fixture.WriteCandidateAsync("v1.0.0");
+        await fixture.CommitAllAsync("candidate v1.0.0");
+
+        await fixture.WriteUnshippedAsync(FixtureBaselineHeader, FixtureNewLine);
+        await fixture.CommitAllAsync("add a member");
+        await fixture.WriteCandidateAsync("v1.1.0");
+        await fixture.CommitAllAsync("release: Declare v1.1.0");
+
+        var (exitCode, output) = await RunScriptAsync(fixture.Root, RolledScriptPath, "--declared-since", "HEAD~1");
+
+        await Assert.That(exitCode).IsEqualTo(1);
+        await Assert.That(output).Contains("unshipped entry in the release PR for v1.1.0");
+    }
+
+    /// <summary>
+    /// Ordinary PRs add members to Unshipped between releases. The PR check applies only when the change
+    /// declares a new product tag, so a PR that leaves the candidate alone, or declares a contracts tag, passes.
+    /// </summary>
+    /// <param name="declared">The tag the PR leaves in <c>eng/release/candidate.json</c>.</param>
+    [Test]
+    [Arguments("v1.0.0")]
+    [Arguments("bifrost-contracts-v0.24.0")]
+    public async Task RolledGate_DeclaredSince_Passes_WhenNoNewProductTagIsDeclared(string declared)
+    {
+        using var fixture = await GitFixture.CreateAsync(tagged: true);
+        await fixture.WriteCandidateAsync("v1.0.0");
+        await fixture.CommitAllAsync("candidate v1.0.0");
+
+        await fixture.WriteUnshippedAsync(FixtureBaselineHeader, FixtureNewLine);
+        await fixture.WriteCandidateAsync(declared);
+        await fixture.CommitAllAsync("add a member");
+
+        var (exitCode, output) = await RunScriptAsync(fixture.Root, RolledScriptPath, "--declared-since", "HEAD~1");
+
+        await Assert.That(exitCode).IsEqualTo(0).Because(output);
+        await Assert.That(output).Contains("declares no new product tag");
+    }
+
+    /// <summary>The release PR that rolls its baselines in the same change passes the PR check.</summary>
+    [Test]
+    public async Task RolledGate_DeclaredSince_Passes_WhenTheReleasePrRollsEveryBaseline()
+    {
+        using var fixture = await GitFixture.CreateAsync(tagged: true);
+        await fixture.WriteCandidateAsync("v1.0.0");
+        await fixture.WriteUnshippedAsync(FixtureBaselineHeader, FixtureNewLine);
+        await fixture.CommitAllAsync("candidate v1.0.0 and a new member");
+
+        await fixture.WriteCandidateAsync("v1.1.0");
+        var (shipExit, shipOutput) = await RunProcessAsync("python3", fixture.Root, ShipScriptPath, "--all");
+        await fixture.CommitAllAsync("release: Declare v1.1.0");
+
+        var (exitCode, output) = await RunScriptAsync(fixture.Root, RolledScriptPath, "--declared-since", "HEAD~1");
+
+        await Assert.That(shipExit).IsEqualTo(0).Because(shipOutput);
+        await Assert.That(exitCode).IsEqualTo(0).Because(output);
+        await Assert.That(output).Contains("the release PR for v1.1.0 lists its whole surface as shipped");
+    }
+
     private static async Task<(int ExitCode, string Output)> RunGateAsync(params string[] projects)
     {
         var probeOut = Directory.CreateTempSubdirectory("bifrost-builder-api-gate-").FullName;
@@ -383,6 +503,15 @@ public sealed class GateFailClosedTests
         return RunScriptWithEnvAsync(workingDirectory, scriptPath, null, arguments);
     }
 
+    private static Task<(int ExitCode, string Output)> RunProcessAsync(
+        string interpreter,
+        string workingDirectory,
+        string scriptPath,
+        params string[] arguments)
+    {
+        return RunScriptWithEnvAsync(workingDirectory, scriptPath, null, arguments, interpreter);
+    }
+
     // Bound the wait so a wedged gate (e.g. a hung `dotnet build`) fails the
     // test deterministically instead of hanging CI. 5 min comfortably covers
     // a cold restore+build while still being a hard ceiling.
@@ -390,9 +519,10 @@ public sealed class GateFailClosedTests
         string workingDirectory,
         string scriptPath,
         IReadOnlyDictionary<string, string>? environment,
-        params string[] arguments)
+        string[] arguments,
+        string interpreter = "bash")
     {
-        var psi = new ProcessStartInfo("bash")
+        var psi = new ProcessStartInfo(interpreter)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -516,6 +646,22 @@ public sealed class GateFailClosedTests
             {
                 await WriteUnshippedForTfmAsync(tfm, lines);
             }
+        }
+
+        /// <summary>Writes <c>eng/release/candidate.json</c> as <c>eng/release/release.sh</c> does.</summary>
+        public Task WriteCandidateAsync(string tag)
+        {
+            Directory.CreateDirectory(Path.Combine(Root, "eng", "release"));
+            return File.WriteAllTextAsync(
+                Path.Combine(Root, "eng", "release", "candidate.json"),
+                "{\n  \"tag\": \"" + tag + "\"\n}\n");
+        }
+
+        /// <summary>Commits every working-tree change.</summary>
+        public async Task CommitAllAsync(string message)
+        {
+            await RunGitAsync(Root, "add", "--all");
+            await RunGitAsync(Root, "commit", "--quiet", "--no-verify", "--allow-empty", "-m", message);
         }
 
         /// <summary>Rewrites the working-tree unshipped baseline for a specific TFM.</summary>

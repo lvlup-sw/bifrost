@@ -33,6 +33,8 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 case "$profile" in
   product)
+    # The tag must list its whole public API as shipped, or every later PR fails the placement gate.
+    bash scripts/check-public-api-rolled.sh
     dotnet restore bifrost.slnx
     dotnet pack bifrost.slnx -c Release --no-restore -p:MinVerVersionOverride="$version" -o "$scratch"
     ;;

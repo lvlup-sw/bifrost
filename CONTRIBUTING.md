@@ -84,14 +84,19 @@ tag and `PublicAPI.Unshipped.txt` lists the members added or removed since;
 Unshipped entry already shipped in the tag; it does not check Shipped entries, so
 never add a new member to `PublicAPI.Shipped.txt` by hand.
 
-Every baseline rolls forward before each `v*` tag, in the change that prepares the
-release. Once that change merges, the next PR's tag check passes again. For every package and target framework:
+Every baseline rolls forward in the PR that declares a `v*` tag, so the tagged commit
+lists its whole public API in `PublicAPI.Shipped.txt`. `eng/release/release.sh` does this
+with `python3 scripts/ship-public-api.py --all`, which, for every package and target framework:
 
-1. Append the Unshipped additions to `PublicAPI.Shipped.txt`.
-2. Delete the Shipped lines that Unshipped marks `*REMOVED*`.
-3. Reset `PublicAPI.Unshipped.txt` to the single line `#nullable enable`.
+1. Appends the Unshipped additions to `PublicAPI.Shipped.txt`.
+2. Deletes the Shipped lines that Unshipped marks `*REMOVED*`.
+3. Resets `PublicAPI.Unshipped.txt` to the single line `#nullable enable`.
 
-Tag the commit that contains the rolled baselines.
+`scripts/check-public-api-rolled.sh` holds the rule in two places. The Builder API
+stability step fails a PR that changes the product tag in `eng/release/candidate.json`
+while an Unshipped entry remains, and `eng/release/pack.sh` refuses to pack a product tag
+on such a commit. A tag on an unrolled commit would make the tag check fail on every
+later PR.
 
 New public API follows the conventions in the
 [API audit design](docs/designs/2026-12-08-idiomatic-api-audit.md). The build

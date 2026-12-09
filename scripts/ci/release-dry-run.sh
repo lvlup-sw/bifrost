@@ -43,9 +43,14 @@ done
 export DOTNET_ROOT=$sdk PATH="$sdk:$PATH"
 dotnet --list-sdks
 
-git tag "$tag" HEAD
+# A release tags the commit of its release PR, which rolls every PublicAPI baseline
+# (eng/release/release.sh). Build that commit on top of HEAD, as release.sh would, and tag it.
+git worktree add --detach "$work/src" HEAD
+(cd "$work/src" && python3 scripts/ship-public-api.py --all)
+git -C "$work/src" -c user.name='release dry run' -c user.email='release-dry-run@bifrost.invalid' \
+  commit --quiet --no-verify --allow-empty -m "release: Roll PublicAPI baselines for $tag" -- src
+git tag "$tag" "$(git -C "$work/src" rev-parse HEAD)"
 created=true
-git worktree add --detach "$work/src" "$tag"
 bash "$work/src/eng/release/pack.sh" product "$tag" "$work/archives"
 echo "--- Release archives for $tag"
 ls -1 "$work/archives"

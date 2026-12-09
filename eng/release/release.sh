@@ -9,6 +9,8 @@
 #   1. plan      Check the tag against eng/release/contract.json and the registries. Find the
 #                package ids that are new to nuget.org and npm.
 #   2. declare   Open a PR that sets eng/release/candidate.json to the tag and the new ids.
+#                For a product tag the same commit rolls every PublicAPI baseline, so the
+#                tag lists its whole public API as shipped (scripts/check-public-api-rolled.sh).
 #   3. merge     Post /bk and /approve, wait for buildkite/bifrost-pr and the approval on the
 #                PR head, then squash-merge. The merge is the release authority.
 #   4. tag       Wait for bifrost-release to prove and pack main and create the tag.
@@ -161,13 +163,20 @@ step_declare() {
   work=$(mktemp -d)
   git -C "$root" worktree add -q --detach "$work" origin/main
   echo "$candidate" >"$work/eng/release/candidate.json"
-  git -C "$work" commit -q -m "release: Declare $tag" -- eng/release/candidate.json
+  local paths=(eng/release/candidate.json) rolled=""
+  if [[ "$profile" == product ]]; then
+    (cd "$work" && python3 scripts/ship-public-api.py --all) >&2
+    paths+=(src)
+    # shellcheck disable=SC2016 # The backticks are Markdown code spans, not command substitutions.
+    rolled=' It rolls every `PublicAPI.Unshipped.txt` into `PublicAPI.Shipped.txt`, so the tag lists its whole public API as shipped.'
+  fi
+  git -C "$work" commit -q -m "release: Declare $tag" -- "${paths[@]}"
   git -C "$work" push -q origin "HEAD:refs/heads/$branch"
   git -C "$root" worktree remove --force "$work"
   local body
   # shellcheck disable=SC2016 # The backticks are Markdown code spans, not command substitutions.
-  body=$(printf '## Background\n\nThis PR declares %s. After it merges, `%s` proves and packs main, creates the tag only if both pass, and publishes from the tag build.\n\n## Design Decisions\n\nNone.\n\n## Changes\n\n- `eng/release/candidate.json` names %s and the new package ids: %s.\n\n## Verification Performed\n\n- `eng/release/release.sh %s --plan` checked the profile and asked the registries for each roster id.\n\n## Post-Merge Operations\n\n- Approve the `bifrost-unified-publish` deployment when the publish workflow asks.\n' \
-    "$tag" "$pipeline" "$tag" "${new_ids[*]:-none}" "$tag")
+  body=$(printf '## Background\n\nThis PR declares %s. After it merges, `%s` proves and packs main, creates the tag only if both pass, and publishes from the tag build.\n\n## Design Decisions\n\nNone.\n\n## Changes\n\n- `eng/release/candidate.json` names %s and the new package ids: %s.%s\n\n## Verification Performed\n\n- `eng/release/release.sh %s --plan` checked the profile and asked the registries for each roster id.\n\n## Post-Merge Operations\n\n- Approve the `bifrost-unified-publish` deployment when the publish workflow asks.\n' \
+    "$tag" "$pipeline" "$tag" "${new_ids[*]:-none}" "$rolled" "$tag")
   pr=$(gh api "repos/$repo/pulls" -f title="release: Declare $tag" -f head="$branch" -f base=main -f body="$body" --jq .number)
   say "Opened https://github.com/$repo/pull/$pr"
 }

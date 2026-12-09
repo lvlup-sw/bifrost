@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Gate the published builder API surface and the Unshipped baseline placement,
-# which diffs against the last v* tag.
+# which diffs against the last v* tag. A PR that declares a new product tag must
+# also roll every baseline, so the tag it creates lists its whole API as shipped.
 source "$(dirname "$0")/lib.sh"
 
 full_history
+bash scripts/check-public-api-rolled.sh --declared-since "$(base_sha)"
 bash scripts/check-builder-api-stability.sh src/Bifrost/Bifrost.csproj \
   src/Bifrost.Ontology/Bifrost.Ontology.csproj \
   src/Bifrost.Durable/Bifrost.Durable.csproj \
