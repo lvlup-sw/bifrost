@@ -12,7 +12,7 @@ namespace Bifrost.Generators.ServiceModel;
 namespace Bifrost.Services;
 #endif
 
-/// <summary>Schedules typed work with a stable generation and explicit missed-fire disposition.</summary>
+/// <summary>Schedules a typed job or workflow with a stable generation and explicit missed-fire disposition.</summary>
 public sealed record ScheduleDefinition(
     string Key,
     long Generation,
@@ -21,7 +21,23 @@ public sealed record ScheduleDefinition(
     string TimeZone,
     MissedOccurrencePolicy Missed,
     int? ReplayLimit,
-    BindingReference? Input);
+    BindingReference? Input)
+{
+    /// <summary>Gets what each occurrence reaches. For <see cref="ScheduleTargetKind.Workflow"/>, <see cref="Job"/> names the workflow.</summary>
+    /// <remarks>Omitted from the graph when it is a job, so job schedules keep their graph digest.</remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ScheduleTargetKind Target { get; init; }
+}
+
+/// <summary>Distinguishes what a schedule occurrence reaches.</summary>
+public enum ScheduleTargetKind
+{
+    /// <summary>The occurrence dispatches one job request.</summary>
+    Job,
+
+    /// <summary>The occurrence starts one workflow run.</summary>
+    Workflow,
+}
 
 /// <summary>A portable cadence interpreted by the shared occurrence calculator.</summary>
 public sealed record CadenceDefinition(CadenceKind Kind, string? Cron = null, TimeSpan? Interval = null, DateTimeOffset? At = null)

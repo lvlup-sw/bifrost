@@ -152,18 +152,26 @@ public sealed partial class PostgresWorkflowScheduleJournal
 
     /// <inheritdoc />
     public async ValueTask<WorkflowOccurrenceHistoryPage> ReadHistoryAsync(ScheduleScope scope, WorkflowOccurrenceStatus? status = null,
-        WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, CancellationToken cancellationToken = default)
+        WorkflowOccurrenceHistoryCursor? after = null, int limit = 100,
+        WorkflowOccurrenceHistoryOrder order = WorkflowOccurrenceHistoryOrder.OldestFirst, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(scope);
 
-        ScheduleDeliveryRules.ValidateHistoryPage(scope, status, after, limit);
+        ScheduleDeliveryRules.ValidateHistoryPage(scope, status, after, limit, order);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(ReceiptProjection + """
+        await using var command = new NpgsqlCommand(ReceiptProjection + (order == WorkflowOccurrenceHistoryOrder.NewestFirst
+            ? """
+            WHERE live.service = $1 AND live.tenant = $2 AND live.schedule_key = $3
+              AND ($4 IS NULL OR (live.nominal_at, live.id) < ($4, $5))
+              AND ($6 IS NULL OR live.disposition = $6)
+            ORDER BY live.nominal_at DESC, live.id DESC LIMIT $7
+            """
+            : """
             WHERE live.service = $1 AND live.tenant = $2 AND live.schedule_key = $3
               AND ($4 IS NULL OR (live.nominal_at, live.id) > ($4, $5))
               AND ($6 IS NULL OR live.disposition = $6)
             ORDER BY live.nominal_at, live.id LIMIT $7
-            """, connection);
+            """), connection);
         BindScope(command, scope);
         Timestamp(command, after?.NominalAt);
         command.Parameters.AddWithValue(NpgsqlDbType.Text, after is null ? DBNull.Value : after.OccurrenceId);
@@ -176,7 +184,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             matches.Add(await ReadOccurrenceReceiptAsync(row, cancellationToken));
         }
 
-        return ScheduleDeliveryRules.HistoryPage(scope, status, matches, limit);
+        return ScheduleDeliveryRules.HistoryPage(scope, status, matches, limit, order);
     }
 
     private static async Task<WorkflowScheduleState?> ReadScheduleAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleOccurrenceStatusV1.json",
+  "type": "string",
+  "enum": [
+    "pending",
+    "delivered",
+    "needsReview",
+    "superseded",
+    "rejected",
+    "throttled"
+  ],
+  "description": "The last committed delivery disposition of a recorded occurrence."
+}

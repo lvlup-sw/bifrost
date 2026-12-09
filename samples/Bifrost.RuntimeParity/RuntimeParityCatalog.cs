@@ -27,7 +27,7 @@ internal static partial class RuntimeParityCatalog
 
     internal static InstallRelativeSchedule<string> DailyReport { get; } = new(ScheduleKey, 1)
     {
-        Job = Report,
+        Target = Report,
         OnceAfterInstall = TimeSpan.FromHours(1),
         Input = Project,
     };

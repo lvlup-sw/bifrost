@@ -15,6 +15,16 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.23.0]
+
+This release adds schedule occurrence history to the schedule operator wire format. Every change is additive.
+
+### Added
+
+- `ScheduleOperatorActionV1.occurrences` pages one schedule's occurrences, newest first. The request takes an optional `status` filter and an opaque `cursor`, and `limit` may be 1 to 100.
+- `ScheduleOccurrenceV1` (`occurrenceId`, `generation`, `nominalAt`, `status`, and the optional `workId` and `reason`) and `ScheduleOccurrenceStatusV1` (`pending`, `delivered`, `needsReview`, `superseded`, `rejected`, `throttled`).
+- `ScheduleOperatorReceiptV1` gains `occurrences` (at most 100) and `nextCursor`. A cursor is bound to the status filter that produced it.
+
 ## [0.22.0]
 
 This release changes the .NET job client surface; the JSON wire format and schemas match 0.21.3 (#441).

@@ -42,6 +42,12 @@
     },
     "historyId": {
       "$ref": "#/$defs/DashedUuid"
+    },
+    "status": {
+      "$ref": "#/$defs/ScheduleOccurrenceStatusV1"
+    },
+    "cursor": {
+      "type": "string"
     }
   },
   "required": [
@@ -65,6 +71,18 @@
       "maximum": 9007199254740991,
       "description": "Nonnegative JSON safe integer."
     },
+    "ScheduleOccurrenceStatusV1": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "delivered",
+        "needsReview",
+        "superseded",
+        "rejected",
+        "throttled"
+      ],
+      "description": "The last committed delivery disposition of a recorded occurrence."
+    },
     "ScheduleOperatorActionV1": {
       "type": "string",
       "enum": [
@@ -76,7 +94,8 @@
         "trigger",
         "state",
         "occurrence",
-        "history"
+        "history",
+        "occurrences"
       ],
       "description": "A schedule operation scoped to the service, authenticated tenant and calendar."
     },

@@ -219,6 +219,8 @@ public sealed class AttemptSupervisor
     // The runner verifies the claim and independent epoch at acceptance and keeps the caller-supplied ID.
     // An external waiter may settle without a worker. Reacquiring CPU needs a separately reserved slot.
     // Require a provider tombstone before a new attempt can reuse the stable effect identity.
+    // A deferral is accepted only as the answer to starting a reserved launch, and only with a time to start again.
+    // An unknown start keeps the claim: the next advance looks the launch up, and only an unknown lookup backs off.
     // The begin transaction already renewed the lease and read the clock, so its time stands in for a separate clock read.
     // A launch it reserved was checked for authority in that same transaction, and every runner checks it again on start.
     private async Task<SupervisorResult> AdvanceLaunchAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch,
@@ -263,7 +265,6 @@ public sealed class AttemptSupervisor
                 cancellationToken);
         }
 
-        // A deferral is accepted only as the answer to starting a reserved launch, and only with a time to start again.
         if (seen.State == IsolatedWorkerState.Deferred)
         {
             if (started && seen.RecheckAt is { } retryAt)
@@ -308,7 +309,6 @@ public sealed class AttemptSupervisor
                 return await this.StopLaunchAsync(claim, launch, cancellationToken);
             case IsolatedWorkerState.Stopped:
                 return await this.RecordStoppedAsync(claim, launch, seen, cancellationToken);
-            // An unknown start keeps the claim: the next advance looks the launch up, and only an unknown lookup backs off.
             case IsolatedWorkerState.Unknown when started:
                 return new(SupervisorDisposition.Waiting, launch.Id);
             case IsolatedWorkerState.Unknown:
@@ -445,6 +445,7 @@ public sealed class AttemptSupervisor
         DurableTracing.TraceSupervisionAsync(DurableTracing.Stop, claim, launch,
             () => this.StopCoreAsync(claim, launch, deadlineFailure, cancellationToken));
 
+    // The enclosing supervision span already traces this stop, so the launcher call adds no runner span.
     private async Task<SupervisorResult> StopCoreAsync(
         SupervisedClaim claim, WorkflowSupervisorLaunch launch, bool deadlineFailure, CancellationToken cancellationToken)
     {
@@ -453,7 +454,6 @@ public sealed class AttemptSupervisor
             return new(SupervisorDisposition.LeaseLost, launch.Id);
         }
 
-        // The enclosing supervision span already traces this stop, so the call adds no runner span.
         var stop = this.StopFor(launch, claim);
         var seen = await this.CallLauncherAsync(launch, LauncherCall.Stop, null, (guarded, ct) => guarded.StopAsync(Handed(launch), stop, ct),
             observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken);
@@ -613,12 +613,12 @@ public sealed class AttemptSupervisor
                 acknowledged ?? throw new ArgumentNullException(nameof(acknowledged)), cancellationToken);
     }
 
+    // The wait, not the launcher, enforces the bound: a launcher that ignores its token is abandoned at the timeout, and its
+    // token source lives until the abandoned call ends so a late registration cannot observe a disposed source.
     private async ValueTask<IsolatedWorkerObservation> BoundAsync(WorkflowSupervisorLaunch launch, LauncherCall call, string? trace,
         IIsolatedWorkerLauncher target, Func<IIsolatedWorkerLauncher, CancellationToken, ValueTask<IsolatedWorkerObservation>> invoke,
         CancellationToken cancellationToken, bool retired)
     {
-        // The wait, not the launcher, enforces the bound: a launcher that ignores its token is abandoned at the timeout, and its
-        // token source lives until the abandoned call ends so a late registration cannot observe a disposed source.
         var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         bounded.CancelAfter(this.launcherTimeout);
         Task<IsolatedWorkerObservation>? running = null;

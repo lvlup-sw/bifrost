@@ -216,6 +216,8 @@ public sealed partial class DurableCoordinator
                 cancellationToken));
     }
 
+    // A start whose first visit is over its pending limit is refused with Full and leaves no run, visit or case: the
+    // savepoint undoes its SQL, and the staged documents and work are dropped, in this transaction or the caller's.
     private async Task<WorkflowStartResult> StageProducerStartAsync(
         WorkflowTransactionContext context, RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
         JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, Guid delivery, string scope,
@@ -254,8 +256,6 @@ public sealed partial class DurableCoordinator
         await using var clock = new NpgsqlCommand("select clock_timestamp()", context.Transaction.Connection, context.Transaction);
         var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token))!);
         var facts = grant.Facts;
-        // A start whose first visit is over its pending limit is refused with Full and leaves no run, visit or case: the
-        // savepoint undoes its SQL, and the staged documents and work are dropped, in this transaction or the caller's.
         const string savepoint = "bifrost_workflow_start";
         await context.Transaction.SaveAsync(savepoint, token);
         context.RefuseOverloadedVisits = true;

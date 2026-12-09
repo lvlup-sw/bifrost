@@ -289,7 +289,21 @@ public sealed record WorkflowOccurrenceReceipt(WorkflowOccurrence Occurrence, Wo
 
 /// <summary>The exclusive position in one scoped occurrence history query.</summary>
 public sealed record WorkflowOccurrenceHistoryCursor(
-    ScheduleScope Scope, WorkflowOccurrenceStatus? Status, DateTimeOffset NominalAt, string OccurrenceId);
+    ScheduleScope Scope, WorkflowOccurrenceStatus? Status, DateTimeOffset NominalAt, string OccurrenceId)
+{
+    /// <summary>The order of the query this cursor continues.</summary>
+    public WorkflowOccurrenceHistoryOrder Order { get; init; }
+}
+
+/// <summary>The direction of an occurrence history query over nominal time, then occurrence ID.</summary>
+public enum WorkflowOccurrenceHistoryOrder
+{
+    /// <summary>The earliest nominal time first.</summary>
+    OldestFirst = 0,
+
+    /// <summary>The latest nominal time first.</summary>
+    NewestFirst = 1,
+}
 
 /// <summary>A bounded page of retained occurrences in nominal time and occurrence ID order.</summary>
 public sealed record WorkflowOccurrenceHistoryPage(
@@ -302,10 +316,11 @@ public interface IWorkflowScheduleHistory
     /// <summary>Lists retained receipts, including superseded generations and removed schedules.</summary>
     /// <remarks>
     /// Each page observes current dispositions. Status changes and newly recorded rows can affect future pages.
-    /// Use the same scope and filter when continuing the query.
+    /// Use the same scope, filter and order when continuing the query.
     /// </remarks>
     ValueTask<WorkflowOccurrenceHistoryPage> ReadHistoryAsync(ScheduleScope scope, WorkflowOccurrenceStatus? status = null,
-        WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, CancellationToken cancellationToken = default);
+        WorkflowOccurrenceHistoryCursor? after = null, int limit = 100,
+        WorkflowOccurrenceHistoryOrder order = WorkflowOccurrenceHistoryOrder.OldestFirst, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Archives exact, delivered occurrence bodies while retaining their deduplication and receipts.</summary>

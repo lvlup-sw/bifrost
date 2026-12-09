@@ -54,6 +54,7 @@ public sealed class EffectFreeRerunRegistrationTests
             service.ImplementationType?.Name == "EffectFreeRerunPreflight")).IsTrue();
     }
 
+    // Registration is what the check reads; the journal factory throws because it is never resolved.
     private static IHost Build(bool plan, bool journal, bool cancelledOnly = false)
     {
         var builder = Host.CreateApplicationBuilder();
@@ -73,7 +74,6 @@ public sealed class EffectFreeRerunRegistrationTests
 
         if (journal)
         {
-            // Registration is what the check reads; the journal is never resolved here.
             builder.Services.AddSingleton<WorkflowEffectJournal>(_ => throw new InvalidOperationException("not resolved"));
         }
 

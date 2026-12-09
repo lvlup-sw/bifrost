@@ -15,11 +15,11 @@ public sealed partial class ServiceDeclarationTests
             public static Job<int, int> Report { get; } = new("report", 1)
                 { InputSchema = "number", ResultSchema = "number", Pool = Reports, HandlerKey = "report" };
             public static Schedule<int> Fixed { get; } = new("fixed", 1)
-                { Job = Report, Cadence = CadenceDefinition.Once(DateTimeOffset.UnixEpoch), Input = Project };
+                { Target = Report, Cadence = CadenceDefinition.Once(DateTimeOffset.UnixEpoch), Input = Project };
             public static InstallRelativeSchedule<int> Hour { get; } = new("hour", 1)
-                { Job = Report, OnceAfterInstall = TimeSpan.FromHours(1), Input = Project };
+                { Target = Report, OnceAfterInstall = TimeSpan.FromHours(1), Input = Project };
             public static InstallRelativeSchedule<int> Minute { get; } = new("minute", 2)
-                { Job = Report, OnceAfterInstall = TimeSpan.FromMinutes(1), Input = Project };
+                { Target = Report, OnceAfterInstall = TimeSpan.FromMinutes(1), Input = Project };
             [Binding("project")] public static int Project(ScheduleOccurrence occurrence) => 1;
         }
         """;

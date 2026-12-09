@@ -55,7 +55,7 @@ public sealed partial class ServiceDeclarationTests
                 public static Job<int, int> Run { get; } = new("job", 1)
                     { InputSchema = "number", ResultSchema = "number", Pool = Pool, HandlerKey = "handler", /* job */ };
                 public static Schedule<int> Every { get; } = new("every", 1)
-                    { Job = Run, Cadence = CadenceDefinition.Every(System.TimeSpan.FromMinutes(1)), Input = Input, /* schedule */ };
+                    { Target = Run, Cadence = CadenceDefinition.Every(System.TimeSpan.FromMinutes(1)), Input = Input, /* schedule */ };
                 [Binding("input")] public static int Input(ScheduleOccurrence occurrence) => 1;
             }
             """;
@@ -76,7 +76,7 @@ public sealed partial class ServiceDeclarationTests
     [Arguments("ReplayLimit = 12", "ReplayLimit = 0", "BF103")]
     [Arguments("CatalogBindings.Group", "v => v", "BF002")]
     [Arguments("Input = CatalogBindings.Input", "Input = x => x.OccursAt.Day", "BF002")]
-    [Arguments("Job = Send", "Job = new Job<int, string>(\"extra\", 1) { InputSchema = \"request\", ResultSchema = \"result\", Pool = Work, HandlerKey = \"handler\" }", "BF002")]
+    [Arguments("Target = Send", "Target = new Job<int, string>(\"extra\", 1) { InputSchema = \"request\", ResultSchema = \"result\", Pool = Work, HandlerKey = \"handler\" }", "BF002")]
     [Arguments("class Catalog\n{", "class Catalog\n{\n    public static void Define() { }", "BF002")]
     [Arguments("4e58197c", "ae58197c", "BF110")]
     public async Task InvalidCatalogDeclarationsProduceDiagnostics(string before, string after, string expected)

@@ -158,7 +158,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         if (VisitIssuer is not null && binding is null)
         {
             binding = VisitIssuer.Find(occurrence);
-            if (binding is null || binding.Route.Pool != route.Pool || binding.Route.Limits != route.Limits)
+            if (binding?.Route is null || binding.Route.Pool != route.Pool || binding.Route.Limits != route.Limits)
                 return new(AdmissionStatus.InvalidPolicy);
         }
 
