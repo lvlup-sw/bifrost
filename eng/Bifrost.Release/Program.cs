@@ -37,6 +37,19 @@ internal static partial class Program
                 case ["finish", var assets]:
                     Finish(new ReleaseIO(), assets);
                     return 0;
+                case ["verify-offline", var offlineProfile, var bundle]:
+                    var scratch = Path.Combine(Path.GetTempPath(), "bifrost-offline-" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        Handoff(new OfflineIO(bundle), offlineProfile, scratch);
+                    }
+                    finally
+                    {
+                        if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+                    }
+
+                    Console.WriteLine("Offline handoff verified: " + Path.GetFullPath(bundle));
+                    return 0;
                 case ["latest-stable", var index]:
                     Console.WriteLine(LatestStable(index));
                     return 0;
@@ -73,7 +86,7 @@ internal static partial class Program
                     Console.WriteLine(Digest(snapshot));
                     return 0;
                 default:
-                    Console.Error.WriteLine("Usage: bifrost-release record|verify --profile PROFILE --tag TAG --commit SHA --directory DIR");
+                    Console.Error.WriteLine("Usage: bifrost-release record|verify --profile PROFILE --tag TAG --commit SHA --directory DIR | verify-offline PROFILE DIR");
                     return 2;
             }
         }
