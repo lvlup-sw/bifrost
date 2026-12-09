@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -49,6 +50,9 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
 
     /// <summary>Optional independent quota for the dependency declared by the job.</summary>
     public DurableDependencyQuota? DependencyQuota { get; init; }
+
+    /// <summary>Optional per-launch spend reservation enforced by the workflow supervisor.</summary>
+    public long? LaunchSpend { get; init; }
 
     /// <summary>The deployment identity of an explicitly resumable isolated handler and its trusted yield policy.</summary>
     public string? HandlerReentryPolicy { get; init; }
@@ -178,6 +182,11 @@ public sealed class DurableDispatchRoutes
             }
 
             if (route.HandlerReentryPolicy is { } policy) _ = new OperationKey(policy);
+            if (route.LaunchSpend is <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(routes), "A route's launch spend must be positive when specified.");
+            }
+
             route.DependencyQuota?.Validate();
             var rank = route.Limits.VirtualPriority;
             if ((rank?.PoolWide == true) != (pool.Ordering == PoolOrdering.PoolWidePriority) || (rank is not null && route.Priority != 0))
@@ -389,6 +398,83 @@ public sealed class DurableDispatchRoutes
 
     internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values
         .Where(route => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();
+
+    internal string[] DirectPoolsFor(
+        IReadOnlySet<string> graphs,
+        IsolatedWorkerLaunchers? customLaunchers,
+        bool recoveryEnabled,
+        WorkflowActivationCatalog? activations) =>
+        this.PoolsFor(graphs)
+            .Where(pool => !this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations))
+            .ToArray();
+
+    internal string[] SupervisedPoolsFor(
+        IReadOnlySet<string> graphs,
+        IsolatedWorkerLaunchers? customLaunchers,
+        bool recoveryEnabled,
+        WorkflowActivationCatalog? activations) =>
+        this.PoolsFor(graphs)
+            .Where(pool => this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations))
+            .ToArray();
+
+    internal bool PoolRequiresSupervision(
+        string physicalPool,
+        IsolatedWorkerLaunchers? customLaunchers,
+        bool recoveryEnabled,
+        WorkflowActivationCatalog? activations)
+    {
+        if (recoveryEnabled)
+        {
+            return true;
+        }
+
+        foreach (var (key, route) in this.routes)
+        {
+            if (!string.Equals(route.Pool, physicalPool, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (this.RequiresSupervision(key, route, customLaunchers, activations))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal bool RequiresSupervision(
+        (string Graph, VersionedKey Job) key,
+        DurableJobRoute route,
+        IsolatedWorkerLaunchers? customLaunchers,
+        WorkflowActivationCatalog? activations)
+    {
+        if (route.LaunchSpend is not null
+            || route.Dependency is not null
+            || route.DependencyQuota is not null
+            || route.HandlerReentryPolicy is not null
+            || this.externalWork.ContainsKey(key)
+            || this.dependencies.ContainsKey(key)
+            || customLaunchers?.Find(route.Job.Name) is not null)
+        {
+            return true;
+        }
+
+        if (activations is not null)
+        {
+            foreach (var activation in activations.Activations)
+            {
+                if (string.Equals(activation.Manifest.GraphDigest, key.Graph, StringComparison.Ordinal)
+                    && InferenceCompletion.RequiresEvidence(activation.Manifest, key.Job))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     internal WorkflowVisitDocument CreateVisit(DispatchIntent intent, WorkflowForkArmAddress? arm = null, WorkflowVisitDocument? replay = null,
         WorkflowWorkClass? workClass = null)

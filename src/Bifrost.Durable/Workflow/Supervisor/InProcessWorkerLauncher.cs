@@ -393,6 +393,10 @@ public static class InProcessWorkerRegistration
             provider.GetService<ILogger<InProcessWorkerLauncher>>()));
         services.AddSingleton<IIsolatedWorkerLauncher>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
         services.TryAddSingleton<IWorkerArtifactVerifier>(provider => provider.GetRequiredService<InProcessWorkerLauncher>());
+        services.TryAddSingleton<IStepExecutor>(provider => new InProcessStepExecutor(
+            provider.GetRequiredService<DurableWorkerHandlers>(),
+            provider.GetService<TimeProvider>(),
+            provider.GetService<ILogger<InProcessStepExecutor>>()));
         services.AddSingleton<InProcessWorkerHosting>();
         return services;
     }

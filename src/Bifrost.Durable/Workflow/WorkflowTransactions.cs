@@ -47,13 +47,20 @@ public sealed partial class WorkflowTransactions
     // the option follows supervisor polling: outcomes on a batch pool no longer refill, so only a polling host may batch.
     internal bool BatchDispatchAvailable =>
         this.recovery is null &&
-        (this.EagerBridge?.Options.BatchDispatch ?? this.runtime.Services.GetService<Supervisor.SupervisorPollingPolicy>() is not null);
+        (this.EagerBridge?.Options.BatchDispatch
+            ?? (this.runtime.Services.GetService<Supervisor.SupervisorPollingPolicy>() is not null
+                || (this.runtime.Services.GetService<DirectStepExecutionActive>() is not null
+                    && (this.runtime.Services.GetService<StepExecutionOptions>() is not null
+                        || this.runtime.Services.GetService<ManualSupervisionMarker>() is null))));
 
     internal TimeProvider Clock => this.clock;
 
     internal Supervisor.SupervisorRefillSlot? RefillSlot { get; init; }
 
     internal NpgsqlDataSource DataSource => this.dataSource;
+
+    internal IDocumentSession OpenTransactionDocuments(NpgsqlTransaction transaction) =>
+        this.documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
     private readonly IDocumentStore documents;
     private readonly bool recordHistory;
     private readonly IWolverineRuntime runtime;

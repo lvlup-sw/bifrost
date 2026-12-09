@@ -126,3 +126,58 @@ static Bifrost.Durable.Workflow.Supervisor.DurableDependencyAdministration.GetBi
 static Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation.Deferred(System.DateTimeOffset retryAt, string? reason = null) -> Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!
 *REMOVED*Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal.ReadHistoryAsync(Bifrost.Services.Scheduling.ScheduleScope! scope, Bifrost.Services.Scheduling.WorkflowOccurrenceStatus? status = null, Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryPage!>
 Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal.ReadHistoryAsync(Bifrost.Services.Scheduling.ScheduleScope! scope, Bifrost.Services.Scheduling.WorkflowOccurrenceStatus? status = null, Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryOrder order = Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryOrder.OldestFirst, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Services.Scheduling.WorkflowOccurrenceHistoryPage!>
+Bifrost.Durable.Workflow.DurableJobRoute.LaunchSpend.get -> long?
+Bifrost.Durable.Workflow.DurableJobRoute.LaunchSpend.init -> void
+Bifrost.Durable.Workflow.IStepExecutor
+Bifrost.Durable.Workflow.IStepExecutor.ExecuteAsync(Bifrost.Durable.Workflow.StepExecutionRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.StepExecutionOutcome!>
+Bifrost.Durable.Workflow.StepExecutionOptions
+Bifrost.Durable.Workflow.StepExecutionOptions.ExecutionTimeout.get -> System.TimeSpan
+Bifrost.Durable.Workflow.StepExecutionOptions.ExecutionTimeout.set -> void
+Bifrost.Durable.Workflow.StepExecutionOptions.LeaseDuration.get -> System.TimeSpan
+Bifrost.Durable.Workflow.StepExecutionOptions.LeaseDuration.set -> void
+Bifrost.Durable.Workflow.StepExecutionOptions.MaxInFlight.get -> int
+Bifrost.Durable.Workflow.StepExecutionOptions.MaxInFlight.set -> void
+Bifrost.Durable.Workflow.StepExecutionOptions.PollInterval.get -> System.TimeSpan
+Bifrost.Durable.Workflow.StepExecutionOptions.PollInterval.set -> void
+Bifrost.Durable.Workflow.StepExecutionOptions.StepExecutionOptions() -> void
+Bifrost.Durable.Workflow.StepExecutionOutcome
+Bifrost.Durable.Workflow.StepExecutionOutcome.Outcome.get -> Bifrost.Durable.Allocation.AllocationOutcome!
+Bifrost.Durable.Workflow.StepExecutionOutcome.Outcome.init -> void
+Bifrost.Durable.Workflow.StepExecutionOutcome.Result.get -> Bifrost.Durable.Workflow.DurableTypedResult?
+Bifrost.Durable.Workflow.StepExecutionOutcome.Result.init -> void
+Bifrost.Durable.Workflow.StepExecutionOutcome.YieldReason.get -> string?
+Bifrost.Durable.Workflow.StepExecutionOutcome.YieldReason.init -> void
+Bifrost.Durable.Workflow.StepExecutionOutcome.YieldRecheckAt.get -> System.DateTimeOffset?
+Bifrost.Durable.Workflow.StepExecutionOutcome.YieldRecheckAt.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest
+Bifrost.Durable.Workflow.StepExecutionRequest.ActivationId.get -> string!
+Bifrost.Durable.Workflow.StepExecutionRequest.ActivationId.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.Address.get -> Bifrost.Execution.Continuation.DispatchAddress!
+Bifrost.Durable.Workflow.StepExecutionRequest.Address.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.AttemptId.get -> System.Guid
+Bifrost.Durable.Workflow.StepExecutionRequest.AttemptId.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.EffectId.get -> System.Guid
+Bifrost.Durable.Workflow.StepExecutionRequest.EffectId.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.Executable.get -> Bifrost.Services.Compilation.ActivatedJobExecutable!
+Bifrost.Durable.Workflow.StepExecutionRequest.Executable.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.ExecutionDeadline.get -> System.DateTimeOffset
+Bifrost.Durable.Workflow.StepExecutionRequest.ExecutionDeadline.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.ExpectedRunRevision.get -> long?
+Bifrost.Durable.Workflow.StepExecutionRequest.ExpectedRunRevision.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.GraphDigest.get -> string!
+Bifrost.Durable.Workflow.StepExecutionRequest.GraphDigest.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.InputSchema.get -> string!
+Bifrost.Durable.Workflow.StepExecutionRequest.InputSchema.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.InputUtf8.get -> System.ReadOnlyMemory<byte>
+Bifrost.Durable.Workflow.StepExecutionRequest.InputUtf8.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.LeaseId.get -> System.Guid
+Bifrost.Durable.Workflow.StepExecutionRequest.LeaseId.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.OperationKey.get -> string!
+Bifrost.Durable.Workflow.StepExecutionRequest.OperationKey.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.ResultSchema.get -> string!
+Bifrost.Durable.Workflow.StepExecutionRequest.ResultSchema.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.SubmittedWork.get -> Bifrost.Execution.DurableSubmittedWork?
+Bifrost.Durable.Workflow.StepExecutionRequest.SubmittedWork.init -> void
+Bifrost.Durable.Workflow.StepExecutionRequest.WorkId.get -> System.Guid
+Bifrost.Durable.Workflow.StepExecutionRequest.WorkId.init -> void
+static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostStepExecution(this Wolverine.WolverineOptions! options, System.Action<Bifrost.Durable.Workflow.StepExecutionOptions!>? configure = null) -> Wolverine.WolverineOptions!

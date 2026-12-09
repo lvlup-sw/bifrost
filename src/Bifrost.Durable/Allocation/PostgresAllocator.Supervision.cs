@@ -1,5 +1,6 @@
 using Npgsql;
 
+using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution.Continuation;
 
 namespace Bifrost.Durable.Allocation;
@@ -72,5 +73,76 @@ public sealed partial class PostgresAllocator
             RETURNING timing.now
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, workId, leaseId, duration ?? TimeSpan.Zero);
         return await command.ExecuteScalarAsync(cancellationToken) is DateTime now ? AsUtc(now) : null;
+    }
+
+    /// <summary>Renews a batch of active step leases in one SQL statement and returns the work identifiers still owned.</summary>
+    internal static async Task<HashSet<Guid>> RenewLeaseBatchAsync(
+        NpgsqlDataSource dataSource,
+        IReadOnlyList<SupervisedClaim> claims,
+        TimeSpan duration,
+        CancellationToken cancellationToken)
+    {
+        if (claims.Count == 0)
+        {
+            return [];
+        }
+
+        int count = claims.Count;
+        var tenants = new string[count];
+        var scopes = new string[count];
+        var generations = new long[count];
+        var invocations = new Guid[count];
+        var workIds = new Guid[count];
+        var leaseIds = new Guid[count];
+        for (int i = 0; i < count; i++)
+        {
+            var item = claims[i];
+            tenants[i] = item.Address.Tenant;
+            scopes[i] = item.Address.Scope;
+            generations[i] = item.Address.Generation;
+            invocations[i] = item.Address.InvocationId;
+            workIds[i] = item.WorkId;
+            leaseIds[i] = item.LeaseId;
+        }
+
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(
+            """
+            WITH input AS (
+                SELECT *
+                FROM unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::uuid[], $6::uuid[])
+                    AS u(tenant, scope, generation, invocation_id, work_id, lease_id)
+            ),
+            timing AS MATERIALIZED (
+                SELECT clock_timestamp() AS now
+            )
+            UPDATE bifrost_allocation.intent AS i
+            SET lease_expires_at = GREATEST(i.lease_expires_at, timing.now + $7)
+            FROM input AS u
+            JOIN bifrost_allocation.generation AS g
+                ON g.tenant = u.tenant AND g.scope = u.scope AND g.generation = u.generation
+            CROSS JOIN timing
+            WHERE i.tenant = u.tenant AND i.scope = u.scope AND i.generation = u.generation
+                AND i.invocation_id = u.invocation_id AND i.work_id = u.work_id AND i.lease_id = u.lease_id
+                AND i.lease_expires_at > timing.now AND i.outcome_kind IS NULL
+            RETURNING i.work_id
+            """,
+            connection);
+        command.Parameters.AddWithValue(tenants);
+        command.Parameters.AddWithValue(scopes);
+        command.Parameters.AddWithValue(generations);
+        command.Parameters.AddWithValue(invocations);
+        command.Parameters.AddWithValue(workIds);
+        command.Parameters.AddWithValue(leaseIds);
+        command.Parameters.AddWithValue(duration);
+
+        var renewed = new HashSet<Guid>(count);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            renewed.Add(reader.GetGuid(0));
+        }
+
+        return renewed;
     }
 }
