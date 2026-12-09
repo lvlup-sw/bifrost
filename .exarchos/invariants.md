@@ -285,6 +285,7 @@ invariants:
       - docs/architecture/invariants/U-9-idiomatic-dotnet-public-api.md
       - docs/architecture/invariants/deterministic-checks.md
       - docs/designs/2026-12-08-idiomatic-api-audit.md
+      - docs/architecture/api-review-checklist.md
       - src/Bifrost/PublicAPI/net10.0/PublicAPI.Shipped.txt
     severity:
       default: blocking

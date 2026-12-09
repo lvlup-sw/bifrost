@@ -76,6 +76,7 @@ Every change under `src/Bifrost.Platform.Contracts/` bumps `<ContractsVersion>` 
 ```bash
 bash scripts/check-unshipped-against-tag.sh           # PublicAPI.Unshipped.txt vs the last tag
 bash scripts/check-builder-api-stability.sh
+bash scripts/ci/release-dry-run.sh                    # packs the product roster from a throwaway local tag, as the release would
 dotnet pack bifrost.slnx -c Release -o ./packages && bash scripts/verify-generator-consumer-build.sh ./packages   # packaged analyzers really enforce #167/#169
 bash scripts/pack-to-local-feed.sh ./local-feed && bash scripts/verify-basileus-smoke.sh ./local-feed              # the basileus-consumed surface still compiles from the nupkg
 ```
@@ -111,7 +112,7 @@ The invariants catalog is `docs/architecture/invariants/` (U-1..U-9, one file ea
 6. **U-6** DSL and descriptor types are sealed by default; extension is composition, not subclassing.
 7. **U-7** Immutable record state; steps return a new state, never mutate their input.
 8. **U-8** Descriptor identity is `ClrType` or `SymbolKey`, both first-class; no unconditional `ClrType` dereference.
-9. **U-9** Public API follows .NET conventions (FDG, Microsoft.Extensions DI/options/hosting/logging); every packable project tracks its whole public surface in PublicAPI baselines, no tracking rule is silenced, generated code stays internal, and convention fixes are clean breaks with no `[Obsolete]` shims.
+9. **U-9** Public API follows .NET conventions (FDG, Microsoft.Extensions DI/options/hosting/logging); every packable project tracks its whole public surface in PublicAPI baselines, no tracking rule is silenced, generated code stays internal, and convention fixes are clean breaks with no `[Obsolete]` shims. `eng/analyzers/api-conventions.globalconfig` makes the stock CA API rules errors in packable libraries; review new surface with `docs/architecture/api-review-checklist.md`.
 
 ## Releases
 

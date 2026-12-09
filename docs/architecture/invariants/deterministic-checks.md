@@ -306,7 +306,7 @@ grep -rnE '<NoWarn>.*\bRS00(16|17|36|37|41)\b|dotnet_diagnostic\.RS00(16|17|36|3
   --include='*.csproj' --include='*.props' --include='*.targets' --include='*.globalconfig' --include='.editorconfig' --include='*.cs'
 ```
 
-Expected: empty. RS0026 and RS0027 (optional-parameter overload rules) are still suppressed. They join the gate through the analyzer ratchet in the audit design.
+Expected: empty. RS0026 and RS0027 (optional-parameter overload rules) are still suppressed. Turning them on is a separate API change across many optional-parameter overloads.
 
 ### Check 9.3: No public source-generated JSON context
 
@@ -323,3 +323,38 @@ grep -rn '^~' src/ --include='PublicAPI.*.txt'
 ```
 
 Expected: empty.
+
+The next four checks read the current API: the lines of `PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt` for each `src/` project, minus the `*REMOVED*` lines. `tests/Bifrost.Architecture.Tests/DeterministicChecksTests.cs` holds the exact expressions; the commands below are the shell equivalents for a quick look.
+
+### Check 9.5: Cancellation tokens are named and placed by convention
+
+```bash
+grep -rhE 'System\.Threading\.CancellationToken (?!cancellationToken\b)\w+' -P src/ --include='PublicAPI.*.txt' | grep -v '^\*REMOVED\*'
+grep -rhP 'System\.Threading\.CancellationToken \w+(?: = [^,)]*)?, (?!params )' src/ --include='PublicAPI.*.txt' | grep -v '^\*REMOVED\*'
+```
+
+Expected: empty. A token is named `cancellationToken` and is the last parameter, or the one before a `params` array (CA1068 does not allow that case, so this check replaces it).
+
+### Check 9.6: Registration options are configured through callbacks
+
+```bash
+grep -rhP '^static [\w.]+\.(?:Add|Use)\w*(?:<[^>]*>)?\(this (?:Microsoft\.Extensions\.DependencyInjection\.IServiceCollection|Wolverine\.WolverineOptions)! .*, Bifrost[\w.]*Options[!?] \w+' src/ --include='PublicAPI.*.txt' | grep -v '^\*REMOVED\*'
+```
+
+Expected: empty. The test also takes each options type named in `System.Action<…Options!>` and requires a public parameterless constructor (`Type.Type() -> void`) and no `.init ->` setter in the baselines.
+
+### Check 9.7: Extension methods extend designated receivers
+
+```bash
+grep -rhoP '^static [\w.<>]+\(this \K[\w.]+' src/ --include='PublicAPI.*.txt' | grep -v '^Bifrost\.' | sort -u
+```
+
+Expected: only the receivers on the test's reviewed list (`IServiceCollection`, `IHealthChecksBuilder`, `IHttpClientBuilder`, `IMcpServerBuilder`, `IEndpointRouteBuilder`, `HttpContext`, `WolverineOptions`, `IResourceBuilder`, `IServiceProvider`, `ChatClientBuilder`, `IChatClient`, `AITool`, `IEnumerable`). A new receiver is a design decision recorded in the same PR.
+
+### Check 9.8: Connection-string seams accept a data source
+
+```bash
+grep -rhP '\bstring! connectionString\b' src/ --include='PublicAPI.*.txt' | grep -v '^\*REMOVED\*'
+```
+
+Expected: each method listed also has an overload of the same name taking `System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>!`.

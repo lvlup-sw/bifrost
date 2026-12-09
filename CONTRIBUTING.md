@@ -70,16 +70,33 @@ When you add, change or remove a public member:
    them to the `net11.0` baseline as well, adding any member that exists only under
    `NET11_0_OR_GREATER`.
 2. Add a CHANGELOG entry. A removed or changed member is a clean break: replace the
-   shape, do not keep the old one behind `[Obsolete]`.
+   shape, do not keep the old one behind `[Obsolete]`. A change that another product
+   consumes (exarchos's `bifrost-api-mirror` reads the core baseline) goes under
+   `### Cross-product breaking changes`.
 3. Keep generated code out of the surface. Source-generated types such as
    `JsonSerializerContext` are `internal`; another assembly that needs one gets
    `InternalsVisibleTo`.
 
-For `src/Bifrost`, `PublicAPI.Shipped.txt` lists the members in the newest `v*`
-tag and `PublicAPI.Unshipped.txt` lists the members added since;
-`scripts/check-unshipped-against-tag.sh` enforces that split. New public API should
-follow the conventions in the
-[API audit design](docs/designs/2026-12-08-idiomatic-api-audit.md).
+In every package, `PublicAPI.Shipped.txt` lists the members in the newest `v*`
+tag and `PublicAPI.Unshipped.txt` lists the members added or removed since;
+`scripts/check-unshipped-against-tag.sh` enforces that split, and every baseline
+rolls forward at each release.
+
+New public API follows the conventions in the
+[API audit design](docs/designs/2026-12-08-idiomatic-api-audit.md). The build
+enforces the CA rules in `eng/analyzers/api-conventions.globalconfig`, and
+`Bifrost.Architecture.Tests` checks the baselines (U-9 checks 9.5 to 9.8). In short:
+
+- A `CancellationToken` parameter is named `cancellationToken` and comes last.
+- A registration method takes `Action<TOptions>`, and the options type has a
+  parameterless constructor and settable properties.
+- A seam that takes a connection string also takes a data-source factory.
+- An extension method extends a Bifrost type or a receiver its owner designates
+  (`IServiceCollection`, `ChatClientBuilder`, `WolverineOptions` and the others
+  listed in check 9.7).
+
+Review the `PublicAPI.Unshipped.txt` diff with the
+[API review checklist](docs/architecture/api-review-checklist.md).
 
 ## Pull Request Process
 
