@@ -3,6 +3,7 @@
 *REMOVED*Bifrost.Durable.Allocation.DurableClassWatermarks.DurableClassWatermarks(double Batch = 0.9, double Default = 0.95, double Interactive = 1) -> void
 *REMOVED*Bifrost.Durable.Allocation.DurableFairnessLimits.DurableFairnessLimits(int Pending, int Concurrency) -> void
 *REMOVED*Bifrost.Durable.Allocation.WorkflowPendingLimits.WorkflowPendingLimits(int Pool, int PerTenant) -> void
+Bifrost.Durable.Hosting.PostgresScheduleHealthChecks
 Bifrost.Durable.WorkerScalingPolicy.Cooldown.init -> void
 Bifrost.Durable.WorkerScalingPolicy.IdleAfter.init -> void
 Bifrost.Durable.WorkerScalingPolicy.MaxWorkers.init -> void
@@ -99,6 +100,7 @@ Bifrost.Durable.Workflow.Supervisor.SupervisorPollingPolicy.Interval.init -> voi
 Bifrost.Durable.Workflow.Supervisor.SupervisorPollingPolicy.MaxOwned.init -> void
 Bifrost.Durable.Workflow.Supervisor.SupervisorPollingPolicy.ScanBatch.init -> void
 *REMOVED*Bifrost.Durable.Workflow.Supervisor.SupervisorPollingPolicy.SupervisorPollingPolicy(System.TimeSpan interval, int maxOwned, int scanBatch) -> void
+static Bifrost.Durable.Hosting.PostgresScheduleHealthChecks.AddBifrostPostgresScheduleHealth(this Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder! checks, string! name = "bifrost.schedules", System.TimeSpan? maxLag = null, string? service = null, System.TimeSpan? timeout = null, System.Collections.Generic.IEnumerable<string!>? tags = null) -> Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder!
 static Bifrost.Durable.Workflow.DurableRemoteJobRegistration.AddBifrostDurableRemoteCancelledWorkReruns<TAccess>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.DurableWorkRerunRegistration.AddBifrostCancelledWorkReruns<TAccess>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
