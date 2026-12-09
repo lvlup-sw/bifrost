@@ -29,13 +29,14 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
 
     internal AttemptSupervisor Supervisor { get; set; } = null!;
 
-    public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken) =>
-        ValueTask.FromResult(this.launches.TryGetValue(launchId, out var slot) && slot.Current is { } launch
+    public ValueTask<IsolatedWorkerObservation> LookupAsync(IsolatedWorkerLaunch handed, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(this.launches.TryGetValue(handed.LaunchId, out var slot) && slot.Current is { } launch
             ? launch.Observation : new IsolatedWorkerObservation(IsolatedWorkerState.Missing));
 
     public async ValueTask<IsolatedWorkerObservation> StartAsync(
-        IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken)
+        IsolatedWorkerLaunch handed, SupervisedClaim authority, CancellationToken cancellationToken)
     {
+        var request = handed.Request;
         if (request.Address != authority.Address || request.WorkId != authority.WorkId || request.ActivationId != activation.Identity ||
             request.Executable != activation.GetExecutable(request.Executable.Job) || request.InputSchema != OrderExportDefinition.InputSchema ||
             request.ResultSchema is not (OrderExportDefinition.ResultSchema or OrderExportDefinition.PreviewSchema))
@@ -98,13 +99,20 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
         }, cancellationToken);
     }
 
-    public async ValueTask<IsolatedWorkerObservation> StopAsync(Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken) =>
+    // The verification drives one launch by id, as the supervisor's stored launch would.
+    internal ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(this.launches.TryGetValue(launchId, out var slot) && slot.Current is { } current
+            ? current.Observation : new IsolatedWorkerObservation(IsolatedWorkerState.Missing));
+
+    internal async ValueTask<IsolatedWorkerObservation> StopAsync(Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken) =>
         await this.Supervisor.VerifyStopAuthorityAsync(authority, launchId, cancellationToken)
             ? await this.RecordStopAsync(launchId, cancellationToken) : new(IsolatedWorkerState.Unknown);
 
-    public async ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken) =>
-        await this.Supervisor.VerifyRetirementAuthorityAsync(launchId, cancellationToken)
-            ? await this.RecordStopAsync(launchId, cancellationToken) : new(IsolatedWorkerState.Unknown);
+    public async ValueTask<IsolatedWorkerObservation> StopAsync(IsolatedWorkerLaunch launch, IsolatedWorkerStop stop, CancellationToken cancellationToken) =>
+        await (stop.Authority is { } authority
+            ? this.Supervisor.VerifyStopAuthorityAsync(authority, launch.LaunchId, cancellationToken)
+            : this.Supervisor.VerifyRetirementAuthorityAsync(launch.LaunchId, cancellationToken))
+            ? await this.RecordStopAsync(launch.LaunchId, cancellationToken) : new(IsolatedWorkerState.Unknown);
 
     public async ValueTask<bool> VerifyAsync(
         IsolatedWorkerRequest request, WorkerResultArtifact artifact, JsonElement result, CancellationToken cancellationToken)

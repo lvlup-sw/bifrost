@@ -50,6 +50,12 @@ public static class DurableDependencyAdministration
         }, cancellationToken);
     }
 
+    internal static async Task LockAsync(NpgsqlTransaction transaction, string key, CancellationToken cancellationToken)
+    {
+        await using var mutex = Mutex(transaction, key, wait: true);
+        await mutex.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     internal static async Task<bool> TryLockAsync(NpgsqlTransaction transaction, string key, CancellationToken cancellationToken)
     {
         await using var mutex = Mutex(transaction, key, wait: false);

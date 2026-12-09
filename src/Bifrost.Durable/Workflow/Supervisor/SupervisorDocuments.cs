@@ -43,6 +43,17 @@ internal sealed record WorkflowSupervisorLaunch(
     /// <summary>Consecutive unknown observations, which set the backoff before the next look.</summary>
     public int UnknownCount { get; init; }
 
+    /// <summary>Whether the provider deferred this launch's start: it closed with no outcome, ran nothing, and released everything.</summary>
+    public bool Deferred { get; init; }
+
+    /// <summary>How many earlier launches of this work were deferred; they never count as attempts.</summary>
+    public int DeferredLaunches { get; init; }
+
+    /// <summary>The route's external-deadline outcome, pinned when the launch was reserved.</summary>
+    public ExternalDeadlineOutcome DeadlineOutcome { get; init; }
+
+    internal int Attempt => this.Number - this.DeferredLaunches;
+
     internal DateTimeOffset? ExternalDeadline => WaitUntil < InheritedWaitUntil ? WaitUntil : InheritedWaitUntil ?? WaitUntil;
 }
 

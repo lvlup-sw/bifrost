@@ -143,7 +143,9 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 if (last?.RetryAt is not null && now >= last.ExternalDeadline)
                 {
-                    last = last with { RetryAt = null };
+                    last = last.Deferred
+                        ? last with { RetryAt = null, Outcome = AllocationOutcomeKind.Failed, Reason = DeferredPastDeadline }
+                        : last with { RetryAt = null };
                     context.Documents.Store(last);
                 }
 
@@ -308,6 +310,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null,
                     InheritedWaitUntil: inherited)
                 {
+                    DeferredLaunches = (last?.DeferredLaunches ?? 0) + (last?.Deferred == true ? 1 : 0),
+                    DeadlineOutcome = visit.Route.ExternalDeadlineOutcome,
                     DependencyHistoryFromFirstLaunch = last is null || last.DependencyHistoryFromFirstLaunch,
                     DependencyRevision = last?.DependencyRevision ?? 0,
                     DependencyKey = visit.Route.DependencyQuota is null ? null : visit.Route.Dependency,
@@ -685,7 +689,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 resultJson = null;
             }
 
-            DateTimeOffset? retryAt = canRetry && (launch.Request.HandlerReentryPolicy is null ? launch.Number : launch.Request.DurableProgress!.FailureCount + 1) < launch.MaxAttempts ? now!.Value.Add(launch.RetryDelay) : null;
+            DateTimeOffset? retryAt = canRetry && (launch.Request.HandlerReentryPolicy is null ? launch.Attempt : launch.Request.DurableProgress!.FailureCount + 1) < launch.MaxAttempts ? now!.Value.Add(launch.RetryDelay) : null;
             var closed = launch with
             {
                 Phase = SupervisorLaunchPhase.Closed,
@@ -706,6 +710,89 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             return closed;
         }, cancellationToken);
 
+    internal const string DeferredPastDeadline = "DeferredPastDeadline";
+
+    /// <summary>
+    /// Closes a reserved launch whose start the provider deferred. The launch ran nothing, so it closes with no outcome and no
+    /// spend, releases its CPU slot, provider permit and spend reservation, refunds its dependency start token, and releases the
+    /// claim until the retry. The next launch does not count it as an attempt. A retry at or past the external deadline instead
+    /// closes the launch Failed with reason DeferredPastDeadline.
+    /// </summary>
+    internal Task<WorkflowSupervisorLaunch?> DeferAsync(
+        SupervisedClaim claim, Guid launchId, DateTimeOffset retryAt, string? reason, CancellationToken cancellationToken) =>
+        transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
+            Scope(claim.Address), async (context, cancellationToken) =>
+        {
+            var now = await RenewAsync(context, claim, null, cancellationToken);
+            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
+            if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget ||
+                launch.Phase != SupervisorLaunchPhase.Reserved)
+            {
+                return null;
+            }
+
+            // The dependency lock comes before the budget lock, the order a serialized renewal takes them in.
+            if (launch is { DependencyKey: { } dependency, DependencyHeld: true })
+            {
+                await DurableDependencyAdministration.LockAsync(context.Transaction, dependency, cancellationToken);
+            }
+
+            var budget = await LockBudgetAsync(context, cancellationToken);
+            now = await RenewAsync(context, claim, null, cancellationToken);
+            if (now is null)
+            {
+                return null;
+            }
+
+            var at = retryAt > now ? retryAt : now.Value;
+            bool expired = launch.ExternalDeadline is { } deadline && at >= deadline;
+            var closed = launch with
+            {
+                Phase = SupervisorLaunchPhase.Closed,
+                ClosedAt = now,
+                Deferred = true,
+                RetryAt = expired ? null : at,
+                ActualSpend = 0,
+                Outcome = expired ? AllocationOutcomeKind.Failed : null,
+                Reason = expired ? DeferredPastDeadline : null,
+                WaitReason = reason ?? launch.WaitReason,
+            };
+            closed = await RecordDependencyTransitionAsync(context, closed, now.Value, cancellationToken);
+            await RecordSupervisorStateAsync(context.Transaction, closed, cancellationToken);
+            StoreClosure(context, budget, launch, closed, 0);
+            if (launch is { DependencyKey: { } key, DependencyHeld: true })
+            {
+                await RefundDependencyAsync(context, key, now.Value, cancellationToken);
+            }
+
+            if (!expired)
+            {
+                await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction, claim.Address.Tenant, claim.WorkId,
+                    claim.LeaseId, at, cancellationToken);
+            }
+
+            await context.ObserveWriteAsync("supervisor-launch-deferred", cancellationToken);
+            return closed;
+        }, cancellationToken);
+
+    // A deferred start consumed no provider capacity, so its start token goes back to the bucket, never above the burst.
+    // The caller holds the dependency lock.
+    private static async Task RefundDependencyAsync(WorkflowTransactionContext context, string key, DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken) is not { } bucket)
+        {
+            return;
+        }
+
+        var tokens = bucket.TokensAt(now) + 1;
+        context.Documents.Store(bucket with
+        {
+            Tokens = tokens > bucket.Quota.Burst ? bucket.Quota.Burst : tokens,
+            RefilledAt = now > bucket.RefilledAt ? now : bucket.RefilledAt,
+        });
+    }
+
     private async Task<bool> IsRetiredAsync(
         WorkflowTransactionContext context, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
     {
@@ -725,12 +812,13 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
     {
         long revision = checked(launch.DependencyRevision + 1);
         var transition = new WorkflowDependencyTransition($"{launch.WorkId:N}/{revision}", launch.WorkId, revision, launch.Number, at,
-            launch.Phase, launch.Phase == SupervisorLaunchPhase.Closed && launch.Outcome is null,
+            launch.Phase, launch.Phase == SupervisorLaunchPhase.Closed && launch.Outcome is null && !launch.Deferred,
             HasRetainedPermit(launch), launch.WaitCount);
         var state = launch.Phase switch
         {
             SupervisorLaunchPhase.Reserved => "running",
             SupervisorLaunchPhase.ExternalWait => "external-wait",
+            _ when launch.Deferred && launch.RetryAt.HasValue => "deferred",
             _ when launch.RetryAt.HasValue => "retry-pending",
             _ => "launch-closed",
         };
@@ -769,7 +857,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 _ => throw new InvalidOperationException("Unknown supervisor launch phase."),
             };
             context.Record(visit.Visit.Intent.Run, kind, visit.Visit.Intent.Node, at, launch.Id, launch.Number,
-                launch.Outcome?.ToString() ?? (launch.Phase == SupervisorLaunchPhase.Closed ? "Retired" : null));
+                launch.Outcome?.ToString() ?? (launch.Phase != SupervisorLaunchPhase.Closed ? null : launch.Deferred ? "Deferred" : "Retired"));
         }
 
         context.Documents.Insert(transition);

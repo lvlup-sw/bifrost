@@ -183,6 +183,16 @@ public enum IsolatedWorkerState
 
     /// <summary>The runner confirmed termination and prevents delayed starts for this id.</summary>
     Stopped,
+
+    /// <summary>The provider refused the start for now and ran nothing; start again at <see cref="IsolatedWorkerObservation.RecheckAt"/>.</summary>
+    /// <remarks>
+    /// Build it with <see cref="IsolatedWorkerObservation.Deferred"/>. The supervisor accepts it only from the start of a
+    /// reserved launch: it closes the launch with no outcome, releases its CPU slot, provider permit and spend, refunds its
+    /// dependency start token, and releases the claim until the retry. A deferral does not count as an attempt. A deferral at
+    /// or past the external deadline ends the work Failed with reason DeferredPastDeadline. A deferral with no time, or from
+    /// any other call, reads as Unknown.
+    /// </remarks>
+    Deferred,
 }
 
 /// <summary>The wire reference and immutable provider object version for the candidate result bytes.</summary>
@@ -202,6 +212,10 @@ public sealed record IsolatedWorkerObservation(
     /// <summary>The epoch independently verified by the runner.</summary>
     public RecoveryEpoch? RecoveryEpoch { get; init; }
 
+    /// <summary>Defers a start that the provider refused for now without running anything, until <paramref name="retryAt"/>.</summary>
+    public static IsolatedWorkerObservation Deferred(DateTimeOffset retryAt, string? reason = null) =>
+        new(IsolatedWorkerState.Deferred) { RecheckAt = retryAt, WaitReason = reason };
+
     /// <summary>
     /// The provider's opaque identity for this launch, such as an external job ID, at most 512 UTF-8 bytes.
     /// The supervisor stores the first one a start or lookup reports and passes it back to every later lookup and stop.
@@ -209,7 +223,45 @@ public sealed record IsolatedWorkerObservation(
     public string? ExternalReference { get; init; }
 }
 
+/// <summary>One stored launch as the supervisor hands it to its launcher.</summary>
+/// <param name="Request">The pinned request the launch was reserved with; it never changes for the life of the launch.</param>
+/// <param name="ExternalReference">
+/// The provider's identity for this launch that a start or lookup reported, or null before one was reported or when the
+/// reported one was empty or longer than 512 UTF-8 bytes.
+/// </param>
+public sealed record IsolatedWorkerLaunch(IsolatedWorkerRequest Request, string? ExternalReference = null)
+{
+    /// <summary>The durable launch id, which is the request's launch id.</summary>
+    public Guid LaunchId => this.Request.LaunchId;
+}
+
+/// <summary>How the supervisor asks a launcher to stop a launch.</summary>
+/// <remarks>
+/// <see cref="Authority"/> is the current claim for a claimed stop and null when the launch is retired: its work permanently
+/// lost eligibility, so no claim exists. <see cref="Epoch"/> is the current independent recovery epoch, set only for a launcher
+/// whose <see cref="IIsolatedWorkerLauncher.EnforcesRecoveryEpoch"/> is true; the supervisor never sends an epoch stop to any
+/// other launcher.
+/// </remarks>
+public sealed record IsolatedWorkerStop
+{
+    /// <summary>The current claim, or null when the launch is retired.</summary>
+    public SupervisedClaim? Authority { get; init; }
+
+    /// <summary>The recovery scope of the launch's work.</summary>
+    public required RecoveryScope Scope { get; init; }
+
+    /// <summary>The current independent recovery epoch, or null when the host runs without recovery.</summary>
+    public RecoveryEpoch? Epoch { get; init; }
+
+    /// <summary>Whether the launch is retired rather than claimed.</summary>
+    public bool Retired => this.Authority is null;
+}
+
 /// <summary>Controls isolated launches by durable caller-supplied id.</summary>
+/// <remarks>
+/// The supervisor bounds every call by <see cref="SupervisorLimits.LauncherCallTimeout"/>. A call that throws or times out
+/// never stops the host: a lookup reads as <see cref="IsolatedWorkerState.Unknown"/> and a start or stop as uncertain.
+/// </remarks>
 public interface IIsolatedWorkerLauncher
 {
     /// <summary>Whether the runner enforces the activation, the current supervisor fence, deadline, and restricted identity at acceptance.</summary>
@@ -219,52 +271,19 @@ public interface IIsolatedWorkerLauncher
     bool EnforcesRecoveryEpoch => false;
 
     /// <summary>Reads the existing launch. An ambiguous lookup returns Unknown.</summary>
-    ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken);
+    ValueTask<IsolatedWorkerObservation> LookupAsync(IsolatedWorkerLaunch launch, CancellationToken cancellationToken);
 
     /// <summary>Starts or recovers one launch. The runner verifies the authority at acceptance and never includes it in worker input.</summary>
+    /// <remarks>
+    /// Return <see cref="IsolatedWorkerObservation.Deferred"/> when the provider refuses the start for now without running
+    /// anything, such as a rate limit; the supervisor releases every reservation and starts the launch again at that time.
+    /// </remarks>
     ValueTask<IsolatedWorkerObservation> StartAsync(
-        IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken);
+        IsolatedWorkerLaunch launch, SupervisedClaim authority, CancellationToken cancellationToken);
 
     /// <summary>Stops the launch and records a tombstone so delayed starts cannot create it later.</summary>
     ValueTask<IsolatedWorkerObservation> StopAsync(
-        Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken);
-
-    /// <summary>Stops an irreversibly fenced launch and confirms it cannot start later.</summary>
-    ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken);
-
-    /// <summary>Stops a claimed launch after checking its current independent recovery epoch.</summary>
-    ValueTask<IsolatedWorkerObservation> StopAsync(
-        Guid launchId, SupervisedClaim authority, RecoveryEpoch epoch, CancellationToken cancellationToken) =>
-        throw new RecoveryGateException("The isolated runner cannot verify the issued recovery epoch at termination.");
-
-    /// <summary>Stops a retired launch using the current independent epoch rather than retired authority.</summary>
-    ValueTask<IsolatedWorkerObservation> StopRetiredAsync(
-        Guid launchId, RecoveryScope scope, RecoveryEpoch epoch, CancellationToken cancellationToken) =>
-        throw new RecoveryGateException("The isolated runner cannot verify the issued recovery epoch at retirement.");
-
-    /// <summary>Reads the existing launch with the provider reference the supervisor stored, or null before one was reported.</summary>
-    /// <remarks>The supervisor always calls the overloads that carry the reference. Their defaults ignore it.</remarks>
-    ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, string? externalReference, CancellationToken cancellationToken) =>
-        this.LookupAsync(launchId, cancellationToken);
-
-    /// <summary>Stops the launch with its stored provider reference and records a tombstone.</summary>
-    ValueTask<IsolatedWorkerObservation> StopAsync(
-        Guid launchId, string? externalReference, SupervisedClaim authority, CancellationToken cancellationToken) =>
-        this.StopAsync(launchId, authority, cancellationToken);
-
-    /// <summary>Stops a claimed launch with its stored provider reference after checking the current independent epoch.</summary>
-    ValueTask<IsolatedWorkerObservation> StopAsync(
-        Guid launchId, string? externalReference, SupervisedClaim authority, RecoveryEpoch epoch, CancellationToken cancellationToken) =>
-        this.StopAsync(launchId, authority, epoch, cancellationToken);
-
-    /// <summary>Stops an irreversibly fenced launch with its stored provider reference.</summary>
-    ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, string? externalReference, CancellationToken cancellationToken) =>
-        this.StopRetiredAsync(launchId, cancellationToken);
-
-    /// <summary>Stops a retired launch with its stored provider reference using the current independent epoch.</summary>
-    ValueTask<IsolatedWorkerObservation> StopRetiredAsync(
-        Guid launchId, string? externalReference, RecoveryScope scope, RecoveryEpoch epoch, CancellationToken cancellationToken) =>
-        this.StopRetiredAsync(launchId, scope, epoch, cancellationToken);
+        IsolatedWorkerLaunch launch, IsolatedWorkerStop stop, CancellationToken cancellationToken);
 }
 
 /// <summary>The launchers a dispatcher host routes to by job name, in addition to its default launcher.</summary>

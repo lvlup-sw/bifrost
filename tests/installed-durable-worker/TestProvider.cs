@@ -14,17 +14,18 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? rec
     public Func<IsolatedWorkerRequest, CancellationToken, Task>? BeforeLookup { get; set; }
     public int Starts { get { lock (gate) return launches.Count; } }
 
-    public async ValueTask<IsolatedWorkerObservation> LookupAsync(Guid id, CancellationToken ct)
+    public async ValueTask<IsolatedWorkerObservation> LookupAsync(IsolatedWorkerLaunch handed, CancellationToken ct)
     {
         Launch? launch;
-        lock (gate) launches.TryGetValue(id, out launch);
+        lock (gate) launches.TryGetValue(handed.LaunchId, out launch);
         if (launch is null) return new(IsolatedWorkerState.Missing);
         if (BeforeLookup is { } before) await before(launch.Request, ct);
         return Observe(launch);
     }
 
-    public async ValueTask<IsolatedWorkerObservation> StartAsync(IsolatedWorkerRequest request, SupervisedClaim claim, CancellationToken ct)
+    public async ValueTask<IsolatedWorkerObservation> StartAsync(IsolatedWorkerLaunch handed, SupervisedClaim claim, CancellationToken ct)
     {
+        var request = handed.Request;
         if (!await Verify(claim, request.LaunchId, ct))
         {
             return new(IsolatedWorkerState.Unknown);
@@ -42,10 +43,7 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? rec
         }
     }
 
-    public ValueTask<IsolatedWorkerObservation> StopAsync(Guid id, SupervisedClaim claim, CancellationToken ct) =>
-        ValueTask.FromResult(new IsolatedWorkerObservation(IsolatedWorkerState.Unknown));
-
-    public ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid id, CancellationToken ct) =>
+    public ValueTask<IsolatedWorkerObservation> StopAsync(IsolatedWorkerLaunch handed, IsolatedWorkerStop stop, CancellationToken ct) =>
         ValueTask.FromResult(new IsolatedWorkerObservation(IsolatedWorkerState.Unknown));
 
     public ValueTask<bool> VerifyAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact, JsonElement value, CancellationToken ct)

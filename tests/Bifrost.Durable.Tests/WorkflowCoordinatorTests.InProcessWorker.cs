@@ -66,13 +66,17 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var scope = fixture.OpenEffectScope();
         var launcher = scope.ServiceProvider.GetRequiredService<InProcessWorkerLauncher>();
-        await Assert.That((await launcher.LookupAsync(launch, ct)).State).IsEqualTo(IsolatedWorkerState.Running);
-        var stopped = await launcher.StopRetiredAsync(launch, ct);
+        await using var session = fixture.Documents.QuerySession();
+        var handed = new IsolatedWorkerLaunch((await session.LoadAsync<WorkflowSupervisorLaunch>(launch, ct))!.Request);
+        var retire = new IsolatedWorkerStop { Scope = new(claim.Address.Tenant, claim.Address.Scope) };
+        await Assert.That((await launcher.LookupAsync(handed, ct)).State).IsEqualTo(IsolatedWorkerState.Running);
+        var stopped = await launcher.StopAsync(handed, retire, ct);
         await cancelled.Task.WaitAsync(ct);
         await Assert.That(stopped.State).IsEqualTo(IsolatedWorkerState.Stopped);
         await Assert.That(stopped.ActualSpend).IsEqualTo(0L);
-        await Assert.That((await launcher.LookupAsync(launch, ct)).State).IsEqualTo(IsolatedWorkerState.Stopped);
-        await Assert.That((await launcher.StopRetiredAsync(Guid.NewGuid(), ct)).State).IsEqualTo(IsolatedWorkerState.Stopped);
+        await Assert.That((await launcher.LookupAsync(handed, ct)).State).IsEqualTo(IsolatedWorkerState.Stopped);
+        var unknown = new IsolatedWorkerLaunch(handed.Request with { LaunchId = Guid.NewGuid() });
+        await Assert.That((await launcher.StopAsync(unknown, retire, ct)).State).IsEqualTo(IsolatedWorkerState.Stopped);
     }
 
     [Test]
@@ -99,13 +103,14 @@ public sealed partial class WorkflowCoordinatorTests
         using var restarted = new InProcessWorkerLauncher(fixture.Services.GetRequiredService<DurableWorkerHandlers>(),
             fixture.Services.GetRequiredService<IServiceScopeFactory>(), fixture.Documents);
 
-        var seen = await restarted.LookupAsync(launchId, ct);
+        var seen = await restarted.LookupAsync(new IsolatedWorkerLaunch(launch.Request), ct);
         await Assert.That(seen.State).IsEqualTo(IsolatedWorkerState.Succeeded);
         await Assert.That(seen.Result.GetInt32()).IsEqualTo(27);
         await Assert.That(await restarted.VerifyAsync(launch.Request, seen.Artifact!, seen.Result, ct)).IsTrue();
         await Assert.That(await restarted.VerifyAsync(launch.Request with { EffectId = Guid.NewGuid() }, seen.Artifact!, seen.Result, ct)).IsFalse();
         await Assert.That(Volatile.Read(ref invocations)).IsEqualTo(1);
-        await Assert.That((await restarted.LookupAsync(Guid.NewGuid(), ct)).State).IsEqualTo(IsolatedWorkerState.Missing);
+        await Assert.That((await restarted.LookupAsync(new IsolatedWorkerLaunch(launch.Request with { LaunchId = Guid.NewGuid() }), ct)).State)
+            .IsEqualTo(IsolatedWorkerState.Missing);
     }
 
     [Test]

@@ -77,7 +77,13 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     public bool EnforcesLaunchAuthority => true;
 
     /// <inheritdoc/>
-    public async ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
+    public async ValueTask<IsolatedWorkerObservation> LookupAsync(IsolatedWorkerLaunch launch, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        return await this.LookupCoreAsync(launch.LaunchId, cancellationToken);
+    }
+
+    private async ValueTask<IsolatedWorkerObservation> LookupCoreAsync(Guid launchId, CancellationToken cancellationToken)
     {
         if (this.stopped.ContainsKey(launchId))
         {
@@ -95,10 +101,11 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
 
     /// <inheritdoc/>
     public async ValueTask<IsolatedWorkerObservation> StartAsync(
-        IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken)
+        IsolatedWorkerLaunch launch, SupervisedClaim authority, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(launch);
         ArgumentNullException.ThrowIfNull(authority);
+        var request = launch.Request;
         ObjectDisposedException.ThrowIf(this.disposal.IsCancellationRequested, this);
         this.Prune();
         if (this.stopped.ContainsKey(request.LaunchId))
@@ -124,25 +131,25 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
 
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(this.disposal.Token);
         var candidate = new Launch(request, lifetime);
-        var launch = this.launches.GetOrAdd(request.LaunchId, candidate);
-        if (!ReferenceEquals(launch, candidate))
+        var running = this.launches.GetOrAdd(request.LaunchId, candidate);
+        if (!ReferenceEquals(running, candidate))
         {
             lifetime.Dispose();
-            return Observe(launch);
+            return Observe(running);
         }
 
         lifetime.CancelAfter(remaining);
-        launch.Run(this.handlers, this.RecordAsync, this.ReportFault, Activity.Current?.Context ?? default);
-        return Observe(launch);
+        running.Run(this.handlers, this.RecordAsync, this.ReportFault, Activity.Current?.Context ?? default);
+        return Observe(running);
     }
 
     /// <inheritdoc/>
-    public ValueTask<IsolatedWorkerObservation> StopAsync(Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken) =>
-        this.StopCoreAsync(launchId, cancellationToken);
-
-    /// <inheritdoc/>
-    public ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken) =>
-        this.StopCoreAsync(launchId, cancellationToken);
+    public ValueTask<IsolatedWorkerObservation> StopAsync(IsolatedWorkerLaunch launch, IsolatedWorkerStop stop, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        ArgumentNullException.ThrowIfNull(stop);
+        return this.StopCoreAsync(launch.LaunchId, cancellationToken);
+    }
 
     /// <inheritdoc/>
     public async ValueTask<bool> VerifyAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact, JsonElement result,

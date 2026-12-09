@@ -367,7 +367,8 @@ public sealed partial class WorkflowCoordinatorTests
     private static JsonElement Json(int input) => JsonSerializer.SerializeToElement(input);
 
     private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null, bool supervisedRetry = false,
-        bool terminalFirst = false, bool keyed = false, bool relaxed = false, bool approvalFirst = false, string jobName = "execute", TimeSpan? retryDelay = null, bool cancellationSuccessor = false)
+        bool terminalFirst = false, bool keyed = false, bool relaxed = false, bool approvalFirst = false, string jobName = "execute", TimeSpan? retryDelay = null, bool cancellationSuccessor = false,
+        string? dependency = null)
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
@@ -382,7 +383,13 @@ public sealed partial class WorkflowCoordinatorTests
             pool.FairnessKey("durable.conversation", number, ConversationKey);
         }
 
-        var job = definition.Job(jobName, 1, number, number).In(pool).Handler("durable.execute");
+        var job = definition.Job(jobName, 1, number, number).In(pool);
+        if (dependency is not null)
+        {
+            job.RequiresDependency(dependency);
+        }
+
+        job.Handler("durable.execute");
         var flow = definition.Workflow("flow", 1, number);
         if (fork)
         {
@@ -690,7 +697,8 @@ public sealed partial class WorkflowCoordinatorTests
             Action<WolverineOptions>? configureHost = null, Action<StoreOptions>? configureDocuments = null, string? connectionString = null,
             string? coordinatorArtifact = null, WorkflowActivation? retained = null,
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null,
-            bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null)
+            bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null,
+            Func<DurableJobRoute, DurableJobRoute>? configureRoute = null)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -793,7 +801,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
                     [compiled.Dispatcher],
-                    [.. compiled.Worker.Jobs.Select(job => new DurableJobRoute(compiled.Digest, job.Key, pool, allocationLimits ?? (fork ? new() { Pool = 2, PerTenant = 2 } : new() { Pool = 1, PerTenant = 1 })) { Pending = pending ?? new() { Pool = 64, PerTenant = 16 }, WorkClass = workClass })],
+                    [.. compiled.Worker.Jobs.Select(job => (configureRoute ?? (route => route))(new DurableJobRoute(compiled.Digest, job.Key, pool, allocationLimits ?? (fork ? new() { Pool = 2, PerTenant = 2 } : new() { Pool = 1, PerTenant = 1 })) { Pending = pending ?? new() { Pool = 64, PerTenant = 16 }, WorkClass = workClass }))],
                     fairnessKey is null ? [] :
                         [DurableFairnessBinding.Create(compiled.Digest, "logical", "durable.conversation",
                             new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)],

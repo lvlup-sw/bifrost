@@ -82,11 +82,11 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(unauthenticated.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", controlPolicy);
         var client = new HttpIsolatedWorkerLauncher(http, enforcesLaunchAuthority: true);
-        await Assert.That((await client.LookupAsync(request.LaunchId, CancellationToken.None)).State)
+        await Assert.That((await client.LookupAsync(new IsolatedWorkerLaunch(request), CancellationToken.None)).State)
             .IsEqualTo(IsolatedWorkerState.Missing);
-        await Assert.That((await client.StartAsync(request with { Input = Json(999) }, claim, CancellationToken.None)).State)
+        await Assert.That((await client.StartAsync(new IsolatedWorkerLaunch(request with { Input = Json(999) }), claim, CancellationToken.None)).State)
             .IsEqualTo(IsolatedWorkerState.Unknown);
-        await Assert.That((await client.StartAsync(request with { IngressActor = "substituted-worker-actor" }, claim, CancellationToken.None)).State)
+        await Assert.That((await client.StartAsync(new IsolatedWorkerLaunch(request with { IngressActor = "substituted-worker-actor" }), claim, CancellationToken.None)).State)
             .IsEqualTo(IsolatedWorkerState.Unknown);
         await Assert.That(backend.Actions).IsEqualTo(0);
         using var mismatchedPath = await http.PutAsJsonAsync($"launches/{Guid.NewGuid():N}", new WorkerLaunchCommand(request, claim),
@@ -94,28 +94,28 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(mismatchedPath.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
 
         var concurrent = await Task.WhenAll(
-            client.StartAsync(request, claim, CancellationToken.None).AsTask(),
+            client.StartAsync(new IsolatedWorkerLaunch(request), claim, CancellationToken.None).AsTask(),
             second.StartAsync(request, claim, CancellationToken.None).AsTask());
         await Assert.That(concurrent.Any(result => result.State == IsolatedWorkerState.Running)).IsTrue();
         await Assert.That(backend.Creates).IsEqualTo(1);
         await Assert.That(backend.ReservationSeen).IsTrue();
         await Assert.That(backend.WorkerIdentity).IsEqualTo("fixture-isolated-worker");
-        await Assert.That((await client.LookupAsync(request.LaunchId, CancellationToken.None)).State)
+        await Assert.That((await client.LookupAsync(new IsolatedWorkerLaunch(request), CancellationToken.None)).State)
             .IsEqualTo(IsolatedWorkerState.Running);
 
         await fixture.ExpireLeaseAsync(claim);
         var takeover = (await fixture.Supervisor.ClaimAsync(claim.Address, claim.WorkId))!;
-        await Assert.That((await client.StopAsync(request.LaunchId, claim, CancellationToken.None)).State)
+        await Assert.That((await client.StopAsync(new IsolatedWorkerLaunch(request), Claimed(claim), CancellationToken.None)).State)
             .IsEqualTo(IsolatedWorkerState.Unknown);
         await Assert.That(backend.Stops).IsEqualTo(0);
-        await Assert.That((await client.StopAsync(request.LaunchId, takeover, CancellationToken.None)).State)
+        await Assert.That((await client.StopAsync(new IsolatedWorkerLaunch(request), Claimed(takeover), CancellationToken.None)).State)
             .IsEqualTo(IsolatedWorkerState.Unknown);
         await Assert.That((await second.StartAsync(request, takeover, CancellationToken.None)).State)
             .IsEqualTo(IsolatedWorkerState.Unknown);
         await Assert.That(backend.Creates).IsEqualTo(1);
         await Assert.That((await second.StopAsync(request.LaunchId, takeover, CancellationToken.None)).State)
             .IsEqualTo(IsolatedWorkerState.Stopped);
-        await Assert.That((await client.LookupAsync(request.LaunchId, CancellationToken.None)).State)
+        await Assert.That((await client.LookupAsync(new IsolatedWorkerLaunch(request), CancellationToken.None)).State)
             .IsEqualTo(IsolatedWorkerState.Stopped);
         await Assert.That(backend.Stops).IsEqualTo(1);
     }
