@@ -532,8 +532,9 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
 
         public void CheckPeer(McpClient client)
         {
-            if (!string.Equals(client.ServerInfo.Name, _name, StringComparison.Ordinal)
-                || !string.Equals(client.ServerInfo.Version, _version, StringComparison.Ordinal))
+            if (client.ServerInfo is not { } serverInfo
+                || !string.Equals(serverInfo.Name, _name, StringComparison.Ordinal)
+                || !string.Equals(serverInfo.Version, _version, StringComparison.Ordinal))
             {
                 throw new UnauthorizedAccessException("Tool peer unavailable.");
             }

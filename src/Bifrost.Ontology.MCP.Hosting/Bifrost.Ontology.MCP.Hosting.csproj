@@ -51,7 +51,7 @@
     <ProjectReference Include="../Bifrost.Agents/Bifrost.Agents.csproj" />
     <ProjectReference Include="../Bifrost.Ontology/Bifrost.Ontology.csproj" />
     <PackageReference Include="Microsoft.Extensions.AI" />
-    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" VersionOverride="10.8.3" />
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
   </ItemGroup>
   <Import Project="../../eng/packaging/Bundle.targets" />
 </Project>

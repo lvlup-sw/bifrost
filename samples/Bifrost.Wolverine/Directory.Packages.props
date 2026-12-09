@@ -1,8 +1,8 @@
 <Project>
   <Import Project="../../Directory.Packages.props" />
   <ItemGroup>
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.15" />
-    <PackageVersion Include="WolverineFx.EntityFrameworkCore" Version="6.64.0" />
-    <PackageVersion Include="WolverineFx.Sqlite" Version="6.64.0" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.16" />
+    <PackageVersion Include="WolverineFx.EntityFrameworkCore" Version="6.68.1" />
+    <PackageVersion Include="WolverineFx.Sqlite" Version="6.68.1" />
   </ItemGroup>
 </Project>

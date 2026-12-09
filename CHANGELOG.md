@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Dependencies
+
+- MemoryPack is 1.22.0, for its security fix. Patch and minor updates within the same major: Microsoft.Extensions.* 10.0.16 (Microsoft.Extensions.AI, Caching.Hybrid, Http.Resilience and TimeProvider.Testing 10.11.1), System.Text.Json, System.IO.Hashing and System.Numerics.Tensors 10.0.16, WolverineFx 6.68.1, Marten 9.64.0, Npgsql and its EF Core provider 10.0.4, ModelContextProtocol 2.4.1, Quartz 4.9.2, StackExchange.Redis 3.5.0, FusionCache 2.10.0, Testcontainers.PostgreSql 4.17.0, BitFaster.Caching 2.6.1, CommunityToolkit.HighPerformance 8.4.2, NJsonSchema 11.6.2, MinVer 6.1.0 and SourceLink 10.0.405.
+- `LevelUp.Bifrost.Agents.Mcp` and `LevelUp.Bifrost.Ontology.MCP.Hosting` now depend on Microsoft.Extensions.AI.Abstractions 10.11.1 instead of the 10.8.3 override.
+- An MCP peer that reports no server information is refused as unavailable. ModelContextProtocol 2.4 makes `McpClient.ServerInfo` nullable.
+
 ### rc.5 consumer gaps (see the [upgrade notice](docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md))
 
 - **Breaking: the isolated worker launcher takes the stored launch.** `IIsolatedWorkerLauncher.LookupAsync`, `StartAsync` and `StopAsync` receive an `IsolatedWorkerLaunch` (the stored `IsolatedWorkerRequest` and the provider's external reference), and a stop receives an `IsolatedWorkerStop` that says whether it carries live authority, a recovery epoch, or is a retirement. A launcher no longer needs its own map from launch ID to request. `ExternalReference` is null until a start or lookup returns one, for example after a start that timed out. If the provider cannot find a job by its launch ID, keep the launcher's map from launch ID to provider job ID.

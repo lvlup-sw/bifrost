@@ -51,7 +51,7 @@
     -->
     <PackageReference Include="LevelUp.Bifrost.Agents" Version="[$(BasileusSmokeAgentsVersion)]" />
     <PackageReference Include="TUnit" Version="1.2.11" />
-    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="10.5.2" />
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="10.11.1" />
   </ItemGroup>
 
 </Project>
