@@ -33,10 +33,13 @@ public class ReleaseRosterTests
 
     private static readonly string[] HistoricalPaths = ["CHANGELOG.md", "docs/handoffs/", "docs/research/", "docs/designs/archive/", "docs/plans/archive/"];
 
+    /// <summary>
+    /// The roster names every project the SDK would pack: any project not marked non-packable or as a test project,
+    /// under its <c>PackageId</c> or else its project file name.
+    /// </summary>
     [Test]
     public async Task ProductRoster_NamesEveryPackableProjectInTheSolution()
     {
-        // The SDK packs any project not marked otherwise, under its PackageId or else its project file name.
         var projects = SolutionProject.Matches(File.ReadAllText(RepoTree.RequireFile("bifrost.slnx")))
             .Select(match => (Path: match.Groups[1].Value, Text: File.ReadAllText(RepoTree.Absolute(match.Groups[1].Value))))
             .Where(project => !NotPackable.IsMatch(project.Text))

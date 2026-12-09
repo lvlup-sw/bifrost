@@ -445,6 +445,13 @@ public class DeterministicChecksTests
     /// takes its options through <c>Action&lt;TOptions&gt;</c>, never as an instance, and every options type configured
     /// that way has a public parameterless constructor and no init-only property, so the callback can set it.
     /// </summary>
+    /// <remarks>
+    /// Each baseline pair that declares the type must list its parameterless constructor, unless it lists no constructor
+    /// at all: the analyzer omits a record's implicit one, so an unlisted constructor is the default. That implicit
+    /// constructor exists only when the source declares none of its own, so for such a pair the check scans the type's
+    /// source for a non-public constructor. The scan reads lines, not syntax: it expects the modifier and the name on one
+    /// line, as the repository's style writes them.
+    /// </remarks>
     [Test]
     public async Task Check_9_6_RegistrationOptionsAreConfiguredThroughCallbacks()
     {
@@ -471,17 +478,12 @@ public class DeterministicChecksTests
                 hits.Add(registrations.First(hit => hit.Text.Contains(type + "!>", StringComparison.Ordinal)));
             }
 
-            // Each baseline pair that declares the type must list its parameterless constructor, unless it lists no
-            // constructor at all: the analyzer omits a record's implicit one, so an unlisted constructor is the default.
             var anyConstructor = type + "." + simpleName + "(";
             hits.AddRange(declaring
                 .Where(members => !members.Any(hit => hit.Text.Equals(parameterless, StringComparison.Ordinal))
                     && members.Any(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal)))
                 .Select(members => members.First(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal))));
 
-            // A pair that lists no constructor relies on the implicit public one, which exists only when the source
-            // declares no constructor of its own; a declared non-public constructor removes it. This is a line scan,
-            // not a compiler: it expects the modifier and the name on one line, as the repository's style writes them.
             if (declaring.Any(members => !members.Any(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal))))
             {
                 var ns = type[..type.LastIndexOf('.')];
@@ -496,35 +498,37 @@ public class DeterministicChecksTests
         await AssertNoHits("9.6", "registrations take Action<TOptions>, and each configured options type has a parameterless constructor and settable properties", hits);
     }
 
+    /// <summary>The non-Bifrost receivers check 9.7 allows, each with the reason it was reviewed in.</summary>
+    private static readonly Dictionary<string, string> DesignatedReceivers = new(StringComparer.Ordinal)
+    {
+        ["Microsoft.Extensions.DependencyInjection.IServiceCollection"] = "registration",
+        ["Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder"] = "health checks",
+        ["Microsoft.Extensions.DependencyInjection.IHttpClientBuilder"] = "HTTP client resilience",
+        ["Microsoft.Extensions.DependencyInjection.IMcpServerBuilder"] = "MCP server builder",
+        ["Microsoft.AspNetCore.Routing.IEndpointRouteBuilder"] = "endpoint mapping",
+        ["Microsoft.AspNetCore.Http.HttpContext"] = "ingress from a request, like SignInAsync",
+        ["Wolverine.WolverineOptions"] = "durable host registration",
+        ["Aspire.Hosting.ApplicationModel.IResourceBuilder"] = "Aspire resources",
+        ["System.IServiceProvider"] = "startup migrations and operator actions on a built host",
+        ["Microsoft.Extensions.AI.ChatClientBuilder"] = "chat client middleware",
+        ["Microsoft.Extensions.AI.IChatClient"] = "CreateDurableAIAgent, as Agent Framework's own CreateAIAgent",
+        ["Microsoft.Extensions.AI.AITool"] = "per-tool memoization wrapper",
+        ["System.Collections.Generic.IEnumerable"] = "the same wrapper over a tool list",
+    };
+
     /// <summary>
     /// U-9 / 9.7: public extension methods extend Bifrost types or a reviewed set of host and framework seams. A new
-    /// receiver type is a design decision: add it here in the same change, with the reason.
+    /// receiver type is a design decision: add it to <see cref="DesignatedReceivers"/> in the same change, with the reason.
     /// </summary>
     [Test]
     public async Task Check_9_7_ExtensionMethodsExtendDesignatedReceivers()
     {
-        string[] designated =
-        [
-            "Microsoft.Extensions.DependencyInjection.IServiceCollection", // registration
-            "Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder", // health checks
-            "Microsoft.Extensions.DependencyInjection.IHttpClientBuilder", // HTTP client resilience
-            "Microsoft.Extensions.DependencyInjection.IMcpServerBuilder", // MCP server builder
-            "Microsoft.AspNetCore.Routing.IEndpointRouteBuilder", // endpoint mapping
-            "Microsoft.AspNetCore.Http.HttpContext", // ingress from a request, like SignInAsync
-            "Wolverine.WolverineOptions", // durable host registration
-            "Aspire.Hosting.ApplicationModel.IResourceBuilder", // Aspire resources
-            "System.IServiceProvider", // startup migrations and operator actions on a built host
-            "Microsoft.Extensions.AI.ChatClientBuilder", // chat client middleware
-            "Microsoft.Extensions.AI.IChatClient", // CreateDurableAIAgent, as Agent Framework's own CreateAIAgent
-            "Microsoft.Extensions.AI.AITool", // per-tool memoization wrapper
-            "System.Collections.Generic.IEnumerable", // the same wrapper over a tool list
-        ];
         var hits = CurrentPublicApi()
             .Where(hit => ExtensionReceiver.IsMatch(hit.Text))
             .Where(hit =>
             {
                 var receiver = ExtensionReceiver.Match(hit.Text).Groups[1].Value;
-                return !receiver.StartsWith("Bifrost.", StringComparison.Ordinal) && !designated.Contains(receiver, StringComparer.Ordinal);
+                return !receiver.StartsWith("Bifrost.", StringComparison.Ordinal) && !DesignatedReceivers.ContainsKey(receiver);
             })
             .ToList();
 
@@ -534,13 +538,13 @@ public class DeterministicChecksTests
     /// <summary>
     /// U-9 / 9.8: a public method that takes a <c>connectionString</c> has an overload of the same name that takes a
     /// <c>Func&lt;IServiceProvider, NpgsqlDataSource&gt;</c>, so a host can hand Bifrost a data source it already owns
-    /// (Aspire, a managed-identity token, a shared pool).
+    /// (Aspire, a managed-identity token, a shared pool). Seams are keyed by baseline directory too, so an overload in
+    /// one target framework never covers another's seam.
     /// </summary>
     [Test]
     public async Task Check_9_8_ConnectionStringSeamsAcceptADataSource()
     {
         var api = CurrentPublicApi();
-        // Key by baseline directory too, so an overload in one target framework never covers another's seam.
         static string Seam(Hit hit) => Path.GetDirectoryName(hit.Path) + "|" + hit.Text[..hit.Text.IndexOf('(', StringComparison.Ordinal)];
         var withFactory = api
             .Where(hit => DataSourceFactoryParameter.IsMatch(hit.Text))
