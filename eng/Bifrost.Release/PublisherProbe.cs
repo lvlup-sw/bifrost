@@ -9,15 +9,11 @@ internal static partial class Program
 {
     internal static void Probe(ReleaseIO io, string profile)
     {
-        var workflow = profile switch
-        {
-            "product" => "publish.yml",
-            "bifrost-contracts" => "publish-bifrost-contracts.yml",
-            _ => throw new InvalidDataException("Unknown release profile."),
-        };
-        Require(io.Env("GITHUB_REPOSITORY_ID") == "1128754495" && io.Env("GITHUB_REPOSITORY") == "lvlup-sw/bifrost"
+        var workflow = ReleaseContract.Workflow(profile);
+        var repository = ReleaseContract.Repository;
+        Require(io.Env("GITHUB_REPOSITORY_ID") == ReleaseContract.RepositoryId.ToString(System.Globalization.CultureInfo.InvariantCulture) && io.Env("GITHUB_REPOSITORY") == repository
             && io.Env("GITHUB_EVENT_NAME") == "workflow_dispatch" && io.Env("GITHUB_REF") == "refs/heads/main"
-            && io.Env("GITHUB_WORKFLOW_REF") == $"lvlup-sw/bifrost/.github/workflows/{workflow}@refs/heads/main", "Unexpected probe identity.");
+            && io.Env("GITHUB_WORKFLOW_REF") == $"{repository}/.github/workflows/{workflow}@refs/heads/main", "Unexpected probe identity.");
         if (profile != "product")
         {
             var issuer = new UriBuilder(io.Env("ACTIONS_ID_TOKEN_REQUEST_URL"));
