@@ -34,6 +34,7 @@ internal static class SurvivorChecks
         {
             var target = Path.Combine(scratch.FullName, "certified");
             Release.Program.Handoff(fixture, profile, target);
+            OfflineChecks(profile, target, scratch.FullName);
             fixture.SoftFail = true;
             Reject(() => Release.Program.Handoff(fixture, profile, target + "-soft"));
             fixture.SoftFail = false;
@@ -66,6 +67,36 @@ internal static class SurvivorChecks
         {
             scratch.Delete(true);
         }
+    }
+
+    // The certified directory is exactly what a release build hands off, so the offline verifier must
+    // accept it, and must refuse it once a contract value in the manifest or a file name drifts.
+    private static void OfflineChecks(string profile, string certified, string scratch)
+    {
+        Release.Program.Handoff(new OfflineIO(certified), profile, Path.Combine(scratch, "offline"));
+        var manifest = Release.ReleaseContract.ManifestFile;
+        Reject(() => Release.Program.Handoff(new OfflineIO(Drift(certified, scratch, "slug", manifest, Release.ReleaseContract.Pipeline, "bifrost-release")), profile, Path.Combine(scratch, "offline-slug")));
+        Reject(() => Release.Program.Handoff(new OfflineIO(Drift(certified, scratch, "schema", manifest, Release.ReleaseContract.ManifestSchema, "lvlup-bifrost-release-manifest/v9")), profile, Path.Combine(scratch, "offline-schema")));
+        var renamed = Copy(certified, Path.Combine(scratch, "renamed"));
+        File.Move(Path.Combine(renamed, Release.ReleaseContract.PackagesFile), Path.Combine(renamed, "strategos-packages.json"));
+        Reject(() => Release.Program.Handoff(new OfflineIO(renamed), profile, Path.Combine(scratch, "offline-renamed")));
+    }
+
+    private static string Drift(string source, string scratch, string name, string file, string from, string to)
+    {
+        var copy = Copy(source, Path.Combine(scratch, "drift-" + name));
+        var path = Path.Combine(copy, file);
+        var text = File.ReadAllText(path);
+        if (!text.Contains('"' + from + '"', StringComparison.Ordinal)) throw new InvalidDataException($"Manifest lacks {from}; the drift check would prove nothing.");
+        File.WriteAllText(path, text.Replace('"' + from + '"', '"' + to + '"', StringComparison.Ordinal));
+        return copy;
+    }
+
+    private static string Copy(string source, string target)
+    {
+        Directory.CreateDirectory(target);
+        foreach (var file in Directory.EnumerateFiles(source)) File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
+        return target;
     }
 
     private static void Reject(Action action)
