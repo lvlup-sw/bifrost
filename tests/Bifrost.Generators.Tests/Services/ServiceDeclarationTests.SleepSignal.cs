@@ -92,14 +92,18 @@ public sealed partial class ServiceDeclarationTests
 
             public static MessageContract<int> WebhookContract { get; } = new("payment.webhook.v1", 1);
 
-            public static Job<int, int> Authorize { get; } = new("authorize", 1, "payment.v1", "payment.v1")
+            public static Job<int, int> Authorize { get; } = new("authorize", 1)
             {
+                InputSchema = "payment.v1",
+                ResultSchema = "payment.v1",
                 Pool = Payments,
                 HandlerKey = "payment.authorize",
             };
 
-            public static Job<int, int> Capture { get; } = new("capture", 1, "payment.v1", "payment.v1")
+            public static Job<int, int> Capture { get; } = new("capture", 1)
             {
+                InputSchema = "payment.v1",
+                ResultSchema = "payment.v1",
                 Pool = Payments,
                 HandlerKey = "payment.capture",
             };

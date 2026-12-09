@@ -31,9 +31,9 @@ public sealed class InferenceWorkerTests
     {
         var second = CreateBinding("summary", 2);
         var services = new ServiceCollection()
-            .AddInferenceWorker<string, string, string>(Binding, new(0, 0, 0), FixtureJson.Default.String,
+            .AddInferenceWorker<string, string, string>(Binding, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 0 }, FixtureJson.Default.String,
                 FixtureJson.Default.String, _ => new FixtureProvider(context => new AgentFinal<string>("summary: " + context.Input)))
-            .AddInferenceWorker<string, string, string>(second, new(0, 0, 0), FixtureJson.Default.String,
+            .AddInferenceWorker<string, string, string>(second, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 0 }, FixtureJson.Default.String,
                 FixtureJson.Default.String, _ => new FixtureProvider(context => new AgentFinal<string>("excerpt: " + context.Input)));
         await using var host = services.BuildServiceProvider();
         await using var scope = host.CreateAsyncScope();
@@ -89,7 +89,7 @@ public sealed class InferenceWorkerTests
             await Assert.That(allowed.Status).IsEqualTo(AgentToolStatus.Allowed);
             await Assert.That((await context.Tools.InvokeAsync("read-note", input)).Status).IsEqualTo(AgentToolStatus.BudgetExceeded);
             return new AgentFinal<string>(allowed.Output!.Value.GetString()!);
-        }), new(0, 0, 1), FixtureJson.Default.String, FixtureJson.Default.String, tools: [read, write], authorizer: new GrantAuthorizer(), audit: audit);
+        }), new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 1 }, FixtureJson.Default.String, FixtureJson.Default.String, tools: [read, write], authorizer: new GrantAuthorizer(), audit: audit);
 
         var result = await worker.RunAsync("review", stamp);
         await Assert.That(result!.ReadOutput(FixtureJson.Default.String)).IsEqualTo("guide");
@@ -126,7 +126,7 @@ public sealed class InferenceWorkerTests
             providerDone.SetResult();
             return new AgentFinal<string>("report");
         });
-        var worker = new AgentWorker<string, string, string>(Binding, provider, new(0, 0, 1), FixtureJson.Default.String,
+        var worker = new AgentWorker<string, string, string>(Binding, provider, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 1 }, FixtureJson.Default.String,
             FixtureJson.Default.String, tools: [tool], authorizer: new GrantAuthorizer());
         var attempt = new AgentAttempt(Binding.Identity, new("team-a", "reviewer", ["summarize.read"]), "visit-4", 1, "attempt-4");
         var pending = worker.RunAsync("note", attempt).AsTask();
@@ -154,7 +154,7 @@ public sealed class InferenceWorkerTests
         {
             var evidence = context.Evidence.Single();
             return new AgentFinal<string>($"{evidence.Value}:{evidence.Source}:{evidence.Revision}");
-        }), new(3, 20, 0), FixtureJson.Default.String, FixtureJson.Default.String, [source]);
+        }), new AgentLimits { EvidenceItems = 3, EvidenceBytes = 20, ToolCalls = 0 }, FixtureJson.Default.String, FixtureJson.Default.String, [source]);
         var authority = new AgentAuthority("tenant-b", "reviewer", ["evidence.read"]);
         var candidate = await worker.RunAsync("bound", new(Binding.Identity, authority, "review-2", 1, "attempt-1"));
         await Assert.That(candidate!.ReadOutput(FixtureJson.Default.String)).IsEqualTo("abc:notes:v1");
@@ -166,7 +166,7 @@ public sealed class InferenceWorkerTests
         var workerByCount = new AgentWorker<string, string, string>(
             Binding,
             new FixtureProvider(context => new AgentFinal<string>(context.Evidence.Single().Value)),
-            new(1, 100, 0), FixtureJson.Default.String, FixtureJson.Default.String, [limited]);
+            new AgentLimits { EvidenceItems = 1, EvidenceBytes = 100, ToolCalls = 0 }, FixtureJson.Default.String, FixtureJson.Default.String, [limited]);
         await workerByCount.RunAsync("bound", new(Binding.Identity, authority, "review-2", 1, "attempt-2"));
         await Assert.That(limited.ItemsRead).IsEqualTo(1);
     }
@@ -182,7 +182,7 @@ public sealed class InferenceWorkerTests
         var outputStore = new FixtureOutputStore(current);
         var worker = new AgentWorker<string, string, string>(Binding, new FixtureProvider(context =>
             context.Input == "partial" ? new AgentIncomplete<string>("truncated") : new AgentFinal<string>(context.Input)),
-            new(0, 0, 0), FixtureJson.Default.String, FixtureJson.Default.String);
+            new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 0 }, FixtureJson.Default.String, FixtureJson.Default.String);
 
         await Assert.That(await worker.RunAndCommitAsync("partial", current, outputStore)).IsNull();
         var stale = (await worker.RunAsync("old report", initial))!;
@@ -217,7 +217,7 @@ public sealed class InferenceWorkerTests
                 decoded++;
                 return final.Text;
             });
-        var worker = new AgentWorker<string, string, string>(Binding, provider, new(0, 0, 0), FixtureJson.Default.String, FixtureJson.Default.String);
+        var worker = new AgentWorker<string, string, string>(Binding, provider, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 0 }, FixtureJson.Default.String, FixtureJson.Default.String);
         var attempt = new AgentAttempt(Binding.Identity, new("tenant-a", "reviewer", []), "visit-2", 1, "claim-3");
         await Assert.That(await worker.RunAsync("summarize the note", attempt)).IsNull();
         await Assert.That(decoded).IsEqualTo(0);
@@ -255,7 +255,7 @@ public sealed class InferenceWorkerTests
             await Assert.That(denied.Status).IsEqualTo(AgentToolStatus.Denied);
             return new AgentIncomplete<string>("authorization-revoked");
         });
-        var worker = new AgentWorker<string, string, string>(Binding, provider, new(0, 0, 1), FixtureJson.Default.String,
+        var worker = new AgentWorker<string, string, string>(Binding, provider, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 1 }, FixtureJson.Default.String,
             FixtureJson.Default.String, tools: [tool], authorizer: authorizer);
         var attempt = new AgentAttempt(Binding.Identity, new("tenant-a", "sam", ["note.read"]), "review-4", 1, "attempt-4");
         await Assert.That(await worker.RunAsync("review", attempt)).IsNull();
@@ -287,7 +287,7 @@ public sealed class InferenceWorkerTests
                 authorizer.Active = false;
             }
         });
-        var worker = new AgentWorker<string, string, string>(Binding, provider, new(0, 0, 1), FixtureJson.Default.String,
+        var worker = new AgentWorker<string, string, string>(Binding, provider, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 1 }, FixtureJson.Default.String,
             FixtureJson.Default.String, tools: [tool], authorizer: authorizer, audit: audit);
         var attempt = new AgentAttempt(Binding.Identity, new("tenant-a", "sam", ["note.read"]), "review-4", 1, "attempt-4");
         await Assert.That(await worker.RunAsync("review", attempt)).IsNull();
@@ -308,7 +308,7 @@ public sealed class InferenceWorkerTests
             await Assert.That(outcome.Output).IsNull();
             return new AgentIncomplete<string>("response-budget");
         });
-        var worker = new AgentWorker<string, string, string>(Binding, provider, new(0, 0, 1, toolOutputBytes: 10),
+        var worker = new AgentWorker<string, string, string>(Binding, provider, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 1, ToolOutputBytes = 10 },
             FixtureJson.Default.String, FixtureJson.Default.String, tools: [tool], authorizer: new GrantAuthorizer());
         var attempt = new AgentAttempt(Binding.Identity, new("tenant-a", "sam", ["note.read"]), "review-4", 1, "attempt-4");
         await Assert.That(await worker.RunAsync("review", attempt)).IsNull();
@@ -318,7 +318,7 @@ public sealed class InferenceWorkerTests
     public async Task NullOutputCannotBecomeACommitCandidate()
     {
         var provider = new FixtureProvider(_ => new AgentFinal<string>(null!));
-        var worker = new AgentWorker<string, string, string>(Binding, provider, new(0, 0, 0), FixtureJson.Default.String,
+        var worker = new AgentWorker<string, string, string>(Binding, provider, new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 0 }, FixtureJson.Default.String,
             FixtureJson.Default.String);
         var attempt = new AgentAttempt(Binding.Identity, new("tenant-a", "sam", []), "review-4", 1, "attempt-4");
         var store = new FixtureOutputStore(attempt);

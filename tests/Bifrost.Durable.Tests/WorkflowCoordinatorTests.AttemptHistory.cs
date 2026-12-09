@@ -20,7 +20,7 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled,
-            allocationLimits: new AllocationLimits(1, 1) { ReceiptRetention = TimeSpan.FromMicroseconds(1) });
+            allocationLimits: new AllocationLimits { Pool = 1, PerTenant = 1, ReceiptRetention = TimeSpan.FromMicroseconds(1) });
         var run = fixture.NewRun();
         var visit = (await fixture.Coordinator.StartAsync(run, Json(13), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var request = ToWire(visit);

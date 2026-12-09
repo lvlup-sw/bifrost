@@ -39,20 +39,19 @@ internal static class SharedEcho
         string partition = "e" + Guid.NewGuid().ToString("N");
         using var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
         {
-            options.UseBifrostDurableWorkflow(database, partition + "doc", partition + "msg", partition + "queue", role);
+            options.UseBifrostDurableWorkflow(database, new DurableWorkflowSchemas { Documents = partition + "doc", Messages = partition + "msg", Queues = partition + "queue" }, role);
             options.Services.AddScoped(_ => new RemoteJobPrincipal("tenant-a", "producer"));
             options.Services.AddSingleton<IJobStartPolicy, SamplePolicy>();
             options.Services.AddBifrost(compiled, SampleJson.Default.Options)
                 .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
-                    new([compiled.Dispatcher], [new(compiled.Digest, contract.Key, partition, new(2, 2))]))
+                    new([compiled.Dispatcher], [new(compiled.Digest, contract.Key, partition, new() { Pool = 2, PerTenant = 2 })]))
                 .BindInput(job);
             options.Services.AddSingleton<IDurableResultReader, EchoResultReader>();
-            options.Services.AddSingleton(new SupervisorLimits(partition, 1, 1, 10, 1, 1, TimeSpan.FromSeconds(30),
-                TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30)));
+            options.Services.AddSingleton(new SupervisorLimits { Budget = partition, CpuSlots = 1, ProviderPermits = 1, SpendLimit = 10, LaunchSpend = 1, WaitSlots = 1, ExternalWait = TimeSpan.FromSeconds(30), HeartbeatLease = TimeSpan.FromSeconds(5), ExecutionTimeout = TimeSpan.FromSeconds(30) });
             options.Services.AddSingleton<IIsolatedWorkerLauncher>(provider);
             options.Services.AddSingleton<IWorkerArtifactVerifier>(provider);
             options.Services.AddSingleton<IWorkerEffectReconciler>(provider);
-            options.UseBifrostWorkflowSupervisor(new(TimeSpan.FromMilliseconds(60), 2, 8));
+            options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(60), MaxOwned = 2, ScanBatch = 8 });
         }).Build();
         provider.Verify = async (claim, launch, token) =>
         {
@@ -64,12 +63,12 @@ internal static class SharedEcho
         await using var producer = host.Services.CreateAsyncScope();
         var client = producer.ServiceProvider.GetRequiredService<IJobClient>();
         var started = (JobStartResult.Accepted)await client.StartJobAsync(job, new EchoRequest("hello"), "shared-echo", ct);
-        var work = Guid.Parse(started.Receipt.WorkId);
-        while ((await client.GetStatusAsync(job, work, ct))?.State != JobStateV1.Succeeded)
+        var work = started.Receipt;
+        while ((await client.GetStatusAsync(job.Ticket(work), ct))?.State != JobStateV1.Succeeded)
         {
             await Task.Delay(40, ct);
         }
-        if (await client.GetResultAsync(job, work, ct) is not { Outcome: OutcomeKindV1.Succeeded, Value: "hello" } ||
+        if (await client.GetResultAsync(job.Ticket(work), ct) is not { Outcome: OutcomeKindV1.Succeeded, Value: "hello" } ||
             await client.StartJobAsync(job, new EchoRequest("changed"), "shared-echo", ct) is not JobStartResult.Rejected { Reason: JobStartFailure.Conflict })
         {
             throw new InvalidOperationException("The shared local/durable declaration must preserve its typed result and delivery identity.");

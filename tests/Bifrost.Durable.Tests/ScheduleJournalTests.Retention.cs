@@ -57,7 +57,7 @@ public sealed partial class ScheduleJournalTests
         }).UseWolverine(options =>
         {
             options.Discovery.DisableConventionalDiscovery();
-            options.UseBifrostWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+            options.UseBifrostWorkflowPostgresql(AllocationConnectionString, new DurableWorkflowSchemas { Documents = prefix + "_doc", Messages = prefix + "_msg", Queues = prefix + "_queue" });
             options.Services.AddSingleton<TimeProvider>(clock);
             options.Services.AddSingleton(session);
             options.Services.AddBifrostPostgresSchedules();
@@ -148,7 +148,7 @@ public sealed partial class ScheduleJournalTests
         async Task<WorkflowOccurrenceReceipt> DeliverNextAsync(DateTimeOffset? at = null)
         {
             var claim = (await journal.ClaimAsync(spec.Scope.Service, at ?? now, TimeSpan.FromSeconds(3), ct))!;
-            var route = new DurableJobRoute(Digest, Job, spec.Scope.Service, new AllocationLimits(16, 16));
+            var route = new DurableJobRoute(Digest, Job, spec.Scope.Service, new AllocationLimits { Pool = 16, PerTenant = 16 });
             var delivered = await journal.AdmitAsync(claim, route, JsonSerializer.SerializeToElement("payload"), at ?? now, Lease, ct);
             await Assert.That(delivered?.Status).IsEqualTo(AdmissionStatus.Accepted);
             return (await journal.ReadOccurrenceAsync(claim.Occurrence.Scope, claim.Occurrence.Id, ct))!;

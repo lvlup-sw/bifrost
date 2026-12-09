@@ -17,8 +17,10 @@ internal static partial class RuntimeParityCatalog
         PerTenantConcurrency = 1,
     };
 
-    internal static Job<string, string> Report { get; } = new("report", 1, "report.document", "report.digest")
+    internal static Job<string, string> Report { get; } = new("report", 1)
     {
+        InputSchema = "report.document",
+        ResultSchema = "report.digest",
         Pool = Reports,
         HandlerKey = "report.run",
     };

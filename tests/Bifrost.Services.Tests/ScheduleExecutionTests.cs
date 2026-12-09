@@ -233,7 +233,7 @@ public sealed class ScheduleExecutionTests
                 completed.TrySetResult((payload, context.Operation.Value));
                 return ValueTask.FromResult(payload);
             }).Build();
-        var options = new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(10, 10, 1, TimeSpan.Zero) };
+        var options = new Dictionary<string, LocalPoolLimits> { [pool.Key] = new() { Pending = 10, PendingPerTenant = 10, Concurrency = 1 } };
 
         var missing = Host.CreateApplicationBuilder();
         missing.Services.AddBifrostHostProfile(HostProfile.Development);
@@ -291,7 +291,7 @@ public sealed class ScheduleExecutionTests
         app.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(now));
         app.Services.AddBifrostHostProfile(HostProfile.Development);
         app.Services.AddBifrostLocalExecution(compiled, worker,
-            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) }, schedules: bindings);
+            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new() { Pending = 1, PendingPerTenant = 1, Concurrency = 1 } }, schedules: bindings);
         var host = app.Build();
         await using var running = (IAsyncDisposable)host;
         var scope = new ScheduleScope("manual-local", "tenant", "daily");

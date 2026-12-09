@@ -10,7 +10,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task TimedAdmissionWakeKeepsOneReservationWhileAnotherTenantFinishes()
     {
         await using var fixture = await Fixture.StartAsync(listen: true, terminalFirst: true,
-            pending: new WorkflowPendingLimits(2, 1), allocationLimits: new AllocationLimits(2, 1));
+            pending: new WorkflowPendingLimits { Pool = 2, PerTenant = 1 }, allocationLimits: new AllocationLimits { Pool = 2, PerTenant = 1 });
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var tenant = $"saturated-{Guid.NewGuid():N}";
         var active = (await fixture.Coordinator.StartAsync(fixture.NewRun(tenant), Json(0), window))!;

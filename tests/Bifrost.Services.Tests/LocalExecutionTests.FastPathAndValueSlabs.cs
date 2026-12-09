@@ -86,7 +86,7 @@ public sealed partial class LocalExecutionTests
 
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["work"] = new(totalOps, totalOps, poolConcurrency, ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromSeconds(5)),
+            ["work"] = new() { Pending = totalOps, PendingPerTenant = totalOps, Concurrency = poolConcurrency, InteractiveBoost = ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromSeconds(5) },
         };
 
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
@@ -181,7 +181,7 @@ public sealed partial class LocalExecutionTests
 
             var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
             {
-                ["work"] = new(perRound * 2, perRound * 2, 4, TimeSpan.Zero),
+                ["work"] = new() { Pending = perRound * 2, PendingPerTenant = perRound * 2, Concurrency = 4 },
             };
 
             var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
@@ -272,7 +272,7 @@ public sealed partial class LocalExecutionTests
 
             var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
             {
-                ["work"] = new(totalOps, totalOps, 4, TimeSpan.Zero),
+                ["work"] = new() { Pending = totalOps, PendingPerTenant = totalOps, Concurrency = 4 },
             };
 
             var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
@@ -365,7 +365,7 @@ public sealed partial class LocalExecutionTests
             .Bind(job, "clock.compute", (_, value, _) => ValueTask.FromResult(value))
             .Build();
         var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
-            new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal) { ["work"] = new(4, 4, 1, TimeSpan.Zero) }, clock);
+            new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal) { ["work"] = new() { Pending = 4, PendingPerTenant = 4, Concurrency = 1 } }, clock);
         try
         {
             var request = new LocalDispatchRequest<int>("tenant", Guid.NewGuid(), new("job"), Start.AddMinutes(1), 1);
@@ -431,7 +431,7 @@ public sealed partial class LocalExecutionTests
 
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["work"] = new(4, 4, 1, TimeSpan.Zero),
+            ["work"] = new() { Pending = 4, PendingPerTenant = 4, Concurrency = 1 },
         };
 
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, clock);
@@ -552,7 +552,7 @@ public sealed partial class LocalExecutionTests
 
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["work"] = new(16, 16, 1, TimeSpan.Zero),
+            ["work"] = new() { Pending = 16, PendingPerTenant = 16, Concurrency = 1 },
         };
 
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
@@ -653,7 +653,7 @@ public sealed partial class LocalExecutionTests
             .Build();
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["work"] = new(1, 1, 1, TimeSpan.Zero),
+            ["work"] = new() { Pending = 1, PendingPerTenant = 1, Concurrency = 1 },
         };
 
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
@@ -740,7 +740,7 @@ public sealed partial class LocalExecutionTests
 
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["work"] = new(count, count, 1, TimeSpan.Zero),
+            ["work"] = new() { Pending = count, PendingPerTenant = count, Concurrency = 1 },
         };
 
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
@@ -799,7 +799,7 @@ public sealed partial class LocalExecutionTests
 
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["work"] = new(256, 256, 4, TimeSpan.Zero),
+            ["work"] = new() { Pending = 256, PendingPerTenant = 256, Concurrency = 4 },
         };
 
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
@@ -868,9 +868,12 @@ public sealed partial class LocalExecutionTests
             .Bind(job, "iso.compute", static (_, id, _) => ValueTask.FromResult(id)).Build();
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["work"] = new(32, 2, 4, TimeSpan.Zero)
+            ["work"] = new()
             {
-                PriorityAdmission = new(Batch: 0.125, Default: 0.75, Interactive: 1.0),
+                Pending = 32,
+                PendingPerTenant = 2,
+                Concurrency = 4,
+                PriorityAdmission = new() { Batch = 0.125, Default = 0.75, Interactive = 1.0 },
             },
         };
 
@@ -983,7 +986,7 @@ public sealed partial class LocalExecutionTests
 
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["work"] = new(16, 2, 1, TimeSpan.Zero),
+            ["work"] = new() { Pending = 16, PendingPerTenant = 2, Concurrency = 1 },
         };
 
         var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
@@ -1089,10 +1092,13 @@ public sealed partial class LocalExecutionTests
             return id;
         }).Build();
 
-        var poolLimits = new LocalPoolLimits(4, 4, 1, TimeSpan.Zero)
+        var poolLimits = new LocalPoolLimits
         {
+            Pending = 4,
+            PendingPerTenant = 4,
+            Concurrency = 1,
             RelaxedStripeCount = 1,
-            PriorityAdmission = usePriorityAdmission ? new LocalPriorityAdmissionPolicy(Batch: 0.5, Default: 0.75, Interactive: 1.0) : null,
+            PriorityAdmission = usePriorityAdmission ? new LocalPriorityAdmissionPolicy { Batch = 0.5, Default = 0.75, Interactive = 1.0 } : null,
         };
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
@@ -1207,7 +1213,7 @@ public sealed partial class LocalExecutionTests
 
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["work"] = new(256, 256, 8, TimeSpan.Zero),
+            ["work"] = new() { Pending = 256, PendingPerTenant = 256, Concurrency = 8 },
         };
 
         var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
@@ -1342,7 +1348,7 @@ public sealed partial class LocalExecutionTests
 
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["work"] = new(totalItems, totalItems, 1, TimeSpan.Zero),
+            ["work"] = new() { Pending = totalItems, PendingPerTenant = totalItems, Concurrency = 1 },
         };
 
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
@@ -1465,7 +1471,7 @@ public sealed partial class LocalExecutionTests
 
             var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
             {
-                ["work"] = new(batchSize * 2, batchSize * 2, 2, TimeSpan.Zero),
+                ["work"] = new() { Pending = batchSize * 2, PendingPerTenant = batchSize * 2, Concurrency = 2 },
             };
 
             var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
@@ -1631,8 +1637,11 @@ public sealed partial class LocalExecutionTests
 
         var depLimits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["work"] = new(256, 256, 8, TimeSpan.Zero)
+            ["work"] = new()
             {
+                Pending = 256,
+                PendingPerTenant = 256,
+                Concurrency = 8,
                 DependencyLimits = new Dictionary<string, int>(StringComparer.Ordinal) { ["ext-dep"] = 2 },
             },
         };
@@ -1708,8 +1717,11 @@ public sealed partial class LocalExecutionTests
                 .Build();
             var fastLimits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
             {
-                ["work"] = new(512, 512, 8, TimeSpan.Zero)
+                ["work"] = new()
                 {
+                    Pending = 512,
+                    PendingPerTenant = 512,
+                    Concurrency = 8,
                     RelaxedStripeCount = relaxedStripes,
                 },
             };

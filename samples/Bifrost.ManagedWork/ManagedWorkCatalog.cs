@@ -14,8 +14,10 @@ internal static partial class ManagedWorkCatalog
         FairnessKey = new PoolKeySelector<DurableWork>("document.work", TenantKey),
     };
 
-    internal static Job<DurableWork, string> IndexDocument { get; } = new("index-document", 1, "document.work", "document.result")
+    internal static Job<DurableWork, string> IndexDocument { get; } = new("index-document", 1)
     {
+        InputSchema = "document.work",
+        ResultSchema = "document.result",
         Pool = Documents,
         HandlerKey = "document.index",
     };

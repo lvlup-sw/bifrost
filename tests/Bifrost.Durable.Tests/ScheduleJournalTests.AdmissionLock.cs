@@ -24,7 +24,7 @@ public sealed partial class ScheduleJournalTests
         var wake = (await journal.ReadDueAsync(spec.Scope.Service, now, 1, ct)).Single();
         await journal.ReconcileAsync(wake, now, ct);
         var claim = (await journal.ClaimAsync(spec.Scope.Service, now, TimeSpan.FromSeconds(10), ct))!;
-        var route = new DurableJobRoute(Digest, Job, "lock-" + Guid.NewGuid().ToString("N"), new(2, 2));
+        var route = new DurableJobRoute(Digest, Job, "lock-" + Guid.NewGuid().ToString("N"), new() { Pool = 2, PerTenant = 2 });
         var payload = JsonSerializer.SerializeToElement("authorized input");
         await using var blocker = await source.OpenConnectionAsync(ct);
         await using (var create = new NpgsqlCommand("INSERT INTO bifrost_allocation.pool(pool) VALUES($1)", blocker))

@@ -74,12 +74,14 @@ internal static partial class Assurance
     public static R.Pool Repairs { get; } = new("repairs")
     {
         PerTenantConcurrency = 1,
-        PendingCapacity = new(Default: 8, Minimum: 1, Maximum: 32),
+        PendingCapacity = new() { Default = 8, Minimum = 1, Maximum = 32 },
     };
 
     public static R.Job<RepairRequest, Patch> Repair { get; } =
-        new("prepare-patch", 1, "assurance.repair-request.v1", "assurance.patch.v1")
+        new("prepare-patch", 1)
         {
+            InputSchema = "assurance.repair-request.v1",
+            ResultSchema = "assurance.patch.v1",
             Pool = Repairs,
             HandlerKey = "assurance.repair.run",
         };

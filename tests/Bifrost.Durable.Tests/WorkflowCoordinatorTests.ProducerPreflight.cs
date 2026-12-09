@@ -31,7 +31,7 @@ public sealed partial class WorkflowCoordinatorTests
             System.Text.Json.JsonSerializer.SerializeToElement(new { }));
         var services = new ServiceCollection();
         services.AddSingleton(new WorkflowActivationCatalog(new WorkflowActivation(manifest, compiled.Coordinator, bindings)));
-        services.AddSingleton(new DurableDispatchRoutes([compiled.Dispatcher], [new(compiled.Digest, job.Key, "pool", new(1, 1))]));
+        services.AddSingleton(new DurableDispatchRoutes([compiled.Dispatcher], [new(compiled.Digest, job.Key, "pool", new() { Pool = 1, PerTenant = 1 })]));
         if (setup != "policy")
         {
             services.AddScoped<IJobStartPolicy, ProducerPolicy>();

@@ -48,25 +48,24 @@ IHost Build(RemoteJobPrincipal caller, bool supervise, string? supervisionBudget
 {
     var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
     {
-        options.UseBifrostDurableWorkflow(database, store + "doc", store + "msg", store + "queue", role);
+        options.UseBifrostDurableWorkflow(database, new DurableWorkflowSchemas { Documents = store + "doc", Messages = store + "msg", Queues = store + "queue" }, role);
         options.Services.AddScoped(_ => caller);
         options.Services.AddSingleton<IJobStartPolicy, Grant>();
         options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
             .UseDurableExecution(new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
-                new DurableDispatchRoutes([compiled.Dispatcher], [new(compiled.Digest, worker.Key, store, new(2, 2))]))
+                new DurableDispatchRoutes([compiled.Dispatcher], [new(compiled.Digest, worker.Key, store, new() { Pool = 2, PerTenant = 2 })]))
             .BindInput(job, value => value >= 0);
         options.Services.AddBifrostDurableRemoteJobAdmission();
         options.Services.AddScoped<IRemoteWorkflowVisitAccess, OperatorAccess>();
         if (supervise)
         {
             options.Services.AddBifrostDurableWorkStop<OperatorAccess>();
-            options.Services.AddSingleton(new SupervisorLimits(supervisionBudget ?? dependency, 1, 1, 20, 2, 1, TimeSpan.FromSeconds(35),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(35)) { TenantProviderPermits = 1 });
+            options.Services.AddSingleton(new SupervisorLimits { Budget = supervisionBudget ?? dependency, CpuSlots = 1, ProviderPermits = 1, SpendLimit = 20, LaunchSpend = 2, WaitSlots = 1, ExternalWait = TimeSpan.FromSeconds(35), HeartbeatLease = TimeSpan.FromSeconds(10), ExecutionTimeout = TimeSpan.FromSeconds(35), TenantProviderPermits = 1 });
             options.Services.AddSingleton<IDurableResultReader>(bindings);
             options.Services.AddSingleton<IIsolatedWorkerLauncher>(provider);
             options.Services.AddSingleton<IWorkerArtifactVerifier>(provider);
             options.Services.AddSingleton<IWorkerEffectReconciler>(provider);
-            options.UseBifrostWorkflowSupervisor(new(TimeSpan.FromMilliseconds(60), 2, 8));
+            options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(60), MaxOwned = 2, ScanBatch = 8 });
         }
     }).Build();
 
@@ -129,13 +128,13 @@ using (var restarted = Build(caller, true))
     renderer.Release();
     foreach (var (receipt, expected) in new[] { (first, 8), (second, 12) })
     {
-        var work = Guid.Parse(receipt.WorkId);
-        while ((await client.GetStatusAsync(job, work, ct))?.State != JobStateV1.Succeeded)
+        var work = receipt;
+        while ((await client.GetStatusAsync(job.Ticket(work), ct))?.State != JobStateV1.Succeeded)
         {
             await Task.Delay(40, ct);
         }
 
-        Require((await client.GetResultAsync(job, work, ct)) is { Outcome: OutcomeKindV1.Succeeded } result && result.Value == expected, "typed result");
+        Require((await client.GetResultAsync(job.Ticket(work), ct)) is { Outcome: OutcomeKindV1.Succeeded } result && result.Value == expected, "typed result");
     }
 
     Require(provider.Starts == 2 && renderer.Calls == 2 && (await supervisor.ReadProviderOccupancyAsync(tenant, ct)).Total == 0, "released provider budget");
@@ -149,8 +148,8 @@ using (var foreign = Build(caller with { TenantId = tenant + "-other" }, false))
     await foreign.StartAsync(ct);
     await using var scope = foreign.Services.CreateAsyncScope();
     var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
-    Require(await client.GetResultAsync(job, Guid.Parse(first.WorkId), ct) is null &&
-            await client.GetStatusAsync(job, Guid.Parse(first.WorkId), ct) is null, "foreign status and result");
+    Require(await client.GetResultAsync(job.Ticket(first), ct) is null &&
+            await client.GetStatusAsync(job.Ticket(first), ct) is null, "foreign status and result");
     await foreign.StopAsync(ct);
 }
 

@@ -8,8 +8,10 @@ public static partial class InstalledRenderer
 
     public static R.Pool Logical { get; } = new("logical");
 
-    public static R.Job<int, int> Double { get; } = new("double", 1, "number", "number")
+    public static R.Job<int, int> Double { get; } = new("double", 1)
     {
+        InputSchema = "number",
+        ResultSchema = "number",
         Pool = Logical,
         HandlerKey = "double.execute",
         Dependency = Dependency,

@@ -2,6 +2,16 @@
 
 Register the Bifrost PostgreSQL schedule journal before calling `AddBifrostQuartzWake`. Apply the journal and allocation schema changes before host startup. Provision the Quartz schema through the deployment migration owner, or enable `ProvisionQuartzSchema` when initializing a test database.
 
+<!-- snippet: quartz-wake -->
+```csharp
+services.AddBifrostQuartzWake(options =>
+{
+    options.Service = "documents";
+    options.ConnectionString = configuration.GetConnectionString("Workflows")!;
+    options.WakeInterval = TimeSpan.FromSeconds(5);
+});
+```
+
 The adapter installs a clustered periodic wake job for the configured service. Use the same service identity, table prefix, and wake interval on every node. Each wake lets the Bifrost journal reconcile its due cursors and record occurrences. The journal owns calendar rules, missed occurrences, and duplicate suppression. Register scheduled delivery through the durable package to admit recorded occurrences.
 
 For a compiled interval, `CadenceDefinition.Every(interval, jitter, minimumSpacing)` spreads the actual due times while keeping the nominal occurrence identities stable. The local and PostgreSQL journals apply the same rule. The fraction must be between zero and one. The minimum spacing must be positive and no longer than the interval.

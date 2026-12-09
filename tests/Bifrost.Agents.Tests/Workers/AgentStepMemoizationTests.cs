@@ -54,7 +54,7 @@ public sealed partial class AgentStepMemoizationTests
         var worker = new AgentWorker<string, string, string>(
             binding,
             provider,
-            new AgentLimits(evidenceItems: 0, evidenceBytes: 0, toolCalls: 4),
+            new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 4 },
             AgentMemoTestJsonContext.Default.String,
             AgentMemoTestJsonContext.Default.String,
             tools: [lookupTool],
@@ -152,7 +152,7 @@ public sealed partial class AgentStepMemoizationTests
         var worker = new AgentWorker<string, string, string>(
             binding,
             new DelegatingProvider(chat),
-            new AgentLimits(evidenceItems: 0, evidenceBytes: 0, toolCalls: 0),
+            new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 0 },
             AgentMemoTestJsonContext.Default.String,
             AgentMemoTestJsonContext.Default.String);
         var authority = new AgentAuthority("tenant-a", "operator-1", []);

@@ -116,35 +116,26 @@ public sealed record AgentAttempt
 /// <summary>Deployment bounds for evidence and tool turns within a single inference attempt.</summary>
 public sealed record AgentLimits
 {
-    /// <summary>Requires finite nonnegative limits for all optional context and tool use.</summary>
-    public AgentLimits(int evidenceItems, int evidenceBytes, int toolCalls, int toolInputBytes = 16384, int toolOutputBytes = 65536)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(evidenceItems);
-        ArgumentOutOfRangeException.ThrowIfNegative(evidenceBytes);
-        ArgumentOutOfRangeException.ThrowIfNegative(toolCalls);
-        ArgumentOutOfRangeException.ThrowIfNegative(toolInputBytes);
-        ArgumentOutOfRangeException.ThrowIfNegative(toolOutputBytes);
-        this.EvidenceItems = evidenceItems;
-        this.EvidenceBytes = evidenceBytes;
-        this.ToolCalls = toolCalls;
-        this.ToolInputBytes = toolInputBytes;
-        this.ToolOutputBytes = toolOutputBytes;
-    }
-
     /// <summary>Maximum retained evidence items.</summary>
-    public int EvidenceItems { get; }
+    public required int EvidenceItems { get; init => field = NotNegative(value); }
 
     /// <summary>Maximum combined UTF-8 size of evidence values and provenance fields.</summary>
-    public int EvidenceBytes { get; }
+    public required int EvidenceBytes { get; init => field = NotNegative(value); }
 
     /// <summary>Maximum admitted tool calls in one attempt.</summary>
-    public int ToolCalls { get; }
+    public required int ToolCalls { get; init => field = NotNegative(value); }
 
-    /// <summary>Maximum UTF-8 JSON size of one tool input.</summary>
-    public int ToolInputBytes { get; }
+    /// <summary>Maximum UTF-8 JSON size of one tool input. Defaults to 16 KiB.</summary>
+    public int ToolInputBytes { get; init => field = NotNegative(value); } = 16384;
 
-    /// <summary>Maximum UTF-8 JSON size of one tool response.</summary>
-    public int ToolOutputBytes { get; }
+    /// <summary>Maximum UTF-8 JSON size of one tool response. Defaults to 64 KiB.</summary>
+    public int ToolOutputBytes { get; init => field = NotNegative(value); } = 65536;
+
+    private static int NotNegative(int value, [System.Runtime.CompilerServices.CallerMemberName] string name = "")
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(value, name);
+        return value;
+    }
 }
 
 /// <summary>One typed piece of evidence and its provenance.</summary>

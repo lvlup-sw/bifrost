@@ -96,7 +96,7 @@ public sealed partial class ScheduleJournalTests
                 return Host.CreateDefaultBuilder().UseWolverine(options =>
                 {
                     options.Discovery.DisableConventionalDiscovery();
-                    options.UseBifrostWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+                    options.UseBifrostWorkflowPostgresql(AllocationConnectionString, new DurableWorkflowSchemas { Documents = prefix + "_doc", Messages = prefix + "_msg", Queues = prefix + "_queue" });
                     options.Services.AddBifrostPostgresSchedules();
                     options.Services.AddBifrostScheduleCadence(_ => new MinuteCadence(version, faultySpacing));
                 }).Build();
@@ -109,7 +109,7 @@ public sealed partial class ScheduleJournalTests
             var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
                 .Bind(typedJob, "report.worker", static (_, input, _) => ValueTask.FromResult(input)).Build();
             local.Services.AddBifrostLocalExecution(compiled, worker,
-                new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) },
+                new Dictionary<string, LocalPoolLimits> { [pool.Key] = new() { Pending = 1, PendingPerTenant = 1, Concurrency = 1 } },
                 schedules: new LocalScheduleBindings(compiled.Dispatcher,
                     [LocalScheduleBinding.Create(scope.Key, "report.request", typedJob, ProjectHistory)]));
             return local.Build();

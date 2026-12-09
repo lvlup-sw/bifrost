@@ -88,14 +88,16 @@ public class IncrementalGeneratorCachingBenchmarks
             public static Pool Work { get; } = new("work")
             {
                 Ordering = PoolOrdering.TenantRotationRelaxedPriority,
-                PendingCapacity = new(12, 2, 32),
+                PendingCapacity = new() { Default = 12, Minimum = 2, Maximum = 32 },
                 PerTenantConcurrency = 4,
                 Tenant = new PoolKeySelector<int>("bench.request", BenchmarkServiceBindings.Tenant),
                 FairnessKey = new PoolKeySelector<string>("bench.scope", BenchmarkServiceBindings.Group),
             };
 
-            public static Job<int, string> DispatchOrder { get; } = new("dispatch-order", 1, "bench.request", "bench.result")
+            public static Job<int, string> DispatchOrder { get; } = new("dispatch-order", 1)
             {
+                InputSchema = "bench.request",
+                ResultSchema = "bench.result",
                 Pool = Work,
                 HandlerKey = "bench.dispatch",
                 Recovery = JobRecovery.Idempotent,

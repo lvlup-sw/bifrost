@@ -12,9 +12,11 @@ public sealed partial class PostgresAllocatorTests
         await using var connection = await database.OpenConnectionAsync();
         var batch = NewRequest() with { FairnessKey = "shared", WorkClass = PoolWorkClass.Batch };
         var interactive = batch with { InvocationId = Guid.NewGuid(), OperationKey = "interactive", WorkClass = PoolWorkClass.Interactive };
-        var limits = new AllocationLimits(1, 1)
+        var limits = new AllocationLimits
         {
-            FairnessKey = new(2, 1),
+            Pool = 1,
+            PerTenant = 1,
+            FairnessKey = new() { Pending = 2, Concurrency = 1 },
             RelaxedPriority = new(1, 1),
             VirtualPriority = new(TimeSpan.FromMinutes(1), TimeSpan.Zero),
         };
@@ -23,7 +25,7 @@ public sealed partial class PostgresAllocatorTests
             await this.allocator.SetGenerationAsync(tx, batch.Tenant, batch.Scope, batch.Generation);
             foreach (var request in new[] { batch, interactive })
             {
-                var reserved = await this.allocator.RecordWorkflowIntentAsync(tx, request, new(2, 2), 0, limits, default);
+                var reserved = await this.allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 2, PerTenant = 2 }, 0, limits, default);
                 await Assert.That(reserved).IsEqualTo(IntentStatus.Recorded);
             }
 
@@ -43,9 +45,11 @@ public sealed partial class PostgresAllocatorTests
         await using var database = await this.StartAsync();
         await using var connection = await database.OpenConnectionAsync();
         var pool = Guid.NewGuid().ToString("N");
-        var limits = new AllocationLimits(64, 64)
+        var limits = new AllocationLimits
         {
-            FairnessKey = new(64, 64),
+            Pool = 64,
+            PerTenant = 64,
+            FairnessKey = new() { Pending = 64, Concurrency = 64 },
             RelaxedPriority = relaxed ? new(1, 2) : null,
         };
         var topology = new RelaxedDispatchTopology(1, 2);
@@ -81,7 +85,7 @@ public sealed partial class PostgresAllocatorTests
             {
                 var request = NewRequest() with { Tenant = pool, Pool = pool, Scope = Guid.NewGuid().ToString("N"), FairnessKey = key };
                 await this.allocator.SetGenerationAsync(tx, request.Tenant, request.Scope, request.Generation);
-                var status = await this.allocator.RecordWorkflowIntentAsync(tx, request, new(64, 64), priority, limits, default);
+                var status = await this.allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 64, PerTenant = 64 }, priority, limits, default);
                 await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
                 long position = (long)(await ExecuteAsync(connection, tx, """
                     SELECT position FROM bifrost_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2

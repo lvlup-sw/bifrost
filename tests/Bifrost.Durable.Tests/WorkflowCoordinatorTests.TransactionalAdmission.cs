@@ -267,7 +267,7 @@ public sealed partial class WorkflowCoordinatorTests
             var key = new JobKeyV1(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version);
             var handle = new JobHandle<int, int>(key, worker.InputSchema, worker.ResultSchema);
             string schema = "app_admission_" + Guid.NewGuid().ToString("N");
-            var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new AllocationLimits(poolCapacity, poolCapacity),
+            var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new AllocationLimits { Pool = poolCapacity, PerTenant = poolCapacity },
                 transactionObserver: observer, configureProducer: services =>
                 {
                     services.AddSingleton<IJobStartPolicy>(new ProducerPolicy());

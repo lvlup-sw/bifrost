@@ -12,6 +12,7 @@ Opt-in `StackExchange.Redis` Pub/Sub advisory wake backplane for Bifrost durable
 
 ## Usage
 
+<!-- snippet: redis-wake -->
 ```csharp
 services.AddBifrostDurableRedisWake(options =>
 {
@@ -29,9 +30,7 @@ their PostgreSQL poll:
 // Producer: opt into remote pool notifications in the durable workflow registration.
 opts.UseBifrostDurableWorkflow(
     connectionString,
-    documentSchema,
-    messageSchema,
-    queueSchema,
+    new DurableWorkflowSchemas { Documents = documentSchema, Messages = messageSchema, Queues = queueSchema },
     workflow => workflow.EnableRemotePoolNotify = true,
     roles);
 opts.Services.AddBifrostDurableRedisWake(options =>

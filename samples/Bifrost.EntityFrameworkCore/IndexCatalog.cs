@@ -15,8 +15,10 @@ internal static partial class IndexCatalog
         FairnessKey = new PoolKeySelector<IndexDocument>("ef-index.request", DocumentKey),
     };
 
-    internal static Job<IndexDocument, IndexResult> Index { get; } = new("index", 1, "ef-index.request", "ef-index.result")
+    internal static Job<IndexDocument, IndexResult> Index { get; } = new("index", 1)
     {
+        InputSchema = "ef-index.request",
+        ResultSchema = "ef-index.result",
         Pool = Documents,
         HandlerKey = "ef-index.handler",
     };

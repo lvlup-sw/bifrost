@@ -141,7 +141,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(receipt.Status).IsEqualTo(WorkflowOccurrenceStatus.Pending);
         await Assert.That(receipt.Occurrence.NominalAt).IsEqualTo((await replacement.ReadOccurrenceAsync(scope, calendarId))!.Occurrence.NominalAt);
 
-        var route = new DurableJobRoute(Digest, Job, $"pool-{Guid.NewGuid():N}", new(2, 2));
+        var route = new DurableJobRoute(Digest, Job, $"pool-{Guid.NewGuid():N}", new() { Pool = 2, PerTenant = 2 });
         using var payload = JsonDocument.Parse("{}");
         for (var index = 0; index < 2; index++)
         {
@@ -451,7 +451,7 @@ public sealed partial class ScheduleJournalTests
         var spec = ScheduleAt(now);
         await journal.RegisterAsync(spec);
         await journal.ReconcileAsync((await journal.ReadDueAsync(spec.Scope.Service, now, 1)).Single(), now);
-        var route = new DurableJobRoute(Digest, Job, $"pool-{Guid.NewGuid():N}", new(1, 1));
+        var route = new DurableJobRoute(Digest, Job, $"pool-{Guid.NewGuid():N}", new() { Pool = 1, PerTenant = 1 });
         var payload = JsonSerializer.SerializeToElement("immutable input");
 
         await using var owner = await source.OpenConnectionAsync();
@@ -622,7 +622,7 @@ public sealed partial class ScheduleJournalTests
         var claim = (await journal.ClaimAsync(spec.Scope.Service, now, Lease))!;
         var scope = PostgresWorkflowScheduleJournal.GetRecoveryScope(spec.Scope);
         var original = new Guid(Convert.FromHexString(claim.Occurrence.Id.AsSpan(0, 32)));
-        var route = new DurableJobRoute(Digest, Job, $"pool-{Guid.NewGuid():N}", new(1, 1));
+        var route = new DurableJobRoute(Digest, Job, $"pool-{Guid.NewGuid():N}", new() { Pool = 1, PerTenant = 1 });
         var input = JsonSerializer.SerializeToElement("payload");
 
         await Assert.That((await gate.PauseClaimsAsync(epoch)).WritesSettled).IsTrue();

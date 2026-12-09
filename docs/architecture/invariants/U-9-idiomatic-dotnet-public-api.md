@@ -9,9 +9,9 @@ Bifrost has no external consumers yet, so a convention fix is a clean break: cha
 The audit method and the domains (D1–D11) are in [the API audit design](../../designs/2026-12-08-idiomatic-api-audit.md). Four gates enforce this invariant, and removing one is a change to this file:
 
 1. **Complete baselines.** Checks 9.1 to 9.4 below, plus RS0016/RS0017 in the build.
-2. **Stock analyzer profile.** `eng/analyzers/api-conventions.globalconfig` turns on about 50 CA rules for every packable `src/` library, and `TreatWarningsAsErrors` makes them errors.
-3. **Baseline checks.** Checks 9.5 to 9.8 read the current API from every baseline pair.
-4. **Review.** [The API review checklist](../api-review-checklist.md), used on every PR that changes a `PublicAPI.Unshipped.txt`.
+2. **Stock analyzer profile.** `eng/analyzers/api-conventions.globalconfig` turns on every Design and Naming CA rule, plus RS0026 and RS0027, for every packable `src/` library, with each opt-out commented, and `TreatWarningsAsErrors` makes them errors. A rule a future SDK adds is on until someone decides otherwise.
+3. **Baseline checks.** Checks 9.5 to 9.11 read the current API from every baseline pair.
+4. **Review.** [The API review checklist](../api-review-checklist.md), organized by the FDG chapters, used on every PR that changes a `PublicAPI.Unshipped.txt`, starting from the compiled scenarios in `tests/Bifrost.Scenarios`. The `api-audit` skill applies it to the whole surface before each minor release.
 
 The release roster (`eng/release/roster.json`) must name every packable project in the solution, which `ReleaseRosterTests` checks, so a tracked surface is also a shipped one.
 
@@ -36,6 +36,10 @@ The release roster (`eng/release/roster.json`) must name every packable project 
 - Every `Add*`/`Use*` registration on `IServiceCollection` or `WolverineOptions` takes `Action<TOptions>`, and each options type it configures has a parameterless constructor and no `init`-only property (check 9.6)
 - Every public extension method extends a Bifrost type or a reviewed receiver (check 9.7)
 - Every public method taking `string connectionString` has a `Func<IServiceProvider, NpgsqlDataSource>` overload (check 9.8)
+- No public member takes caller-info parameters except `HostConfigurationSource.CSharp` (check 9.9)
+- No configuration input has a constructor with adjacent same-typed primitive parameters, apart from the listed always-valid values (check 9.10)
+- No public extension method takes two adjacent same-typed primitive parameters, apart from the listed upstream shapes (check 9.11)
+- Every README block marked `<!-- snippet: name -->` equals the compiled scenario it names (`ReadmeSnippetTests`)
 - `eng/analyzers/api-conventions.globalconfig` applies to every packable `src/` library through `Directory.Build.props`
 
 ## Cross-cutting overlap

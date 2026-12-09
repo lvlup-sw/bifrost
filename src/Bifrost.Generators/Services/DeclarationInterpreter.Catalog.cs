@@ -124,9 +124,10 @@ internal sealed partial class DeclarationInterpreter
                     pool.PerTenantConcurrency(this.Value<int>(value));
                     break;
                 case "PendingCapacity":
-                    var capacity = Constructed(value);
-                    pool.PendingCapacity(this.ConstructorArg<int>(capacity, 0), this.ConstructorArg<int>(capacity, 1),
-                        this.ConstructorArg<int>(capacity, 2));
+                    var capacity = Unwrap(value) is IObjectCreationOperation { Arguments.Length: 0 } created
+                        ? Members(created) : throw Unsupported(value, "Declare Default, Minimum and Maximum in the capacity initializer.");
+                    pool.PendingCapacity(this.Value<int>(capacity["Default"]), this.Value<int>(capacity["Minimum"]),
+                        this.Value<int>(capacity["Maximum"]));
                     break;
                 case "Tenant":
                 case "FairnessKey":
@@ -159,10 +160,15 @@ internal sealed partial class DeclarationInterpreter
     private JobBuilder<object, object> DeclareJob(ServiceBuilder service, IPropertySymbol property, Dictionary<ISymbol, PoolBuilder> pools)
     {
         var creation = this.Initializer(property, isStatic: true);
-        var job = service.Job(this.ConstructorArg<string>(creation, 0), this.ConstructorArg<int>(creation, 1),
-            new Schema<object>(this.ConstructorArg<string>(creation, 2)), new Schema<object>(this.ConstructorArg<string>(creation, 3)));
+        var settings = Members(creation);
+        string key = this.ConstructorArg<string>(creation, 0);
+        int version = this.ConstructorArg<int>(creation, 1);
+        string Schema(string member, string role) => settings.TryGetValue(member, out var authored)
+            ? this.Value<string>(authored)
+            : string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0}.{1}.v{2}", key, role, version);
+        var job = service.Job(key, version, new Schema<object>(Schema("InputSchema", "input")), new Schema<object>(Schema("ResultSchema", "result")));
         this.locations[$"jobs/{job.Key.Name}:{job.Key.Version}"] = property.Locations[0];
-        foreach (var setting in Members(creation))
+        foreach (var setting in settings)
         {
             var value = setting.Value;
             if (setting.Key is "Dependency" or "ReceiptRetention" or "StandaloneRetry" && IsAbsent(value))
@@ -172,6 +178,9 @@ internal sealed partial class DeclarationInterpreter
 
             switch (setting.Key)
             {
+                case "InputSchema":
+                case "ResultSchema":
+                    break;
                 case "Pool":
                     job.In(Reference(value, pools));
                     break;

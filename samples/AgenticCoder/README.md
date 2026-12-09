@@ -277,7 +277,8 @@ The host binds each generated job handle to its handler. Bifrost resolves the ha
 
 ```csharp
 var jobs = services.AddBifrost(CoderCatalog.CompiledService, CoderJson.Default.Options)
-    .UseLocalExecution(limits);
+    .UseLocalExecution(options => options.ConfigurePool(CoderCatalog.Coding,
+        limits => limits with { Pending = 16, PendingPerTenant = 16, Concurrency = 1, TerminalHistoryCapacity = 64 }));
 jobs.For(CoderCatalog.Jobs.AnalyzeV1).Use<AnalyzeTask>();
 jobs.For(CoderCatalog.Jobs.GenerateV1).Use<GenerateCode>();
 // ...one binding per job

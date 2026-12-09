@@ -88,7 +88,7 @@ public sealed partial class ScheduleJournalTests
         {
             var durable = host.Services.GetRequiredService<PostgresWorkflowScheduleJournal>();
             var lease = (await durable.ClaimAsync(scope.Service, now, Lease, ct))!;
-            var receipt = await durable.AdmitAsync(lease, new(graph.Digest, new("report", 1), scope.Service, new(4, 4)),
+            var receipt = await durable.AdmitAsync(lease, new(graph.Digest, new("report", 1), scope.Service, new() { Pool = 4, PerTenant = 4 }),
                 JsonSerializer.SerializeToElement("report"), now, Lease, ct);
             await Assert.That(receipt?.Status).IsEqualTo(AdmissionStatus.Accepted);
         }
@@ -180,7 +180,7 @@ public sealed partial class ScheduleJournalTests
             return Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
                 options.Discovery.DisableConventionalDiscovery();
-                options.UseBifrostWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+                options.UseBifrostWorkflowPostgresql(AllocationConnectionString, new DurableWorkflowSchemas { Documents = prefix + "_doc", Messages = prefix + "_msg", Queues = prefix + "_queue" });
                 options.Services.AddBifrostPostgresSchedules();
             }).Build();
         }
@@ -195,7 +195,7 @@ public sealed partial class ScheduleJournalTests
             var worker = new WorkerBindings(graph.Worker, graph.Digest)
                 .Bind(typed, "report.worker", static (_, input, _) => ValueTask.FromResult(input)).Build();
             local.Services.AddBifrostLocalExecution(graph, worker,
-                new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) },
+                new Dictionary<string, LocalPoolLimits> { [pool.Key] = new() { Pending = 1, PendingPerTenant = 1, Concurrency = 1 } },
                 schedules: new LocalScheduleBindings(graph.Dispatcher,
                     [LocalScheduleBinding.Create(scope.Key, "archive.request", typed, ProjectArchiveOccurrence)]));
             return local.Build();

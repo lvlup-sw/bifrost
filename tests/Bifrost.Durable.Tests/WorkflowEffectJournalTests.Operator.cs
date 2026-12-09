@@ -31,7 +31,7 @@ public sealed partial class WorkflowCoordinatorTests
         using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
         {
             options.UseBifrostWorkflowPostgresql(Environment.GetEnvironmentVariable(ConnectionVariable)!,
-                fixture.Documents.Options.DatabaseSchemaName, schema + "msg", schema + "queue", DurableWorkflowDocuments.Configure);
+                new DurableWorkflowSchemas { Documents = fixture.Documents.Options.DatabaseSchemaName, Messages = schema + "msg", Queues = schema + "queue" }, DurableWorkflowDocuments.Configure);
             options.Discovery.DisableConventionalDiscovery();
             options.Services.AddBifrostWorkflowEffects([]);
         }).Build();

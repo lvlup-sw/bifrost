@@ -34,7 +34,7 @@ var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
 builder.Services.AddBifrostHostProfile(HostProfile.Development);
 builder.Services.AddBifrostKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
 {
-    [IndexCatalog.Documents.Key] = new(32, 32, 2, TimeSpan.Zero) { FairnessKey = new(4, 1) },
+    [IndexCatalog.Documents.Key] = new() { Pending = 32, PendingPerTenant = 32, Concurrency = 2, FairnessKey = new() { Pending = 4, Concurrency = 1 } },
 }, fairness: [LocalFairnessBinding.Create(IndexCatalog.Documents.Key, IndexCatalog.DocumentId, job.Input, IndexCatalog.DocumentKey)]);
 
 var host = builder.Build();

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 using Bifrost.Contracts;
 
@@ -107,6 +108,10 @@ public sealed partial class BifrostClient : IBifrostInspection, IBifrostOperatio
     /// <summary>Creates a typed job producer using application-provided JSON metadata.</summary>
     public IJobClient Jobs(JsonSerializerOptions serializers) =>
         new JobClient(this, serializers ?? throw new ArgumentNullException(nameof(serializers)));
+
+    /// <summary>Creates a typed job producer using the application's source-generated JSON metadata.</summary>
+    public IJobClient Jobs(JsonSerializerContext serializers) =>
+        Jobs((serializers ?? throw new ArgumentNullException(nameof(serializers))).Options);
 
     /// <summary>Reads this caller's host capabilities, work history and operator audit.</summary>
     public IBifrostInspection Inspection => this;

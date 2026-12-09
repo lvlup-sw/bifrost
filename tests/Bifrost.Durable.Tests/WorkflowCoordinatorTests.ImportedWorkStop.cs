@@ -60,7 +60,7 @@ public sealed partial class WorkflowCoordinatorTests
         var approvals = new ImportedStopPolicy();
         var visits = new FixtureAuditAccess();
         var bindings = new List<ImportedWorkHandoff>();
-        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new(4, 4), remoteAccess: visits,
+        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new() { Pool = 4, PerTenant = 4 }, remoteAccess: visits,
             supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), configureProducer: services =>
             {
                 services.AddSingleton<IJobStartPolicy>(new ProducerPolicy());

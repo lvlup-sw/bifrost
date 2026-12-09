@@ -27,10 +27,10 @@ public sealed partial class ServiceDeclarationTests
         internal static partial class ExportDeclaration
         {
             public static Pool Local { get; } = new("local");
-            public static Job<int, int> Write { get; } = new("write", 1, "exports.request.v1", "exports.result.v1")
-                { Pool = Local, HandlerKey = "exports.write" };
-            public static Job<int, int> Copy { get; } = new("copy", 1, "exports.request.v1", "exports.result.v1")
-                { Pool = Local, HandlerKey = "exports.copy" };
+            public static Job<int, int> Write { get; } = new("write", 1)
+                { InputSchema = "exports.request.v1", ResultSchema = "exports.result.v1", Pool = Local, HandlerKey = "exports.write" };
+            public static Job<int, int> Copy { get; } = new("copy", 1)
+                { InputSchema = "exports.request.v1", ResultSchema = "exports.result.v1", Pool = Local, HandlerKey = "exports.copy" };
             public static Schedule<int> Daily { get; } = new("daily", 1)
             {
                 Job = Write, Input = ScheduledRequest,

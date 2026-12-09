@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- One compiled getting-started scenario per package. READMEs quote these files by region; ReadmeSnippetTests keeps them equal. -->
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <CompilerVisibleProperty Include="BifrostServiceRole" />
+    <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../src/Bifrost/Bifrost.csproj" />
+    <ProjectReference Include="../../src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Client/Bifrost.Client.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Durable.Redis/Bifrost.Durable.Redis.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Quartz/Bifrost.Quartz.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Caching.Fusion/Bifrost.Caching.Fusion.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Inspector/Bifrost.Inspector.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Aspire/Bifrost.Aspire.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Ontology/Bifrost.Ontology.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Ontology.Embeddings/Bifrost.Ontology.Embeddings.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Ontology.Npgsql/Bifrost.Ontology.Npgsql.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Ontology.MCP.Hosting/Bifrost.Ontology.MCP.Hosting.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Agents/Bifrost.Agents.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Agents.AgentFramework/Bifrost.Agents.AgentFramework.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Testing/Bifrost.Testing.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Schema/Bifrost.Schema.csproj" />
+  </ItemGroup>
+</Project>

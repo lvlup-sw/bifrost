@@ -25,36 +25,46 @@ public static partial class DependencyJobs
 
     public static R.Pool Work { get; } = new("work");
 
-    public static R.Job<int, int> Retained { get; } = new("retained", 1, "number", "number")
+    public static R.Job<int, int> Retained { get; } = new("retained", 1)
     {
+        InputSchema = "number",
+        ResultSchema = "number",
         Pool = Work,
         HandlerKey = "retained.execute",
         Dependency = "renderer",
     };
 
-    public static R.Job<int, int> Claim { get; } = new("claim", 1, "number", "number")
+    public static R.Job<int, int> Claim { get; } = new("claim", 1)
     {
+        InputSchema = "number",
+        ResultSchema = "number",
         Pool = Work,
         HandlerKey = "claim.execute",
         Dependency = "lookup",
     };
 
-    public static R.Job<int, int> Plain { get; } = new("plain", 1, "number", "number")
+    public static R.Job<int, int> Plain { get; } = new("plain", 1)
     {
+        InputSchema = "number",
+        ResultSchema = "number",
         Pool = Work,
         HandlerKey = "plain.execute",
         StandaloneRetry = new(3, TimeSpan.Zero),
     };
 
-    public static R.Job<int, int> Shared { get; } = new("shared", 1, "number", "number")
+    public static R.Job<int, int> Shared { get; } = new("shared", 1)
     {
+        InputSchema = "number",
+        ResultSchema = "number",
         Pool = Work,
         HandlerKey = "shared.execute",
         Dependency = "renderer",
     };
 
-    public static R.Job<int, int> Burst { get; } = new("burst", 1, "number", "number")
+    public static R.Job<int, int> Burst { get; } = new("burst", 1)
     {
+        InputSchema = "number",
+        ResultSchema = "number",
         Pool = Work,
         HandlerKey = "burst.execute",
         Dependency = "meter",
@@ -147,7 +157,7 @@ internal static class NamedDependencies
             requirements.SchemaIds, requirements.Header.RequiredCapabilities, requirements.Resources), ServiceRole.Dispatcher,
             compiled.Digest, HostConfigurationSource.CSharp("NamedDependencies.cs", 1));
         var partition = "q" + Guid.NewGuid().ToString("N");
-        var routes = compiled.Dispatcher.Jobs.Select(job => new DurableJobRoute(compiled.Digest, job.Key, partition, new(16, 16))
+        var routes = compiled.Dispatcher.Jobs.Select(job => new DurableJobRoute(compiled.Digest, job.Key, partition, new() { Pool = 16, PerTenant = 16 })
         {
             DependencyQuota = job.Dependency is null ? null : job.Dependency == "meter" ? new(4, 2, 0.25m) : new(1, 32, 32),
             ReleaseDependencyWhileParked = job.Dependency == "lookup",
@@ -158,7 +168,7 @@ internal static class NamedDependencies
         {
             var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
             {
-                options.UseBifrostDurableWorkflow(connection ?? restricted ?? database, partition + "doc", partition + "msg", partition + "queue", role);
+                options.UseBifrostDurableWorkflow(connection ?? restricted ?? database, new DurableWorkflowSchemas { Documents = partition + "doc", Messages = partition + "msg", Queues = partition + "queue" }, role);
                 options.Services.AddScoped(_ => new RemoteJobPrincipal(tenant.Value ?? "tenant", "producer"));
                 options.Services.AddSingleton<IJobStartPolicy, Grant>();
                 options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
@@ -178,18 +188,16 @@ internal static class NamedDependencies
                 }
                 if (effects is not null) options.Services.AddSingleton(effects);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
-                options.Services.AddSingleton(new SupervisorLimits(partition, 8, 8, 32, 1, 8, TimeSpan.FromSeconds(30),
-                    TimeSpan.FromSeconds(schedule is not null ? 5 : scalingPoller == false ? 30 : 1), TimeSpan.FromSeconds(30)) { IncludeHandlerProgress = true });
+                options.Services.AddSingleton(new SupervisorLimits { Budget = partition, CpuSlots = 8, ProviderPermits = 8, SpendLimit = 32, LaunchSpend = 1, WaitSlots = 8, ExternalWait = TimeSpan.FromSeconds(30), HeartbeatLease = TimeSpan.FromSeconds(schedule is not null ? 5 : scalingPoller == false ? 30 : 1), ExecutionTimeout = TimeSpan.FromSeconds(30), IncludeHandlerProgress = true });
                 options.Services.AddSingleton<IIsolatedWorkerLauncher>(provider);
                 options.Services.AddSingleton<IWorkerArtifactVerifier>(provider);
                 options.Services.AddSingleton<IWorkerEffectReconciler>(provider);
                 if (scalingPoller.HasValue)
                 {
-                    options.Services.AddDurableWorkerScaling(partition, 1, new WorkerScalingPolicy(0, 8, 4, 8,
-                        TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
+                    options.Services.AddDurableWorkerScaling(partition, 1, new WorkerScalingPolicy { MinWorkers = 0, MaxWorkers = 8, ResourceCapacity = 4, Step = 8, ScaleUpAfter = TimeSpan.Zero, IdleAfter = TimeSpan.Zero, Cooldown = TimeSpan.Zero });
                 }
                 if (scalingPoller == false) options.UseBifrostWorkflowSupervisor();
-                else options.UseBifrostWorkflowSupervisor(new(TimeSpan.FromMilliseconds(50), 8, 16));
+                else options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(50), MaxOwned = 8, ScanBatch = 16 });
             }).Build();
             provider.Verify = async (claim, launch, token) =>
             {
@@ -331,12 +339,12 @@ internal static class NamedDependencies
         }
         foreach (var (job, id, input) in submitted)
         {
-            while ((await recovered.GetStatusAsync(job, id, ct))?.State != JobStateV1.Succeeded)
+            while ((await recovered.GetStatusAsync(job.Ticket(id), ct))?.State != JobStateV1.Succeeded)
             {
                 await Task.Delay(40, ct);
             }
 
-            if ((await recovered.GetResultAsync(job, id, ct))?.Value != input)
+            if ((await recovered.GetResultAsync(job.Ticket(id), ct))?.Value != input)
             {
                 throw new InvalidOperationException("A named dependency job lost its result.");
             }
@@ -398,7 +406,7 @@ internal static class NamedDependencies
         }
         partition = "t" + Guid.NewGuid().ToString("N");
         var crossPoolRoutes = routes.Select(route => route with {
-            Pool = route.Job.Name == "shared" ? partition + "x" : partition, Limits = new(256, 128),
+            Pool = route.Job.Name == "shared" ? partition + "x" : partition, Limits = new() { Pool = 256, PerTenant = 128 },
             DependencyQuota = route.DependencyQuota is null ? null : route.Job.Name == "claim" ? new(10, 1, 0.001m) : new(2, 10, 0.001m),
         }).ToArray();
         using (var holder = Dispatcher(crossPoolRoutes, database))
@@ -433,7 +441,7 @@ internal static class NamedDependencies
         }
         sharedResume.TrySetResult();
         partition = "v" + Guid.NewGuid().ToString("N");
-        var backlogRoutes = routes.Select(route => route with { Pool = partition, Limits = new(2000, 1500) }).ToArray();
+        var backlogRoutes = routes.Select(route => route with { Pool = partition, Limits = new() { Pool = 2000, PerTenant = 1500 } }).ToArray();
         using (var backlog = Dispatcher(backlogRoutes, database, scalingPoller: false))
         {
             await backlog.Services.MigrateBifrostWorkflowStorageAsync(ct);
@@ -451,7 +459,7 @@ internal static class NamedDependencies
             binding => Dispatcher(routes.Select(route => route with { Pool = partition }).ToArray(), database, false, submission: binding),
             handlerEnvelopes, seen.ContainsKey, ct);
         partition = "z" + Guid.NewGuid().ToString("N");
-        var scheduledRoutes = routes.Select(route => route with { Pool = partition, Limits = new(1, 1) }).ToArray();
+        var scheduledRoutes = routes.Select(route => route with { Pool = partition, Limits = new() { Pool = 1, PerTenant = 1 } }).ToArray();
         await ScheduledVisitProof.VerifyAsync(database, partition, compiled, plain, scheduledRoutes,
             options => Dispatcher(scheduledRoutes, database, options.Deliver ? null : false, schedule: options),
             handlerEnvelopes, ct);

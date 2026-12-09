@@ -13,7 +13,7 @@ public sealed partial class PostgresAllocatorTests
         await using var database = await this.StartAsync();
         await using var connection = await database.OpenConnectionAsync();
         var pool = Guid.NewGuid().ToString("N");
-        var limits = new AllocationLimits(1, 1) { VirtualPriority = new(TimeSpan.FromSeconds(10), TimeSpan.Zero) };
+        var limits = new AllocationLimits { Pool = 1, PerTenant = 1, VirtualPriority = new(TimeSpan.FromSeconds(10), TimeSpan.Zero) };
         (string Tenant, string Key, int Seconds, PoolWorkClass Class)[] vector =
         [
             ("a", "a-batch", 0, PoolWorkClass.Batch),
@@ -31,7 +31,7 @@ public sealed partial class PostgresAllocatorTests
             {
                 await this.allocator.SetGenerationAsync(tx, request.Tenant, request.Scope, request.Generation);
                 var before = (long)(await ExecuteAsync(connection, tx, "SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint"))!;
-                var status = await this.allocator.RecordWorkflowIntentAsync(tx, request, new(12, 12), 0, limits, default);
+                var status = await this.allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 12, PerTenant = 12 }, 0, limits, default);
                 await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
 
                 long offset = entry.Class == PoolWorkClass.Interactive ? -10_000_000L : 0;

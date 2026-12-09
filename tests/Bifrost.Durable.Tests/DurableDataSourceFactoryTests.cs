@@ -44,9 +44,7 @@ public sealed class DurableDataSourceFactoryTests
                     built++;
                     return supplied = NpgsqlDataSource.Create(SampleConnectionString);
                 },
-                DocumentSchema,
-                MessageSchema,
-                QueueSchema))
+                new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema }))
             .Build();
 
         var workflowSource = DurableWorkflowRegistration.DataSource(host.Services);
@@ -74,9 +72,7 @@ public sealed class DurableDataSourceFactoryTests
         using var host = Host.CreateDefaultBuilder()
             .UseWolverine(options => options.UseBifrostDurableWorkflow(
                 _ => supplied = NpgsqlDataSource.Create(SampleConnectionString),
-                DocumentSchema,
-                MessageSchema,
-                QueueSchema,
+                new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema },
                 coordinator,
                 dispatcher))
             .Build();
@@ -102,9 +98,7 @@ public sealed class DurableDataSourceFactoryTests
             .UseWolverine(options => options.UseBifrostDurableWorkflow(
                 SampleConnectionString,
                 static (_, _) => { },
-                DocumentSchema,
-                MessageSchema,
-                QueueSchema,
+                new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema },
                 coordinator))
             .Build();
 
@@ -123,16 +117,16 @@ public sealed class DurableDataSourceFactoryTests
         var options = new WolverineOptions();
 
         await Assert.That(() => options.UseBifrostWorkflowPostgresql(
-                (Func<IServiceProvider, NpgsqlDataSource>)null!, DocumentSchema, MessageSchema, QueueSchema))
+                (Func<IServiceProvider, NpgsqlDataSource>)null!, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema }))
             .Throws<ArgumentNullException>();
         await Assert.That(() => options.UseBifrostWorkflowPostgresql(
-                _ => NpgsqlDataSource.Create(SampleConnectionString), "Bad Schema", MessageSchema, QueueSchema))
+                _ => NpgsqlDataSource.Create(SampleConnectionString), new DurableWorkflowSchemas { Documents = "Bad Schema", Messages = MessageSchema, Queues = QueueSchema }))
             .Throws<ArgumentException>();
 
-        options.UseBifrostWorkflowPostgresql(_ => NpgsqlDataSource.Create(SampleConnectionString), DocumentSchema, MessageSchema, QueueSchema);
+        options.UseBifrostWorkflowPostgresql(_ => NpgsqlDataSource.Create(SampleConnectionString), new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema });
 
         await Assert.That(() => options.UseBifrostWorkflowPostgresql(
-                SampleConnectionString, DocumentSchema, MessageSchema, QueueSchema))
+                SampleConnectionString, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema }))
             .Throws<InvalidOperationException>();
     }
 
@@ -142,7 +136,7 @@ public sealed class DurableDataSourceFactoryTests
     {
         using var host = new HostBuilder()
             .UseWolverine(options => options.UseBifrostWorkflowPostgresql(
-                _ => null!, DocumentSchema, MessageSchema, QueueSchema))
+                _ => null!, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema }))
             .Build();
 
         await Assert.That(() => DurableWorkflowRegistration.DataSource(host.Services))
@@ -163,9 +157,7 @@ public sealed class DurableDataSourceFactoryTests
                     seen = services;
                     builder.ConnectionStringBuilder.AutoPrepareMinUsages = 7;
                 },
-                DocumentSchema,
-                MessageSchema,
-                QueueSchema))
+                new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema }))
             .Build();
 
         var workflowSource = DurableWorkflowRegistration.DataSource(host.Services);
@@ -186,7 +178,7 @@ public sealed class DurableDataSourceFactoryTests
         {
             using var host = new HostBuilder()
                 .UseWolverine(options => options.UseBifrostWorkflowPostgresql(
-                    connectionString, static (_, _) => { }, DocumentSchema, MessageSchema, QueueSchema))
+                    connectionString, static (_, _) => { }, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema }))
                 .Build();
             return new NpgsqlConnectionStringBuilder(DurableWorkflowRegistration.DataSource(host.Services).ConnectionString);
         }
@@ -205,13 +197,13 @@ public sealed class DurableDataSourceFactoryTests
         var options = new WolverineOptions();
 
         await Assert.That(() => options.UseBifrostWorkflowPostgresql(
-                SampleConnectionString, (Action<IServiceProvider, NpgsqlDataSourceBuilder>)null!, DocumentSchema, MessageSchema, QueueSchema))
+                SampleConnectionString, (Action<IServiceProvider, NpgsqlDataSourceBuilder>)null!, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema }))
             .Throws<ArgumentNullException>();
         await Assert.That(() => options.UseBifrostWorkflowPostgresql(
-                " ", static (_, _) => { }, DocumentSchema, MessageSchema, QueueSchema))
+                " ", static (_, _) => { }, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema }))
             .Throws<ArgumentException>();
         await Assert.That(() => options.UseBifrostWorkflowPostgresql(
-                "Not A Setting=1", static (_, _) => { }, DocumentSchema, MessageSchema, QueueSchema))
+                "Not A Setting=1", static (_, _) => { }, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema }))
             .Throws<ArgumentException>();
     }
 }
@@ -259,9 +251,7 @@ public sealed class DurableDataSourceFactoryDatabaseTests
                         },
                         TimeSpan.FromMinutes(30),
                         TimeSpan.FromSeconds(1)),
-                    DocumentSchema,
-                    MessageSchema,
-                    QueueSchema,
+                    new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema },
                     documents => documents.Schema.For<WorkflowTransactionVisit>());
                 options.Discovery.DisableConventionalDiscovery();
                 options.Discovery.IncludeType(typeof(WorkflowTransactionNoticeProbeHandler));

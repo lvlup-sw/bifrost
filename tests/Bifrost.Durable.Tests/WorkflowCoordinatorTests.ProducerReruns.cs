@@ -33,7 +33,7 @@ public sealed partial class WorkflowCoordinatorTests
         var job = compiled.Worker.Jobs.Single();
         var key = new JobKeyV1(compiled.Worker.Header.ServiceKey, job.Key.Name, job.Key.Version);
         var pool = "rerun-" + Guid.NewGuid().ToString("N");
-        var route = new DurableJobRoute(compiled.Digest, job.Key, pool, new(4, 4)) { Pending = new(64, 16) };
+        var route = new DurableJobRoute(compiled.Digest, job.Key, pool, new() { Pool = 4, PerTenant = 4 }) { Pending = new() { Pool = 64, PerTenant = 16 } };
         var bindings = new PostgresScheduleBindings(compiled.Dispatcher, compiled.Digest,
             [ScheduleProjection.Create("daily.input", schema, FixtureFairnessJson.Default.Int32, ProjectInvoice)], [route]);
         var operatorAccess = new ProducerRepeatAccess();
@@ -41,7 +41,7 @@ public sealed partial class WorkflowCoordinatorTests
         var plan = new FixtureRerunEffectPlan();
         await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         await new PostgresWorkflowScheduleJournal(db).InitializeAsync(ct);
-        await using var fixture = await Fixture.StartAsync(service: compiled, physicalPool: pool, allocationLimits: new(4, 4),
+        await using var fixture = await Fixture.StartAsync(service: compiled, physicalPool: pool, allocationLimits: new() { Pool = 4, PerTenant = 4 },
             effects: true, effectPlan: plan, rerunAccess: new FixtureRerunAccess(), supervisedRunner: runner,
             supervisedLimits: NewSupervisorLimits(), configureProducer: services =>
             {

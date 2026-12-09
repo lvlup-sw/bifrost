@@ -107,8 +107,10 @@ internal static partial class ReminderCatalog
 
     /// <summary>Idempotent, so the runner may retry an attempt; the handler memoizes the e-mail it already sent.</summary>
     public static Job<ReminderRequest, ReminderReceipt> SendReminder { get; } =
-        new("send-reminder", 1, ReminderInSchemaId, ReminderOutSchemaId)
+        new("send-reminder", 1)
         {
+            InputSchema = ReminderInSchemaId,
+            ResultSchema = ReminderOutSchemaId,
             Pool = Billing,
             HandlerKey = "billing.send-reminder",
             Recovery = JobRecovery.Idempotent,

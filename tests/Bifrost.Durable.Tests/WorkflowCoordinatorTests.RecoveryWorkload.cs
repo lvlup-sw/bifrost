@@ -16,7 +16,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"pending-recovery-{Guid.NewGuid():N}");
-        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits(2, 1), recovery: new(gate, epoch));
+        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits { Pool = 2, PerTenant = 1 }, recovery: new(gate, epoch));
         var input = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var available = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), input))!;
         var overloaded = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), input))!;

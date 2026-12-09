@@ -41,8 +41,8 @@ public sealed partial class ServiceDeclarationTests
         public static partial class Shipping
         {
             public static Pool Pool { get; } = new("pool");
-            public static Job<Parcel, Receipt> Send { get; } = new("send", 1, "parcel.request", "parcel.receipt")
-                { Pool = Pool, HandlerKey = "send" };
+            public static Job<Parcel, Receipt> Send { get; } = new("send", 1)
+                { InputSchema = "parcel.request", ResultSchema = "parcel.receipt", Pool = Pool, HandlerKey = "send" };
         }
 
         [Workflow("ship", 1, "parcel")]

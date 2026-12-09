@@ -22,8 +22,7 @@ internal static partial class AssuranceVerification
         {
             var evidence = new PrivateEvidence(scratch.FullName);
             var runner = new LocalIsolatedLauncher(scratch.FullName);
-            var limits = new SupervisorLimits("viewer-demo-" + generation, 1, 1, 10, 1, 1,
-                TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+            var limits = new SupervisorLimits { Budget = "viewer-demo-" + generation, CpuSlots = 1, ProviderPermits = 1, SpendLimit = 10, LaunchSpend = 1, WaitSlots = 1, ExternalWait = TimeSpan.FromMinutes(3), HeartbeatLease = TimeSpan.FromMinutes(2), ExecutionTimeout = TimeSpan.FromMinutes(2) };
             await using var host = await AssuranceHost.StartAsync(database, compiled, AssuranceRole.Coordinator | AssuranceRole.Dispatcher,
                 new AssuranceControls(), 1, runner, evidence, limits, migrate: true, automaticPolling: true, cancellationToken: ct);
             runner.Supervisor = host.Services.GetRequiredService<AttemptSupervisor>();

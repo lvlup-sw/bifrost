@@ -17,27 +17,39 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 /// <summary>The bounded amount of admitted work one trusted dispatcher inspects and owns.</summary>
 public sealed record SupervisorPollingPolicy
 {
-    /// <summary>Sets the poll interval, maximum owned leases, and maximum eligible rows read per tick.</summary>
-    public SupervisorPollingPolicy(TimeSpan interval, int maxOwned, int scanBatch)
+    /// <summary>The interval between ticks. At least 10 milliseconds.</summary>
+    public required TimeSpan Interval
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(interval, TimeSpan.FromMilliseconds(10));
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxOwned, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxOwned, 1000);
-        ArgumentOutOfRangeException.ThrowIfLessThan(scanBatch, maxOwned);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(scanBatch, 1000);
-        this.Interval = interval;
-        this.MaxOwned = maxOwned;
-        this.ScanBatch = scanBatch;
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.FromMilliseconds(10), nameof(Interval));
+            field = value;
+        }
     }
 
-    /// <summary>The interval between ticks.</summary>
-    public TimeSpan Interval { get; }
+    /// <summary>The maximum number of concurrent leases this process tries to maintain, from 1 to 1000.</summary>
+    public required int MaxOwned { get; init => field = InRange(value); }
 
-    /// <summary>The maximum number of concurrent leases this process tries to maintain.</summary>
-    public int MaxOwned { get; }
+    /// <summary>The maximum number of eligible allocation rows a tick reads, from <see cref="MaxOwned"/> to 1000.</summary>
+    public required int ScanBatch { get; init => field = InRange(value); }
 
-    /// <summary>The maximum number of eligible allocation rows a tick reads.</summary>
-    public int ScanBatch { get; }
+    internal SupervisorPollingPolicy Validated()
+    {
+        if (ScanBatch < MaxOwned)
+        {
+            throw new ArgumentOutOfRangeException(nameof(ScanBatch), ScanBatch, "ScanBatch cannot be less than MaxOwned.");
+        }
+
+        return this;
+    }
+
+    private static int InRange(int value, [System.Runtime.CompilerServices.CallerMemberName] string name = "")
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(value, 1, name);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(value, 1000, name);
+        return value;
+    }
 }
 
 internal sealed partial class SupervisorPollingService(

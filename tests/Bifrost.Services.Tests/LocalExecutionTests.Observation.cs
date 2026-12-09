@@ -14,7 +14,7 @@ public sealed partial class LocalExecutionTests
         using var timeout = new CancellationTokenSource(Timeout);
         var fixture = Compile(ordering);
         var limits = Limits(4, 1, 1);
-        limits["shared"] = limits["shared"] with { Observation = new(4, 2, 2, IncludePayload: true) };
+        limits["shared"] = limits["shared"] with { Observation = new() { SubscriberLimit = 4, BufferPerSubscriber = 2, DeadLetterCapacity = 2, IncludePayload = true } };
         var clock = new FakeTimeProvider(Start);
         var worker = Bind(fixture, (_, input, _) => input == "fail"
             ? ValueTask.FromException<string>(new InvalidOperationException("handler failed"))
@@ -66,7 +66,7 @@ public sealed partial class LocalExecutionTests
     {
         var fixture = Compile();
         var limits = Limits(4, 1, 1);
-        limits["shared"] = limits["shared"] with { Observation = new(1, 8, 1) };
+        limits["shared"] = limits["shared"] with { Observation = new() { SubscriberLimit = 1, BufferPerSubscriber = 8, DeadLetterCapacity = 1 } };
         var clock = new FakeTimeProvider(Start);
         var worker = Bind(fixture, (_, input, _) => ValueTask.FromResult(input));
         await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);

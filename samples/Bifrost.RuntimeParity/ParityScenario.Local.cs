@@ -40,7 +40,7 @@ internal sealed partial class ParityScenario
         var builder = CreateHost();
         builder.Services.AddBifrostHostProfile(HostProfile.Development);
         builder.Services.AddBifrostLocalExecution(graph, worker,
-            new Dictionary<string, LocalPoolLimits> { [Reports.Key] = new(1, 1, 1, TimeSpan.Zero) },
+            new Dictionary<string, LocalPoolLimits> { [Reports.Key] = new() { Pending = 1, PendingPerTenant = 1, Concurrency = 1 } },
             schedules: new LocalScheduleBindings(graph.Dispatcher, [LocalScheduleBinding.Create(ScheduleKey, Projection, job, Project)]));
         var host = builder.Build();
         await using var disposal = (IAsyncDisposable)host;

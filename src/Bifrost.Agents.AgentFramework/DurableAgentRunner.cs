@@ -32,7 +32,7 @@ public sealed class DurableAgentRunnerOptions
     public IReadOnlyList<AgentTool> AuthorizedTools { get; set; } = [];
 
     /// <summary>Gets or sets the per-attempt tool call and payload byte limits enforced when <see cref="AuthorizedTools"/> are configured.</summary>
-    public AgentLimits ToolLimits { get; set; } = new(evidenceItems: 0, evidenceBytes: 0, toolCalls: 16);
+    public AgentLimits ToolLimits { get; set; } = new() { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 16 };
 
     /// <summary>Gets or sets the live grant authorizer consulted before each <see cref="AgentTool"/> execution.</summary>
     public IAgentToolAuthorizer? ToolAuthorizer { get; set; }

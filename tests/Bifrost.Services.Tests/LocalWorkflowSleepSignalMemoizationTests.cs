@@ -91,7 +91,7 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
             compiled.Digest,
             new Dictionary<string, LocalPoolLimits>
             {
-                ["main"] = new(16, 16, 4, TimeSpan.Zero),
+                ["main"] = new() { Pending = 16, PendingPerTenant = 16, Concurrency = 4 },
             },
             clock);
         var jobs = new LocalWorkflowJobs()
@@ -199,7 +199,7 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
             compiled.Digest,
             new Dictionary<string, LocalPoolLimits>
             {
-                ["main"] = new(8, 8, 2, TimeSpan.Zero),
+                ["main"] = new() { Pending = 8, PendingPerTenant = 8, Concurrency = 2 },
             },
             clock);
         var timers = new TimerSignalingTimeProvider(clock);
@@ -262,7 +262,7 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
             compiled.Dispatcher,
             new WorkerBindings(compiled.Worker, compiled.Digest).Bind(typedJob, "worker.noop", static (_, v, _) => ValueTask.FromResult(v)).Build(),
             compiled.Digest,
-            new Dictionary<string, LocalPoolLimits> { ["main"] = new(8, 8, 2, TimeSpan.Zero) },
+            new Dictionary<string, LocalPoolLimits> { ["main"] = new() { Pending = 8, PendingPerTenant = 8, Concurrency = 2 } },
             clock);
         var runner = new LocalWorkflowRunner(
             compiled,
@@ -354,7 +354,7 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
             compiled.Digest,
             new Dictionary<string, LocalPoolLimits>
             {
-                ["main"] = new(8, 8, 2, TimeSpan.Zero),
+                ["main"] = new() { Pending = 8, PendingPerTenant = 8, Concurrency = 2 },
             },
             clock);
         var runner = new LocalWorkflowRunner(

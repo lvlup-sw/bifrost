@@ -109,7 +109,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static AgentWorker<int, string, int> CreateInferenceWorker(
         CompiledJobIdentity job, FixtureInferenceSource source, bool complete = true, string model = "model-v1") =>
-        new(AgentWorkerBinding.FromManifest(Compile().Worker, new(job.Job, job.Version)), new FixtureInferenceProvider(complete, model), new(2, 4096, 0),
+        new(AgentWorkerBinding.FromManifest(Compile().Worker, new(job.Job, job.Version)), new FixtureInferenceProvider(complete, model), new AgentLimits { EvidenceItems = 2, EvidenceBytes = 4096, ToolCalls = 0 },
             (JsonTypeInfo<string>)JsonSerializerOptions.Default.GetTypeInfo(typeof(string)),
             (JsonTypeInfo<int>)JsonSerializerOptions.Default.GetTypeInfo(typeof(int)), [source]);
 

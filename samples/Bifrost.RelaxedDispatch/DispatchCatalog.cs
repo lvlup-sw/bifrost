@@ -42,32 +42,42 @@ internal static partial class DispatchCatalog
         FairnessKey = new PoolKeySelector<string>(RequestSchema, ReadPriorityKey),
     };
 
-    internal static Job<string, string> Process { get; } = new("process", 1, RequestSchema, RequestSchema)
+    internal static Job<string, string> Process { get; } = new("process", 1)
     {
+        InputSchema = RequestSchema,
+        ResultSchema = RequestSchema,
         Pool = Requests,
         HandlerKey = "sample.process",
     };
 
-    internal static Job<string, string> FifoBaseline { get; } = new("fifo-baseline", 1, RequestSchema, RequestSchema)
+    internal static Job<string, string> FifoBaseline { get; } = new("fifo-baseline", 1)
     {
+        InputSchema = RequestSchema,
+        ResultSchema = RequestSchema,
         Pool = Fifo,
         HandlerKey = "sample.fifo-baseline",
     };
 
-    internal static Job<string, string> ExactPriority { get; } = new("exact-priority", 1, RequestSchema, RequestSchema)
+    internal static Job<string, string> ExactPriority { get; } = new("exact-priority", 1)
     {
+        InputSchema = RequestSchema,
+        ResultSchema = RequestSchema,
         Pool = Exact,
         HandlerKey = "sample.exact-priority",
     };
 
-    internal static Job<string, string> KeyedProbe { get; } = new("keyed", 1, RequestSchema, RequestSchema)
+    internal static Job<string, string> KeyedProbe { get; } = new("keyed", 1)
     {
+        InputSchema = RequestSchema,
+        ResultSchema = RequestSchema,
         Pool = Keyed,
         HandlerKey = "sample.keyed",
     };
 
-    internal static Job<string, string> KeyedPriorityProbe { get; } = new("keyed-priority", 1, RequestSchema, RequestSchema)
+    internal static Job<string, string> KeyedPriorityProbe { get; } = new("keyed-priority", 1)
     {
+        InputSchema = RequestSchema,
+        ResultSchema = RequestSchema,
         Pool = KeyedPriority,
         HandlerKey = "sample.keyed-priority",
     };

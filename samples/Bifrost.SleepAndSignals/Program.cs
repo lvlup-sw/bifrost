@@ -23,10 +23,8 @@ builder.Services.AddSingleton(ledger);
 builder.Services.AddSingleton<IJobStartPolicy, WorkflowStartsOnly>();
 builder.Services.AddScoped<SendReminder>();
 builder.Services.AddBifrost(ReminderCatalog.CompiledService, ReminderJson.Default.Options)
-    .UseLocalExecution(new Dictionary<string, LocalPoolLimits>
-    {
-        [ReminderCatalog.Billing.Key] = new(16, 16, 4, TimeSpan.Zero) { TerminalHistoryCapacity = 64 },
-    })
+    .UseLocalExecution(options => options.ConfigurePool(ReminderCatalog.Billing,
+        limits => limits with { Pending = 16, PendingPerTenant = 16, Concurrency = 4, TerminalHistoryCapacity = 64 }))
     .For(ReminderCatalog.Jobs.SendReminderV1).Use<SendReminder>();
 
 var host = builder.Build();

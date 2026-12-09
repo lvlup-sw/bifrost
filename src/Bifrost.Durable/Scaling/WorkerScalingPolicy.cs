@@ -9,63 +9,55 @@ namespace Bifrost.Durable;
 /// <summary>Defines the worker target limits and timing for one pool.</summary>
 public sealed record WorkerScalingPolicy
 {
-    /// <summary>Initializes scaling settings for one pool.</summary>
-    /// <param name="minWorkers">The minimum desired worker target, subject to downstream capacity.</param>
-    /// <param name="maxWorkers">The configured worker cap.</param>
-    /// <param name="resourceCapacity">The number of work items the downstream resource can handle at once.</param>
-    /// <param name="step">The maximum change to the target at one time.</param>
-    /// <param name="scaleUpAfter">How long higher demand should persist before growing. Defaults to two seconds.</param>
-    /// <param name="idleAfter">How long lower demand should persist before shrinking. Defaults to ten seconds.</param>
-    /// <param name="cooldown">Minimum time between target changes. Defaults to one second.</param>
-    public WorkerScalingPolicy(
-        int minWorkers,
-        int maxWorkers,
-        int resourceCapacity,
-        int step = 1,
-        TimeSpan? scaleUpAfter = null,
-        TimeSpan? idleAfter = null,
-        TimeSpan? cooldown = null)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(minWorkers);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxWorkers);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(minWorkers, maxWorkers);
-        ArgumentOutOfRangeException.ThrowIfNegative(resourceCapacity);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(step);
-
-        MinWorkers = minWorkers;
-        MaxWorkers = maxWorkers;
-        ResourceCapacity = resourceCapacity;
-        Step = step;
-        ScaleUpAfter = scaleUpAfter ?? TimeSpan.FromSeconds(2);
-        IdleAfter = idleAfter ?? TimeSpan.FromSeconds(10);
-        Cooldown = cooldown ?? TimeSpan.FromSeconds(1);
-
-        ArgumentOutOfRangeException.ThrowIfLessThan(ScaleUpAfter, TimeSpan.Zero, nameof(scaleUpAfter));
-        ArgumentOutOfRangeException.ThrowIfLessThan(IdleAfter, TimeSpan.Zero, nameof(idleAfter));
-        ArgumentOutOfRangeException.ThrowIfLessThan(Cooldown, TimeSpan.Zero, nameof(cooldown));
-    }
-
     /// <summary>Gets the minimum desired worker target before applying the resource cap.</summary>
-    public int MinWorkers { get; }
+    public required int MinWorkers { get; init => field = NotNegative(value); }
 
     /// <summary>Gets the configured worker cap.</summary>
-    public int MaxWorkers { get; }
+    public required int MaxWorkers { get; init => field = Positive(value); }
 
-    /// <summary>Gets the downstream concurrency budget.</summary>
-    public int ResourceCapacity { get; }
+    /// <summary>Gets the number of work items the downstream resource can handle at once.</summary>
+    public required int ResourceCapacity { get; init => field = NotNegative(value); }
 
-    /// <summary>Gets the maximum number of workers to add or retire at one step.</summary>
-    public int Step { get; }
+    /// <summary>Gets the maximum number of workers to add or retire at one step. Defaults to one.</summary>
+    public int Step { get; init => field = Positive(value); } = 1;
 
-    /// <summary>Gets the sustained higher demand interval.</summary>
-    public TimeSpan ScaleUpAfter { get; }
+    /// <summary>Gets how long higher demand persists before growing. Defaults to two seconds.</summary>
+    public TimeSpan ScaleUpAfter { get; init => field = NotNegative(value); } = TimeSpan.FromSeconds(2);
 
-    /// <summary>Gets the sustained lower demand interval.</summary>
-    public TimeSpan IdleAfter { get; }
+    /// <summary>Gets how long lower demand persists before shrinking. Defaults to ten seconds.</summary>
+    public TimeSpan IdleAfter { get; init => field = NotNegative(value); } = TimeSpan.FromSeconds(10);
 
-    /// <summary>Gets the minimum time between target changes.</summary>
-    public TimeSpan Cooldown { get; }
+    /// <summary>Gets the minimum time between target changes. Defaults to one second.</summary>
+    public TimeSpan Cooldown { get; init => field = NotNegative(value); } = TimeSpan.FromSeconds(1);
 
     /// <summary>Gets the worker cap after enforcing downstream capacity.</summary>
     public int EffectiveMaxWorkers => Math.Min(MaxWorkers, ResourceCapacity);
+
+    internal WorkerScalingPolicy Validated()
+    {
+        if (MinWorkers > MaxWorkers)
+        {
+            throw new ArgumentOutOfRangeException(nameof(MinWorkers), MinWorkers, "MinWorkers cannot exceed MaxWorkers.");
+        }
+
+        return this;
+    }
+
+    private static int NotNegative(int value, [System.Runtime.CompilerServices.CallerMemberName] string name = "")
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(value, name);
+        return value;
+    }
+
+    private static int Positive(int value, [System.Runtime.CompilerServices.CallerMemberName] string name = "")
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value, name);
+        return value;
+    }
+
+    private static TimeSpan NotNegative(TimeSpan value, [System.Runtime.CompilerServices.CallerMemberName] string name = "")
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero, name);
+        return value;
+    }
 }

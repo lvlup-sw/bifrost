@@ -361,7 +361,7 @@ public sealed class WorkflowBindingTopologySemanticsTests
             {
                 public static Pool Main { get; } = new("main");
                 public static Job<int, int> Work { get; } =
-                    new("work-job", 1, "req.v1", "res.v1") { Pool = Main, HandlerKey = "worker.work" };
+                    new("work-job", 1) { InputSchema = "req.v1", ResultSchema = "res.v1", Pool = Main, HandlerKey = "worker.work" };
             }
 
             [Workflow("topology-semantics", 1, "orders.topology.v1")]

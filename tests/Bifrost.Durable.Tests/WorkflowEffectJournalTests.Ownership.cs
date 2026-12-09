@@ -8,7 +8,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task WorkerEffectKeepsAUniqueOriginalVisitAndReplayWindowAcrossCompetingClaims()
     {
-        await using var fixture = await Fixture.StartAsync(effects: true, allocationLimits: new AllocationLimits(2, 2));
+        await using var fixture = await Fixture.StartAsync(effects: true, allocationLimits: new AllocationLimits { Pool = 2, PerTenant = 2 });
         var (_, left) = await StartEffectVisitAsync(fixture);
         var (_, right) = await StartEffectVisitAsync(fixture);
         var effect = NewEffect("shared-worker-effect");
@@ -53,7 +53,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task HistoricalWorkerOccurrenceCollisionsRemainReadableAndCannotOpenAnotherSend()
     {
-        await using var fixture = await Fixture.StartAsync(effects: true, allocationLimits: new AllocationLimits(2, 2));
+        await using var fixture = await Fixture.StartAsync(effects: true, allocationLimits: new AllocationLimits { Pool = 2, PerTenant = 2 });
         var (_, owner) = await StartEffectVisitAsync(fixture);
         var (_, other) = await StartEffectVisitAsync(fixture);
         var effect = NewEffect("historical-collision");

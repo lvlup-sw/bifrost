@@ -54,7 +54,7 @@ var poolLimits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         InteractiveBoost: TimeSpan.FromSeconds(15))
     {
         TerminalHistoryCapacity = 256,
-        FairnessKey = new LocalFairnessKeyLimits(Pending: 32, Concurrency: 1),
+        FairnessKey = new LocalFairnessKeyLimits { Pending = 32, Concurrency = 1 },
     },
 };
 

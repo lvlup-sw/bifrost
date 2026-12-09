@@ -84,7 +84,7 @@ public sealed partial class WorkflowCoordinatorTests
         var key = new JobKeyV1(compiled.Dispatcher.Header.ServiceKey, declared.Key.Name, declared.Key.Version);
         var input = RemoteJobInput.Create(key, declared.InputSchema, FixtureFairnessJson.Default.Int32, value => value >= 1);
         await using var fixture = await Fixture.StartAsync(service: compiled, typedInput: input,
-            allocationLimits: new(4, 4) { MaximumAdmissionWindow = TimeSpan.FromMinutes(10), ReceiptRetention = TimeSpan.FromHours(1) });
+            allocationLimits: new() { Pool = 4, PerTenant = 4, MaximumAdmissionWindow = TimeSpan.FromMinutes(10), ReceiptRetention = TimeSpan.FromHours(1) });
         var typed = fixture.TypedCallerTransactionAdmission(key);
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var accepted = ToWire((await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(27), window))!);

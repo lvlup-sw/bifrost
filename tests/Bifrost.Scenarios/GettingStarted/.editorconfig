@@ -1,0 +1,5 @@
+# The README snippets are marked with #region name / #endregion (MarkdownSnippets), because the repository policy
+# bans comments inside method bodies. ReadmeSnippetTests reads these markers. Several snippets are statements, so the
+# region must sit inside a method, which SA1123 forbids. Turn SA1123 off for this folder only.
+[*.cs]
+dotnet_diagnostic.SA1123.severity = none

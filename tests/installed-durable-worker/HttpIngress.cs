@@ -106,7 +106,7 @@ internal static class HttpIngress
         Require(history is { PermitHeld: false } && history.Receipt == receipt &&
             history.Entries.LastOrDefault()?.State == JobWorkerLaunchStateV1.Closed, "HTTP authenticated dependency history retained the producer receipt and closure");
         Require(await client.RecoverAsync(job, "two", ct) == new JobStartResult.Accepted(receipt, true) &&
-            (await client.GetStatusAsync(job, work, ct))?.Receipt == receipt && (await client.GetResultAsync(job, work, ct))?.Value == 12,
+            (await client.GetStatusAsync(job.Ticket(receipt), ct))?.Receipt == receipt && (await client.GetResultAsync(job.Ticket(receipt), ct))?.Value == 12,
             "HTTP recovery, status and typed result after restart");
     }
 
@@ -121,7 +121,6 @@ internal static class HttpIngress
         builder.Services.AddSingleton(services.GetRequiredService<IRemoteJobDependencyHistory>());
         builder.Services.AddSingleton(services.GetRequiredService<IRemoteJobWorkHistory>());
         builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobStore>());
-        builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobResults>());
         builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobCapabilities>());
         builder.Services.AddBifrostJobHttp().AddBifrostHttpJob(role, key, WorkerJson.Default.Int32,
             (caller, _) => caller.ActorId == "producer", input => input >= 0);

@@ -112,8 +112,10 @@ internal static partial class SupportEscalationCatalog
     public static MessageContract<string> ReplyContract { get; } = new(ReplySchemaId, 1);
 
     public static Job<AgentTurnEnvelope, AgentTurnOutcome> AgentTurn { get; } =
-        new("agent-turn", 1, TurnInSchemaId, TurnOutSchemaId)
+        new("agent-turn", 1)
         {
+            InputSchema = TurnInSchemaId,
+            ResultSchema = TurnOutSchemaId,
             Pool = Sessions,
             HandlerKey = "escalation.agent-turn",
             Recovery = JobRecovery.Idempotent,

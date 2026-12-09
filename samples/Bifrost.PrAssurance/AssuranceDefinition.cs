@@ -27,12 +27,14 @@ internal static partial class AssuranceDefinition
     internal static Services.Routes.Pool Reviews { get; } = new(Pool)
     {
         PerTenantConcurrency = 1,
-        PendingCapacity = new(16, 1, 64),
+        PendingCapacity = new() { Default = 16, Minimum = 1, Maximum = 64 },
     };
 
     internal static Services.Routes.Job<ReviewRequest, ArtifactRefV1> StaticReview { get; } =
-        new(Job, 1, InputSchema, ResultSchema)
+        new(Job, 1)
         {
+            InputSchema = InputSchema,
+            ResultSchema = ResultSchema,
             Pool = Reviews,
             HandlerKey = Handler,
             Recovery = JobRecovery.Idempotent,
@@ -41,12 +43,12 @@ internal static partial class AssuranceDefinition
     internal static Services.Routes.Pool Repairs { get; } = new("repairs")
     {
         PerTenantConcurrency = 1,
-        PendingCapacity = new(8, 1, 32),
+        PendingCapacity = new() { Default = 8, Minimum = 1, Maximum = 32 },
     };
 
     internal static Services.Routes.Job<RepairRequest, Patch> PreparePatch { get; } =
-        new("prepare-patch", 1, RepairFinding.InputSchema, RepairFinding.ResultSchema)
-        { Pool = Repairs, HandlerKey = "assurance.repair.run" };
+        new("prepare-patch", 1)
+        { InputSchema = RepairFinding.InputSchema, ResultSchema = RepairFinding.ResultSchema, Pool = Repairs, HandlerKey = "assurance.repair.run" };
 
     internal static CompiledService CheckDefinition()
     {

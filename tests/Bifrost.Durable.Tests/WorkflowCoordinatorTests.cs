@@ -262,7 +262,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task PendingCapacityKeepsTenantProgressDuringSaturation()
     {
-        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits(3, 1));
+        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits { Pool = 3, PerTenant = 1 });
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var first = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-a"), Json(0), window))!;
         var receipt = (await fixture.Dispatcher.AdmitAsync(new(first.Address))).Receipt!;
@@ -308,7 +308,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task SupersedingOneSaturatedScopePreservesTheIndependentExport()
     {
-        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits(3, 2));
+        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits { Pool = 3, PerTenant = 2 });
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         const string tenant = "tenant-a";
         var active = (await fixture.Coordinator.StartAsync(fixture.NewRun(tenant), Json(0), window))!;
@@ -793,7 +793,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
                     [compiled.Dispatcher],
-                    [.. compiled.Worker.Jobs.Select(job => new DurableJobRoute(compiled.Digest, job.Key, pool, allocationLimits ?? (fork ? new(2, 2) : new(1, 1))) { Pending = pending ?? new(64, 16), WorkClass = workClass })],
+                    [.. compiled.Worker.Jobs.Select(job => new DurableJobRoute(compiled.Digest, job.Key, pool, allocationLimits ?? (fork ? new() { Pool = 2, PerTenant = 2 } : new() { Pool = 1, PerTenant = 1 })) { Pending = pending ?? new() { Pool = 64, PerTenant = 16 }, WorkClass = workClass })],
                     fairnessKey is null ? [] :
                         [DurableFairnessBinding.Create(compiled.Digest, "logical", "durable.conversation",
                             new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)],
@@ -836,7 +836,7 @@ public sealed partial class WorkflowCoordinatorTests
                         ? [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(compiled.Dispatcher))]
                         : [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(compiled.Dispatcher)),
                             Check(RoleArtifacts.Requirements(compiled.Worker))];
-                    options.UseBifrostDurableWorkflow(connection, schema + "doc", schema + "msg", schema + "queue", hosted);
+                    options.UseBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" }, hosted);
                     if (polling is null)
                     {
                         options.UseBifrostWorkflowSupervisor();
@@ -849,14 +849,14 @@ public sealed partial class WorkflowCoordinatorTests
                 else if (listen)
                 {
                     options.UseBifrostDurableWorkflow(
-                        connection, schema + "doc", schema + "msg", schema + "queue",
+                        connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
                         Check(RoleArtifacts.Requirements(compiled.Coordinator)),
                         Check(RoleArtifacts.Requirements(compiled.Dispatcher)),
                         Check(RoleArtifacts.Requirements(compiled.Worker)));
                 }
                 else
                 {
-                    options.UseBifrostWorkflowPostgresql(connection, schema + "doc", schema + "msg", schema + "queue",
+                    options.UseBifrostWorkflowPostgresql(connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
                         store =>
                         {
                             DurableWorkflowDocuments.Configure(store);

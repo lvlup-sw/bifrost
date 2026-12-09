@@ -6,29 +6,57 @@ The package includes the workflow runtime and source generator.
 
 ## Declare, bind and submit
 
-Declare a job as a get-only `Bifrost.Services.Routes.Job<TRequest, TResult>` property on a static partial `[Service]` catalog. The generator emits a versioned handle, such as `Echo.Jobs.EchoV1`, and a compiled service catalog. Register an application `IJobStartPolicy`, the trusted caller in its DI scope, and the handler. This example uses source-generated JSON metadata for the request and result.
+Declare a job as a get-only `Bifrost.Services.Routes.Job<TRequest, TResult>` property on a static partial `[Service]` catalog. The generator emits a versioned handle, such as `Documents.Jobs.RenderV1`, and a compiled service catalog. The input schema, result schema and handler key default from the job's key and version; set them only to adopt an existing contract.
 
+<!-- snippet: local-declare -->
 ```csharp
-builder.Services.AddScoped<EchoHandler>();
-builder.Services.AddBifrost(Echo.CompiledService, SampleJson.Default.Options)
-    .UseLocalExecution()
-    .Bind(Echo.Jobs.EchoV1, (services, request, _, ct) =>
-        services.GetRequiredService<EchoHandler>().HandleAsync(request, ct));
-```
-
-After the host starts, resolve `IJobClient` from the authenticated scope. Keep the delivery key across retries. The start result identifies an accepted job or explains its rejection.
-
-```csharp
-var jobs = scope.ServiceProvider.GetRequiredService<IJobClient>();
-var started = await jobs.StartJobAsync(Echo.Jobs.EchoV1, new EchoRequest("hello"), deliveryKey, ct);
-if (started is JobStartResult.Accepted accepted)
+[Service("documents")]
+public static partial class Documents
 {
-    var id = Guid.Parse(accepted.Receipt.WorkId);
-    var status = await jobs.GetStatusAsync(Echo.Jobs.EchoV1, id, ct);
+    public static Pool Renders { get; } = new("renders");
+
+    public static Job<RenderRequest, Pdf> Render { get; } = new("render", 1) { Pool = Renders };
+}
+
+public sealed class PdfRenderer(IRenderer renderer) : IJobHandler<RenderRequest, Pdf>
+{
+    public ValueTask<Pdf> HandleAsync(RenderRequest request, JobAttemptContext context, CancellationToken cancellationToken) =>
+        renderer.RenderAsync(request, cancellationToken);
 }
 ```
 
-Call `RecoverAsync` with the same handle and delivery key after a lost reply. When status is terminal, `GetResultAsync` returns the typed outcome. Local receipts belong to the process and honor the configured retention limit. `LevelUp.Bifrost.Durable` provides PostgreSQL-backed execution and recovery across restarts.
+Register the catalog with the application's source-generated JSON metadata and bind the handler. `Use<T>()` registers the handler as scoped unless the application already did.
+
+<!-- snippet: local-register -->
+```csharp
+builder.Services.AddBifrost(Documents.CompiledService, AppJson.Default)
+    .UseLocalExecution()
+    .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();
+```
+
+After the host starts, resolve `IJobClient` from a scope. Producers in the same process need no setup: until the application registers its own `RemoteJobPrincipal` and `IJobStartPolicy`, an in-process caller is allowed and every remote caller is denied. Keep the delivery key across retries. The start result carries the receipt, and the reads take that receipt. A rejected start says why, such as a full pool.
+
+<!-- snippet: local-submit -->
+```csharp
+var jobs = scope.ServiceProvider.GetRequiredService<IJobClient>();
+var start = await jobs.StartJobAsync(Documents.Jobs.RenderV1, new RenderRequest("invoice-42"), "invoice-42", cancellationToken);
+if (start is not JobStartResult.Accepted { Receipt: var receipt })
+{
+    return null;
+}
+
+var ticket = Documents.Jobs.RenderV1.Ticket(receipt);
+var status = await jobs.GetStatusAsync(ticket, cancellationToken);
+```
+
+When status is terminal, read the typed outcome:
+
+<!-- snippet: local-result -->
+```csharp
+var result = await jobs.GetResultAsync(ticket, cancellationToken);
+```
+
+Call `RecoverAsync` with the same handle and delivery key after a lost reply. Tune receipts and pool limits with `UseLocalExecution(options => ...)`; `options.ConfigurePool(Documents.Renders, limits => limits with { Concurrency = 4 })` starts from the compiled defaults. Local receipts belong to the process. `LevelUp.Bifrost.Durable` provides PostgreSQL-backed execution and recovery across restarts.
 
 ## Declare a workflow
 

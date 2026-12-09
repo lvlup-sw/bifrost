@@ -367,3 +367,27 @@ current_api | grep -P '\bstring! connectionString\b'
 ```
 
 Expected: each method listed also has an overload of the same name, in the same baseline pair, taking `System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>!`.
+
+### Check 9.9: No public caller-info parameters
+
+```bash
+current_api | grep -P '\bstring!? (?:file|filePath|callerFilePath|sourceFilePath|memberName|callerMemberName) = ""|\bint (?:line|lineNumber|callerLineNumber|sourceLineNumber) = 0\b'
+```
+
+Expected: only `HostConfigurationSource.CSharp`, whose purpose is to capture the caller. On a registration method, caller-info parameters are optional positional parameters a caller can fill by mistake (#441 finding 5); take a `HostConfigurationSource` instead.
+
+### Check 9.10: Configuration types are not positional
+
+```bash
+current_api | grep -P '^[\w.]+\.(\w+(?:Options|Limits|Policy|Settings|Capacity|Watermarks))\.\1\(' # then flag two adjacent parameters of the same primitive type
+```
+
+Expected: no constructor of a configuration input has two adjacent parameters of the same primitive type (`int`, `long`, `double`, `bool`, `string`, `TimeSpan`, `Guid`), because swapping them still compiles (#441 findings 1 and 6). The test lists the always-valid value types it accepts, each with the invariant its constructor enforces.
+
+### Check 9.11: Extension methods take no adjacent primitives
+
+```bash
+current_api | grep -P '^static [\w.]+(<[^>]*>)?\(this ' # then flag two adjacent parameters of the same primitive type after the receiver
+```
+
+Expected: no public extension method, the shape every registration and getting-started call takes, has two adjacent parameters of the same primitive type. `UseBifrostDurableWorkflow(connection, "docs", "messages", "queues", ...)` compiled with the schemas in any order (#441 audit); it takes a `DurableWorkflowSchemas` now. The test lists the signatures it accepts, each with its reason.

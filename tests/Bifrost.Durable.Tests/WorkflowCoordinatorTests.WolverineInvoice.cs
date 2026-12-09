@@ -20,7 +20,7 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var compiled = Compile(approvalFirst: true, jobName: "send-invoice");
         await using var fixture = await Fixture.StartAsync(service: compiled,
-            allocationLimits: new AllocationLimits(1, 1) { ReceiptRetention = TimeSpan.FromMicroseconds(1) });
+            allocationLimits: new AllocationLimits { Pool = 1, PerTenant = 1, ReceiptRetention = TimeSpan.FromMicroseconds(1) });
         var run = fixture.NewRun();
         await fixture.Coordinator.StartAsync(run, Json(17), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
         var approval = (await fixture.ReadRunAsync(run))!;

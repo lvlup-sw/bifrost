@@ -39,7 +39,7 @@ public sealed class LocalSchedulerHarnessTests
         var bindings = new LocalScheduleBindings(compiled.Dispatcher,
             [LocalScheduleBinding.Create("schedule", "project.request", handle, Project)]);
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
-            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(128, 128, 1, TimeSpan.Zero) },
+            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new() { Pending = 128, PendingPerTenant = 128, Concurrency = 1 } },
             clock, schedules: bindings);
         var journal = new InMemoryWorkflowScheduleJournal(new WorkflowScheduleLimits { PendingPerTenant = 128, ManualSlotsPerService = 128 });
         var scope = new ScheduleScope("harness-test", "tenant", "schedule");

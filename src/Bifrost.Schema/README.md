@@ -4,6 +4,21 @@ Install the matching version of `LevelUp.Bifrost.Schema.Tool`. Set `BIFROST_SCHE
 
 Run `bifrost-schema plan STORE` to inspect the database. Review the returned migrations and pass the exact reported target to `bifrost-schema apply STORE MIGRATION`. Both `plan` and `status` run read-only transactions. Apply takes the store migration lock. Recognized objects and legacy ledgers must agree before adoption. An unknown schema or history fails the command. Each apply commits only its own store. After interruption, run the same plan and target again.
 
+A deployment job can run the same plan and apply in code with `SchemaMigrator`, in a read-committed transaction it owns. Nothing is applied unless the transaction commits.
+
+<!-- snippet: schema-migrate -->
+```csharp
+await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+var plan = await SchemaMigrator.PlanAsync("allocator", transaction, cancellationToken);
+if (plan.State != "current")
+{
+    await SchemaMigrator.ApplyAsync("allocator", plan.Target, transaction, cancellationToken);
+}
+
+await transaction.CommitAsync(cancellationToken);
+```
+
 A database created by 4.0.0 holds its stores under `strategos_*` schemas. `plan` reports state `rename` with the old schema in `RenameFrom`, and `apply` renames the store, its objects and routine bodies, verifies the result against the 4.0.0 digests and then runs the pending migrations in one transaction. Stop every 4.0.0 host first, and apply the allocator before effects. A database that holds both the old and the new schema for one store is refused.
 
 Each store keeps an EF history table named `history` in its own `bifrost_STORE_history` schema. Grant the runtime identity schema usage and select on the history and legacy migration tables in addition to its normal DML permissions. Keep DDL privileges with the operator account. Use the existing Marten and Wolverine provisioning step for their provider-owned storage.

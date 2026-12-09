@@ -21,7 +21,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = Compile();
         var access = new FixturePoolSearchAccess { PhysicalPool = pool, Discovery = true };
         await using var fixture = await Fixture.StartAsync(service: compiled, physicalPool: pool, remoteAccess: access,
-            poolSearchAccess: access, countAccess: new FixtureCountAccess(pool), allocationLimits: new AllocationLimits(2, 2),
+            poolSearchAccess: access, countAccess: new FixtureCountAccess(pool), allocationLimits: new AllocationLimits { Pool = 2, PerTenant = 2 },
             operatorParity: true);
         var start = DateTimeOffset.UtcNow.AddSeconds(-1);
         var window = Inputs(start.AddMinutes(5));

@@ -26,13 +26,13 @@ var compiled = DispatchCatalog.CompiledService;
 var job = DispatchCatalog.Process.ToTypedJob();
 
 var boost = TimeSpan.FromSeconds(10);
-var keyLimits = new LocalFairnessKeyLimits(4, 1);
+var keyLimits = new LocalFairnessKeyLimits { Pending = 4, Concurrency = 1 };
 var diagnostics = new[]
 {
-    Diagnostic(DispatchCatalog.FifoBaseline, new(8, 4, 2, TimeSpan.Zero)),
-    Diagnostic(DispatchCatalog.ExactPriority, new(8, 4, 2, boost)),
-    Diagnostic(DispatchCatalog.KeyedProbe, new(8, 4, 2, TimeSpan.Zero) { FairnessKey = keyLimits }),
-    Diagnostic(DispatchCatalog.KeyedPriorityProbe, new(8, 4, 2, boost) { FairnessKey = keyLimits }),
+    Diagnostic(DispatchCatalog.FifoBaseline, new() { Pending = 8, PendingPerTenant = 4, Concurrency = 2 }),
+    Diagnostic(DispatchCatalog.ExactPriority, new() { Pending = 8, PendingPerTenant = 4, Concurrency = 2, InteractiveBoost = boost }),
+    Diagnostic(DispatchCatalog.KeyedProbe, new() { Pending = 8, PendingPerTenant = 4, Concurrency = 2, FairnessKey = keyLimits }),
+    Diagnostic(DispatchCatalog.KeyedPriorityProbe, new() { Pending = 8, PendingPerTenant = 4, Concurrency = 2, InteractiveBoost = boost, FairnessKey = keyLimits }),
 };
 var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -54,7 +54,7 @@ foreach (var diagnostic in diagnostics)
 }
 
 var limits = diagnostics.ToDictionary(diagnostic => diagnostic.Pool, diagnostic => diagnostic.Limits, StringComparer.Ordinal);
-limits[DispatchCatalog.Requests.Key] = new(8, 1, 2, boost) { RelaxedStripeCount = stripeOverride };
+limits[DispatchCatalog.Requests.Key] = new() { Pending = 8, PendingPerTenant = 1, Concurrency = 2, InteractiveBoost = boost, RelaxedStripeCount = stripeOverride };
 
 var builder = Host.CreateApplicationBuilder();
 builder.Logging.SetMinimumLevel(LogLevel.Warning);

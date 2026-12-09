@@ -83,6 +83,9 @@ internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TR
     }
 }
 
+/// <summary>Bounds standalone receipts in one local host. Expired keys stay reserved until the host exits.</summary>
+internal sealed record LocalReceiptOptions(int KeyCapacity, TimeSpan Lifetime);
+
 internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartBinding> bindings, LocalReceiptOptions options,
     LocalDispatcher dispatcher, TimeProvider clock)
 {
@@ -262,7 +265,7 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
     private sealed record Entry(ReceiptV1 Receipt, string Schema, JsonElement Input, string Pool, Task Completion, LocalResultSnapshot Snapshot);
 }
 
-internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPolicy policy, IServiceProviderIsService services) : IStandaloneJobStore, IStandaloneJobResults, IStandaloneJobCapabilities
+internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPolicy policy, IServiceProviderIsService services) : IStandaloneJobStore, IStandaloneJobCapabilities
 {
     public async ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(RemoteJobPrincipal caller, JobKeyV1 job, CancellationToken cancellationToken) =>
         await policy.AuthorizeAsync(caller, job, JobStartOperation.Read, cancellationToken) == JobStartAccess.Allowed && ledger.HasJob(job)

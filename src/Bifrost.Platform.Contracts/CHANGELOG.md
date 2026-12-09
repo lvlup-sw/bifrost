@@ -15,6 +15,16 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.22.0]
+
+This release changes the .NET job client surface; the JSON wire format and schemas match 0.21.3 (#441).
+
+### Breaking changes
+
+- `IJobClient` reads take a `JobTicket<TResult>`, which names the job, the work ID and the result schema. `JobHandle.Ticket(ReceiptV1)` checks that the receipt belongs to the handle's job and parses its work ID once; `JobHandle.Ticket(Guid)` names work the client did not start, such as a scheduled occurrence. `GetStatusAsync(ticket)` and `GetResultAsync(ticket)` replace the handle, `Guid` and receipt overloads, and the unused `TRequest` type argument is gone.
+- `IJobResultTransport` is merged into `IJobStartTransport` (`GetResultAsync(JobKeyV1, Guid, CancellationToken)`), so `GetResultAsync` no longer throws `NotSupportedException` on a transport that starts work.
+- `IStandaloneJobResults` is merged into `IStandaloneJobStore`. A store that starts standalone work also returns its results.
+
 ## [0.21.3]
 
 This release replaces 0.21.0 through 0.21.2, which were not published. The wire format matches 0.21.0. Consumers on 0.19.1 upgrade directly to 0.21.3.

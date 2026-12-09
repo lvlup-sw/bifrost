@@ -51,7 +51,7 @@ public sealed class DurableDispatchRoutesTests
         var service = Compile(TimeSpan.FromSeconds(30));
         var route = Route(service, TimeSpan.FromSeconds(30)) with
         {
-            Pending = new WorkflowPendingLimits(64, 16) { ClassWatermarks = new(Batch: 0.9, Default: 0.5) },
+            Pending = new WorkflowPendingLimits { Pool = 64, PerTenant = 16, ClassWatermarks = new() { Batch = 0.9, Default = 0.5 } },
         };
 
         await Assert.That(() => new DurableDispatchRoutes([service.Dispatcher], [route])).Throws<ArgumentException>();
@@ -82,15 +82,15 @@ public sealed class DurableDispatchRoutesTests
         var keyed = service.Job("keyed", 1, input, input).In(keyedPool).Handler("keyed.worker");
         var ordinary = service.Job("ordinary", 1, input, input).In(ordinaryPool).Handler("ordinary.worker");
         var graph = ServiceCompiler.Compile(service.Build()).Service!;
-        var ordinaryRoutes = new DurableDispatchRoutes([graph.Dispatcher], [new(graph.Digest, ordinary.Key, "ordinary", new(1, 1))]);
-        var route = new DurableJobRoute(graph.Digest, keyed.Key, "keyed", new(1, 1) { FairnessKey = new(1, 1) });
+        var ordinaryRoutes = new DurableDispatchRoutes([graph.Dispatcher], [new(graph.Digest, ordinary.Key, "ordinary", new() { Pool = 1, PerTenant = 1 })]);
+        var route = new DurableJobRoute(graph.Digest, keyed.Key, "keyed", new() { Pool = 1, PerTenant = 1, FairnessKey = new() { Pending = 1, Concurrency = 1 } });
         var codec = (JsonTypeInfo<string>)JsonSerializerOptions.Default.GetTypeInfo(typeof(string));
         var projection = DurableFairnessBinding.Create(graph.Digest, "keyed", "arbitrary.key", input, codec, FairnessKey);
         var wrongBinding = DurableFairnessBinding.Create(graph.Digest, "keyed", "wrong.key", input, codec, FairnessKey);
         var missing = Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([graph.Dispatcher], [route]));
         var mismatch = Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([graph.Dispatcher], [route], [wrongBinding]));
         var mixed = Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([graph.Dispatcher],
-            [route, new(graph.Digest, ordinary.Key, route.Pool, new(1, 1))], [projection]));
+            [route, new(graph.Digest, ordinary.Key, route.Pool, new() { Pool = 1, PerTenant = 1 })], [projection]));
         var matching = new DurableDispatchRoutes([graph.Dispatcher], [route], [projection]);
 
         await Assert.That(ordinaryRoutes).IsNotNull();
@@ -159,7 +159,7 @@ public sealed class DurableDispatchRoutesTests
     }
 
     private static DurableJobRoute Route(CompiledService service, TimeSpan? retention) =>
-        new(service.Digest, service.Dispatcher.Jobs.Single().Key, "deployment-pool", new(1, 1) { ReceiptRetention = retention });
+        new(service.Digest, service.Dispatcher.Jobs.Single().Key, "deployment-pool", new() { Pool = 1, PerTenant = 1, ReceiptRetention = retention });
 
     private static PostgresScheduleBindings Scheduled(CompiledService service, DurableJobRoute route) =>
         new(service.Dispatcher, service.Digest,

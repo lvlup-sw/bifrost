@@ -12,8 +12,10 @@ internal static partial class Policies
 
     public static Pool Counts { get; } = new("counts");
 
-    public static Job<int, int> Count { get; } = new("count", 1, "count.v1", "count.v1")
+    public static Job<int, int> Count { get; } = new("count", 1)
     {
+        InputSchema = "count.v1",
+        ResultSchema = "count.v1",
         Pool = Counts,
         HandlerKey = "count.handle",
     };

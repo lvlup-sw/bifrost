@@ -61,8 +61,7 @@ internal static partial class AssuranceVerification
         var controls = new AssuranceControls { PublicationPaused = true };
         var evidence = new PrivateEvidence(scratch);
         var runner = new LocalIsolatedLauncher(scratch);
-        var limits = new SupervisorLimits("fixture-advisory", 1, 1, 10, 2, 1,
-            TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+        var limits = new SupervisorLimits { Budget = "fixture-advisory", CpuSlots = 1, ProviderPermits = 1, SpendLimit = 10, LaunchSpend = 2, WaitSlots = 1, ExternalWait = TimeSpan.FromMinutes(2), HeartbeatLease = TimeSpan.FromMinutes(2), ExecutionTimeout = TimeSpan.FromMinutes(2) };
         var publisher = new AssuranceAuthority(Tenant, Installation, [Repository], [AdvisoryPublisher.Grant]);
         await using var host = await AssuranceHost.StartAsync(database, compiled, AssuranceRole.Coordinator | AssuranceRole.Dispatcher,
             controls, poolCapacity: 1, runner, evidence, limits, migrate: true,

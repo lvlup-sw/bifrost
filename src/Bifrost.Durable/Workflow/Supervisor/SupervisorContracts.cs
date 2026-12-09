@@ -13,64 +13,84 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 /// <summary>Independent deployment limits for isolated job execution.</summary>
 public sealed record SupervisorLimits
 {
+    private static readonly TimeSpan Tick = TimeSpan.FromMicroseconds(1);
+
     /// <summary>Enroll runners that accept dispatcher-recorded progress in their strict launch payload.</summary>
     public bool IncludeHandlerProgress { get; init; }
 
-    /// <summary>Configures a durable shared budget and its independent limits.</summary>
-    public SupervisorLimits(string budget, int cpuSlots, int providerPermits, long spendLimit, long launchSpend,
-        int waitSlots, TimeSpan externalWait, TimeSpan heartbeatLease, TimeSpan executionTimeout)
+    /// <summary>The deployment-defined accounting period and provider.</summary>
+    public required string Budget
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(budget);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(cpuSlots);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(providerPermits);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(spendLimit);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(launchSpend);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(launchSpend, spendLimit);
-        ArgumentOutOfRangeException.ThrowIfNegative(waitSlots);
-        ArgumentOutOfRangeException.ThrowIfLessThan(externalWait, TimeSpan.FromMicroseconds(1));
-        ArgumentOutOfRangeException.ThrowIfLessThan(heartbeatLease, TimeSpan.FromMicroseconds(1));
-        ArgumentOutOfRangeException.ThrowIfLessThan(executionTimeout, TimeSpan.FromMicroseconds(1));
-
-        this.Budget = budget;
-        this.CpuSlots = cpuSlots;
-        this.ProviderPermits = providerPermits;
-        this.SpendLimit = spendLimit;
-        this.LaunchSpend = launchSpend;
-        this.WaitSlots = waitSlots;
-        this.ExternalWait = externalWait;
-        this.HeartbeatLease = heartbeatLease;
-        this.ExecutionTimeout = executionTimeout;
+        get;
+        init
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value, nameof(Budget));
+            field = value;
+        }
     }
 
-    /// <summary>The deployment-defined accounting period and provider.</summary>
-    public string Budget { get; }
-
     /// <summary>The maximum admitted CPU workers.</summary>
-    public int CpuSlots { get; }
+    public required int CpuSlots { get; init => field = Positive(value); }
 
     /// <summary>The maximum in-flight provider operations, including external waits.</summary>
-    public int ProviderPermits { get; }
+    public required int ProviderPermits { get; init => field = Positive(value); }
 
     /// <summary>The optional concurrent provider limit per tenant within this shared budget.</summary>
     public int? TenantProviderPermits { get; init; }
 
     /// <summary>The provider spend allowance in deployment-defined integer units.</summary>
-    public long SpendLimit { get; }
+    public required long SpendLimit { get; init => field = Positive(value); }
 
-    /// <summary>The spend authorization for one launch.</summary>
-    public long LaunchSpend { get; }
+    /// <summary>The spend authorization for one launch. It cannot exceed <see cref="SpendLimit"/>.</summary>
+    public required long LaunchSpend { get; init => field = Positive(value); }
 
     /// <summary>The maximum simultaneous waits that can release a CPU slot.</summary>
-    public int WaitSlots { get; }
+    public required int WaitSlots
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value, nameof(WaitSlots));
+            field = value;
+        }
+    }
 
     /// <summary>The maximum duration of one external wait.</summary>
-    public TimeSpan ExternalWait { get; }
+    public required TimeSpan ExternalWait { get; init => field = AtLeastTick(value); }
 
     /// <summary>The heartbeat duration reserved for the trusted supervisor.</summary>
-    public TimeSpan HeartbeatLease { get; }
+    public required TimeSpan HeartbeatLease { get; init => field = AtLeastTick(value); }
 
     /// <summary>The deployment default for jobs that omit an execution timeout.</summary>
-    public TimeSpan ExecutionTimeout { get; }
+    public required TimeSpan ExecutionTimeout { get; init => field = AtLeastTick(value); }
+
+    internal SupervisorLimits Validated()
+    {
+        if (LaunchSpend > SpendLimit)
+        {
+            throw new ArgumentOutOfRangeException(nameof(LaunchSpend), LaunchSpend, "LaunchSpend cannot exceed SpendLimit.");
+        }
+
+        return this;
+    }
+
+    private static int Positive(int value, [System.Runtime.CompilerServices.CallerMemberName] string name = "")
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value, name);
+        return value;
+    }
+
+    private static long Positive(long value, [System.Runtime.CompilerServices.CallerMemberName] string name = "")
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value, name);
+        return value;
+    }
+
+    private static TimeSpan AtLeastTick(TimeSpan value, [System.Runtime.CompilerServices.CallerMemberName] string name = "")
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(value, Tick, name);
+        return value;
+    }
 }
 
 /// <summary>Active provider reservations for a trusted dispatcher, across its budget and for one tenant.</summary>

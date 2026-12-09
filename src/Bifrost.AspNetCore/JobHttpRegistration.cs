@@ -20,6 +20,7 @@ public static class JobHttpRegistration
     {
         AddHttpAuthorization(services);
         services.TryAddSingleton<JobHttpCatalog>();
+        InProcessJobAccess.AddRemoteTransport(services, "Bifrost job HTTP");
         return services;
     }
 

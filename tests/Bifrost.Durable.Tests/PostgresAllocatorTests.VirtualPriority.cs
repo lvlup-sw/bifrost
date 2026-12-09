@@ -15,7 +15,7 @@ public sealed partial class PostgresAllocatorTests
         await using var database = await this.StartAsync();
         await using var connection = await database.OpenConnectionAsync();
         var policy = new DurableVirtualPriority(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), poolWide);
-        var limits = new AllocationLimits(10, 10) { VirtualPriority = fifo ? null : policy, FirstInFirstOut = fifo };
+        var limits = new AllocationLimits { Pool = 10, PerTenant = 10, VirtualPriority = fifo ? null : policy, FirstInFirstOut = fifo };
         var batch = NewRequest() with { Tenant = "a", Scope = Guid.NewGuid().ToString(), WorkClass = PoolWorkClass.Batch };
         var neutral = NewRequest() with { Tenant = batch.Tenant, Pool = batch.Pool, Scope = Guid.NewGuid().ToString() };
         var interactive = NewRequest() with { Tenant = "z", Pool = batch.Pool, Scope = Guid.NewGuid().ToString(), WorkClass = PoolWorkClass.Interactive };
@@ -24,7 +24,7 @@ public sealed partial class PostgresAllocatorTests
             var status = await InTransactionAsync(connection, async tx =>
             {
                 await this.allocator.SetGenerationAsync(tx, request.Tenant, request.Scope, request.Generation);
-                return await this.allocator.RecordWorkflowIntentAsync(tx, request, new(32, 16), 0, limits, default);
+                return await this.allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 32, PerTenant = 16 }, 0, limits, default);
             });
             await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
         }

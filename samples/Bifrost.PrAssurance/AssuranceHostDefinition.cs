@@ -59,7 +59,7 @@ internal static class AssuranceHostDefinition
 
     internal static void Apply(WolverineOptions options, string database, AssuranceRole role)
     {
-        options.UseBifrostWorkflowPostgresql(database, Documents.Schema, "assurance_messages", "assurance_queue", Documents.Apply);
+        options.UseBifrostWorkflowPostgresql(database, new DurableWorkflowSchemas { Documents = Documents.Schema, Messages = "assurance_messages", Queues = "assurance_queue" }, Documents.Apply);
         Shared.Apply(options);
         if (role.HasFlag(AssuranceRole.Coordinator))
         {

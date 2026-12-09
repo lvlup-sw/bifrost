@@ -74,7 +74,7 @@ public partial class WorkflowExecutionBenchmarks
             _service.Digest,
             new Dictionary<string, LocalPoolLimits>
             {
-                ["main"] = new(64, 64, 16, TimeSpan.Zero),
+                ["main"] = new() { Pending = 64, PendingPerTenant = 64, Concurrency = 16 },
             });
         _runner = new LocalWorkflowRunner(_service, new BenchContinuationBindings(), _dispatcher, new LocalWorkflowJobs());
     }

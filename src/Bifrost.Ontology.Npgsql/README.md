@@ -17,6 +17,7 @@ dotnet add package LevelUp.Bifrost.Ontology.Npgsql
 
 ## Register the provider
 
+<!-- snippet: pgvector-object-sets -->
 ```csharp
 services.AddPgVectorObjectSets(options =>
 {

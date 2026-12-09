@@ -81,7 +81,7 @@ public sealed class CoverageAttributeStampingTests
             public static Pool Main { get; } = new("main");
 
             public static Job<int, int> Charge { get; } =
-                new("charge-job", 1, "req.v1", "res.v1") { Pool = Main, HandlerKey = "worker.charge" };
+                new("charge-job", 1) { InputSchema = "req.v1", ResultSchema = "res.v1", Pool = Main, HandlerKey = "worker.charge" };
         }
 
         [Workflow("order-flow", 1, "order.state.v1")]

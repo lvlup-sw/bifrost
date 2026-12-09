@@ -41,7 +41,7 @@ public sealed class WorkflowTransactionTests
             .UseWolverine(options =>
             {
                 options.Durability.Mode = DurabilityMode.Solo;
-                options.UseBifrostWorkflowPostgresql(database.ConnectionString, DocumentSchema, MessageSchema, QueueSchema,
+                options.UseBifrostWorkflowPostgresql(database.ConnectionString, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema },
                     documents => documents.Schema.For<WorkflowTransactionVisit>());
                 options.Discovery.IncludeType(typeof(WorkflowTransactionProbeHandler));
                 options.Discovery.IncludeType(typeof(WorkflowTransactionNoticeProbeHandler));
@@ -125,7 +125,7 @@ public sealed class WorkflowTransactionTests
             Task<Guid> AdmitAsync() => transactions.ExecuteAsync(ExecutionTransaction.Admit, request.InvocationId, incoming,
                 async (context, cancellation) =>
                 {
-                    var result = await allocator.AdmitAsync(context.Transaction, request, new(1, 1), cancellation);
+                    var result = await allocator.AdmitAsync(context.Transaction, request, new() { Pool = 1, PerTenant = 1 }, cancellation);
                     var receipt = result.Receipt ?? throw new InvalidOperationException($"Admit returned {result.Status}.");
                     await context.ObserveWriteAsync("receipt", cancellation);
                     context.Documents.Store(new WorkflowTransactionVisit { Id = request.InvocationId, WorkId = receipt.WorkId });

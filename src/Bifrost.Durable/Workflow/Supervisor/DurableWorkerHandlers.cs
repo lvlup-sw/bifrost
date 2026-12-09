@@ -1,9 +1,11 @@
 using System.Collections.Frozen;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Bifrost.Execution;
 using Bifrost.Services;
@@ -19,7 +21,7 @@ public static class DurableWorkerRegistration
         ActivationManifest activation, IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerOptions serializers,
         IReadOnlySet<string>? capabilities = null)
     {
-        var builder = new DurableWorkerHandlerBuilder(role, activation, deployed, serializers, capabilities);
+        var builder = new DurableWorkerHandlerBuilder(services, role, activation, deployed, serializers, capabilities);
         services.AddSingleton(provider => builder.Build(
             provider.GetRequiredService<IServiceScopeFactory>(),
             provider.GetService<IAttemptStepMemoizer>()));
@@ -50,15 +52,19 @@ public sealed class DurableWorkerHandlerBuilder
     private readonly IReadOnlySet<string>? capabilities;
     private readonly Dictionary<VersionedKey, IHandlerBinding> registrations = [];
 
-    internal DurableWorkerHandlerBuilder(WorkerManifest role, ActivationManifest activation, IEnumerable<ActivatedJobExecutable> deployed,
-        JsonSerializerOptions serializers, IReadOnlySet<string>? capabilities)
+    internal DurableWorkerHandlerBuilder(IServiceCollection services, WorkerManifest role, ActivationManifest activation,
+        IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerOptions serializers, IReadOnlySet<string>? capabilities)
     {
+        this.Services = services;
         this.role = role;
         this.activation = activation;
         this.deployed = deployed.ToArray();
         this.serializers = serializers;
         this.capabilities = capabilities;
     }
+
+    /// <summary>Gets the worker host's service collection.</summary>
+    public IServiceCollection Services { get; }
 
     /// <summary>Selects the generated handle for a scoped isolated worker.</summary>
     public ScopedDurableJobBinding<TRequest, TResult> For<TRequest, TResult>(JobHandle<TRequest, TResult> job) =>
@@ -150,10 +156,13 @@ public sealed class ScopedDurableJobBinding<TRequest, TResult>
         this.job = job;
     }
 
-    /// <summary>Invokes the registered worker with the context and cancellation of the issued launch.</summary>
-    public DurableWorkerHandlerBuilder Use<TWorker>() where TWorker : class, IJobHandler<TRequest, TResult> =>
-        this.builder.Bind(this.job, static (services, request, context, ct) =>
+    /// <summary>Invokes the worker in the scope of each issued launch, registering it as scoped unless the application already registered it.</summary>
+    public DurableWorkerHandlerBuilder Use<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TWorker>() where TWorker : class, IJobHandler<TRequest, TResult>
+    {
+        this.builder.Services.TryAddScoped<TWorker>();
+        return this.builder.Bind(this.job, static (services, request, context, ct) =>
             services.GetRequiredService<TWorker>().HandleAsync(request, context, ct));
+    }
 }
 
 internal sealed record DurableJobInvoker(WorkerJobContract Job, string? Policy, Func<JobAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> Invoke);

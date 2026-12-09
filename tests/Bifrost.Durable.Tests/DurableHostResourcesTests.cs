@@ -113,7 +113,7 @@ public sealed class DurableHostResourcesTests
     }
 
     private static DurableJobRoute Route(CompiledService service, string job) =>
-        new(service.Digest, service.Dispatcher.Jobs.Single(candidate => candidate.Key.Name == job).Key, job + "-pool", new(1, 1));
+        new(service.Digest, service.Dispatcher.Jobs.Single(candidate => candidate.Key.Name == job).Key, job + "-pool", new() { Pool = 1, PerTenant = 1 });
 
     private static PostgresScheduleBindings Scheduled(CompiledService service, IEnumerable<DurableJobRoute> routes) =>
         new(service.Dispatcher, service.Digest,

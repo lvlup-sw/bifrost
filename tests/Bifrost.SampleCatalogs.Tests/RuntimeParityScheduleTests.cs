@@ -57,7 +57,7 @@ public sealed class RuntimeParityScheduleTests
         var bindings = new LocalScheduleBindings(compiled.Dispatcher,
             [LocalScheduleBinding.Create(RuntimeParityCatalog.ScheduleKey, RuntimeParityCatalog.Projection, job, RuntimeParityCatalog.Project)]);
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
-            new Dictionary<string, LocalPoolLimits> { [RuntimeParityCatalog.Reports.Key] = new(1, 1, 1, TimeSpan.Zero) },
+            new Dictionary<string, LocalPoolLimits> { [RuntimeParityCatalog.Reports.Key] = new() { Pending = 1, PendingPerTenant = 1, Concurrency = 1 } },
             clock, schedules: bindings);
         var journal = new InMemoryWorkflowScheduleJournal(new());
         var scope = new ScheduleScope(RuntimeParityCatalog.ServiceId, "tenant", RuntimeParityCatalog.ScheduleKey);
