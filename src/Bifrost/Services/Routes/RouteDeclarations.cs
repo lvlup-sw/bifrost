@@ -18,7 +18,9 @@ public sealed class IncludesWorkflowAttribute(Type workflow) : Attribute
 /// <remarks>
 /// Use it for bindings that live in another assembly, including the implementations of a portable module's binding ids. The
 /// generator then accepts route references to methods in that type's assembly and calls those methods from the generated
-/// continuation bindings. A binding the catalog's own assembly declares takes precedence over one with the same id.
+/// continuation bindings. A method a route references directly is always the one bound to its id. For an id no route
+/// references, such as one a portable module requires, the named types are searched in the order the attributes are listed
+/// and the first method with that id is bound.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
 public sealed class BindingsFromAttribute(Type bindings) : Attribute

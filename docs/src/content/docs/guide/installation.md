@@ -58,7 +58,7 @@ docker run -d \
 
 ### Schema Migrations
 
-Apply the durable schema with `bifrost-schema apply` or `MigrateBifrostWorkflowStorageAsync` before the first host starts. A host does not change the schema on startup.
+Call `MigrateBifrostWorkflowStorageAsync` on the built host's services before the first host starts. It creates the allocator tables, the Marten documents and the Wolverine storage. A host does not change the schema on startup. The `bifrost-schema` tool covers only the allocator schema, so use it for status, planning or a single allocator migration, not as a replacement for this call.
 
 ## Verify the declaration
 
