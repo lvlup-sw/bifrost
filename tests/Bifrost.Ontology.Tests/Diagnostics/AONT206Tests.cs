@@ -87,6 +87,32 @@ public class AONT206Tests
         await Assert.That(aont206.PropertyName).IsEqualTo("Symbol");
     }
 
+    [Test]
+    public async Task AddOntology_EnableHygieneHints_ReachesTheGraphBuilder()
+    {
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        services.AddOntology(options =>
+        {
+            options.EnableHygieneHints = true;
+            options.AddDomain<HandPositionOntology>().AddSource<OverlappingSymbolSource>();
+        });
+
+        var graph = (OntologyGraph)services.Single(service => service.ServiceType == typeof(OntologyGraph)).ImplementationInstance!;
+
+        await Assert.That(graph.NonFatalDiagnostics.Any(d => d.Id == "AONT206")).IsTrue();
+    }
+
+    private sealed class OverlappingSymbolSource : IOntologySource
+    {
+        private readonly TestOntologySource inner = BuildSourceWithOverlappingSymbol();
+
+        public string SourceId => this.inner.SourceId;
+
+        public IAsyncEnumerable<OntologyDelta> LoadAsync(CancellationToken cancellationToken) => this.inner.LoadAsync(cancellationToken);
+
+        public IAsyncEnumerable<OntologyDelta> SubscribeAsync(CancellationToken cancellationToken) => this.inner.SubscribeAsync(cancellationToken);
+    }
+
     // No WithOptions call — default EnableHygieneHints is false; the
     // hint must not fire.
     [Test]

@@ -95,6 +95,28 @@ public class PgVectorServiceCollectionExtensionsTests
     }
 
     [Test]
+    [UnconditionalSuppressMessage("AOT", "IL2026:RequiresUnreferencedCode", Justification = "Test code.")]
+    [UnconditionalSuppressMessage("AOT", "IL3050:RequiresDynamicCode", Justification = "Test code.")]
+    public async Task UsePgVector_DataSourceFactory_ResolvesWithoutPriorOptionsRegistration()
+    {
+        using var ds = CreateDataSource();
+        var options = new Bifrost.Ontology.Configuration.OntologyOptions();
+        options.UsePgVector(_ => ds);
+
+        var services = new ServiceCollection();
+        services.AddSingleton(Substitute.For<IEmbeddingProvider>());
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        foreach (var registration in options.ServiceRegistrations)
+        {
+            registration(services);
+        }
+
+        await using var provider = services.BuildServiceProvider();
+
+        await Assert.That(provider.GetService<IObjectSetProvider>()).IsTypeOf<PgVectorObjectSetProvider>();
+    }
+
+    [Test]
     public async Task AddPgVectorObjectSets_NullServices_Throws()
     {
         IServiceCollection services = null!;

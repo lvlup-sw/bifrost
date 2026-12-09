@@ -43,7 +43,7 @@ public static class OntologyServiceCollectionExtensions
         var options = new OntologyOptions();
         configure(options);
 
-        var graphBuilder = new OntologyGraphBuilder();
+        var graphBuilder = new OntologyGraphBuilder().WithOptions(options);
 
         foreach (var domain in options.Domains)
         {

@@ -324,13 +324,22 @@ grep -rn '^~' src/ --include='PublicAPI.*.txt'
 
 Expected: empty.
 
-The next four checks read the current API: the lines of `PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt` for each `src/` project, minus the `*REMOVED*` lines. `tests/Bifrost.Architecture.Tests/DeterministicChecksTests.cs` holds the exact expressions; the commands below are the shell equivalents for a quick look.
+The next four checks read the current API: the lines of `PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt` for each `src/` project, minus the `*REMOVED*` lines. `tests/Bifrost.Architecture.Tests/DeterministicChecksTests.cs` holds the exact expressions; the commands below are the shell equivalents for a quick look. Define `current_api` first; it subtracts each pair's `*REMOVED*` lines the way the test's `CurrentPublicApi` does:
+
+```bash
+current_api() {
+  find src -name PublicAPI.Unshipped.txt | while read -r u; do
+    s=${u%Unshipped.txt}Shipped.txt
+    cat "$s" "$u" | grep -v '^\*REMOVED\*' | grep -vxFf <(grep '^\*REMOVED\*' "$u" | cut -c10-)
+  done
+}
+```
 
 ### Check 9.5: Cancellation tokens are named and placed by convention
 
 ```bash
-grep -rhE 'System\.Threading\.CancellationToken (?!cancellationToken\b)\w+' -P src/ --include='PublicAPI.*.txt' | grep -v '^\*REMOVED\*'
-grep -rhP 'System\.Threading\.CancellationToken \w+(?: = [^,)]*)?, (?!params )' src/ --include='PublicAPI.*.txt' | grep -v '^\*REMOVED\*'
+current_api | grep -P 'System\.Threading\.CancellationToken (?!cancellationToken\b)\w+'
+current_api | grep -P 'System\.Threading\.CancellationToken \w+(?: = [^,)]*)?, (?!params )'
 ```
 
 Expected: empty. A token is named `cancellationToken` and is the last parameter, or the one before a `params` array (CA1068 does not allow that case, so this check replaces it).
@@ -338,15 +347,15 @@ Expected: empty. A token is named `cancellationToken` and is the last parameter,
 ### Check 9.6: Registration options are configured through callbacks
 
 ```bash
-grep -rhP '^static [\w.]+\.(?:Add|Use)\w*(?:<[^>]*>)?\(this (?:Microsoft\.Extensions\.DependencyInjection\.IServiceCollection|Wolverine\.WolverineOptions)! .*, Bifrost[\w.]*Options[!?] \w+' src/ --include='PublicAPI.*.txt' | grep -v '^\*REMOVED\*'
+current_api | grep -P '^static [\w.]+\.(?:Add|Use)\w*(?:<[^>]*>)?\(this (?:Microsoft\.Extensions\.DependencyInjection\.IServiceCollection|Wolverine\.WolverineOptions)! .*, Bifrost[\w.]*Options[!?] \w+'
 ```
 
-Expected: empty. The test also takes each options type named in `System.Action<…Options!>` and requires a public parameterless constructor (`Type.Type() -> void`) and no `.init ->` setter in the baselines.
+Expected: empty. The test also takes each options type named in `System.Action<…Options!>` and requires, in each baseline pair that declares it, a parameterless constructor (`Type.Type() -> void`) or no listed constructor at all (a record's implicit one is not listed), and no `.init ->` setter.
 
 ### Check 9.7: Extension methods extend designated receivers
 
 ```bash
-grep -rhoP '^static [\w.<>]+\(this \K[\w.]+' src/ --include='PublicAPI.*.txt' | grep -v '^Bifrost\.' | sort -u
+current_api | grep -oP '^static [\w.]+(?:<[^>]*>)?\(this \K[\w.]+' | grep -v '^Bifrost\.' | sort -u
 ```
 
 Expected: only the receivers on the test's reviewed list (`IServiceCollection`, `IHealthChecksBuilder`, `IHttpClientBuilder`, `IMcpServerBuilder`, `IEndpointRouteBuilder`, `HttpContext`, `WolverineOptions`, `IResourceBuilder`, `IServiceProvider`, `ChatClientBuilder`, `IChatClient`, `AITool`, `IEnumerable`). A new receiver is a design decision recorded in the same PR.
@@ -354,7 +363,7 @@ Expected: only the receivers on the test's reviewed list (`IServiceCollection`, 
 ### Check 9.8: Connection-string seams accept a data source
 
 ```bash
-grep -rhP '\bstring! connectionString\b' src/ --include='PublicAPI.*.txt' | grep -v '^\*REMOVED\*'
+current_api | grep -P '\bstring! connectionString\b'
 ```
 
-Expected: each method listed also has an overload of the same name taking `System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>!`.
+Expected: each method listed also has an overload of the same name, in the same baseline pair, taking `System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>!`.

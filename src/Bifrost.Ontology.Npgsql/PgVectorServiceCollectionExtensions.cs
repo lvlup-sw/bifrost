@@ -122,6 +122,7 @@ public static class PgVectorServiceCollectionExtensions
 
         options.AddServiceRegistration(services =>
         {
+            services.AddOptions<PgVectorOptions>();
             services.AddSingleton<PgVectorObjectSetProvider>(sp => CreateProvider(sp, dataSourceFactory(sp)));
             services.AddSingleton<IObjectSetProvider>(sp => sp.GetRequiredService<PgVectorObjectSetProvider>());
             services.AddSingleton<IObjectSetWriter>(sp => sp.GetRequiredService<PgVectorObjectSetProvider>());

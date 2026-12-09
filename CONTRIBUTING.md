@@ -82,8 +82,16 @@ In every package, `PublicAPI.Shipped.txt` lists the members in the newest `v*`
 tag and `PublicAPI.Unshipped.txt` lists the members added or removed since;
 `scripts/check-unshipped-against-tag.sh` checks the Unshipped side, failing when an
 Unshipped entry already shipped in the tag; it does not check Shipped entries, so
-never add a new member to `PublicAPI.Shipped.txt` by hand. Every baseline rolls
-forward at each release.
+never add a new member to `PublicAPI.Shipped.txt` by hand.
+
+Every baseline rolls forward before each `v*` tag, in the change that prepares the
+release. Once that change merges, the next PR's tag check passes again. For every package and target framework:
+
+1. Append the Unshipped additions to `PublicAPI.Shipped.txt`.
+2. Delete the Shipped lines that Unshipped marks `*REMOVED*`.
+3. Reset `PublicAPI.Unshipped.txt` to the single line `#nullable enable`.
+
+Tag the commit that contains the rolled baselines.
 
 New public API follows the conventions in the
 [API audit design](docs/designs/2026-12-08-idiomatic-api-audit.md). The build

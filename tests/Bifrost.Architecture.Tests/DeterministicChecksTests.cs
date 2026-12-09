@@ -89,7 +89,7 @@ public class DeterministicChecksTests
     private static readonly Regex ConfiguredOptionsType = new(@"System\.Action<(?:System\.IServiceProvider!, )?(Bifrost[\w.]*Options)!>", RegexOptions.CultureInvariant);
     private static readonly Regex ConnectionStringMethod = new(@"^(?:static )?([\w.<>]+)\(.*\bstring! connectionString\b", RegexOptions.CultureInvariant);
     private static readonly Regex DataSourceFactoryParameter = new(@"System\.Func<System\.IServiceProvider!, Npgsql\.NpgsqlDataSource!>! \w+", RegexOptions.CultureInvariant);
-    private static readonly Regex ExtensionReceiver = new(@"^static [\w.<>]+\(this ([\w.]+)", RegexOptions.CultureInvariant);
+    private static readonly Regex ExtensionReceiver = new(@"^static [\w.]+(?:<[^>]*>)?\(this ([\w.]+)", RegexOptions.CultureInvariant);
     private static readonly Regex WithCancellationConfigureAwaitFalse = new(@"\.WithCancellation\([^)]*\)\s*\.ConfigureAwait\(\s*false\s*\)", RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -460,9 +460,24 @@ public class DeterministicChecksTests
         foreach (var type in configured)
         {
             var simpleName = type[(type.LastIndexOf('.') + 1)..];
-            var constructor = new Regex($@"^{Regex.Escape(type)}\.{Regex.Escape(simpleName)}\((?!\))", RegexOptions.CultureInvariant);
+            var parameterless = $"{type}.{simpleName}() -> void";
             var initOnly = new Regex($@"^{Regex.Escape(type)}\.\w+\.init -> void$", RegexOptions.CultureInvariant);
-            hits.AddRange(api.Where(hit => constructor.IsMatch(hit.Text) || initOnly.IsMatch(hit.Text)));
+            var declaring = api.Where(hit => hit.Text.StartsWith(type + ".", StringComparison.Ordinal))
+                .GroupBy(hit => Path.GetDirectoryName(hit.Path), StringComparer.Ordinal)
+                .ToList();
+            if (declaring.Count == 0)
+            {
+                hits.Add(registrations.First(hit => hit.Text.Contains(type + "!>", StringComparison.Ordinal)));
+            }
+
+            // Each baseline pair that declares the type must list its parameterless constructor, unless it lists no
+            // constructor at all: the analyzer omits a record's implicit one, so an unlisted constructor is the default.
+            var anyConstructor = type + "." + simpleName + "(";
+            hits.AddRange(declaring
+                .Where(members => !members.Any(hit => hit.Text.Equals(parameterless, StringComparison.Ordinal))
+                    && members.Any(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal)))
+                .Select(members => members.First(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal))));
+            hits.AddRange(api.Where(hit => initOnly.IsMatch(hit.Text)));
         }
 
         await AssertNoHits("9.6", "registrations take Action<TOptions>, and each configured options type has a parameterless constructor and settable properties", hits);
@@ -512,13 +527,15 @@ public class DeterministicChecksTests
     public async Task Check_9_8_ConnectionStringSeamsAcceptADataSource()
     {
         var api = CurrentPublicApi();
+        // Key by baseline directory too, so an overload in one target framework never covers another's seam.
+        static string Seam(Hit hit) => Path.GetDirectoryName(hit.Path) + "|" + hit.Text[..hit.Text.IndexOf('(', StringComparison.Ordinal)];
         var withFactory = api
             .Where(hit => DataSourceFactoryParameter.IsMatch(hit.Text))
-            .Select(hit => hit.Text[..hit.Text.IndexOf('(', StringComparison.Ordinal)])
+            .Select(Seam)
             .ToHashSet(StringComparer.Ordinal);
         var hits = api
             .Where(hit => ConnectionStringMethod.IsMatch(hit.Text))
-            .Where(hit => !withFactory.Contains(hit.Text[..hit.Text.IndexOf('(', StringComparison.Ordinal)]))
+            .Where(hit => !withFactory.Contains(Seam(hit)))
             .ToList();
 
         await AssertNoHits("9.8", "add an overload that takes Func<IServiceProvider, NpgsqlDataSource> beside every connection-string seam", hits);

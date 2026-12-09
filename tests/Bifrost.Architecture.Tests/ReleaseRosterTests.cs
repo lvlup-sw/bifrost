@@ -20,7 +20,7 @@ public class ReleaseRosterTests
 
     private static readonly Regex SolutionProject = new(@"<Project Path=""([^""]+\.csproj)""", RegexOptions.CultureInvariant);
     private static readonly Regex PackageId = new(@"<PackageId>\s*([^<\s]+)\s*</PackageId>", RegexOptions.CultureInvariant);
-    private static readonly Regex NotPackable = new(@"<IsPackable>\s*false\s*</IsPackable>", RegexOptions.CultureInvariant);
+    private static readonly Regex NotPackable = new(@"<IsPackable>\s*false\s*</IsPackable>|<IsTestProject>\s*true\s*</IsTestProject>", RegexOptions.CultureInvariant);
 
     // Strategos-era artifact and pipeline names. The Buildkite pipelines kept their slugs, so strategos-release and
     // strategos-pr stay; strategos-contracts is the old roster key that the schema diff still refuses on a base commit.
@@ -36,10 +36,13 @@ public class ReleaseRosterTests
     [Test]
     public async Task ProductRoster_NamesEveryPackableProjectInTheSolution()
     {
+        // The SDK packs any project not marked otherwise, under its PackageId or else its project file name.
         var projects = SolutionProject.Matches(File.ReadAllText(RepoTree.RequireFile("bifrost.slnx")))
-            .Select(match => File.ReadAllText(RepoTree.Absolute(match.Groups[1].Value)))
-            .Where(project => !NotPackable.IsMatch(project) && PackageId.IsMatch(project))
-            .Select(project => PackageId.Match(project).Groups[1].Value)
+            .Select(match => (Path: match.Groups[1].Value, Text: File.ReadAllText(RepoTree.Absolute(match.Groups[1].Value))))
+            .Where(project => !NotPackable.IsMatch(project.Text))
+            .Select(project => PackageId.Match(project.Text) is { Success: true } id
+                ? id.Groups[1].Value
+                : Path.GetFileNameWithoutExtension(project.Path))
             .ToHashSet(StringComparer.Ordinal);
 
         using var roster = JsonDocument.Parse(File.ReadAllText(RepoTree.RequireFile(Roster)));
