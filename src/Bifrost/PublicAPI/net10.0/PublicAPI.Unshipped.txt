@@ -29,11 +29,21 @@ Bifrost.Execution.LocalExecutionOptions.Source.set -> void
 *REMOVED*Bifrost.Execution.LocalReceiptOptions.Lifetime.get -> System.TimeSpan
 *REMOVED*Bifrost.Execution.LocalReceiptOptions.Lifetime.init -> void
 *REMOVED*Bifrost.Execution.LocalReceiptOptions.LocalReceiptOptions(int KeyCapacity, System.TimeSpan Lifetime) -> void
+Bifrost.Execution.Scheduling.InMemoryWorkflowScheduleJournal.ChangeScheduleLimitsAsync(string! service, Bifrost.Services.Scheduling.WorkflowScheduleLimits! replacement, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Services.Scheduling.WorkflowScheduleLimits?>
+Bifrost.Execution.Scheduling.InMemoryWorkflowScheduleJournal.ReadScheduleLimitsAsync(string! service, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Services.Scheduling.WorkflowScheduleLimits?>
+Bifrost.Execution.Scheduling.ScheduleInstallation
+Bifrost.Execution.Scheduling.ScheduleInstallation.Key.get -> string!
+Bifrost.Execution.Scheduling.ScheduleInstallation.Key.init -> void
+Bifrost.Execution.Scheduling.ScheduleInstallation.Outcome.get -> Bifrost.Services.Scheduling.ScheduleRegistrationOutcome
+Bifrost.Execution.Scheduling.ScheduleInstallation.Outcome.init -> void
+Bifrost.Execution.Scheduling.ScheduleInstallation.ScheduleInstallation(string! Key, Bifrost.Services.Scheduling.ScheduleRegistrationOutcome Outcome) -> void
+Bifrost.Execution.Scheduling.WorkflowScheduleInstallation
 Bifrost.Services.Routes.Job<TRequest, TResult>.InputSchema.init -> void
 Bifrost.Services.Routes.Job<TRequest, TResult>.Job(string! key, int version) -> void
 *REMOVED*Bifrost.Services.Routes.Job<TRequest, TResult>.Job(string! key, int version, string! inputSchema, string! resultSchema) -> void
 Bifrost.Services.Routes.Job<TRequest, TResult>.ResultSchema.init -> void
 *REMOVED*Bifrost.Services.Routes.PendingCapacity.PendingCapacity(int Default, int Minimum, int Maximum) -> void
+Bifrost.Services.Scheduling.ScheduleRegistrationOutcome.Rebound = 6 -> Bifrost.Services.Scheduling.ScheduleRegistrationOutcome
 static Bifrost.Diagnostics.BifrostTelemetry.ActivitySourceNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
 static Bifrost.Diagnostics.BifrostTelemetry.MeterNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
 static Bifrost.Execution.BifrostRegistration.AddBifrost(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! compiled, System.Text.Json.Serialization.JsonSerializerContext! serializers) -> Bifrost.Execution.BifrostServiceBuilder!
@@ -43,3 +53,4 @@ static Bifrost.Execution.LocalExecutionRegistration.AddBifrostKeyedLocalExecutio
 *REMOVED*static Bifrost.Execution.LocalExecutionRegistration.AddBifrostKeyedLocalExecution(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! compiled, Bifrost.Execution.BoundWorker! worker, System.Collections.Generic.IReadOnlyDictionary<string!, Bifrost.Execution.LocalPoolLimits!>! limits, System.Collections.Generic.IEnumerable<Bifrost.Execution.LocalFairnessBinding!>! fairness, System.Collections.Generic.IReadOnlySet<string!>? capabilities = null, Bifrost.Execution.Scheduling.LocalScheduleBindings? schedules = null, string! file = "", int line = 0) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Execution.LocalExecutionRegistration.AddBifrostLocalExecution(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! compiled, Bifrost.Execution.BoundWorker! worker, System.Collections.Generic.IReadOnlyDictionary<string!, Bifrost.Execution.LocalPoolLimits!>! limits, System.Collections.Generic.IReadOnlySet<string!>? capabilities = null, Bifrost.Execution.Scheduling.LocalScheduleBindings? schedules = null, Bifrost.Services.Compilation.HostConfigurationSource? source = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 *REMOVED*static Bifrost.Execution.LocalExecutionRegistration.AddBifrostLocalExecution(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Services.Compilation.CompiledService! compiled, Bifrost.Execution.BoundWorker! worker, System.Collections.Generic.IReadOnlyDictionary<string!, Bifrost.Execution.LocalPoolLimits!>! limits, System.Collections.Generic.IReadOnlySet<string!>? capabilities = null, Bifrost.Execution.Scheduling.LocalScheduleBindings? schedules = null, string! file = "", int line = 0) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Execution.Scheduling.WorkflowScheduleInstallation.InstallCatalogSchedulesAsync<TStore>(this TStore store, Bifrost.Services.Compilation.DispatcherManifest! dispatcher, string! graphDigest, string! service, string! tenant, System.DateTimeOffset anchor, System.Func<Bifrost.Services.Scheduling.WorkflowSchedule!, Bifrost.Services.Scheduling.WorkflowSchedule!>? configure = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Bifrost.Execution.Scheduling.ScheduleInstallation!>!>

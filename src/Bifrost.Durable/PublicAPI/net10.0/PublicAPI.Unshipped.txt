@@ -23,6 +23,8 @@ Bifrost.Durable.Workflow.DurableWorkflowSchemas.Queues.init -> void
 Bifrost.Durable.Workflow.ExternalDeadlineOutcome
 Bifrost.Durable.Workflow.ExternalDeadlineOutcome.Fail = 1 -> Bifrost.Durable.Workflow.ExternalDeadlineOutcome
 Bifrost.Durable.Workflow.ExternalDeadlineOutcome.Review = 0 -> Bifrost.Durable.Workflow.ExternalDeadlineOutcome
+Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal.ChangeScheduleLimitsAsync(string! service, Bifrost.Services.Scheduling.WorkflowScheduleLimits! replacement, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Services.Scheduling.WorkflowScheduleLimits?>
+Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal.ReadScheduleLimitsAsync(string! service, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Services.Scheduling.WorkflowScheduleLimits?>
 Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder.Services.get -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 Bifrost.Durable.Workflow.Supervisor.HttpIsolatedWorkerLauncher.LookupAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerLaunch! launch, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
 *REMOVED*Bifrost.Durable.Workflow.Supervisor.HttpIsolatedWorkerLauncher.LookupAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>

@@ -139,6 +139,12 @@ public enum ScheduleRegistrationOutcome
 
     /// <summary>There is no installed calendar to replace.</summary>
     Missing,
+
+    /// <summary>
+    /// The same generation was registered by a catalog whose graph digest changed; the stored schedule and its undelivered
+    /// occurrences now name the new digest, and the cadence state is unchanged.
+    /// </summary>
+    Rebound,
 }
 
 /// <summary>An obligation claimed by a delivery process.</summary>

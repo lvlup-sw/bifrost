@@ -19,7 +19,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
     private static readonly Comparison<Delivery> ConfirmedDeliveryComparison = CompareConfirmedDeliveries;
 
     private readonly Lock gate = new();
-    private readonly WorkflowScheduleLimits limits;
+    private WorkflowScheduleLimits limits;
     private readonly WorkflowScheduleCadences? cadences;
     private readonly TimeProvider archiveClock;
     private readonly LocalScheduleEventLog? events;
@@ -152,8 +152,14 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
                     }
 
                     computedFingerprint = ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
-                    return ValueTask.FromResult(string.Equals(current.Fingerprint, computedFingerprint, StringComparison.Ordinal)
-                        ? ScheduleRegistrationOutcome.Duplicate
+                    if (string.Equals(current.Fingerprint, computedFingerprint, StringComparison.Ordinal))
+                    {
+                        return ValueTask.FromResult(ScheduleRegistrationOutcome.Duplicate);
+                    }
+
+                    return ValueTask.FromResult(expected is null && ScheduleOccurrenceCalculator.DiffersOnlyInGraphDigest(
+                            current.Fingerprint, current.State.Schedule.GraphDigest, proposed.Schedule)
+                        ? this.RebindLocked(current, schedule, computedFingerprint)
                         : ScheduleRegistrationOutcome.Conflict);
                 }
             }
@@ -201,6 +207,58 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
                 retiredAt ?? this.archiveClock.GetUtcNow(), schedule.Scope.Service, schedule.Scope, schedule.Definition.Generation, proposed.Revision));
             return ValueTask.FromResult(ScheduleRegistrationOutcome.Registered);
         }
+    }
+
+    /// <summary>Reads the schedule capacity this journal enforces.</summary>
+    /// <param name="service">The schedule service.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The limits in force.</returns>
+    public ValueTask<WorkflowScheduleLimits?> ReadScheduleLimitsAsync(string service, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(service);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (this.gate)
+        {
+            return ValueTask.FromResult<WorkflowScheduleLimits?>(this.limits);
+        }
+    }
+
+    /// <summary>Replaces the schedule capacity this journal enforces and returns the limits it replaced.</summary>
+    /// <param name="service">The schedule service.</param>
+    /// <param name="replacement">The new capacity.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The limits that were in force before.</returns>
+    public ValueTask<WorkflowScheduleLimits?> ChangeScheduleLimitsAsync(string service, WorkflowScheduleLimits replacement,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(service);
+        ArgumentNullException.ThrowIfNull(replacement);
+        cancellationToken.ThrowIfCancellationRequested();
+        replacement.Validate();
+        lock (this.gate)
+        {
+            var previous = this.limits;
+            this.limits = replacement;
+            return ValueTask.FromResult<WorkflowScheduleLimits?>(previous);
+        }
+    }
+
+    // Moves the stored schedule and its undelivered occurrences to the new digest; cadence, wake and revision stay as they were.
+    private ScheduleRegistrationOutcome RebindLocked(ScheduleEntry current, WorkflowSchedule schedule, string fingerprint)
+    {
+        var digest = schedule.GraphDigest;
+        var state = current.State with { Schedule = current.State.Schedule with { GraphDigest = digest } };
+        this.schedules[schedule.Scope] = new ScheduleEntry(state, fingerprint, schedule, current.Wake);
+        foreach (var delivery in this.deliveries.Values)
+        {
+            if (delivery.Pending && delivery.Occurrence.Scope == schedule.Scope
+                && delivery.Occurrence.Generation == schedule.Definition.Generation)
+            {
+                delivery.Occurrence = delivery.Occurrence with { GraphDigest = digest };
+            }
+        }
+
+        return ScheduleRegistrationOutcome.Rebound;
     }
 
     /// <inheritdoc />
@@ -831,7 +889,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
 
     private sealed class Delivery(WorkflowOccurrence occurrence, DateTimeOffset availableAt)
     {
-        internal WorkflowOccurrence Occurrence { get; } = occurrence;
+        internal WorkflowOccurrence Occurrence { get; set; } = occurrence;
 
         internal DateTimeOffset AvailableAt { get; set; } = availableAt;
 
