@@ -196,9 +196,19 @@ Correct the work-class ordering claim (order changes only with `AllocationLimits
     "DR-6",
     "DR-7",
     "DR-8",
-    "DR-9",
+    {
+      "id": "DR-9",
+      "supersedes": [
+        "rc5-consumer-gaps#DR-9@1"
+      ]
+    },
     "DR-10",
-    "DR-12",
+    {
+      "id": "DR-12",
+      "supersedes": [
+        "rc5-consumer-gaps#DR-12@1"
+      ]
+    },
     "DR-14"
   ],
   "tasks": [
