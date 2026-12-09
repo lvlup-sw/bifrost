@@ -73,7 +73,32 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
     public bool EnforcesRecoveryEpoch => this.recovery is not null && this.backend.EnforcesRecoveryEpoch;
 
     /// <inheritdoc/>
-    public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
+    public ValueTask<IsolatedWorkerObservation> LookupAsync(IsolatedWorkerLaunch launch, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        return this.LookupAsync(launch.LaunchId, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<IsolatedWorkerObservation> StartAsync(
+        IsolatedWorkerLaunch launch, SupervisedClaim authority, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        return this.StartAsync(launch.Request, authority, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<IsolatedWorkerObservation> StopAsync(
+        IsolatedWorkerLaunch launch, IsolatedWorkerStop stop, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        ArgumentNullException.ThrowIfNull(stop);
+        return this.StopCoreAsync(launch.LaunchId, stop.Authority, stop is { Retired: true, Epoch: not null } ? stop.Scope : null,
+            stop.Epoch, cancellationToken);
+    }
+
+    // The control-plane endpoints address a launch by id alone: the runner reads its canonical request from its own store.
+    internal ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
         return this.ledger.LockedAsync<IsolatedWorkerObservation>(launchId, async (_, entry, ct) =>
@@ -92,8 +117,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         }, cancellationToken);
     }
 
-    /// <inheritdoc/>
-    public async ValueTask<IsolatedWorkerObservation> StartAsync(
+    internal async ValueTask<IsolatedWorkerObservation> StartAsync(
         IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -157,16 +181,14 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         }, cancellationToken);
     }
 
-    /// <inheritdoc/>
-    public ValueTask<IsolatedWorkerObservation> StopAsync(
+    internal ValueTask<IsolatedWorkerObservation> StopAsync(
         Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(authority);
         return this.StopCoreAsync(launchId, authority, null, null, cancellationToken);
     }
 
-    /// <inheritdoc/>
-    public ValueTask<IsolatedWorkerObservation> StopAsync(
+    internal ValueTask<IsolatedWorkerObservation> StopAsync(
         Guid launchId, SupervisedClaim authority, RecoveryEpoch epoch, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(authority);
@@ -174,12 +196,10 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         return this.StopCoreAsync(launchId, authority, null, epoch, cancellationToken);
     }
 
-    /// <inheritdoc/>
-    public ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken) =>
+    internal ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken) =>
         this.StopCoreAsync(launchId, null, null, null, cancellationToken);
 
-    /// <inheritdoc/>
-    public ValueTask<IsolatedWorkerObservation> StopRetiredAsync(
+    internal ValueTask<IsolatedWorkerObservation> StopRetiredAsync(
         Guid launchId, RecoveryScope scope, RecoveryEpoch epoch, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(scope);

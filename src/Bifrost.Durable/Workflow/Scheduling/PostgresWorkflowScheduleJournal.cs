@@ -191,18 +191,38 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         if (await register.ExecuteNonQueryAsync(cancellationToken) == 0)
         {
             await using var select = new NpgsqlCommand(
-                "SELECT generation, fingerprint FROM bifrost_schedule.schedule WHERE service = $1 AND tenant = $2 AND schedule_key = $3",
-                connection, transaction);
+                """
+                SELECT generation, fingerprint, body->'Schedule'->>'GraphDigest'
+                FROM bifrost_schedule.schedule WHERE service = $1 AND tenant = $2 AND schedule_key = $3
+                """, connection, transaction);
             BindScope(select, scope);
-            await using var row = await select.ExecuteReaderAsync(cancellationToken);
-            if (!await row.ReadAsync(cancellationToken))
+            long storedGeneration;
+            string storedFingerprint;
+            string? storedDigest;
+            await using (var row = await select.ExecuteReaderAsync(cancellationToken))
             {
-                throw new InvalidOperationException("The conflicting schedule generation disappeared.");
+                if (!await row.ReadAsync(cancellationToken))
+                {
+                    throw new InvalidOperationException("The conflicting schedule generation disappeared.");
+                }
+
+                storedGeneration = row.GetInt64(0);
+                storedFingerprint = row.GetString(1);
+                storedDigest = await row.IsDBNullAsync(2, cancellationToken) ? null : row.GetString(2);
             }
 
-            var outcome = row.GetInt64(0) > generation
+            if (storedGeneration == generation && expected is null && import is null && storedDigest is not null &&
+                ScheduleOccurrenceCalculator.DiffersOnlyInGraphDigest(storedFingerprint, storedDigest, proposed.Schedule))
+            {
+                await RebindAsync(connection, transaction, scope, generation, storedFingerprint, fingerprint, proposed.Schedule.GraphDigest,
+                    cancellationToken);
+                await CommitProtectedAsync(transaction, permit, cancellationToken);
+                return ScheduleRegistrationOutcome.Rebound;
+            }
+
+            var outcome = storedGeneration > generation
                 ? ScheduleRegistrationOutcome.Superseded
-                : row.GetString(1) == fingerprint ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict;
+                : storedFingerprint == fingerprint ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict;
             await RecordNoMutationAsync(permit);
             return outcome;
         }
@@ -446,6 +466,40 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         ArgumentNullException.ThrowIfNull(scope);
         return new(scope.Tenant, "schedule-" + Convert.ToHexStringLower(
             SHA256.HashData(Encoding.UTF8.GetBytes($"{scope.Service}\0{scope.Tenant}\0{scope.Key}"))));
+    }
+
+    // Moves the stored schedule and its undelivered occurrences to the new digest; the cursor, wake and revision stay as they were.
+    // A live claim names the old occurrence and can no longer settle, so its lease is released in the same statement; otherwise
+    // the occurrence would wait out that lease and could pass its deadline undelivered. The schedule row lock taken here
+    // serializes with every in-flight delivery, which holds that row from its first lease check to its commit.
+    private static async Task RebindAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ScheduleScope scope, long generation,
+        string storedFingerprint, string fingerprint, string graphDigest, CancellationToken cancellationToken)
+    {
+        await using var schedule = new NpgsqlCommand(
+            """
+            UPDATE bifrost_schedule.schedule SET fingerprint = $5, body = jsonb_set(body, '{Schedule,GraphDigest}', to_jsonb($6::text))
+            WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND fingerprint = $7
+            """, connection, transaction);
+        BindScope(schedule, scope);
+        schedule.Parameters.AddWithValue(generation);
+        schedule.Parameters.AddWithValue(fingerprint);
+        schedule.Parameters.AddWithValue(graphDigest);
+        schedule.Parameters.AddWithValue(storedFingerprint);
+        if (await schedule.ExecuteNonQueryAsync(cancellationToken) != 1)
+        {
+            throw new InvalidOperationException("The schedule changed while it was being rebound.");
+        }
+
+        await using var occurrences = new NpgsqlCommand(
+            """
+            UPDATE bifrost_schedule.occurrence
+            SET body = jsonb_set(body, '{GraphDigest}', to_jsonb($5::text)), lease_token = NULL, lease_expires_at = NULL
+            WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND disposition = 0
+            """, connection, transaction);
+        BindScope(occurrences, scope);
+        occurrences.Parameters.AddWithValue(generation);
+        occurrences.Parameters.AddWithValue(graphDigest);
+        await occurrences.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static Guid OperationId(string digest) => new(Convert.FromHexString(digest.AsSpan(0, 32)));

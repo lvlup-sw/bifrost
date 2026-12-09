@@ -32,10 +32,10 @@ public static class BifrostAspireExtensions
     public const string ActivitySourcesVariable = "BIFROST_OTEL_ACTIVITY_SOURCES";
 
     /// <summary>The meters Bifrost emits: local execution, durable dispatch, durable scaling, scheduling and step telemetry.</summary>
-    public const string MeterNames = "Bifrost.Execution,Bifrost.Dispatch.PostgreSql,Bifrost.Durable,Bifrost.Scheduling,Bifrost.Steps";
+    public const string MeterNames = Bifrost.Diagnostics.BifrostTelemetryNames.Meters;
 
     /// <summary>The activity sources Bifrost emits across HTTP transport, client, durable execution, agent framework hosting, and step execution.</summary>
-    public const string ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps";
+    public const string ActivitySourceNames = Bifrost.Diagnostics.BifrostTelemetryNames.ActivitySources;
 
     /// <summary>The command name registered for triggering a sample or burst probe.</summary>
     public const string BurstProbeCommandName = "bifrost-burst-probe";
@@ -95,8 +95,13 @@ public static class BifrostAspireExtensions
     }
 
     /// <summary>
-    /// Configures Bifrost OpenTelemetry meter, activity source, and experimental OTLP diagnostic environment hints on the resource.
+    /// Configures Bifrost OpenTelemetry meter and activity source hints on the resource and, when the AppHost runs locally,
+    /// the experimental OTLP diagnostic variables.
     /// </summary>
+    /// <remarks>
+    /// The <c>OTEL_DOTNET_EXPERIMENTAL_*</c> variables are set only in run mode, so a published deployment never inherits
+    /// experimental exporter behavior from the AppHost.
+    /// </remarks>
     /// <typeparam name="T">The resource type supporting environment variables.</typeparam>
     /// <param name="builder">The target resource builder.</param>
     /// <returns>The same resource builder for chaining.</returns>
@@ -105,10 +110,16 @@ public static class BifrostAspireExtensions
     {
         ArgumentNullException.ThrowIfNull(builder);
 
-        return builder
+        builder
             .WithEnvironment(TelemetryEnabledVariable, "true")
             .WithEnvironment(MetersVariable, MeterNames)
-            .WithEnvironment(ActivitySourcesVariable, ActivitySourceNames)
+            .WithEnvironment(ActivitySourcesVariable, ActivitySourceNames);
+        if (!builder.ApplicationBuilder.ExecutionContext.IsRunMode)
+        {
+            return builder;
+        }
+
+        return builder
             .WithEnvironment("OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EXCEPTION_LOG_ATTRIBUTES", "true")
             .WithEnvironment("OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EVENT_LOG_ATTRIBUTES", "true")
             .WithEnvironment("OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY", "in_memory");

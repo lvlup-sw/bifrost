@@ -1,6 +1,11 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -61,13 +66,17 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var scope = fixture.OpenEffectScope();
         var launcher = scope.ServiceProvider.GetRequiredService<InProcessWorkerLauncher>();
-        await Assert.That((await launcher.LookupAsync(launch, ct)).State).IsEqualTo(IsolatedWorkerState.Running);
-        var stopped = await launcher.StopRetiredAsync(launch, ct);
+        await using var session = fixture.Documents.QuerySession();
+        var handed = new IsolatedWorkerLaunch((await session.LoadAsync<WorkflowSupervisorLaunch>(launch, ct))!.Request);
+        var retire = new IsolatedWorkerStop { Scope = new(claim.Address.Tenant, claim.Address.Scope) };
+        await Assert.That((await launcher.LookupAsync(handed, ct)).State).IsEqualTo(IsolatedWorkerState.Running);
+        var stopped = await launcher.StopAsync(handed, retire, ct);
         await cancelled.Task.WaitAsync(ct);
         await Assert.That(stopped.State).IsEqualTo(IsolatedWorkerState.Stopped);
         await Assert.That(stopped.ActualSpend).IsEqualTo(0L);
-        await Assert.That((await launcher.LookupAsync(launch, ct)).State).IsEqualTo(IsolatedWorkerState.Stopped);
-        await Assert.That((await launcher.StopRetiredAsync(Guid.NewGuid(), ct)).State).IsEqualTo(IsolatedWorkerState.Stopped);
+        await Assert.That((await launcher.LookupAsync(handed, ct)).State).IsEqualTo(IsolatedWorkerState.Stopped);
+        var unknown = new IsolatedWorkerLaunch(handed.Request with { LaunchId = Guid.NewGuid() });
+        await Assert.That((await launcher.StopAsync(unknown, retire, ct)).State).IsEqualTo(IsolatedWorkerState.Stopped);
     }
 
     [Test]
@@ -94,13 +103,84 @@ public sealed partial class WorkflowCoordinatorTests
         using var restarted = new InProcessWorkerLauncher(fixture.Services.GetRequiredService<DurableWorkerHandlers>(),
             fixture.Services.GetRequiredService<IServiceScopeFactory>(), fixture.Documents);
 
-        var seen = await restarted.LookupAsync(launchId, ct);
+        var seen = await restarted.LookupAsync(new IsolatedWorkerLaunch(launch.Request), ct);
         await Assert.That(seen.State).IsEqualTo(IsolatedWorkerState.Succeeded);
         await Assert.That(seen.Result.GetInt32()).IsEqualTo(27);
         await Assert.That(await restarted.VerifyAsync(launch.Request, seen.Artifact!, seen.Result, ct)).IsTrue();
         await Assert.That(await restarted.VerifyAsync(launch.Request with { EffectId = Guid.NewGuid() }, seen.Artifact!, seen.Result, ct)).IsFalse();
         await Assert.That(Volatile.Read(ref invocations)).IsEqualTo(1);
-        await Assert.That((await restarted.LookupAsync(Guid.NewGuid(), ct)).State).IsEqualTo(IsolatedWorkerState.Missing);
+        await Assert.That((await restarted.LookupAsync(new IsolatedWorkerLaunch(launch.Request with { LaunchId = Guid.NewGuid() }), ct)).State)
+            .IsEqualTo(IsolatedWorkerState.Missing);
+    }
+
+    // The listener is process-wide, so it shares a constraint key with the tracing suite, which captures spans by name alone.
+    [Test]
+    [NotInParallel(nameof(DurableTracingTests))]
+    public async Task InProcessHandlerFaultIsLoggedOnceAndRecordedOnTheLaunchSpan()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = timeout.Token;
+        var marker = "handler fault " + Guid.NewGuid().ToString("N");
+        var log = new HandlerFaultLog();
+        var spans = new ConcurrentQueue<Activity>();
+        var faulted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == BifrostDurableTelemetry.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity =>
+            {
+                if (activity.OperationName == "bifrost.durable.in_process.execute" && activity.StatusDescription == nameof(InvalidOperationException))
+                {
+                    spans.Enqueue(activity);
+                    faulted.TrySetResult();
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        await using var fixture = await Fixture.StartAsync(supervisedLimits: NewSupervisorLimits(), terminalFirst: true, effects: true,
+            effectPlan: new FixtureRerunEffectPlan(), configureProducer: services => services.AddSingleton<ILoggerProvider>(log),
+            inProcessWorker: (_, _, _) => throw new InvalidOperationException(marker));
+        var claim = await StartSupervisedAsync(fixture);
+        var launch = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
+        await faulted.Task.WaitAsync(ct);
+
+        var disposition = SupervisorDisposition.Waiting;
+        while (disposition == SupervisorDisposition.Waiting)
+        {
+            await Task.Yield();
+            disposition = (await fixture.Supervisor.AdvanceAsync(claim, ct)).Disposition;
+        }
+
+        var logged = log.Faults.Where(fault => fault.Exception?.Message == marker).ToArray();
+        await Assert.That(logged.Length).IsEqualTo(1);
+        await Assert.That(logged[0].Id.Id).IsEqualTo(1210);
+        await Assert.That(logged[0].Message).Contains(launch.ToString());
+        var span = spans.Single(activity => activity.GetTagItem("bifrost.launch.id")?.ToString() == launch.ToString());
+        await Assert.That(span.Status).IsEqualTo(ActivityStatusCode.Error);
+        await Assert.That(span.Events.Any(item => item.Name == "exception")).IsTrue();
+    }
+
+    private sealed class HandlerFaultLog : ILoggerProvider, ILogger
+    {
+        public ConcurrentQueue<(EventId Id, string Message, Exception? Exception)> Faults { get; } = new();
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Error;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel >= LogLevel.Error)
+            {
+                this.Faults.Enqueue((eventId, formatter(state, exception), exception));
+            }
+        }
+
+        public void Dispose() { }
     }
 
     private static async Task<InProcessLaunchOutputDocument?> FindOutputAsync(Fixture fixture, Guid launchId, CancellationToken ct)

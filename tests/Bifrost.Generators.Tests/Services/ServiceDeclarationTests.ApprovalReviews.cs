@@ -75,7 +75,7 @@ public sealed partial class ServiceDeclarationTests
             {
                 public static InstallRelativeSchedule<ReviewRequest> FirstReview { get; } = new("first-review", 1)
                 {
-                    Job = Review,
+                    Target = Review,
                     OnceAfterInstall = TimeSpan.FromHours(1),
                     Input = Project,
                 };

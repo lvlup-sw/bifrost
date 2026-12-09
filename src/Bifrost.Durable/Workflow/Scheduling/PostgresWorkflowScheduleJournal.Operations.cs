@@ -152,18 +152,26 @@ public sealed partial class PostgresWorkflowScheduleJournal
 
     /// <inheritdoc />
     public async ValueTask<WorkflowOccurrenceHistoryPage> ReadHistoryAsync(ScheduleScope scope, WorkflowOccurrenceStatus? status = null,
-        WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, CancellationToken cancellationToken = default)
+        WorkflowOccurrenceHistoryCursor? after = null, int limit = 100,
+        WorkflowOccurrenceHistoryOrder order = WorkflowOccurrenceHistoryOrder.OldestFirst, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(scope);
 
-        ScheduleDeliveryRules.ValidateHistoryPage(scope, status, after, limit);
+        ScheduleDeliveryRules.ValidateHistoryPage(scope, status, after, limit, order);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(ReceiptProjection + """
+        await using var command = new NpgsqlCommand(ReceiptProjection + (order == WorkflowOccurrenceHistoryOrder.NewestFirst
+            ? """
+            WHERE live.service = $1 AND live.tenant = $2 AND live.schedule_key = $3
+              AND ($4 IS NULL OR (live.nominal_at, live.id) < ($4, $5))
+              AND ($6 IS NULL OR live.disposition = $6)
+            ORDER BY live.nominal_at DESC, live.id DESC LIMIT $7
+            """
+            : """
             WHERE live.service = $1 AND live.tenant = $2 AND live.schedule_key = $3
               AND ($4 IS NULL OR (live.nominal_at, live.id) > ($4, $5))
               AND ($6 IS NULL OR live.disposition = $6)
             ORDER BY live.nominal_at, live.id LIMIT $7
-            """, connection);
+            """), connection);
         BindScope(command, scope);
         Timestamp(command, after?.NominalAt);
         command.Parameters.AddWithValue(NpgsqlDbType.Text, after is null ? DBNull.Value : after.OccurrenceId);
@@ -176,7 +184,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             matches.Add(await ReadOccurrenceReceiptAsync(row, cancellationToken));
         }
 
-        return ScheduleDeliveryRules.HistoryPage(scope, status, matches, limit);
+        return ScheduleDeliveryRules.HistoryPage(scope, status, matches, limit, order);
     }
 
     private static async Task<WorkflowScheduleState?> ReadScheduleAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
@@ -237,4 +245,82 @@ public sealed partial class PostgresWorkflowScheduleJournal
         5 => WorkflowOccurrenceStatus.Throttled,
         _ => throw new InvalidOperationException("Unrecognized schedule occurrence disposition."),
     };
+
+    /// <summary>Reads the schedule capacity stored for a service, or null before any host installed one.</summary>
+    /// <remarks>Only the stored dimensions are filled; <see cref="WorkflowScheduleLimits.MinimumInterval"/> keeps its default.</remarks>
+    /// <param name="service">The schedule service.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The stored limits, or null.</returns>
+    public async ValueTask<WorkflowScheduleLimits?> ReadScheduleLimitsAsync(string service, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(service);
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        return await ReadStoredLimitsAsync(connection, null, service, cancellationToken);
+    }
+
+    /// <summary>
+    /// Replaces the schedule capacity stored for a service under the capacity lock, and returns the limits it replaced.
+    /// Hosts configured with the replacement register schedules again; hosts still configured with the old limits are refused.
+    /// </summary>
+    /// <param name="service">The schedule service.</param>
+    /// <param name="replacement">The new stored capacity.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The limits that were stored before, or null when none were.</returns>
+    public async ValueTask<WorkflowScheduleLimits?> ChangeScheduleLimitsAsync(string service, WorkflowScheduleLimits replacement,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(service);
+        ArgumentNullException.ThrowIfNull(replacement);
+        replacement.Validate();
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 801147))", connection, transaction))
+        {
+            gate.Parameters.AddWithValue(service);
+            await gate.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        var previous = await ReadStoredLimitsAsync(connection, transaction, service, cancellationToken);
+        await using (var change = new NpgsqlCommand("""
+            INSERT INTO bifrost_schedule.capacity
+                (service, schedules_per_tenant, schedules_per_service, pending_per_tenant, pending_per_service, manual_slots_per_service)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (service) DO UPDATE SET schedules_per_tenant = EXCLUDED.schedules_per_tenant,
+                schedules_per_service = EXCLUDED.schedules_per_service, pending_per_tenant = EXCLUDED.pending_per_tenant,
+                pending_per_service = EXCLUDED.pending_per_service, manual_slots_per_service = EXCLUDED.manual_slots_per_service
+            """, connection, transaction))
+        {
+            change.Parameters.AddWithValue(service);
+            change.Parameters.AddWithValue(replacement.SchedulesPerTenant);
+            change.Parameters.AddWithValue(replacement.SchedulesPerService);
+            change.Parameters.AddWithValue(replacement.PendingPerTenant);
+            change.Parameters.AddWithValue(replacement.PendingPerService);
+            change.Parameters.AddWithValue(replacement.ManualSlotsPerService);
+            await change.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return previous;
+    }
+
+    private static async Task<WorkflowScheduleLimits?> ReadStoredLimitsAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        string service, CancellationToken cancellationToken)
+    {
+        await using var read = new NpgsqlCommand("""
+            SELECT schedules_per_tenant, schedules_per_service, pending_per_tenant, pending_per_service, manual_slots_per_service
+            FROM bifrost_schedule.capacity WHERE service = $1
+            """, connection, transaction);
+        read.Parameters.AddWithValue(service);
+        await using var row = await read.ExecuteReaderAsync(cancellationToken);
+        return await row.ReadAsync(cancellationToken)
+            ? new WorkflowScheduleLimits
+            {
+                SchedulesPerTenant = row.GetInt32(0),
+                SchedulesPerService = row.GetInt32(1),
+                PendingPerTenant = row.GetInt32(2),
+                PendingPerService = row.GetInt32(3),
+                ManualSlotsPerService = row.GetInt32(4),
+            }
+            : null;
+    }
 }

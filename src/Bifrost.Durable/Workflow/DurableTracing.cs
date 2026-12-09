@@ -42,6 +42,7 @@ internal static class DurableTracing
     internal const string Recheck = "bifrost.durable.recheck";
     internal const string Stop = "bifrost.durable.stop";
     internal const string Finish = "bifrost.durable.finish";
+    internal const string InProcessExecute = "bifrost.durable.in_process.execute";
 
     internal const string TransactionStepTag = "bifrost.transaction.step";
     internal const string ContinuationTag = "bifrost.continuation.disposition";
@@ -325,6 +326,37 @@ internal static class DurableTracing
         {
             Fail(activity, error);
             throw;
+        }
+    }
+
+    /// <summary>Traces one in-process handler execution as a child of the launch that started it, recording a fault on the span.</summary>
+    internal static async Task TraceInProcessAsync(ActivityContext parent, IsolatedWorkerRequest request, Func<Task> execute)
+    {
+        Activity? activity = null;
+        try
+        {
+            activity = Source.StartActivity(InProcessExecute, ActivityKind.Internal, parent);
+        }
+        catch (Exception)
+        {
+        }
+
+        SafeTag(activity, InvocationIdTag, request.Address.InvocationId);
+        SafeTag(activity, LaunchIdTag, request.LaunchId);
+        SafeTag(activity, EffectIdTag, request.EffectId);
+        SafeTag(activity, JobTag, request.Executable.Job.Name);
+        try
+        {
+            await execute();
+        }
+        catch (Exception error)
+        {
+            Fail(activity, error);
+            throw;
+        }
+        finally
+        {
+            DisposeQuietly(activity);
         }
     }
 

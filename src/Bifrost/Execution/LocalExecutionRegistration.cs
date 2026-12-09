@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -20,7 +21,7 @@ public static partial class LocalExecutionRegistration
     /// <param name="worker">The frozen worker bindings for this service.</param>
     /// <param name="limits">The deployed pool limits.</param>
     /// <param name="capabilities">The registered capabilities of these roles.</param>
-    /// <param name="schedules">The explicit typed local schedule bindings when the dispatcher declares schedules.</param>
+    /// <param name="schedules">The typed local schedule bindings; when omitted, the bindings generated for the service catalog are used.</param>
     /// <param name="source">Where preflight diagnostics say this registration came from.</param>
     /// <returns>The same service collection.</returns>
     public static IServiceCollection AddBifrostLocalExecution(this IServiceCollection services, CompiledService compiled,
@@ -35,7 +36,7 @@ public static partial class LocalExecutionRegistration
     /// <param name="limits">The deployed pool limits.</param>
     /// <param name="fairness">The typed projection binding for each declared local fairness key.</param>
     /// <param name="capabilities">The registered capabilities of these roles.</param>
-    /// <param name="schedules">The explicit typed local schedule bindings when the dispatcher declares schedules.</param>
+    /// <param name="schedules">The typed local schedule bindings; when omitted, the bindings generated for the service catalog are used.</param>
     /// <param name="source">Where preflight diagnostics say this registration came from.</param>
     /// <returns>The same service collection.</returns>
     public static IServiceCollection AddBifrostKeyedLocalExecution(this IServiceCollection services, CompiledService compiled,
@@ -58,11 +59,13 @@ public static partial class LocalExecutionRegistration
     internal static IServiceCollection AddLocalExecution(IServiceCollection services, CompiledService compiled, WorkerManifest manifest,
         Func<IServiceProvider, BoundWorker> createWorker,
         IReadOnlyDictionary<string, LocalPoolLimits> limits, IReadOnlySet<string>? capabilities,
-        LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, HostConfigurationSource source, TimeSpan? receiptLifetime = null)
+        LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, HostConfigurationSource source, TimeSpan? receiptLifetime = null,
+        JsonSerializerOptions? serializers = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(compiled);
         ArgumentNullException.ThrowIfNull(limits);
+        schedules ??= LocalScheduleBindings.CreateGenerated(compiled, serializers);
         if (services.Any(service => service.ServiceType == typeof(LocalDispatcher)))
         {
             throw new InvalidOperationException("A Bifrost host can register only one local dispatcher.");

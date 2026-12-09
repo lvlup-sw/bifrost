@@ -20,7 +20,7 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
     private readonly IReadOnlyDictionary<string, PostgresScheduleBindings>? installed = installedBindings.SingleOrDefault();
 
     internal PostgresScheduleBindings.Binding? Find(WorkflowOccurrence occurrence) =>
-        installed is not null && installed.TryGetValue(occurrence.GraphDigest, out var deployment) ? deployment.Resolve(occurrence) : null;
+        installed is not null && installed.TryGetValue(occurrence.GraphDigest, out var deployment) ? deployment.Resolve(occurrence) is { Route: not null } job ? job : null : null;
 
     internal bool Recognizes(WorkflowOccurrence occurrence, PostgresScheduleBindings.Binding binding) =>
         ReferenceEquals(Find(occurrence), binding);
@@ -31,6 +31,10 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
     // Old scheduled delivery kept its immutable raw request even when capacity prevented admission.
     // Adopt only a never-issued row belonging to this occurrence. A work ID or unknown prior lease
     // prevents creating a fresh worker entitlement for a possibly running external effect.
+    // A digest-only rebind moves a pending occurrence to the new graph after a full pool deferred it,
+    // so its saved visit names the old graph. That visit is replaced, never rewritten: the same
+    // never-issued proof must hold, and the replacement keeps the recorded payload, so the identity
+    // and the pinned input stay as they were. Issued work under the old graph is never replaced.
     internal async Task<WorkflowVisitDocument?> PrepareAsync(IDocumentSession session, NpgsqlTransaction tx, WorkflowOccurrence occurrence,
         PostgresScheduleBindings.Binding binding, Guid id, CancellationToken cancellationToken)
     {
@@ -42,8 +46,8 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
         var prior = await session.LoadAsync<WorkflowVisitDocument>(id, cancellationToken);
         if (prior is not null)
         {
-            return prior.Origin?.Key == requested && prior.Origin.Schedule == origin && prior.Visit.Intent.Address == address &&
-                prior.Visit.Intent.Run.GraphDigest == occurrence.GraphDigest ? prior : null;
+            if (prior.Origin?.Key != requested || prior.Origin.Schedule != origin || prior.Visit.Intent.Address != address) return null;
+            if (prior.Visit.Intent.Run.GraphDigest == occurrence.GraphDigest) return prior;
         }
 
         if (await PostgresAllocator.LockGenerationAsync(tx, scope.Tenant, scope.Scope, cancellationToken) != occurrence.Generation) return null;
@@ -61,7 +65,7 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
             legacy.Parameters.AddWithValue(scope.Scope);
             legacy.Parameters.AddWithValue(occurrence.Generation);
             legacy.Parameters.AddWithValue(occurrence.Id);
-            legacy.Parameters.AddWithValue(binding.Route.Pool);
+            legacy.Parameters.AddWithValue(binding.Route!.Pool);
             legacy.Parameters.AddWithValue(occurrence.AdmissionDeadline.ToUniversalTime());
             await using var row = await legacy.ExecuteReaderAsync(cancellationToken);
             if (await row.ReadAsync(cancellationToken))
@@ -71,11 +75,12 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
             }
         }
 
+        if (prior is not null && oldPayload is null) return null;
         var activation = activations.Current;
         var compiled = catalog.Find(activation, job);
         var route = routes.Find(occurrence.GraphDigest, occurrence.Job);
         if (activation.Manifest.GraphDigest != occurrence.GraphDigest || compiled is null || route is null ||
-            route.Pool != binding.Route.Pool || route.Limits != binding.Route.Limits || route.Pending != binding.Route.Pending ||
+            binding.Route is null || route.Pool != binding.Route.Pool || route.Limits != binding.Route.Limits || route.Pending != binding.Route.Pending ||
             route.Priority != binding.Route.Priority || compiled.InputSchema != binding.Projection.Output ||
             !this.inputs.TryGetValue(job, out var input)) return null;
 

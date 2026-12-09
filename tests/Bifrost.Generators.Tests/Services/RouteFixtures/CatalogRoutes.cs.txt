@@ -44,7 +44,7 @@ internal static partial class Catalog
 
     public static Schedule<int> Calendar { get; } = new("calendar", 1)
     {
-        Job = Send,
+        Target = Send,
         Cadence = CadenceDefinition.CronExpression("30 2 * * *"),
         TimeZone = "America/Los_Angeles",
         Missed = MissedOccurrencePolicy.Replay,
@@ -54,14 +54,14 @@ internal static partial class Catalog
 
     public static Schedule<int> Fixed { get; } = new("fixed", 9007199254740991)
     {
-        Job = Send,
+        Target = Send,
         Cadence = CadenceDefinition.Once(new DateTimeOffset(621355968000000001L, TimeSpan.Zero)),
         Input = CatalogBindings.Input,
     };
 
     public static Schedule<int> Interval { get; } = new("interval", 2)
     {
-        Job = Send,
+        Target = Send,
         Cadence = CadenceDefinition.Every(TimeSpan.FromSeconds(20)),
         Missed = MissedOccurrencePolicy.Coalesce,
         Input = CatalogBindings.Input,
@@ -69,14 +69,14 @@ internal static partial class Catalog
 
     public static Schedule<int> Spread { get; } = new("interval", 3)
     {
-        Job = Send,
+        Target = Send,
         Cadence = CadenceDefinition.Every(TimeSpan.FromSeconds(30), 0.25, TimeSpan.FromSeconds(12)),
         Input = CatalogBindings.Input,
     };
 
     public static Schedule<int> Custom { get; } = new("custom", 4)
     {
-        Job = Send,
+        Target = Send,
         Cadence = CadenceDefinition.Custom("business-days", 2, "{\"region\":\"us\"}", TimeSpan.FromHours(2)),
         Input = CatalogBindings.Input,
     };

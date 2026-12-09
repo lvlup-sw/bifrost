@@ -673,6 +673,9 @@ public sealed partial class WorkflowCoordinatorTests
             ValueTask.FromResult(false);
     }
 
+    private static IsolatedWorkerStop Claimed(SupervisedClaim claim) =>
+        new() { Authority = claim, Scope = new(claim.Address.Tenant, claim.Address.Scope) };
+
     private static SupervisorLimits NewSupervisorLimits() =>
         new SupervisorLimits { Budget = "test-" + Guid.NewGuid().ToString("N"), CpuSlots = 1, ProviderPermits = 2, SpendLimit = 6, LaunchSpend = 3, WaitSlots = 1, ExternalWait = TimeSpan.FromSeconds(15), HeartbeatLease = TimeSpan.FromMinutes(1), ExecutionTimeout = TimeSpan.FromMinutes(1) };
 
@@ -721,22 +724,45 @@ public sealed partial class WorkflowCoordinatorTests
 
         public ConcurrentQueue<(string Call, string? Reference)> ReceivedReferences { get; } = new();
 
-        public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, string? externalReference, CancellationToken cancellationToken)
+        // Every launch the supervisor handed to a lookup, start or stop, so a test can check it carries the stored request.
+        public ConcurrentQueue<(string Call, IsolatedWorkerLaunch Launch, IsolatedWorkerStop? Stop)> Received { get; } = new();
+
+        // Runs before every lookup and start the supervisor makes, so a test can make the launcher throw or hang.
+        public Func<string, Guid, CancellationToken, Task>? Interpose { get; set; }
+
+        // Answers a start before the runner creates the launch, so a test can defer or refuse it.
+        public Func<IsolatedWorkerRequest, IsolatedWorkerObservation?>? StartAnswer { get; set; }
+
+        public async ValueTask<IsolatedWorkerObservation> LookupAsync(IsolatedWorkerLaunch launch, CancellationToken cancellationToken)
         {
-            this.ReceivedReferences.Enqueue(("lookup", externalReference));
-            return this.LookupAsync(launchId, cancellationToken);
+            this.ReceivedReferences.Enqueue(("lookup", launch.ExternalReference));
+            this.Received.Enqueue(("lookup", launch, null));
+            if (this.Interpose is { } interpose)
+            {
+                await interpose("lookup", launch.LaunchId, cancellationToken);
+            }
+
+            return await this.LookupAsync(launch.LaunchId, cancellationToken);
         }
 
         public ValueTask<IsolatedWorkerObservation> StopAsync(
-            Guid launchId, string? externalReference, SupervisedClaim authority, CancellationToken cancellationToken)
+            IsolatedWorkerLaunch launch, IsolatedWorkerStop stop, CancellationToken cancellationToken)
         {
-            this.ReceivedReferences.Enqueue(("stop", externalReference));
-            return this.StopAsync(launchId, authority, cancellationToken);
+            this.ReceivedReferences.Enqueue((stop.Retired ? "retire" : "stop", launch.ExternalReference));
+            this.Received.Enqueue((stop.Retired ? "retire" : "stop", launch, stop));
+            return this.StopRetiredAsync(launch.LaunchId, cancellationToken);
         }
 
         public async ValueTask<IsolatedWorkerObservation> StartAsync(
-            IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken)
+            IsolatedWorkerLaunch launch, SupervisedClaim authority, CancellationToken cancellationToken)
         {
+            var request = launch.Request;
+            this.Received.Enqueue(("start", launch, null));
+            if (this.Interpose is { } interpose)
+            {
+                await interpose("start", request.LaunchId, cancellationToken);
+            }
+
             if (request.RecoveryEpoch != this.ExpectedRecoveryEpoch ||
                 !await this.VerifyAuthority(authority, request.LaunchId, cancellationToken))
             {
@@ -749,6 +775,11 @@ public sealed partial class WorkflowCoordinatorTests
                 return new(IsolatedWorkerState.Unknown);
             }
 
+            if (this.StartAnswer?.Invoke(request) is { } answer)
+            {
+                return answer;
+            }
+
             bool created = this.launches.TryAdd(request.LaunchId, (request,
                 new IsolatedWorkerObservation(IsolatedWorkerState.Running) { RecoveryEpoch = request.RecoveryEpoch }));
             if (created && this.LoseResponse)
@@ -758,9 +789,6 @@ public sealed partial class WorkflowCoordinatorTests
 
             return this.launches[request.LaunchId].Observation with { ExternalReference = this.ReportedReference };
         }
-
-        public ValueTask<IsolatedWorkerObservation> StopAsync(Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken) =>
-            this.StopRetiredAsync(launchId, cancellationToken);
 
         public ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken)
         {
@@ -776,6 +804,8 @@ public sealed partial class WorkflowCoordinatorTests
         public Guid? LaunchFor(DispatchAddress address) => this.launches.Values
             .FirstOrDefault(value => value.Request.Address == address).Request?.LaunchId;
 
+        public Guid OnlyLaunch() => this.launches.Keys.Single();
+
         public int CountFor(DispatchAddress address) => this.launches.Values.Count(value => value.Request.Address == address);
 
         public DurableAttemptProgress? ProgressFor(Guid launchId) => this.launches[launchId].Request.DurableProgress;
@@ -788,6 +818,11 @@ public sealed partial class WorkflowCoordinatorTests
             this.Observe(launchId, new IsolatedWorkerObservation(IsolatedWorkerState.ExternalWait) { RecheckAt = recheckAt, WaitReason = "renderer busy", RecoveryEpoch = reportedEpoch });
 
         public void Fail(Guid launchId) => this.Observe(launchId, new(IsolatedWorkerState.Failed));
+
+        public void Defer(Guid launchId, DateTimeOffset retryAt) => this.Observe(launchId, IsolatedWorkerObservation.Deferred(retryAt));
+
+        public void Unknown(Guid launchId, DateTimeOffset? recheckAt = null) =>
+            this.Observe(launchId, new IsolatedWorkerObservation(IsolatedWorkerState.Unknown) { RecheckAt = recheckAt });
 
         public void Succeed(Guid launchId, int result)
         {

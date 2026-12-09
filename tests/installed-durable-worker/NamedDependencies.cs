@@ -72,21 +72,21 @@ public static partial class DependencyJobs
 
     public static R.Schedule<int> ScheduledRetry { get; } = new("scheduled-retry", 1)
     {
-        Job = Plain,
+        Target = Plain,
         Cadence = CadenceDefinition.Every(TimeSpan.FromHours(24)),
         Input = ScheduledInput,
     };
 
     public static R.Schedule<int> ScheduledOld { get; } = new("scheduled-old", 1)
     {
-        Job = Plain,
+        Target = Plain,
         Cadence = CadenceDefinition.Every(TimeSpan.FromHours(24)),
         Input = ScheduledInput,
     };
 
     public static R.Schedule<int> ScheduledReject { get; } = new("scheduled-reject", 1)
     {
-        Job = Plain,
+        Target = Plain,
         Cadence = CadenceDefinition.Every(TimeSpan.FromHours(24)),
         Input = ScheduledInput,
     };

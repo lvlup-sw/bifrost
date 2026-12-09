@@ -40,6 +40,20 @@ internal sealed record WorkflowSupervisorLaunch(
 
     public DateTimeOffset? DependencyWakeUntil { get; init; }
 
+    /// <summary>Consecutive unknown observations, which set the backoff before the next look.</summary>
+    public int UnknownCount { get; init; }
+
+    /// <summary>Whether the provider deferred this launch's start: it closed with no outcome, ran nothing, and released everything.</summary>
+    public bool Deferred { get; init; }
+
+    /// <summary>How many earlier launches of this work were deferred; they never count as attempts.</summary>
+    public int DeferredLaunches { get; init; }
+
+    /// <summary>The route's external-deadline outcome, pinned when the launch was reserved.</summary>
+    public ExternalDeadlineOutcome DeadlineOutcome { get; init; }
+
+    internal int Attempt => this.Number - this.DeferredLaunches;
+
     internal DateTimeOffset? ExternalDeadline => WaitUntil < InheritedWaitUntil ? WaitUntil : InheritedWaitUntil ?? WaitUntil;
 }
 
@@ -49,6 +63,12 @@ internal sealed record WorkflowSupervisorBudget(
 internal sealed record WorkflowDependencyBucket(string Id, DurableDependencyQuota Quota, decimal Tokens, DateTimeOffset RefilledAt)
 {
     public bool OperatorAdjusted { get; init; }
+
+    /// <summary>The quota an operator's last change replaced, or null when no change replaced a different quota.</summary>
+    public DurableDependencyQuota? PreviousQuota { get; init; }
+
+    /// <summary>When an operator last changed the quota.</summary>
+    public DateTimeOffset? AdjustedAt { get; init; }
 
     internal decimal TokensAt(DateTimeOffset now)
     {

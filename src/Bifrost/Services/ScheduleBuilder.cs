@@ -34,6 +34,8 @@ internal sealed class ScheduleBuilder<TRequest>
 
     internal BindingReference? InputProjection { get; set; }
 
+    internal ScheduleTargetKind Target { get; init; }
+
     /// <summary>Names the IANA time zone that interprets the cadence.</summary>
     public ScheduleBuilder<TRequest> InTimeZone(string zone)
     {
@@ -58,5 +60,5 @@ internal sealed class ScheduleBuilder<TRequest>
     }
 
     internal ScheduleDefinition Build() => new(this.key, this.generation, this.job, this.cadence, this.zone, this.missed,
-        this.replayLimit, this.InputProjection);
+        this.replayLimit, this.InputProjection) { Target = this.Target };
 }

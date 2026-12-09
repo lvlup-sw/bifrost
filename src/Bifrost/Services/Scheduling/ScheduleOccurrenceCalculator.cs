@@ -566,6 +566,18 @@ public static class ScheduleOccurrenceCalculator
 #endif
     }
 
+    /// <summary>Whether a registration differs from a stored fingerprint only in the graph digest it binds.</summary>
+    /// <param name="stored">The stored registration fingerprint.</param>
+    /// <param name="storedDigest">The graph digest the stored schedule binds.</param>
+    /// <param name="proposed">The initialized proposed schedule.</param>
+    /// <returns>True when only the digest differs, so the schedule can be rebound in place.</returns>
+    internal static bool DiffersOnlyInGraphDigest(string stored, string storedDigest, WorkflowSchedule proposed)
+    {
+        PortablePlatform.ThrowIfNull(proposed, nameof(proposed));
+        return !string.Equals(storedDigest, proposed.GraphDigest, StringComparison.Ordinal)
+            && string.Equals(stored, RegistrationFingerprint(proposed with { GraphDigest = storedDigest }), StringComparison.Ordinal);
+    }
+
     private static bool HasValidMetadata(ScheduleDefinition definition) =>
         definition.Generation is >= 1 and <= MaxGeneration
         && PortablePlatform.IsDefined(definition.Missed)

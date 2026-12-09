@@ -32,6 +32,17 @@ public sealed partial class WorkflowCoordinatorTests
         var calls = runner.ReceivedReferences.ToArray();
         await Assert.That(calls.Skip(1).Select(call => call.Reference)).All().Satisfy(reference => reference.IsEqualTo("provider-job-17"));
         await Assert.That(calls.Select(call => call.Call)).Contains("stop");
+        var issued = runner.RequestFor(started.LaunchId.Value);
+        var handed = runner.Received.Where(call => call.Call is "lookup" or "stop").ToArray();
+        await Assert.That(handed.Length).IsGreaterThanOrEqualTo(2);
+        foreach (var (_, launch, stop) in handed)
+        {
+            await Assert.That(launch.LaunchId).IsEqualTo(issued.LaunchId);
+            await Assert.That((launch.Request.Address, launch.Request.EffectId, launch.Request.Executable, launch.Request.ExecutionDeadline))
+                .IsEqualTo((issued.Address, issued.EffectId, issued.Executable, issued.ExecutionDeadline));
+            await Assert.That(stop is null || stop.Authority == takeover).IsTrue();
+        }
+
         await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
     }
@@ -93,6 +104,30 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.Succeeded);
         await Assert.That(routed.VerifiedArtifact?.ObjectVersion).IsEqualTo("version-one");
+    }
+
+    [Test]
+    public async Task RoutedLauncherThatReconcilesIsTheOnlyReconcilerAskedAboutItsLaunches()
+    {
+        var fallback = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.Unknown };
+        var routed = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
+        var limits = NewSupervisorLimits();
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: fallback, supervisedLimits: limits);
+        var visit = await StartSupervisedAsync(fixture);
+        var job = (await fixture.ReadVisitAsync(visit.Address.InvocationId))!.Visit.Intent.Job.Name;
+        await fixture.ExpireLeaseAsync(visit);
+        var supervisor = fixture.NewRoutedSupervisor(fallback, limits, new IsolatedWorkerLaunchers(
+            new Dictionary<string, IIsolatedWorkerLauncher> { [job] = routed }));
+        routed.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = (await supervisor.ClaimAsync(visit.Address, visit.WorkId))!;
+
+        var started = await supervisor.AdvanceAsync(claim);
+        routed.Fail(started.LaunchId!.Value);
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await Assert.That(routed.Reconciled).IsEqualTo(1);
+        await Assert.That(fallback.Reconciled).IsEqualTo(0);
+        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+            .IsEqualTo(AllocationOutcomeKind.Failed);
     }
 
     [Test]

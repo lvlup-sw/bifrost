@@ -298,12 +298,13 @@ internal static partial class AssuranceVerification
 
         public bool EnforcesLaunchAuthority => true;
 
-        public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(this.launches.GetValueOrDefault(launchId, new(IsolatedWorkerState.Missing)));
+        public ValueTask<IsolatedWorkerObservation> LookupAsync(IsolatedWorkerLaunch launch, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(this.launches.GetValueOrDefault(launch.LaunchId, new(IsolatedWorkerState.Missing)));
 
         public async ValueTask<IsolatedWorkerObservation> StartAsync(
-            IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken)
+            IsolatedWorkerLaunch launch, SupervisedClaim authority, CancellationToken cancellationToken)
         {
+            var request = launch.Request;
             if (this.launches.TryGetValue(request.LaunchId, out var existing))
             {
                 return existing;
@@ -364,10 +365,9 @@ internal static partial class AssuranceVerification
         }
 
         public ValueTask<IsolatedWorkerObservation> StopAsync(
-            Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken) => this.StopRetiredAsync(launchId, cancellationToken);
-
-        public ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken)
+            IsolatedWorkerLaunch launch, IsolatedWorkerStop stop, CancellationToken cancellationToken)
         {
+            var launchId = launch.LaunchId;
             var stopped = new IsolatedWorkerObservation(IsolatedWorkerState.Stopped, 0);
             this.launches[launchId] = stopped;
             return ValueTask.FromResult(stopped);

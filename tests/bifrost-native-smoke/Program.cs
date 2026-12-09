@@ -270,7 +270,7 @@ public static partial class RuntimeProbe
 
     public static R.Schedule<string> Report { get; } = new("report", 1)
     {
-        Job = Scheduled,
+        Target = Scheduled,
         Cadence = CadenceDefinition.Custom("utc-once", 1, "\"2038-04-27T05:00:00Z\"", TimeSpan.FromSeconds(1)),
         Input = Project,
     };

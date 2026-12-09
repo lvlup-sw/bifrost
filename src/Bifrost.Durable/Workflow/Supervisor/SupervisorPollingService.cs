@@ -61,6 +61,7 @@ internal sealed partial class SupervisorPollingService(
     private readonly Dictionary<Guid, (SupervisedClaim Lease, string Pool)> claims = [];
     private Guid after;
 
+    // A fault must never end the supervisor: the host would stop, or keep running without supervision.
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(policy.Interval, clock);
@@ -78,12 +79,19 @@ internal sealed partial class SupervisorPollingService(
             {
                 LogPollFailure(logger, error);
             }
+            catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+            {
+                LogTickFailure(logger, error);
+            }
         }
         while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
     // The allocator row remains eligible when its independent recovery scope is cleared.
     // A throttled contender yields its polling slot so a due launch can release the permit.
+    // Each claim advances on its own: a slow or failing claim holds one of the parallel slots and never delays the lease
+    // renewal of the others, because every launcher call is bounded below half the heartbeat lease. Results are applied
+    // after the loop, so the owned-claim table is only touched by the poll loop itself.
     private async Task TickAsync(CancellationToken cancellationToken)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -111,22 +119,23 @@ internal sealed partial class SupervisorPollingService(
             }
         }
 
-        foreach (var group in owned.Chunk(AdvanceBatchSize))
-        {
-            var advances = group.Select(item => AdvanceAsync(item.Lease, item.Pool)).ToArray();
-            try
+        var results = new System.Collections.Concurrent.ConcurrentQueue<(SupervisedClaim Previous, string Pool, bool Release, SupervisedClaim? Next)>();
+        await Parallel.ForEachAsync(owned, new ParallelOptions { MaxDegreeOfParallelism = AdvanceBatchSize, CancellationToken = cancellationToken },
+            async (item, _) =>
             {
-                await Task.WhenAll(advances);
-            }
-            finally
-            {
-                foreach (var advance in advances.Where(task => task.IsCompletedSuccessfully))
+                try
                 {
-                    var result = await advance;
-                    if (result.Release) this.claims.Remove(result.Previous.WorkId);
-                    if (result.Next is { } next) this.claims.Add(next.WorkId, (next, result.Pool));
+                    results.Enqueue(await AdvanceAsync(item.Lease, item.Pool));
                 }
-            }
+                catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+                {
+                    LogAdvanceFailure(logger, item.Lease.WorkId, error);
+                }
+            });
+        foreach (var result in results)
+        {
+            if (result.Release) this.claims.Remove(result.Previous.WorkId);
+            if (result.Next is { } next) this.claims[next.WorkId] = (next, result.Pool);
         }
 
         async Task<(SupervisedClaim Previous, string Pool, bool Release, SupervisedClaim? Next)> AdvanceAsync(SupervisedClaim claim, string pool)
@@ -267,4 +276,12 @@ internal sealed partial class SupervisorPollingService(
     [LoggerMessage(EventId = 1202, Level = LogLevel.Warning,
         Message = "The supervisor poll encountered a transient database failure. Durable work remains eligible for another poll.")]
     private static partial void LogPollFailure(ILogger<SupervisorPollingService> logger, Exception error);
+
+    [LoggerMessage(EventId = 1203, Level = LogLevel.Error,
+        Message = "The supervisor could not advance work {WorkId}. The claim is kept and advanced again on the next poll.")]
+    private static partial void LogAdvanceFailure(ILogger<SupervisorPollingService> logger, Guid workId, Exception error);
+
+    [LoggerMessage(EventId = 1204, Level = LogLevel.Error,
+        Message = "The supervisor poll failed. Supervision continues on the next poll.")]
+    private static partial void LogTickFailure(ILogger<SupervisorPollingService> logger, Exception error);
 }

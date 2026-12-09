@@ -21,9 +21,26 @@ public sealed record DurableDependencyQuota(int MaximumConcurrent, int Burst, de
     }
 }
 
+/// <summary>What a supervised step records when its external deadline passes before its provider work settles.</summary>
+public enum ExternalDeadlineOutcome
+{
+    /// <summary>The work goes to review, and an operator decides. This is the default.</summary>
+    Review,
+
+    /// <summary>
+    /// Once the stop is confirmed, the work ends Failed with reason ExternalDeadlineElapsed, whatever the effect reconciler
+    /// reports, and the step's failure edge runs. An unconfirmed stop still goes to review, because the worker may still run.
+    /// </summary>
+    Fail,
+}
+
 /// <summary>One deployment's allocation route for a compiled versioned job.</summary>
 public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, string Pool, AllocationLimits Limits)
 {
+    /// <summary>What a supervised step records when its external deadline passes before its provider work settles.</summary>
+    /// <remarks>The value is pinned into each launch when it is reserved, so a later route change never alters a launch in flight.</remarks>
+    public ExternalDeadlineOutcome ExternalDeadlineOutcome { get; init; }
+
     /// <summary>The compiled portable dependency when a deployment mapped this visit to a physical resource.</summary>
     public string? LogicalDependency { get; init; }
 

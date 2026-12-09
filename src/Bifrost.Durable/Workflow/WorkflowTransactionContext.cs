@@ -168,6 +168,20 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
 
     internal bool RecordHistory { get; }
 
+    // Set by a typed start so an overloaded first visit refuses the start instead of opening a review case.
+    internal bool RefuseOverloadedVisits { get; set; }
+
+    // Drops what a refused start staged after its savepoint, so nothing of it runs when the transaction commits.
+    internal void DiscardStagedWork()
+    {
+        this.Documents.EjectAllPendingChanges();
+        this.history = null;
+        this.refills = null;
+        this.stagedAdmissions = null;
+        this.stagedPoolWakes = null;
+        this.stagedOutcomeResumes = null;
+    }
+
     internal void Record(WorkflowRunIdentity run, string kind, string node, DateTimeOffset at, Guid occurrenceId,
         int? attempt = null, string? detail = null)
     {

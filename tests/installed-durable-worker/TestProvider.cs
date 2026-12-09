@@ -14,17 +14,18 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? rec
     public Func<IsolatedWorkerRequest, CancellationToken, Task>? BeforeLookup { get; set; }
     public int Starts { get { lock (gate) return launches.Count; } }
 
-    public async ValueTask<IsolatedWorkerObservation> LookupAsync(Guid id, CancellationToken ct)
+    public async ValueTask<IsolatedWorkerObservation> LookupAsync(IsolatedWorkerLaunch handed, CancellationToken ct)
     {
         Launch? launch;
-        lock (gate) launches.TryGetValue(id, out launch);
+        lock (gate) launches.TryGetValue(handed.LaunchId, out launch);
         if (launch is null) return new(IsolatedWorkerState.Missing);
         if (BeforeLookup is { } before) await before(launch.Request, ct);
         return Observe(launch);
     }
 
-    public async ValueTask<IsolatedWorkerObservation> StartAsync(IsolatedWorkerRequest request, SupervisedClaim claim, CancellationToken ct)
+    public async ValueTask<IsolatedWorkerObservation> StartAsync(IsolatedWorkerLaunch handed, SupervisedClaim claim, CancellationToken ct)
     {
+        var request = handed.Request;
         if (!await Verify(claim, request.LaunchId, ct))
         {
             return new(IsolatedWorkerState.Unknown);
@@ -34,7 +35,7 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? rec
         {
             if (!launches.TryGetValue(request.LaunchId, out var launch))
             {
-                launch = new(request, claim, handlers.InvokeAsync(request, CancellationToken.None).AsTask());
+                launch = new(handed, claim, handlers.InvokeAsync(request, CancellationToken.None).AsTask());
                 launches.Add(request.LaunchId, launch);
             }
 
@@ -42,10 +43,7 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? rec
         }
     }
 
-    public ValueTask<IsolatedWorkerObservation> StopAsync(Guid id, SupervisedClaim claim, CancellationToken ct) =>
-        ValueTask.FromResult(new IsolatedWorkerObservation(IsolatedWorkerState.Unknown));
-
-    public ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid id, CancellationToken ct) =>
+    public ValueTask<IsolatedWorkerObservation> StopAsync(IsolatedWorkerLaunch handed, IsolatedWorkerStop stop, CancellationToken ct) =>
         ValueTask.FromResult(new IsolatedWorkerObservation(IsolatedWorkerState.Unknown));
 
     public ValueTask<bool> VerifyAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact, JsonElement value, CancellationToken ct)
@@ -64,7 +62,7 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? rec
     {
         Launch old;
         lock (gate) old = launches.Values.First();
-        return (await StartAsync(old.Request, old.Claim, ct)).State == IsolatedWorkerState.Unknown;
+        return (await StartAsync(old.Handed, old.Claim, ct)).State == IsolatedWorkerState.Unknown;
     }
 
     private IsolatedWorkerObservation Observe(Launch launch)
@@ -83,5 +81,8 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? rec
             "application/json", bytes.Length), "one");
     }
 
-    private sealed record Launch(IsolatedWorkerRequest Request, SupervisedClaim Claim, Task<JsonElement> Output);
+    private sealed record Launch(IsolatedWorkerLaunch Handed, SupervisedClaim Claim, Task<JsonElement> Output)
+    {
+        public IsolatedWorkerRequest Request => this.Handed.Request;
+    }
 }

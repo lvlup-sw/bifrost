@@ -39,7 +39,7 @@ internal static partial class Orders
 
     public static Schedule<ExportOrders> Overnight { get; } = new("overnight", generation: 3)
     {
-        Job = Export,
+        Target = Export,
         Cadence = CadenceDefinition.CronExpression("30 2 * * *"),
         TimeZone = "America/Los_Angeles",
         Missed = MissedOccurrencePolicy.Replay,

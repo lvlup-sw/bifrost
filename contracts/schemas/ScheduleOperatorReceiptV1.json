@@ -58,6 +58,16 @@
         "$ref": "#/$defs/ScheduleChangeV1"
       },
       "maxItems": 100
+    },
+    "occurrences": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ScheduleOccurrenceV1"
+      },
+      "maxItems": 100
+    },
+    "nextCursor": {
+      "type": "string"
     }
   },
   "required": [
@@ -126,6 +136,49 @@
       "description": "A committed schedule change in the exact calendar's revision sequence.",
       "additionalProperties": false
     },
+    "ScheduleOccurrenceStatusV1": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "delivered",
+        "needsReview",
+        "superseded",
+        "rejected",
+        "throttled"
+      ],
+      "description": "The last committed delivery disposition of a recorded occurrence."
+    },
+    "ScheduleOccurrenceV1": {
+      "type": "object",
+      "properties": {
+        "occurrenceId": {
+          "type": "string"
+        },
+        "generation": {
+          "$ref": "#/$defs/SequenceNumber"
+        },
+        "nominalAt": {
+          "$ref": "#/$defs/UtcInstant"
+        },
+        "status": {
+          "$ref": "#/$defs/ScheduleOccurrenceStatusV1"
+        },
+        "workId": {
+          "$ref": "#/$defs/DashedUuid"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "occurrenceId",
+        "generation",
+        "nominalAt",
+        "status"
+      ],
+      "description": "A retained occurrence of the calendar, in any generation.",
+      "additionalProperties": false
+    },
     "ScheduleOperatorActionV1": {
       "type": "string",
       "enum": [
@@ -137,7 +190,8 @@
         "trigger",
         "state",
         "occurrence",
-        "history"
+        "history",
+        "occurrences"
       ],
       "description": "A schedule operation scoped to the service, authenticated tenant and calendar."
     },

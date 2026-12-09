@@ -376,6 +376,16 @@ internal static partial class WireValidators
             var value = Read_ScheduleDiscoveryQueryV1(ref reader, root);
             result = Unsafe.As<ScheduleDiscoveryQueryV1, T>(ref value);
         }
+        else if (typeof(T) == typeof(ScheduleOccurrenceStatusV1))
+        {
+            var value = Read_ScheduleOccurrenceStatusV1(ref reader, root);
+            result = Unsafe.As<ScheduleOccurrenceStatusV1, T>(ref value);
+        }
+        else if (typeof(T) == typeof(ScheduleOccurrenceV1))
+        {
+            var value = Read_ScheduleOccurrenceV1(ref reader, root);
+            result = Unsafe.As<ScheduleOccurrenceV1, T>(ref value);
+        }
         else if (typeof(T) == typeof(ScheduleOperatorActionV1))
         {
             var value = Read_ScheduleOperatorActionV1(ref reader, root);
@@ -821,6 +831,18 @@ internal static partial class WireValidators
             var typed = Unsafe.As<T, ScheduleDiscoveryQueryV1>(ref value);
             Validate_ScheduleDiscoveryQueryV1(typed, root);
             return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleDiscoveryQueryV1);
+        }
+        else if (typeof(T) == typeof(ScheduleOccurrenceStatusV1))
+        {
+            var typed = Unsafe.As<T, ScheduleOccurrenceStatusV1>(ref value);
+            Validate_ScheduleOccurrenceStatusV1(typed, root);
+            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleOccurrenceStatusV1);
+        }
+        else if (typeof(T) == typeof(ScheduleOccurrenceV1))
+        {
+            var typed = Unsafe.As<T, ScheduleOccurrenceV1>(ref value);
+            Validate_ScheduleOccurrenceV1(typed, root);
+            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.ScheduleOccurrenceV1);
         }
         else if (typeof(T) == typeof(ScheduleOperatorActionV1))
         {
@@ -14015,9 +14037,228 @@ internal static partial class WireValidators
         return new ScheduleDiscoveryQueryV1(p_schemaVersion, p_service, p_tenant, p_name, p_limit, p_cursor);
     }
 
+    private static void Validate_ScheduleOccurrenceStatusV1(ScheduleOccurrenceStatusV1 value, scoped WirePath path)
+    {
+        if (value is not (ScheduleOccurrenceStatusV1.Pending or ScheduleOccurrenceStatusV1.Delivered or ScheduleOccurrenceStatusV1.NeedsReview or ScheduleOccurrenceStatusV1.Superseded or ScheduleOccurrenceStatusV1.Rejected or ScheduleOccurrenceStatusV1.Throttled))
+        {
+            throw WireJson.Invalid(path, "has an unknown wire value");
+        }
+    }
+
+    private static ScheduleOccurrenceStatusV1 Read_ScheduleOccurrenceStatusV1(ref Utf8JsonReader reader, scoped WirePath path)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            throw WireJson.Invalid(path, "must be a string");
+        }
+
+        if (reader.ValueTextEquals("pending"u8))
+        {
+            return ScheduleOccurrenceStatusV1.Pending;
+        }
+        else if (reader.ValueTextEquals("delivered"u8))
+        {
+            return ScheduleOccurrenceStatusV1.Delivered;
+        }
+        else if (reader.ValueTextEquals("needsReview"u8))
+        {
+            return ScheduleOccurrenceStatusV1.NeedsReview;
+        }
+        else if (reader.ValueTextEquals("superseded"u8))
+        {
+            return ScheduleOccurrenceStatusV1.Superseded;
+        }
+        else if (reader.ValueTextEquals("rejected"u8))
+        {
+            return ScheduleOccurrenceStatusV1.Rejected;
+        }
+        else if (reader.ValueTextEquals("throttled"u8))
+        {
+            return ScheduleOccurrenceStatusV1.Throttled;
+        }
+
+        throw WireJson.Invalid(path, "has an unknown wire value");
+    }
+
+    private static void Validate_ScheduleOccurrenceV1(ScheduleOccurrenceV1? value, scoped WirePath path)
+    {
+        if (value is null)
+        {
+            throw WireJson.Invalid(path, "must be an object");
+        }
+
+        if (value.OccurrenceId is null)
+        {
+            throw WireJson.Invalid(path, "occurrenceId", "is required");
+        }
+
+        {
+            var childPath = new WirePath(path, "generation");
+            ValidateScalar_SequenceNumber(value.Generation, childPath);
+        }
+
+        {
+            var childPath = new WirePath(path, "status");
+            Validate_ScheduleOccurrenceStatusV1(value.Status, childPath);
+        }
+
+        if (value.WorkId is { } v_workId)
+        {
+            var childPath = new WirePath(path, "workId");
+            ValidateScalar_DashedUuid(v_workId, childPath);
+        }
+    }
+
+    private static ScheduleOccurrenceV1 Read_ScheduleOccurrenceV1(ref Utf8JsonReader reader, scoped WirePath path)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw WireJson.Invalid(path, "must be an object");
+        }
+
+        uint seenMask = 0;
+        string p_occurrenceId = null!;
+        long p_generation = 0;
+        DateTimeOffset p_nominalAt = default;
+        ScheduleOccurrenceStatusV1 p_status = default;
+        string? p_workId = null;
+        string? p_reason = null;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                break;
+            }
+
+            if (reader.ValueTextEquals("occurrenceId"u8))
+            {
+                if ((seenMask & (1u << 0)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'occurrenceId'.");
+                }
+
+                seenMask |= 1u << 0;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "occurrenceId");
+                p_occurrenceId = ReadPlainString(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("generation"u8))
+            {
+                if ((seenMask & (1u << 1)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'generation'.");
+                }
+
+                seenMask |= 1u << 1;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "generation");
+                p_generation = ReadScalar_SequenceNumber(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("nominalAt"u8))
+            {
+                if ((seenMask & (1u << 2)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'nominalAt'.");
+                }
+
+                seenMask |= 1u << 2;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "nominalAt");
+                p_nominalAt = WireJson.ReadUtcInstant(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("status"u8))
+            {
+                if ((seenMask & (1u << 3)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'status'.");
+                }
+
+                seenMask |= 1u << 3;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "status");
+                p_status = Read_ScheduleOccurrenceStatusV1(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("workId"u8))
+            {
+                if ((seenMask & (1u << 4)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'workId'.");
+                }
+
+                seenMask |= 1u << 4;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "workId");
+                p_workId = ReadScalar_DashedUuid(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("reason"u8))
+            {
+                if ((seenMask & (1u << 5)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'reason'.");
+                }
+
+                seenMask |= 1u << 5;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "reason");
+                p_reason = ReadPlainString(ref reader, childPath);
+            }
+            else
+            {
+                throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
+            }
+        }
+
+        if ((seenMask & 0xfu) != 0xfu)
+        {
+            if ((seenMask & (1u << 0)) == 0)
+            {
+                throw WireJson.Invalid(path, "occurrenceId", "is required");
+            }
+            if ((seenMask & (1u << 1)) == 0)
+            {
+                throw WireJson.Invalid(path, "generation", "is required");
+            }
+            if ((seenMask & (1u << 2)) == 0)
+            {
+                throw WireJson.Invalid(path, "nominalAt", "is required");
+            }
+            if ((seenMask & (1u << 3)) == 0)
+            {
+                throw WireJson.Invalid(path, "status", "is required");
+            }
+        }
+
+        return new ScheduleOccurrenceV1(p_occurrenceId, p_generation, p_nominalAt, p_status, p_workId, p_reason);
+    }
+
     private static void Validate_ScheduleOperatorActionV1(ScheduleOperatorActionV1 value, scoped WirePath path)
     {
-        if (value is not (ScheduleOperatorActionV1.Register or ScheduleOperatorActionV1.Replace or ScheduleOperatorActionV1.Pause or ScheduleOperatorActionV1.Resume or ScheduleOperatorActionV1.Remove or ScheduleOperatorActionV1.Trigger or ScheduleOperatorActionV1.State or ScheduleOperatorActionV1.Occurrence or ScheduleOperatorActionV1.History))
+        if (value is not (ScheduleOperatorActionV1.Register or ScheduleOperatorActionV1.Replace or ScheduleOperatorActionV1.Pause or ScheduleOperatorActionV1.Resume or ScheduleOperatorActionV1.Remove or ScheduleOperatorActionV1.Trigger or ScheduleOperatorActionV1.State or ScheduleOperatorActionV1.Occurrence or ScheduleOperatorActionV1.History or ScheduleOperatorActionV1.Occurrences))
         {
             throw WireJson.Invalid(path, "has an unknown wire value");
         }
@@ -14065,6 +14306,10 @@ internal static partial class WireValidators
         else if (reader.ValueTextEquals("history"u8))
         {
             return ScheduleOperatorActionV1.History;
+        }
+        else if (reader.ValueTextEquals("occurrences"u8))
+        {
+            return ScheduleOperatorActionV1.Occurrences;
         }
 
         throw WireJson.Invalid(path, "has an unknown wire value");
@@ -14162,6 +14407,25 @@ internal static partial class WireValidators
                 Validate_ScheduleChangeV1(item_childPath, itemPath_childPath);
             }
         }
+
+        if (value.Occurrences is { } v_occurrences)
+        {
+            var childPath = new WirePath(path, "occurrences");
+            if (v_occurrences.Length > 100)
+            {
+                throw WireJson.Invalid(childPath, "exceeds the declared item limit");
+            }
+            for (int i = 0; i < v_occurrences.Length; i++)
+            {
+                var item_childPath = v_occurrences[i];
+                var itemPath_childPath = new WirePath(childPath, i);
+                if (item_childPath is null)
+                {
+                    throw WireJson.Invalid(itemPath_childPath, "must be an object");
+                }
+                Validate_ScheduleOccurrenceV1(item_childPath, itemPath_childPath);
+            }
+        }
     }
 
     private static ScheduleOperatorReceiptV1 Read_ScheduleOperatorReceiptV1(ref Utf8JsonReader reader, scoped WirePath path)
@@ -14189,6 +14453,8 @@ internal static partial class WireValidators
         string? p_historyId = null;
         bool? p_partialHistory = null;
         ScheduleChangeV1[]? p_changes = null;
+        ScheduleOccurrenceV1[]? p_occurrences = null;
+        string? p_nextCursor = null;
 
         while (reader.Read())
         {
@@ -14469,6 +14735,38 @@ internal static partial class WireValidators
                 var childPath = new WirePath(path, "changes");
                 p_changes = ReadArray(ref reader, childPath, 100, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_ScheduleChangeV1(ref reader, itemPath));
             }
+            else if (reader.ValueTextEquals("occurrences"u8))
+            {
+                if ((seenMask & (1u << 17)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'occurrences'.");
+                }
+
+                seenMask |= 1u << 17;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "occurrences");
+                p_occurrences = ReadArray(ref reader, childPath, 100, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => Read_ScheduleOccurrenceV1(ref reader, itemPath));
+            }
+            else if (reader.ValueTextEquals("nextCursor"u8))
+            {
+                if ((seenMask & (1u << 18)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'nextCursor'.");
+                }
+
+                seenMask |= 1u << 18;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "nextCursor");
+                p_nextCursor = ReadPlainString(ref reader, childPath);
+            }
             else
             {
                 throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
@@ -14503,7 +14801,7 @@ internal static partial class WireValidators
             }
         }
 
-        return new ScheduleOperatorReceiptV1(p_schemaVersion, p_service, p_tenant, p_schedule, p_action, p_outcome, p_generation, p_revision, p_lifecycle, p_nextAt, p_occurrenceId, p_workId, p_disposition, p_through, p_historyId, p_partialHistory, p_changes);
+        return new ScheduleOperatorReceiptV1(p_schemaVersion, p_service, p_tenant, p_schedule, p_action, p_outcome, p_generation, p_revision, p_lifecycle, p_nextAt, p_occurrenceId, p_workId, p_disposition, p_through, p_historyId, p_partialHistory, p_changes, p_occurrences, p_nextCursor);
     }
 
     private static void Validate_ScheduleOperatorRequestV1(ScheduleOperatorRequestV1? value, scoped WirePath path)
@@ -14580,6 +14878,12 @@ internal static partial class WireValidators
             var childPath = new WirePath(path, "historyId");
             ValidateScalar_DashedUuid(v_historyId, childPath);
         }
+
+        if (value.Status is { } v_status)
+        {
+            var childPath = new WirePath(path, "status");
+            Validate_ScheduleOccurrenceStatusV1(v_status, childPath);
+        }
     }
 
     private static ScheduleOperatorRequestV1 Read_ScheduleOperatorRequestV1(ref Utf8JsonReader reader, scoped WirePath path)
@@ -14603,6 +14907,8 @@ internal static partial class WireValidators
         long? p_after = null;
         long? p_limit = null;
         string? p_historyId = null;
+        ScheduleOccurrenceStatusV1? p_status = null;
+        string? p_cursor = null;
 
         while (reader.Read())
         {
@@ -14819,6 +15125,38 @@ internal static partial class WireValidators
                 var childPath = new WirePath(path, "historyId");
                 p_historyId = ReadScalar_DashedUuid(ref reader, childPath);
             }
+            else if (reader.ValueTextEquals("status"u8))
+            {
+                if ((seenMask & (1u << 13)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'status'.");
+                }
+
+                seenMask |= 1u << 13;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "status");
+                p_status = Read_ScheduleOccurrenceStatusV1(ref reader, childPath);
+            }
+            else if (reader.ValueTextEquals("cursor"u8))
+            {
+                if ((seenMask & (1u << 14)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'cursor'.");
+                }
+
+                seenMask |= 1u << 14;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "cursor");
+                p_cursor = ReadPlainString(ref reader, childPath);
+            }
             else
             {
                 throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
@@ -14849,7 +15187,7 @@ internal static partial class WireValidators
             }
         }
 
-        return new ScheduleOperatorRequestV1(p_schemaVersion, p_service, p_tenant, p_schedule, p_action, p_targetGeneration, p_expectedGeneration, p_expectedRevision, p_requestId, p_occurrenceId, p_after, p_limit, p_historyId);
+        return new ScheduleOperatorRequestV1(p_schemaVersion, p_service, p_tenant, p_schedule, p_action, p_targetGeneration, p_expectedGeneration, p_expectedRevision, p_requestId, p_occurrenceId, p_after, p_limit, p_historyId, p_status, p_cursor);
     }
 
 

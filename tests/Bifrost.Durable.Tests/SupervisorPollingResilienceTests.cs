@@ -1,0 +1,226 @@
+using System.Text.Json;
+
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Supervisor;
+
+namespace Bifrost.Durable.Tests;
+
+// The supervisor's resilience to its launcher: a launcher that throws, hangs or cannot answer never stops the host, never loses a
+// claim to an exception, and never stalls the claims beside it.
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    public async Task LauncherCallTimeoutAtOrAboveHalfTheHeartbeatLeaseIsRefused()
+    {
+        var lease = TimeSpan.FromSeconds(9);
+        var baseline = NewSupervisorLimits();
+        SupervisorLimits Limits(TimeSpan? timeout) => baseline with { HeartbeatLease = lease, LauncherCallTimeout = timeout };
+
+        await Assert.That(() => Limits(TimeSpan.FromMilliseconds(4500)).Validated()).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => Limits(TimeSpan.FromSeconds(6)).Validated()).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(Limits(TimeSpan.FromMilliseconds(4499)).Validated().EffectiveLauncherCallTimeout)
+            .IsEqualTo(TimeSpan.FromMilliseconds(4499));
+        await Assert.That(Limits(null).EffectiveLauncherCallTimeout).IsEqualTo(TimeSpan.FromSeconds(3));
+        await Assert.That((baseline with { HeartbeatLease = TimeSpan.FromMinutes(5) }).EffectiveLauncherCallTimeout)
+            .IsEqualTo(TimeSpan.FromSeconds(30));
+        await Assert.That(Limits(TimeSpan.FromSeconds(1)).Pinned).IsEqualTo(Limits(TimeSpan.FromSeconds(2)).Pinned);
+    }
+
+    [Test]
+    public async Task ThrowingLauncherStartKeepsTheClaimAndTheNextAdvanceRecovers()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var limits = NewSupervisorLimits();
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits);
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        runner.Interpose = (call, _, _) => call == "start" ? throw new InvalidOperationException("provider exploded") : Task.CompletedTask;
+        var claim = await StartSupervisedAsync(fixture);
+
+        var faulted = await supervisor.AdvanceAsync(claim);
+        await Assert.That(faulted.Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+        await Assert.That(faulted.LaunchId).IsNotNull();
+        await Assert.That(await supervisor.VerifyLaunchAuthorityAsync(claim, faulted.LaunchId!.Value)).IsTrue();
+        await Assert.That(runner.StartCount).IsEqualTo(0);
+
+        runner.Interpose = null;
+        var recovered = await supervisor.AdvanceAsync(claim);
+        await Assert.That(recovered.LaunchId).IsEqualTo(faulted.LaunchId);
+        await Assert.That(runner.StartCount).IsEqualTo(1);
+        runner.Succeed(faulted.LaunchId.Value, 27);
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+    }
+
+    [Test]
+    public async Task HungLauncherStartIsAbandonedAtTheCallTimeout()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var limits = NewSupervisorLimits() with { LauncherCallTimeout = TimeSpan.FromMilliseconds(200) };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits);
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Interpose = (call, _, _) => call == "start" ? release.Task : Task.CompletedTask;
+        var claim = await StartSupervisedAsync(fixture);
+        try
+        {
+            var started = DateTimeOffset.UtcNow;
+            var hung = await supervisor.AdvanceAsync(claim);
+            await Assert.That(hung.Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+            await Assert.That(DateTimeOffset.UtcNow - started).IsLessThan(TimeSpan.FromSeconds(10));
+            await Assert.That(await supervisor.VerifyLaunchAuthorityAsync(claim, hung.LaunchId!.Value)).IsTrue();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Test]
+    public async Task UnknownReleasesTheClaimUntilItsRecheckOrBacksOffFromOneSecondToAMinute()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+
+        runner.Interpose = (call, _, _) => call == "lookup" ? throw new HttpRequestException("lookup refused") : Task.CompletedTask;
+        foreach (var expected in new[] { 1, 2, 4 })
+        {
+            var before = DateTimeOffset.UtcNow;
+            var unknown = await supervisor.AdvanceAsync(claim);
+            await Assert.That(unknown.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+            await Assert.That(await supervisor.ClaimAsync(claim.Address, claim.WorkId)).IsNull();
+            var delay = await RecheckAtAsync(fixture, claim) - before;
+            await Assert.That(delay).IsGreaterThanOrEqualTo(TimeSpan.FromSeconds(expected) - TimeSpan.FromMilliseconds(250));
+            await Assert.That(delay).IsLessThan(TimeSpan.FromSeconds(expected) + TimeSpan.FromSeconds(2));
+            await Assert.That((await fixture.ReadSupervisorLaunchAsync(launch)).GetProperty("UnknownCount").GetInt32()).IsEqualTo(expected switch { 1 => 1, 2 => 2, _ => 3 });
+            claim = await ReclaimAsync(fixture, supervisor, claim);
+        }
+
+        runner.Interpose = null;
+        var requested = DateTimeOffset.UtcNow.AddSeconds(20);
+        runner.Unknown(launch, requested);
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        await Assert.That((await RecheckAtAsync(fixture, claim) - requested).Duration()).IsLessThan(TimeSpan.FromMilliseconds(5));
+        claim = await ReclaimAsync(fixture, supervisor, claim);
+
+        runner.Wait(launch);
+        runner.Succeed(launch, 27);
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+    }
+
+    // The HTTP launcher reports a lost connection, an elapsed response or a malformed body as an uncertain launch. On a lookup
+    // that is still only Unknown: the claim backs off and is released, while a recovery gate still stops the supervisor.
+    [Test]
+    public async Task UncertainLauncherLookupReadsAsUnknownAndBacksOff()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+
+        runner.Interpose = (call, _, _) => call == "lookup"
+            ? throw new WorkerLaunchUncertainException("The runner did not confirm its operation.") : Task.CompletedTask;
+        var unknown = await supervisor.AdvanceAsync(claim);
+        await Assert.That(unknown.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        await Assert.That(await supervisor.ClaimAsync(claim.Address, claim.WorkId)).IsNull();
+        await Assert.That((await fixture.ReadSupervisorLaunchAsync(launch)).GetProperty("UnknownCount").GetInt32()).IsEqualTo(1);
+        claim = await ReclaimAsync(fixture, supervisor, claim);
+
+        runner.Interpose = (call, _, _) => call == "lookup"
+            ? throw new RecoveryGateException("The recovery epoch moved.") : Task.CompletedTask;
+        await Assert.That(async () => await supervisor.AdvanceAsync(claim))
+            .Throws<RecoveryGateException>();
+
+        runner.Interpose = null;
+        runner.Succeed(launch, 27);
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+    }
+
+    [Test]
+    public async Task UnknownBackoffStopsDoublingAtOneMinute()
+    {
+        await Assert.That(SupervisorStore.UnknownBackoff(0)).IsEqualTo(TimeSpan.FromSeconds(1));
+        await Assert.That(SupervisorStore.UnknownBackoff(1)).IsEqualTo(TimeSpan.FromSeconds(2));
+        await Assert.That(SupervisorStore.UnknownBackoff(5)).IsEqualTo(TimeSpan.FromSeconds(32));
+        await Assert.That(SupervisorStore.UnknownBackoff(6)).IsEqualTo(TimeSpan.FromSeconds(60));
+        await Assert.That(SupervisorStore.UnknownBackoff(int.MaxValue)).IsEqualTo(TimeSpan.FromSeconds(60));
+    }
+
+    [Test]
+    public async Task HungLauncherCallDoesNotStopOtherClaimsInTheSamePoll()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var limits = NewSupervisorLimits() with { CpuSlots = 2, ProviderPermits = 2, SpendLimit = 12, HeartbeatLease = TimeSpan.FromSeconds(3) };
+        var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(40), MaxOwned = 2, ScanBatch = 8 };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, polling: polling,
+            allocationLimits: new() { Pool = 2, PerTenant = 2 });
+        runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Guid? blocked = null;
+        var gate = new Lock();
+        runner.Interpose = (call, launch, _) =>
+        {
+            lock (gate)
+            {
+                blocked ??= call == "start" ? launch : null;
+                return blocked == launch ? release.Task : Task.CompletedTask;
+            }
+        };
+        try
+        {
+            var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+            await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), window);
+            await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), window);
+            var free = await fixture.WaitForAsync("launch beside the hung call", () =>
+                Task.FromResult(runner.StartCount == 1 ? runner.Assignment(runner.OnlyLaunch()).LaunchId : (Guid?)null));
+            var request = runner.Assignment(free);
+            runner.Succeed(free, 27);
+            await fixture.WaitForAsync("outcome beside the hung call", async () =>
+                (await fixture.FindOutcomeAsync(request.Address.Tenant, request.WorkId, 1))?.Outcome.Kind == AllocationOutcomeKind.Succeeded
+                    ? free : (Guid?)null);
+            await Assert.That(release.Task.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Test]
+    public async Task ThrowingLauncherNeverStopsTheHostedPoll()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(40), MaxOwned = 1, ScanBatch = 8 };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), polling: polling);
+        runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+        int failures = 0;
+        runner.Interpose = (call, _, _) => call == "start" && Interlocked.Increment(ref failures) <= 3
+            ? throw new InvalidOperationException("provider exploded") : Task.CompletedTask;
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var launch = await fixture.WaitForAsync("launch after launcher faults", () => Task.FromResult(runner.LaunchFor(intent.Address)));
+        var work = (await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.WorkId!.Value;
+        runner.Succeed(launch, 27);
+        await fixture.WaitForAsync("outcome after launcher faults", async () =>
+            (await fixture.FindOutcomeAsync(intent.Run.Tenant, work, 1))?.Outcome.Kind == AllocationOutcomeKind.Succeeded ? launch : (Guid?)null);
+        await Assert.That(Volatile.Read(ref failures)).IsGreaterThan(3);
+        await Assert.That(runner.CountFor(intent.Address)).IsEqualTo(1);
+    }
+
+    private static async Task<DateTimeOffset> RecheckAtAsync(Fixture fixture, SupervisedClaim claim) =>
+        new((DateTime)(await fixture.ExecuteEffectFixtureSqlAsync(
+            "SELECT external_recheck_at FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2",
+            claim.Address.Tenant, claim.WorkId))!, TimeSpan.Zero);
+
+    private static async Task<SupervisedClaim> ReclaimAsync(Fixture fixture, AttemptSupervisor supervisor, SupervisedClaim claim)
+    {
+        await fixture.MakeExternalRecheckDueAsync(claim);
+        return (await supervisor.ClaimAsync(claim.Address, claim.WorkId))!;
+    }
+}

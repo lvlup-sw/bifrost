@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleOccurrenceV1.json",
+  "type": "object",
+  "properties": {
+    "occurrenceId": {
+      "type": "string"
+    },
+    "generation": {
+      "$ref": "#/$defs/SequenceNumber"
+    },
+    "nominalAt": {
+      "$ref": "#/$defs/UtcInstant"
+    },
+    "status": {
+      "$ref": "#/$defs/ScheduleOccurrenceStatusV1"
+    },
+    "workId": {
+      "$ref": "#/$defs/DashedUuid"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "occurrenceId",
+    "generation",
+    "nominalAt",
+    "status"
+  ],
+  "description": "A retained occurrence of the calendar, in any generation.",
+  "additionalProperties": false,
+  "$defs": {
+    "DashedUuid": {
+      "type": "string",
+      "pattern": "^(?!00000000-0000-0000-0000-000000000000)[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![\\s\\S])",
+      "description": "A nonzero UUID in the hyphenated hexadecimal payload representation."
+    },
+    "ScheduleOccurrenceStatusV1": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "delivered",
+        "needsReview",
+        "superseded",
+        "rejected",
+        "throttled"
+      ],
+      "description": "The last committed delivery disposition of a recorded occurrence."
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    },
+    "UtcInstant": {
+      "type": "string",
+      "pattern": "^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,7})?Z(?![\\s\\S])",
+      "format": "date-time",
+      "description": "An absolute UTC instant with zero to seven fractional-second digits."
+    }
+  }
+}

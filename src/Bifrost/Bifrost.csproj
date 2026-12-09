@@ -10,6 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/Telemetry/BifrostTelemetryNames.cs" Link="Diagnostics/BifrostTelemetryNames.cs" />
     <PackageReference Include="BitFaster.Caching" />
     <PackageReference Include="Cronos" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />

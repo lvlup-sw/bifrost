@@ -3,7 +3,8 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <!-- GetBifrostAnalyzerFiles also hands the compiler the generator's Cronos dependency, which schedule catalogs need. -->
+    <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" Targets="GetBifrostAnalyzerFiles" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <Compile Include="../../verification/benchmarks/postgres-grant-next/HostedGrantExperiment.cs" Link="HostedGrantExperiment.cs" />
     <Compile Include="../Shared/BifrostOperatorParity.cs" Link="BifrostOperatorParity.cs" />
     <EmbeddedResource Include="../Bifrost.Quartz.Tests/Fixtures/BifrostInboxRetention.sql" LogicalName="Archive.Legacy.sql" />

@@ -107,7 +107,7 @@ public class IncrementalGeneratorCachingBenchmarks
 
             public static Schedule<int> Sweep { get; } = new("sweep", 1)
             {
-                Job = DispatchOrder,
+                Target = DispatchOrder,
                 Cadence = CadenceDefinition.Every(TimeSpan.FromMinutes(5)),
                 Missed = MissedOccurrencePolicy.Coalesce,
                 Input = BenchmarkServiceBindings.Input,

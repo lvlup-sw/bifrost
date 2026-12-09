@@ -54,7 +54,7 @@ public sealed class LocalExecutionOptions
     /// <summary>Gets or sets how long a receipt stays readable. The default is one hour; expired keys stay reserved until the host exits.</summary>
     public TimeSpan ReceiptLifetime { get; set; } = TimeSpan.FromHours(1);
 
-    /// <summary>Gets or sets the typed schedule bindings, required when the dispatcher declares schedules.</summary>
+    /// <summary>Gets or sets the typed schedule bindings. When unset, the bindings generated for the service catalog are used.</summary>
     public LocalScheduleBindings? Schedules { get; set; }
 
     /// <summary>Gets the capabilities this host provides to the compiled roles.</summary>
@@ -168,7 +168,8 @@ public sealed class BifrostServiceBuilder
             }
 
             return worker.Build();
-        }, limitsByPool, capabilities, options.Schedules, [], options.Source ?? HostConfigurationSource.Unspecified, receipts.Lifetime);
+        }, limitsByPool, capabilities, options.Schedules, [], options.Source ?? HostConfigurationSource.Unspecified, receipts.Lifetime,
+            this.Serializers);
         this.Services.AddSingleton(provider => new LocalStartLedger(this.Freeze(), receipts, provider.GetRequiredService<LocalDispatcher>(),
             provider.GetService<TimeProvider>() ?? TimeProvider.System));
         this.Services.AddScoped<LocalStandaloneJobs>();

@@ -36,66 +36,41 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
     public bool EnforcesRecoveryEpoch { get; }
 
     /// <inheritdoc/>
-    public async ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
+    public async ValueTask<IsolatedWorkerObservation> LookupAsync(IsolatedWorkerLaunch launch, CancellationToken cancellationToken)
     {
-        using var call = new HttpRequestMessage(HttpMethod.Get, Path(launchId));
+        ArgumentNullException.ThrowIfNull(launch);
+        using var call = new HttpRequestMessage(HttpMethod.Get, Path(launch.LaunchId));
         return await this.SendAsync(call, lookup: true, cancellationToken);
     }
 
     /// <inheritdoc/>
     public async ValueTask<IsolatedWorkerObservation> StartAsync(
-        IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken)
+        IsolatedWorkerLaunch launch, SupervisedClaim authority, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(launch);
         ArgumentNullException.ThrowIfNull(authority);
-        using var call = new HttpRequestMessage(HttpMethod.Put, Path(request.LaunchId))
+        using var call = new HttpRequestMessage(HttpMethod.Put, Path(launch.LaunchId))
         {
-            Content = JsonContent.Create(new WorkerLaunchCommand(request, authority), SupervisorWireContext.Default.WorkerLaunchCommand),
+            Content = JsonContent.Create(new WorkerLaunchCommand(launch.Request, authority), SupervisorWireContext.Default.WorkerLaunchCommand),
         };
         return await this.SendAsync(call, lookup: false, cancellationToken);
     }
 
     /// <inheritdoc/>
     public async ValueTask<IsolatedWorkerObservation> StopAsync(
-        Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken)
+        IsolatedWorkerLaunch launch, IsolatedWorkerStop stop, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(authority);
-        using var call = new HttpRequestMessage(HttpMethod.Put, Path(launchId) + "/stop")
+        ArgumentNullException.ThrowIfNull(launch);
+        ArgumentNullException.ThrowIfNull(stop);
+        using var call = new HttpRequestMessage(HttpMethod.Put, Path(launch.LaunchId) + (stop.Retired ? "/retire" : "/stop"))
         {
-            Content = JsonContent.Create(authority, SupervisorWireContext.Default.SupervisedClaim),
-        };
-        return await this.SendAsync(call, lookup: false, cancellationToken);
-    }
-
-    /// <inheritdoc/>
-    public async ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken)
-    {
-        using var call = new HttpRequestMessage(HttpMethod.Put, Path(launchId) + "/retire");
-        return await this.SendAsync(call, lookup: false, cancellationToken);
-    }
-
-    /// <inheritdoc/>
-    public async ValueTask<IsolatedWorkerObservation> StopAsync(
-        Guid launchId, SupervisedClaim authority, RecoveryEpoch epoch, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(authority);
-        ArgumentNullException.ThrowIfNull(epoch);
-        using var call = new HttpRequestMessage(HttpMethod.Put, Path(launchId) + "/stop")
-        {
-            Content = JsonContent.Create(new WorkerStopCommand(authority, epoch), SupervisorWireContext.Default.WorkerStopCommand),
-        };
-        return await this.SendAsync(call, lookup: false, cancellationToken);
-    }
-
-    /// <inheritdoc/>
-    public async ValueTask<IsolatedWorkerObservation> StopRetiredAsync(
-        Guid launchId, RecoveryScope scope, RecoveryEpoch epoch, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(scope);
-        ArgumentNullException.ThrowIfNull(epoch);
-        using var call = new HttpRequestMessage(HttpMethod.Put, Path(launchId) + "/retire")
-        {
-            Content = JsonContent.Create(new WorkerRetireCommand(scope, epoch), SupervisorWireContext.Default.WorkerRetireCommand),
+            Content = (stop.Authority, stop.Epoch) switch
+            {
+                ({ } authority, null) => JsonContent.Create(authority, SupervisorWireContext.Default.SupervisedClaim),
+                ({ } authority, { } epoch) => JsonContent.Create(new WorkerStopCommand(authority, epoch), SupervisorWireContext.Default.WorkerStopCommand),
+                (null, { } epoch) => JsonContent.Create(new WorkerRetireCommand(stop.Scope, epoch), SupervisorWireContext.Default.WorkerRetireCommand),
+                (null, null) => null,
+            },
         };
         return await this.SendAsync(call, lookup: false, cancellationToken);
     }
