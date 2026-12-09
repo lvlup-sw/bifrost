@@ -224,22 +224,22 @@ public sealed partial class PostgresRecoveryCatalog
         command.Parameters.AddWithValue(position.LogSequenceNumber);
     }
 
-    private static async Task<string> ReadCatalogSystemAsync(NpgsqlConnection connection, CancellationToken ct)
+    private static async Task<string> ReadCatalogSystemAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", connection);
-        return await command.ExecuteScalarAsync(ct) as string
+        return await command.ExecuteScalarAsync(cancellationToken) as string
             ?? throw new InvalidOperationException("The catalog PostgreSQL system identifier is unavailable.");
     }
 
-    private async Task<SealedRecoveryPoint?> ReadAsync(NpgsqlCommand command, CancellationToken ct)
+    private async Task<SealedRecoveryPoint?> ReadAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
-        await using var row = await command.ExecuteReaderAsync(ct);
-        if (!await row.ReadAsync(ct))
+        await using var row = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await row.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        var storedBytes = await row.GetFieldValueAsync<byte[]>(0, ct);
+        var storedBytes = await row.GetFieldValueAsync<byte[]>(0, cancellationToken);
         var bytes = this.DecodeCatalogBlob(storedBytes);
         var digest = row.GetString(1);
         if (digest != Convert.ToHexStringLower(SHA256.HashData(bytes)))

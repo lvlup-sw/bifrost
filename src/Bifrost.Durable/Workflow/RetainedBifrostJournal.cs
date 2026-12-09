@@ -43,6 +43,8 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
     /// <summary>Binds the original read-only data source and its tenant-aware operator policy.</summary>
     public RetainedBifrostJournal(NpgsqlDataSource source, string sourceSchema, IRetainedBifrostJournalAccess access)
     {
+        ArgumentNullException.ThrowIfNull(sourceSchema);
+
         this.source = source ?? throw new ArgumentNullException(nameof(source));
         this.access = access ?? throw new ArgumentNullException(nameof(access));
         const string prefix = "bifrost_v3_";
@@ -154,7 +156,7 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
         query.Parameters.AddWithValue(work.WorkId);
     }
 
-    private ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, RetainedBifrostWork work, bool audit, CancellationToken ct)
+    private ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, RetainedBifrostWork work, bool audit, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(work);
@@ -162,6 +164,6 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
         ArgumentException.ThrowIfNullOrWhiteSpace(principal.ActorId);
         ArgumentException.ThrowIfNullOrWhiteSpace(work.Pool);
         ArgumentOutOfRangeException.ThrowIfEqual(work.WorkId, Guid.Empty);
-        return this.schema == work.SourceSchema ? this.access.AllowsAsync(principal, work, audit, ct) : ValueTask.FromResult(false);
+        return this.schema == work.SourceSchema ? this.access.AllowsAsync(principal, work, audit, cancellationToken) : ValueTask.FromResult(false);
     }
 }

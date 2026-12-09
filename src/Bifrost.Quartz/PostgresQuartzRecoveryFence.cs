@@ -32,6 +32,8 @@ public static class PostgresQuartzRecoveryFence
     public static async Task EnrollAsync(PostgresRecoveryRuntimeGate recovery, NpgsqlDataSource owner,
         string tablePrefix, RecoveryEpoch epoch, string login, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(tablePrefix);
+        ArgumentNullException.ThrowIfNull(epoch);
         ArgumentNullException.ThrowIfNull(recovery);
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentException.ThrowIfNullOrWhiteSpace(login);
@@ -98,7 +100,7 @@ public static class PostgresQuartzRecoveryFence
     }
 
     internal static async Task VerifyAsync(
-        QuartzWakeOptions options, RecoveryRuntimeSession recovery, NpgsqlDataSource? dataSource, CancellationToken ct)
+        QuartzWakeOptions options, RecoveryRuntimeSession recovery, NpgsqlDataSource? dataSource, CancellationToken cancellationToken)
     {
         if (recovery.Gate is not PostgresRecoveryRuntimeGate postgres)
         {
@@ -107,8 +109,8 @@ public static class PostgresQuartzRecoveryFence
 
         var schema = RequireSchema(options.TablePrefix);
         await using var connection = dataSource?.CreateConnection() ?? new NpgsqlConnection(options.ConnectionString);
-        await connection.OpenAsync(ct);
-        await postgres.VerifyControlDatabaseAsync(connection, ct);
+        await connection.OpenAsync(cancellationToken);
+        await postgres.VerifyControlDatabaseAsync(connection, cancellationToken);
         await using var verify = new NpgsqlCommand("""
             SELECT SESSION_USER::text FROM bifrost_recovery_control.quartz_issued_epoch($1::name)
                 WHERE installation = $2 AND epoch = $3
@@ -116,8 +118,8 @@ public static class PostgresQuartzRecoveryFence
         verify.Parameters.AddWithValue(schema);
         verify.Parameters.AddWithValue(recovery.Epoch.Installation);
         verify.Parameters.AddWithValue(recovery.Epoch.Value);
-        if (await verify.ExecuteScalarAsync(ct) is not string login ||
-            (await InspectTablesAsync(connection, null, schema, login, ct)).Any(table => !table.Fenced))
+        if (await verify.ExecuteScalarAsync(cancellationToken) is not string login ||
+            (await InspectTablesAsync(connection, null, schema, login, cancellationToken)).Any(table => !table.Fenced))
         {
             throw new RecoveryGateException("Quartz storage does not enforce the issued recovery epoch on every scheduler table.");
         }
@@ -137,14 +139,14 @@ public static class PostgresQuartzRecoveryFence
     }
 
     private static async Task<List<(string Name, bool Fenced)>> InspectTablesAsync(NpgsqlConnection connection,
-        NpgsqlTransaction? transaction, string schema, string login, CancellationToken ct)
+        NpgsqlTransaction? transaction, string schema, string login, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(ReadTables, connection, transaction);
         command.Parameters.AddWithValue(schema);
         command.Parameters.AddWithValue(login);
-        await using var reader = await command.ExecuteReaderAsync(ct);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var tables = new List<(string Name, bool Fenced)>();
-        while (await reader.ReadAsync(ct))
+        while (await reader.ReadAsync(cancellationToken))
         {
             if (!reader.GetBoolean(2) || reader.GetBoolean(3))
             {

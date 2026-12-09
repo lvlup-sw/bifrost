@@ -21,7 +21,7 @@ public sealed class DurableWorkerScaling : IWorkerTarget
     private readonly string _pool;
     private readonly IWorkerDemandSource _source;
     private readonly int _tenantConcurrency;
-    private readonly WorkerScalingOptions _options;
+    private readonly WorkerScalingPolicy _options;
     private readonly TimeProvider _timeProvider;
     private readonly KeyValuePair<string, object?> _poolTag;
     private int _target;
@@ -33,23 +33,23 @@ public sealed class DurableWorkerScaling : IWorkerTarget
     /// <param name="pool">The configured pool name.</param>
     /// <param name="source">The durable demand source.</param>
     /// <param name="tenantConcurrency">Maximum live claims per tenant.</param>
-    /// <param name="options">The scaling policy and resource bounds.</param>
+    /// <param name="policy">The scaling policy and resource bounds.</param>
     /// <param name="timeProvider">The monotonic time provider used for scaling intervals.</param>
     public DurableWorkerScaling(
         string pool,
         IWorkerDemandSource source,
         int tenantConcurrency,
-        WorkerScalingOptions options,
+        WorkerScalingPolicy policy,
         TimeProvider? timeProvider = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tenantConcurrency);
         _source = source ?? throw new ArgumentNullException(nameof(source));
-        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _options = policy ?? throw new ArgumentNullException(nameof(policy));
         _pool = pool;
         _tenantConcurrency = tenantConcurrency;
         _timeProvider = timeProvider ?? TimeProvider.System;
-        _target = Math.Min(options.MinWorkers, options.EffectiveMaxWorkers);
+        _target = Math.Min(policy.MinWorkers, policy.EffectiveMaxWorkers);
         _poolTag = new KeyValuePair<string, object?>("pool", pool);
     }
 

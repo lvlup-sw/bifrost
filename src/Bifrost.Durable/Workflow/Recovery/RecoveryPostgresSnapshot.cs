@@ -39,20 +39,20 @@ internal static partial class RecoveryPostgresSnapshot
     }
 
     internal static async Task<SnapshotReferences> ReadAsync(NpgsqlDataSource source, RecoverySnapshotWitness witness,
-        IRecoveryInventoryAssemblyAuthority authority, CancellationToken ct)
+        IRecoveryInventoryAssemblyAuthority authority, CancellationToken cancellationToken)
     {
-        await using var connection = await source.OpenConnectionAsync(ct);
-        await using var snapshot = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        await InitializeReadOnlyAndCheckPositionAsync(connection, snapshot, witness, ct);
-        var definitions = await ReadComponentsAsync(snapshot, witness, ct);
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var snapshot = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        await InitializeReadOnlyAndCheckPositionAsync(connection, snapshot, witness, cancellationToken);
+        var definitions = await ReadComponentsAsync(snapshot, witness, cancellationToken);
         var schema = QuoteIdentifier(witness.Enrollment.DocumentSchema);
-        var visits = await ReadPinnedVisitsAsync(snapshot, schema, definitions, ct);
+        var visits = await ReadPinnedVisitsAsync(snapshot, schema, definitions, cancellationToken);
         var resultSchemas = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
         var receipts = new List<ResultReceipt>();
         await using (var readResults = Command(snapshot, $"SELECT data::text FROM {schema}.mt_doc_workflowresultdocument"))
-        await using (var results = await readResults.ExecuteReaderAsync(ct))
+        await using (var results = await readResults.ExecuteReaderAsync(cancellationToken))
         {
-            while (await results.ReadAsync(ct))
+            while (await results.ReadAsync(cancellationToken))
             {
                 using var payload = Parse(results.GetString(0), "result-document-invalid");
                 const string diagnostic = "result-activation-uncovered";
@@ -82,16 +82,16 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
-        await ReadTerminalSchemasAsync(snapshot, witness.Enrollment.DocumentSchema, definitions, resultSchemas, ct);
-        await VerifyResultReceiptsAsync(snapshot, receipts, ct);
+        await ReadTerminalSchemasAsync(snapshot, witness.Enrollment.DocumentSchema, definitions, resultSchemas, cancellationToken);
+        await VerifyResultReceiptsAsync(snapshot, receipts, cancellationToken);
 
         var registrations = ImmutableArray.CreateBuilder<RecoveryArtifactRegistration>();
-        await ReadSupervisorArtifactsAsync(snapshot, schema, registrations, ct);
+        await ReadSupervisorArtifactsAsync(snapshot, schema, registrations, cancellationToken);
         var coveredSchemas = new HashSet<string>(StringComparer.Ordinal);
         var context = new RecoveryApplicationReferenceContext(witness, snapshot, [.. resultSchemas.Order(StringComparer.Ordinal)]);
         foreach (var domain in witness.Enrollment.ApplicationReferenceDomains.Order(StringComparer.Ordinal))
         {
-            var evidence = await authority.EnumerateApplicationReferencesAsync(domain, context, ct);
+            var evidence = await authority.EnumerateApplicationReferencesAsync(domain, context, cancellationToken);
             if (evidence is null || evidence.Domain != domain || evidence.Target != witness.Target || evidence.Role != witness.Role
                 || string.IsNullOrWhiteSpace(evidence.EvidenceId) || evidence.References.IsDefault
                 || evidence.CoveredResultSchemas.IsDefault || evidence.CoveredResultSchemas.Any(string.IsNullOrWhiteSpace)
@@ -110,12 +110,12 @@ internal static partial class RecoveryPostgresSnapshot
             throw new RecoveryAssemblyFailure("application-result-schema-uncovered");
         }
 
-        await CheckPositionAsync(snapshot, witness, ct);
-        await snapshot.CommitAsync(ct);
+        await CheckPositionAsync(snapshot, witness, cancellationToken);
+        await snapshot.CommitAsync(cancellationToken);
         return new(definitions, registrations.ToImmutable());
     }
 
-    private static async Task VerifyResultReceiptsAsync(NpgsqlTransaction tx, List<ResultReceipt> receipts, CancellationToken ct)
+    private static async Task VerifyResultReceiptsAsync(NpgsqlTransaction tx, List<ResultReceipt> receipts, CancellationToken cancellationToken)
     {
         for (int offset = 0; offset < receipts.Count; offset += 512)
         {
@@ -158,7 +158,7 @@ internal static partial class RecoveryPostgresSnapshot
             command.Parameters.AddWithValue(generations);
             command.Parameters.AddWithValue(invocationIds);
             command.Parameters.AddWithValue((short)AllocationOutcomeKind.Succeeded);
-            if (await command.ExecuteScalarAsync(ct) is not long matched || matched != count)
+            if (await command.ExecuteScalarAsync(cancellationToken) is not long matched || matched != count)
             {
                 throw new RecoveryAssemblyFailure("result-outcome-uncovered");
             }
@@ -171,29 +171,29 @@ internal static partial class RecoveryPostgresSnapshot
         NpgsqlConnection connection,
         NpgsqlTransaction tx,
         RecoverySnapshotWitness witness,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         await using var batch = new NpgsqlBatch(connection, tx);
         batch.BatchCommands.Add(new NpgsqlBatchCommand("SET TRANSACTION READ ONLY"));
         batch.BatchCommands.Add(new NpgsqlBatchCommand("SET LOCAL search_path = pg_catalog"));
         batch.BatchCommands.Add(new NpgsqlBatchCommand(PositionQuery));
-        await using var row = await batch.ExecuteReaderAsync(ct);
-        await ValidatePositionRowAsync(row, witness, ct);
+        await using var row = await batch.ExecuteReaderAsync(cancellationToken);
+        await ValidatePositionRowAsync(row, witness, cancellationToken);
     }
 
     // Archive segment switches and checkpoints can advance the fenced writer's WAL after the named point.
     // The external witness attests that workload writes settled at that point and stayed fenced during the scan.
-    private static async Task CheckPositionAsync(NpgsqlTransaction tx, RecoverySnapshotWitness witness, CancellationToken ct)
+    private static async Task CheckPositionAsync(NpgsqlTransaction tx, RecoverySnapshotWitness witness, CancellationToken cancellationToken)
     {
         await using var command = Command(tx, PositionQuery);
-        await using var row = await command.ExecuteReaderAsync(ct);
-        await ValidatePositionRowAsync(row, witness, ct);
+        await using var row = await command.ExecuteReaderAsync(cancellationToken);
+        await ValidatePositionRowAsync(row, witness, cancellationToken);
     }
 
-    private static async Task ValidatePositionRowAsync(NpgsqlDataReader row, RecoverySnapshotWitness witness, CancellationToken ct)
+    private static async Task ValidatePositionRowAsync(NpgsqlDataReader row, RecoverySnapshotWitness witness, CancellationToken cancellationToken)
     {
-        if (!await row.ReadAsync(ct) || row.GetString(0) != witness.Target.Position.SystemIdentifier
-            || row.GetString(1) != witness.Instance || !row.GetBoolean(2) || await row.IsDBNullAsync(5, ct))
+        if (!await row.ReadAsync(cancellationToken) || row.GetString(0) != witness.Target.Position.SystemIdentifier
+            || row.GetString(1) != witness.Instance || !row.GetBoolean(2) || await row.IsDBNullAsync(5, cancellationToken))
         {
             throw new RecoveryAssemblyFailure("snapshot-position-mismatch");
         }

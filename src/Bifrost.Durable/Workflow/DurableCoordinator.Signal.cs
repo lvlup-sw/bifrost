@@ -132,8 +132,12 @@ public static class DurableSignalTimeoutHandler
         DurableSignalTimeout message,
         DurableCoordinator coordinator,
         IMessageContext context,
-        CancellationToken cancellationToken) =>
-        coordinator.ExpireSignalAsync(message, context.Envelope, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(coordinator);
+        return coordinator.ExpireSignalAsync(message, context.Envelope, cancellationToken);
+    }
 }
 
 public sealed partial class DurableCoordinator

@@ -154,6 +154,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
     public async ValueTask<WorkflowOccurrenceHistoryPage> ReadHistoryAsync(ScheduleScope scope, WorkflowOccurrenceStatus? status = null,
         WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(scope);
+
         ScheduleDeliveryRules.ValidateHistoryPage(scope, status, after, limit);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand(ReceiptProjection + """

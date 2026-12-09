@@ -62,18 +62,18 @@ internal sealed class WorkflowHistoryRecorder
     // Acquire run locks in stable order only after domain operations have finished. A reader can
     // then advance past any committed sequence without skipping a concurrent, slower transaction.
     internal static async Task WriteAsync(WorkflowTransactionContext context,
-        List<(Guid RunId, WorkflowHistoryEntry Entry)> entries, CancellationToken ct)
+        List<(Guid RunId, WorkflowHistoryEntry Entry)> entries, CancellationToken cancellationToken)
     {
         foreach (var run in entries.GroupBy(row => row.RunId).OrderBy(group => group.Key))
         {
             await using var mutex = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 369481))",
                 context.Transaction.Connection, context.Transaction);
             mutex.Parameters.AddWithValue(run.Key);
-            await mutex.ExecuteNonQueryAsync(ct);
+            await mutex.ExecuteNonQueryAsync(cancellationToken);
             var runId = run.Key;
             var sequence = await context.Documents.Query<WorkflowHistoryDocument>()
                 .Where(row => row.RunId == runId).OrderByDescending(row => row.Entry.Sequence)
-                .Select(row => row.Entry.Sequence).FirstOrDefaultAsync(ct);
+                .Select(row => row.Entry.Sequence).FirstOrDefaultAsync(cancellationToken);
             foreach (var item in run)
             {
                 context.Documents.Insert(new WorkflowHistoryDocument(Guid.NewGuid(), runId,

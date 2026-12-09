@@ -105,7 +105,7 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
     }
 
     internal async Task StageAsync(WorkflowTransactionContext context, WorkflowActivation activation, IContinuationBindings bindings, TerminalEmission emission,
-        WorkflowTerminalArrival arrival, CancellationToken ct)
+        WorkflowTerminalArrival arrival, CancellationToken cancellationToken)
     {
         var (codec, endpoint) = this.Resolve(activation, emission);
         var run = arrival.Run;
@@ -143,11 +143,11 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
             Convert.ToHexStringLower(payloadDigest), Encoding.UTF8.GetString(buffer.WrittenSpan)));
         if (context.RecordHistory)
         {
-            var at = await DurableCoordinator.DatabaseNowAsync(context, ct);
+            var at = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
             context.Record(run.Run, "TerminalEmitted", arrival.End, at, id, detail: codec.Schema);
         }
 
-        await context.ObserveWriteAsync("terminal-receipt", ct);
+        await context.ObserveWriteAsync("terminal-receipt", cancellationToken);
         await context.Outbox.SendAsync(message, DurableTracing.CreateOutboxOptions());
         var envelope = context.Outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
         if (envelope.Destination != endpoint.Uri || !buffer.WrittenSpan.SequenceEqual(envelope.Body.Span))
@@ -155,7 +155,7 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
             throw new InvalidDataException("The staged Wolverine envelope differs from the pinned terminal codec or route.");
         }
 
-        await context.ObserveWriteAsync("terminal-envelope", ct);
+        await context.ObserveWriteAsync("terminal-envelope", cancellationToken);
     }
 
     private (TerminalMessageCodec Codec, Endpoint Endpoint) Resolve(WorkflowActivation activation, TerminalEmission emission)

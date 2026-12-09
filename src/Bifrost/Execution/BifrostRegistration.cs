@@ -200,13 +200,13 @@ public sealed class BifrostServiceBuilder
 internal sealed class ScopedJobTransport(RemoteJobPrincipal caller, IStandaloneJobStore store, IServiceProvider services)
     : IJobStartTransport, IJobResultTransport
 {
-    public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken ct) => store.StartAsync(caller, start, ct);
+    public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken cancellationToken) => store.StartAsync(caller, start, cancellationToken);
 
-    public ValueTask<JobStartResult> RecoverAsync(JobStartKeyV1 key, CancellationToken ct) => store.RecoverAsync(caller, key, ct);
+    public ValueTask<JobStartResult> RecoverAsync(JobStartKeyV1 key, CancellationToken cancellationToken) => store.RecoverAsync(caller, key, cancellationToken);
 
-    public ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid id, CancellationToken ct) => store.GetStatusAsync(caller, job, id, ct);
+    public ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid id, CancellationToken cancellationToken) => store.GetStatusAsync(caller, job, id, cancellationToken);
 
-    public ValueTask<JobResultV1?> GetResultAsync(JobKeyV1 job, Guid id, CancellationToken ct) =>
+    public ValueTask<JobResultV1?> GetResultAsync(JobKeyV1 job, Guid id, CancellationToken cancellationToken) =>
         (services.GetService<IStandaloneJobResults>() ?? throw new NotSupportedException("This store does not expose job results."))
-            .GetResultAsync(caller, job, id, ct);
+            .GetResultAsync(caller, job, id, cancellationToken);
 }

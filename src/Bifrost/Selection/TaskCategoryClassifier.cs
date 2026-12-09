@@ -92,20 +92,20 @@ public sealed class TaskCategoryClassifier : ITaskCategoryClassifier
     /// <summary>
     /// Classifies a task description into a <see cref="TaskCategory"/>.
     /// </summary>
-    /// <param name="description">The task description to classify.</param>
+    /// <param name="taskDescription">The task description to classify.</param>
     /// <returns>
     /// The inferred <see cref="TaskCategory"/> based on keyword matching,
     /// or <see cref="TaskCategory.General"/> if no keywords match.
     /// </returns>
     /// <inheritdoc/>
-    public TaskCategory Classify(string? description)
+    public TaskCategory Classify(string? taskDescription)
     {
-        if (string.IsNullOrEmpty(description))
+        if (string.IsNullOrEmpty(taskDescription))
         {
             return TaskCategory.General;
         }
 
-        var span = description.AsSpan().Trim();
+        var span = taskDescription.AsSpan().Trim();
         if (span.IsEmpty)
         {
             return TaskCategory.General;

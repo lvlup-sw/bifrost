@@ -29,8 +29,12 @@ public static class DurableChildOutcomeHandler
 {
     /// <summary>Resumes the exact waiting parent cursor from its saved child receipt.</summary>
     public static Task Handle(
-        DurableChildOutcomeMessage message, DurableCoordinator coordinator, IMessageContext context, CancellationToken cancellationToken) =>
-        coordinator.ResumeChildAsync(message, context.Envelope, cancellationToken);
+        DurableChildOutcomeMessage message, DurableCoordinator coordinator, IMessageContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(coordinator);
+        return coordinator.ResumeChildAsync(message, context.Envelope, cancellationToken);
+    }
 }
 
 public sealed partial class DurableCoordinator

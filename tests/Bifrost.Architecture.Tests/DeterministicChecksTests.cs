@@ -406,17 +406,46 @@ public class DeterministicChecksTests
         await AssertNoHits("9.3", "JsonSerializerContext types are internal so their generated members stay out of the PublicAPI baselines", hits);
     }
 
-    /// <summary>U-9 / 9.4: no oblivious (<c>~</c>) line in any PublicAPI baseline.</summary>
+    /// <summary>U-9 / 9.4: no oblivious (<c>~</c>) member in the current public API (a removed one may stay in Shipped).</summary>
     [Test]
     public async Task Check_9_4_NoObliviousPublicApiEntries()
     {
         var baselines = RepoTree.Files("src", "PublicAPI.*.txt");
         await Assert.That(baselines).IsNotEmpty()
             .Because("Check 9.4: no PublicAPI baseline found under src/; the scan has lost its subject");
-        var hits = RepoTree.Grep(baselines, ObliviousBaselineLine);
+        var hits = CurrentPublicApi().Where(hit => ObliviousBaselineLine.IsMatch(hit.Text)).ToList();
 
         await AssertNoHits("9.4", "every public member carries nullable annotations; a '~' line means it was compiled nullable-oblivious", hits);
     }
+
+    /// <summary>
+    /// The public API each baseline pair declares today: Shipped and Unshipped lines, less the Shipped lines that
+    /// Unshipped marks <c>*REMOVED*</c>.
+    /// </summary>
+    private static IReadOnlyList<Hit> CurrentPublicApi()
+    {
+        const string Removed = "*REMOVED*";
+        var api = new List<Hit>();
+        foreach (var unshipped in RepoTree.Files("src", "PublicAPI.Unshipped.txt"))
+        {
+            var shipped = unshipped.Replace("PublicAPI.Unshipped.txt", "PublicAPI.Shipped.txt", StringComparison.Ordinal);
+            var lines = ReadBaseline(shipped).Concat(ReadBaseline(unshipped)).ToList();
+            var removed = lines
+                .Where(hit => hit.Text.StartsWith(Removed, StringComparison.Ordinal))
+                .Select(hit => hit.Text[Removed.Length..])
+                .ToHashSet(StringComparer.Ordinal);
+            api.AddRange(lines.Where(hit =>
+                hit.Text.Length > 0 && hit.Text[0] != '#'
+                && !hit.Text.StartsWith(Removed, StringComparison.Ordinal) && !removed.Contains(hit.Text)));
+        }
+
+        return api;
+    }
+
+    private static IEnumerable<Hit> ReadBaseline(string path) =>
+        File.Exists(path)
+            ? File.ReadAllLines(path).Select((text, index) => new Hit(RepoTree.Relative(path), index + 1, text.Trim()))
+            : [];
 
     /// <summary>
     /// Lvlup.Build injects <c>ConfigureAwait(false)</c> at compile time for plain <c>Task</c>,

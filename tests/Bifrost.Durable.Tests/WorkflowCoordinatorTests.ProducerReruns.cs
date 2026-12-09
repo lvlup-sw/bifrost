@@ -48,7 +48,11 @@ public sealed partial class WorkflowCoordinatorTests
                 services.AddSingleton<IProducerRepeatReviewAccess>(operatorAccess);
                 services.AddDurableProducerRepeatReviews<ProducerRepeatAccess>();
                 services.AddBifrostPostgresSchedules();
-                services.AddBifrostPostgresScheduleDelivery(new(key.Service) { PollInterval = TimeSpan.FromHours(1) }, [bindings]);
+                services.AddBifrostPostgresScheduleDelivery([bindings], options =>
+                {
+                    options.Service = key.Service;
+                    options.PollInterval = TimeSpan.FromHours(1);
+                });
                 services.AddSingleton<IJobStartPolicy>(new ProducerPolicy());
                 services.AddSingleton(RemoteJobInput.Create(key, job.InputSchema, FixtureFairnessJson.Default.Int32));
                 services.AddDurableJobStarts(compiled.JobsFor(ServiceRole.Worker));

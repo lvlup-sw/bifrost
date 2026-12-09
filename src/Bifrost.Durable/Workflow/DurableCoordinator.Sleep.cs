@@ -54,8 +54,12 @@ public static class DurableSleepWakeHandler
         DurableSleepWake message,
         DurableCoordinator coordinator,
         IMessageContext context,
-        CancellationToken cancellationToken) =>
-        coordinator.CompleteSleepAsync(message, context.Envelope, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(coordinator);
+        return coordinator.CompleteSleepAsync(message, context.Envelope, cancellationToken);
+    }
 }
 
 public sealed partial class DurableCoordinator

@@ -80,17 +80,24 @@ public sealed partial class QuartzWakeTests
         postgres.Logging.SetMinimumLevel(LogLevel.Warning);
         postgres.Services.AddSingleton(restoredJournal);
         postgres.Services.AddSingleton<IWorkflowScheduleJournal>(restoredJournal);
-        postgres.Services.AddBifrostQuartzWake(new(scope.Service, connectionString)
+        postgres.Services.AddBifrostQuartzWake(options =>
         {
-            CalendarClock = clock,
-            ProvisionQuartzSchema = true,
-            WakeInterval = TimeSpan.FromMilliseconds(100),
-            IdleWaitTime = TimeSpan.FromSeconds(1),
+            options.Service = scope.Service;
+            options.ConnectionString = connectionString;
+            options.CalendarClock = clock;
+            options.ProvisionQuartzSchema = true;
+            options.WakeInterval = TimeSpan.FromMilliseconds(100);
+            options.IdleWaitTime = TimeSpan.FromSeconds(1);
         });
-        postgres.Services.AddBifrostPostgresScheduleDelivery(new(scope.Service) { PollInterval = TimeSpan.FromMilliseconds(100) },
+        postgres.Services.AddBifrostPostgresScheduleDelivery(
             [new(graph.Dispatcher, graph.Digest,
                 [ScheduleProjection.Create("report.request", schema, JitterTestJson.Default.String, ProjectJitteredOccurrence)],
-                [new DurableJobRoute(graph.Digest, typedJob.Key, scope.Service, new(1, 1))])]);
+                [new DurableJobRoute(graph.Digest, typedJob.Key, scope.Service, new(1, 1))])],
+            options =>
+            {
+                options.Service = scope.Service;
+                options.PollInterval = TimeSpan.FromMilliseconds(100);
+            });
         var postgresHost = postgres.Build();
         await using var postgresOwner = (IAsyncDisposable)postgresHost;
 

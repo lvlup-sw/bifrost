@@ -17,6 +17,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Every packable library tracks its whole public surface in PublicAPI baselines (invariant U-9). The core `Bifrost` package now tracks all of its public members instead of an allowlist of files, and `LevelUp.Bifrost.Knowledge.Npgsql`, `LevelUp.Bifrost.Knowledge.Embeddings` and `LevelUp.Bifrost.Inspector` gained baselines. RS0041 (nullable-oblivious members) is no longer suppressed. `Bifrost.Architecture.Tests` checks all four rules (U-9 checks 9.1 to 9.4).
 
+### Idiomatic public API (U-9)
+
+Every packable library now builds with a stock analyzer profile (`eng/analyzers/api-conventions.globalconfig`, about 50 CA rules as errors), and `Bifrost.Architecture.Tests` checks the baselines for token naming, registration shape, extension receivers and connection-string seams (U-9 checks 9.5 to 9.8). The fixes are clean breaks with no `[Obsolete]` shims:
+
+- **Registrations take `Action<TOptions>`.** `AddBifrostQuartzWake(Action<QuartzWakeOptions>)`, `AddBifrostPostgresScheduleDelivery(bindings, Action<PostgresScheduleDeliveryOptions>)`, `AddBifrostPostgresWorkDispatcher(..., Action<PostgresWorkDispatcherOptions>?)` and the `UseBifrostDurableWorkflow` overloads (`Action<DurableWorkflowOptions>`) replace the overloads that took an options instance. `QuartzWakeOptions` and `PostgresScheduleDeliveryOptions` have parameterless constructors (set `Service` and `ConnectionString` as properties), and every options type has `set` instead of `init` accessors. Quartz still validates the options when the registration runs.
+- `WorkerScalingOptions` is renamed `WorkerScalingPolicy`, since it is a value passed to `AddDurableWorkerScaling` and `DurableWorkerScaling`, not an options type.
+- `UseBifrostStepMemoization` extends `ChatClientBuilder` instead of `IChatClient`, as Microsoft.Extensions.AI middleware does: `client.AsBuilder().UseBifrostStepMemoization().Build()`.
+- `ActionCalculus.AnalyzeSequential(lattice, operands, cancellationToken = default)` replaces the overloads that took the token before the operands.
+- `UsePgVector` gains overloads taking an `Action<IServiceProvider, NpgsqlDataSourceBuilder>` or a `Func<IServiceProvider, NpgsqlDataSource>`, matching the durable runtime's data-source seam.
+- Every public `CancellationToken ct` parameter is renamed `cancellationToken` (a source break for callers using named arguments).
+- `BifrostClient.StreamNdjsonAsync` takes its request URI as a `Uri`.
+- Public array and `List<T>` properties and parameters are `IReadOnlyList<T>` (`SchemaPlan.Adopt`/`Apply`, `ScheduleChangePage.Changes`, `InMemoryExpressionEvaluator.Evaluate<T>` and others).
+- `AllocationOutcomeKind`, `RecoveryReferenceKind` and `PortableScheduleRejectionOutcome` gain a `None = 0` member.
+- `Result<T>` implements `IEquatable<Result<T>>`.
+- Public methods guard their arguments with the `ArgumentNullException.ThrowIfNull` family.
+
 ### Upgrading a 4.0.0 database
 
 - `bifrost-schema apply` renames each 4.0.0 `strategos_*` store to its `bifrost_*` name and keeps its data. Stop all 4.0.0 hosts, drain the `strategos_workflow_admit` and `strategos_workflow_outcome` queues (now `bifrost_workflow_*`), then apply `allocator`, `effects`, `scheduler`, `control`, `catalog` and `runner` in that order. The `StepRuntime` wire value `"strategos"` is now `"bifrost"`. The full procedure is in the [consumer-upgrade notice](docs/handoffs/2026-12-07-rc-after-4.0.0-consumer-upgrade.md).
@@ -24,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Durable runtime
 
 - `UseBifrostWorkflowPostgresql` and `UseBifrostDurableWorkflow` can take a data source in place of a bare connection string, so a host can sign in with a Microsoft Entra or managed-identity token that the data source refreshes (`UsePeriodicPasswordProvider`). Pass a connection string with an `Action<IServiceProvider, NpgsqlDataSourceBuilder>`, as with Npgsql's `AddNpgsqlDataSource`, to have Bifrost build the data source with its auto-prepare defaults. Or pass a `Func<IServiceProvider, NpgsqlDataSource>`, as with Wolverine's `PersistMessagesWithPostgresqlUsingDataSourceFromContainer`, to use one built elsewhere. The one data source backs Marten, the allocator, step memoization, the health check and Wolverine's inbox, outbox and queues.
-- `QuartzWakeOptions` takes `ConfigureDataSource` or `DataSourceFactory` in place of a bare connection string, so the clustered Quartz wake store and its recovery fence can sign in with a rotating password or a managed-identity token (#423).
+- `QuartzWakeOptions` takes `ConfigureDataSource` or `DataSourceFactory` as an alternative to a connection string, so the clustered Quartz wake store and its recovery fence can sign in with a rotating password or a managed-identity token (#423).
 - Typed admission can run inside a caller-owned PostgreSQL transaction through `IPostgresRemoteJobAdmission` (#337, admission only).
 - Isolated worker launchers can return an `ExternalReference` that the supervisor stores and passes back to lookup and stop, and launches can be routed to a per-job launcher with `AddBifrostIsolatedWorkerLauncher`. The `Failed` and `Unknown` worker states document the retry and review behavior they cause.
 - The durable runtime emits traces on the `Bifrost.Durable` activity source, and the Aspire integration lists exactly the meters and activity sources the runtime emits.

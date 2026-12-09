@@ -37,7 +37,7 @@ internal sealed class DurableLegacyWorkStatus(
 internal sealed partial class DurableRemoteJobAdmission
 {
     internal async ValueTask<LegacyWorkStatusV2?> FindLegacyWorkStatusAsync(RemoteJobPrincipal principal, JobKeyV1 job, string physicalPool,
-        Guid workId, IRemoteWorkflowRerunLineageAccess? lineageAccess, CancellationToken ct)
+        Guid workId, IRemoteWorkflowRerunLineageAccess? lineageAccess, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(job);
@@ -46,11 +46,11 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(ct);
-        await using var transaction = await BeginLegacyWorkReadAsync(connection, ct);
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await BeginLegacyWorkReadAsync(connection, cancellationToken);
 
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-        var retained = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct);
+        var retained = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, cancellationToken);
         if (retained is null || retained.Document.Route.Pool != physicalPool)
         {
             return null;
@@ -58,14 +58,14 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var visit = retained.Document.Visit;
         var intent = visit.Intent;
-        var status = await allocator.FindStatusAsync(transaction, intent, physicalPool, ct, includeAttempts: true);
+        var status = await allocator.FindStatusAsync(transaction, intent, physicalPool, cancellationToken, includeAttempts: true);
         if (status?.Receipt != retained.Receipt)
         {
             return null;
         }
 
         var lineage = lineageAccess is not null
-            ? await this.ReadRerunLineageAsync(transaction, session, principal, job, retained, lineageAccess, ct)
+            ? await this.ReadRerunLineageAsync(transaction, session, principal, job, retained, lineageAccess, cancellationToken)
             : null;
         var state = status.Outcome switch
         {
@@ -80,13 +80,13 @@ internal sealed partial class DurableRemoteJobAdmission
             visit.CancellationRequested, status.Revision, lineage?.ParentWorkId.ToString("D"), lineage?.RootWorkId.ToString("D"));
     }
 
-    private static async ValueTask<NpgsqlTransaction> BeginLegacyWorkReadAsync(NpgsqlConnection connection, CancellationToken ct)
+    private static async ValueTask<NpgsqlTransaction> BeginLegacyWorkReadAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
-        var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         try
         {
             await using var command = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction);
-            await command.ExecuteNonQueryAsync(ct);
+            await command.ExecuteNonQueryAsync(cancellationToken);
             return transaction;
         }
         catch

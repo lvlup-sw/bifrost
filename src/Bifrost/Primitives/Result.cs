@@ -10,7 +10,7 @@ namespace Bifrost.Primitives;
 /// Represents the result of an operation that can either succeed with a value or fail with an error.
 /// </summary>
 /// <typeparam name="T">The type of the success value.</typeparam>
-public readonly struct Result<T>
+public readonly struct Result<T> : IEquatable<Result<T>>
 {
     private readonly T? _value;
     private readonly Error? _error;
@@ -92,6 +92,9 @@ public readonly struct Result<T>
         Func<T, TResult> onSuccess,
         Func<Error, TResult> onFailure)
     {
+        ArgumentNullException.ThrowIfNull(onSuccess);
+        ArgumentNullException.ThrowIfNull(onFailure);
+
         return IsSuccess ? onSuccess(Value) : onFailure(Error);
     }
 
@@ -103,8 +106,34 @@ public readonly struct Result<T>
     /// <returns>A new result with the mapped value or the original error.</returns>
     public Result<TOut> Map<TOut>(Func<T, TOut> mapper)
     {
+        ArgumentNullException.ThrowIfNull(mapper);
+
         return IsSuccess
             ? Result<TOut>.Success(mapper(Value))
             : Result<TOut>.Failure(Error);
     }
+
+    /// <summary>Determines whether two results are equal.</summary>
+    /// <param name="left">The first result.</param>
+    /// <param name="right">The second result.</param>
+    /// <returns><see langword="true"/> when both succeed with equal values or both fail with equal errors.</returns>
+    public static bool operator ==(Result<T> left, Result<T> right) => left.Equals(right);
+
+    /// <summary>Determines whether two results differ.</summary>
+    /// <param name="left">The first result.</param>
+    /// <param name="right">The second result.</param>
+    /// <returns><see langword="true"/> when the results are not equal.</returns>
+    public static bool operator !=(Result<T> left, Result<T> right) => !left.Equals(right);
+
+    /// <inheritdoc/>
+    public bool Equals(Result<T> other) =>
+        IsSuccess == other.IsSuccess
+        && EqualityComparer<T?>.Default.Equals(_value, other._value)
+        && EqualityComparer<Error?>.Default.Equals(_error, other._error);
+
+    /// <inheritdoc/>
+    public override bool Equals(object? obj) => obj is Result<T> other && Equals(other);
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => HashCode.Combine(IsSuccess, _value, _error);
 }

@@ -39,6 +39,8 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
     public async ValueTask<WorkflowStartResult> StartWorkflowAsync<TState>(WorkflowHandle<TState> workflow, TState initialState,
         string deliveryKey, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(workflow);
+
         if (string.IsNullOrWhiteSpace(principal.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId))
         {
             return new WorkflowStartResult.Rejected(JobStartFailure.Unauthenticated);
@@ -163,7 +165,7 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
 public sealed partial class DurableCoordinator
 {
     internal Task<WorkflowStartResult> StartProducerAsync(RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
-        JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, CancellationToken ct)
+        JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, CancellationToken cancellationToken)
     {
         var delivery = DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey);
         var scope = grant.Scope ?? $"workflow-start-{delivery:N}";
@@ -184,12 +186,12 @@ public sealed partial class DurableCoordinator
             () => transactions.ExecuteScopedAsync<WorkflowStartResult>(ExecutionTransaction.Request, delivery, null,
                 new RecoveryScope(principal.TenantId, scope),
                 (context, token) => this.StageProducerStartAsync(context, principal, job, key, stateSchema, state, deliveryKey, grant, delivery, scope, activation, run, id, origin, token),
-                ct));
+                cancellationToken));
     }
 
     internal Task<(WorkflowStartResult Result, CallerTransactionCommit Commit)> StartProducerInCallerTransactionAsync(
         NpgsqlTransaction transaction, RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
-        JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, CancellationToken ct)
+        JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, CancellationToken cancellationToken)
     {
         var delivery = DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey);
         var scope = grant.Scope ?? $"workflow-start-{delivery:N}";
@@ -211,7 +213,7 @@ public sealed partial class DurableCoordinator
             delivery,
             () => transactions.ExecuteInCallerTransactionAsync<WorkflowStartResult>(ExecutionTransaction.Request, delivery, transaction,
                 (context, token) => this.StageProducerStartAsync(context, principal, job, key, stateSchema, state, deliveryKey, grant, delivery, scope, activation, run, id, origin, token),
-                ct));
+                cancellationToken));
     }
 
     private async Task<WorkflowStartResult> StageProducerStartAsync(
