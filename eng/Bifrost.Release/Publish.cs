@@ -1,6 +1,5 @@
 // Copyright (c) Levelup Software. All rights reserved.
 // Licensed under the Business Source License 1.1. See LICENSE in the repository root.
-using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -75,7 +74,11 @@ internal static partial class Program
         string.IsNullOrEmpty(secret) ? text : text.Replace(secret, "***", StringComparison.Ordinal);
 
     /// <summary>Pushes every certified file the registries do not serve yet.</summary>
-    /// <remarks>A failed push prints its redacted output first, then passes only if the registry serves the file anyway.</remarks>
+    /// <remarks>
+    /// A successful push counts as published: nuget.org validates and indexes a package for many minutes
+    /// before it lists it, and <c>eng/release/release.sh</c> waits for the listing on the operator's machine.
+    /// A failed push prints its redacted output first, then passes only if the registry serves the file anyway.
+    /// </remarks>
     internal static void Publish(ReleaseIO io, string profile, string directory)
     {
         directory = Path.GetFullPath(directory);
@@ -104,19 +107,11 @@ internal static partial class Program
                 Require(Served(io, row, directory), "Registry did not confirm " + Path.GetFileName(path));
             }
         }
-
-        foreach (var row in needed)
-        {
-            var timer = Stopwatch.StartNew();
-            while (!Served(io, row, directory))
-            {
-                Require(timer.Elapsed < TimeSpan.FromMinutes(15), "Registry verification timed out.");
-                Thread.Sleep(TimeSpan.FromSeconds(15));
-            }
-        }
     }
 
-    internal static void Finish(ReleaseIO io, string directory)
+    /// <summary>Attaches the certified assets to the tag's GitHub release and makes the release public.</summary>
+    /// <returns><see langword="true"/> when this call made the release public; <see langword="false"/> when it was public already.</returns>
+    internal static bool Finish(ReleaseIO io, string directory)
     {
         var manifest = ReleaseIO.Json(File.ReadAllBytes(Path.Combine(directory, ManifestFile)));
         var tag = io.Env("RELEASE_TAG");
@@ -157,7 +152,8 @@ internal static partial class Program
 
         var complete = Read();
         Require(Present(complete).SetEquals(files.Keys), "Release assets are incomplete.");
-        if ((bool?)complete["isDraft"] == true)
-            io.Run("gh", "release", "edit", tag, "--draft=false");
+        if ((bool?)complete["isDraft"] != true) return false;
+        io.Run("gh", "release", "edit", tag, "--draft=false");
+        return true;
     }
 }

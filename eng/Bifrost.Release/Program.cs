@@ -35,7 +35,9 @@ internal static partial class Program
                     Publish(new ReleaseIO(), publishProfile, source);
                     return 0;
                 case ["finish", var assets]:
-                    Finish(new ReleaseIO(), assets);
+                    var released = Finish(new ReleaseIO(), assets);
+                    Console.WriteLine(released ? "Release made public." : "Release was already public.");
+                    WriteStepOutput("released", released ? "true" : "false");
                     return 0;
                 case ["verify-offline", var offlineProfile, var bundle]:
                     var scratch = Path.Combine(Path.GetTempPath(), "bifrost-offline-" + Guid.NewGuid().ToString("N"));
@@ -112,6 +114,13 @@ internal static partial class Program
                     BigInteger.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture),
                     BigInteger.Parse(parts[2], System.Globalization.CultureInfo.InvariantCulture));
             }) ?? throw new InvalidDataException("No normalized stable version in package index.");
+    }
+
+    /// <summary>Appends one output to the GitHub Actions step output file, when the step has one.</summary>
+    private static void WriteStepOutput(string name, string value)
+    {
+        var path = Environment.GetEnvironmentVariable("GITHUB_OUTPUT");
+        if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, name + "=" + value + "\n");
     }
 
     private static string Version(string profile, string tag)

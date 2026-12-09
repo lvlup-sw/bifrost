@@ -108,12 +108,64 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      released: ${{ steps.finish.outputs.released }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/release-finish
+      - id: finish
+        uses: ./.github/actions/release-finish
         with:
           artifact-id: ${{ needs.verify.outputs.artifact-id }}
         env:
           GH_TOKEN: ${{ github.token }}
+
+  notify-consumers:
+    needs: [verify, publish, release]
+    if: >-
+      needs.publish.result == 'success' && needs.release.result == 'success' &&
+      needs.release.outputs.released == 'true' && github.ref_type == 'tag' &&
+      github.repository_id == '1128754495'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.PR_AUTOUPDATE_CLIENT_ID }}
+          private-key: ${{ secrets.PR_AUTOUPDATE_APP_KEY }}
+          owner: lvlup-sw
+          repositories: basileus,valkyrie,dynatoi
+          permission-contents: write
+      - name: Send bifrost-released to each consumer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          CONSUMERS: basileus,valkyrie,dynatoi
+        run: |
+          set -euo pipefail
+          semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          version=${RELEASE_TAG#v}
+          [[ "$RELEASE_TAG" == "$GITHUB_REF_NAME" ]] || { echo "::error::Input tag '$RELEASE_TAG' is not the workflow ref."; exit 1; }
+          [[ "$RELEASE_TAG" == "v$version" && "$version" =~ $semver ]] || { echo "::error::Tag '$RELEASE_TAG' has no exact version."; exit 1; }
+          contracts=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' contracts/Bifrost.Contracts.csproj)
+          [[ "$contracts" =~ $semver ]] || { echo "::error::Contracts version '$contracts' is not exact."; exit 1; }
+          payload=$(jq -cn --arg version "$version" --arg contracts "$contracts" '{version: $version, contracts: $contracts}')
+          failed=0
+          IFS=, read -ra repos <<< "$CONSUMERS"
+          for repo in "${repos[@]}"; do
+            if jq -n --arg type bifrost-released --argjson payload "$payload" '{event_type: $type, client_payload: $payload}' \
+                | gh api --method POST "repos/lvlup-sw/$repo/dispatches" --input -; then
+              echo "Sent bifrost-released $payload to lvlup-sw/$repo"
+            else
+              echo "::error::Could not send bifrost-released to lvlup-sw/$repo."
+              failed=1
+            fi
+          done
+          exit "$failed"
