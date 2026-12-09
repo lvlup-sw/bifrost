@@ -29,4 +29,4 @@ Omit the role to emit only the graph digest. A coordinator whose workflows emit 
 
 ## Diagnostics
 
-An invalid catalog fails the build with `BF` diagnostics, and the binding proof reports `AGWF` diagnostics. See the [diagnostics reference](/reference/diagnostics) and [workflow routes](../../workflow-routes/) for the declaration rules.
+An invalid catalog fails the build with `BF` diagnostics, and the binding proof reports `AGWF` diagnostics. See the [workflow diagnostics reference](/bifrost/reference/diagnostics/agwf-agsr/) and [workflow routes](../../workflow-routes/) for the declaration rules.

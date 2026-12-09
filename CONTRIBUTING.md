@@ -65,8 +65,9 @@ change without a matching baseline line fails the build with RS0016 or RS0017.
 
 When you add, change or remove a public member:
 
-1. Run `dotnet format analyzers src/<Project>/<Project>.csproj --diagnostics RS0016`
-   (or apply the IDE code fix) to add the lines to `PublicAPI.Unshipped.txt`. Copy
+1. Run `dotnet format analyzers src/<Project>/<Project>.csproj --diagnostics RS0016 RS0017`
+   (or apply the IDE code fix) to add the lines to `PublicAPI.Unshipped.txt`. A removed
+   shipped member is recorded as a `*REMOVED*` line there. Copy
    them to the `net11.0` baseline as well, adding any member that exists only under
    `NET11_0_OR_GREATER`.
 2. Add a CHANGELOG entry. A removed or changed member is a clean break: replace the
@@ -79,8 +80,10 @@ When you add, change or remove a public member:
 
 In every package, `PublicAPI.Shipped.txt` lists the members in the newest `v*`
 tag and `PublicAPI.Unshipped.txt` lists the members added or removed since;
-`scripts/check-unshipped-against-tag.sh` enforces that split, and every baseline
-rolls forward at each release.
+`scripts/check-unshipped-against-tag.sh` checks the Unshipped side, failing when an
+Unshipped entry already shipped in the tag; it does not check Shipped entries, so
+never add a new member to `PublicAPI.Shipped.txt` by hand. Every baseline rolls
+forward at each release.
 
 New public API follows the conventions in the
 [API audit design](docs/designs/2026-12-08-idiomatic-api-audit.md). The build

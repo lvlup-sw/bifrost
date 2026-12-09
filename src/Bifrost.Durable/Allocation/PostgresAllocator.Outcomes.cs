@@ -561,7 +561,7 @@ public sealed partial class PostgresAllocator
     private static void ValidateOutcome(AllocationOutcome outcome)
     {
         ArgumentNullException.ThrowIfNull(outcome);
-        if (!Enum.IsDefined(outcome.Kind))
+        if (outcome.Kind == AllocationOutcomeKind.None || !Enum.IsDefined(outcome.Kind))
         {
             throw new ArgumentOutOfRangeException(nameof(outcome));
         }

@@ -25,7 +25,8 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 /// </para>
 /// <para>
 /// Running launches live in memory. When the host has durable workflow storage, the launcher also records each completed
-/// output there before reporting it, until a day after the launch's execution deadline. After a process restart a completed
+/// output there before reporting it, until a day after the launch's execution deadline. A failed write is retried, without
+/// running the handler again, until it succeeds or the execution deadline passes. After a process restart a completed
 /// launch therefore still reads as succeeded, and the supervisor collects its output without running the handler again.
 /// A launch that was still running when the process stopped reads as missing, and the supervisor starts it again under the
 /// same effect identity, so handlers must be idempotent on <see cref="Execution.JobAttemptContext.EffectId"/>.
@@ -37,6 +38,8 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
     private static readonly TimeSpan RetainedStop = TimeSpan.FromDays(1);
     private static readonly TimeSpan RetainedOutput = TimeSpan.FromDays(1);
     private static readonly TimeSpan SweepInterval = TimeSpan.FromHours(1);
+    private static readonly TimeSpan InitialPersistRetry = TimeSpan.FromMilliseconds(50);
+    private static readonly TimeSpan MaxPersistRetry = TimeSpan.FromSeconds(5);
     private readonly DurableWorkerHandlers handlers;
     private readonly IServiceScopeFactory scopes;
     private readonly TimeProvider clock;
@@ -275,6 +278,28 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
             "application/json", bytes.Length), ObjectVersion);
     }
 
+    /// <summary>
+    /// Retries recording a completed output until it is stored or the launch's lifetime ends, so a transient storage failure
+    /// never discards a result the handler already produced and never runs the handler again.
+    /// </summary>
+    internal static async Task PersistAsync(Func<Task> record, CancellationToken lifetime)
+    {
+        var delay = InitialPersistRetry;
+        while (true)
+        {
+            try
+            {
+                await record();
+                return;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException && !lifetime.IsCancellationRequested)
+            {
+                await Task.Delay(delay, lifetime);
+                delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxPersistRetry.Ticks));
+            }
+        }
+    }
+
     private sealed record CompletedOutput(Guid LaunchId, Guid EffectId, string ActivationId, string ExecutableDigest, JsonElement Value);
 
     private sealed class Launch(IsolatedWorkerRequest request, CancellationTokenSource lifetime)
@@ -295,7 +320,7 @@ public sealed class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerAr
             this.Execution = Task.Run(async () =>
             {
                 var output = (await handlers.InvokeAsync(this.Request, token)).Clone();
-                await record(this.Request, output);
+                await PersistAsync(() => record(this.Request, output), token);
                 Volatile.Write(ref this.completed, new(this.Request.LaunchId, this.Request.EffectId, this.Request.ActivationId,
                     this.Request.Executable.ArtifactDigest, output));
             }, token);
