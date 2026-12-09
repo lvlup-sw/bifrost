@@ -171,10 +171,10 @@ public static class BifrostInspectorExtensions
         group.MapGet("/assets/inspector.css", () => ReadEmbeddedAsset("inspector.css", "text/css; charset=utf-8"));
         group.MapGet("/assets/inspector.js", () => ReadEmbeddedAsset("inspector.js", "text/javascript; charset=utf-8"));
 
-        group.MapGet("/api/overview", async (IBifrostInspectorStateProvider state, CancellationToken ct) =>
+        group.MapGet("/api/overview", async (IBifrostInspectorStateProvider state, CancellationToken cancellationToken) =>
         {
-            var approvals = await state.GetApprovalsAsync(includeResolved: false, ct);
-            var pools = await state.GetPoolsAsync(ct);
+            var approvals = await state.GetApprovalsAsync(includeResolved: false, cancellationToken);
+            var pools = await state.GetPoolsAsync(cancellationToken);
             var response = new InspectorOverviewResponse(
                 Title: options.Title,
                 ServiceKey: catalog.Service.Graph.ServiceKey,
@@ -187,14 +187,14 @@ public static class BifrostInspectorExtensions
             return Results.Json(response, InspectorJsonContext.Default.InspectorOverviewResponse);
         });
 
-        group.MapGet("/api/workflows", async (IBifrostInspectorStateProvider state, CancellationToken ct) =>
+        group.MapGet("/api/workflows", async (IBifrostInspectorStateProvider state, CancellationToken cancellationToken) =>
         {
             var items = new List<InspectorWorkflowResponse>(catalog.Service.Transitions.Length);
             foreach (var table in catalog.Service.Transitions
                 .OrderBy(t => t.Key.Name, StringComparer.Ordinal)
                 .ThenBy(t => t.Key.Version))
             {
-                var runtime = await state.GetWorkflowRuntimeAsync(table.Key, ct);
+                var runtime = await state.GetWorkflowRuntimeAsync(table.Key, cancellationToken);
                 var layout = WorkflowSvgGraphLayout.Compute(table, runtime);
                 var layoutMap = layout.Nodes.ToDictionary(n => n.Key, StringComparer.Ordinal);
 
@@ -257,7 +257,7 @@ public static class BifrostInspectorExtensions
             string workflow,
             int? version,
             IBifrostInspectorStateProvider state,
-            CancellationToken ct) =>
+            CancellationToken cancellationToken) =>
         {
             var table = FindWorkflowTable(catalog.Service, workflow, version);
             if (table is null)
@@ -265,7 +265,7 @@ public static class BifrostInspectorExtensions
                 return Results.NotFound();
             }
 
-            var runtime = await state.GetWorkflowRuntimeAsync(table.Key, ct);
+            var runtime = await state.GetWorkflowRuntimeAsync(table.Key, cancellationToken);
             var svg = WorkflowSvgGraphLayout.RenderSvg(table, runtime);
             return Results.Content(svg, "image/svg+xml; charset=utf-8");
         });
@@ -274,7 +274,7 @@ public static class BifrostInspectorExtensions
             string workflow,
             int? version,
             IBifrostInspectorStateProvider state,
-            CancellationToken ct) =>
+            CancellationToken cancellationToken) =>
         {
             var table = FindWorkflowTable(catalog.Service, workflow, version);
             if (table is null)
@@ -282,23 +282,23 @@ public static class BifrostInspectorExtensions
                 return Results.NotFound();
             }
 
-            var runtime = await state.GetWorkflowRuntimeAsync(table.Key, ct);
+            var runtime = await state.GetWorkflowRuntimeAsync(table.Key, cancellationToken);
             var layout = WorkflowSvgGraphLayout.Compute(table, runtime);
             return Results.Json(layout, InspectorJsonContext.Default.WorkflowGraphLayout);
         });
 
-        group.MapGet("/api/pools", async (IBifrostInspectorStateProvider state, CancellationToken ct) =>
+        group.MapGet("/api/pools", async (IBifrostInspectorStateProvider state, CancellationToken cancellationToken) =>
         {
-            var pools = await state.GetPoolsAsync(ct);
+            var pools = await state.GetPoolsAsync(cancellationToken);
             return Results.Json(pools, InspectorJsonContext.Default.IReadOnlyListInspectorPoolSnapshot);
         });
 
         group.MapGet("/api/approvals", async (
             bool? includeResolved,
             IBifrostInspectorStateProvider state,
-            CancellationToken ct) =>
+            CancellationToken cancellationToken) =>
         {
-            var approvals = await state.GetApprovalsAsync(includeResolved == true, ct);
+            var approvals = await state.GetApprovalsAsync(includeResolved == true, cancellationToken);
             return Results.Json(approvals, InspectorJsonContext.Default.IReadOnlyListInspectorApprovalItem);
         });
 
@@ -306,7 +306,7 @@ public static class BifrostInspectorExtensions
             string approvalId,
             HttpContext http,
             IBifrostInspectorStateProvider state,
-            CancellationToken ct) =>
+            CancellationToken cancellationToken) =>
         {
             InspectorApprovalDecisionRequest? request;
             try
@@ -314,7 +314,7 @@ public static class BifrostInspectorExtensions
                 request = await JsonSerializer.DeserializeAsync(
                     http.Request.Body,
                     InspectorJsonContext.Default.InspectorApprovalDecisionRequest,
-                    ct);
+                    cancellationToken);
             }
             catch (JsonException)
             {
@@ -331,7 +331,7 @@ public static class BifrostInspectorExtensions
                 return WriteProblem(StatusCodes.Status401Unauthorized, "An authenticated operator is required.", null);
             }
 
-            var outcome = await state.DecideApprovalAsync(approvalId, request with { Actor = null }, http.User, ct);
+            var outcome = await state.DecideApprovalAsync(approvalId, request with { Actor = null }, http.User, cancellationToken);
             return outcome.Disposition switch
             {
                 InspectorApprovalDisposition.Committed => Results.Json(
@@ -358,11 +358,11 @@ public static class BifrostInspectorExtensions
 
         group.MapPost("/api/commands/burst-probe", async (
             HttpContext http,
-            CancellationToken ct) =>
+            CancellationToken cancellationToken) =>
         {
             if (options.BurstProbeHandler is { } handler)
             {
-                string summary = await handler(http.RequestServices, ct);
+                string summary = await handler(http.RequestServices, cancellationToken);
                 return Results.Json(
                     new InspectorCommandResponse("Executed", summary),
                     InspectorJsonContext.Default.InspectorCommandResponse);
@@ -373,10 +373,10 @@ public static class BifrostInspectorExtensions
 
         group.MapMethods("/api/commands/refresh-health", ["GET", "POST"], async (
             IBifrostInspectorStateProvider state,
-            CancellationToken ct) =>
+            CancellationToken cancellationToken) =>
         {
-            var pools = await state.GetPoolsAsync(ct);
-            var approvals = await state.GetApprovalsAsync(includeResolved: false, ct);
+            var pools = await state.GetPoolsAsync(cancellationToken);
+            var approvals = await state.GetApprovalsAsync(includeResolved: false, cancellationToken);
             return Results.Json(
                 new InspectorHealthResponse(
                     Status: "Healthy",
@@ -391,9 +391,9 @@ public static class BifrostInspectorExtensions
             HttpContext http,
             IBifrostInspectorStateProvider state,
             IHostApplicationLifetime lifetime,
-            CancellationToken ct) =>
+            CancellationToken cancellationToken) =>
         {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.ApplicationStopping);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.ApplicationStopping);
             var token = linked.Token;
 
             http.Response.ContentType = "text/event-stream; charset=utf-8";

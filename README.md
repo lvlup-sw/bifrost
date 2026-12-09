@@ -10,7 +10,7 @@
 [![License: BSL 1.1 / Apache-2.0](https://img.shields.io/badge/License-BSL%201.1%20%2F%20Apache--2.0-007ec6)](LICENSE)
 [![Benchmarks: 2.1× Restate's durable throughput](https://img.shields.io/badge/benchmarks-2.1%C3%97%20Restate%27s%20throughput-DF752C)](https://bifrost.lvlup.software/)
 
-**Bifrost is a Postgres-native durable execution and workload pacing engine for .NET 10**—taking apps from backpressure-safe, tenant-fair background jobs (**2.1× Restate's durable throughput** on plain PostgreSQL 16) to compile-time verified workflows, human approvals, and governed AI agents with **zero extra servers**.
+**Bifrost runs durable background jobs and workflows for .NET 10 on the PostgreSQL you already have.** Start with bounded, tenant-fair job pools, then grow into compile-time-checked workflows, human approvals and governed AI agents without adding servers.
 
 <a href="https://bifrost.lvlup.software/">
   <picture>
@@ -25,7 +25,7 @@
 
 Say 100 users request a PDF as the nightly batch starts, and your renderer handles **10 jobs at a time**. If every request calls `await RenderAsync()`, all 100 hit it at once.
 
-Register a typed render handler and send both kinds of work to the same bounded pool:
+Send both kinds of work to one bounded pool:
 - Run up to **10 jobs**, queue **50 more**, and ask later callers to retry.
 - With **keyed priority**, tenants take turns, and a PDF someone is waiting for goes ahead of the batch.
 
@@ -43,21 +43,39 @@ When a single job grows into a multi-step business process, keep the same runtim
 - **Compile-time verified C# declarations.** Declare job pools, approval gates, and routes as a typed `Workflow<TState>`, checked at build time by Roslyn analyzers (`AGWF*`). [Workflow routes](docs/src/content/docs/guide/workflow-routes.md)
 - **Governed AI agents.** Confidence routing, Thompson Sampling selection, event-sourced decision audits, typed ontologies (`AONT*`), and Model Context Protocol tools. [Agents guide](docs/src/content/docs/guide/agents.md)
 
-## Choose a dispatch policy
-
-Each pool has one policy. `Fifo` starts the oldest eligible job. `Exact` ranks ready jobs across the pool, and `Relaxed` samples stripe-sharded queue heads for throughput. `Keyed` gives tenants or chat sessions fair turns and per-key caps. `KeyedExact` and `KeyedRelaxed` rank interactive work ahead of batch work within each selected key. [Dispatch policy guide](docs/src/content/docs/guide/dispatch-policy.md)
-
-## Schedules
-
-Quartz wakes cron, interval, and one-shot schedules, and due occurrences enter the same bounded pools as on-demand jobs. You choose how missed fires and full queues behave. The [Quartz README](src/Bifrost.Quartz/README.md#schedule-behavior) covers schedule behavior, and the [scheduling sample](samples/Bifrost.RuntimeParity/README.md) runs one end to end.
-
 ## Install
 
-Start with `LevelUp.Bifrost` in a single process and add packages as the service grows:
+Start with `LevelUp.Bifrost` in a single process:
 
 ```sh
 dotnet add package LevelUp.Bifrost
 ```
+
+Declare a job once and bind a handler to it. The generator emits the typed handle `Documents.Jobs.RenderV1`, so callers and handlers can't drift apart. [Declare, bind and submit](eng/packaging/Bifrost/README.md#declare-bind-and-submit)
+
+```csharp
+[Service("documents")]
+public static partial class Documents
+{
+    public static Pool Renders { get; } = new("renders");
+
+    public static Job<RenderRequest, Pdf> Render { get; } =
+        new("render", 1, "render.input.v1", "render.output.v1") { Pool = Renders, HandlerKey = "render.run" };
+}
+
+public sealed class PdfRenderer(IRenderer renderer) : IJobHandler<RenderRequest, Pdf>
+{
+    public ValueTask<Pdf> HandleAsync(RenderRequest request, JobAttemptContext context, CancellationToken ct) =>
+        renderer.RenderAsync(request, ct);
+}
+
+builder.Services.AddScoped<PdfRenderer>();
+builder.Services.AddBifrost(Documents.CompiledService, AppJson.Default.Options)
+    .UseLocalExecution()
+    .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();
+```
+
+Add packages as the service grows:
 
 | Package | Use it when… |
 | --- | --- |
@@ -70,6 +88,14 @@ dotnet add package LevelUp.Bifrost
 
 The [package reference](docs/src/content/docs/reference/packages.md) lists every package, including Aspire, the Inspector, the knowledge ontology, MCP, contracts, and the schema and recovery tools.
 
+## Choose a dispatch policy
+
+Each pool has one policy. **FIFO** starts the oldest eligible job. **Exact priority** ranks ready jobs across the pool, and **relaxed priority** samples striped queue heads for throughput. **Keyed** gives tenants or chat sessions fair turns and per-key caps, and **keyed priority** puts interactive work ahead of batch work within each key. [Dispatch policy guide](docs/src/content/docs/guide/dispatch-policy.md)
+
+## Schedules
+
+Quartz wakes cron, interval, and one-shot schedules, and due occurrences enter the same bounded pools as on-demand jobs. You choose how missed fires and full queues behave. The [Quartz README](src/Bifrost.Quartz/README.md#schedule-behavior) covers schedule behavior, and the [scheduling sample](samples/Bifrost.RuntimeParity/README.md) runs one end to end.
+
 ## Example
 
 The [Agent Framework sample](samples/Bifrost.AgentFramework/README.md) runs one turn per chat session at a time while other sessions keep moving. It runs offline from a source checkout:
@@ -78,7 +104,7 @@ The [Agent Framework sample](samples/Bifrost.AgentFramework/README.md) runs one 
 dotnet run -c Release --project samples/Bifrost.AgentFramework
 ```
 
-Switch the pool to `KeyedExact` or `KeyedRelaxed` to put interactive turns ahead of background summarization.
+Switch the pool to keyed priority to put interactive turns ahead of background summarization.
 
 ## Benchmarks
 
@@ -86,15 +112,15 @@ This table backs the chart at the top. Every cell drained 20,000 durable jobs; e
 
 | Engine & arm | 20k drain (jobs/s) | WAL syncs / job |
 | --- | ---: | ---: |
-| **Bifrost `Relaxed`** (PostgreSQL 16) | **7,763** | **0.032** |
+| **Bifrost Relaxed** (PostgreSQL 16) | **7,763** | **0.032** |
 | Warp `prefetch`, 20 workers (PostgreSQL 16) | 5,506 | 0.072 |
-| **Bifrost `KeyedRelaxed`**, 8 keys capped (PostgreSQL 16) | **4,732** | **0.033** |
+| **Bifrost KeyedRelaxed**, 8 keys capped (PostgreSQL 16) | **4,732** | **0.033** |
 | Restate 1.8.1 `default` (replicated loglet + RocksDB) | 3,778 | 0.073 |
 | DBOS 1.10.0 `default` (PostgreSQL 16, Go SDK) | 2,545 | 0.093 |
 | TickerQ 10.3.0 `live`, `AddBatchAsync` (PostgreSQL 16) | 1,820 | 0.230 |
 | Hangfire 1.8.25 `w32`, 32 workers (PostgreSQL 16) | 223 | 1.89 |
 
-With eight keys capped, Bifrost `KeyedRelaxed` drains 2.1× Restate's keyed rules and 2.9× DBOS's globally capped keyed queue. Bifrost claims and completes up to 128 jobs per SQL handoff. [Methodology, every arm and depth, where Bifrost has headroom, and reproduction](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
+With eight keys capped, Bifrost KeyedRelaxed drains 2.1× Restate's keyed rules and 2.9× DBOS's globally capped keyed queue. Bifrost claims and completes up to 128 jobs per SQL handoff. [Methodology, every arm and depth, where Bifrost has headroom, and reproduction](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
 
 ## Licensing
 
@@ -102,7 +128,6 @@ Application teams never face runtime license keys or execution gates:
 
 - **[Apache-2.0](LICENSE-APACHE):** the wire contracts, `LevelUp.Bifrost.Client`, and `LevelUp.Bifrost.Aspire`.
 - **[BSL 1.1](LICENSE):** every other `LevelUp.Bifrost` package, including the core runtime and the Inspector, free in production inside your own applications at any scale, converting to Apache-2.0 four years after each release. A commercial license is needed only to redistribute Bifrost as a framework or offer it as a hosted service.
-
 - **Third-party components:** the few that packages redistribute keep their own licenses, listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). New dependencies must pass `scripts/check-licenses.py`.
 
 See [NOTICE](NOTICE), [TRADEMARKS.md](TRADEMARKS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).

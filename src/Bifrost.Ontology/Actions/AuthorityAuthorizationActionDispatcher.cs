@@ -27,7 +27,7 @@ public sealed class AuthorityAuthorizationActionDispatcher : IActionDispatcher
     public Task<ActionResult> DispatchAsync(
         ActionContext context,
         object request,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
@@ -48,7 +48,7 @@ public sealed class AuthorityAuthorizationActionDispatcher : IActionDispatcher
             : context with { ActionDescriptor = descriptor };
         if (descriptor.RequiredAuthority is null)
         {
-            return inner.DispatchAsync(authorizedContext, request, ct);
+            return inner.DispatchAsync(authorizedContext, request, cancellationToken);
         }
 
         var lattice = graph.GetAuthorityLattice(context.Domain);
@@ -63,7 +63,7 @@ public sealed class AuthorityAuthorizationActionDispatcher : IActionDispatcher
                     + $"for action '{descriptor.Name}'."));
         }
 
-        return inner.DispatchAsync(authorizedContext, request, ct);
+        return inner.DispatchAsync(authorizedContext, request, cancellationToken);
     }
 
     private static bool IsSufficientGrant(

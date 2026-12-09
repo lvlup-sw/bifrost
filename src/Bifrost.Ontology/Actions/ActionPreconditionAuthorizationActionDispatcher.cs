@@ -44,7 +44,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
     public async Task<ActionResult> DispatchAsync(
         ActionContext context,
         object request,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
@@ -62,7 +62,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
         var preconditions = descriptor.Preconditions;
         if (preconditions.Count == 0)
         {
-            return await inner.DispatchAsync(authorizedContext, request, ct);
+            return await inner.DispatchAsync(authorizedContext, request, cancellationToken);
         }
 
         var enforceAll = context.Options?.EnforcePreconditions ?? true;
@@ -93,11 +93,11 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
 
         if (!hasApplicable)
         {
-            return await inner.DispatchAsync(authorizedContext, request, ct);
+            return await inner.DispatchAsync(authorizedContext, request, cancellationToken);
         }
 
         var facts = needsFacts
-            ? await ResolveAuthoritativeFactsAsync(authorizedContext, ct)
+            ? await ResolveAuthoritativeFactsAsync(authorizedContext, cancellationToken)
             : ActionFacts.Empty;
 
         var evaluation = predicateEvaluator.BeginEvaluation(facts, authorizedContext, request);
@@ -116,7 +116,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
                         precondition,
                         evaluation,
                         enforcedHardViolations,
-                        ct);
+                        cancellationToken);
                 }
                 else if (reportSoftConstraints)
                 {
@@ -124,7 +124,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
                         precondition,
                         evaluation,
                         advisoryHardViolations,
-                        ct);
+                        cancellationToken);
                 }
             }
             else if (reportSoftConstraints && precondition.Strength == ConstraintStrength.Soft)
@@ -133,7 +133,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
                     precondition,
                     evaluation,
                     softViolations,
-                    ct);
+                    cancellationToken);
             }
         }
 
@@ -154,7 +154,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
                     SuggestedCorrection: null));
         }
 
-        var result = await inner.DispatchAsync(authorizedContext, request, ct);
+        var result = await inner.DispatchAsync(authorizedContext, request, cancellationToken);
         if (result.Violations is not null ||
             (advisoryHardViolations is null && softViolations is null))
         {
@@ -175,11 +175,11 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
         ActionPrecondition precondition,
         ActionPredicateEvaluator.EvaluationSession evaluation,
         List<ConstraintEvaluation>? violations,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var truthValue = await evaluation.EvaluateAsync(
             precondition.Predicate,
-            ct);
+            cancellationToken);
         if (truthValue == PredicateTruthValue.Satisfied)
         {
             return violations;
@@ -199,7 +199,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
 
     private async ValueTask<ActionFacts> ResolveAuthoritativeFactsAsync(
         ActionContext context,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (factResolver is null)
         {
@@ -213,7 +213,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
 
         try
         {
-            var facts = await factResolver.ResolveAsync(context, ct);
+            var facts = await factResolver.ResolveAsync(context, cancellationToken);
             if (facts is not null)
             {
                 return facts;
@@ -226,7 +226,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
                 context.ObjectId,
                 context.ActionName);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }

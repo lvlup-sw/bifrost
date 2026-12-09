@@ -306,7 +306,7 @@ grep -rnE '<NoWarn>.*\bRS00(16|17|36|37|41)\b|dotnet_diagnostic\.RS00(16|17|36|3
   --include='*.csproj' --include='*.props' --include='*.targets' --include='*.globalconfig' --include='.editorconfig' --include='*.cs'
 ```
 
-Expected: empty. RS0026 and RS0027 (optional-parameter overload rules) are still suppressed. They join the gate through the analyzer ratchet in the audit design.
+Expected: empty. RS0026 and RS0027 (optional-parameter overload rules) are still suppressed. Turning them on is a separate API change across many optional-parameter overloads.
 
 ### Check 9.3: No public source-generated JSON context
 
@@ -323,3 +323,47 @@ grep -rn '^~' src/ --include='PublicAPI.*.txt'
 ```
 
 Expected: empty.
+
+The next four checks read the current API: the lines of `PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt` for each `src/` project, minus the `*REMOVED*` lines. `tests/Bifrost.Architecture.Tests/DeterministicChecksTests.cs` holds the exact expressions; the commands below are the shell equivalents for a quick look. Define `current_api` first; it subtracts each pair's `*REMOVED*` lines the way the test's `CurrentPublicApi` does:
+
+```bash
+current_api() {
+  find src -name PublicAPI.Unshipped.txt | while read -r u; do
+    s=${u%Unshipped.txt}Shipped.txt
+    cat "$s" "$u" | grep -v '^\*REMOVED\*' | grep -vxFf <(grep '^\*REMOVED\*' "$u" | cut -c10-)
+  done
+}
+```
+
+### Check 9.5: Cancellation tokens are named and placed by convention
+
+```bash
+current_api | grep -P 'System\.Threading\.CancellationToken (?!cancellationToken\b)\w+'
+current_api | grep -P 'System\.Threading\.CancellationToken \w+(?: = [^,)]*)?, (?!params )'
+```
+
+Expected: empty. A token is named `cancellationToken` and is the last parameter, or the one before a `params` array (CA1068 does not allow that case, so this check replaces it).
+
+### Check 9.6: Registration options are configured through callbacks
+
+```bash
+current_api | grep -P '^static [\w.]+\.(?:Add|Use)\w*(?:<[^>]*>)?\(this (?:Microsoft\.Extensions\.DependencyInjection\.IServiceCollection|Wolverine\.WolverineOptions)! .*, Bifrost[\w.]*Options[!?] \w+'
+```
+
+Expected: empty. The test also takes each options type named in `System.Action<…Options!>` and requires, in each baseline pair that declares it, a parameterless constructor (`Type.Type() -> void`) or no listed constructor at all (a record's implicit one is not listed), and no `.init ->` setter.
+
+### Check 9.7: Extension methods extend designated receivers
+
+```bash
+current_api | grep -oP '^static [\w.]+(?:<[^>]*>)?\(this \K[\w.]+' | grep -v '^Bifrost\.' | sort -u
+```
+
+Expected: only the receivers on the test's reviewed list (`IServiceCollection`, `IHealthChecksBuilder`, `IHttpClientBuilder`, `IMcpServerBuilder`, `IEndpointRouteBuilder`, `HttpContext`, `WolverineOptions`, `IResourceBuilder`, `IServiceProvider`, `ChatClientBuilder`, `IChatClient`, `AITool`, `IEnumerable`). A new receiver is a design decision recorded in the same PR.
+
+### Check 9.8: Connection-string seams accept a data source
+
+```bash
+current_api | grep -P '\bstring! connectionString\b'
+```
+
+Expected: each method listed also has an overload of the same name, in the same baseline pair, taking `System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>!`.

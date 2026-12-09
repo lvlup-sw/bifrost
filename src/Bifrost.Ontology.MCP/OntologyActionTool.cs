@@ -96,7 +96,7 @@ public sealed class OntologyActionTool
         string? domain = null,
         string? objectId = null,
         string? filter = null,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectType);
         ArgumentException.ThrowIfNullOrWhiteSpace(action);
@@ -160,7 +160,7 @@ public sealed class OntologyActionTool
                     objectId,
                     actionDescriptor,
                     request,
-                    ct);
+                    cancellationToken);
         }
 
         return await DispatchBatchAsync(
@@ -170,7 +170,7 @@ public sealed class OntologyActionTool
                 actionDescriptor,
                 request,
                 filter,
-                ct);
+                cancellationToken);
     }
 
     private async Task<ActionToolResult> DispatchSingleAsync(
@@ -180,18 +180,18 @@ public sealed class OntologyActionTool
         string objectId,
         ActionDescriptor action,
         object request,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var context = new ActionContext(principal, domain, objectType, objectId, action.Name)
         {
             ActionDescriptor = action,
         };
-        if (!await IsConfirmedAsync(context, ct))
+        if (!await IsConfirmedAsync(context, cancellationToken))
         {
             return new ActionToolResult([ConfirmationRequired(action, objectType)], CurrentMeta());
         }
 
-        var result = await _actionDispatcher.DispatchAsync(context, request, ct);
+        var result = await _actionDispatcher.DispatchAsync(context, request, cancellationToken);
         return new ActionToolResult([result], CurrentMeta());
     }
 
@@ -199,7 +199,7 @@ public sealed class OntologyActionTool
 
     // The context passed to the verifier is the same instance that is dispatched, so the
     // confirmed principal, action and object are the ones the dispatcher acts on.
-    private async ValueTask<bool> IsConfirmedAsync(ActionContext context, CancellationToken ct)
+    private async ValueTask<bool> IsConfirmedAsync(ActionContext context, CancellationToken cancellationToken)
     {
         if (context.ActionDescriptor?.RequiresConfirmation is not true)
         {
@@ -207,7 +207,7 @@ public sealed class OntologyActionTool
         }
 
         return _confirmationVerifier is not null
-            && await _confirmationVerifier.IsConfirmedAsync(context, ct);
+            && await _confirmationVerifier.IsConfirmedAsync(context, cancellationToken);
     }
 
     private static ActionResult ConfirmationRequired(ActionDescriptor action, string objectType) => new(
@@ -228,7 +228,7 @@ public sealed class OntologyActionTool
         ActionDescriptor action,
         object request,
         string? filter,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         var clrType = _graph.GetObjectType(domain, objectType)?.ClrType ?? typeof(object);
         ObjectSetExpression expression = new RootExpression(clrType, objectType);
@@ -239,7 +239,7 @@ public sealed class OntologyActionTool
         }
 
         var paged = new PageExpression(expression, offset: 0, limit: MaxBatchSize + 1);
-        var queryResult = await _objectSetProvider.ExecuteAsync<object>(paged, ct);
+        var queryResult = await _objectSetProvider.ExecuteAsync<object>(paged, cancellationToken);
         if (queryResult.Items.Count > MaxBatchSize)
         {
             return new ActionToolResult(
@@ -275,7 +275,7 @@ public sealed class OntologyActionTool
             {
                 ActionDescriptor = action,
             };
-            if (!await IsConfirmedAsync(context, ct))
+            if (!await IsConfirmedAsync(context, cancellationToken))
             {
                 return new ActionToolResult([ConfirmationRequired(action, objectType)], CurrentMeta());
             }
@@ -289,7 +289,7 @@ public sealed class OntologyActionTool
             var itemId = context.ObjectId;
             try
             {
-                var actionResult = await _actionDispatcher.DispatchAsync(context, request, ct);
+                var actionResult = await _actionDispatcher.DispatchAsync(context, request, cancellationToken);
                 results.Add(actionResult);
             }
             catch (Exception ex)

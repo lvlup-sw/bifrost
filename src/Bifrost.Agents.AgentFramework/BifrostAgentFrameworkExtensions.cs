@@ -26,12 +26,13 @@ public static class BifrostAgentFrameworkExtensions
     /// Wraps <paramref name="client"/> in <see cref="MemoizingAgentChatClient"/> so model round-trips executed
     /// inside a <see cref="DurableAgentRunner"/> turn replay through <see cref="JobAttemptContext.RunAsync{T}"/> on retry.
     /// </summary>
-    /// <param name="client">The underlying transport chat client.</param>
-    /// <returns>A memoizing <see cref="IChatClient"/> wrapper, or <paramref name="client"/> when already wrapped.</returns>
-    public static IChatClient UseBifrostStepMemoization(this IChatClient client)
+    /// <remarks>An inner client that is already memoizing is used as is.</remarks>
+    /// <param name="builder">The chat client pipeline to add the middleware to.</param>
+    /// <returns>The same <paramref name="builder"/>, for chaining.</returns>
+    public static ChatClientBuilder UseBifrostStepMemoization(this ChatClientBuilder builder)
     {
-        ArgumentNullException.ThrowIfNull(client);
-        return client is MemoizingAgentChatClient ? client : new MemoizingAgentChatClient(client);
+        ArgumentNullException.ThrowIfNull(builder);
+        return builder.Use(static inner => inner is MemoizingAgentChatClient ? inner : new MemoizingAgentChatClient(inner));
     }
 
     /// <summary>
@@ -102,7 +103,9 @@ public static class BifrostAgentFrameworkExtensions
         }
 
         return client
+            .AsBuilder()
             .UseBifrostStepMemoization()
+            .Build()
             .AsAIAgent(
                 instructions: instructions,
                 name: name,

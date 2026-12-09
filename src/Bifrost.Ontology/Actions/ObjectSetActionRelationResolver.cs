@@ -33,11 +33,11 @@ public sealed class ObjectSetActionRelationResolver : IActionRelationResolver
     public async Task<bool> HoldsAsync(
         ActionContext context,
         ActionPrecondition precondition,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(precondition);
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (precondition.Predicate is not RelationHoldsPredicate relation)
         {
@@ -108,7 +108,7 @@ public sealed class ObjectSetActionRelationResolver : IActionRelationResolver
 
         expression = new FilterExpression(expression, principalIdPredicate);
 
-        var result = await provider.ExecuteAsync<object>(expression, ct);
+        var result = await provider.ExecuteAsync<object>(expression, cancellationToken);
         if (result.Items.Count == 0)
         {
             return false;

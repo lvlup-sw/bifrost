@@ -624,7 +624,7 @@ public sealed class OntologyQueryToolHybridTests
             domain: "trading",
             semanticQuery: "tech stocks",
             hybridOptions: new HybridQueryOptions(),
-            ct: cts.Token))
+            cancellationToken: cts.Token))
             .Throws<OperationCanceledException>();
     }
 

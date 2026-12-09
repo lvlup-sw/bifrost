@@ -26,26 +26,26 @@ internal static class SchedulingOverheadProbe
     private static readonly DateTimeOffset Cutoff = new(2026, 11, 10, 0, 0, 0, TimeSpan.Zero);
     private static readonly string[] IndependentKeys = Enumerable.Range(1, Actors).Select(index => $"job-{index}").ToArray();
 
-    internal static async Task WriteAsync(TextWriter output, CancellationToken ct)
+    internal static async Task WriteAsync(TextWriter output, CancellationToken cancellationToken)
     {
         var uncontended = new List<UncontendedSample>();
         var contention = new List<ContentionSample>();
         var calendar = new List<CalendarSample>();
-        _ = await MeasureCalendarAsync("cron", 1, 0, ct);
-        _ = await MeasureCalendarAsync("interval", 1, 0, ct);
+        _ = await MeasureCalendarAsync("cron", 1, 0, cancellationToken);
+        _ = await MeasureCalendarAsync("interval", 1, 0, cancellationToken);
         for (int repeat = 1; repeat <= Repeats; repeat++)
         {
-            uncontended.Add(await MeasureRegistrationAsync(repeat, ct));
+            uncontended.Add(await MeasureRegistrationAsync(repeat, cancellationToken));
             foreach (bool hot in repeat % 2 == 1 ? new[] { false, true } : [true, false])
             {
-                contention.Add(await MeasureContentionAsync(hot, repeat, ct));
+                contention.Add(await MeasureContentionAsync(hot, repeat, cancellationToken));
             }
 
             foreach (int backlog in new[] { 1, 100, 1_000, 1_000_000 })
             {
                 foreach (string cadence in repeat % 2 == 1 ? new[] { "cron", "interval" } : ["interval", "cron"])
                 {
-                    calendar.Add(await MeasureCalendarAsync(cadence, backlog, repeat, ct));
+                    calendar.Add(await MeasureCalendarAsync(cadence, backlog, repeat, cancellationToken));
                 }
             }
         }
@@ -59,23 +59,23 @@ internal static class SchedulingOverheadProbe
             LocalCalendarCatchUp = calendar,
         };
         string json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        await output.WriteLineAsync(json.AsMemory(), ct);
+        await output.WriteLineAsync(json.AsMemory(), cancellationToken);
     }
 
-    private static async Task<UncontendedSample> MeasureRegistrationAsync(int repeat, CancellationToken ct)
+    private static async Task<UncontendedSample> MeasureRegistrationAsync(int repeat, CancellationToken cancellationToken)
     {
-        await using var probe = await CreateHostAsync(["single"], CadenceDefinition.Every(TimeSpan.FromMinutes(1)), Cutoff, null, ct);
+        await using var probe = await CreateHostAsync(["single"], CadenceDefinition.Every(TimeSpan.FromMinutes(1)), Cutoff, null, cancellationToken);
         var schedule = probe.Schedules.Single();
         for (int iteration = 0; iteration < 100; iteration++)
         {
-            await RegisterAgainAsync(probe.Journal, schedule, ct);
+            await RegisterAgainAsync(probe.Journal, schedule, cancellationToken);
         }
 
         long before = GC.GetAllocatedBytesForCurrentThread();
         long started = Stopwatch.GetTimestamp();
         for (int iteration = 0; iteration < RegistrationIterations; iteration++)
         {
-            await RegisterAgainAsync(probe.Journal, schedule, ct);
+            await RegisterAgainAsync(probe.Journal, schedule, cancellationToken);
         }
 
         var elapsed = Stopwatch.GetElapsedTime(started);
@@ -84,10 +84,10 @@ internal static class SchedulingOverheadProbe
             (double)allocated / RegistrationIterations);
     }
 
-    private static async Task<ContentionSample> MeasureContentionAsync(bool hot, int repeat, CancellationToken ct)
+    private static async Task<ContentionSample> MeasureContentionAsync(bool hot, int repeat, CancellationToken cancellationToken)
     {
         await using var probe = await CreateHostAsync(hot ? ["hot"] : IndependentKeys,
-            CadenceDefinition.Every(TimeSpan.FromMinutes(1)), Cutoff, null, ct);
+            CadenceDefinition.Every(TimeSpan.FromMinutes(1)), Cutoff, null, cancellationToken);
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var latencies = new double[Actors * OperationsPerActor];
         var tasks = Enumerable.Range(0, Actors).Select(actor => ReplayAsync(actor)).ToArray();
@@ -102,20 +102,20 @@ internal static class SchedulingOverheadProbe
         async Task ReplayAsync(int actor)
         {
             var schedule = probe.Schedules[hot ? 0 : actor];
-            await ready.Task.WaitAsync(ct);
+            await ready.Task.WaitAsync(cancellationToken);
             for (int iteration = 0; iteration < OperationsPerActor; iteration++)
             {
                 long arrived = Stopwatch.GetTimestamp();
-                await RegisterAgainAsync(probe.Journal, schedule, ct);
+                await RegisterAgainAsync(probe.Journal, schedule, cancellationToken);
                 latencies[(actor * OperationsPerActor) + iteration] = Stopwatch.GetElapsedTime(arrived).TotalMicroseconds;
             }
         }
     }
 
     // The allocation measurement is confined to a thread and requires the synchronous local provider.
-    private static async ValueTask RegisterAgainAsync(IWorkflowScheduleJournal journal, WorkflowSchedule schedule, CancellationToken ct)
+    private static async ValueTask RegisterAgainAsync(IWorkflowScheduleJournal journal, WorkflowSchedule schedule, CancellationToken cancellationToken)
     {
-        var replay = journal.RegisterAsync(schedule, ct);
+        var replay = journal.RegisterAsync(schedule, cancellationToken);
         if (!replay.IsCompletedSuccessfully)
         {
             _ = await replay;
@@ -128,13 +128,13 @@ internal static class SchedulingOverheadProbe
         }
     }
 
-    private static async Task<CalendarSample> MeasureCalendarAsync(string calendar, int backlog, int repeat, CancellationToken ct)
+    private static async Task<CalendarSample> MeasureCalendarAsync(string calendar, int backlog, int repeat, CancellationToken cancellationToken)
     {
         var cadence = calendar == "cron"
             ? CadenceDefinition.CronExpression("* * * * *") : CadenceDefinition.Every(TimeSpan.FromMinutes(1));
         var executed = new TaskCompletionSource<JobAttemptContext>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var probe = await CreateHostAsync(["coalesce"], cadence, Cutoff.AddMinutes(-backlog),
-            context => executed.TrySetResult(context), ct);
+            context => executed.TrySetResult(context), cancellationToken);
         var schedule = probe.Schedules.Single();
 
         long started = Stopwatch.GetTimestamp();
@@ -147,8 +147,8 @@ internal static class SchedulingOverheadProbe
                 throw new InvalidOperationException("Catch-up did not finish within the bounded pass budget.");
             }
 
-            await probe.Delivery.RunDueAsync(1, ct);
-            next = (await probe.Operations.ReadScheduleAsync(schedule.Scope, ct))?.NextAt;
+            await probe.Delivery.RunDueAsync(1, cancellationToken);
+            next = (await probe.Operations.ReadScheduleAsync(schedule.Scope, cancellationToken))?.NextAt;
         }
         while (next <= ProbeClock.ReconcileAt);
 
@@ -157,9 +157,9 @@ internal static class SchedulingOverheadProbe
             throw new InvalidOperationException("Catch-up moved the cursor to an unexpected calendar instant.");
         }
 
-        var attempt = await executed.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var attempt = await executed.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
         double milliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        var history = await probe.History.ReadHistoryAsync(schedule.Scope, cancellationToken: ct);
+        var history = await probe.History.ReadHistoryAsync(schedule.Scope, cancellationToken: cancellationToken);
         string expectedId = ScheduleOccurrenceCalculator.OccurrenceId(schedule.Scope, 1, Cutoff);
         if (history.Occurrences.Count != 1 || history.Occurrences[0] is not
             { Status: WorkflowOccurrenceStatus.Delivered, WorkId: { } workId } receipt ||
@@ -173,7 +173,7 @@ internal static class SchedulingOverheadProbe
     }
 
     private static async Task<ProbeHost> CreateHostAsync(
-        IReadOnlyList<string> keys, CadenceDefinition cadence, DateTimeOffset anchor, Action<JobAttemptContext>? onRun, CancellationToken ct)
+        IReadOnlyList<string> keys, CadenceDefinition cadence, DateTimeOffset anchor, Action<JobAttemptContext>? onRun, CancellationToken cancellationToken)
     {
         var schema = new Schema<string>("schedule.input");
         var typedJob = new TypedJob<string, string>(new("report", 1), schema, schema);
@@ -207,7 +207,7 @@ internal static class SchedulingOverheadProbe
         {
             foreach (var schedule in schedules)
             {
-                if (await probe.Journal.RegisterAsync(schedule, ct) != ScheduleRegistrationOutcome.Registered)
+                if (await probe.Journal.RegisterAsync(schedule, cancellationToken) != ScheduleRegistrationOutcome.Registered)
                 {
                     throw new InvalidOperationException("The benchmark could not install its expected schedule workload.");
                 }

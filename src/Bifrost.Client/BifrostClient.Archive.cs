@@ -18,7 +18,7 @@ public sealed partial class BifrostClient
 
         var path = ArchivePath(tenant, work) + FormattableString.Invariant(
             $"/history?pool={Uri.EscapeDataString(work.Pool)}&after={afterRevision}&limit={limit}");
-        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await this.httpClient.GetAsync(RelativeUri(path), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         var page = await ReadJobResponseAsync<ArchivedWorkHistoryV1>(response, MaxSearchPageBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(work, tenant, afterRevision, limit, page)
             ? page : throw new HttpRequestException("The archive returned a different scope or invalid event sequence.");
@@ -30,7 +30,7 @@ public sealed partial class BifrostClient
     {
         ArgumentOutOfRangeException.ThrowIfEqual(actionId, Guid.Empty);
         var path = ArchivePath(tenant, work) + $"/actions/{actionId:D}?pool={Uri.EscapeDataString(work.Pool)}";
-        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await this.httpClient.GetAsync(RelativeUri(path), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         var action = await ReadJobResponseAsync<ArchivedWorkActionV1>(response, MaxHistoryBytes, cancellationToken);
         return action is null || JobHttpProtocol.Matches(work, tenant, actionId, action)
             ? action : throw new HttpRequestException("The archive returned a different action.");

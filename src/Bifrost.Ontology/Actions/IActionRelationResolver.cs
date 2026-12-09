@@ -15,5 +15,5 @@ public interface IActionRelationResolver
     Task<bool> HoldsAsync(
         ActionContext context,
         ActionPrecondition precondition,
-        CancellationToken ct = default);
+        CancellationToken cancellationToken = default);
 }

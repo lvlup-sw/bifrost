@@ -48,7 +48,7 @@ public sealed class OntologyOptions
     /// through MSBuild via the <c>OntologyEnableHygieneHints</c> property
     /// when consumers route it.
     /// </summary>
-    public bool EnableHygieneHints { get; init; }
+    public bool EnableHygieneHints { get; set; }
 
     public OntologyOptions AddDomain<T>()
         where T : DomainOntology, new()
@@ -145,6 +145,8 @@ public sealed class OntologyOptions
 
     public OntologyOptions AddWorkflow(string workflowName, Action<WorkflowMetadataBuilder> configure)
     {
+        ArgumentNullException.ThrowIfNull(configure);
+
         var builder = new WorkflowMetadataBuilder(workflowName);
         configure(builder);
         _workflowMetadata.Add(builder);

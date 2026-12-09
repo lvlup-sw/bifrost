@@ -64,7 +64,7 @@ public sealed partial class ProviderBoundDispatchTests
                 GrantedAuthorities = [.. request.Authority.Grants],
             });
             var page = await knowledge.For<TestPosition>(scope, new ActionSubject("trading", nameof(TestPosition)))
-                .ReadAsync(request.MaximumItems, ct: cancellationToken);
+                .ReadAsync(request.MaximumItems, cancellationToken: cancellationToken);
             foreach (var row in page.Items)
             {
                 yield return new(row.Symbol, row.Id, "fixture-snapshot-v1");

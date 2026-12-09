@@ -8,18 +8,18 @@ public interface IObjectSetProvider
     /// <summary>
     /// Executes an object set expression and returns a materialized result.
     /// </summary>
-    Task<ObjectSetResult<T>> ExecuteAsync<T>(ObjectSetExpression expression, CancellationToken ct = default) where T : class;
+    Task<ObjectSetResult<T>> ExecuteAsync<T>(ObjectSetExpression expression, CancellationToken cancellationToken = default) where T : class;
 
     /// <summary>
     /// Streams results of an object set expression as an async enumerable.
     /// </summary>
-    IAsyncEnumerable<T> StreamAsync<T>(ObjectSetExpression expression, CancellationToken ct = default) where T : class;
+    IAsyncEnumerable<T> StreamAsync<T>(ObjectSetExpression expression, CancellationToken cancellationToken = default) where T : class;
 
     /// <summary>
     /// Executes a similarity search expression and returns scored results.
     /// </summary>
     Task<ScoredObjectSetResult<T>> ExecuteSimilarityAsync<T>(
-        SimilarityExpression expression, CancellationToken ct = default) where T : class;
+        SimilarityExpression expression, CancellationToken cancellationToken = default) where T : class;
 
     /// <summary>
     /// SAFE schema-bootstrap for a (possibly multi-registered) CLR type: ensures
@@ -35,7 +35,7 @@ public interface IObjectSetProvider
     /// <typeparam name="T">The CLR type whose every registered descriptor's schema should be ensured.</typeparam>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>A task that completes when every descriptor's schema has been ensured.</returns>
-    Task EnsureSchemaAsync<T>(CancellationToken ct = default) where T : class;
+    Task EnsureSchemaAsync<T>(CancellationToken cancellationToken = default) where T : class;
 
     /// <summary>
     /// Graph-wide schema bootstrap: ensures the backing schema for EVERY object
@@ -47,5 +47,5 @@ public interface IObjectSetProvider
     /// </summary>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>A task that completes when every object descriptor's schema has been ensured.</returns>
-    Task EnsureAllSchemasAsync(CancellationToken ct = default);
+    Task EnsureAllSchemasAsync(CancellationToken cancellationToken = default);
 }

@@ -13,7 +13,7 @@ public sealed partial class KnowledgeQuery
 
     private delegate Task<ObjectSetResult<object>> DescriptorRead(
         KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId, LambdaExpression? predicate,
-        string? interfaceName, int limit, int offset, CancellationToken ct,
+        string? interfaceName, int limit, int offset, CancellationToken cancellationToken,
         Func<ObjectTypeDescriptor, LambdaExpression?>? bindTargetPredicate, ReadOnlyMemory<string> remainingLinks);
 
     private delegate (ObjectTypeDescriptor Target, object Selection) LinkedSelection(
@@ -22,7 +22,7 @@ public sealed partial class KnowledgeQuery
     private delegate object CreateLinkedSelection(object root, string link, string target);
 
     private delegate Task<ObjectSetResult<object>> LinkedRead(
-        object root, string link, ObjectTypeDescriptor target, int limit, int offset, CancellationToken ct,
+        object root, string link, ObjectTypeDescriptor target, int limit, int offset, CancellationToken cancellationToken,
         Func<ObjectTypeDescriptor, LambdaExpression?>? bindTargetPredicate, ReadOnlyMemory<string> remainingLinks, bool requireDirectJunction);
 
     internal bool UsesGraph(OntologyGraph graph) => ReferenceEquals(_graph, graph);
@@ -33,19 +33,19 @@ public sealed partial class KnowledgeQuery
     [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
     internal Task<ObjectSetResult<object>> ReadByDescriptorAsync(
         KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId, LambdaExpression? predicate,
-        string? interfaceName, int limit, int offset, CancellationToken ct,
+        string? interfaceName, int limit, int offset, CancellationToken cancellationToken,
         Func<ObjectTypeDescriptor, LambdaExpression?>? bindTargetPredicate = null, ReadOnlyMemory<string> remainingLinks = default)
     {
         var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadRootAsync), BindingFlags.Instance | BindingFlags.NonPublic)!
             .MakeGenericMethod(RequireClrType(descriptor)).CreateDelegate<DescriptorRead>(this);
-        return read(scope, descriptor, link, objectId, predicate, interfaceName, limit, offset, ct, bindTargetPredicate, remainingLinks);
+        return read(scope, descriptor, link, objectId, predicate, interfaceName, limit, offset, cancellationToken, bindTargetPredicate, remainingLinks);
     }
 
     [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
     [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
     private async Task<ObjectSetResult<object>> ReadRootAsync<T>(
         KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId, LambdaExpression? predicate,
-        string? interfaceName, int limit, int offset, CancellationToken ct,
+        string? interfaceName, int limit, int offset, CancellationToken cancellationToken,
         Func<ObjectTypeDescriptor, LambdaExpression?>? bindTargetPredicate, ReadOnlyMemory<string> remainingLinks) where T : class
     {
         var subject = new ActionSubject(descriptor.DomainName, descriptor.Name);
@@ -72,13 +72,13 @@ public sealed partial class KnowledgeQuery
                 throw new NotSupportedException("A target filter or link path requires a direct link.");
             }
 
-            return ToUntyped(await root.ReadAsync(limit, offset, ct));
+            return ToUntyped(await root.ReadAsync(limit, offset, cancellationToken));
         }
 
         var target = bindTargetPredicate is null && remainingLinks.IsEmpty
             ? root.ResolveTraversalTarget(link)
             : RequireDirectTarget(root, descriptor, link, requireExact: !remainingLinks.IsEmpty);
-        return await ReadLinkedByDescriptorAsync(root, link, target, limit, offset, ct, bindTargetPredicate, remainingLinks,
+        return await ReadLinkedByDescriptorAsync(root, link, target, limit, offset, cancellationToken, bindTargetPredicate, remainingLinks,
             requireDirectJunction: !remainingLinks.IsEmpty);
     }
 
@@ -139,18 +139,18 @@ public sealed partial class KnowledgeQuery
     [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
     [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
     private static Task<ObjectSetResult<object>> ReadLinkedByDescriptorAsync<T>(
-        KnowledgeObjectSet<T> root, string link, ObjectTypeDescriptor target, int limit, int offset, CancellationToken ct,
+        KnowledgeObjectSet<T> root, string link, ObjectTypeDescriptor target, int limit, int offset, CancellationToken cancellationToken,
         Func<ObjectTypeDescriptor, LambdaExpression?>? bindTargetPredicate, ReadOnlyMemory<string> remainingLinks, bool requireDirectJunction) where T : class
     {
         var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadLinkedAsync), BindingFlags.Static | BindingFlags.NonPublic)!
             .MakeGenericMethod(typeof(T), RequireClrType(target)).CreateDelegate<LinkedRead>();
-        return read(root, link, target, limit, offset, ct, bindTargetPredicate, remainingLinks, requireDirectJunction);
+        return read(root, link, target, limit, offset, cancellationToken, bindTargetPredicate, remainingLinks, requireDirectJunction);
     }
 
     [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
     [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
     private static async Task<ObjectSetResult<object>> ReadLinkedAsync<TSource, TTarget>(
-        object root, string link, ObjectTypeDescriptor target, int limit, int offset, CancellationToken ct,
+        object root, string link, ObjectTypeDescriptor target, int limit, int offset, CancellationToken cancellationToken,
         Func<ObjectTypeDescriptor, LambdaExpression?>? bindTargetPredicate, ReadOnlyMemory<string> remainingLinks, bool requireDirectJunction)
         where TSource : class where TTarget : class
     {
@@ -159,7 +159,7 @@ public sealed partial class KnowledgeQuery
         {
             var next = remainingLinks.Span[0];
             var destination = RequireDirectTarget(linked, target, next, requireExact: true);
-            return await ReadLinkedByDescriptorAsync(linked, next, destination, limit, offset, ct, bindTargetPredicate,
+            return await ReadLinkedByDescriptorAsync(linked, next, destination, limit, offset, cancellationToken, bindTargetPredicate,
                 remainingLinks[1..], requireDirectJunction: true);
         }
 
@@ -168,7 +168,7 @@ public sealed partial class KnowledgeQuery
             linked = linked.Where(RequirePredicate<TTarget>(bindTargetPredicate(target)));
         }
 
-        return ToUntyped(await linked.ReadAsync(limit, offset, ct));
+        return ToUntyped(await linked.ReadAsync(limit, offset, cancellationToken));
     }
 
     private static ObjectSetResult<object> ToUntyped<T>(ObjectSetResult<T> result) where T : class =>

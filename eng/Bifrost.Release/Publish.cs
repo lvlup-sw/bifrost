@@ -40,6 +40,8 @@ internal static partial class Program
         }
     }
 
+    /// <summary>Reports whether the registry already serves the certified file for a roster row.</summary>
+    /// <remarks>npm answers for a version before its CDN serves the tarball, so a missing tarball means not yet served.</remarks>
     private static bool Served(ReleaseIO io, JsonNode row, string directory)
     {
         var path = Path.Combine(directory, Field(row, "file"));
@@ -55,7 +57,9 @@ internal static partial class Program
                 && !string.IsNullOrEmpty((string?)dist["attestations"]?["provenance"]?["predicateType"]), "npm integrity or provenance differs.");
             var url = new Uri(Field(dist, "tarball"));
             Require(url.Scheme == "https" && url.Authority == "registry.npmjs.org" && url.UserInfo.Length == 0, "Unknown npm artifact origin.");
-            Require(Digest(io.Fetch(url, ArchiveLimit)!) == Field(row, "sha256"), "Published tarball differs.");
+            var tarball = io.Fetch(url, ArchiveLimit, allowMissing: true);
+            if (tarball is null) return false;
+            Require(Digest(tarball) == Field(row, "sha256"), "Published tarball differs.");
             return true;
         }
 
@@ -67,6 +71,11 @@ internal static partial class Program
         return true;
     }
 
+    private static string Redact(string text, string? secret) =>
+        string.IsNullOrEmpty(secret) ? text : text.Replace(secret, "***", StringComparison.Ordinal);
+
+    /// <summary>Pushes every certified file the registries do not serve yet.</summary>
+    /// <remarks>A failed push prints its redacted output first, then passes only if the registry serves the file anyway.</remarks>
     internal static void Publish(ReleaseIO io, string profile, string directory)
     {
         directory = Path.GetFullPath(directory);
@@ -86,7 +95,14 @@ internal static partial class Program
                 : ["nuget", "push", path, "--source", "https://api.nuget.org/v3/index.json", "--api-key", io.Env("NUGET_API_KEY")];
             if (kind == "npm" && Field(row, "version").Contains('-')) args.AddRange(["--tag", "next"]);
             if (kind == "nuget") args.Add("--no-symbols");
-            if (io.Execute(command, args.ToArray()).Code != 0) Require(Served(io, row, directory), "Registry did not confirm " + Path.GetFileName(path));
+            var result = io.Execute(command, args.ToArray());
+            if (result.Code != 0)
+            {
+                var key = kind == "nuget" ? io.Env("NUGET_API_KEY") : null;
+                Console.Error.WriteLine($"{command} exited {result.Code} for {Path.GetFileName(path)}:");
+                Console.Error.WriteLine(Redact(result.Output + result.Error, key));
+                Require(Served(io, row, directory), "Registry did not confirm " + Path.GetFileName(path));
+            }
         }
 
         foreach (var row in needed)

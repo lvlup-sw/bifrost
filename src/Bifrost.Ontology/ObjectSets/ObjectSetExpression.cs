@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 
 using Bifrost.Ontology.Embeddings;
@@ -78,7 +79,7 @@ public sealed class RootExpression : ObjectSetExpression
 public sealed class FilterExpression : ObjectSetExpression
 {
     public FilterExpression(ObjectSetExpression source, LambdaExpression predicate)
-        : base(source.ObjectType)
+        : base((source ?? throw new ArgumentNullException(nameof(source))).ObjectType)
     {
         Source = source;
         Predicate = predicate;
@@ -190,7 +191,7 @@ public sealed class InterfaceNarrowExpression : ObjectSetExpression
 public sealed class RawFilterExpression : ObjectSetExpression
 {
     public RawFilterExpression(ObjectSetExpression source, string filterText)
-        : base(source.ObjectType)
+        : base((source ?? throw new ArgumentNullException(nameof(source))).ObjectType)
     {
         Source = source;
         FilterText = filterText;
@@ -206,7 +207,7 @@ public sealed class RawFilterExpression : ObjectSetExpression
 public sealed class IncludeExpression : ObjectSetExpression
 {
     public IncludeExpression(ObjectSetExpression source, ObjectSetInclusion inclusion)
-        : base(source.ObjectType)
+        : base((source ?? throw new ArgumentNullException(nameof(source))).ObjectType)
     {
         Source = source;
         Inclusion = inclusion;
@@ -267,7 +268,7 @@ public sealed class SimilarityExpression : ObjectSetExpression
         string? embeddingPropertyName = null,
         float[]? queryVector = null,
         IReadOnlyDictionary<string, object>? filters = null)
-        : base(source.ObjectType)
+        : base((source ?? throw new ArgumentNullException(nameof(source))).ObjectType)
     {
         ArgumentNullException.ThrowIfNull(source);
         EmbeddingInput.ThrowIfTooLong(queryText);
@@ -313,6 +314,7 @@ public sealed class SimilarityExpression : ObjectSetExpression
     public double MinRelevance { get; }
     public DistanceMetric Metric { get; }
     public string? EmbeddingPropertyName { get; }
+    [SuppressMessage("Performance", "CA1819:Properties should not return arrays", Justification = "An embedding vector is float[] end to end: IEmbeddingProvider returns it and pgvector consumes it.")]
     public float[]? QueryVector { get; }
     public IReadOnlyDictionary<string, object>? Filters { get; }
 }

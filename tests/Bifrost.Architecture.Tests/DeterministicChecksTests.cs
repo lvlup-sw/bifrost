@@ -82,6 +82,14 @@ public class DeterministicChecksTests
     private static readonly Regex SilencedTrackingRule = new(@"<NoWarn>.*\bRS00(16|17|36|37|41)\b|dotnet_diagnostic\.RS00(16|17|36|37|41)\.severity\s*=\s*(none|silent|suggestion)|#pragma\s+warning\s+disable\b.*\bRS00(16|17|36|37|41)\b|SuppressMessage\(.*\bRS00(16|17|36|37|41)\b", RegexOptions.CultureInvariant);
     private static readonly Regex PublicJsonContext = new(@"^\s*public\s+(?:\w+\s+)*class\s+\w+\s*:\s*(?:System\.Text\.Json\.Serialization\.)?JsonSerializerContext\b", RegexOptions.CultureInvariant);
     private static readonly Regex ObliviousBaselineLine = new(@"^~", RegexOptions.CultureInvariant);
+    private static readonly Regex MisnamedCancellationToken = new(@"System\.Threading\.CancellationToken (?!cancellationToken\b)\w+", RegexOptions.CultureInvariant);
+    private static readonly Regex CancellationTokenBeforeAnotherParameter = new(@"System\.Threading\.CancellationToken \w+(?: = [^,)]*)?, (?!params )", RegexOptions.CultureInvariant);
+    private static readonly Regex RegistrationExtension = new(@"^static [\w.]+\.(?:Add|Use)\w*(?:<[^>]*>)?\(this (?:Microsoft\.Extensions\.DependencyInjection\.IServiceCollection|Wolverine\.WolverineOptions)! ", RegexOptions.CultureInvariant);
+    private static readonly Regex OptionsInstanceParameter = new(@", Bifrost[\w.]*Options[!?] \w+", RegexOptions.CultureInvariant);
+    private static readonly Regex ConfiguredOptionsType = new(@"System\.Action<(?:System\.IServiceProvider!, )?(Bifrost[\w.]*Options)!>", RegexOptions.CultureInvariant);
+    private static readonly Regex ConnectionStringMethod = new(@"^(?:static )?([\w.<>]+)\(.*\bstring! connectionString\b", RegexOptions.CultureInvariant);
+    private static readonly Regex DataSourceFactoryParameter = new(@"System\.Func<System\.IServiceProvider!, Npgsql\.NpgsqlDataSource!>! \w+", RegexOptions.CultureInvariant);
+    private static readonly Regex ExtensionReceiver = new(@"^static [\w.]+(?:<[^>]*>)?\(this ([\w.]+)", RegexOptions.CultureInvariant);
     private static readonly Regex WithCancellationConfigureAwaitFalse = new(@"\.WithCancellation\([^)]*\)\s*\.ConfigureAwait\(\s*false\s*\)", RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -416,6 +424,138 @@ public class DeterministicChecksTests
         var hits = CurrentPublicApi().Where(hit => ObliviousBaselineLine.IsMatch(hit.Text)).ToList();
 
         await AssertNoHits("9.4", "every public member carries nullable annotations; a '~' line means it was compiled nullable-oblivious", hits);
+    }
+
+    /// <summary>
+    /// U-9 / 9.5: a public <c>CancellationToken</c> parameter is named <c>cancellationToken</c> and is the last
+    /// parameter, or comes just before a <c>params</c> array.
+    /// </summary>
+    [Test]
+    public async Task Check_9_5_CancellationTokenIsNamedAndPlacedByConvention()
+    {
+        var hits = CurrentPublicApi()
+            .Where(hit => MisnamedCancellationToken.IsMatch(hit.Text) || CancellationTokenBeforeAnotherParameter.IsMatch(hit.Text))
+            .ToList();
+
+        await AssertNoHits("9.5", "name the token cancellationToken and make it the last parameter, or the one before a params array", hits);
+    }
+
+    /// <summary>
+    /// U-9 / 9.6: an <c>Add*</c> or <c>Use*</c> registration on <c>IServiceCollection</c> or <c>WolverineOptions</c>
+    /// takes its options through <c>Action&lt;TOptions&gt;</c>, never as an instance, and every options type configured
+    /// that way has a public parameterless constructor and no init-only property, so the callback can set it.
+    /// </summary>
+    /// <remarks>
+    /// Each baseline pair that declares the type must list its parameterless constructor, unless it lists no constructor
+    /// at all: the analyzer omits a record's implicit one, so an unlisted constructor is the default. That implicit
+    /// constructor exists only when the source declares none of its own, so for such a pair the check scans the type's
+    /// source for a non-public constructor. The scan reads lines, not syntax: it expects the modifier and the name on one
+    /// line, as the repository's style writes them.
+    /// </remarks>
+    [Test]
+    public async Task Check_9_6_RegistrationOptionsAreConfiguredThroughCallbacks()
+    {
+        var api = CurrentPublicApi();
+        var registrations = api.Where(hit => RegistrationExtension.IsMatch(hit.Text)).ToList();
+        var hits = registrations.Where(hit => OptionsInstanceParameter.IsMatch(hit.Text)).ToList();
+
+        var configured = registrations
+            .SelectMany(hit => ConfiguredOptionsType.Matches(hit.Text).Select(match => match.Groups[1].Value))
+            .ToHashSet(StringComparer.Ordinal);
+        await Assert.That(configured).IsNotEmpty()
+            .Because("Check 9.6: no registration configures an options type through a callback; the scan has lost its subject");
+        var sources = RepoTree.Files("src", "*.cs");
+        foreach (var type in configured)
+        {
+            var simpleName = type[(type.LastIndexOf('.') + 1)..];
+            var parameterless = $"{type}.{simpleName}() -> void";
+            var initOnly = new Regex($@"^{Regex.Escape(type)}\.\w+\.init -> void$", RegexOptions.CultureInvariant);
+            var declaring = api.Where(hit => hit.Text.StartsWith(type + ".", StringComparison.Ordinal))
+                .GroupBy(hit => Path.GetDirectoryName(hit.Path), StringComparer.Ordinal)
+                .ToList();
+            if (declaring.Count == 0)
+            {
+                hits.Add(registrations.First(hit => hit.Text.Contains(type + "!>", StringComparison.Ordinal)));
+            }
+
+            var anyConstructor = type + "." + simpleName + "(";
+            hits.AddRange(declaring
+                .Where(members => !members.Any(hit => hit.Text.Equals(parameterless, StringComparison.Ordinal))
+                    && members.Any(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal)))
+                .Select(members => members.First(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal))));
+
+            if (declaring.Any(members => !members.Any(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal))))
+            {
+                var ns = type[..type.LastIndexOf('.')];
+                var declaration = new Regex($@"namespace {Regex.Escape(ns)}\b[\s\S]*\b(?:class|record)\s+{Regex.Escape(simpleName)}\b", RegexOptions.CultureInvariant);
+                var hidden = new Regex($@"^\s*(?:private|internal|protected)\b[^=;(]*\b{Regex.Escape(simpleName)}\s*\(", RegexOptions.CultureInvariant);
+                hits.AddRange(RepoTree.Grep(RepoTree.WhereContent(sources, declaration), hidden));
+            }
+
+            hits.AddRange(api.Where(hit => initOnly.IsMatch(hit.Text)));
+        }
+
+        await AssertNoHits("9.6", "registrations take Action<TOptions>, and each configured options type has a parameterless constructor and settable properties", hits);
+    }
+
+    /// <summary>The non-Bifrost receivers check 9.7 allows, each with the reason it was reviewed in.</summary>
+    private static readonly Dictionary<string, string> DesignatedReceivers = new(StringComparer.Ordinal)
+    {
+        ["Microsoft.Extensions.DependencyInjection.IServiceCollection"] = "registration",
+        ["Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder"] = "health checks",
+        ["Microsoft.Extensions.DependencyInjection.IHttpClientBuilder"] = "HTTP client resilience",
+        ["Microsoft.Extensions.DependencyInjection.IMcpServerBuilder"] = "MCP server builder",
+        ["Microsoft.AspNetCore.Routing.IEndpointRouteBuilder"] = "endpoint mapping",
+        ["Microsoft.AspNetCore.Http.HttpContext"] = "ingress from a request, like SignInAsync",
+        ["Wolverine.WolverineOptions"] = "durable host registration",
+        ["Aspire.Hosting.ApplicationModel.IResourceBuilder"] = "Aspire resources",
+        ["System.IServiceProvider"] = "startup migrations and operator actions on a built host",
+        ["Microsoft.Extensions.AI.ChatClientBuilder"] = "chat client middleware",
+        ["Microsoft.Extensions.AI.IChatClient"] = "CreateDurableAIAgent, as Agent Framework's own CreateAIAgent",
+        ["Microsoft.Extensions.AI.AITool"] = "per-tool memoization wrapper",
+        ["System.Collections.Generic.IEnumerable"] = "the same wrapper over a tool list",
+    };
+
+    /// <summary>
+    /// U-9 / 9.7: public extension methods extend Bifrost types or a reviewed set of host and framework seams. A new
+    /// receiver type is a design decision: add it to <see cref="DesignatedReceivers"/> in the same change, with the reason.
+    /// </summary>
+    [Test]
+    public async Task Check_9_7_ExtensionMethodsExtendDesignatedReceivers()
+    {
+        var hits = CurrentPublicApi()
+            .Where(hit => ExtensionReceiver.IsMatch(hit.Text))
+            .Where(hit =>
+            {
+                var receiver = ExtensionReceiver.Match(hit.Text).Groups[1].Value;
+                return !receiver.StartsWith("Bifrost.", StringComparison.Ordinal) && !DesignatedReceivers.ContainsKey(receiver);
+            })
+            .ToList();
+
+        await AssertNoHits("9.7", "extension methods extend Bifrost types or a designated receiver listed in this check", hits);
+    }
+
+    /// <summary>
+    /// U-9 / 9.8: a public method that takes a <c>connectionString</c> has an overload of the same name that takes a
+    /// <c>Func&lt;IServiceProvider, NpgsqlDataSource&gt;</c>, so a host can hand Bifrost a data source it already owns
+    /// (Aspire, a managed-identity token, a shared pool). Seams are keyed by baseline directory too, so an overload in
+    /// one target framework never covers another's seam.
+    /// </summary>
+    [Test]
+    public async Task Check_9_8_ConnectionStringSeamsAcceptADataSource()
+    {
+        var api = CurrentPublicApi();
+        static string Seam(Hit hit) => Path.GetDirectoryName(hit.Path) + "|" + hit.Text[..hit.Text.IndexOf('(', StringComparison.Ordinal)];
+        var withFactory = api
+            .Where(hit => DataSourceFactoryParameter.IsMatch(hit.Text))
+            .Select(Seam)
+            .ToHashSet(StringComparer.Ordinal);
+        var hits = api
+            .Where(hit => ConnectionStringMethod.IsMatch(hit.Text))
+            .Where(hit => !withFactory.Contains(Seam(hit)))
+            .ToList();
+
+        await AssertNoHits("9.8", "add an overload that takes Func<IServiceProvider, NpgsqlDataSource> beside every connection-string seam", hits);
     }
 
     /// <summary>

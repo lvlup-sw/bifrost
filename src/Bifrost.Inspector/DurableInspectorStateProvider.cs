@@ -52,6 +52,8 @@ public sealed class DurableInspectorStateProvider : IBifrostInspectorStateProvid
         VersionedKey workflow,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(workflow);
+
         var table = this.RequireWorkflow(workflow);
         var durableRuns = await this.source.ReadWorkflowRunsAsync(workflow, MaxRunsPerWorkflow, cancellationToken);
 

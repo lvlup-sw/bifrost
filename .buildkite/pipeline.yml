@@ -81,6 +81,27 @@ steps:
       - "Directory.Packages.props"
       - "global.json"
 
+  - label: "Release dry run"
+    key: release-dry-run
+    command: scripts/ci/release-dry-run.sh
+    agents: { queue: pr-large }
+    timeout_in_minutes: 30
+    cancel_on_build_failing: true
+    if_changed:
+      - "eng/release/**"
+      - "eng/Bifrost.Release/**"
+      - "scripts/check-licenses.py"
+      - "eng/licenses/**"
+      - "scripts/ci/release-dry-run.sh"
+      - "scripts/ci/lib.sh"
+      - ".github/workflows/publish*.yml"
+      - "bifrost.slnx"
+      - "src/*/*.csproj"
+      - "Directory.Build.*"
+      - "Directory.Packages.props"
+      - "global.json"
+      - ".buildkite/pipeline.yml"
+
   - label: "Build and test samples"
     key: samples
     command: scripts/ci/samples.sh

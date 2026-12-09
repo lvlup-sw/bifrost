@@ -8,5 +8,5 @@ public interface IEventStreamProvider
     /// <summary>
     /// Queries events matching the specified criteria.
     /// </summary>
-    IAsyncEnumerable<OntologyEvent> QueryEventsAsync(EventQuery query, CancellationToken ct = default);
+    IAsyncEnumerable<OntologyEvent> QueryEventsAsync(EventQuery query, CancellationToken cancellationToken = default);
 }

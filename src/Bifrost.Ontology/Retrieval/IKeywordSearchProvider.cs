@@ -103,5 +103,5 @@ public interface IKeywordSearchProvider
     /// </exception>
     Task<IReadOnlyList<KeywordSearchResult>> SearchAsync(
         KeywordSearchRequest request,
-        CancellationToken ct = default);
+        CancellationToken cancellationToken = default);
 }

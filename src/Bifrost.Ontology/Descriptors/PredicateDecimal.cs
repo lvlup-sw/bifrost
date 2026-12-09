@@ -46,10 +46,7 @@ public readonly struct PredicateDecimal :
     /// <returns>The exact decimal value.</returns>
     public static PredicateDecimal Parse(string text)
     {
-        if (text is null)
-        {
-            throw new ArgumentNullException(nameof(text));
-        }
+        ArgumentNullException.ThrowIfNull(text);
 
         if (!TryParse(text, out var value))
         {

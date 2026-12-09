@@ -109,13 +109,13 @@ public sealed partial class BifrostClient
     /// <param name="cancellationToken">Cancels the HTTP request or stream enumeration.</param>
     /// <returns>An asynchronous sequence of deserialized items, or empty when the server responds with 404.</returns>
     public IAsyncEnumerable<TItem> StreamNdjsonAsync<TRequest, TItem>(
-        string requestUri,
+        Uri requestUri,
         TRequest body,
         JsonTypeInfo<TRequest> requestTypeInfo,
         JsonTypeInfo<TItem> itemTypeInfo,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(requestUri);
+        ArgumentNullException.ThrowIfNull(requestUri);
         ArgumentNullException.ThrowIfNull(requestTypeInfo);
         ArgumentNullException.ThrowIfNull(itemTypeInfo);
 
@@ -168,7 +168,7 @@ public sealed partial class BifrostClient
         long count = 0;
 
         await foreach (var item in this.PostNdjsonAsync(
-            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.ScopeSearch,
+            RelativeUri(JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.ScopeSearch),
             payload,
             WireJsonContext.Default.JobStatusV1,
             cancellationToken))
@@ -194,7 +194,7 @@ public sealed partial class BifrostClient
         long count = 0;
 
         await foreach (var item in this.PostNdjsonAsync(
-            JobHttpProtocol.Prefix.TrimStart('/') + path,
+            RelativeUri(JobHttpProtocol.Prefix.TrimStart('/') + path),
             payload,
             WireJsonContext.Default.JobStatusV1,
             cancellationToken))
@@ -219,7 +219,7 @@ public sealed partial class BifrostClient
         long count = 0;
 
         await foreach (var item in this.PostNdjsonAsync(
-            JobHttpProtocol.Prefix.TrimStart('/') + "/archive/search",
+            RelativeUri(JobHttpProtocol.Prefix.TrimStart('/') + "/archive/search"),
             payload,
             WireJsonContext.Default.ArchivedWorkSummaryV1,
             cancellationToken))
@@ -252,7 +252,7 @@ public sealed partial class BifrostClient
     }
 
     private async IAsyncEnumerable<TItem> PostNdjsonAsync<TItem>(
-        string requestUri,
+        Uri requestUri,
         byte[] body,
         JsonTypeInfo<TItem> itemTypeInfo,
         [EnumeratorCancellation] CancellationToken cancellationToken)

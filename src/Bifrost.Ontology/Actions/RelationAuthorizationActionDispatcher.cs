@@ -81,6 +81,6 @@ public sealed class RelationAuthorizationActionDispatcher : IActionDispatcher
     public Task<ActionResult> DispatchAsync(
         ActionContext context,
         object request,
-        CancellationToken ct = default) =>
-        dispatcher.DispatchAsync(context, request, ct);
+        CancellationToken cancellationToken = default) =>
+        dispatcher.DispatchAsync(context, request, cancellationToken);
 }

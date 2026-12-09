@@ -168,7 +168,7 @@ public sealed class OntologyP22Tests
             TouchedResources = [ActionResource.Property("P1")],
         };
 
-        var analysis = ActionCalculus.AnalyzeSequential(lattice, CancellationToken.None, a1, a2);
+        var analysis = ActionCalculus.AnalyzeSequential(lattice, [a1, a2], CancellationToken.None);
         await Assert.That(analysis.Status).IsEqualTo(ActionCompositionAnalysisStatus.Proven);
     }
 }

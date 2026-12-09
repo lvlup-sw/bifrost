@@ -192,8 +192,8 @@ public static class OntologyServerToolFactory
             string? include = null,
             string? semanticQuery = null,
             string? cursor = null,
-            CancellationToken ct = default) =>
-            ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, null, null, null, null, ct);
+            CancellationToken cancellationToken = default) =>
+            ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, null, null, null, null, cancellationToken);
 
     private static Delegate ScopedQueryHandler(OntologyGraph graph) =>
         (RequestContext<CallToolRequestParams> context,
@@ -209,16 +209,16 @@ public static class OntologyServerToolFactory
             string? targetFilter = null,
             string? thenTraverseLink = null,
             string[]? linkPath = null,
-            CancellationToken ct = default) =>
+            CancellationToken cancellationToken = default) =>
             context.Services?.GetService<ScopedQueryCursorBinding>() is not null
-                ? ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, topK, targetFilter, thenTraverseLink, linkPath, ct)
+                ? ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, topK, targetFilter, thenTraverseLink, linkPath, cancellationToken)
                 : throw new McpProtocolException("Scoped queries require an authorized scope.", McpErrorCode.InvalidParams);
 
     private static async Task<QueryResultUnion> ExecuteQueryAsync(
         OntologyGraph graph, RequestContext<CallToolRequestParams> context, string objectType, string? domain,
         string? filter, string? traverseLink, string? interfaceName, string? include,
         string? semanticQuery, string? cursor, int? topK, string? targetFilter, string? thenTraverseLink, string[]? linkPath,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (linkPath is not null && (linkPath.Length is < 2 or > KnowledgeQuery.MaxDirectPathLength
             || linkPath.Any(string.IsNullOrWhiteSpace)
@@ -243,7 +243,7 @@ public static class OntologyServerToolFactory
                     throw new McpProtocolException("LinkedObjects requires a structural source and one direct link.", McpErrorCode.InvalidParams);
                 }
 
-                return await scopedLink.IncludeLinkedAsync(objectType, domain, filter, traverseLink, ct);
+                return await scopedLink.IncludeLinkedAsync(objectType, domain, filter, traverseLink, cancellationToken);
             }
 
             if ((interfaceName is not null && firstLink is not null) ||
@@ -264,7 +264,7 @@ public static class OntologyServerToolFactory
                     throw new McpProtocolException("Scoped semantic retrieval is unavailable for this query.", McpErrorCode.InvalidParams);
                 }
 
-                return await scoped.SearchAsync(objectType, domain, semanticQuery, filter, traverseLink, interfaceName, include, topK, ct);
+                return await scoped.SearchAsync(objectType, domain, semanticQuery, filter, traverseLink, interfaceName, include, topK, cancellationToken);
             }
 
             if (interfaceName is not null || targetFilter is not null || !remainingLinks.IsEmpty)
@@ -291,7 +291,7 @@ public static class OntologyServerToolFactory
             context.Services?.GetService<IKeywordSearchProvider>());
 
         var result = await tool.QueryAsync(objectType, domain, filter, firstLink,
-            constrainedRead is null ? interfaceName : null, include, semanticQuery, cursor, ct);
+            constrainedRead is null ? interfaceName : null, include, semanticQuery, cursor, cancellationToken);
         if (result is not QueryResult structural ||
             (constrainedRead is null && (cursorBinding is null || structural.NextCursor is null)))
         {
@@ -322,7 +322,7 @@ public static class OntologyServerToolFactory
             string? domain = null,
             string? objectId = null,
             string? filter = null,
-            CancellationToken ct = default) =>
+            CancellationToken cancellationToken = default) =>
         {
             var dispatcher = context.Services?.GetService<IActionDispatcher>()
                 ?? throw new InvalidOperationException(
@@ -353,7 +353,7 @@ public static class OntologyServerToolFactory
                 domain,
                 objectId,
                 filter,
-                ct);
+                cancellationToken);
         };
 
     private static Delegate ValidateHandler(OntologyGraph graph) =>
@@ -523,7 +523,7 @@ public static class OntologyServerToolFactory
             string? domain = null,
             IReadOnlyDictionary<string, string>? edgeFilter = null,
             string? cursor = null,
-            CancellationToken ct = default) =>
+            CancellationToken cancellationToken = default) =>
         {
             if (int.TryParse(direction, out _)
                 || !Enum.TryParse<TraversalDirection>(direction, ignoreCase: true, out var parsedDirection))
@@ -554,7 +554,7 @@ public static class OntologyServerToolFactory
                 scopedTraversal = new(scoped.ReadAssociationAsync, offset, next => binding.ProtectTraversal(request, next));
             }
 
-            var result = await tool.TraverseAsync(request, scopedTraversal, ct);
+            var result = await tool.TraverseAsync(request, scopedTraversal, cancellationToken);
             return MapTraversalResult(result);
         };
 
@@ -621,7 +621,7 @@ public static class OntologyServerToolFactory
 
         public async IAsyncEnumerable<OntologyEvent> QueryEventsAsync(
             EventQuery query,
-            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             await Task.CompletedTask;
             yield break;

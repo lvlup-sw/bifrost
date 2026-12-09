@@ -199,7 +199,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
         string objectType,
         string objectId,
         ActionFacts? facts = null,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         var candidates = await GetCandidateActionsAsync(
             principal,
@@ -207,7 +207,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
             objectType,
             objectId,
             facts,
-            ct);
+            cancellationToken);
 
         return candidates
             .Where(candidate => candidate.Availability != ActionAvailability.Unavailable)
@@ -221,7 +221,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
         string objectType,
         string objectId,
         ActionFacts? facts = null,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentException.ThrowIfNullOrWhiteSpace(domain);
@@ -238,7 +238,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
         var candidates = new List<ActionCandidateEvaluation>(descriptor.Actions.Count);
         foreach (var action in descriptor.Actions)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             var context = new ActionContext(principal, domain, objectType, objectId, action.Name)
             {
                 ActionDescriptor = action,
@@ -248,7 +248,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
                 knownFacts,
                 context,
                 request: null,
-                ct);
+                cancellationToken);
             var candidate = new ActionCandidateEvaluation(
                 action,
                 GetAvailability(constraints),
@@ -1052,7 +1052,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
         ActionFacts facts,
         ActionContext context,
         object? request,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         if (preconditions.Count == 0)
         {
@@ -1065,7 +1065,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
         {
             var truthValue = await evaluation.EvaluateAsync(
                 precondition.Predicate,
-                ct);
+                cancellationToken);
             evaluations.Add(new ConstraintEvaluation(
                 precondition,
                 truthValue,

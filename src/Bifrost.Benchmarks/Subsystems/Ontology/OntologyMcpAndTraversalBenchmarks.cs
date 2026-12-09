@@ -429,7 +429,7 @@ public class OntologyMcpAndTraversalBenchmarks
         }
 
         public async IAsyncEnumerable<OntologyDelta> SubscribeAsync(
-            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             await Task.CompletedTask;
             yield break;
@@ -440,10 +440,10 @@ public class OntologyMcpAndTraversalBenchmarks
     {
         public int Dimensions => 4;
 
-        public Task<float[]> EmbedAsync(string text, CancellationToken ct = default) =>
+        public Task<float[]> EmbedAsync(string text, CancellationToken cancellationToken = default) =>
             Task.FromResult<float[]>([0.6f, 0.8f, 0.0f, 0.0f]);
 
-        public Task<IReadOnlyList<float[]>> EmbedBatchAsync(IReadOnlyList<string> texts, CancellationToken ct = default) =>
+        public Task<IReadOnlyList<float[]>> EmbedBatchAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<float[]>>(texts.Select(_ => new[] { 0.6f, 0.8f, 0.0f, 0.0f }).ToArray());
     }
 
@@ -453,7 +453,7 @@ public class OntologyMcpAndTraversalBenchmarks
             .Select(i => new KeywordSearchResult($"node-{i * 2:D4}", 10.0 - (i * 0.2), i + 1))
             .ToArray();
 
-        public Task<IReadOnlyList<KeywordSearchResult>> SearchAsync(KeywordSearchRequest request, CancellationToken ct = default) =>
+        public Task<IReadOnlyList<KeywordSearchResult>> SearchAsync(KeywordSearchRequest request, CancellationToken cancellationToken = default) =>
             Task.FromResult(CachedResults);
     }
 
@@ -463,7 +463,7 @@ public class OntologyMcpAndTraversalBenchmarks
 
         public async IAsyncEnumerable<OntologyEvent> QueryEventsAsync(
             EventQuery query,
-            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             await Task.CompletedTask;
             yield break;

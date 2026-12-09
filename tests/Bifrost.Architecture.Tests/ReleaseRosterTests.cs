@@ -1,0 +1,86 @@
+// =============================================================================
+// <copyright file="ReleaseRosterTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Bifrost.Architecture.Tests;
+
+/// <summary>
+/// Keeps the release inputs in step with the solution (#434): the product roster that the release verifier and the
+/// control check names every packable project in <c>bifrost.slnx</c> outside the Contracts profile, and nothing else, and release-path names
+/// retired by the Strategos rename do not come back.
+/// </summary>
+public class ReleaseRosterTests
+{
+    private const string Roster = "eng/release/roster.json";
+
+    private static readonly Regex SolutionProject = new(@"<Project Path=""([^""]+\.csproj)""", RegexOptions.CultureInvariant);
+    private static readonly Regex PackageId = new(@"<PackageId>\s*([^<\s]+)\s*</PackageId>", RegexOptions.CultureInvariant);
+    private static readonly Regex NotPackable = new(@"<IsPackable>\s*false\s*</IsPackable>|<IsTestProject>\s*true\s*</IsTestProject>", RegexOptions.CultureInvariant);
+
+    // Strategos-era artifact and pipeline names. The Buildkite pipelines kept their slugs, so strategos-release and
+    // strategos-pr stay; strategos-contracts is the old roster key that the schema diff still refuses on a base commit.
+    private static readonly Regex RetiredStrategosName = new(@"\bstrategos-(?!release\b|pr\b|contracts\b)[a-z0-9]", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    // The release pipeline is strategos-release. bifrost-release names only the verifier tool and its manifest files.
+    private static readonly Regex RetiredPipelineSlug = new(@"pipelines/bifrost-release\b|`bifrost-release` pipeline|slug""?\s*[:=]\s*""bifrost-release""", RegexOptions.CultureInvariant);
+
+    private static readonly string[] TextExtensions = [".cs", ".md", ".mdx", ".sh", ".mjs", ".js", ".ts", ".json", ".yml", ".yaml", ".py", ".props", ".targets", ".csproj", ".slnx", ".html", ".txt", ".tsp"];
+
+    private static readonly string[] HistoricalPaths = ["CHANGELOG.md", "docs/handoffs/", "docs/research/", "docs/designs/archive/", "docs/plans/archive/"];
+
+    /// <summary>
+    /// The roster names every project the SDK would pack: any project not marked non-packable or as a test project,
+    /// under its <c>PackageId</c> or else its project file name.
+    /// </summary>
+    [Test]
+    public async Task ProductRoster_NamesEveryPackableProjectInTheSolution()
+    {
+        var projects = SolutionProject.Matches(File.ReadAllText(RepoTree.RequireFile("bifrost.slnx")))
+            .Select(match => (Path: match.Groups[1].Value, Text: File.ReadAllText(RepoTree.Absolute(match.Groups[1].Value))))
+            .Where(project => !NotPackable.IsMatch(project.Text))
+            .Select(project => PackageId.Match(project.Text) is { Success: true } id
+                ? id.Groups[1].Value
+                : Path.GetFileNameWithoutExtension(project.Path))
+            .ToHashSet(StringComparer.Ordinal);
+
+        using var roster = JsonDocument.Parse(File.ReadAllText(RepoTree.RequireFile(Roster)));
+        var rows = roster.RootElement.GetProperty("product").EnumerateArray()
+            .Select(row => (Id: row.GetProperty("id").GetString()!, Kind: row.GetProperty("kind").GetString()!))
+            .ToList();
+        var packages = rows.Where(row => row.Kind == "nuget").Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
+        var symbols = rows.Where(row => row.Kind == "symbols").Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
+        var contracts = roster.RootElement.GetProperty("bifrost-contracts").EnumerateArray()
+            .Where(row => row.GetProperty("kind").GetString() == "nuget")
+            .Select(row => row.GetProperty("id").GetString()!)
+            .ToHashSet(StringComparer.Ordinal);
+        projects.ExceptWith(contracts);
+
+        await Assert.That(contracts).IsNotEmpty().Because("the bifrost-contracts profile publishes LevelUp.Bifrost.Contracts");
+        await Assert.That(projects).IsNotEmpty().Because("no packable product project with a PackageId was found in bifrost.slnx");
+        await Assert.That(packages.Order(StringComparer.Ordinal)).IsEquivalentTo(projects.Order(StringComparer.Ordinal))
+            .Because($"{Roster} lists the packages 'dotnet pack bifrost.slnx' produces. Missing: [{string.Join(", ", projects.Except(packages))}]; extra: [{string.Join(", ", packages.Except(projects))}]");
+        await Assert.That(symbols.Order(StringComparer.Ordinal)).IsEquivalentTo(packages.Order(StringComparer.Ordinal))
+            .Because("every product package ships a symbols package");
+    }
+
+    [Test]
+    public async Task RetiredReleaseNames_DoNotReturn()
+    {
+        var files = RepoTree.TrackedFiles
+            .Where(path => TextExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
+            .Where(path => !HistoricalPaths.Any(prefix => path.StartsWith(prefix, StringComparison.Ordinal)))
+            .Where(path => !path.StartsWith("tests/Bifrost.Architecture.Tests/", StringComparison.Ordinal))
+            .Select(RepoTree.Absolute)
+            .Where(File.Exists)
+            .ToList();
+        var hits = RepoTree.Grep(files, RetiredStrategosName).Concat(RepoTree.Grep(files, RetiredPipelineSlug)).ToList();
+
+        await Assert.That(hits).IsEmpty()
+            .Because($"use the current artifact names and the strategos-release pipeline slug. Offending lines:\n{RepoTree.Format(hits)}");
+    }
+}

@@ -22,5 +22,5 @@ public interface IActionConfirmationVerifier
     /// <param name="context">The context that will be dispatched if this returns <see langword="true"/>.</param>
     /// <param name="ct">Token used to cancel the check.</param>
     /// <returns>Whether the dispatch is confirmed.</returns>
-    ValueTask<bool> IsConfirmedAsync(ActionContext context, CancellationToken ct = default);
+    ValueTask<bool> IsConfirmedAsync(ActionContext context, CancellationToken cancellationToken = default);
 }

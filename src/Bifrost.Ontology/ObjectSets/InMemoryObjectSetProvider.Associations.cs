@@ -10,11 +10,11 @@ public sealed partial class InMemoryObjectSetProvider
     bool IScopedAssociationReadProvider.SupportsAssociationReads => _evaluator is not null;
 
     Task<IReadOnlyList<ScopedAssociationRow>> IScopedAssociationReadProvider.ReadAssociationAsync<TEdge, TTarget>(
-        ScopedAssociationRead read, int limit, int offset, CancellationToken ct)
+        ScopedAssociationRead read, int limit, int offset, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
         var path = read.Path;
         var evaluator = _evaluator ?? throw new NotSupportedException("Scoped association reads require a graph-backed provider.");
@@ -43,7 +43,7 @@ public sealed partial class InMemoryObjectSetProvider
         IEnumerable<string> reachable = [path.SourceId];
         for (var hop = 1; hop < path.Depth; hop++)
         {
-            ct.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             reachable = reachable.SelectMany(source => allowed[source]).Select(row => row.TargetId)
                 .Distinct(StringComparer.Ordinal).ToArray();
         }
@@ -96,7 +96,7 @@ public sealed partial class InMemoryObjectSetProvider
             selection = new FilterExpression(selection, filter);
         }
 
-        return evaluator.Evaluate<T>(selection, _ => unique)
+        return evaluator.EvaluateList<T>(selection, _ => unique)
             .ToDictionary(row => _idProjector.ProjectId(descriptor, row), StringComparer.Ordinal);
     }
 

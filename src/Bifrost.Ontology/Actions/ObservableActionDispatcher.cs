@@ -36,18 +36,18 @@ public sealed class ObservableActionDispatcher : IActionDispatcher
     }
 
     public async Task<ActionResult> DispatchAsync(
-        ActionContext context, object request, CancellationToken ct = default)
+        ActionContext context, object request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
 
-        var result = await _inner.DispatchAsync(context, request, ct);
-        await NotifyObserversIsolatedAsync(context, result, ct);
+        var result = await _inner.DispatchAsync(context, request, cancellationToken);
+        await NotifyObserversIsolatedAsync(context, result, cancellationToken);
         return result;
     }
 
     private async Task NotifyObserversIsolatedAsync(
-        ActionContext context, ActionResult result, CancellationToken ct)
+        ActionContext context, ActionResult result, CancellationToken cancellationToken)
     {
         if (_observers.Count == 0)
         {
@@ -58,7 +58,7 @@ public sealed class ObservableActionDispatcher : IActionDispatcher
         {
             try
             {
-                await observer.OnDispatchedAsync(context, result, ct);
+                await observer.OnDispatchedAsync(context, result, cancellationToken);
             }
             catch (Exception ex)
             {

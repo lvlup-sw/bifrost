@@ -14,7 +14,7 @@ public interface IIngestionPipeline<T>
     /// <param name="texts">The input texts to process.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>An <see cref="IngestionResult"/> describing what was processed.</returns>
-    Task<IngestionResult> ExecuteAsync(IEnumerable<string> texts, CancellationToken ct = default);
+    Task<IngestionResult> ExecuteAsync(IEnumerable<string> texts, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Executes the ingestion pipeline over the provided async text stream.
@@ -22,5 +22,5 @@ public interface IIngestionPipeline<T>
     /// <param name="texts">The async enumerable of input texts to process.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>An <see cref="IngestionResult"/> describing what was processed.</returns>
-    Task<IngestionResult> ExecuteAsync(IAsyncEnumerable<string> texts, CancellationToken ct = default);
+    Task<IngestionResult> ExecuteAsync(IAsyncEnumerable<string> texts, CancellationToken cancellationToken = default);
 }

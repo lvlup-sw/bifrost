@@ -245,17 +245,17 @@ public sealed class ObjectSet<T> where T : class
     /// <summary>
     /// Materializes the object set query and returns the result.
     /// </summary>
-    public Task<ObjectSetResult<T>> ExecuteAsync(CancellationToken ct = default)
+    public Task<ObjectSetResult<T>> ExecuteAsync(CancellationToken cancellationToken = default)
     {
-        return _provider.ExecuteAsync<T>(Expression, ct);
+        return _provider.ExecuteAsync<T>(Expression, cancellationToken);
     }
 
     /// <summary>
     /// Streams the results of the object set query as an async enumerable.
     /// </summary>
-    public IAsyncEnumerable<T> StreamAsync(CancellationToken ct = default)
+    public IAsyncEnumerable<T> StreamAsync(CancellationToken cancellationToken = default)
     {
-        return _provider.StreamAsync<T>(Expression, ct);
+        return _provider.StreamAsync<T>(Expression, cancellationToken);
     }
 
     /// <summary>
@@ -273,8 +273,8 @@ public sealed class ObjectSet<T> where T : class
         ActionPrincipal principal,
         string actionName,
         object request,
-        CancellationToken ct = default) =>
-        ApplyCoreAsync(principal, actionName, request, options: null, ct);
+        CancellationToken cancellationToken = default) =>
+        ApplyCoreAsync(principal, actionName, request, options: null, cancellationToken);
 
     /// <summary>
     /// Applies an action with explicit dispatch options to every materialized
@@ -292,10 +292,10 @@ public sealed class ObjectSet<T> where T : class
         string actionName,
         object request,
         ActionDispatchOptions options,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return ApplyCoreAsync(principal, actionName, request, options, ct);
+        return ApplyCoreAsync(principal, actionName, request, options, cancellationToken);
     }
 
     private async Task<IReadOnlyList<ActionResult>> ApplyCoreAsync(
@@ -303,13 +303,13 @@ public sealed class ObjectSet<T> where T : class
         string actionName,
         object request,
         ActionDispatchOptions? options,
-        CancellationToken ct)
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(principal);
 
         var dispatcher = _actionDispatcher
             ?? throw new InvalidOperationException("This object set has no action dispatcher.");
-        var result = await _provider.ExecuteAsync<T>(Expression, ct);
+        var result = await _provider.ExecuteAsync<T>(Expression, cancellationToken);
         var results = new List<ActionResult>(result.Items.Count);
 
         foreach (var item in result.Items)
@@ -322,7 +322,7 @@ public sealed class ObjectSet<T> where T : class
                 objectId,
                 actionName,
                 options);
-            var actionResult = await dispatcher.DispatchAsync(context, request, ct);
+            var actionResult = await dispatcher.DispatchAsync(context, request, cancellationToken);
             results.Add(actionResult);
         }
 

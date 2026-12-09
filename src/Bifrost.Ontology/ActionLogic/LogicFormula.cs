@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 
+// Also compiled into the netstandard2.0 generators, where ArgumentNullException.ThrowIfNull does not exist.
+#pragma warning disable CA1510
+
 namespace Bifrost.Ontology.ActionLogic;
 
 internal enum LogicFormulaKind

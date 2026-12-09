@@ -78,12 +78,12 @@ public sealed class ConstraintReportingActionDispatcher : IActionDispatcher
     }
 
     public async Task<ActionResult> DispatchAsync(
-        ActionContext context, object request, CancellationToken ct = default)
+        ActionContext context, object request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
 
-        var result = await _inner.DispatchAsync(context, request, ct);
+        var result = await _inner.DispatchAsync(context, request, cancellationToken);
         if (result.Violations is not null || _authoritativeReportingHandled)
         {
             return result;

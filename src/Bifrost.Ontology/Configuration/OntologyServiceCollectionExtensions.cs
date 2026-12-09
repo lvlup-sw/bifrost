@@ -37,12 +37,13 @@ public static class OntologyServiceCollectionExtensions
         this IServiceCollection services,
         Action<OntologyOptions> configure)
     {
+        ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configure);
 
         var options = new OntologyOptions();
         configure(options);
 
-        var graphBuilder = new OntologyGraphBuilder();
+        var graphBuilder = new OntologyGraphBuilder().WithOptions(options);
 
         foreach (var domain in options.Domains)
         {

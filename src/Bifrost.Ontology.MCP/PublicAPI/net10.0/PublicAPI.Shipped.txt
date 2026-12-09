@@ -1,23 +1,20 @@
 #nullable enable
-override Bifrost.Ontology.MCP.Internal.ActionComparisonOperatorV1JsonConverter.Read(ref System.Text.Json.Utf8JsonReader reader, System.Type! typeToConvert, System.Text.Json.JsonSerializerOptions! options) -> Bifrost.Ontology.MCP.ActionComparisonOperatorV1
-override Bifrost.Ontology.MCP.Internal.ActionComparisonOperatorV1JsonConverter.Write(System.Text.Json.Utf8JsonWriter! writer, Bifrost.Ontology.MCP.ActionComparisonOperatorV1 value, System.Text.Json.JsonSerializerOptions! options) -> void
-override Bifrost.Ontology.MCP.Internal.ActionPredicateScalarKindV1JsonConverter.Read(ref System.Text.Json.Utf8JsonReader reader, System.Type! typeToConvert, System.Text.Json.JsonSerializerOptions! options) -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
-override Bifrost.Ontology.MCP.Internal.ActionPredicateScalarKindV1JsonConverter.Write(System.Text.Json.Utf8JsonWriter! writer, Bifrost.Ontology.MCP.ActionPredicateScalarKindV1 value, System.Text.Json.JsonSerializerOptions! options) -> void
-override Bifrost.Ontology.MCP.Internal.ActionRequirementStrengthV1JsonConverter.Read(ref System.Text.Json.Utf8JsonReader reader, System.Type! typeToConvert, System.Text.Json.JsonSerializerOptions! options) -> Bifrost.Ontology.MCP.ActionRequirementStrengthV1
-override Bifrost.Ontology.MCP.Internal.ActionRequirementStrengthV1JsonConverter.Write(System.Text.Json.Utf8JsonWriter! writer, Bifrost.Ontology.MCP.ActionRequirementStrengthV1 value, System.Text.Json.JsonSerializerOptions! options) -> void
-Bifrost.Ontology.MCP.Internal.ActionComparisonOperatorV1JsonConverter
-Bifrost.Ontology.MCP.Internal.ActionComparisonOperatorV1JsonConverter.ActionComparisonOperatorV1JsonConverter() -> void
-Bifrost.Ontology.MCP.Internal.ActionPredicateScalarKindV1JsonConverter
-Bifrost.Ontology.MCP.Internal.ActionPredicateScalarKindV1JsonConverter.ActionPredicateScalarKindV1JsonConverter() -> void
-Bifrost.Ontology.MCP.Internal.ActionRequirementStrengthV1JsonConverter
-Bifrost.Ontology.MCP.Internal.ActionRequirementStrengthV1JsonConverter.ActionRequirementStrengthV1JsonConverter() -> void
 Bifrost.Ontology.MCP.ActionAllPredicateV1
+Bifrost.Ontology.MCP.ActionAllPredicateV1.ActionAllPredicateV1(System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionPredicateV1!> Predicates) -> void
 Bifrost.Ontology.MCP.ActionAllPredicateV1.Predicates.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionPredicateV1!>
 Bifrost.Ontology.MCP.ActionAllPredicateV1.Predicates.init -> void
 Bifrost.Ontology.MCP.ActionAnyPredicateV1
+Bifrost.Ontology.MCP.ActionAnyPredicateV1.ActionAnyPredicateV1(System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionPredicateV1!> Predicates) -> void
 Bifrost.Ontology.MCP.ActionAnyPredicateV1.Predicates.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionPredicateV1!>
 Bifrost.Ontology.MCP.ActionAnyPredicateV1.Predicates.init -> void
+Bifrost.Ontology.MCP.ActionAuthorizationRequirement
+Bifrost.Ontology.MCP.ActionAuthorizationRequirement.ActionAuthorizationRequirement(string! RelationName, System.Collections.Generic.IReadOnlyList<string!>! LinkPath) -> void
+Bifrost.Ontology.MCP.ActionAuthorizationRequirement.LinkPath.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Ontology.MCP.ActionAuthorizationRequirement.LinkPath.init -> void
+Bifrost.Ontology.MCP.ActionAuthorizationRequirement.RelationName.get -> string!
+Bifrost.Ontology.MCP.ActionAuthorizationRequirement.RelationName.init -> void
 Bifrost.Ontology.MCP.ActionBooleanLiteralV1
+Bifrost.Ontology.MCP.ActionBooleanLiteralV1.ActionBooleanLiteralV1(bool Value) -> void
 Bifrost.Ontology.MCP.ActionBooleanLiteralV1.Value.get -> bool
 Bifrost.Ontology.MCP.ActionBooleanLiteralV1.Value.init -> void
 Bifrost.Ontology.MCP.ActionComparisonOperatorV1
@@ -27,137 +24,6 @@ Bifrost.Ontology.MCP.ActionComparisonOperatorV1.GreaterThanOrEqual = 5 -> Bifros
 Bifrost.Ontology.MCP.ActionComparisonOperatorV1.LessThan = 2 -> Bifrost.Ontology.MCP.ActionComparisonOperatorV1
 Bifrost.Ontology.MCP.ActionComparisonOperatorV1.LessThanOrEqual = 3 -> Bifrost.Ontology.MCP.ActionComparisonOperatorV1
 Bifrost.Ontology.MCP.ActionComparisonOperatorV1.NotEqual = 1 -> Bifrost.Ontology.MCP.ActionComparisonOperatorV1
-Bifrost.Ontology.MCP.ActionCustomPredicateV1
-Bifrost.Ontology.MCP.ActionCustomPredicateV1.Arguments.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionLiteralV1!>
-Bifrost.Ontology.MCP.ActionCustomPredicateV1.Arguments.init -> void
-Bifrost.Ontology.MCP.ActionCustomPredicateV1.EvaluatorKey.get -> string!
-Bifrost.Ontology.MCP.ActionCustomPredicateV1.EvaluatorKey.init -> void
-Bifrost.Ontology.MCP.ActionCustomPredicateV1.ReadSet.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionResourceV1!>
-Bifrost.Ontology.MCP.ActionCustomPredicateV1.ReadSet.init -> void
-Bifrost.Ontology.MCP.ActionDecimalLiteralV1
-Bifrost.Ontology.MCP.ActionDecimalLiteralV1.Value.get -> string!
-Bifrost.Ontology.MCP.ActionDecimalLiteralV1.Value.init -> void
-Bifrost.Ontology.MCP.ActionEnumLiteralV1
-Bifrost.Ontology.MCP.ActionEnumLiteralV1.MemberName.get -> string!
-Bifrost.Ontology.MCP.ActionEnumLiteralV1.MemberName.init -> void
-Bifrost.Ontology.MCP.ActionEnumLiteralV1.TypeName.get -> string!
-Bifrost.Ontology.MCP.ActionEnumLiteralV1.TypeName.init -> void
-Bifrost.Ontology.MCP.ActionEventResourceV1
-Bifrost.Ontology.MCP.ActionEventResourceV1.Name.get -> string!
-Bifrost.Ontology.MCP.ActionEventResourceV1.Name.init -> void
-Bifrost.Ontology.MCP.ActionExternalResourceV1
-Bifrost.Ontology.MCP.ActionExternalResourceV1.Name.get -> string!
-Bifrost.Ontology.MCP.ActionExternalResourceV1.Name.init -> void
-Bifrost.Ontology.MCP.ActionFalsePredicateV1
-Bifrost.Ontology.MCP.ActionGuaranteeV1
-Bifrost.Ontology.MCP.ActionGuaranteeV1.Description.get -> string?
-Bifrost.Ontology.MCP.ActionGuaranteeV1.Description.init -> void
-Bifrost.Ontology.MCP.ActionGuaranteeV1.Expression.get -> string!
-Bifrost.Ontology.MCP.ActionGuaranteeV1.Expression.init -> void
-Bifrost.Ontology.MCP.ActionGuaranteeV1.Predicate.get -> Bifrost.Ontology.MCP.ActionPredicateV1!
-Bifrost.Ontology.MCP.ActionGuaranteeV1.Predicate.init -> void
-Bifrost.Ontology.MCP.ActionIntegerLiteralV1
-Bifrost.Ontology.MCP.ActionIntegerLiteralV1.Value.get -> string!
-Bifrost.Ontology.MCP.ActionIntegerLiteralV1.Value.init -> void
-Bifrost.Ontology.MCP.ActionLinkExistsPredicateV1
-Bifrost.Ontology.MCP.ActionLinkExistsPredicateV1.LinkName.get -> string!
-Bifrost.Ontology.MCP.ActionLinkExistsPredicateV1.LinkName.init -> void
-Bifrost.Ontology.MCP.ActionLinkResourceV1
-Bifrost.Ontology.MCP.ActionLinkResourceV1.Name.get -> string!
-Bifrost.Ontology.MCP.ActionLinkResourceV1.Name.init -> void
-Bifrost.Ontology.MCP.ActionLiteralV1
-Bifrost.Ontology.MCP.ActionNotPredicateV1
-Bifrost.Ontology.MCP.ActionNotPredicateV1.Predicate.get -> Bifrost.Ontology.MCP.ActionPredicateV1!
-Bifrost.Ontology.MCP.ActionNotPredicateV1.Predicate.init -> void
-Bifrost.Ontology.MCP.ActionNullLiteralV1
-Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
-Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.Boolean = 0 -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
-Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.Decimal = 2 -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
-Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.Enum = 4 -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
-Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.Integer = 1 -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
-Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.String = 3 -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
-Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.Symbol = 5 -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
-Bifrost.Ontology.MCP.ActionPredicateV1
-Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1
-Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.Operator.get -> Bifrost.Ontology.MCP.ActionComparisonOperatorV1
-Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.Operator.init -> void
-Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.Property.get -> Bifrost.Ontology.MCP.ActionPropertyReferenceV1!
-Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.Property.init -> void
-Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.Value.get -> Bifrost.Ontology.MCP.ActionLiteralV1!
-Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.Value.init -> void
-Bifrost.Ontology.MCP.ActionPropertyReferenceV1
-Bifrost.Ontology.MCP.ActionPropertyReferenceV1.EnumTypeName.get -> string?
-Bifrost.Ontology.MCP.ActionPropertyReferenceV1.EnumTypeName.init -> void
-Bifrost.Ontology.MCP.ActionPropertyReferenceV1.IsNullable.get -> bool
-Bifrost.Ontology.MCP.ActionPropertyReferenceV1.IsNullable.init -> void
-Bifrost.Ontology.MCP.ActionPropertyReferenceV1.Name.get -> string!
-Bifrost.Ontology.MCP.ActionPropertyReferenceV1.Name.init -> void
-Bifrost.Ontology.MCP.ActionPropertyReferenceV1.ScalarKind.get -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
-Bifrost.Ontology.MCP.ActionPropertyReferenceV1.ScalarKind.init -> void
-Bifrost.Ontology.MCP.ActionPropertyResourceV1.ActionPropertyResourceV1(string! Name) -> void
-Bifrost.Ontology.MCP.ActionPropertyResourceV1.Name.get -> string!
-Bifrost.Ontology.MCP.ActionPropertyResourceV1.Name.init -> void
-Bifrost.Ontology.MCP.ActionRelationHoldsPredicateV1
-Bifrost.Ontology.MCP.ActionRelationHoldsPredicateV1.LinkPath.get -> System.Collections.Immutable.ImmutableArray<string!>
-Bifrost.Ontology.MCP.ActionRelationHoldsPredicateV1.LinkPath.init -> void
-Bifrost.Ontology.MCP.ActionRelationHoldsPredicateV1.RelationName.get -> string!
-Bifrost.Ontology.MCP.ActionRelationHoldsPredicateV1.RelationName.init -> void
-Bifrost.Ontology.MCP.ActionRequirementStrengthV1
-Bifrost.Ontology.MCP.ActionRequirementStrengthV1.Hard = 0 -> Bifrost.Ontology.MCP.ActionRequirementStrengthV1
-Bifrost.Ontology.MCP.ActionRequirementStrengthV1.Soft = 1 -> Bifrost.Ontology.MCP.ActionRequirementStrengthV1
-Bifrost.Ontology.MCP.ActionRequirementV1
-Bifrost.Ontology.MCP.ActionRequirementV1.Description.get -> string?
-Bifrost.Ontology.MCP.ActionRequirementV1.Description.init -> void
-Bifrost.Ontology.MCP.ActionRequirementV1.Expression.get -> string!
-Bifrost.Ontology.MCP.ActionRequirementV1.Expression.init -> void
-Bifrost.Ontology.MCP.ActionRequirementV1.Predicate.get -> Bifrost.Ontology.MCP.ActionPredicateV1!
-Bifrost.Ontology.MCP.ActionRequirementV1.Predicate.init -> void
-Bifrost.Ontology.MCP.ActionRequirementV1.Strength.get -> Bifrost.Ontology.MCP.ActionRequirementStrengthV1
-Bifrost.Ontology.MCP.ActionRequirementV1.Strength.init -> void
-Bifrost.Ontology.MCP.ActionResourceV1
-Bifrost.Ontology.MCP.ActionSemanticSummary.Ensures.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionGuaranteeV1!>
-Bifrost.Ontology.MCP.ActionSemanticSummary.Ensures.init -> void
-Bifrost.Ontology.MCP.ActionSemanticSummary.Requires.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionRequirementV1!>
-Bifrost.Ontology.MCP.ActionSemanticSummary.Requires.init -> void
-Bifrost.Ontology.MCP.ActionStringLiteralV1
-Bifrost.Ontology.MCP.ActionStringLiteralV1.Value.get -> string!
-Bifrost.Ontology.MCP.ActionStringLiteralV1.Value.init -> void
-Bifrost.Ontology.MCP.ActionSymbolLiteralV1
-Bifrost.Ontology.MCP.ActionSymbolLiteralV1.Value.get -> string!
-Bifrost.Ontology.MCP.ActionSymbolLiteralV1.Value.init -> void
-Bifrost.Ontology.MCP.ActionTruePredicateV1
-Bifrost.Ontology.MCP.ActionAllPredicateV1.ActionAllPredicateV1(System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionPredicateV1!> Predicates) -> void
-Bifrost.Ontology.MCP.ActionAnyPredicateV1.ActionAnyPredicateV1(System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionPredicateV1!> Predicates) -> void
-Bifrost.Ontology.MCP.ActionBooleanLiteralV1.ActionBooleanLiteralV1(bool Value) -> void
-Bifrost.Ontology.MCP.ActionCustomPredicateV1.ActionCustomPredicateV1(string! EvaluatorKey, System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionLiteralV1!> Arguments, System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionResourceV1!> ReadSet) -> void
-Bifrost.Ontology.MCP.ActionDecimalLiteralV1.ActionDecimalLiteralV1(string! Value) -> void
-Bifrost.Ontology.MCP.ActionEnumLiteralV1.ActionEnumLiteralV1(string! TypeName, string! MemberName) -> void
-Bifrost.Ontology.MCP.ActionEventResourceV1.ActionEventResourceV1(string! Name) -> void
-Bifrost.Ontology.MCP.ActionExternalResourceV1.ActionExternalResourceV1(string! Name) -> void
-Bifrost.Ontology.MCP.ActionGuaranteeV1.ActionGuaranteeV1(Bifrost.Ontology.MCP.ActionPredicateV1! Predicate, string! Expression, string? Description) -> void
-Bifrost.Ontology.MCP.ActionIntegerLiteralV1.ActionIntegerLiteralV1(string! Value) -> void
-Bifrost.Ontology.MCP.ActionLinkExistsPredicateV1.ActionLinkExistsPredicateV1(string! LinkName) -> void
-Bifrost.Ontology.MCP.ActionLinkResourceV1.ActionLinkResourceV1(string! Name) -> void
-Bifrost.Ontology.MCP.ActionNotPredicateV1.ActionNotPredicateV1(Bifrost.Ontology.MCP.ActionPredicateV1! Predicate) -> void
-Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.ActionPropertyComparisonPredicateV1(Bifrost.Ontology.MCP.ActionPropertyReferenceV1! Property, Bifrost.Ontology.MCP.ActionComparisonOperatorV1 Operator, Bifrost.Ontology.MCP.ActionLiteralV1! Value) -> void
-Bifrost.Ontology.MCP.ActionPropertyReferenceV1.ActionPropertyReferenceV1(string! Name, Bifrost.Ontology.MCP.ActionPredicateScalarKindV1 ScalarKind, bool IsNullable, string? EnumTypeName = null) -> void
-Bifrost.Ontology.MCP.ActionPropertyResourceV1
-Bifrost.Ontology.MCP.ActionRelationHoldsPredicateV1.ActionRelationHoldsPredicateV1(string! RelationName, System.Collections.Immutable.ImmutableArray<string!> LinkPath) -> void
-Bifrost.Ontology.MCP.ActionRequirementV1.ActionRequirementV1(Bifrost.Ontology.MCP.ActionPredicateV1! Predicate, string! Expression, Bifrost.Ontology.MCP.ActionRequirementStrengthV1 Strength, string? Description) -> void
-Bifrost.Ontology.MCP.ActionStringLiteralV1.ActionStringLiteralV1(string! Value) -> void
-Bifrost.Ontology.MCP.ActionSymbolLiteralV1.ActionSymbolLiteralV1(string! Value) -> void
-const Bifrost.Ontology.MCP.OntologyAbstainedRecord.EventType = "ontology.abstained" -> string!
-const Bifrost.Ontology.MCP.OntologyTraversalLimits.MaxDepth = 3 -> int
-const Bifrost.Ontology.MCP.OntologyTraverseTool.RowBudget = 100 -> int
-static Bifrost.Ontology.MCP.NoOpOntologyAuditSink.Instance.get -> Bifrost.Ontology.MCP.NoOpOntologyAuditSink!
-static Bifrost.Ontology.MCP.OntologyAnswerComposer.AdvertisedOutputSchema() -> System.Text.Json.JsonElement
-static Bifrost.Ontology.MCP.ResponseMeta.ForGraph(Bifrost.Ontology.OntologyGraph! graph) -> Bifrost.Ontology.MCP.ResponseMeta!
-Bifrost.Ontology.MCP.ActionAuthorizationRequirement
-Bifrost.Ontology.MCP.ActionAuthorizationRequirement.ActionAuthorizationRequirement(string! RelationName, System.Collections.Generic.IReadOnlyList<string!>! LinkPath) -> void
-Bifrost.Ontology.MCP.ActionAuthorizationRequirement.LinkPath.get -> System.Collections.Generic.IReadOnlyList<string!>!
-Bifrost.Ontology.MCP.ActionAuthorizationRequirement.LinkPath.init -> void
-Bifrost.Ontology.MCP.ActionAuthorizationRequirement.RelationName.get -> string!
-Bifrost.Ontology.MCP.ActionAuthorizationRequirement.RelationName.init -> void
 Bifrost.Ontology.MCP.ActionConstraintSummary
 Bifrost.Ontology.MCP.ActionConstraintSummary.ActionConstraintSummary(string! ObjectTypeName, string! ActionName, int HardConstraintCount, int SoftConstraintCount, System.Collections.Generic.IReadOnlyList<string!>! ConstraintDescriptions) -> void
 Bifrost.Ontology.MCP.ActionConstraintSummary.ActionName.get -> string!
@@ -170,6 +36,109 @@ Bifrost.Ontology.MCP.ActionConstraintSummary.ObjectTypeName.get -> string!
 Bifrost.Ontology.MCP.ActionConstraintSummary.ObjectTypeName.init -> void
 Bifrost.Ontology.MCP.ActionConstraintSummary.SoftConstraintCount.get -> int
 Bifrost.Ontology.MCP.ActionConstraintSummary.SoftConstraintCount.init -> void
+Bifrost.Ontology.MCP.ActionCustomPredicateV1
+Bifrost.Ontology.MCP.ActionCustomPredicateV1.ActionCustomPredicateV1(string! EvaluatorKey, System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionLiteralV1!> Arguments, System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionResourceV1!> ReadSet) -> void
+Bifrost.Ontology.MCP.ActionCustomPredicateV1.Arguments.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionLiteralV1!>
+Bifrost.Ontology.MCP.ActionCustomPredicateV1.Arguments.init -> void
+Bifrost.Ontology.MCP.ActionCustomPredicateV1.EvaluatorKey.get -> string!
+Bifrost.Ontology.MCP.ActionCustomPredicateV1.EvaluatorKey.init -> void
+Bifrost.Ontology.MCP.ActionCustomPredicateV1.ReadSet.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionResourceV1!>
+Bifrost.Ontology.MCP.ActionCustomPredicateV1.ReadSet.init -> void
+Bifrost.Ontology.MCP.ActionDecimalLiteralV1
+Bifrost.Ontology.MCP.ActionDecimalLiteralV1.ActionDecimalLiteralV1(string! Value) -> void
+Bifrost.Ontology.MCP.ActionDecimalLiteralV1.Value.get -> string!
+Bifrost.Ontology.MCP.ActionDecimalLiteralV1.Value.init -> void
+Bifrost.Ontology.MCP.ActionEnumLiteralV1
+Bifrost.Ontology.MCP.ActionEnumLiteralV1.ActionEnumLiteralV1(string! TypeName, string! MemberName) -> void
+Bifrost.Ontology.MCP.ActionEnumLiteralV1.MemberName.get -> string!
+Bifrost.Ontology.MCP.ActionEnumLiteralV1.MemberName.init -> void
+Bifrost.Ontology.MCP.ActionEnumLiteralV1.TypeName.get -> string!
+Bifrost.Ontology.MCP.ActionEnumLiteralV1.TypeName.init -> void
+Bifrost.Ontology.MCP.ActionEventResourceV1
+Bifrost.Ontology.MCP.ActionEventResourceV1.ActionEventResourceV1(string! Name) -> void
+Bifrost.Ontology.MCP.ActionEventResourceV1.Name.get -> string!
+Bifrost.Ontology.MCP.ActionEventResourceV1.Name.init -> void
+Bifrost.Ontology.MCP.ActionExternalResourceV1
+Bifrost.Ontology.MCP.ActionExternalResourceV1.ActionExternalResourceV1(string! Name) -> void
+Bifrost.Ontology.MCP.ActionExternalResourceV1.Name.get -> string!
+Bifrost.Ontology.MCP.ActionExternalResourceV1.Name.init -> void
+Bifrost.Ontology.MCP.ActionFalsePredicateV1
+Bifrost.Ontology.MCP.ActionGuaranteeV1
+Bifrost.Ontology.MCP.ActionGuaranteeV1.ActionGuaranteeV1(Bifrost.Ontology.MCP.ActionPredicateV1! Predicate, string! Expression, string? Description) -> void
+Bifrost.Ontology.MCP.ActionGuaranteeV1.Description.get -> string?
+Bifrost.Ontology.MCP.ActionGuaranteeV1.Description.init -> void
+Bifrost.Ontology.MCP.ActionGuaranteeV1.Expression.get -> string!
+Bifrost.Ontology.MCP.ActionGuaranteeV1.Expression.init -> void
+Bifrost.Ontology.MCP.ActionGuaranteeV1.Predicate.get -> Bifrost.Ontology.MCP.ActionPredicateV1!
+Bifrost.Ontology.MCP.ActionGuaranteeV1.Predicate.init -> void
+Bifrost.Ontology.MCP.ActionIntegerLiteralV1
+Bifrost.Ontology.MCP.ActionIntegerLiteralV1.ActionIntegerLiteralV1(string! Value) -> void
+Bifrost.Ontology.MCP.ActionIntegerLiteralV1.Value.get -> string!
+Bifrost.Ontology.MCP.ActionIntegerLiteralV1.Value.init -> void
+Bifrost.Ontology.MCP.ActionLinkExistsPredicateV1
+Bifrost.Ontology.MCP.ActionLinkExistsPredicateV1.ActionLinkExistsPredicateV1(string! LinkName) -> void
+Bifrost.Ontology.MCP.ActionLinkExistsPredicateV1.LinkName.get -> string!
+Bifrost.Ontology.MCP.ActionLinkExistsPredicateV1.LinkName.init -> void
+Bifrost.Ontology.MCP.ActionLinkResourceV1
+Bifrost.Ontology.MCP.ActionLinkResourceV1.ActionLinkResourceV1(string! Name) -> void
+Bifrost.Ontology.MCP.ActionLinkResourceV1.Name.get -> string!
+Bifrost.Ontology.MCP.ActionLinkResourceV1.Name.init -> void
+Bifrost.Ontology.MCP.ActionLiteralV1
+Bifrost.Ontology.MCP.ActionNotPredicateV1
+Bifrost.Ontology.MCP.ActionNotPredicateV1.ActionNotPredicateV1(Bifrost.Ontology.MCP.ActionPredicateV1! Predicate) -> void
+Bifrost.Ontology.MCP.ActionNotPredicateV1.Predicate.get -> Bifrost.Ontology.MCP.ActionPredicateV1!
+Bifrost.Ontology.MCP.ActionNotPredicateV1.Predicate.init -> void
+Bifrost.Ontology.MCP.ActionNullLiteralV1
+Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
+Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.Boolean = 0 -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
+Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.Decimal = 2 -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
+Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.Enum = 4 -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
+Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.Integer = 1 -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
+Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.String = 3 -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
+Bifrost.Ontology.MCP.ActionPredicateScalarKindV1.Symbol = 5 -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
+Bifrost.Ontology.MCP.ActionPredicateV1
+Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1
+Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.ActionPropertyComparisonPredicateV1(Bifrost.Ontology.MCP.ActionPropertyReferenceV1! Property, Bifrost.Ontology.MCP.ActionComparisonOperatorV1 Operator, Bifrost.Ontology.MCP.ActionLiteralV1! Value) -> void
+Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.Operator.get -> Bifrost.Ontology.MCP.ActionComparisonOperatorV1
+Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.Operator.init -> void
+Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.Property.get -> Bifrost.Ontology.MCP.ActionPropertyReferenceV1!
+Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.Property.init -> void
+Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.Value.get -> Bifrost.Ontology.MCP.ActionLiteralV1!
+Bifrost.Ontology.MCP.ActionPropertyComparisonPredicateV1.Value.init -> void
+Bifrost.Ontology.MCP.ActionPropertyReferenceV1
+Bifrost.Ontology.MCP.ActionPropertyReferenceV1.ActionPropertyReferenceV1(string! Name, Bifrost.Ontology.MCP.ActionPredicateScalarKindV1 ScalarKind, bool IsNullable, string? EnumTypeName = null) -> void
+Bifrost.Ontology.MCP.ActionPropertyReferenceV1.EnumTypeName.get -> string?
+Bifrost.Ontology.MCP.ActionPropertyReferenceV1.EnumTypeName.init -> void
+Bifrost.Ontology.MCP.ActionPropertyReferenceV1.IsNullable.get -> bool
+Bifrost.Ontology.MCP.ActionPropertyReferenceV1.IsNullable.init -> void
+Bifrost.Ontology.MCP.ActionPropertyReferenceV1.Name.get -> string!
+Bifrost.Ontology.MCP.ActionPropertyReferenceV1.Name.init -> void
+Bifrost.Ontology.MCP.ActionPropertyReferenceV1.ScalarKind.get -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
+Bifrost.Ontology.MCP.ActionPropertyReferenceV1.ScalarKind.init -> void
+Bifrost.Ontology.MCP.ActionPropertyResourceV1
+Bifrost.Ontology.MCP.ActionPropertyResourceV1.ActionPropertyResourceV1(string! Name) -> void
+Bifrost.Ontology.MCP.ActionPropertyResourceV1.Name.get -> string!
+Bifrost.Ontology.MCP.ActionPropertyResourceV1.Name.init -> void
+Bifrost.Ontology.MCP.ActionRelationHoldsPredicateV1
+Bifrost.Ontology.MCP.ActionRelationHoldsPredicateV1.ActionRelationHoldsPredicateV1(string! RelationName, System.Collections.Immutable.ImmutableArray<string!> LinkPath) -> void
+Bifrost.Ontology.MCP.ActionRelationHoldsPredicateV1.LinkPath.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Ontology.MCP.ActionRelationHoldsPredicateV1.LinkPath.init -> void
+Bifrost.Ontology.MCP.ActionRelationHoldsPredicateV1.RelationName.get -> string!
+Bifrost.Ontology.MCP.ActionRelationHoldsPredicateV1.RelationName.init -> void
+Bifrost.Ontology.MCP.ActionRequirementStrengthV1
+Bifrost.Ontology.MCP.ActionRequirementStrengthV1.Hard = 0 -> Bifrost.Ontology.MCP.ActionRequirementStrengthV1
+Bifrost.Ontology.MCP.ActionRequirementStrengthV1.Soft = 1 -> Bifrost.Ontology.MCP.ActionRequirementStrengthV1
+Bifrost.Ontology.MCP.ActionRequirementV1
+Bifrost.Ontology.MCP.ActionRequirementV1.ActionRequirementV1(Bifrost.Ontology.MCP.ActionPredicateV1! Predicate, string! Expression, Bifrost.Ontology.MCP.ActionRequirementStrengthV1 Strength, string? Description) -> void
+Bifrost.Ontology.MCP.ActionRequirementV1.Description.get -> string?
+Bifrost.Ontology.MCP.ActionRequirementV1.Description.init -> void
+Bifrost.Ontology.MCP.ActionRequirementV1.Expression.get -> string!
+Bifrost.Ontology.MCP.ActionRequirementV1.Expression.init -> void
+Bifrost.Ontology.MCP.ActionRequirementV1.Predicate.get -> Bifrost.Ontology.MCP.ActionPredicateV1!
+Bifrost.Ontology.MCP.ActionRequirementV1.Predicate.init -> void
+Bifrost.Ontology.MCP.ActionRequirementV1.Strength.get -> Bifrost.Ontology.MCP.ActionRequirementStrengthV1
+Bifrost.Ontology.MCP.ActionRequirementV1.Strength.init -> void
+Bifrost.Ontology.MCP.ActionResourceV1
 Bifrost.Ontology.MCP.ActionSemanticSummary
 Bifrost.Ontology.MCP.ActionSemanticSummary.ActionName.get -> string!
 Bifrost.Ontology.MCP.ActionSemanticSummary.ActionName.init -> void
@@ -184,20 +153,33 @@ Bifrost.Ontology.MCP.ActionSemanticSummary.CompensatingActionName.get -> string?
 Bifrost.Ontology.MCP.ActionSemanticSummary.CompensatingActionName.init -> void
 Bifrost.Ontology.MCP.ActionSemanticSummary.DomainName.get -> string!
 Bifrost.Ontology.MCP.ActionSemanticSummary.DomainName.init -> void
+Bifrost.Ontology.MCP.ActionSemanticSummary.Ensures.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionGuaranteeV1!>
+Bifrost.Ontology.MCP.ActionSemanticSummary.Ensures.init -> void
 Bifrost.Ontology.MCP.ActionSemanticSummary.ObjectTypeName.get -> string!
 Bifrost.Ontology.MCP.ActionSemanticSummary.ObjectTypeName.init -> void
 Bifrost.Ontology.MCP.ActionSemanticSummary.RequiredAuthority.get -> string?
 Bifrost.Ontology.MCP.ActionSemanticSummary.RequiredAuthority.init -> void
+Bifrost.Ontology.MCP.ActionSemanticSummary.Requires.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.MCP.ActionRequirementV1!>
+Bifrost.Ontology.MCP.ActionSemanticSummary.Requires.init -> void
 Bifrost.Ontology.MCP.ActionSemanticSummary.RequiresConfirmation.get -> bool
 Bifrost.Ontology.MCP.ActionSemanticSummary.RequiresConfirmation.init -> void
 Bifrost.Ontology.MCP.ActionSemanticSummary.TouchedResources.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionResource!>!
 Bifrost.Ontology.MCP.ActionSemanticSummary.TouchedResources.init -> void
+Bifrost.Ontology.MCP.ActionStringLiteralV1
+Bifrost.Ontology.MCP.ActionStringLiteralV1.ActionStringLiteralV1(string! Value) -> void
+Bifrost.Ontology.MCP.ActionStringLiteralV1.Value.get -> string!
+Bifrost.Ontology.MCP.ActionStringLiteralV1.Value.init -> void
+Bifrost.Ontology.MCP.ActionSymbolLiteralV1
+Bifrost.Ontology.MCP.ActionSymbolLiteralV1.ActionSymbolLiteralV1(string! Value) -> void
+Bifrost.Ontology.MCP.ActionSymbolLiteralV1.Value.get -> string!
+Bifrost.Ontology.MCP.ActionSymbolLiteralV1.Value.init -> void
 Bifrost.Ontology.MCP.ActionToolResult
 Bifrost.Ontology.MCP.ActionToolResult.ActionToolResult(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ActionResult!>! Results, Bifrost.Ontology.MCP.ResponseMeta! Meta) -> void
 Bifrost.Ontology.MCP.ActionToolResult.Meta.get -> Bifrost.Ontology.MCP.ResponseMeta!
 Bifrost.Ontology.MCP.ActionToolResult.Meta.init -> void
 Bifrost.Ontology.MCP.ActionToolResult.Results.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ActionResult!>!
 Bifrost.Ontology.MCP.ActionToolResult.Results.init -> void
+Bifrost.Ontology.MCP.ActionTruePredicateV1
 Bifrost.Ontology.MCP.Answer
 Bifrost.Ontology.MCP.Answer.Citations.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.MCP.RecordRef!>!
 Bifrost.Ontology.MCP.Answer.Citations.init -> void
@@ -252,8 +234,26 @@ Bifrost.Ontology.MCP.HybridMeta.Hybrid.init -> void
 Bifrost.Ontology.MCP.HybridMeta.HybridMeta(bool Hybrid, string? FusionMethod = null, string? Degraded = null, double? DenseTopScore = null, double? SparseTopScore = null, double? BmSaturationThreshold = null) -> void
 Bifrost.Ontology.MCP.HybridMeta.SparseTopScore.get -> double?
 Bifrost.Ontology.MCP.HybridMeta.SparseTopScore.init -> void
+Bifrost.Ontology.MCP.IActionConfirmationVerifier
+Bifrost.Ontology.MCP.IActionConfirmationVerifier.IsConfirmedAsync(Bifrost.Ontology.Actions.ActionContext! context, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+Bifrost.Ontology.MCP.Internal.ActionComparisonOperatorV1JsonConverter
+Bifrost.Ontology.MCP.Internal.ActionComparisonOperatorV1JsonConverter.ActionComparisonOperatorV1JsonConverter() -> void
+Bifrost.Ontology.MCP.Internal.ActionPredicateScalarKindV1JsonConverter
+Bifrost.Ontology.MCP.Internal.ActionPredicateScalarKindV1JsonConverter.ActionPredicateScalarKindV1JsonConverter() -> void
+Bifrost.Ontology.MCP.Internal.ActionRequirementStrengthV1JsonConverter
+Bifrost.Ontology.MCP.Internal.ActionRequirementStrengthV1JsonConverter.ActionRequirementStrengthV1JsonConverter() -> void
 Bifrost.Ontology.MCP.IOntologyAuditSink
 Bifrost.Ontology.MCP.IOntologyAuditSink.RecordAbstention(Bifrost.Ontology.MCP.OntologyAbstainedRecord! record) -> void
+Bifrost.Ontology.MCP.LinkedObjectPage
+Bifrost.Ontology.MCP.LinkedObjectPage.Domain.get -> string!
+Bifrost.Ontology.MCP.LinkedObjectPage.Domain.init -> void
+Bifrost.Ontology.MCP.LinkedObjectPage.Items.get -> System.Collections.Generic.IReadOnlyList<object!>!
+Bifrost.Ontology.MCP.LinkedObjectPage.Items.init -> void
+Bifrost.Ontology.MCP.LinkedObjectPage.LinkedObjectPage(string! Domain, string! ObjectType, System.Collections.Generic.IReadOnlyList<object!>! Items, bool Truncated) -> void
+Bifrost.Ontology.MCP.LinkedObjectPage.ObjectType.get -> string!
+Bifrost.Ontology.MCP.LinkedObjectPage.ObjectType.init -> void
+Bifrost.Ontology.MCP.LinkedObjectPage.Truncated.get -> bool
+Bifrost.Ontology.MCP.LinkedObjectPage.Truncated.init -> void
 Bifrost.Ontology.MCP.NoAnswerRecorded
 Bifrost.Ontology.MCP.NoAnswerRecorded.Meta.get -> Bifrost.Ontology.MCP.ResponseMeta!
 Bifrost.Ontology.MCP.NoAnswerRecorded.Meta.init -> void
@@ -269,6 +269,7 @@ Bifrost.Ontology.MCP.OntologyActionTool
 Bifrost.Ontology.MCP.OntologyActionTool.ExecuteAsync(Bifrost.Ontology.Actions.ActionPrincipal? principal, string! objectType, string! action, object! request, string? domain = null, string? objectId = null, string? filter = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.MCP.ActionToolResult!>!
 Bifrost.Ontology.MCP.OntologyActionTool.OntologyActionTool(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Actions.IActionDispatcher! actionDispatcher, Bifrost.Ontology.ObjectSets.IObjectSetProvider! objectSetProvider) -> void
 Bifrost.Ontology.MCP.OntologyActionTool.OntologyActionTool(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Actions.IActionDispatcher! actionDispatcher, Bifrost.Ontology.ObjectSets.IObjectSetProvider! objectSetProvider, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.MCP.OntologyActionTool!>! logger) -> void
+Bifrost.Ontology.MCP.OntologyActionTool.OntologyActionTool(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Actions.IActionDispatcher! actionDispatcher, Bifrost.Ontology.ObjectSets.IObjectSetProvider! objectSetProvider, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.MCP.OntologyActionTool!>! logger, Bifrost.Ontology.MCP.IActionConfirmationVerifier? confirmationVerifier) -> void
 Bifrost.Ontology.MCP.OntologyAnswerComposer
 Bifrost.Ontology.MCP.OntologyAnswerComposer.Compose(string! content, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.MCP.RecordRef!>! matchedRecords, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.MCP.RecordRef!>! nearestRecords, Bifrost.Ontology.MCP.ResponseMeta! meta) -> Bifrost.Ontology.MCP.OntologyAnswerUnion!
 Bifrost.Ontology.MCP.OntologyAnswerComposer.OntologyAnswerComposer() -> void
@@ -280,6 +281,7 @@ Bifrost.Ontology.MCP.OntologyExploreTool.OntologyExploreTool(Bifrost.Ontology.On
 Bifrost.Ontology.MCP.OntologyQueryTool
 Bifrost.Ontology.MCP.OntologyQueryTool.OntologyQueryTool(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.ObjectSets.IObjectSetProvider! objectSetProvider, Bifrost.Ontology.Events.IEventStreamProvider! eventStreamProvider, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.MCP.OntologyQueryTool!>! logger, Bifrost.Ontology.Retrieval.IKeywordSearchProvider? keywordProvider = null) -> void
 Bifrost.Ontology.MCP.OntologyQueryTool.QueryAsync(string! objectType, string? domain = null, string? filter = null, string? traverseLink = null, string? interfaceName = null, string? include = null, string? semanticQuery = null, int topK = 5, double minRelevance = 0.7, string? distanceMetric = null, Bifrost.Ontology.Retrieval.HybridQueryOptions? hybridOptions = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.MCP.QueryResultUnion!>!
+Bifrost.Ontology.MCP.OntologyQueryTool.QueryAsync(string! objectType, string? domain, string? filter, string? traverseLink, string? interfaceName, string? include, string? semanticQuery, string? cursor, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.MCP.QueryResultUnion!>!
 Bifrost.Ontology.MCP.OntologyQueryTool.QueryEventsAsync(string! objectType, string! domain, string? objectId = null, System.DateTimeOffset? since = null, System.Collections.Generic.IReadOnlyList<string!>? eventTypes = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Events.OntologyEvent!>!>!
 Bifrost.Ontology.MCP.OntologyServerCapabilities
 Bifrost.Ontology.MCP.OntologyServerCapabilities.OntologyServerCapabilities(string! OntologyVersion) -> void
@@ -292,10 +294,10 @@ Bifrost.Ontology.MCP.OntologyStubGenerator
 Bifrost.Ontology.MCP.OntologyStubGenerator.Generate() -> System.Collections.Generic.IReadOnlyList<string!>!
 Bifrost.Ontology.MCP.OntologyStubGenerator.OntologyStubGenerator(Bifrost.Ontology.OntologyGraph! graph) -> void
 Bifrost.Ontology.MCP.OntologyToolDescriptor
-Bifrost.Ontology.MCP.OntologyToolDescriptor.Annotations.get -> Bifrost.Ontology.MCP.ToolAnnotations!
-Bifrost.Ontology.MCP.OntologyToolDescriptor.Annotations.init -> void
 Bifrost.Ontology.MCP.OntologyToolDescriptor.ActionSemantics.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.MCP.ActionSemanticSummary!>!
 Bifrost.Ontology.MCP.OntologyToolDescriptor.ActionSemantics.init -> void
+Bifrost.Ontology.MCP.OntologyToolDescriptor.Annotations.get -> Bifrost.Ontology.MCP.ToolAnnotations!
+Bifrost.Ontology.MCP.OntologyToolDescriptor.Annotations.init -> void
 Bifrost.Ontology.MCP.OntologyToolDescriptor.ConstraintSummaries.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.MCP.ActionConstraintSummary!>!
 Bifrost.Ontology.MCP.OntologyToolDescriptor.ConstraintSummaries.init -> void
 Bifrost.Ontology.MCP.OntologyToolDescriptor.Description.get -> string!
@@ -328,13 +330,25 @@ Bifrost.Ontology.MCP.QueryResult.InterfaceName.get -> string?
 Bifrost.Ontology.MCP.QueryResult.InterfaceName.init -> void
 Bifrost.Ontology.MCP.QueryResult.Items.get -> System.Collections.Generic.IReadOnlyList<object!>!
 Bifrost.Ontology.MCP.QueryResult.Items.init -> void
+Bifrost.Ontology.MCP.QueryResult.LinkedObjects.get -> Bifrost.Ontology.MCP.LinkedObjectPage?
+Bifrost.Ontology.MCP.QueryResult.LinkedObjects.init -> void
+Bifrost.Ontology.MCP.QueryResult.LinkPath.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Bifrost.Ontology.MCP.QueryResult.LinkPath.init -> void
 Bifrost.Ontology.MCP.QueryResult.Meta.get -> Bifrost.Ontology.MCP.ResponseMeta!
 Bifrost.Ontology.MCP.QueryResult.Meta.init -> void
+Bifrost.Ontology.MCP.QueryResult.NextCursor.get -> string?
+Bifrost.Ontology.MCP.QueryResult.NextCursor.init -> void
 Bifrost.Ontology.MCP.QueryResult.ObjectType.get -> string!
 Bifrost.Ontology.MCP.QueryResult.ObjectType.init -> void
 Bifrost.Ontology.MCP.QueryResult.QueryResult(string! ObjectType, System.Collections.Generic.IReadOnlyList<object!>! Items, Bifrost.Ontology.MCP.ResponseMeta! Meta) -> void
+Bifrost.Ontology.MCP.QueryResult.TargetFilter.get -> string?
+Bifrost.Ontology.MCP.QueryResult.TargetFilter.init -> void
+Bifrost.Ontology.MCP.QueryResult.ThenTraverseLink.get -> string?
+Bifrost.Ontology.MCP.QueryResult.ThenTraverseLink.init -> void
 Bifrost.Ontology.MCP.QueryResult.TraverseLink.get -> string?
 Bifrost.Ontology.MCP.QueryResult.TraverseLink.init -> void
+Bifrost.Ontology.MCP.QueryResult.Truncated.get -> bool
+Bifrost.Ontology.MCP.QueryResult.Truncated.init -> void
 Bifrost.Ontology.MCP.QueryResultUnion
 Bifrost.Ontology.MCP.RecordRef
 Bifrost.Ontology.MCP.RecordRef.Descriptor.get -> string!
@@ -441,3 +455,18 @@ Bifrost.Ontology.MCP.ValidationVerdict.PatternViolations.init -> void
 Bifrost.Ontology.MCP.ValidationVerdict.SoftWarnings.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ConstraintEvaluation!>!
 Bifrost.Ontology.MCP.ValidationVerdict.SoftWarnings.init -> void
 Bifrost.Ontology.MCP.ValidationVerdict.ValidationVerdict(bool Passed, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ConstraintEvaluation!>! HardViolations, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ConstraintEvaluation!>! SoftWarnings, Bifrost.Ontology.Query.BlastRadius! BlastRadius, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.PatternViolation!>! PatternViolations, Bifrost.Ontology.Query.CoverageReport? Coverage) -> void
+const Bifrost.Ontology.MCP.OntologyAbstainedRecord.EventType = "ontology.abstained" -> string!
+const Bifrost.Ontology.MCP.OntologyActionTool.MaxBatchSize = 100 -> int
+const Bifrost.Ontology.MCP.OntologyQueryTool.MaxPageCount = 100 -> int
+const Bifrost.Ontology.MCP.OntologyQueryTool.MaxPageSize = 100 -> int
+const Bifrost.Ontology.MCP.OntologyTraversalLimits.MaxDepth = 3 -> int
+const Bifrost.Ontology.MCP.OntologyTraverseTool.RowBudget = 100 -> int
+override Bifrost.Ontology.MCP.Internal.ActionComparisonOperatorV1JsonConverter.Read(ref System.Text.Json.Utf8JsonReader reader, System.Type! typeToConvert, System.Text.Json.JsonSerializerOptions! options) -> Bifrost.Ontology.MCP.ActionComparisonOperatorV1
+override Bifrost.Ontology.MCP.Internal.ActionComparisonOperatorV1JsonConverter.Write(System.Text.Json.Utf8JsonWriter! writer, Bifrost.Ontology.MCP.ActionComparisonOperatorV1 value, System.Text.Json.JsonSerializerOptions! options) -> void
+override Bifrost.Ontology.MCP.Internal.ActionPredicateScalarKindV1JsonConverter.Read(ref System.Text.Json.Utf8JsonReader reader, System.Type! typeToConvert, System.Text.Json.JsonSerializerOptions! options) -> Bifrost.Ontology.MCP.ActionPredicateScalarKindV1
+override Bifrost.Ontology.MCP.Internal.ActionPredicateScalarKindV1JsonConverter.Write(System.Text.Json.Utf8JsonWriter! writer, Bifrost.Ontology.MCP.ActionPredicateScalarKindV1 value, System.Text.Json.JsonSerializerOptions! options) -> void
+override Bifrost.Ontology.MCP.Internal.ActionRequirementStrengthV1JsonConverter.Read(ref System.Text.Json.Utf8JsonReader reader, System.Type! typeToConvert, System.Text.Json.JsonSerializerOptions! options) -> Bifrost.Ontology.MCP.ActionRequirementStrengthV1
+override Bifrost.Ontology.MCP.Internal.ActionRequirementStrengthV1JsonConverter.Write(System.Text.Json.Utf8JsonWriter! writer, Bifrost.Ontology.MCP.ActionRequirementStrengthV1 value, System.Text.Json.JsonSerializerOptions! options) -> void
+static Bifrost.Ontology.MCP.NoOpOntologyAuditSink.Instance.get -> Bifrost.Ontology.MCP.NoOpOntologyAuditSink!
+static Bifrost.Ontology.MCP.OntologyAnswerComposer.AdvertisedOutputSchema() -> System.Text.Json.JsonElement
+static Bifrost.Ontology.MCP.ResponseMeta.ForGraph(Bifrost.Ontology.OntologyGraph! graph) -> Bifrost.Ontology.MCP.ResponseMeta!

@@ -11,7 +11,7 @@ public interface ICustomActionPredicateEvaluator
     /// <summary>Evaluates a custom predicate using its declared inputs.</summary>
     ValueTask<PredicateTruthValue> EvaluateAsync(
         CustomActionPredicateContext context,
-        CancellationToken ct = default);
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Runtime inputs supplied to a custom predicate evaluator.</summary>

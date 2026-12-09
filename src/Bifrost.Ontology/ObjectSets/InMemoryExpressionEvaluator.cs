@@ -148,7 +148,12 @@ public sealed class InMemoryExpressionEvaluator
     /// <exception cref="InvalidOperationException">
     /// Thrown when a link name or interface cannot be resolved from the ontology graph.
     /// </exception>
-    public List<T> Evaluate<T>(
+    public IReadOnlyList<T> Evaluate<T>(
+        ObjectSetExpression expression,
+        Func<string, IReadOnlyList<object>> itemResolver) where T : class =>
+        EvaluateList<T>(expression, itemResolver);
+
+    internal List<T> EvaluateList<T>(
         ObjectSetExpression expression,
         Func<string, IReadOnlyList<object>> itemResolver) where T : class
     {

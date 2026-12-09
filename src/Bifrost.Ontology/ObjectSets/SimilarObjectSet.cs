@@ -30,9 +30,9 @@ public sealed class SimilarObjectSet<T> where T : class
     /// <summary>
     /// Materializes the similarity search and returns scored results.
     /// </summary>
-    public Task<ScoredObjectSetResult<T>> ExecuteAsync(CancellationToken ct = default)
+    public Task<ScoredObjectSetResult<T>> ExecuteAsync(CancellationToken cancellationToken = default)
     {
-        return _provider.ExecuteSimilarityAsync<T>(Expression, ct);
+        return _provider.ExecuteSimilarityAsync<T>(Expression, cancellationToken);
     }
 
     /// <summary>

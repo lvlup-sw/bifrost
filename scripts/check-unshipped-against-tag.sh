@@ -2,7 +2,8 @@
 # -----------------------------------------------------------------------
 # check-unshipped-against-tag.sh
 #
-# PublicAPI baseline placement gate for src/Bifrost (PR #206 follow-up).
+# PublicAPI baseline placement gate for every packable library (PR #206
+# follow-up; extended to all packages for U-9 and #434).
 #
 # Convention (documented in CONTRIBUTING.md and
 # BuilderApiBaselineTests.cs): PublicAPI.Shipped.txt lists members that exist
@@ -170,6 +171,37 @@ for tfm in "${TFMS[@]}"; do
 
     if grep -qE -- "${regex}" <<<"${tag_sources}"; then
       echo "::error file=${unshipped}::already shipped at ${tag} (declared in that tag's source): ${line}"
+      status=1
+    fi
+  done < "${unshipped}"
+done
+
+# Every other packable library (U-9) carries full baselines, so only route (1)
+# applies: an Unshipped line must not be a member the tag's baselines already
+# declare. A package whose baselines did not exist at the tag has nothing to
+# compare against and is skipped.
+for unshipped in src/*/PublicAPI/*/PublicAPI.Unshipped.txt; do
+  case "${unshipped}" in src/Bifrost/*) continue ;; esac
+  [ -f "${unshipped}" ] || continue
+  dir="${unshipped%/PublicAPI.Unshipped.txt}"
+  tag_api=""
+  found=0
+  for name in PublicAPI.Shipped.txt PublicAPI.Unshipped.txt; do
+    if git cat-file -e "${tag}:${dir}/${name}" 2>/dev/null; then
+      tag_api+="$(git show "${tag}:${dir}/${name}" 2>/dev/null || true)"$'\n'
+      found=1
+    fi
+  done
+  [ "${found}" -eq 1 ] || continue
+  tag_api="${tag_api//$'\r'/}"
+  # Members the tag declared: positive lines, less those it marked *REMOVED*.
+  tag_removed="$(grep -E '^\*REMOVED\*' <<<"${tag_api}" | sed 's/^\*REMOVED\*//' || true)"
+  while IFS= read -r line || [ -n "${line}" ]; do
+    line="${line%$'\r'}"
+    [ -z "${line}" ] && continue
+    case "${line}" in \#*|\*REMOVED\**) continue ;; esac
+    if grep -qxF -- "${line}" <<<"${tag_api}" && ! grep -qxF -- "${line}" <<<"${tag_removed}"; then
+      echo "::error file=${unshipped}::already shipped at ${tag} (present in that tag's baselines): ${line}"
       status=1
     fi
   done < "${unshipped}"

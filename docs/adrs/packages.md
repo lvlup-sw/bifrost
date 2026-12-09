@@ -1,53 +1,65 @@
-# Package Documentation
+# Package Ecosystem
 
 This document is the plain-markdown mirror of the published [Package Ecosystem](../src/content/docs/reference/packages.md) reference. It is kept here for links from the design and plan records; the site builds from the published copy.
 
-Bifrost is distributed as fourteen NuGet packages, allowing you to include only what you need. Every package listed here ships to nuget.org under the `LevelUp.` prefix.
+Adopt only the tier your service needs. Start with `LevelUp.Bifrost` in a single process, or `LevelUp.Bifrost.Client` in an HTTP caller.
 
-## Workflow packages
+## Tier 1: Core Pacing & Durable Workflows
 
-| Package | Purpose | Install |
-|---------|---------|---------|
-| `Bifrost` | Core fluent DSL, abstractions, and type definitions | Yes |
-| `Bifrost.Generators` | Roslyn source generators for compile-time code generation | Yes |
-| `Bifrost.Identity.Abstractions` | Workflow and agent identity records, header constants, and the saga ports | Arrives with `Bifrost` |
-| `Bifrost.Contracts` | TypeSpec-canonical event, workflow-IR, and invariant contracts | Arrives with `Bifrost` |
-| `Bifrost.Infrastructure` | Production implementations (Thompson Sampling, loop detection, budgets) | Recommended |
-| `Bifrost.Agents` | Microsoft.Extensions.AI integration for LLM-powered steps | For AI workflows |
-| `Bifrost.Agents.Mcp` | Consume external MCP servers as agent tool sources | For MCP tool sources |
+| NuGet package | License | What it does | Use it when… |
+| --- | --- | --- | --- |
+| `LevelUp.Bifrost` | BSL 1.1 | Generates typed job handles and workflows, validates workflows at build time, and runs bounded pools in memory. | You define jobs or workflows and run them in your .NET 10 app. |
+| `LevelUp.Bifrost.Durable` | BSL 1.1 | Persists work, receipts, leases, and workflow state in PostgreSQL. | Accepted work or paused workflows must survive restarts. |
+| `LevelUp.Bifrost.Durable.Redis` | BSL 1.1 | Adds an opt-in Redis pub/sub wake backplane for durable workers. PostgreSQL stays the system of record. | A large durable worker cluster needs faster wakes than PostgreSQL notifications give. |
+| `LevelUp.Bifrost.Quartz` | BSL 1.1 | Wakes cron, interval, and one-shot schedules and delivers due occurrences. | Your service runs scheduled work alongside on-demand pools. |
+| `LevelUp.Bifrost.Testing` | BSL 1.1 | Controls virtual time, transaction boundaries, and redelivery deterministically. | You test retries, lease expiry, or schedule recovery. |
 
-## Ontology packages
+## Tier 2: Distributed HTTP Host, Client & Aspire UX
 
-| Package | Purpose | Install |
-|---------|---------|---------|
-| `Bifrost.Ontology` | Type-safe ontology definition layer: descriptors, builders, object sets | For domain modeling |
-| `Bifrost.Ontology.Generators` | Roslyn analyzers that validate ontology declarations at compile time | With `Bifrost.Ontology` |
-| `Bifrost.Ontology.Npgsql` | PostgreSQL pgvector-backed object set provider | For a durable object set |
-| `Bifrost.Ontology.Embeddings` | OpenAI-compatible embedding provider for vector search | For vector search |
-| `Bifrost.Ontology.MCP` | Ontology exploration, query, and action dispatch as MCP tools | For agent access |
-| `Bifrost.Ontology.MCP.Hosting` | Registers those tools on an MCP server builder | To host the tools |
+| Package / Module | License | What it does | Use it when… |
+| --- | --- | --- | --- |
+| `LevelUp.Bifrost.AspNetCore` | BSL 1.1 | Maps authenticated HTTP endpoints for job submission, status, lineage, and operator actions. | You host a Bifrost job or workflow service over HTTP. |
+| `LevelUp.Bifrost.Client` | **Apache-2.0** | Submits jobs, recovers receipts, and reads status and results over HTTP. | Your .NET app calls a Bifrost service in another process. |
+| `LevelUp.Bifrost.Aspire` | **Apache-2.0** | Wires Bifrost hosts, OTLP meters/traces, and HTTP operator commands into `.NET Aspire` ([starter template](https://github.com/lvlup-sw/bifrost/blob/main/templates/Bifrost.Templates/content/bifrost-aspire/README.md)). | You orchestrate Bifrost services locally with `.NET Aspire`. |
+| `LevelUp.Bifrost.Caching.Fusion` | BSL 1.1 | Registers FusionCache as the `HybridCache`, with optional Redis L2, backplane invalidation and a distributed locker. | Several replicas share cached results, beliefs or embeddings. |
+| `LevelUp.Bifrost.Inspector` | BSL 1.1 | Renders an Aspire-matched Fluent v5 workflow SVG state graph, keyed pool matrix, and approval console ([`src/Bifrost.Inspector`](https://github.com/lvlup-sw/bifrost/blob/main/src/Bifrost.Inspector/README.md)). | You inspect queues, leases, and approvals locally or in production. |
 
-## Deprecated
+## Tier 3: Verified AI Agents, Knowledge Ontology & MCP
 
-| Package | Purpose | Install |
-|---------|---------|---------|
-| `Bifrost.Rag` | Vector store adapters, superseded by `Bifrost.Ontology` | No |
+| NuGet package | License | What it does | Use it when… |
+| --- | --- | --- | --- |
+| `LevelUp.Bifrost.Agents` | BSL 1.1 | Runs inference workers with confidence routing, budgets, Thompson Sampling selection, and decision events. | Workflows call LLMs and require reproducible audit trails. |
+| `LevelUp.Bifrost.Agents.AgentFramework` | BSL 1.1 | Runs Microsoft Agent Framework `AIAgent` turns as durable workflow steps, memoizing each turn and tool call. | You build agents with Microsoft Agent Framework and need them to survive restarts. |
+| `LevelUp.Bifrost.Knowledge` | BSL 1.1 | Provides scoped domain queries, action preconditions, and compile-time ontology analyzers (`AONT*`). | Agents or workflows query and mutate a typed domain model. |
+| `LevelUp.Bifrost.Knowledge.Npgsql` | BSL 1.1 | Stores ontology objects and vector indexes in PostgreSQL with `pgvector`. | Domain queries need persistent storage and hybrid vector search. |
+| `LevelUp.Bifrost.Knowledge.Embeddings` | BSL 1.1 | Generates vectors through an OpenAI-compatible embeddings endpoint. | Domain or RAG queries compute embeddings from that provider. |
+| `LevelUp.Bifrost.Mcp` | BSL 1.1 | Exposes and calls typed tools over the Model Context Protocol (`2026-07-28`). | Your app serves MCP tools or workers call external MCP servers. |
+
+## Wire Contracts & Operations CLI Tools
+
+| Package | License | What it provides | Use it when… |
+| --- | --- | --- | --- |
+| `LevelUp.Bifrost.Contracts` (NuGet) | **Apache-2.0** | Portable C# records and JSON Schemas for jobs, workflows, SDLC events, and domain models. | Your .NET integration exchanges or validates Bifrost wire documents. |
+| `@lvlup-sw/bifrost-contracts` (npm) | **Apache-2.0** | TypeScript types, Ajv/Zod validators, and JSON Schemas (`/` and `/platform`). | Your JavaScript or TypeScript app exchanges Bifrost wire documents. |
+| `LevelUp.Bifrost.Schema` | BSL 1.1 | Versioned PostgreSQL migrations for Bifrost runtime stores. | Your .NET migration host manages database upgrades in code. |
+| `LevelUp.Bifrost.Schema.Tool` | BSL 1.1 | CLI tool (`dotnet tool`) to inspect, plan, and apply Bifrost PostgreSQL migrations. | You apply schema migrations from CI/CD or a terminal. |
+| `LevelUp.Bifrost.Recovery.Tool` | BSL 1.1 | CLI tool to archive and restore PostgreSQL write-ahead logs (WAL). | You operate backups or rehearse point-in-time recovery. |
 
 ---
 
 ## Bifrost
 
-The core package containing the fluent DSL for defining workflows and all foundational abstractions.
+The core package containing the property declarations for workflows and all foundational abstractions.
 
 ### Key Types
 
 | Type | Purpose |
 |------|---------|
-| `Workflow<TState>` | Entry point for fluent workflow definitions |
+| `[Service]` catalog | Property declaration of pools, jobs, schedules and workflows |
 | `IWorkflowStep<TState>` | Interface for implementing workflow steps |
 | `IWorkflowDefinition<TState>` | Interface for workflow definition classes |
 | `StepResult<TState>` | Result type returned from step execution |
-| `StepContext` | Execution context passed to steps (correlation ID, timestamp, metadata) |
+| `StepContext` | Execution context passed to steps, including workflow, phase, retry, and rollback-delivery identity |
 
 ### Thompson Sampling Types
 
@@ -77,22 +89,20 @@ dotnet add package LevelUp.Bifrost
 
 ## Bifrost.Generators
 
-Roslyn source generators that transform fluent DSL definitions into type-safe artifacts at compile time.
+Roslyn source generators that transform property declarations into type-safe artifacts at compile time.
 
 ### Generated Artifacts
 
 | Artifact | Description |
 |----------|-------------|
-| Phase Enum | Type-safe enumeration of workflow phases |
-| Commands | Wolverine message types for step transitions |
-| Events | Marten event types for audit trail |
-| Saga Class | Complete Wolverine saga with handlers |
-| State Reducers | Property merge logic based on `[Append]`/`[Merge]` attributes |
-| DI Extensions | Service registration helpers |
+| Service graph and digest | The validated `ServiceDefinition` a host activates |
+| Role manifest | The coordinator, dispatcher or worker manifest selected by `BifrostServiceRole` |
+| Typed handles | Job and workflow handles for binding and starting work |
+| Continuation bindings | `{Catalog}ContinuationBindings`, which calls the workflows' `[Binding]` methods |
 
 ### Compiler Diagnostics
 
-The generator reports errors and warnings at compile time. See [Diagnostics Reference](diagnostics.md) for the complete list.
+The generator reports errors and warnings at compile time. See [Diagnostics Reference](../src/content/docs/reference/diagnostics/index.md) for the complete list.
 
 | Code | Severity | Description |
 |------|----------|-------------|
@@ -106,32 +116,12 @@ The generator reports errors and warnings at compile time. See [Diagnostics Refe
 ### Installation
 
 ```bash
-dotnet add package LevelUp.Bifrost.Generators
+dotnet add package LevelUp.Bifrost
 ```
 
-> **Development dependency.** This is a compile-time dependency. It runs during build and produces no runtime overhead.
-
----
-
-## Bifrost.Identity.Abstractions
-
-The identity seam: workflow and agent identity value records, header constants, and the ports that Wolverine envelope-header propagation consumes.
-
-### Key Types
-
-| Type | Purpose |
-|------|---------|
-| `IAgentIdentityProvider` | Supplies the agent identity for an outgoing call |
-| `IAgentIdentityAccessor` | Reads the ambient agent identity inside a step |
-| `IPhaseAwareSaga` | Port a generated saga implements so a host can read its current phase |
-
-This package has no dependencies of its own and arrives transitively with `LevelUp.Bifrost`. Install it directly only when a project needs the ports without the DSL.
-
-### Installation
-
-```bash
-dotnet add package LevelUp.Bifrost.Identity.Abstractions
-```
+:::note[Development dependency]
+This is a compile-time dependency. It runs during build and produces no runtime overhead.
+:::
 
 ---
 
@@ -210,15 +200,18 @@ Integration with Microsoft.Extensions.AI for LLM-powered workflow steps.
 
 | Type | Purpose |
 |------|---------|
-| `IAgentStep<TState>` | Base interface for LLM-powered steps |
-| `AgentStepContext` | Extended context with conversation thread access |
-| `IConversationalState` | Interface for state that includes conversation history |
-| `IStreamingCallback` | Callback for real-time token streaming |
+| `IAgentStep<TState, TResult>` | Workflow-step marker for an LLM-powered step with a typed result |
+| `AgentStepBuilder<TState, TResult>` | Fluent construction path for agent steps |
+| `AgentStepContext` | Optional agent-services value for the legacy specialist-agent surface |
+| `IConversationalState` | State with serialized conversation threads keyed by agent type |
+| `IConversationThreadManager` | Restores and serializes conversation threads |
+| `IStreamingHandler` | Streaming observer configured through `AgentStepBuilder.WithStreaming` |
+| `IStreamingCallback` | Streaming callback for the legacy specialist-agent surface |
 
 ### Dependencies
 
-- `Microsoft.Extensions.AI` (10.0.1)
-- `Microsoft.Extensions.AI.Abstractions` (10.0.1)
+- `Microsoft.Extensions.AI` (10.5.2)
+- `Microsoft.Extensions.AI.Abstractions` (10.5.2)
 
 ### Installation
 
@@ -229,29 +222,13 @@ dotnet add package LevelUp.Bifrost.Agents
 ### Usage
 
 ```csharp
-public class AnalyzeDocumentStep : IAgentStep<DocumentState>
-{
-    private readonly IChatClient _chatClient;
-
-    public AnalyzeDocumentStep(IChatClient chatClient)
-    {
-        _chatClient = chatClient;
-    }
-
-    public async Task<StepResult<DocumentState>> ExecuteAsync(
-        DocumentState state,
-        AgentStepContext context,
-        CancellationToken ct)
-    {
-        var response = await _chatClient.GetResponseAsync(
-            $"Analyze this document: {state.Content}",
-            ct);
-
-        return state
-            .With(s => s.Analysis, response)
-            .AsResult();
-    }
-}
+IAgentStep<DocumentState, string> step =
+    new AgentStepBuilder<DocumentState, string>()
+        .WithSystemPrompt(_ => "You are a document analyst.")
+        .WithUserPrompt(state => $"Analyze this document: {state.Content}")
+        .WithApplyResult((state, result, _) =>
+            Task.FromResult((state with { Analysis = result }).AsResult()))
+        .Build(chatClient);
 ```
 
 ---
@@ -306,7 +283,9 @@ The analyzers report the `AONT` diagnostic series; see [AONT001-AONT099](../src/
 dotnet add package LevelUp.Bifrost.Ontology.Generators
 ```
 
-> **Development dependency.** Analyzers run during build and produce no runtime overhead.
+:::note[Development dependency]
+Analyzers run during build and produce no runtime overhead.
+:::
 
 ---
 
@@ -396,7 +375,9 @@ dotnet add package LevelUp.Bifrost.Ontology.MCP.Hosting
 
 ## Bifrost.Rag
 
-> **Deprecated.** `Bifrost.Rag` is deprecated. Use `Bifrost.Ontology` with an `IObjectSetProvider` instead — it covers the same retrieval need with a typed object model, and it is where the pgvector and embedding work landed.
+:::caution[Deprecated]
+`Bifrost.Rag` is deprecated. Use `Bifrost.Ontology` with an `IObjectSetProvider` instead — it covers the same retrieval need with a typed object model, and it is where the pgvector and embedding work landed.
+:::
 
 Vector store adapters for Retrieval-Augmented Generation patterns.
 
@@ -429,7 +410,6 @@ For workflows that don't involve LLM agents:
 
 ```bash
 dotnet add package LevelUp.Bifrost
-dotnet add package LevelUp.Bifrost.Generators
 ```
 
 ### Standard (LLM-Powered Workflows)
@@ -438,7 +418,6 @@ Most common setup for AI agent workflows:
 
 ```bash
 dotnet add package LevelUp.Bifrost
-dotnet add package LevelUp.Bifrost.Generators
 dotnet add package LevelUp.Bifrost.Agents
 dotnet add package LevelUp.Bifrost.Infrastructure
 ```
@@ -479,19 +458,15 @@ dotnet add package LevelUp.Bifrost.Ontology.MCP.Hosting
 
 ```plaintext
 Bifrost (core)
-+-- Bifrost.Identity.Abstractions
 +-- Bifrost.Contracts
 +-- MemoryPack
-
-Bifrost.Identity.Abstractions
-+-- No dependencies
 
 Bifrost.Contracts
 +-- No dependencies
 
 Bifrost.Generators
 +-- Microsoft.CodeAnalysis.CSharp
-+-- [Compile-time only; the identity abstractions ship inside the analyzer folder]
++-- [Compile-time only; ships in the analyzer folder of LevelUp.Bifrost]
 
 Bifrost.Infrastructure
 +-- Bifrost

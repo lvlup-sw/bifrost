@@ -16,5 +16,5 @@ public interface IActionDispatchObserver
     /// <param name="result">The result produced by the inner dispatcher.</param>
     /// <param name="ct">Cancellation token associated with the dispatch.</param>
     /// <returns>A task that completes when the observer has finished its work.</returns>
-    Task OnDispatchedAsync(ActionContext context, ActionResult result, CancellationToken ct);
+    Task OnDispatchedAsync(ActionContext context, ActionResult result, CancellationToken cancellationToken);
 }

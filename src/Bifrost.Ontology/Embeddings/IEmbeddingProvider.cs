@@ -13,10 +13,10 @@ public interface IEmbeddingProvider
     /// <summary>
     /// Generates an embedding vector for the given text.
     /// </summary>
-    Task<float[]> EmbedAsync(string text, CancellationToken ct = default);
+    Task<float[]> EmbedAsync(string text, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Generates embedding vectors for a batch of texts.
     /// </summary>
-    Task<IReadOnlyList<float[]>> EmbedBatchAsync(IReadOnlyList<string> texts, CancellationToken ct = default);
+    Task<IReadOnlyList<float[]>> EmbedBatchAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken = default);
 }

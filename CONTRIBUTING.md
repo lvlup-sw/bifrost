@@ -78,13 +78,36 @@ When you add, change or remove a public member:
    `JsonSerializerContext` are `internal`; another assembly that needs one gets
    `InternalsVisibleTo`.
 
-For `src/Bifrost`, `PublicAPI.Shipped.txt` lists the members in the newest `v*`
-tag and `PublicAPI.Unshipped.txt` lists the members added since.
+In every package, `PublicAPI.Shipped.txt` lists the members in the newest `v*`
+tag and `PublicAPI.Unshipped.txt` lists the members added or removed since;
 `scripts/check-unshipped-against-tag.sh` checks the Unshipped side, failing when an
 Unshipped entry already shipped in the tag; it does not check Shipped entries, so
-never add a new member to `PublicAPI.Shipped.txt` by hand. New public API should
-follow the conventions in the
-[API audit design](docs/designs/2026-12-08-idiomatic-api-audit.md).
+never add a new member to `PublicAPI.Shipped.txt` by hand.
+
+Every baseline rolls forward before each `v*` tag, in the change that prepares the
+release. Once that change merges, the next PR's tag check passes again. For every package and target framework:
+
+1. Append the Unshipped additions to `PublicAPI.Shipped.txt`.
+2. Delete the Shipped lines that Unshipped marks `*REMOVED*`.
+3. Reset `PublicAPI.Unshipped.txt` to the single line `#nullable enable`.
+
+Tag the commit that contains the rolled baselines.
+
+New public API follows the conventions in the
+[API audit design](docs/designs/2026-12-08-idiomatic-api-audit.md). The build
+enforces the CA rules in `eng/analyzers/api-conventions.globalconfig`, and
+`Bifrost.Architecture.Tests` checks the baselines (U-9 checks 9.5 to 9.8). In short:
+
+- A `CancellationToken` parameter is named `cancellationToken` and comes last.
+- A registration method takes `Action<TOptions>`, and the options type has a
+  parameterless constructor and settable properties.
+- A seam that takes a connection string also takes a data-source factory.
+- An extension method extends a Bifrost type or a receiver its owner designates
+  (`IServiceCollection`, `ChatClientBuilder`, `WolverineOptions` and the others
+  listed in check 9.7).
+
+Review the `PublicAPI.Unshipped.txt` diff with the
+[API review checklist](docs/architecture/api-review-checklist.md).
 
 ## Pull Request Process
 

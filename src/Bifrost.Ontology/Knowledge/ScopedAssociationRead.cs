@@ -12,7 +12,7 @@ internal interface IScopedAssociationReadProvider
     bool SupportsAssociationReads => true;
 
     Task<IReadOnlyList<ScopedAssociationRow>> ReadAssociationAsync<TEdge, TTarget>(
-        ScopedAssociationRead read, int limit, int offset, CancellationToken ct)
+        ScopedAssociationRead read, int limit, int offset, CancellationToken cancellationToken)
         where TEdge : class where TTarget : class;
 }
 
@@ -28,24 +28,24 @@ internal sealed record ScopedAssociationRead(ScopedAssociationPath Path, IReadOn
 public sealed partial class KnowledgeQuery
 {
     private delegate Task<IReadOnlyList<ScopedAssociationRow>> AssociationRead(
-        KnowledgeScope scope, ScopedAssociationPath path, int limit, int offset, CancellationToken ct);
+        KnowledgeScope scope, ScopedAssociationPath path, int limit, int offset, CancellationToken cancellationToken);
 
     internal bool SupportsAssociationReads => _provider is IScopedAssociationReadProvider { SupportsAssociationReads: true };
 
     [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
     [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
     internal Task<IReadOnlyList<ScopedAssociationRow>> ReadAssociationAsync(
-        KnowledgeScope scope, ScopedAssociationPath path, int limit, int offset, CancellationToken ct)
+        KnowledgeScope scope, ScopedAssociationPath path, int limit, int offset, CancellationToken cancellationToken)
     {
         var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadAssociationCoreAsync), BindingFlags.Instance | BindingFlags.NonPublic)!
             .MakeGenericMethod(RequireClrType(path.Source), RequireClrType(path.Edge), RequireClrType(path.Target))
             .CreateDelegate<AssociationRead>(this);
-        return read(scope, path, limit, offset, ct);
+        return read(scope, path, limit, offset, cancellationToken);
     }
 
     [RequiresUnreferencedCode("Reads declared properties of the association CLR type.")]
     private Task<IReadOnlyList<ScopedAssociationRow>> ReadAssociationCoreAsync<TSource, TEdge, TTarget>(
-        KnowledgeScope scope, ScopedAssociationPath path, int limit, int offset, CancellationToken ct)
+        KnowledgeScope scope, ScopedAssociationPath path, int limit, int offset, CancellationToken cancellationToken)
         where TSource : class where TEdge : class where TTarget : class
     {
         var provider = _provider as IScopedAssociationReadProvider
@@ -55,7 +55,7 @@ public sealed partial class KnowledgeQuery
         var targetVisibility = ReadVisibility<TTarget>(scope, Subject(path.Target));
         var edgeFilters = BuildEdgeFilters<TEdge>(path.Edge, path.EdgeFilter);
         var read = new ScopedAssociationRead(path, [sourceVisibility], [edgeVisibility, .. edgeFilters], [targetVisibility]);
-        return provider.ReadAssociationAsync<TEdge, TTarget>(read, limit, offset, ct);
+        return provider.ReadAssociationAsync<TEdge, TTarget>(read, limit, offset, cancellationToken);
     }
 
     private static ActionSubject Subject(ObjectTypeDescriptor descriptor) => new(descriptor.DomainName, descriptor.Name);

@@ -30,8 +30,11 @@ public sealed partial class BifrostClient
 
     /// <summary>Issues or replays a replacement under the original external effect identity and reviewed case revision.</summary>
     public Task<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(JobKeyV1 job, Guid parentWorkId, Guid decisionId,
-        Guid caseId, long caseRevision, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default) =>
-        BifrostEffectFreeRerunClient.SendAsync(this.httpClient, job, parentWorkId, decisionId, request, caseId, caseRevision, cancellationToken);
+        Guid caseId, long caseRevision, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return BifrostEffectFreeRerunClient.SendAsync(this.httpClient, job, parentWorkId, decisionId, request, caseId, caseRevision, cancellationToken);
+    }
 
     /// <summary>Creates a portable request from an application value and its serializer metadata.</summary>
     /// <typeparam name="T">The application's request type.</typeparam>
@@ -236,7 +239,7 @@ public sealed partial class BifrostClient
         }
 
         var path = JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.ExternalWaitHistoryPath(job, workId, after, limit);
-        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await this.httpClient.GetAsync(RelativeUri(path), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         var page = await ReadJobResponseAsync<JobExternalWaitHistoryV1>(response, MaxSearchPageBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(tenant, job, workId, after, limit, page)
             ? page : throw new HttpRequestException("The server returned an invalid external wait history.");
@@ -254,7 +257,7 @@ public sealed partial class BifrostClient
         }
 
         var path = JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.WorkTimelinePath(job, workId, after, limit);
-        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await this.httpClient.GetAsync(RelativeUri(path), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         var page = await ReadJobResponseAsync<JobWorkHistoryV1>(response, MaxSearchPageBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(tenant, job, workId, after, limit, page)
             ? page : throw new HttpRequestException("The server returned an invalid work history.");
@@ -272,7 +275,7 @@ public sealed partial class BifrostClient
         }
 
         var path = JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.DependencyHistoryPath(job, workId, after, limit);
-        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await this.httpClient.GetAsync(RelativeUri(path), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         var page = await ReadJobResponseAsync<JobDependencyHistoryV1>(response, MaxSearchPageBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(tenant, job, workId, after, limit, page)
             ? page : throw new HttpRequestException("The server returned an invalid dependency history.");
@@ -312,6 +315,8 @@ public sealed partial class BifrostClient
     public async Task<JobTenantCountsV1?> ReadTenantCountsAsync(JobKeyV1 job, string tenant, string physicalPool,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(job);
+
         _ = WireJson.Serialize(job);
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(physicalPool);
@@ -477,6 +482,9 @@ public sealed partial class BifrostClient
             return null;
         }
     }
+
+    /// <summary>Parses a path relative to <see cref="HttpClient.BaseAddress"/>, or an absolute URI, the way HttpClient parses a string.</summary>
+    private static Uri RelativeUri(string path) => new(path, UriKind.RelativeOrAbsolute);
 }
 
 /// <summary>The authenticated operation key already belongs to a different invocation.</summary>

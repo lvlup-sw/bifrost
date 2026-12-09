@@ -84,10 +84,7 @@ public sealed record PredicateLiteral
 
     public static PredicateLiteral String(string value)
     {
-        if (value is null)
-        {
-            throw new ArgumentNullException(nameof(value));
-        }
+        ArgumentNullException.ThrowIfNull(value);
 
         return new PredicateLiteral(PredicateLiteralKind.String, value);
     }
@@ -172,7 +169,7 @@ public sealed record PredicateLiteral
         PredicateLiteralKind.String => Quote(CanonicalValue),
         PredicateLiteralKind.Enum => $"{TypeName}.{CanonicalValue}",
         PredicateLiteralKind.Symbol => $"symbol({Quote(CanonicalValue)})",
-        _ => throw new InvalidOperationException($"Unknown literal kind '{Kind}'."),
+        _ => CanonicalValue,
     };
 
     internal static int DigitCount(int nonNegativeValue) => nonNegativeValue switch
