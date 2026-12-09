@@ -457,6 +457,7 @@ public class DeterministicChecksTests
             .ToHashSet(StringComparer.Ordinal);
         await Assert.That(configured).IsNotEmpty()
             .Because("Check 9.6: no registration configures an options type through a callback; the scan has lost its subject");
+        var sources = RepoTree.Files("src", "*.cs");
         foreach (var type in configured)
         {
             var simpleName = type[(type.LastIndexOf('.') + 1)..];
@@ -477,6 +478,17 @@ public class DeterministicChecksTests
                 .Where(members => !members.Any(hit => hit.Text.Equals(parameterless, StringComparison.Ordinal))
                     && members.Any(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal)))
                 .Select(members => members.First(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal))));
+
+            // A pair that lists no constructor relies on the implicit public one, which exists only when the source
+            // declares no constructor of its own; a declared non-public constructor removes it.
+            if (declaring.Count > 0 && !api.Any(hit => hit.Text.StartsWith(anyConstructor, StringComparison.Ordinal)))
+            {
+                var ns = type[..type.LastIndexOf('.')];
+                var declaration = new Regex($@"namespace {Regex.Escape(ns)}\b[\s\S]*\b(?:class|record)\s+{Regex.Escape(simpleName)}\b", RegexOptions.CultureInvariant);
+                var hidden = new Regex($@"^\s*(?:private|internal|protected)\b[^=;(]*\b{Regex.Escape(simpleName)}\s*\(", RegexOptions.CultureInvariant);
+                hits.AddRange(RepoTree.Grep(RepoTree.WhereContent(sources, declaration), hidden));
+            }
+
             hits.AddRange(api.Where(hit => initOnly.IsMatch(hit.Text)));
         }
 
