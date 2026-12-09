@@ -14,6 +14,7 @@ using Marten;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 using Npgsql;
@@ -244,6 +245,33 @@ public static class DurableWorkflowRegistration
             options.Services.TryAddScoped<DurableOutcomeWriter>();
         }
 
+        if (roles.Any(role => role.Role == ServiceRole.Dispatcher)
+            && options.Services.Any(service => service.ServiceType == typeof(IStepExecutor) || service.ServiceType == typeof(InProcessWorkerHosting)))
+        {
+            options.Services.TryAddScoped<DurableOutcomeWriter>();
+            options.Services.TryAddSingleton<DirectStepExecutionActive>();
+            options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
+        }
+
+        return options;
+    }
+
+    /// <summary>Enables supervisor-free background step execution using the registered <see cref="IStepExecutor"/>.</summary>
+    /// <param name="options">Wolverine options for the durable host.</param>
+    /// <param name="configure">Optionally configures lease duration, poll interval, execution timeout, and concurrency.</param>
+    /// <returns>The same Wolverine options.</returns>
+    public static WolverineOptions UseBifrostStepExecution(
+        this WolverineOptions options,
+        Action<StepExecutionOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var resolved = new StepExecutionOptions();
+        configure?.Invoke(resolved);
+        options.Services.RemoveAll<StepExecutionOptions>();
+        options.Services.AddSingleton(resolved);
+        options.Services.TryAddScoped<DurableOutcomeWriter>();
+        options.Services.TryAddSingleton<DirectStepExecutionActive>();
+        options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, DirectStepExecutionService>());
         return options;
     }
 

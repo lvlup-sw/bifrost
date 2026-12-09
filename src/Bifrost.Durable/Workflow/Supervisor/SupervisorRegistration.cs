@@ -41,6 +41,7 @@ public static class SupervisorRegistration
 
         options.Services.TryAddScoped<DurableOutcomeWriter>();
         options.Services.TryAddScoped<AttemptSupervisor>();
+        options.Services.TryAddSingleton<ManualSupervisionMarker>();
         options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SupervisorStartup>());
         return options;
     }
@@ -82,9 +83,16 @@ public static class SupervisorRegistration
             throw new InvalidOperationException("Register supervisor polling once per dispatcher host.");
         }
 
+        options.Services.RemoveAll<ManualSupervisionMarker>();
         options.Services.AddSingleton(polling.Validated());
         options.Services.TryAddScoped<SupervisorRefillSlot>();
         options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SupervisorPollingService>());
+        if (options.Services.Any(service => service.ServiceType == typeof(IStepExecutor) || service.ServiceType == typeof(InProcessWorkerHosting)))
+        {
+            options.Services.TryAddSingleton<DirectStepExecutionActive>();
+            options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
+        }
+
         return options;
     }
 

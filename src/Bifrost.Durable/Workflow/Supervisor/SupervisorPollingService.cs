@@ -146,10 +146,24 @@ internal sealed partial class SupervisorPollingService(
     {
         await using var scope = scopes.CreateAsyncScope();
         var provider = scope.ServiceProvider;
+        var graphs = this.roles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
+        var routes = provider.GetRequiredService<DurableDispatchRoutes>();
+        bool directActive = provider.GetService<DirectStepExecutionActive>() is not null
+            && provider.GetService<IStepExecutor>() is not null;
+        var pools = directActive
+            ? routes.SupervisedPoolsFor(
+                graphs,
+                provider.GetService<IsolatedWorkerLaunchers>(),
+                provider.GetService<RecoveryRuntimeSession>() is not null,
+                provider.GetService<Bifrost.Execution.Continuation.WorkflowActivationCatalog>())
+            : routes.PoolsFor(graphs);
+        if (directActive && pools.Length == 0 && this.claims.Count == 0)
+        {
+            return;
+        }
+
         var supervisor = provider.GetRequiredService<AttemptSupervisor>();
         await supervisor.SweepRetiredAsync(policy.ScanBatch, cancellationToken);
-        var graphs = this.roles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
-        var pools = provider.GetRequiredService<DurableDispatchRoutes>().PoolsFor(graphs);
         var owned = this.claims.Values.ToArray();
         var duration = provider.GetRequiredService<SupervisorLimits>().HeartbeatLease;
         var targets = new Dictionary<string, int>(StringComparer.Ordinal);

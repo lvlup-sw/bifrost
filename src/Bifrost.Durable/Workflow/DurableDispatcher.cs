@@ -12,6 +12,8 @@ using Wolverine;
 
 namespace Bifrost.Durable.Workflow;
 
+internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document);
+
 /// <summary>Admits a persisted intent under the original operation key, payload and deadline.</summary>
 public sealed class DurableDispatcher(
     WorkflowTransactions transactions, PostgresAllocator allocator, TimeProvider? clock = null)
@@ -165,6 +167,10 @@ public sealed class DurableDispatcher(
     }
 
     internal async Task<SupervisedClaim?> GrantAndClaimAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
+        TimeSpan duration, CancellationToken cancellationToken) =>
+        (await this.GrantAndClaimVisitAsync(pool, roles, duration, cancellationToken))?.Claim;
+
+    internal async Task<ClaimedStepVisit?> GrantAndClaimVisitAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
         TimeSpan duration, CancellationToken cancellationToken)
     {
         var candidates = new List<DispatchAddress>();
@@ -182,7 +188,7 @@ public sealed class DurableDispatcher(
         {
             try
             {
-                var claim = await transactions.ExecuteScopedAsync<SupervisedClaim?>(ExecutionTransaction.Admit, source.InvocationId, null,
+                var claim = await transactions.ExecuteScopedAsync<ClaimedStepVisit?>(ExecutionTransaction.Admit, source.InvocationId, null,
                     new(source.Tenant, source.Scope), async (context, cancellationToken) =>
                     {
                         var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(source.InvocationId, cancellationToken);
@@ -198,7 +204,15 @@ public sealed class DurableDispatcher(
                         }
 
                         var lease = await allocator.ClaimSupervisedAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, cancellationToken);
-                        return lease is null ? null : new(address, receipt.WorkId, lease.LeaseId);
+                        if (lease is null)
+                        {
+                            return null;
+                        }
+
+                        var settledDoc = address == source
+                            ? document.LinkReceipt(receipt)
+                            : await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
+                        return settledDoc is null ? null : new(new(address, receipt.WorkId, lease.LeaseId), settledDoc);
                     }, cancellationToken);
                 if (claim is not null)
                 {
@@ -229,15 +243,43 @@ public sealed class DurableDispatcher(
     internal async Task<IReadOnlyList<SupervisedClaim>?> GrantBatchAndClaimAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
         TimeSpan duration, int wanted, CancellationToken cancellationToken)
     {
+        var visits = await this.GrantBatchAndClaimVisitsAsync(pool, roles, duration, wanted, cancellationToken);
+        if (visits is null)
+        {
+            return null;
+        }
+
+        if (visits.Count == 0)
+        {
+            return [];
+        }
+
+        var claims = new SupervisedClaim[visits.Count];
+        for (int i = 0; i < visits.Count; i++)
+        {
+            claims[i] = visits[i].Claim;
+        }
+
+        return claims;
+    }
+
+    internal async Task<IReadOnlyList<ClaimedStepVisit>?> GrantBatchAndClaimVisitsAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
+        TimeSpan duration, int wanted, CancellationToken cancellationToken)
+    {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(wanted);
         if (!transactions.BatchDispatchAvailable || transactions.DispatchRoutes?.GetBatchLimits(pool) is not { } limits)
         {
             return null;
         }
 
+        if (transactions.FastPathEnabled)
+        {
+            return await this.GrantBatchAndClaimVisitsFastAsync(pool, limits, roles, duration, wanted, cancellationToken);
+        }
+
         try
         {
-            return await transactions.ExecuteScopedAsync<IReadOnlyList<SupervisedClaim>>(ExecutionTransaction.Admit, Guid.NewGuid(), null, null,
+            return await transactions.ExecuteScopedAsync<IReadOnlyList<ClaimedStepVisit>>(ExecutionTransaction.Admit, Guid.NewGuid(), null, null,
                 async (context, cancellationToken) =>
                 {
                     await MarkSupervisedClaimsAsync(context.Transaction, true, cancellationToken);
@@ -255,7 +297,7 @@ public sealed class DurableDispatcher(
                         byId[visit.Visit.Intent.Address.InvocationId] = visit;
                     }
 
-                    var claims = new List<SupervisedClaim>(grants.Count);
+                    var claims = new List<ClaimedStepVisit>(grants.Count);
                     foreach (var grant in grants)
                     {
                         if (!byId.TryGetValue(grant.InvocationId, out var visit) || visit.Visit.Intent.Address.Tenant != grant.Tenant ||
@@ -265,18 +307,78 @@ public sealed class DurableDispatcher(
                             throw new BatchGrantRejectedException();
                         }
 
-                        context.Documents.Store(visit.LinkReceipt(new(grant.InvocationId, grant.WorkId, grant.AdmittedAt)) with
+                        var linked = visit.LinkReceipt(new(grant.InvocationId, grant.WorkId, grant.AdmittedAt)) with
                         {
                             WakeAt = null,
                             WakeToken = null,
                             CapacityRetry = false,
-                        });
-                        claims.Add(new(visit.Visit.Intent.Address, grant.WorkId, lease.LeaseId));
+                        };
+                        context.Documents.Store(linked);
+                        claims.Add(new(new(visit.Visit.Intent.Address, grant.WorkId, lease.LeaseId), linked));
                     }
 
                     await context.ObserveWriteAsync("workflow-batch-link", cancellationToken);
                     return claims;
                 }, cancellationToken);
+        }
+        catch (BatchGrantRejectedException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<IReadOnlyList<ClaimedStepVisit>?> GrantBatchAndClaimVisitsFastAsync(
+        string pool,
+        AllocationLimits limits,
+        IReadOnlyCollection<HostActivationCheck> roles,
+        TimeSpan duration,
+        int wanted,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+            await MarkSupervisedClaimsAsync(transaction, true, cancellationToken);
+            var grants = await allocator.GrantBatchAsync(transaction, pool, wanted, limits, duration, cancellationToken);
+            await MarkSupervisedClaimsAsync(transaction, false, cancellationToken);
+            if (grants.Count == 0)
+            {
+                return [];
+            }
+
+            await using var documents = transactions.OpenTransactionDocuments(transaction);
+            var visits = await documents.LoadManyAsync<WorkflowVisitDocument>(cancellationToken, grants.Select(grant => grant.InvocationId));
+            var byId = new Dictionary<Guid, WorkflowVisitDocument>(visits.Count);
+            foreach (var visit in visits)
+            {
+                byId[visit.Visit.Intent.Address.InvocationId] = visit;
+            }
+
+            var claims = new List<ClaimedStepVisit>(grants.Count);
+            foreach (var grant in grants)
+            {
+                if (!byId.TryGetValue(grant.InvocationId, out var visit) || visit.Visit.Intent.Address.Tenant != grant.Tenant ||
+                    !IsReserved(visit) || visit.Route.Pool != pool || visit.Route.Limits != limits || visit.ExternalWork is not null ||
+                    !CanDispatch(roles, visit) || grant.Lease is not { } lease)
+                {
+                    throw new BatchGrantRejectedException();
+                }
+
+                var linked = visit.LinkReceipt(new(grant.InvocationId, grant.WorkId, grant.AdmittedAt)) with
+                {
+                    WakeAt = null,
+                    WakeToken = null,
+                    CapacityRetry = false,
+                };
+                documents.Store(linked);
+                claims.Add(new(new(visit.Visit.Intent.Address, grant.WorkId, lease.LeaseId), linked));
+            }
+
+            await documents.SaveChangesAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            await transaction.CommitAsync(CancellationToken.None);
+            return claims;
         }
         catch (BatchGrantRejectedException)
         {
