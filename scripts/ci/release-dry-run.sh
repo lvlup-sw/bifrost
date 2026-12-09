@@ -5,8 +5,8 @@
 # release path (multi-targeting by absolute path, the license verifier, the roster
 # and the archive record) before a real tag spends a version.
 #
-# It packs with the .NET 11 SDK the validation image carries at /opt/dotnet11, as the
-# release does, so net11.0 and multi-targeting are built here too: lib.sh's net10.0-only
+# It runs in the release image and packs with the .NET 11 SDK it carries at /opt/dotnet11, as
+# the release does, so net11.0 and multi-targeting are built here too: lib.sh's net10.0-only
 # allowance is for probe feeds, and pack.sh refuses it. The publish, the control's checks
 # and the handoff live in lvlup-sw/.github.
 source "$(dirname "$0")/lib.sh"
@@ -49,3 +49,15 @@ git worktree add --detach "$work/src" "$tag"
 bash "$work/src/eng/release/pack.sh" product "$tag" "$work/archives"
 echo "--- Release archives for $tag"
 ls -1 "$work/archives"
+
+# The release control's own checks and handoff (lvlup-sw/.github ci/Bifrost.Certification, baked into the image):
+# pack rows, archive inspection, the contract in eng/release/contract.json and the handoff manifest. Then this
+# repository's handoff verifier checks that output as the publish workflow would.
+certification=/opt/pilot/bifrost-certification/Bifrost.Certification.dll
+[[ -f "$certification" ]] || die "the CI image lacks the release control's rehearsal tool at $certification"
+image=$(sed -n 's/^    image: \(ghcr\.io\/lvlup-sw\/ci-worker-validation:[0-9a-f]\{40\}@sha256:[0-9a-f]\{64\}\)$/\1/p' .buildkite/pipeline.yml | head -n 1)
+[[ -n "$image" ]] || die "the release dry run step does not pin the release image"
+echo "--- Release control rehearsal"
+dotnet "$certification" rehearse "$work/src" product "$work/rehearsal" --packed "$work/archives" --tag "$tag" --image "ghcr.io/lvlup-sw/ci-worker-validation@${image##*@}"
+echo "--- Offline handoff verification"
+dotnet "$work/src/eng/Bifrost.Release/bin/Release/net10.0/Bifrost.Release.dll" verify-offline product "$work/rehearsal"

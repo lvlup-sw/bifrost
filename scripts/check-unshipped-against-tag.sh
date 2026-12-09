@@ -210,7 +210,8 @@ done
 if [ "${status}" -ne 0 ]; then
   echo "------------------------------------------------------------------"
   echo "PublicAPI.Unshipped.txt lists members that already shipped in ${tag}."
-  echo "Move each flagged line to PublicAPI.Shipped.txt (Shipped = present in the last release)."
+  echo "Move each flagged line to PublicAPI.Shipped.txt (Shipped = present in the last release):"
+  echo "  python3 scripts/ship-public-api.py ${tag}"
   echo "------------------------------------------------------------------"
   exit 1
 fi

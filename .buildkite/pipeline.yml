@@ -88,6 +88,9 @@ steps:
   - label: "Release dry run"
     key: release-dry-run
     command: scripts/ci/release-dry-run.sh
+    # The release image lvlup-sw/.github pins in ci/workloads/bifrost_release.json, which carries SDK 11 and the
+    # release control's rehearsal tool. That repository's check-enrolled.sh keeps this digest equal to the pin.
+    image: ghcr.io/lvlup-sw/ci-worker-validation:7799e45e46492b4a0c34d47c666790e04c8340a7@sha256:ac7e072b85a600f325d52181a3877434a21fcc712e5d07f1d86a3f0aced95120
     agents: { queue: pr-large }
     timeout_in_minutes: 30
     cancel_on_build_failing: true
@@ -105,6 +108,11 @@ steps:
       - "Directory.Packages.props"
       - "global.json"
       - ".buildkite/pipeline.yml"
+      - "LICENSE"
+      - "NOTICE"
+      - "THIRD-PARTY-NOTICES.txt"
+      - ".github/actions/release-*/**"
+      - "tests/Bifrost.Release.Verification/**"
 
   - label: "Build and test samples"
     key: samples
