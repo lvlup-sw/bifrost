@@ -21,7 +21,7 @@ The repository cutover controller dispatches `operation=probe` on protected main
 
 1. Selects the profile from the tag prefixes in `eng/release/contract.json`. For a contracts tag, it checks that `contracts/package.json` pins the same version.
 2. Asks nuget.org and npm about each roster id of the profile. It stops if the version is already published, and it lists the ids that are new.
-3. Opens a PR that sets `eng/release/candidate.json` to the tag and the new ids.
+3. Opens a PR that sets `eng/release/candidate.json` to the tag and the new ids. For a product tag, the same commit rolls every `PublicAPI.Unshipped.txt` into `PublicAPI.Shipped.txt` with `scripts/ship-public-api.py --all`. The PR check and `eng/release/pack.sh` refuse a product tag whose baselines are not rolled.
 4. Posts `/bk` and `/approve`, waits for `buildkite/bifrost-pr` and an approval on the PR head, then squash-merges the PR.
 5. Waits for `bifrost-release` to prove and pack main and to create the tag.
 6. Waits for the publish workflow and asks once before it approves the `bifrost-unified-publish` deployment.
