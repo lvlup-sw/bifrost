@@ -16,7 +16,11 @@ builder.Services.AddSingleton<IJobStartPolicy, FixturePolicy>();
 builder.Services.AddSingleton<ScopeLog>();
 builder.Services.AddScoped<ScopedHandler>();
 builder.Services.AddBifrost(Echo.CompiledService, SampleJson.Default.Options)
-    .UseLocalExecution(receipts: new(16, TimeSpan.FromSeconds(6)))
+    .UseLocalExecution(options =>
+    {
+        options.ReceiptCapacity = 16;
+        options.ReceiptLifetime = TimeSpan.FromSeconds(6);
+    })
     .Bind(Echo.Jobs.EchoV1, (services, input, _, ct) => services.GetRequiredService<ScopedHandler>().Run(input, ct));
 await using var app = builder.Build();
 app.UseAuthentication();

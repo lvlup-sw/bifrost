@@ -112,7 +112,7 @@ public sealed partial class WorkflowCoordinatorTests
             workerInference: JsonSerializer.SerializeToElement(new { rotated = true }));
         await using var restarted = fixture.OpenEffectScope();
         var recovered = restarted.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
-        var results = restarted.ServiceProvider.GetRequiredService<IStandaloneJobResults>();
+        var results = restarted.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
         var lookup = new JobStartKeyV1(1, key, request.DeliveryKey);
         await Assert.That(((JobStartResult.Accepted)await recovered.RecoverAsync(caller, lookup, default)).Receipt).IsEqualTo(receipt);
         var mismatch = (JobStartResult.Rejected)await recovered.StartAsync(caller, request with { Input = Json(18) }, default);

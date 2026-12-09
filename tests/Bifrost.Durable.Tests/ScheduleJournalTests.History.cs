@@ -121,7 +121,7 @@ public sealed partial class ScheduleJournalTests
             var worker = new WorkerBindings(graph.Worker, graph.Digest)
                 .Bind(typedJob, "report.worker", static (_, input, _) => ValueTask.FromResult(input)).Build();
             local.Services.AddBifrostLocalExecution(graph, worker,
-                new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) },
+                new Dictionary<string, LocalPoolLimits> { [pool.Key] = new() { Pending = 1, PendingPerTenant = 1, Concurrency = 1 } },
                 schedules: new LocalScheduleBindings(graph.Dispatcher,
                     [LocalScheduleBinding.Create(scope.Key, "history.request", typedJob, ProjectHistory)]));
             return local.Build();

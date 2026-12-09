@@ -5,9 +5,20 @@ using Bifrost.Services;
 namespace Bifrost.Execution;
 
 /// <summary>Bounds process-local observation. Payloads stay out of events unless the host opts in.</summary>
-public sealed record LocalPoolObservationOptions(int SubscriberLimit, int BufferPerSubscriber,
-    int DeadLetterCapacity, bool IncludePayload = false)
+public sealed record LocalPoolObservationOptions
 {
+    /// <summary>Gets the maximum concurrent subscribers.</summary>
+    public required int SubscriberLimit { get; init; }
+
+    /// <summary>Gets the notifications buffered for each subscriber.</summary>
+    public required int BufferPerSubscriber { get; init; }
+
+    /// <summary>Gets the dead letters retained for inspection.</summary>
+    public required int DeadLetterCapacity { get; init; }
+
+    /// <summary>Gets a value indicating whether events carry the job payload. The default is <see langword="false"/>.</summary>
+    public bool IncludePayload { get; init; }
+
     /// <summary>An optional redaction or snapshot function. The host calls it once before admission, outside the pool lock.</summary>
     public Func<object?, object?>? SnapshotPayload { get; init; }
 }

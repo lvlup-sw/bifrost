@@ -118,7 +118,7 @@ internal static class ScheduledVisitProof
         while ((receipt = await recovered.ReadOccurrenceAsync(pending.Occurrence.Scope,pending.Occurrence.Id,ct))?.WorkId is null)
             await Task.Delay(80,ct);
         var work = receipt.WorkId.Value;
-        while ((await newClient.GetStatusAsync(job,work,ct))?.State != JobStateV1.Succeeded) await Task.Delay(80,ct);
+        while ((await newClient.GetStatusAsync(job.Key,work,ct))?.State != JobStateV1.Succeeded) await Task.Delay(80,ct);
         if (receipt.Status != WorkflowOccurrenceStatus.Delivered || (await newClient.GetResultAsync(job,work,ct))?.Value != 9100 ||
             invoked[9100] is not { ScheduleKey: "scheduled-retry", FinalizeOnFull: false, HandlerId: "plain.execute", Tenant: "tenant" } meta ||
             meta.DeliveryKey != pending.Occurrence.Id || meta.AdmissionDeadline != pending.Occurrence.AdmissionDeadline || invoked.ContainsKey(9101))
@@ -127,7 +127,7 @@ internal static class ScheduledVisitProof
         while ((oldReceipt = await recovered.ReadOccurrenceAsync(older.Occurrence.Scope,older.Occurrence.Id,ct))?.WorkId is null)
             await Task.Delay(80,ct);
         var oldWork = oldReceipt.WorkId.Value;
-        while ((await newClient.GetStatusAsync(job,oldWork,ct))?.State != JobStateV1.Succeeded) await Task.Delay(80,ct);
+        while ((await newClient.GetStatusAsync(job.Key,oldWork,ct))?.State != JobStateV1.Succeeded) await Task.Delay(80,ct);
         if ((await newClient.GetResultAsync(job,oldWork,ct))?.Value != 9102 || invoked[9102].ScheduleKey != "scheduled-old")
             throw new InvalidOperationException("Historical pending work lost the originally recorded projection.");
         if (await installed.DeliverAsync(recovered,pending,DateTimeOffset.UtcNow,delay,ct) is not null)

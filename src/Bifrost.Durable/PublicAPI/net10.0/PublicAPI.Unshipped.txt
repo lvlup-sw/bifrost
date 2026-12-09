@@ -10,6 +10,7 @@ Bifrost.Durable.Workflow.DurableWorkflowSchemas.Messages.get -> string!
 Bifrost.Durable.Workflow.DurableWorkflowSchemas.Messages.init -> void
 Bifrost.Durable.Workflow.DurableWorkflowSchemas.Queues.get -> string!
 Bifrost.Durable.Workflow.DurableWorkflowSchemas.Queues.init -> void
+Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder.Services.get -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
 static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas, System.Action<Bifrost.Durable.Workflow.DurableWorkflowOptions!>! configureWorkflow, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!
 *REMOVED*static Bifrost.Durable.Workflow.DurableWorkflowRegistration.UseBifrostDurableWorkflow(this Wolverine.WolverineOptions! options, string! connectionString, string! documentSchema, string! messageSchema, string! queueSchema, params Bifrost.Services.Compilation.HostActivationCheck![]! roles) -> Wolverine.WolverineOptions!

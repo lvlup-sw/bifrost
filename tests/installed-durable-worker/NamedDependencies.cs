@@ -341,7 +341,7 @@ internal static class NamedDependencies
         }
         foreach (var (job, id, input) in submitted)
         {
-            while ((await recovered.GetStatusAsync(job, id, ct))?.State != JobStateV1.Succeeded)
+            while ((await recovered.GetStatusAsync(job.Key, id, ct))?.State != JobStateV1.Succeeded)
             {
                 await Task.Delay(40, ct);
             }

@@ -522,7 +522,7 @@ public sealed partial class LocalExecutionTests
     }
 
     private static Dictionary<string, LocalPoolLimits> Limits(int pending, int perTenant, int concurrency, TimeSpan? credit = null) =>
-        new(StringComparer.Ordinal) { ["shared"] = new(pending, perTenant, concurrency, credit ?? TimeSpan.Zero) };
+        new(StringComparer.Ordinal) { ["shared"] = new() { Pending = pending, PendingPerTenant = perTenant, Concurrency = concurrency, InteractiveBoost = credit ?? TimeSpan.Zero } };
 
     private static async Task<string> Completion(LocalAdmission<string> result)
     {

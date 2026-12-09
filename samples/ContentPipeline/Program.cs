@@ -65,10 +65,8 @@ builder.Services.AddScoped<PublishContent>();
 builder.Services.AddScoped<UnpublishContent>();
 
 var jobs = builder.Services.AddBifrost(compiled, ContentJson.Default.Options)
-    .UseLocalExecution(new Dictionary<string, LocalPoolLimits>
-    {
-        [ContentCatalog.Editorial.Key] = new(16, 16, 1, TimeSpan.Zero) { TerminalHistoryCapacity = 64 },
-    });
+    .UseLocalExecution(options => options.ConfigurePool(ContentCatalog.Editorial,
+        limits => limits with { Pending = 16, PendingPerTenant = 16, Concurrency = 1, TerminalHistoryCapacity = 64 }));
 jobs.For(ContentCatalog.Jobs.GenerateDraftV1).Use<GenerateDraft>();
 jobs.For(ContentCatalog.Jobs.AiReviewV1).Use<AiReviewContent>();
 jobs.For(ContentCatalog.Jobs.AwaitApprovalV1).Use<AwaitHumanApproval>();

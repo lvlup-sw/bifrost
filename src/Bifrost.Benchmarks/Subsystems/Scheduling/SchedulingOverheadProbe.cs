@@ -197,7 +197,7 @@ internal static class SchedulingOverheadProbe
         builder.Services.AddSingleton(new WorkflowScheduleLimits { SchedulesPerTenant = Actors });
         builder.Services.AddBifrostHostProfile(HostProfile.Development);
         builder.Services.AddBifrostLocalExecution(compiled, worker,
-            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) },
+            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new() { Pending = 1, PendingPerTenant = 1, Concurrency = 1 } },
             schedules: new LocalScheduleBindings(compiled.Dispatcher,
                 keys.Select(key => LocalScheduleBinding.Create(key, Projection, typedJob, Project))));
         var schedules = compiled.Dispatcher.Schedules.Select(definition => new WorkflowSchedule(

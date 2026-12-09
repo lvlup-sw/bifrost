@@ -38,9 +38,9 @@ if (recovered is not JobStartResult.Accepted { Replayed: true } confirmed ||
     throw new InvalidOperationException("A committed start could not be recovered and replayed after response loss.");
 }
 
-var work = Guid.Parse(confirmed.Receipt.WorkId);
+var work = confirmed.Receipt;
 if (await other.RecoverAsync(job, delivery, ct) is not JobStartResult.Rejected { Reason: JobStartFailure.NotFound } ||
-    await other.GetStatusAsync(job, work, ct) is not null || await other.GetResultAsync(job, work, ct) is not null ||
+    await other.GetStatusAsync(work, ct) is not null || await other.GetResultAsync(job, work, ct) is not null ||
     await Jobs(anonymous).RecoverAsync(job, delivery, ct) is not JobStartResult.Rejected { Reason: JobStartFailure.Unauthenticated })
 {
     throw new InvalidOperationException("The HTTP carrier exposed a receipt or result outside its authenticated tenant.");
@@ -70,7 +70,7 @@ if (await jobs.StartJobAsync(job, new("second"), "distinct", ct) is not JobStart
     throw new InvalidOperationException("A distinct start must produce its own work and scope.");
 }
 
-await CheckResult(job, Guid.Parse(second.Receipt.WorkId), "second");
+await CheckResult(job, second.Receipt, "second");
 var untilExpiry = confirmed.Receipt.AdmissionDeadline - DateTimeOffset.UtcNow + TimeSpan.FromMilliseconds(25);
 if (untilExpiry > TimeSpan.Zero)
 {
@@ -79,7 +79,7 @@ if (untilExpiry > TimeSpan.Zero)
 
 if (await jobs.RecoverAsync(job, delivery, ct) is not JobStartResult.Rejected { Reason: JobStartFailure.Expired } ||
     await jobs.StartJobAsync(job, new("first"), delivery, ct) is not JobStartResult.Rejected { Reason: JobStartFailure.Expired } ||
-    await jobs.GetStatusAsync(job, work, ct) is not null || await jobs.GetResultAsync(job, work, ct) is not null)
+    await jobs.GetStatusAsync(work, ct) is not null || await jobs.GetResultAsync(job, work, ct) is not null)
 {
     throw new InvalidOperationException("An expired delivery was reissued or exposed retained data.");
 }
@@ -99,9 +99,9 @@ HttpClient Connect(string? token, HttpMessageHandler? handler = null)
 
 static IJobClient Jobs(HttpClient client) => new BifrostClient(client).Jobs(HttpJson.Default.Options);
 
-async Task CheckResult(JobHandle<EchoRequest, string> handle, Guid id, string expected)
+async Task CheckResult(JobHandle<EchoRequest, string> handle, ReceiptV1 id, string expected)
 {
-    while ((await jobs.GetStatusAsync(handle, id, ct))?.State != JobStateV1.Succeeded)
+    while ((await jobs.GetStatusAsync(id, ct))?.State != JobStateV1.Succeeded)
     {
         await Task.Delay(10, ct);
     }

@@ -1,5 +1,7 @@
+using System.Diagnostics.CodeAnalysis;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Bifrost.Execution;
 
@@ -22,8 +24,11 @@ public sealed class ScopedJobBinding<TRequest, TResult>
         this.job = job;
     }
 
-    /// <summary>Binds a DI-registered handler using the existing scoped execution pipeline.</summary>
-    public BifrostServiceBuilder Use<TWorker>() where TWorker : class, IJobHandler<TRequest, TResult> =>
-        this.builder.Bind(this.job, static (services, request, context, ct) =>
+    /// <summary>Binds a handler resolved in the scope of each attempt, registering it as scoped unless the application already registered it.</summary>
+    public BifrostServiceBuilder Use<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TWorker>() where TWorker : class, IJobHandler<TRequest, TResult>
+    {
+        this.builder.Services.TryAddScoped<TWorker>();
+        return this.builder.Bind(this.job, static (services, request, context, ct) =>
             services.GetRequiredService<TWorker>().HandleAsync(request, context, ct));
+    }
 }

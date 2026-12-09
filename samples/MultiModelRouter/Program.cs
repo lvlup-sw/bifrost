@@ -61,10 +61,8 @@ builder.Services.AddScoped<AnswerQuery>();
 builder.Services.AddScoped<RecordFeedback>();
 
 var jobs = builder.Services.AddBifrost(compiled, RouterJson.Default.Options)
-    .UseLocalExecution(new Dictionary<string, LocalPoolLimits>
-    {
-        [RouterCatalog.Routing.Key] = new(16, 16, 1, TimeSpan.Zero) { TerminalHistoryCapacity = 64 },
-    });
+    .UseLocalExecution(options => options.ConfigurePool(RouterCatalog.Routing,
+        limits => limits with { Pending = 16, PendingPerTenant = 16, Concurrency = 1, TerminalHistoryCapacity = 64 }));
 jobs.For(RouterCatalog.Jobs.AnswerV1).Use<AnswerQuery>();
 jobs.For(RouterCatalog.Jobs.FeedbackV1).Use<RecordFeedback>();
 

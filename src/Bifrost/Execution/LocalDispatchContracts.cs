@@ -4,12 +4,20 @@ using Bifrost.Services.Compilation;
 namespace Bifrost.Execution;
 
 /// <summary>Deployment supplies bounded pending and active capacity for one declared pool.</summary>
-/// <param name="Pending">The maximum jobs waiting across all tenants.</param>
-/// <param name="PendingPerTenant">The maximum waiting jobs for one tenant.</param>
-/// <param name="Concurrency">The number of handlers that may run in parallel.</param>
-/// <param name="InteractiveBoost">How far to advance an interactive admission within its tenant's ranking.</param>
-public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Concurrency, TimeSpan InteractiveBoost)
+public sealed record LocalPoolLimits
 {
+    /// <summary>Gets the maximum jobs waiting across all tenants.</summary>
+    public required int Pending { get; init; }
+
+    /// <summary>Gets the maximum waiting jobs for one tenant.</summary>
+    public required int PendingPerTenant { get; init; }
+
+    /// <summary>Gets the number of handlers that may run in parallel.</summary>
+    public required int Concurrency { get; init; }
+
+    /// <summary>Gets how far to advance an interactive admission within its tenant's ranking. Zero, the default, gives no boost.</summary>
+    public TimeSpan InteractiveBoost { get; init; }
+
     /// <summary>Opt-in settings for bounded local event delivery and dead-letter capture.</summary>
     public LocalPoolObservationOptions? Observation { get; init; }
 
@@ -40,11 +48,17 @@ public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Conc
 }
 
 /// <summary>Rejects a class at or above its fraction of total pending pool capacity.</summary>
-/// <param name="Batch">Fraction available to batch work.</param>
-/// <param name="Default">Fraction available to ordinary work.</param>
-/// <param name="Interactive">Fraction available to interactive work.</param>
-public sealed record LocalPriorityAdmissionPolicy(double Batch = 0.90, double Default = 0.95, double Interactive = 1.0)
+public sealed record LocalPriorityAdmissionPolicy
 {
+    /// <summary>Gets the fraction available to batch work. The default is 0.90.</summary>
+    public double Batch { get; init; } = 0.90;
+
+    /// <summary>Gets the fraction available to ordinary work. The default is 0.95.</summary>
+    public double Default { get; init; } = 0.95;
+
+    /// <summary>Gets the fraction available to interactive work. The default is 1.0.</summary>
+    public double Interactive { get; init; } = 1.0;
+
     internal void Validate()
     {
         if (!(this.Batch > 0 && this.Batch <= this.Default && this.Default <= this.Interactive && this.Interactive <= 1))
@@ -55,14 +69,23 @@ public sealed record LocalPriorityAdmissionPolicy(double Batch = 0.90, double De
 }
 
 /// <summary>Configures backlog-based scaling for a compiled local pool.</summary>
-/// <param name="MinimumConcurrency">The initial target and the floor for automatic scale-down.</param>
-/// <param name="LowWatermark">Scale down below this ratio of total pending work to capacity.</param>
-/// <param name="HighWatermark">Scale up above this ratio of eligible pending work to capacity.</param>
-/// <param name="ScaleUpStep">The maximum slot increase in one evaluation.</param>
-/// <param name="ScaleDownStep">The maximum slot reduction in one evaluation.</param>
-public sealed record LocalAutoscalingPolicy(int MinimumConcurrency, double LowWatermark = 0.3, double HighWatermark = 0.8,
-    int ScaleUpStep = 2, int ScaleDownStep = 1)
+public sealed record LocalAutoscalingPolicy
 {
+    /// <summary>Gets the initial target and the floor for automatic scale-down.</summary>
+    public required int MinimumConcurrency { get; init; }
+
+    /// <summary>Gets the ratio of total pending work to capacity below which the pool scales down. The default is 0.3.</summary>
+    public double LowWatermark { get; init; } = 0.3;
+
+    /// <summary>Gets the ratio of eligible pending work to capacity above which the pool scales up. The default is 0.8.</summary>
+    public double HighWatermark { get; init; } = 0.8;
+
+    /// <summary>Gets the maximum slot increase in one evaluation. The default is 2.</summary>
+    public int ScaleUpStep { get; init; } = 2;
+
+    /// <summary>Gets the maximum slot reduction in one evaluation. The default is 1.</summary>
+    public int ScaleDownStep { get; init; } = 1;
+
     /// <summary>How often the running host checks this pool.</summary>
     public TimeSpan CheckInterval { get; init; } = TimeSpan.FromSeconds(5);
 
@@ -80,9 +103,6 @@ public sealed record LocalAutoscalingPolicy(int MinimumConcurrency, double LowWa
             throw new ArgumentException("Local autoscaling requires ordered watermarks, a positive floor within the ceiling and valid step and timer limits.");
         }
     }
-
-    /// <summary>The lower bound configured for automatic concurrency management, when enabled.</summary>
-    public int? AutoscalingMinimum { get; init; }
 }
 
 /// <summary>A snapshot of one local pool's active worker slots.</summary>
@@ -103,9 +123,14 @@ public readonly record struct LocalPoolHealthSnapshot(bool Accepting, int Pendin
 }
 
 /// <summary>Limits waiting and running work for one fairness key within a tenant.</summary>
-/// <param name="Pending">The maximum jobs waiting for one key.</param>
-/// <param name="Concurrency">The maximum concurrent handlers for one key.</param>
-public sealed record LocalFairnessKeyLimits(int Pending, int Concurrency);
+public sealed record LocalFairnessKeyLimits
+{
+    /// <summary>Gets the maximum jobs waiting for one key.</summary>
+    public required int Pending { get; init; }
+
+    /// <summary>Gets the maximum concurrent handlers for one key.</summary>
+    public required int Concurrency { get; init; }
+}
 
 /// <summary>Submits one trusted, typed workflow or producer request to the local dispatcher.</summary>
 /// <param name="Tenant">The authenticated tenant, enforced independently of job input.</param>

@@ -65,7 +65,7 @@ var host = Host.CreateDefaultBuilder()
         services.AddBifrostHostProfile(HostProfile.Development);
         services.AddBifrostKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
         {
-            [ManagedWorkCatalog.Documents.Key] = new(16, 16, 2, TimeSpan.Zero) { FairnessKey = new(8, 1) },
+            [ManagedWorkCatalog.Documents.Key] = new() { Pending = 16, PendingPerTenant = 16, Concurrency = 2, FairnessKey = new() { Pending = 8, Concurrency = 1 } },
         }, [LocalFairnessBinding.Create(ManagedWorkCatalog.Documents.Key, ManagedWorkCatalog.DocumentTenant, job.Input, ManagedWorkCatalog.TenantKey)]);
     })
     .ConfigureProviders(runtime, command, connection)

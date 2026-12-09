@@ -34,10 +34,8 @@ internal static class CoderJobs
         services.AddScoped<Complete>();
 
         var jobs = services.AddBifrost(CoderCatalog.CompiledService, CoderJson.Default.Options)
-            .UseLocalExecution(new Dictionary<string, LocalPoolLimits>
-            {
-                [CoderCatalog.Coding.Key] = new(16, 16, 1, TimeSpan.Zero) { TerminalHistoryCapacity = 64 },
-            });
+            .UseLocalExecution(options => options.ConfigurePool(CoderCatalog.Coding,
+                limits => limits with { Pending = 16, PendingPerTenant = 16, Concurrency = 1, TerminalHistoryCapacity = 64 }));
         jobs.For(CoderCatalog.Jobs.AnalyzeV1).Use<AnalyzeTask>();
         jobs.For(CoderCatalog.Jobs.PlanV1).Use<PlanImplementation>();
         jobs.For(CoderCatalog.Jobs.GenerateV1).Use<GenerateCode>();

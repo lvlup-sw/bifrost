@@ -16,9 +16,12 @@ public class PersistentKeyedWorkerTests
     {
         const int jobs = 512;
         var gate = new Lock();
-        var limits = new LocalPoolLimits(jobs, jobs, workers, TimeSpan.Zero)
+        var limits = new LocalPoolLimits
         {
-            FairnessKey = new(jobs, workers),
+            Pending = jobs,
+            PendingPerTenant = jobs,
+            Concurrency = workers,
+            FairnessKey = new() { Pending = jobs, Concurrency = workers },
         };
         var pool = new LocalPool(workers, limits, TimeProvider.System, new(workers),
             PoolOrdering.TenantRotationRelaxedPriority, gate, new Dictionary<VersionedKey, LocalDependency>());
@@ -81,9 +84,12 @@ public class PersistentKeyedWorkerTests
         const int perKey = 128;
         const int jobs = keys * perKey;
         var gate = new Lock();
-        var limits = new LocalPoolLimits(jobs, jobs, workers, TimeSpan.Zero)
+        var limits = new LocalPoolLimits
         {
-            FairnessKey = new(jobs, workers),
+            Pending = jobs,
+            PendingPerTenant = jobs,
+            Concurrency = workers,
+            FairnessKey = new() { Pending = jobs, Concurrency = workers },
             RelaxedStripeCount = 16,
         };
         var pool = new LocalPool(workers, limits, TimeProvider.System, new(workers, 16),

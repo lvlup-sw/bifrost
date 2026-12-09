@@ -1,1 +1,2 @@
 #nullable enable
+Bifrost.Client.BifrostClient.Jobs(System.Text.Json.Serialization.JsonSerializerContext! serializers) -> Bifrost.Contracts.IJobClient!

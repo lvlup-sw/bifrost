@@ -79,7 +79,7 @@ public sealed class LocalPoolP15Tests
 
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["fast"] = new(32, 2, 2, ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromSeconds(5)),
+            ["fast"] = new() { Pending = 32, PendingPerTenant = 2, Concurrency = 2, InteractiveBoost = ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromSeconds(5) },
         };
 
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);

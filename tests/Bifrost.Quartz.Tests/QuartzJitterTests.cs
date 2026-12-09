@@ -64,7 +64,7 @@ public sealed partial class QuartzWakeTests
             return ValueTask.FromResult(input);
         }).Build();
         local.Services.AddBifrostLocalExecution(graph, localWorker,
-            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) },
+            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new() { Pending = 1, PendingPerTenant = 1, Concurrency = 1 } },
             schedules: new LocalScheduleBindings(graph.Dispatcher,
                 [LocalScheduleBinding.Create(scope.Key, "report.request", typedJob, ProjectJitteredOccurrence)]));
         var localHost = local.Build();

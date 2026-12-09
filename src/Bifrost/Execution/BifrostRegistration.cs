@@ -1,6 +1,8 @@
-using System.Runtime.CompilerServices;
+using System.Collections.Frozen;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Services.Routes;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -31,10 +33,80 @@ public static class BifrostRegistration
         ArgumentNullException.ThrowIfNull(serializers);
         return new(services, compiled, serializers);
     }
+
+    /// <summary>Uses the compiled service graph with the application's source-generated JSON metadata.</summary>
+    public static BifrostServiceBuilder AddBifrost(this IServiceCollection services, CompiledService compiled, JsonSerializerContext serializers)
+    {
+        ArgumentNullException.ThrowIfNull(serializers);
+        return services.AddBifrost(compiled, serializers.Options);
+    }
 }
 
-/// <summary>Bounds standalone receipts in one local host. Expired keys stay reserved until the host exits.</summary>
-public sealed record LocalReceiptOptions(int KeyCapacity, TimeSpan Lifetime);
+/// <summary>Configures the in-process dispatcher and worker of one compiled service.</summary>
+/// <remarks>Every pool starts from the limits its declaration compiles to. Change only what the deployment needs.</remarks>
+public sealed class LocalExecutionOptions
+{
+    private readonly List<(string Pool, Func<LocalPoolLimits, LocalPoolLimits> Configure)> pools = [];
+
+    /// <summary>Gets or sets how many delivery keys keep their receipts. The default is 4096.</summary>
+    public int ReceiptCapacity { get; set; } = 4096;
+
+    /// <summary>Gets or sets how long a receipt stays readable. The default is one hour; expired keys stay reserved until the host exits.</summary>
+    public TimeSpan ReceiptLifetime { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>Gets or sets the typed schedule bindings, required when the dispatcher declares schedules.</summary>
+    public LocalScheduleBindings? Schedules { get; set; }
+
+    /// <summary>Gets the capabilities this host provides to the compiled roles.</summary>
+    public ISet<string> Capabilities { get; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Gets or sets where preflight diagnostics say the registration came from, such as <see cref="HostConfigurationSource.CSharp"/>.</summary>
+    public HostConfigurationSource? Source { get; set; }
+
+    /// <summary>Adjusts the limits of a declared pool, starting from its compiled defaults.</summary>
+    /// <param name="pool">The pool as the service catalog declares it.</param>
+    /// <param name="configure">Returns the limits to use, typically a <see langword="with"/> copy of the defaults it receives.</param>
+    /// <returns>The same options.</returns>
+    public LocalExecutionOptions ConfigurePool(Pool pool, Func<LocalPoolLimits, LocalPoolLimits> configure)
+    {
+        ArgumentNullException.ThrowIfNull(pool);
+        return this.ConfigurePool(pool.Key, configure);
+    }
+
+    /// <summary>Adjusts the limits of a pool declared in a portable service, starting from its compiled defaults.</summary>
+    /// <param name="poolKey">The portable pool key.</param>
+    /// <param name="configure">Returns the limits to use, typically a <see langword="with"/> copy of the defaults it receives.</param>
+    /// <returns>The same options.</returns>
+    public LocalExecutionOptions ConfigurePool(string poolKey, Func<LocalPoolLimits, LocalPoolLimits> configure)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(poolKey);
+        ArgumentNullException.ThrowIfNull(configure);
+        this.pools.Add((poolKey, configure));
+        return this;
+    }
+
+    internal Dictionary<string, LocalPoolLimits> ResolvePools(CompiledService service)
+    {
+        var limits = service.Dispatcher.Pools.ToDictionary(pool => pool.Key, pool => new LocalPoolLimits
+        {
+            Pending = pool.Capacity,
+            PendingPerTenant = pool.Capacity,
+            Concurrency = BifrostServiceBuilder.ResolveDefaultPoolConcurrency(pool, Environment.ProcessorCount),
+            TerminalHistoryCapacity = this.ReceiptCapacity,
+        }, StringComparer.Ordinal);
+        foreach (var (pool, configure) in this.pools)
+        {
+            if (!limits.TryGetValue(pool, out var current))
+            {
+                throw new InvalidOperationException($"The compiled service declares no pool '{pool}'.");
+            }
+
+            limits[pool] = configure(current) ?? throw new InvalidOperationException($"The limits configured for pool '{pool}' are null.");
+        }
+
+        return limits;
+    }
+}
 
 /// <summary>Registers execution roles for one compiled service.</summary>
 public sealed class BifrostServiceBuilder
@@ -50,43 +122,44 @@ public sealed class BifrostServiceBuilder
         this.Serializers = serializers;
     }
 
+    /// <summary>Gets the host service collection.</summary>
     public IServiceCollection Services { get; }
 
+    /// <summary>Gets the compiled service graph and role manifests.</summary>
     public CompiledService Service { get; }
 
     /// <summary>The application serializer metadata shared by producer and carrier registrations.</summary>
     public JsonSerializerOptions Serializers { get; }
 
-    /// <summary>Starts the normal in-process dispatcher and validates every worker binding before accepting work.</summary>
-    public BifrostServiceBuilder UseLocalExecution(IReadOnlyDictionary<string, LocalPoolLimits>? limits = null,
-        LocalReceiptOptions? receipts = null, LocalScheduleBindings? schedules = null, IReadOnlySet<string>? capabilities = null,
-        [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
+    /// <summary>Starts the in-process dispatcher with the compiled pool limits and validates every worker binding before accepting work.</summary>
+    /// <remarks>
+    /// Producers in the same process can start jobs at once: unless the application registers its own
+    /// <see cref="RemoteJobPrincipal"/> and <see cref="IJobStartPolicy"/>, an in-process principal is allowed and every other caller is denied.
+    /// </remarks>
+    public BifrostServiceBuilder UseLocalExecution() => this.UseLocalExecution(static _ => { });
+
+    /// <summary>Starts the in-process dispatcher with adjusted options and validates every worker binding before accepting work.</summary>
+    /// <param name="configure">Adjusts receipts, pool limits, schedules and capabilities.</param>
+    public BifrostServiceBuilder UseLocalExecution(Action<LocalExecutionOptions> configure)
     {
-        receipts ??= new(4096, TimeSpan.FromHours(1));
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(receipts.KeyCapacity);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(receipts.Lifetime, TimeSpan.Zero);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(receipts.Lifetime, TimeSpan.FromDays(365));
-        var limitsByPool = limits ?? this.Service.Dispatcher.Pools.ToDictionary(pool => pool.Key, pool =>
-            new LocalPoolLimits(
-                pool.Capacity,
-                pool.Capacity,
-                ResolveDefaultPoolConcurrency(pool, Environment.ProcessorCount),
-                TimeSpan.Zero)
-            {
-                TerminalHistoryCapacity = receipts.KeyCapacity,
-            }, StringComparer.Ordinal);
+        ArgumentNullException.ThrowIfNull(configure);
+        var options = new LocalExecutionOptions();
+        configure(options);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.ReceiptCapacity, nameof(options.ReceiptCapacity));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.ReceiptLifetime, TimeSpan.Zero, nameof(options.ReceiptLifetime));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.ReceiptLifetime, TimeSpan.FromDays(365), nameof(options.ReceiptLifetime));
+        var receipts = new LocalReceiptOptions(options.ReceiptCapacity, options.ReceiptLifetime);
+        var limitsByPool = options.ResolvePools(this.Service);
         if (limitsByPool.Values.Any(limit => limit.TerminalHistoryCapacity <= 0))
         {
-            throw new ArgumentException("Standalone status requires bounded terminal history for every local pool.", nameof(limits));
+            throw new ArgumentException("Standalone status requires bounded terminal history for every local pool.", nameof(configure));
         }
 
+        var capabilities = options.Capabilities.Count == 0 ? null : options.Capabilities.ToFrozenSet(StringComparer.Ordinal);
+        InProcessJobAccess.AddDefaults(this.Services);
         LocalExecutionRegistration.AddLocalExecution(this.Services, this.Service, this.Service.Worker, provider =>
         {
-            if (provider.GetRequiredService<IServiceProviderIsService>().IsService(typeof(IJobStartPolicy)) is false)
-            {
-                throw new InvalidOperationException("Standalone admission requires an application IJobStartPolicy.");
-            }
-
+            InProcessJobAccess.Validate(this.Services);
             var worker = new WorkerBindings(this.Service.Worker, this.Service.Digest, capabilities);
             var scopes = provider.GetRequiredService<IServiceScopeFactory>();
             foreach (var binding in this.Freeze().Values)
@@ -95,11 +168,10 @@ public sealed class BifrostServiceBuilder
             }
 
             return worker.Build();
-        }, limitsByPool, capabilities, schedules, [], file, line, receipts.Lifetime);
+        }, limitsByPool, capabilities, options.Schedules, [], options.Source ?? HostConfigurationSource.Unspecified, receipts.Lifetime);
         this.Services.AddSingleton(provider => new LocalStartLedger(this.Freeze(), receipts, provider.GetRequiredService<LocalDispatcher>(),
             provider.GetService<TimeProvider>() ?? TimeProvider.System));
         this.Services.AddScoped<LocalStandaloneJobs>();
-        this.Services.AddScoped<IStandaloneJobResults>(p => p.GetRequiredService<LocalStandaloneJobs>());
         this.Services.AddScoped<IStandaloneJobStore>(p => p.GetRequiredService<LocalStandaloneJobs>());
         this.Services.AddBifrostJobClient(this.Serializers);
         this.Services.AddScoped<IStandaloneJobCapabilities>(p => p.GetRequiredService<LocalStandaloneJobs>());
@@ -114,7 +186,7 @@ public sealed class BifrostServiceBuilder
     /// <summary>Resolves dependencies in a fresh scope for each handler invocation.</summary>
     public BifrostServiceBuilder Bind<TRequest, TResult>(JobHandle<TRequest, TResult> job,
         Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler, Func<TRequest, bool>? validate = null)
-        => this.Bind(job, PoolWorkClass.Batch, handler, validate);
+        => this.Bind(job, PoolWorkClass.Default, handler, validate);
 
     /// <summary>Binds a standalone producer job to the work class selected by its trusted host.</summary>
     public BifrostServiceBuilder Bind<TRequest, TResult>(JobHandle<TRequest, TResult> job, PoolWorkClass workClass,
@@ -125,7 +197,7 @@ public sealed class BifrostServiceBuilder
     public BifrostServiceBuilder BindPipeline<TRequest, TResult>(JobHandle<TRequest, TResult> job,
         LocalJobHandler<TRequest, TResult> handler, IReadOnlyList<LocalJobDecorator<TRequest, TResult>> decorators,
         LocalHandlerRetry? retry = null, Func<TRequest, bool>? validate = null)
-        => this.BindPipeline(job, PoolWorkClass.Batch, handler, decorators, retry, validate);
+        => this.BindPipeline(job, PoolWorkClass.Default, handler, decorators, retry, validate);
 
     /// <summary>Binds a decorated standalone producer job with the work class selected by its trusted host.</summary>
     public BifrostServiceBuilder BindPipeline<TRequest, TResult>(JobHandle<TRequest, TResult> job, PoolWorkClass workClass,
@@ -197,8 +269,7 @@ public sealed class BifrostServiceBuilder
     }
 }
 
-internal sealed class ScopedJobTransport(RemoteJobPrincipal caller, IStandaloneJobStore store, IServiceProvider services)
-    : IJobStartTransport, IJobResultTransport
+internal sealed class ScopedJobTransport(RemoteJobPrincipal caller, IStandaloneJobStore store) : IJobStartTransport
 {
     public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken cancellationToken) => store.StartAsync(caller, start, cancellationToken);
 
@@ -207,6 +278,5 @@ internal sealed class ScopedJobTransport(RemoteJobPrincipal caller, IStandaloneJ
     public ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid id, CancellationToken cancellationToken) => store.GetStatusAsync(caller, job, id, cancellationToken);
 
     public ValueTask<JobResultV1?> GetResultAsync(JobKeyV1 job, Guid id, CancellationToken cancellationToken) =>
-        (services.GetService<IStandaloneJobResults>() ?? throw new NotSupportedException("This store does not expose job results."))
-            .GetResultAsync(caller, job, id, cancellationToken);
+        store.GetResultAsync(caller, job, id, cancellationToken);
 }

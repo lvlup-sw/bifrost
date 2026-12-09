@@ -39,7 +39,7 @@ public sealed class LocalPoolHealthTests
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         builder.Services.AddBifrostHostProfile(HostProfile.Development);
         builder.Services.AddBifrostLocalExecution(compiled, worker,
-            new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal) { [pool] = new(20, 20, 1, TimeSpan.Zero) { Observation = new(1, 1, 1000) } });
+            new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal) { [pool] = new() { Pending = 20, PendingPerTenant = 20, Concurrency = 1, Observation = new() { SubscriberLimit = 1, BufferPerSubscriber = 1, DeadLetterCapacity = 1000 } } });
         builder.Services.AddHealthChecks()
             .AddBifrostLocalWorkerHealth(pool, "workers")
             .AddBifrostLocalDeadLetterHealth(pool, "failures")
@@ -143,9 +143,12 @@ public sealed class LocalPoolHealthTests
         builder.Services.AddBifrostHostProfile(HostProfile.Development);
         builder.Services.AddBifrostLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
         {
-            [pool] = new(8, 8, 3, TimeSpan.Zero)
+            [pool] = new()
             {
-                Observation = new(1, 4, 1000), Autoscaling = new(1) { CheckInterval = TimeSpan.FromHours(1) },
+                Pending = 8,
+                PendingPerTenant = 8,
+                Concurrency = 3,
+                Observation = new() { SubscriberLimit = 1, BufferPerSubscriber = 4, DeadLetterCapacity = 1000 }, Autoscaling = new() { MinimumConcurrency = 1, CheckInterval = TimeSpan.FromHours(1) },
             },
         });
         builder.Services.AddHealthChecks().AddBifrostLocalAutoscalingHealth(pool)

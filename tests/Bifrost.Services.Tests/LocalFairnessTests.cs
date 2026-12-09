@@ -149,11 +149,18 @@ public sealed partial class LocalFairnessTests
         builder.Services.AddBifrostHostProfile(HostProfile.Development);
         builder.Services.AddBifrostKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
         {
-            [pool] = new(10, 10, 2, TimeSpan.Zero)
+            [pool] = new()
             {
-                FairnessKey = new(5, 1),
-                Autoscaling = new(1, LowWatermark: 0.3, HighWatermark: 0.4, ScaleUpStep: int.MaxValue)
+                Pending = 10,
+                PendingPerTenant = 10,
+                Concurrency = 2,
+                FairnessKey = new() { Pending = 5, Concurrency = 1 },
+                Autoscaling = new()
                 {
+                    MinimumConcurrency = 1,
+                    LowWatermark = 0.3,
+                    HighWatermark = 0.4,
+                    ScaleUpStep = int.MaxValue,
                     CheckInterval = tick,
                     Cooldown = 5 * tick,
                 },
@@ -245,7 +252,7 @@ public sealed partial class LocalFairnessTests
 
     private static IReadOnlyDictionary<string, LocalPoolLimits> Limits(int? stripes = null) => new Dictionary<string, LocalPoolLimits>
     {
-        ["documents"] = new(16, 16, 2, TimeSpan.FromMinutes(1)) { FairnessKey = new(3, 1), RelaxedStripeCount = stripes },
+        ["documents"] = new() { Pending = 16, PendingPerTenant = 16, Concurrency = 2, InteractiveBoost = TimeSpan.FromMinutes(1), FairnessKey = new() { Pending = 3, Concurrency = 1 }, RelaxedStripeCount = stripes },
     };
 
     private static string KeyOf(Turn item) => item.Key;

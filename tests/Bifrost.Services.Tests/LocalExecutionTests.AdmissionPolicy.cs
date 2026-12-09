@@ -85,7 +85,7 @@ public sealed partial class LocalExecutionTests
                 var job = TypedJob<string, string>.From(declaration);
                 var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "one", Echo).Build();
                 var limits = Limits(4, 4, 1);
-                limits["shared"] = limits["shared"] with { PriorityAdmission = new(), FairnessKey = withKey ? new(1, 1) : null };
+                limits["shared"] = limits["shared"] with { PriorityAdmission = new(), FairnessKey = withKey ? new() { Pending = 1, Concurrency = 1 } : null };
                 LocalDispatcher Open() => new(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null,
                     withKey ? [LocalFairnessBinding.Create("shared", "key", ValueSchema, Key)] : []);
                 if (withKey || ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.TenantRotation)

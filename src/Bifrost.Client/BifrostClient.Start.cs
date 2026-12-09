@@ -6,7 +6,7 @@ using Bifrost.Transport;
 namespace Bifrost.Client;
 
 /// <inheritdoc/>
-public sealed partial class BifrostClient : IJobStartTransport, IJobResultTransport, IJobCapabilities
+public sealed partial class BifrostClient : IJobStartTransport, IJobCapabilities
 {
     /// <inheritdoc/>
     public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken cancellationToken = default)

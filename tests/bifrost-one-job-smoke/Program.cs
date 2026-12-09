@@ -45,12 +45,12 @@ if (replay != new JobStartResult.Accepted(first, true) ||
 }
 
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-while ((await jobs.GetStatusAsync(exact, Guid.Parse(first.WorkId), timeout.Token))?.State != JobStateV1.Succeeded)
+while ((await jobs.GetStatusAsync(first, timeout.Token))?.State != JobStateV1.Succeeded)
 {
     await Task.Delay(10, timeout.Token);
 }
 
-if (await jobs.GetResultAsync(exact, Guid.Parse(first.WorkId), timeout.Token) is not { Outcome: OutcomeKindV1.Succeeded, Value: "hello" })
+if (await jobs.GetResultAsync(exact, first, timeout.Token) is not { Outcome: OutcomeKindV1.Succeeded, Value: "hello" })
 {
     throw new InvalidOperationException("The scoped producer did not return the typed output of the registered handler.");
 }

@@ -129,8 +129,8 @@ using (var restarted = Build(caller, true))
     renderer.Release();
     foreach (var (receipt, expected) in new[] { (first, 8), (second, 12) })
     {
-        var work = Guid.Parse(receipt.WorkId);
-        while ((await client.GetStatusAsync(job, work, ct))?.State != JobStateV1.Succeeded)
+        var work = receipt;
+        while ((await client.GetStatusAsync(work, ct))?.State != JobStateV1.Succeeded)
         {
             await Task.Delay(40, ct);
         }
@@ -149,8 +149,8 @@ using (var foreign = Build(caller with { TenantId = tenant + "-other" }, false))
     await foreign.StartAsync(ct);
     await using var scope = foreign.Services.CreateAsyncScope();
     var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
-    Require(await client.GetResultAsync(job, Guid.Parse(first.WorkId), ct) is null &&
-            await client.GetStatusAsync(job, Guid.Parse(first.WorkId), ct) is null, "foreign status and result");
+    Require(await client.GetResultAsync(job, first, ct) is null &&
+            await client.GetStatusAsync(first, ct) is null, "foreign status and result");
     await foreign.StopAsync(ct);
 }
 

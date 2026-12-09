@@ -189,7 +189,7 @@ public sealed class DurableAgentFrameworkTests
             compiled.Digest,
             new Dictionary<string, LocalPoolLimits>
             {
-                [SupportAgentTestService.Sessions.Key] = new(16, 16, 4, TimeSpan.Zero) { FairnessKey = new(8, 1) },
+                [SupportAgentTestService.Sessions.Key] = new() { Pending = 16, PendingPerTenant = 16, Concurrency = 4, FairnessKey = new() { Pending = 8, Concurrency = 1 } },
             },
             clock,
             capabilities: null,
@@ -278,7 +278,7 @@ public sealed class DurableAgentFrameworkTests
             compiled.Digest,
             new Dictionary<string, LocalPoolLimits>
             {
-                [SupportAgentTestService.Sessions.Key] = new(16, 16, 4, TimeSpan.Zero) { FairnessKey = new(8, 1) },
+                [SupportAgentTestService.Sessions.Key] = new() { Pending = 16, PendingPerTenant = 16, Concurrency = 4, FairnessKey = new() { Pending = 8, Concurrency = 1 } },
             },
             clock,
             capabilities: null,
@@ -422,7 +422,7 @@ public sealed class DurableAgentFrameworkTests
             compiled.Digest,
             new Dictionary<string, LocalPoolLimits>
             {
-                [SupportAgentTestService.Sessions.Key] = new(16, 16, 2, TimeSpan.Zero) { FairnessKey = new(4, 1) },
+                [SupportAgentTestService.Sessions.Key] = new() { Pending = 16, PendingPerTenant = 16, Concurrency = 2, FairnessKey = new() { Pending = 4, Concurrency = 1 } },
             },
             clock,
             capabilities: null,

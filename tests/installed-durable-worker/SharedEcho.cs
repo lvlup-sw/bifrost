@@ -64,8 +64,8 @@ internal static class SharedEcho
         await using var producer = host.Services.CreateAsyncScope();
         var client = producer.ServiceProvider.GetRequiredService<IJobClient>();
         var started = (JobStartResult.Accepted)await client.StartJobAsync(job, new EchoRequest("hello"), "shared-echo", ct);
-        var work = Guid.Parse(started.Receipt.WorkId);
-        while ((await client.GetStatusAsync(job, work, ct))?.State != JobStateV1.Succeeded)
+        var work = started.Receipt;
+        while ((await client.GetStatusAsync(work, ct))?.State != JobStateV1.Succeeded)
         {
             await Task.Delay(40, ct);
         }

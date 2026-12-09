@@ -81,8 +81,8 @@ var clock = new ProbeClock();
 await using var local = new LocalDispatcher(dispatcher, bindings, compiled.Digest,
     new Dictionary<string, LocalPoolLimits>
     {
-        ["probe"] = new(1, 1, 1, TimeSpan.Zero),
-        ["keyed"] = new(4, 4, 2, TimeSpan.Zero) { FairnessKey = new(2, 1) },
+        ["probe"] = new() { Pending = 1, PendingPerTenant = 1, Concurrency = 1 },
+        ["keyed"] = new() { Pending = 4, PendingPerTenant = 4, Concurrency = 2, FairnessKey = new() { Pending = 2, Concurrency = 1 } },
     }, clock, capabilities: null, schedules: deliveryBindings,
     fairness: [LocalFairnessBinding.Create("keyed", "probe.key", RuntimeProbe.Schema, RuntimeProbe.KeyOf)]);
 local.SetPoolConcurrencyTarget("probe", 0);

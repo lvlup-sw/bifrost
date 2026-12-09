@@ -58,9 +58,13 @@ public sealed partial class LocalExecutionTests
         app.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
         app.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
         var order = new ConcurrentQueue<string>();
-        var bindings = app.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(limits, schedules: schedules);
+        var bindings = app.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(options =>
+        {
+            options.Schedules = schedules;
+            options.ConfigurePool("shared", _ => limits["shared"]);
+        });
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Task.FromResult(bindings.Bind(highId, (PoolWorkClass)99, Run)));
-        bindings.Bind(batchId, Run).Bind(normalId, PoolWorkClass.Default, Run)
+        bindings.Bind(batchId, PoolWorkClass.Batch, Run).Bind(normalId, PoolWorkClass.Default, Run)
             .BindPipeline(highId, PoolWorkClass.Interactive, Run, []);
         using var host = app.Build();
         await host.StartAsync();
@@ -124,9 +128,8 @@ public sealed partial class LocalExecutionTests
         var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
         var accepted = (JobStartResult.Accepted)await client.StartJobAsync(handle, 1, "scope");
         await host.StopAsync();
-        var id = Guid.Parse(accepted.Receipt.WorkId);
-        var first = await client.GetResultAsync(handle, id);
-        var replay = await client.GetResultAsync(handle, id);
+        var first = await client.GetResultAsync(handle, accepted.Receipt);
+        var replay = await client.GetResultAsync(handle, accepted.Receipt);
         await Assert.That(first!.Value.GetInt32()).IsEqualTo(42);
         await Assert.That(replay!.Value.GetInt32()).IsEqualTo(42);
     }
@@ -181,9 +184,9 @@ public sealed partial class LocalExecutionTests
         builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
         builder.Services.AddScoped(_ => new PipelineScope(order));
         var limits = Limits(4, 4, 1);
-        limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 16, Observation = new(4, 32, 4, true) };
+        limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 16, Observation = new() { SubscriberLimit = 4, BufferPerSubscriber = 32, DeadLetterCapacity = 4, IncludePayload = true } };
         var retry = new LocalHandlerRetry(2, TimeSpan.FromSeconds(5), TimeSpan.Zero, e => e is IOException);
-        builder.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(limits)
+        builder.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(options => options.ConfigurePool("shared", _ => limits["shared"]))
             .BindPipeline(handle, (services, input, context, _) =>
             {
                 services.GetRequiredService<PipelineScope>();
@@ -209,7 +212,7 @@ public sealed partial class LocalExecutionTests
             .Concat(new[] { "A+", "B+", "created", "handler", "B-", "A-", "disposed" }))).IsTrue();
         await Assert.That(attempts[0].AttemptId).IsNotEqualTo(attempts[1].AttemptId);
         await Assert.That(attempts[0] with { AttemptId = attempts[1].AttemptId }).IsEqualTo(attempts[1]);
-        var result = await client.GetResultAsync(handle, Guid.Parse(accepted.Receipt.WorkId));
+        var result = await client.GetResultAsync(handle, accepted.Receipt);
         await Assert.That(result?.Value).IsEqualTo("value");
 
         LocalJobDecorator<string, string> Decorate(string label) => next => async (provider, item, context, ct) =>
@@ -242,9 +245,9 @@ public sealed partial class LocalExecutionTests
         limits["shared"] = limits["shared"] with
         {
             TerminalHistoryCapacity = 16,
-            Observation = new(2, 16, 4, true) { SnapshotPayload = _ => throw new IOException("payload unavailable") },
+            Observation = new() { SubscriberLimit = 2, BufferPerSubscriber = 16, DeadLetterCapacity = 4, IncludePayload = true, SnapshotPayload = _ => throw new IOException("payload unavailable") },
         };
-        builder.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(limits)
+        builder.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(options => options.ConfigurePool("shared", _ => limits["shared"]))
             .BindPipeline(handle, async (_, input, _, token) =>
             {
                 Interlocked.Increment(ref calls);
@@ -353,7 +356,7 @@ public sealed partial class LocalExecutionTests
         var limits = Limits(4, 4, 1);
         limits["shared"] = limits["shared"] with
         {
-            Observation = new(2, 32, 1, true) { SnapshotPayload = _ => throw new IOException("private-snapshot") },
+            Observation = new() { SubscriberLimit = 2, BufferPerSubscriber = 32, DeadLetterCapacity = 1, IncludePayload = true, SnapshotPayload = _ => throw new IOException("private-snapshot") },
         };
         await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
         var metrics = new Dictionary<string, long>();

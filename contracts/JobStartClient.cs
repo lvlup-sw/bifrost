@@ -57,18 +57,16 @@ public interface IJobStartTransport
 
     /// <summary>Reads the status of visible work.</summary>
     ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken);
+
+    /// <summary>Reads the terminal result visible to the scoped caller.</summary>
+    ValueTask<JobResultV1?> GetResultAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken);
 }
 
 /// <summary>A terminal observation with a typed inline value or an immutable artifact.</summary>
 public sealed record JobObservation<TResult>(OutcomeKindV1 Outcome, TResult? Value, ArtifactRefV1? Artifact, long Revision);
 
-/// <summary>Reads the terminal result available to the scoped caller.</summary>
-public interface IJobResultTransport
-{
-    ValueTask<JobResultV1?> GetResultAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken);
-}
-
 /// <summary>The application-facing standalone producer bound to an authenticated scope.</summary>
+/// <remarks>Reads take the <see cref="ReceiptV1"/> that admission returned, which already names the job and its work.</remarks>
 public interface IJobClient
 {
     /// <summary>Starts or replays a typed job with a stable delivery key.</summary>
@@ -79,13 +77,20 @@ public interface IJobClient
     ValueTask<JobStartResult> RecoverAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, string deliveryKey,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Reads the typed terminal output when it is available to the caller.</summary>
+    /// <summary>Reads the typed terminal output of an admitted job when it is available to the caller.</summary>
+    /// <remarks>The handle supplies the result type and the result schema that the stored value must match.</remarks>
+    ValueTask<JobObservation<TResult>?> GetResultAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, ReceiptV1 receipt,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Reads the typed terminal output of work this client did not start, such as a scheduled occurrence.</summary>
     ValueTask<JobObservation<TResult>?> GetResultAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, Guid workId,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Observes an admission by its work ID.</summary>
-    ValueTask<JobStatusV1?> GetStatusAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, Guid workId,
-        CancellationToken cancellationToken = default);
+    /// <summary>Observes an admitted job.</summary>
+    ValueTask<JobStatusV1?> GetStatusAsync(ReceiptV1 receipt, CancellationToken cancellationToken = default);
+
+    /// <summary>Observes work this client did not start, such as a scheduled occurrence, by its job and work ID.</summary>
+    ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Submits through the scoped carrier using application-provided serialization metadata.</summary>
@@ -132,21 +137,28 @@ public sealed class JobClient(IJobStartTransport transport, JsonSerializerOption
     }
 
     /// <inheritdoc/>
+    public ValueTask<JobObservation<TResult>?> GetResultAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, ReceiptV1 receipt,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        var workId = WorkIdOf(receipt);
+        return receipt.Job == job.Key
+            ? this.GetResultAsync(job, workId, cancellationToken)
+            : throw new ArgumentException("The receipt belongs to a different job than the handle.", nameof(receipt));
+    }
+
+    /// <inheritdoc/>
     public async ValueTask<JobObservation<TResult>?> GetResultAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, Guid workId,
         CancellationToken cancellationToken = default)
     {
-        if (transport is not IJobResultTransport results)
-        {
-            throw new NotSupportedException("The carrier does not expose standalone results.");
-        }
-
-        var wire = await results.GetResultAsync(job.Key, workId, cancellationToken);
+        ArgumentNullException.ThrowIfNull(job);
+        var wire = await transport.GetResultAsync(job.Key, workId, cancellationToken);
         if (wire is null)
         {
             return null;
         }
 
-        if (wire.Job != job.Key || wire.WorkId != workId.ToString("N") ||
+        if (wire.Job != job.Key || !Guid.TryParse(wire.WorkId, out var stored) || stored != workId ||
             (wire.Result.ValueKind != JsonValueKind.Undefined && wire.ResultSchema != job.ResultSchema))
         {
             throw new InvalidDataException("The stored result does not match the declared job, work ID and result schema.");
@@ -158,6 +170,20 @@ public sealed class JobClient(IJobStartTransport transport, JsonSerializerOption
     }
 
     /// <inheritdoc/>
-    public ValueTask<JobStatusV1?> GetStatusAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, Guid workId,
-        CancellationToken cancellationToken = default) => transport.GetStatusAsync(job.Key, workId, cancellationToken);
+    public ValueTask<JobStatusV1?> GetStatusAsync(ReceiptV1 receipt, CancellationToken cancellationToken = default) =>
+        transport.GetStatusAsync(receipt.Job, WorkIdOf(receipt), cancellationToken);
+
+    /// <inheritdoc/>
+    public ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        return transport.GetStatusAsync(job, workId, cancellationToken);
+    }
+
+    private static Guid WorkIdOf(ReceiptV1 receipt)
+    {
+        ArgumentNullException.ThrowIfNull(receipt);
+        return Guid.TryParse(receipt.WorkId, out var workId)
+            ? workId : throw new ArgumentException("The receipt carries no valid work ID.", nameof(receipt));
+    }
 }

@@ -50,7 +50,7 @@ public sealed class LocalScheduleRestartTests
         builder.Services.AddBifrostScheduleCadence(_ => cadence);
         builder.Services.AddBifrostHostProfile(HostProfile.Development);
         builder.Services.AddBifrostLocalExecution(compiled, worker,
-            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(4, 2, 1, TimeSpan.Zero) }, schedules: bindings);
+            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new() { Pending = 4, PendingPerTenant = 2, Concurrency = 1 } }, schedules: bindings);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;

@@ -5,6 +5,7 @@ using Wolverine.Postgresql;
 namespace Bifrost.Durable.Hosting;
 
 /// <summary>Identifies one queue in the PostgreSQL transport.</summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1711", Justification = "Names a transport queue, as Wolverine's own PostgresqlQueue does; it is not a collection.")]
 public sealed record PostgresQueue(string Name);
 
 /// <summary>Configures message routing and handler discovery on the hosts that own this role.</summary>

@@ -30,9 +30,12 @@ public sealed partial class LocalFairnessTests
         }).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            ["documents"] = new(jobs, jobs, workers, TimeSpan.Zero)
+            ["documents"] = new()
             {
-                FairnessKey = new(jobs, 1), RelaxedStripeCount = 16,
+                Pending = jobs,
+                PendingPerTenant = jobs,
+                Concurrency = workers,
+                FairnessKey = new() { Pending = jobs, Concurrency = 1 }, RelaxedStripeCount = 16,
             },
         };
         var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null, [fairness]);

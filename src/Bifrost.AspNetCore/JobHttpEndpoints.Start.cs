@@ -155,7 +155,7 @@ public static partial class JobHttpEndpoints
         }
 
         var ct = context.RequestAborted;
-        var results = context.RequestServices.GetRequiredService<IStandaloneJobResults>();
+        var results = context.RequestServices.GetRequiredService<IStandaloneJobStore>();
         var result = await results.GetResultAsync(new(identity.TenantId, identity.ActorId), job, workId, ct);
         if (result is null)
         {

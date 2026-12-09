@@ -46,7 +46,7 @@ public sealed partial class NdjsonServiceStreamingTests
         builder.Services.AddBifrostHostProfile(HostProfile.Development);
         builder.Services.AddBifrostLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
         {
-            ["shared"] = new(20, 10, 1, TimeSpan.Zero) { TerminalHistoryCapacity = 8 },
+            ["shared"] = new() { Pending = 20, PendingPerTenant = 10, Concurrency = 1, TerminalHistoryCapacity = 8 },
         });
         builder.Services.AddSingleton<ILocalWorkManagementAccess, ServiceWorkAccess>();
         builder.Services.AddBifrostJobHttp()

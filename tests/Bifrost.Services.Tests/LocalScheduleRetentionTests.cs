@@ -43,7 +43,7 @@ public sealed class LocalScheduleRetentionTests
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddBifrostHostProfile(HostProfile.Development);
         builder.Services.AddBifrostLocalExecution(compiled, worker,
-            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(32, 16, 2, TimeSpan.Zero) }, schedules: bindings);
+            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new() { Pending = 32, PendingPerTenant = 16, Concurrency = 2 } }, schedules: bindings);
         builder.Services.AddBifrostLocalScheduleRetention(
             [new(scope, 1, TimeSpan.FromMinutes(14))], interval, batchSize: 1);
 
