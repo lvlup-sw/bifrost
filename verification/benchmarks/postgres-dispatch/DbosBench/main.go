@@ -54,13 +54,15 @@ const (
 	queueName     = "bench"
 	parkedQueue   = "parked"
 	workflowName  = "noop"
+	stepsName     = "steps3"
+	workflowSteps = 3
 	warmupJobs    = 200
 	keyCount      = 8
 	sdkVersion    = "dbos-transact-golang v1.10.0"
 )
 
 // allModes lists the arms in output order.
-var allModes = []string{"dbos-default", "dbos-local-w4", "dbos-local-w32", "dbos-keyed-local", "dbos-keyed-poll10", "dbos-keyed"}
+var allModes = []string{"dbos-default", "dbos-local-w4", "dbos-local-w32", "dbos-keyed-local", "dbos-keyed-poll10", "dbos-keyed", "dbos-workflow", "dbos-latency"}
 
 // queueOptions maps a mode to its DBOS queue configuration.
 //
@@ -74,9 +76,10 @@ var allModes = []string{"dbos-default", "dbos-local-w4", "dbos-local-w32", "dbos
 //   - dbos-keyed-local: per-executor caps WithWorkerConcurrency(128) +
 //     WithPartitionWorkerConcurrency(32), 10 ms polling. Cheaper (READ COMMITTED +
 //     SKIP LOCKED dequeue) but the caps hold only inside one process.
+//   - dbos-workflow: dbos-default's queue, running a workflow of three durable steps (RunAsStep) per run.
 func queueOptions(mode string) ([]dbos.QueueOption, bool) {
 	switch mode {
-	case "dbos-default":
+	case "dbos-default", "dbos-workflow", "dbos-latency":
 		return nil, false
 	case "dbos-local-w4":
 		return []dbos.QueueOption{dbos.WithWorkerConcurrency(4), dbos.WithQueueBasePollingInterval(10 * time.Millisecond)}, false
@@ -115,6 +118,30 @@ func noop(_ dbos.Context, _ int) (int, error) {
 	return 0, nil
 }
 
+// steps3 is the workflow workload: three sequential durable steps, each checkpointed in dbos.operation_outputs before
+// the next runs, then the terminal SUCCESS. The steps do no work, so only the engine is timed.
+func steps3(ctx dbos.Context, input int) (int, error) {
+	total := 0
+	for i := 0; i < workflowSteps; i++ {
+		v, err := dbos.RunAsStep(ctx, func(context.Context) (int, error) { return input + i, nil })
+		if err != nil {
+			return 0, err
+		}
+		total += v
+	}
+	handled.Add(1)
+	lastHandleNs.Store(int64(time.Since(clockStart)))
+	return total, nil
+}
+
+// workflowFor names the registered workflow a mode enqueues.
+func workflowFor(mode string) string {
+	if mode == "dbos-workflow" {
+		return stepsName
+	}
+	return workflowName
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--child" {
 		if err := runChild(os.Args[2], os.Args[3], os.Args[4], mustAtoi(os.Args[5])); err != nil {
@@ -151,7 +178,7 @@ func mustAtoi(s string) int {
 func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 	var modes []string
 	for _, m := range allModes {
-		if strings.EqualFold(modeFilter, "all") || containsFold(strings.Split(modeFilter, ","), m) {
+		if (strings.EqualFold(modeFilter, "all") && m != "dbos-latency") || containsFold(strings.Split(modeFilter, ","), m) {
 			modes = append(modes, m)
 		}
 	}
@@ -171,7 +198,7 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 		defer f.Close()
 		out = io.MultiWriter(os.Stdout, f)
 	}
-	fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job")
+	fmt.Fprintln(out, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job")
 
 	self, err := os.Executable()
 	if err != nil {
@@ -179,7 +206,12 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 	}
 	seq := 0
 	for _, mode := range modes {
-		for _, jobs := range depths {
+		cells := depths
+		if mode == "dbos-latency" {
+			// A latency cell runs once per offered rate, passed in place of the depth; it writes per-job rows only.
+			cells = latencyRates()
+		}
+		for _, jobs := range cells {
 			seq++
 			dbName := fmt.Sprintf("dbb_%s_%d_%d", strings.ReplaceAll(mode, "-", "_"), jobs, seq)
 			if err := recreateDatabase(baseURL, dbName); err != nil {
@@ -194,6 +226,9 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 			}
 			if dropErr != nil {
 				return dropErr
+			}
+			if mode == "dbos-latency" {
+				continue
 			}
 			row, err := taggedLine(string(stdout), "ROW:")
 			if err != nil {
@@ -244,6 +279,7 @@ func newDBOS(ctx context.Context, url, mode string) (dbos.Context, dbos.Queue, e
 		return nil, nil, err
 	}
 	dbos.RegisterWorkflow(dctx, noop, dbos.WithWorkflowName(workflowName))
+	dbos.RegisterWorkflow(dctx, steps3, dbos.WithWorkflowName(stepsName))
 	opts, _ := queueOptions(mode)
 	opts = append(opts, dbos.WithQueueOnConflict(dbos.QueueConflictAlwaysUpdate))
 	q, err := dbos.RegisterQueue(dctx, queueName, opts...)
@@ -276,16 +312,24 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	if err := dbos.Launch(worker); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
-	if err := preload(ctx, workerURL, "warm", queueName, warmupJobs, keyed); err != nil {
+	if err := preload(ctx, workerURL, "warm", queueName, workflowFor(mode), warmupJobs, keyed); err != nil {
 		return fmt.Errorf("warmup preload: %w", err)
 	}
 	if err := waitSucceeded(ctx, harness, "warm-%", warmupJobs, 2*time.Minute); err != nil {
 		return fmt.Errorf("warmup drain: %w", err)
 	}
 
+	if mode == "dbos-latency" {
+		err := runLatency(ctx, workerURL, harness, jobs)
+		if shutdownErr := dbos.Shutdown(worker, 10*time.Second); err == nil && shutdownErr != nil {
+			err = shutdownErr
+		}
+		return err
+	}
+
 	// Preload the measured backlog through the official client onto a queue no
 	// executor polls (outside the window).
-	if err := preload(ctx, workerURL, "job", parkedQueue, jobs, keyed); err != nil {
+	if err := preload(ctx, workerURL, "job", parkedQueue, workflowFor(mode), jobs, keyed); err != nil {
 		return fmt.Errorf("preload: %w", err)
 	}
 	if n, err := countStatus(ctx, harness, "job-%", "ENQUEUED"); err != nil || n != int64(jobs) {
@@ -308,6 +352,10 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 		return err
 	}
 	before, err := readCounters(ctx, monitor, dbName)
+	if err != nil {
+		return err
+	}
+	cpuBefore, err := readCPU(ctx, monitor)
 	if err != nil {
 		return err
 	}
@@ -341,6 +389,10 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	}
 	drain := time.Since(clockStart).Seconds()
 	handler := time.Duration(lastHandleNs.Load()).Seconds()
+	cpuAfter, err := readCPU(ctx, monitor)
+	if err != nil {
+		return err
+	}
 
 	if err := dbos.Shutdown(worker, 10*time.Second); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
@@ -370,19 +422,21 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	if eventSpan > 0 {
 		eventRate = n / eventSpan
 	}
-	fmt.Printf("ROW:%s,DBOS-Go-1.10.0,%d,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f,%.4f,%.3f,%.1f,%.3f,%.4f\n",
+	fmt.Printf("ROW:%s,DBOS-Go-1.10.0,%d,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f,%.4f,%.3f,%.1f,%.3f,%.4f,%s,%s\n",
 		mode, jobs, drain, drainRate, handler, handlerRate, eventSpan, eventRate,
 		float64(max64(0, after.commits-before.commits))/n,
 		float64(max64(0, after.statements-before.statements))/n,
 		float64(max64(0, after.walBytes-before.walBytes))/n,
 		maxf(0, after.dbMs-before.dbMs)/n,
-		float64(max64(0, after.walSyncs-before.walSyncs))/n)
+		float64(max64(0, after.walSyncs-before.walSyncs))/n,
+		msPerJob(cpuBefore.storeNs, cpuAfter.storeNs, jobs),
+		msPerJob(cpuBefore.workerNs, cpuAfter.workerNs, jobs))
 	return nil
 }
 
 // preload enqueues count workflows with IDs "<prefix>-<i>" through the DBOS client,
 // using 16 concurrent enqueuers. Keyed modes spread work over partition keys k0..k7.
-func preload(ctx context.Context, url, prefix, queue string, count int, keyed bool) error {
+func preload(ctx context.Context, url, prefix, queue, workflow string, count int, keyed bool) error {
 	client, err := dbos.NewClient(ctx, dbos.ClientConfig{
 		DatabaseURL: url,
 		AppName:     appName,
@@ -412,7 +466,7 @@ func preload(ctx context.Context, url, prefix, queue string, count int, keyed bo
 				if keyed {
 					opts = append(opts, dbos.WithEnqueueQueuePartitionKey(fmt.Sprintf("k%d", i%keyCount)))
 				}
-				if _, err := dbos.Enqueue[int](client, queue, workflowName, i, opts...); err != nil {
+				if _, err := dbos.Enqueue[int](client, queue, workflow, i, opts...); err != nil {
 					errs <- err
 					return
 				}

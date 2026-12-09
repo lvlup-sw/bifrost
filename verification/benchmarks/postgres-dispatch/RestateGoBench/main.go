@@ -79,6 +79,19 @@ func (DispatchBenchService) Run(_ restate.Context, _ int) error {
 	return nil
 }
 
+// Steps3 is the workflow workload: three journaled restate.Run steps, then one completion.
+func (DispatchBenchService) Steps3(ctx restate.Context, jobID int) (int, error) {
+	total := 0
+	for i := 0; i < 3; i++ {
+		v, err := restate.Run(ctx, func(restate.RunContext) (int, error) { return jobID + i, nil }, restate.WithName(fmt.Sprintf("step%d", i)))
+		if err != nil {
+			return 0, err
+		}
+		total += v
+	}
+	return total, DispatchBenchService{}.Run(ctx, jobID)
+}
+
 // Hold parks until the runner releases the backlog.
 func (DispatchBenchService) Hold(_ restate.Context, _ int) error {
 	c := current.Load()

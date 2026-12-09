@@ -69,6 +69,9 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
 
     public int ServicePort { get; }
 
+    /// <summary>The running endpoint's process ID, so worker CPU can include the SDK endpoint as well as the driver.</summary>
+    public static int? ActiveProcessId { get; private set; }
+
     public static async Task<RestateGoEndpoint> StartAsync()
     {
         string binary = Environment.GetEnvironmentVariable("RESTATE_GO_BENCH_BIN")
@@ -88,6 +91,7 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
         process.BeginErrorReadLine();
         process.BeginOutputReadLine();
         var endpoint = new RestateGoEndpoint(process, servicePort, controlPort);
+        ActiveProcessId = process.Id;
         await endpoint.WaitReadyAsync(TimeSpan.FromSeconds(30));
         return endpoint;
     }
@@ -132,6 +136,7 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        ActiveProcessId = null;
         this.control.Dispose();
         if (!this.process.HasExited)
         {
