@@ -28,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BIFROST_PROJ = HERE / "BifrostBench/BifrostBench.csproj"
 EXTERNAL_PROJ = HERE / "ExternalSchedulersBench/ExternalSchedulersBench.csproj"
+BIFROST_WORKFLOW_PROJ = HERE / "BifrostWorkflowBench/BifrostWorkflowBench.csproj"
 DBOS_DIR = HERE / "DbosBench"
 RESTATE_GO_DIR = HERE / "RestateGoBench"
 DBOS_SDK = "dbos-transact-golang v1.10.0"
@@ -38,11 +39,17 @@ WARP_DLL = Path("src/benchmarks/Warp.Comparison/bin/Release/net10.0/Warp.Compari
 DEFAULT_BIFROST_MODES = "default,hosted,cold,strict4,window32"
 DEFAULT_BIFROST_POLICIES = "Fifo,Relaxed,KeyedRelaxed"
 DEFAULT_EXTERNAL_MODES = "all"
-DEFAULT_DBOS_MODES = "dbos-default,dbos-local-w4,dbos-local-w32,dbos-keyed-local,dbos-keyed-poll10"
+DEFAULT_DBOS_MODES = "dbos-default,dbos-local-w4,dbos-local-w32,dbos-keyed-local,dbos-keyed-poll10,dbos-workflow"
 DEFAULT_RESTATE_MODES = (
     "restate-strict4,restate-w32,restate-w128,restate-default,restate-default-p4,"
-    "restate-keyed-rules,restate-go-default,restate-go-default-p4"
+    "restate-keyed-rules,restate-go-default,restate-go-default-p4,restate-workflow,restate-go-workflow"
 )
+WORKFLOW_STEPS = 3
+# The paced-latency workload: each engine's headline arm under open-loop arrivals (see Shared/BenchLatency.cs).
+LATENCY_BIFROST_POLICIES = "Relaxed,Fifo"
+LATENCY_EXTERNAL_MODES = "tickerq-latency,hangfire-latency"
+LATENCY_RESTATE_MODES = "restate-latency"
+LATENCY_DBOS_MODES = "dbos-latency"
 WARP_ENGINES = ("warp-dispatcher", "warp-dispatcher-prefetch")
 WARP_WORKERS = ("4", "10", "default")
 
@@ -61,6 +68,13 @@ POSTGRES_SETTINGS = {
     "pg_stat_statements.track": "top",
     "pg_stat_statements.track_planning": "off",
 }
+# The PostgreSQL container's own cgroup CPU counter, read through SQL (Shared/BenchCpu.cs and DbosBench/cpu.go use the same query).
+STORE_CPU_SQL = (
+    "SELECT coalesce("
+    "CASE WHEN (pg_stat_file('/sys/fs/cgroup/cpu.stat', true)).modification IS NOT NULL THEN pg_read_file('/sys/fs/cgroup/cpu.stat') END, "
+    "CASE WHEN (pg_stat_file('/sys/fs/cgroup/cpuacct/cpuacct.usage', true)).modification IS NOT NULL THEN pg_read_file('/sys/fs/cgroup/cpuacct/cpuacct.usage') END, "
+    "'')"
+)
 ASSERTED_SETTINGS = ("fsync", "synchronous_commit", "full_page_writes", "shared_buffers", "max_wal_size", "pg_stat_statements.track_planning")
 
 
@@ -229,14 +243,22 @@ def main() -> None:
     parser.add_argument("--store-cpus", default="0,1", help="CPU set for the PostgreSQL and Restate containers.")
     parser.add_argument("--worker-cpus", default="2-5", help="CPU set for every worker, driver and SDK endpoint process.")
     parser.add_argument("--seed", type=int, default=None, help="Seed for the per-round engine order (recorded in host.json).")
+    parser.add_argument("--bifrost-workflow-depths", default="64,2048", help="Runs per Bifrost workflow cell (or 'none' to skip the arm).")
+    parser.add_argument("--latency-rates", default="100,1000,4000", help="Offered jobs/s for the paced-latency workload (or 'none' to skip it).")
+    parser.add_argument("--resume-from-round", type=int, default=1, help="Rerun an interrupted session in OUT from this round, keeping the earlier rounds (reuses the recorded seed).")
+    parser.add_argument("--latency-seconds", default="20", help="Measured seconds per latency cell, after a 3 s ramp.")
     args = parser.parse_args()
+    resuming = args.resume_from_round > 1
+    if resuming:
+        # The per-round engine order comes from the seed, so a resumed session replays the orders the original drew.
+        args.seed = json.loads((args.out / "host.json").read_text(encoding="utf-8"))["order_seed"]
     if args.seed is None:
         args.seed = secrets.randbelow(2**31)
     if args.repeats % 2 == 0:
         print(f"warning: --repeats {args.repeats} is even; summary.csv reports the mean of the two middle runs", flush=True)
 
     out = args.out.resolve()
-    out.mkdir(parents=True, exist_ok=False)
+    out.mkdir(parents=True, exist_ok=resuming)
     dotnet = shutil.which(args.dotnet)
     if not dotnet:
         raise RuntimeError(".NET 10 SDK is required")
@@ -261,6 +283,11 @@ def main() -> None:
     if run_bifrost:
         run_build(dotnet, BIFROST_PROJ, ROOT, out / "bifrost-build.log", env)
         bifrost_dll = HERE / "BifrostBench/bin/Release/net10.0/BifrostBench.dll"
+    run_bifrost_workflow = run_bifrost and args.bifrost_workflow_depths.lower() != "none"
+    bifrost_workflow_dll = None
+    if run_bifrost_workflow:
+        run_build(dotnet, BIFROST_WORKFLOW_PROJ, ROOT, out / "bifrost-workflow-build.log", env)
+        bifrost_workflow_dll = HERE / "BifrostWorkflowBench/bin/Release/net10.0/BifrostWorkflowBench.dll"
 
     external_dll = None
     if run_external or run_restate:
@@ -284,7 +311,8 @@ def main() -> None:
         # The modules pin go 1.26; with GOTOOLCHAIN=auto the go command may run a newer toolchain than its own.
         tools["go"] = capture([go, "env", "GOVERSION"], cwd=DBOS_DIR)
 
-    write_host_json(out, args, tools)
+    if not resuming:
+        write_host_json(out, args, tools)
     rng = random.Random(args.seed)
     round_log: list[dict[str, object]] = []
 
@@ -313,6 +341,8 @@ def main() -> None:
         blocks = []
         if run_bifrost:
             blocks.append("bifrost")
+        if run_bifrost_workflow:
+            blocks.append("bifrost-workflow")
         if run_external:
             blocks.append("external")
         if run_dbos:
@@ -321,49 +351,94 @@ def main() -> None:
             blocks.append("warp")
         if run_restate:
             blocks.append("restate")
+        run_latency = args.latency_rates.lower() != "none"
+        if run_latency:
+            # One latency block per engine, shuffled with the drain blocks; each gets its own fresh store.
+            blocks += [f"{b}-latency" for b in ("bifrost", "external", "dbos", "restate") if b in blocks]
+            env.update({"BENCH_LATENCY_RATES": args.latency_rates, "BENCH_LATENCY_SECONDS": args.latency_seconds, "BENCH_LATENCY_DIR": str(out / "latency")})
 
         for rnd in range(1, args.repeats + 1):
             order = blocks[:]
             rng.shuffle(order)
-            round_log.append({"round": rnd, "order": order, "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")})
+            if rnd < args.resume_from_round:
+                round_log.append({"round": rnd, "order": order, "kept_from_interrupted_session": True})
+                continue
+            for stale in [*out.glob(f"*.r{rnd}.csv"), *(out / "latency").glob(f"*__r{rnd}.csv"), *(out / "warp").glob(f"*_r{rnd}.*")]:
+                stale.unlink()
+            round_log.append({"round": rnd, "order": order, "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "failed_blocks": []})
             print(f"=== round {rnd}/{args.repeats}: {' -> '.join(order)}", flush=True)
+            env["BENCH_ROUND"] = str(rnd)
             for block in order:
-                if block == "restate":
-                    subprocess.run(
-                        [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, args.restate_modes, args.depths, str(out / f"restate.r{rnd}.csv"), "1", args.store_cpus],
-                        check=True,
-                        env=env,
-                    )
-                    continue
-                pg = Postgres(args.engine, args.store_cpus, out)
                 try:
-                    if block == "bifrost":
+                    if block == "restate-latency":
                         subprocess.run(
-                            [*pin, dotnet, str(bifrost_dll), pg.conn, args.bifrost_modes, args.bifrost_policies, args.depths, str(out / f"bifrost.r{rnd}.csv"), "1"],
+                            [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, LATENCY_RESTATE_MODES, "64", str(out / f"restate-latency.r{rnd}.csv"), "1", args.store_cpus],
                             check=True,
                             env=env,
                         )
-                    elif block == "external":
+                        continue
+                    if block == "restate":
                         subprocess.run(
-                            [*pin, dotnet, str(external_dll), pg.conn, args.external_modes, args.depths, str(out / f"external.r{rnd}.csv")],
+                            [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, args.restate_modes, args.depths, str(out / f"restate.r{rnd}.csv"), "1", args.store_cpus],
                             check=True,
                             env=env,
                         )
-                    elif block == "dbos":
-                        # DBOS runs as a Go process (no official .NET SDK); fresh database per cell.
-                        subprocess.run([*pin, str(dbos_bin), pg.url, args.dbos_modes, args.depths, str(out / f"dbos.r{rnd}.csv")], check=True, env=env)
-                    elif block == "warp":
-                        run_warp_round(pg, dotnet, warp_dir, out, args.depths, rnd, pin, env)
-                finally:
-                    pg.close()
+                        continue
+                    pg = Postgres(args.engine, args.store_cpus, out)
+                    try:
+                        if block == "bifrost":
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_dll), pg.conn, args.bifrost_modes, args.bifrost_policies, args.depths, str(out / f"bifrost.r{rnd}.csv"), "1"],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "bifrost-workflow":
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, args.bifrost_workflow_depths, str(out / f"bifrost-workflow.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "external":
+                            subprocess.run(
+                                [*pin, dotnet, str(external_dll), pg.conn, args.external_modes, args.depths, str(out / f"external.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "dbos":
+                            # DBOS runs as a Go process (no official .NET SDK); fresh database per cell.
+                            subprocess.run([*pin, str(dbos_bin), pg.url, args.dbos_modes, args.depths, str(out / f"dbos.r{rnd}.csv")], check=True, env=env)
+                        elif block == "warp":
+                            run_warp_round(pg, dotnet, warp_dir, out, args.depths, rnd, pin, env)
+                        elif block == "bifrost-latency":
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_dll), pg.conn, "latency", LATENCY_BIFROST_POLICIES, "64", str(out / f"bifrost-latency.r{rnd}.csv"), "1"],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "external-latency":
+                            subprocess.run(
+                                [*pin, dotnet, str(external_dll), pg.conn, LATENCY_EXTERNAL_MODES, "64", str(out / f"external-latency.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "dbos-latency":
+                            subprocess.run([*pin, str(dbos_bin), pg.url, LATENCY_DBOS_MODES, "64", str(out / f"dbos-latency.r{rnd}.csv")], check=True, env=env)
+                    finally:
+                        pg.close()
+                except subprocess.CalledProcessError as error:
+                    # One failed block costs its own cells, not the session; the round log records it.
+                    print(f"block {block} failed in round {rnd}: {error}", flush=True)
+                    round_log[-1]["failed_blocks"].append(block)
 
     merge_rounds(out, "bifrost", args.repeats)
+    merge_rounds(out, "bifrost-workflow", args.repeats)
     merge_rounds(out, "external", args.repeats)
     merge_rounds(out, "dbos", args.repeats)
     merge_rounds(out, "restate", args.repeats)
     finish_host_json(out, round_log)
     write_unified_csv(out)
     write_summary_csv(out)
+    write_latency_csv(out)
 
 
 def parse_cpuset(spec: str) -> set[int]:
@@ -378,6 +453,18 @@ def parse_cpuset(spec: str) -> set[int]:
         else:
             cpus.add(int(part))
     return cpus
+
+
+def store_cpu_ns(pg: "Postgres") -> int:
+    """The PostgreSQL container's CPU in nanoseconds, or -1 when its cgroup counter cannot be read."""
+    text = pg.psql(STORE_CPU_SQL)
+    for line in text.splitlines():
+        if line.startswith("usage_usec "):
+            return int(line.split()[1]) * 1000
+    try:
+        return int(text.strip())
+    except ValueError:
+        return -1
 
 
 def run_warp_round(pg: Postgres, dotnet: str, warp_dir: Path, out: Path, depths_csv: str, rnd: int, pin: list[str], env: dict[str, str]) -> None:
@@ -409,10 +496,16 @@ def run_warp_round(pg: Postgres, dotnet: str, warp_dir: Path, out: Path, depths_
                 pg.psql("CHECKPOINT")
                 # Warp.Comparison reports its own counters but not WAL fsyncs, so read them around the whole process;
                 # the count includes Warp's own seeding, a handful of transactions.
+                # Store CPU is read the same way, so it is an upper bound that includes Warp's seeding. Worker CPU is
+                # left out: around the whole process it is mostly .NET start-up.
                 syncs_before = int(pg.psql("SELECT wal_sync FROM pg_stat_wal").strip())
+                store_before = store_cpu_ns(pg)
                 subprocess.run(cmd, check=True, env=env)
+                store_after = store_cpu_ns(pg)
                 syncs = int(pg.psql("SELECT wal_sync FROM pg_stat_wal").strip()) - syncs_before
                 (warp_out / f"{arm}_{label}_{size}_r{rnd}.syncs").write_text(str(syncs), encoding="utf-8")
+                store = store_after - store_before if store_before >= 0 and store_after >= 0 else -1
+                (warp_out / f"{arm}_{label}_{size}_r{rnd}.cpu").write_text(str(store), encoding="utf-8")
                 pg.psql(f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{db_name}' AND pid <> pg_backend_pid()")
                 pg.psql(f"DROP DATABASE IF EXISTS {db_name}")
 
@@ -453,7 +546,17 @@ def write_summary_csv(out: Path) -> None:
     with unified.open(encoding="utf-8") as f:
         for r in csv.DictReader(f):
             groups.setdefault((r["family"], r["arm"], r["mode"], r["jobs"]), []).append(r)
-    counters = ["event_per_s", "commits_per_job", "wal_syncs_per_job", "stmts_per_job", "wal_b_per_job", "db_ms_per_job", "first_handler_s"]
+    counters = [
+        "event_per_s",
+        "commits_per_job",
+        "wal_syncs_per_job",
+        "stmts_per_job",
+        "wal_b_per_job",
+        "db_ms_per_job",
+        "store_cpu_ms_per_job",
+        "worker_cpu_ms_per_job",
+        "first_handler_s",
+    ]
     fieldnames = [
         "family",
         "arm",
@@ -467,6 +570,7 @@ def write_summary_csv(out: Path) -> None:
         "spread",
         "bimodal",
         "drain_s_median",
+        "steps_per_s_median",
         *(f"{c}_median" for c in counters),
     ]
     with (out / "summary.csv").open("w", newline="", encoding="utf-8") as f:
@@ -488,10 +592,69 @@ def write_summary_csv(out: Path) -> None:
                 # A cell whose fastest run is 1.5x its slowest has two regimes, not noise around one value.
                 "bimodal": "yes" if rates[-1] / rates[0] >= 1.5 else "",
                 "drain_s_median": f"{median_of([float(r['drain_s']) for r in runs]):.4f}",
+                # Workflow arms run three durable steps per job; every other arm runs one.
+                "steps_per_s_median": f"{median_of(rates) * (WORKFLOW_STEPS if 'workflow' in arm or mode == 'workflow' else 1):.1f}",
             }
             for c in counters:
                 vals = [float(r[c]) for r in runs if r.get(c) not in (None, "")]
                 row[f"{c}_median"] = f"{median_of(vals):.4f}" if vals else ""
+            w.writerow(row)
+
+
+def percentile(sorted_values: list[float], q: float) -> float:
+    """Nearest-rank percentile of an ascending list."""
+    return sorted_values[min(len(sorted_values) - 1, max(0, int(round(q * len(sorted_values) + 0.5)) - 1))]
+
+
+def latency_cell(path: Path, rate: int) -> dict[str, object]:
+    """Percentiles of one latency cell's per-job file, its achieved completion rate, and whether it kept up."""
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    complete = [(int(r["job"]), float(r["complete_ms"])) for r in rows if r["complete_ms"]]
+    handler = sorted(float(r["handler_ms"]) for r in rows if r["handler_ms"])
+    lat = sorted(v for _, v in complete)
+    # Completion instants relative to the producer start: due time plus latency.
+    done_at = sorted(i / rate + v / 1000.0 for i, v in complete)
+    achieved = (len(done_at) - 1) / (done_at[-1] - done_at[0]) if len(done_at) > 1 and done_at[-1] > done_at[0] else 0.0
+    tenth = max(1, len(complete) // 10)
+    first = sorted(v for _, v in complete[:tenth])
+    last = sorted(v for _, v in complete[-tenth:])
+    # Saturated: the engine finished slower than jobs arrived, or its queue kept growing through the window.
+    saturated = len(complete) < len(rows) or achieved < 0.95 * rate or percentile(last, 0.5) > 2 * percentile(first, 0.5) + 50
+    cell: dict[str, object] = {"jobs": len(rows), "completed": len(complete), "achieved_per_s": achieved, "saturated": saturated}
+    for name, q in (("p50", 0.5), ("p90", 0.9), ("p99", 0.99), ("p999", 0.999)):
+        cell[f"complete_{name}_ms"] = percentile(lat, q)
+    cell["complete_max_ms"] = lat[-1]
+    cell["handler_p50_ms"] = percentile(handler, 0.5) if handler else None
+    cell["handler_p99_ms"] = percentile(handler, 0.99) if handler else None
+    return cell
+
+
+def write_latency_csv(out: Path) -> None:
+    """latency.csv: one row per latency cell and round; latency-summary.csv: the median of each figure across rounds."""
+    files = sorted((out / "latency").glob("*.csv")) if (out / "latency").exists() else []
+    if not files:
+        return
+    cells: dict[tuple[str, str, int], list[dict[str, object]]] = {}
+    per_round = []
+    for p in files:
+        family, arm, rate, rnd = p.stem.split("__")
+        cell = latency_cell(p, int(rate))
+        cells.setdefault((family, arm, int(rate)), []).append(cell)
+        per_round.append({"family": family, "arm": arm, "offered_per_s": rate, "run": rnd.lstrip("r"), **cell})
+    figures = ["achieved_per_s", "complete_p50_ms", "complete_p90_ms", "complete_p99_ms", "complete_p999_ms", "complete_max_ms", "handler_p50_ms", "handler_p99_ms"]
+    with (out / "latency.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["family", "arm", "offered_per_s", "run", "jobs", "completed", "saturated", *figures])
+        w.writeheader()
+        for r in per_round:
+            w.writerow({k: (f"{v:.3f}" if isinstance(v, float) else v) for k, v in r.items()})
+    with (out / "latency-summary.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["family", "arm", "offered_per_s", "runs", "saturated_runs", *(f"{c}_median" for c in figures)])
+        w.writeheader()
+        for (family, arm, rate), runs in sorted(cells.items(), key=lambda kv: (kv[0][2], kv[0][0], kv[0][1])):
+            row: dict[str, object] = {"family": family, "arm": arm, "offered_per_s": rate, "runs": len(runs), "saturated_runs": sum(1 for r in runs if r["saturated"])}
+            for c in figures:
+                vals = [float(r[c]) for r in runs if r[c] is not None]
+                row[f"{c}_median"] = f"{median_of(vals):.3f}" if vals else ""
             w.writerow(row)
 
 
@@ -511,6 +674,8 @@ def write_unified_csv(out: Path) -> None:
         "stmts_per_job",
         "wal_b_per_job",
         "db_ms_per_job",
+        "store_cpu_ms_per_job",
+        "worker_cpu_ms_per_job",
         "first_handler_s",
         "run",
     ]
@@ -534,15 +699,19 @@ def write_unified_csv(out: Path) -> None:
                         "stmts_per_job": r["stmts_per_job"],
                         "wal_b_per_job": r["wal_b_per_job"],
                         "db_ms_per_job": r["db_ms_per_job"],
+                        "store_cpu_ms_per_job": r.get("store_cpu_ms_per_job", ""),
+                        "worker_cpu_ms_per_job": r.get("worker_cpu_ms_per_job", ""),
                         "first_handler_s": r.get("first_handler_s", ""),
                         "run": r.get("run", "1"),
                     }
                 )
-    for ext_path in (out / "external.csv", out / "restate.csv", out / "dbos.csv"):
+    for ext_path in (out / "bifrost-workflow.csv", out / "external.csv", out / "restate.csv", out / "dbos.csv"):
         if ext_path.exists():
             with ext_path.open(encoding="utf-8") as f:
                 for r in csv.DictReader(f):
-                    if r["engine"].startswith("Hangfire"):
+                    if r["engine"].startswith("Bifrost"):
+                        family = "Bifrost"
+                    elif r["engine"].startswith("Hangfire"):
                         family = "Hangfire"
                     elif r["engine"].startswith("Restate"):
                         family = "Restate"
@@ -565,6 +734,8 @@ def write_unified_csv(out: Path) -> None:
                             "stmts_per_job": r["stmts_per_job"],
                             "wal_b_per_job": r["wal_b_per_job"],
                             "db_ms_per_job": r["db_ms_per_job"],
+                            "store_cpu_ms_per_job": r.get("store_cpu_ms_per_job", ""),
+                            "worker_cpu_ms_per_job": r.get("worker_cpu_ms_per_job", ""),
                             "first_handler_s": "",
                             "run": r.get("run", "1"),
                         }
@@ -576,6 +747,10 @@ def write_unified_csv(out: Path) -> None:
             stem = p.stem
             engine, workers, _size, rnd = stem.rsplit("_", 3)
             drain_rate = d["jobs"] / d["drainSeconds"]
+            store_cpu = ""
+            if p.with_suffix(".cpu").exists():
+                store_ns = int(p.with_suffix(".cpu").read_text())
+                store_cpu = f"{store_ns / 1e6 / d['jobs']:.4f}" if store_ns >= 0 else ""
             rows.append(
                 {
                     "family": "Warp",
@@ -591,6 +766,8 @@ def write_unified_csv(out: Path) -> None:
                     "stmts_per_job": f"{d['statementsPerJob']:.3f}",
                     "wal_b_per_job": f"{d['walBytesPerJob']:.1f}",
                     "db_ms_per_job": f"{d['dbMsPerJob']:.3f}",
+                    "store_cpu_ms_per_job": store_cpu,
+                    "worker_cpu_ms_per_job": "",
                     "first_handler_s": "",
                     "run": rnd.lstrip("r"),
                 }

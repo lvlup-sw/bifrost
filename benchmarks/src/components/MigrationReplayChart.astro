@@ -263,16 +263,16 @@ const initialAct = replay.acts[replay.acts.length - 1];
       return (
         '<strong>Durable flushes (N = 20,000):</strong> ' +
         'Batch handoff keeps Bifrost <code>Relaxed</code> at <strong>0.032 WAL syncs/job</strong> (one flush per ~31 jobs). ' +
-        'Restate <code>default</code> syncs its RocksDB WAL <strong>0.073</strong> times per job, Warp with prefetch <strong>0.072</strong>, ' +
-        'TickerQ <code>live</code> <strong>0.23</strong>, and Hangfire 32w <strong>1.89</strong> (59× Bifrost).'
+        'Restate <code>default</code> syncs its RocksDB WAL <strong>0.091</strong> times per job, Warp with prefetch <strong>0.072</strong>, ' +
+        'TickerQ <code>live</code> <strong>0.22</strong>, and Hangfire 128w <strong>0.85</strong> (27× Bifrost).'
       );
     }
     return (
       '<strong>Deep Backlog &amp; Multi-Tenant Fairness Regime (N = 20,000):</strong> ' +
-      'Medians of five interleaved rounds: Restate <code>default</code> drains <strong>3,778/s</strong> ' +
-      'and <code>keyed-rules</code> <strong>2,263/s</strong>. Bifrost sustains <strong>7,763/s</strong> ' +
-      '(<code>Relaxed</code>, <strong>2.05×</strong>) and <strong>4,732/s</strong> (<code>KeyedRelaxed</code>, ' +
-      '<strong>2.09×</strong> Restate’s keyed rules) directly on PostgreSQL 16.'
+      'Medians of five interleaved rounds: Restate <code>default</code> drains <strong>4,785/s</strong> ' +
+      'and <code>keyed-rules</code> <strong>2,297/s</strong>. Bifrost sustains <strong>12,576/s</strong> ' +
+      '(<code>Relaxed</code>, <strong>2.63×</strong>) and <strong>7,362/s</strong> (<code>KeyedRelaxed</code>, ' +
+      '<strong>3.21×</strong> Restate’s keyed rules) directly on PostgreSQL 16.'
     );
   }
 

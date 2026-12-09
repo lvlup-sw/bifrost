@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "environment": {
-    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz, 4 vCPUs (Linux x64)",
-    "runtime": ".NET 10.0.404, go1.26.0; workers pinned to CPUs 2,3",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz, 4 vCPUs (Linux x64)",
+    "runtime": ".NET 10.0.405, go1.26.0; workers pinned to CPUs 2,3",
     "containerSpec": "stores pinned to CPUs 0,1, --memory=4g",
     "postgresVersion": "PostgreSQL 16",
     "durabilityFlags": "fsync=on, synchronous_commit=on, full_page_writes=on",
     "restateVersion": "Restate 1.8.1 (replicated loglet, replication 1, log-server WAL fsync on)",
     "dbosVersion": "DBOS Transact 1.10.0 (official Go SDK)",
     "reproduceCommand": "python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-results --engine docker --repeats 5 --store-cpus 0,1 --worker-cpus 2,3",
-    "session": "2026-12-08",
+    "session": "2026-12-09",
     "repeats": 5
   },
   "acts": [
@@ -210,9 +210,9 @@
       "workersLabel": "128",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 2644.6, "secondaryPerSec": 2818.3, "commitsPerJob": 0.2656, "stmtsPerJob": 0.141, "walKbPerJob": 3.4303, "serverMsPerJob": 0.258, "walSyncsPerJob": 0.125, "runs": 5, "drainPerSecMin": 2519.7, "drainPerSecMax": 2819.4 },
-        "2048": { "drainPerSec": 4414.7, "secondaryPerSec": 4733.5, "commitsPerJob": 0.0234, "stmtsPerJob": 0.02, "walKbPerJob": 2.6356, "serverMsPerJob": 0.194, "walSyncsPerJob": 0.02, "runs": 5, "drainPerSecMin": 3883.9, "drainPerSecMax": 5643.4 },
-        "20000": { "drainPerSec": 4806.0, "secondaryPerSec": 4829.1, "commitsPerJob": 0.0159, "stmtsPerJob": 0.016, "walKbPerJob": 2.601, "serverMsPerJob": 0.185, "walSyncsPerJob": 0.0167, "runs": 5, "drainPerSecMin": 4456.9, "drainPerSecMax": 5108.0 }
+        "64": { "drainPerSec": 4571.4, "secondaryPerSec": 4573.8, "commitsPerJob": 0.2656, "stmtsPerJob": 0.141, "walKbPerJob": 3.429, "serverMsPerJob": 0.168, "walSyncsPerJob": 0.125, "runs": 5, "drainPerSecMin": 3248.7, "drainPerSecMax": 5079.4 },
+        "2048": { "drainPerSec": 6786.0, "secondaryPerSec": 7192.6, "commitsPerJob": 0.0244, "stmtsPerJob": 0.021, "walKbPerJob": 2.6334, "serverMsPerJob": 0.131, "walSyncsPerJob": 0.02, "runs": 5, "drainPerSecMin": 6372.1, "drainPerSecMax": 7469.0 },
+        "20000": { "drainPerSec": 7301.4, "secondaryPerSec": 7343.1, "commitsPerJob": 0.0162, "stmtsPerJob": 0.016, "walKbPerJob": 2.6023, "serverMsPerJob": 0.125, "walSyncsPerJob": 0.0167, "runs": 5, "drainPerSecMin": 6844.2, "drainPerSecMax": 7500.2 }
       }
     },
     {
@@ -224,9 +224,9 @@
       "workersLabel": "128",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 2318.8, "secondaryPerSec": 4520.4, "commitsPerJob": 0.5625, "stmtsPerJob": 0.219, "walKbPerJob": 3.5091, "serverMsPerJob": 0.638, "walSyncsPerJob": 0.2656, "runs": 5, "drainPerSecMin": 2071.2, "drainPerSecMax": 2723.4 },
-        "2048": { "drainPerSec": 7372.2, "secondaryPerSec": 7686.7, "commitsPerJob": 0.0483, "stmtsPerJob": 0.037, "walKbPerJob": 2.5947, "serverMsPerJob": 0.22, "walSyncsPerJob": 0.0391, "runs": 5, "drainPerSecMin": 6963.6, "drainPerSecMax": 9026.0 },
-        "20000": { "drainPerSec": 7763.1, "secondaryPerSec": 7885.3, "commitsPerJob": 0.0319, "stmtsPerJob": 0.032, "walKbPerJob": 2.5815, "serverMsPerJob": 0.218, "walSyncsPerJob": 0.0321, "runs": 5, "drainPerSecMin": 7244.3, "drainPerSecMax": 8867.2 }
+        "64": { "drainPerSec": 3184.1, "secondaryPerSec": 5957.9, "commitsPerJob": 0.5781, "stmtsPerJob": 0.219, "walKbPerJob": 3.7024, "serverMsPerJob": 0.464, "walSyncsPerJob": 0.2656, "runs": 5, "drainPerSecMin": 3047.6, "drainPerSecMax": 3902.4 },
+        "2048": { "drainPerSec": 11689.5, "secondaryPerSec": 12146.8, "commitsPerJob": 0.0488, "stmtsPerJob": 0.038, "walKbPerJob": 2.5963, "serverMsPerJob": 0.137, "walSyncsPerJob": 0.0391, "runs": 5, "drainPerSecMin": 9098.2, "drainPerSecMax": 13247.1 },
+        "20000": { "drainPerSec": 12576.2, "secondaryPerSec": 12663.0, "commitsPerJob": 0.0319, "stmtsPerJob": 0.032, "walKbPerJob": 2.5836, "serverMsPerJob": 0.14, "walSyncsPerJob": 0.0319, "runs": 5, "drainPerSecMin": 11125.3, "drainPerSecMax": 12833.7 }
       }
     },
     {
@@ -238,9 +238,9 @@
       "workersLabel": "128",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 1871.3, "secondaryPerSec": 4646.4, "commitsPerJob": 0.5781, "stmtsPerJob": 0.219, "walKbPerJob": 3.7353, "serverMsPerJob": 0.828, "walSyncsPerJob": 0.2656, "runs": 5, "drainPerSecMin": 1616.2, "drainPerSecMax": 2199.3 },
-        "2048": { "drainPerSec": 6055.6, "secondaryPerSec": 6459.8, "commitsPerJob": 0.0488, "stmtsPerJob": 0.038, "walKbPerJob": 2.7217, "serverMsPerJob": 0.284, "walSyncsPerJob": 0.0396, "runs": 5, "drainPerSecMin": 5438.1, "drainPerSecMax": 7510.1 },
-        "20000": { "drainPerSec": 4731.7, "secondaryPerSec": 4757.0, "commitsPerJob": 0.032, "stmtsPerJob": 0.032, "walKbPerJob": 2.7126, "serverMsPerJob": 0.377, "walSyncsPerJob": 0.0326, "runs": 5, "drainPerSecMin": 4442.5, "drainPerSecMax": 5010.3 }
+        "64": { "drainPerSec": 2379.2, "secondaryPerSec": 5567.6, "commitsPerJob": 0.5938, "stmtsPerJob": 0.234, "walKbPerJob": 3.8805, "serverMsPerJob": 0.652, "walSyncsPerJob": 0.2812, "runs": 5, "drainPerSecMin": 1969.2, "drainPerSecMax": 2689.1 },
+        "2048": { "drainPerSec": 9683.2, "secondaryPerSec": 10238.1, "commitsPerJob": 0.0483, "stmtsPerJob": 0.038, "walKbPerJob": 2.7229, "serverMsPerJob": 0.187, "walSyncsPerJob": 0.0391, "runs": 5, "drainPerSecMin": 7361.6, "drainPerSecMax": 10143.6 },
+        "20000": { "drainPerSec": 7362.4, "secondaryPerSec": 7408.9, "commitsPerJob": 0.0324, "stmtsPerJob": 0.032, "walKbPerJob": 2.7127, "serverMsPerJob": 0.25, "walSyncsPerJob": 0.0326, "runs": 5, "drainPerSecMin": 7195.3, "drainPerSecMax": 7980.5 }
       }
     },
     {
@@ -252,9 +252,9 @@
       "workersLabel": "128",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 1262.3, "secondaryPerSec": 1263.1, "commitsPerJob": 0.2656, "stmtsPerJob": 0.094, "walKbPerJob": 3.4303, "serverMsPerJob": 0.413, "walSyncsPerJob": 0.1406, "runs": 5, "drainPerSecMin": 1059.6, "drainPerSecMax": 1382.3 },
-        "2048": { "drainPerSec": 4780.6, "secondaryPerSec": 5463.2, "commitsPerJob": 0.0239, "stmtsPerJob": 0.019, "walKbPerJob": 2.6374, "serverMsPerJob": 0.171, "walSyncsPerJob": 0.0215, "runs": 5, "drainPerSecMin": 4498.1, "drainPerSecMax": 4991.5 },
-        "20000": { "drainPerSec": 4695.3, "secondaryPerSec": 4752.0, "commitsPerJob": 0.0165, "stmtsPerJob": 0.016, "walKbPerJob": 2.6028, "serverMsPerJob": 0.189, "walSyncsPerJob": 0.0169, "runs": 5, "drainPerSecMin": 4420.2, "drainPerSecMax": 5072.0 }
+        "64": { "drainPerSec": 1743.9, "secondaryPerSec": 1746.7, "commitsPerJob": 0.2656, "stmtsPerJob": 0.094, "walKbPerJob": 3.429, "serverMsPerJob": 0.294, "walSyncsPerJob": 0.1406, "runs": 5, "drainPerSecMin": 1415.9, "drainPerSecMax": 1828.6 },
+        "2048": { "drainPerSec": 6655.8, "secondaryPerSec": 7368.2, "commitsPerJob": 0.0244, "stmtsPerJob": 0.019, "walKbPerJob": 2.6357, "serverMsPerJob": 0.133, "walSyncsPerJob": 0.021, "runs": 5, "drainPerSecMin": 6179.8, "drainPerSecMax": 7175.9 },
+        "20000": { "drainPerSec": 7332.7, "secondaryPerSec": 7436.0, "commitsPerJob": 0.0167, "stmtsPerJob": 0.016, "walKbPerJob": 2.6011, "serverMsPerJob": 0.125, "walSyncsPerJob": 0.0169, "runs": 5, "drainPerSecMin": 7132.7, "drainPerSecMax": 7792.1 }
       }
     },
     {
@@ -266,9 +266,9 @@
       "workersLabel": "128",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 869.6, "secondaryPerSec": 3543.4, "commitsPerJob": 0.6406, "stmtsPerJob": 0.203, "walKbPerJob": 3.5693, "serverMsPerJob": 0.989, "walSyncsPerJob": 0.2812, "runs": 5, "drainPerSecMin": 750.3, "drainPerSecMax": 958.1 },
-        "2048": { "drainPerSec": 6293.8, "secondaryPerSec": 7486.7, "commitsPerJob": 0.0508, "stmtsPerJob": 0.037, "walKbPerJob": 2.6001, "serverMsPerJob": 0.24, "walSyncsPerJob": 0.04, "runs": 5, "drainPerSecMin": 5432.4, "drainPerSecMax": 6728.0 },
-        "20000": { "drainPerSec": 7696.5, "secondaryPerSec": 7895.7, "commitsPerJob": 0.0333, "stmtsPerJob": 0.032, "walKbPerJob": 2.5787, "serverMsPerJob": 0.209, "walSyncsPerJob": 0.0328, "runs": 5, "drainPerSecMin": 6798.6, "drainPerSecMax": 8557.2 }
+        "64": { "drainPerSec": 1228.4, "secondaryPerSec": 5122.0, "commitsPerJob": 0.6406, "stmtsPerJob": 0.188, "walKbPerJob": 3.6438, "serverMsPerJob": 0.805, "walSyncsPerJob": 0.2656, "runs": 5, "drainPerSecMin": 923.5, "drainPerSecMax": 1425.4 },
+        "2048": { "drainPerSec": 9066.0, "secondaryPerSec": 10762.6, "commitsPerJob": 0.0503, "stmtsPerJob": 0.037, "walKbPerJob": 2.6063, "serverMsPerJob": 0.169, "walSyncsPerJob": 0.0391, "runs": 5, "drainPerSecMin": 8565.5, "drainPerSecMax": 10887.8 },
+        "20000": { "drainPerSec": 12269.2, "secondaryPerSec": 12544.6, "commitsPerJob": 0.0333, "stmtsPerJob": 0.032, "walKbPerJob": 2.5888, "serverMsPerJob": 0.144, "walSyncsPerJob": 0.0326, "runs": 5, "drainPerSecMin": 9705.0, "drainPerSecMax": 13110.5 }
       }
     },
     {
@@ -280,9 +280,9 @@
       "workersLabel": "128",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 648.4, "secondaryPerSec": 3001.9, "commitsPerJob": 0.6406, "stmtsPerJob": 0.203, "walKbPerJob": 3.9468, "serverMsPerJob": 1.453, "walSyncsPerJob": 0.2969, "runs": 5, "drainPerSecMin": 565.4, "drainPerSecMax": 716.7 },
-        "2048": { "drainPerSec": 5368.3, "secondaryPerSec": 6418.4, "commitsPerJob": 0.0503, "stmtsPerJob": 0.037, "walKbPerJob": 2.7126, "serverMsPerJob": 0.298, "walSyncsPerJob": 0.0396, "runs": 5, "drainPerSecMin": 4561.2, "drainPerSecMax": 5773.9 },
-        "20000": { "drainPerSec": 4473.4, "secondaryPerSec": 4557.6, "commitsPerJob": 0.0333, "stmtsPerJob": 0.032, "walKbPerJob": 2.7119, "serverMsPerJob": 0.398, "walSyncsPerJob": 0.0332, "runs": 5, "drainPerSecMin": 4410.1, "drainPerSecMax": 5084.3 }
+        "64": { "drainPerSec": 887.7, "secondaryPerSec": 4028.7, "commitsPerJob": 0.6562, "stmtsPerJob": 0.203, "walKbPerJob": 3.8165, "serverMsPerJob": 1.162, "walSyncsPerJob": 0.2969, "runs": 5, "drainPerSecMin": 775.8, "drainPerSecMax": 945.3 },
+        "2048": { "drainPerSec": 7477.2, "secondaryPerSec": 9209.2, "commitsPerJob": 0.0508, "stmtsPerJob": 0.037, "walKbPerJob": 2.7137, "serverMsPerJob": 0.221, "walSyncsPerJob": 0.0396, "runs": 5, "drainPerSecMin": 7316.9, "drainPerSecMax": 8281.4 },
+        "20000": { "drainPerSec": 7493.4, "secondaryPerSec": 7632.9, "commitsPerJob": 0.0334, "stmtsPerJob": 0.032, "walKbPerJob": 2.7119, "serverMsPerJob": 0.246, "walSyncsPerJob": 0.0329, "runs": 5, "drainPerSecMin": 6737.2, "drainPerSecMax": 7940.6 }
       }
     },
     {
@@ -294,9 +294,9 @@
       "workersLabel": "128",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 2529.6, "secondaryPerSec": 2528.6, "commitsPerJob": 4.6094, "stmtsPerJob": 0.203, "walKbPerJob": 3.547, "serverMsPerJob": 0.457, "walSyncsPerJob": 1.8281, "runs": 5, "drainPerSecMin": 754.7, "drainPerSecMax": 2949.3 },
-        "2048": { "drainPerSec": 4776.1, "secondaryPerSec": 4984.3, "commitsPerJob": 0.1606, "stmtsPerJob": 0.022, "walKbPerJob": 2.2436, "serverMsPerJob": 0.235, "walSyncsPerJob": 0.0747, "runs": 5, "drainPerSecMin": 4074.8, "drainPerSecMax": 5341.7 },
-        "20000": { "drainPerSec": 4620.1, "secondaryPerSec": 4640.5, "commitsPerJob": 0.0305, "stmtsPerJob": 0.016, "walKbPerJob": 2.2067, "serverMsPerJob": 0.257, "walSyncsPerJob": 0.0228, "runs": 5, "drainPerSecMin": 4278.3, "drainPerSecMax": 5057.3 }
+        "64": { "drainPerSec": 3299.0, "secondaryPerSec": 3299.9, "commitsPerJob": 4.4375, "stmtsPerJob": 0.188, "walKbPerJob": 3.5061, "serverMsPerJob": 0.278, "walSyncsPerJob": 1.6406, "runs": 5, "drainPerSecMin": 2549.8, "drainPerSecMax": 4671.5 },
+        "2048": { "drainPerSec": 7272.7, "secondaryPerSec": 7763.3, "commitsPerJob": 0.1543, "stmtsPerJob": 0.021, "walKbPerJob": 2.245, "serverMsPerJob": 0.159, "walSyncsPerJob": 0.0684, "runs": 5, "drainPerSecMin": 5701.6, "drainPerSecMax": 7975.1 },
+        "20000": { "drainPerSec": 7287.3, "secondaryPerSec": 7322.0, "commitsPerJob": 0.0302, "stmtsPerJob": 0.016, "walKbPerJob": 2.2057, "serverMsPerJob": 0.16, "walSyncsPerJob": 0.022, "runs": 5, "drainPerSecMin": 6976.7, "drainPerSecMax": 7833.9 }
       }
     },
     {
@@ -308,9 +308,9 @@
       "workersLabel": "128",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 2245.6, "secondaryPerSec": 23659.9, "commitsPerJob": 5.8438, "stmtsPerJob": 0.312, "walKbPerJob": 3.7527, "serverMsPerJob": 0.52, "walSyncsPerJob": 3.125, "runs": 5, "drainPerSecMin": 1987.6, "drainPerSecMax": 2549.8 },
-        "2048": { "drainPerSec": 7710.8, "secondaryPerSec": 8181.9, "commitsPerJob": 0.2334, "stmtsPerJob": 0.056, "walKbPerJob": 2.2052, "serverMsPerJob": 0.221, "walSyncsPerJob": 0.1494, "runs": 5, "drainPerSecMin": 3961.3, "drainPerSecMax": 9196.2 },
-        "20000": { "drainPerSec": 8221.0, "secondaryPerSec": 8259.8, "commitsPerJob": 0.0611, "stmtsPerJob": 0.043, "walKbPerJob": 2.183, "serverMsPerJob": 0.233, "walSyncsPerJob": 0.0529, "runs": 5, "drainPerSecMin": 4116.5, "drainPerSecMax": 8775.4 }
+        "64": { "drainPerSec": 3122.0, "secondaryPerSec": 152381.0, "commitsPerJob": 5.7969, "stmtsPerJob": 0.281, "walKbPerJob": 3.7429, "serverMsPerJob": 0.366, "walSyncsPerJob": 3.0781, "runs": 5, "drainPerSecMin": 2666.7, "drainPerSecMax": 3516.5 },
+        "2048": { "drainPerSec": 11596.8, "secondaryPerSec": 12234.5, "commitsPerJob": 0.2163, "stmtsPerJob": 0.051, "walKbPerJob": 2.2066, "serverMsPerJob": 0.152, "walSyncsPerJob": 0.1328, "runs": 5, "drainPerSecMin": 9010.1, "drainPerSecMax": 13103.0 },
+        "20000": { "drainPerSec": 12427.0, "secondaryPerSec": 12496.4, "commitsPerJob": 0.0608, "stmtsPerJob": 0.043, "walKbPerJob": 2.1863, "serverMsPerJob": 0.164, "walSyncsPerJob": 0.0526, "runs": 5, "drainPerSecMin": 6047.4, "drainPerSecMax": 12731.6 }
       }
     },
     {
@@ -322,9 +322,9 @@
       "workersLabel": "128",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 1957.2, "secondaryPerSec": 5118.0, "commitsPerJob": 5.8281, "stmtsPerJob": 0.328, "walKbPerJob": 4.1869, "serverMsPerJob": 0.819, "walSyncsPerJob": 3.1094, "runs": 5, "drainPerSecMin": 1467.9, "drainPerSecMax": 2098.4 },
-        "2048": { "drainPerSec": 5888.4, "secondaryPerSec": 6036.7, "commitsPerJob": 0.229, "stmtsPerJob": 0.053, "walKbPerJob": 2.33, "serverMsPerJob": 0.323, "walSyncsPerJob": 0.1455, "runs": 5, "drainPerSecMin": 3785.6, "drainPerSecMax": 7042.6 },
-        "20000": { "drainPerSec": 2959.0, "secondaryPerSec": 2983.6, "commitsPerJob": 0.0585, "stmtsPerJob": 0.04, "walKbPerJob": 2.3291, "serverMsPerJob": 0.5, "walSyncsPerJob": 0.0512, "runs": 5, "drainPerSecMin": 2260.9, "drainPerSecMax": 4884.6 }
+        "64": { "drainPerSec": 2666.7, "secondaryPerSec": 6432.2, "commitsPerJob": 5.5938, "stmtsPerJob": 0.328, "walKbPerJob": 4.1859, "serverMsPerJob": 0.476, "walSyncsPerJob": 2.8906, "runs": 5, "drainPerSecMin": 2452.1, "drainPerSecMax": 3535.9 },
+        "2048": { "drainPerSec": 10353.9, "secondaryPerSec": 10785.3, "commitsPerJob": 0.2129, "stmtsPerJob": 0.049, "walKbPerJob": 2.3467, "serverMsPerJob": 0.192, "walSyncsPerJob": 0.1289, "runs": 5, "drainPerSecMin": 7153.3, "drainPerSecMax": 11010.8 },
+        "20000": { "drainPerSec": 4696.6, "secondaryPerSec": 4717.3, "commitsPerJob": 0.0559, "stmtsPerJob": 0.038, "walKbPerJob": 2.3254, "serverMsPerJob": 0.295, "walSyncsPerJob": 0.0472, "runs": 5, "drainPerSecMin": 3971.0, "drainPerSecMax": 7966.5 }
       }
     },
     {
@@ -336,9 +336,9 @@
       "workersLabel": "4",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 749.4, "secondaryPerSec": 892.3, "commitsPerJob": 1.4062, "stmtsPerJob": 0.375, "walKbPerJob": 3.3741, "serverMsPerJob": 1.021, "walSyncsPerJob": 1.2656, "runs": 5, "drainPerSecMin": 694.9, "drainPerSecMax": 923.5 },
-        "2048": { "drainPerSec": 446.9, "secondaryPerSec": 448.7, "commitsPerJob": 0.4019, "stmtsPerJob": 0.354, "walKbPerJob": 2.5496, "serverMsPerJob": 1.727, "walSyncsPerJob": 0.3921, "runs": 5, "drainPerSecMin": 373.4, "drainPerSecMax": 533.8 },
-        "20000": { "drainPerSec": 397.0, "secondaryPerSec": 397.1, "commitsPerJob": 0.3967, "stmtsPerJob": 0.385, "walKbPerJob": 2.5191, "serverMsPerJob": 1.918, "walSyncsPerJob": 0.3909, "runs": 5, "drainPerSecMin": 366.3, "drainPerSecMax": 419.8 }
+        "64": { "drainPerSec": 1303.5, "secondaryPerSec": 1528.1, "commitsPerJob": 1.2656, "stmtsPerJob": 0.375, "walKbPerJob": 3.4132, "serverMsPerJob": 0.636, "walSyncsPerJob": 1.125, "runs": 5, "drainPerSecMin": 855.6, "drainPerSecMax": 1444.7 },
+        "2048": { "drainPerSec": 804.7, "secondaryPerSec": 808.2, "commitsPerJob": 0.313, "stmtsPerJob": 0.287, "walKbPerJob": 2.5319, "serverMsPerJob": 1.08, "walSyncsPerJob": 0.3105, "runs": 5, "drainPerSecMin": 648.2, "drainPerSecMax": 957.1 },
+        "20000": { "drainPerSec": 666.9, "secondaryPerSec": 667.1, "commitsPerJob": 0.372, "stmtsPerJob": 0.358, "walKbPerJob": 2.5166, "serverMsPerJob": 1.298, "walSyncsPerJob": 0.3654, "runs": 5, "drainPerSecMin": 625.8, "drainPerSecMax": 737.3 }
       }
     },
     {
@@ -350,9 +350,9 @@
       "workersLabel": "4",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 877.9, "secondaryPerSec": 1074.7, "commitsPerJob": 2.5312, "stmtsPerJob": 0.719, "walKbPerJob": 3.6349, "serverMsPerJob": 1.425, "walSyncsPerJob": 2.25, "runs": 5, "drainPerSecMin": 586.1, "drainPerSecMax": 1045.8 },
-        "2048": { "drainPerSec": 1438.4, "secondaryPerSec": 1447.4, "commitsPerJob": 0.5981, "stmtsPerJob": 0.538, "walKbPerJob": 2.7098, "serverMsPerJob": 0.913, "walSyncsPerJob": 0.5884, "runs": 5, "drainPerSecMin": 1175.5, "drainPerSecMax": 1574.7 },
-        "20000": { "drainPerSec": 1337.1, "secondaryPerSec": 1337.8, "commitsPerJob": 0.5795, "stmtsPerJob": 0.568, "walKbPerJob": 2.699, "serverMsPerJob": 0.966, "walSyncsPerJob": 0.5715, "runs": 5, "drainPerSecMin": 1113.6, "drainPerSecMax": 1475.3 }
+        "64": { "drainPerSec": 1697.6, "secondaryPerSec": 2022.8, "commitsPerJob": 2.5156, "stmtsPerJob": 0.688, "walKbPerJob": 3.319, "serverMsPerJob": 0.922, "walSyncsPerJob": 2.2031, "runs": 5, "drainPerSecMin": 1035.6, "drainPerSecMax": 1839.1 },
+        "2048": { "drainPerSec": 2157.2, "secondaryPerSec": 2172.8, "commitsPerJob": 0.5957, "stmtsPerJob": 0.539, "walKbPerJob": 2.7158, "serverMsPerJob": 0.676, "walSyncsPerJob": 0.5869, "runs": 5, "drainPerSecMin": 1954.8, "drainPerSecMax": 2550.4 },
+        "20000": { "drainPerSec": 2225.9, "secondaryPerSec": 2227.7, "commitsPerJob": 0.5515, "stmtsPerJob": 0.54, "walKbPerJob": 2.6884, "serverMsPerJob": 0.648, "walSyncsPerJob": 0.5432, "runs": 5, "drainPerSecMin": 1889.8, "drainPerSecMax": 2357.0 }
       }
     },
     {
@@ -364,9 +364,9 @@
       "workersLabel": "4",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 764.6, "secondaryPerSec": 927.4, "commitsPerJob": 1.4688, "stmtsPerJob": 0.328, "walKbPerJob": 3.6797, "serverMsPerJob": 0.963, "walSyncsPerJob": 1.2812, "runs": 5, "drainPerSecMin": 599.3, "drainPerSecMax": 825.8 },
-        "2048": { "drainPerSec": 807.3, "secondaryPerSec": 812.3, "commitsPerJob": 0.332, "stmtsPerJob": 0.297, "walKbPerJob": 2.9151, "serverMsPerJob": 0.861, "walSyncsPerJob": 0.3286, "runs": 5, "drainPerSecMin": 692.3, "drainPerSecMax": 925.1 },
-        "20000": { "drainPerSec": 318.3, "secondaryPerSec": 318.4, "commitsPerJob": 0.3128, "stmtsPerJob": 0.301, "walKbPerJob": 2.9054, "serverMsPerJob": 2.654, "walSyncsPerJob": 0.3101, "runs": 5, "drainPerSecMin": 298.1, "drainPerSecMax": 335.3 }
+        "64": { "drainPerSec": 1262.3, "secondaryPerSec": 1629.6, "commitsPerJob": 1.2812, "stmtsPerJob": 0.281, "walKbPerJob": 3.5464, "serverMsPerJob": 0.608, "walSyncsPerJob": 1.0938, "runs": 5, "drainPerSecMin": 1219.0, "drainPerSecMax": 1341.7 },
+        "2048": { "drainPerSec": 1288.9, "secondaryPerSec": 1297.1, "commitsPerJob": 0.3467, "stmtsPerJob": 0.315, "walKbPerJob": 2.9183, "serverMsPerJob": 0.588, "walSyncsPerJob": 0.3433, "runs": 5, "drainPerSecMin": 1106.2, "drainPerSecMax": 1523.9 },
+        "20000": { "drainPerSec": 590.3, "secondaryPerSec": 590.6, "commitsPerJob": 0.309, "stmtsPerJob": 0.297, "walKbPerJob": 2.9026, "serverMsPerJob": 1.507, "walSyncsPerJob": 0.3041, "runs": 5, "drainPerSecMin": 516.9, "drainPerSecMax": 618.1 }
       }
     },
     {
@@ -378,9 +378,9 @@
       "workersLabel": "32",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 2895.9, "secondaryPerSec": 8542.4, "commitsPerJob": 0.3281, "stmtsPerJob": 0.156, "walKbPerJob": 3.7979, "serverMsPerJob": 0.258, "walSyncsPerJob": 0.1875, "runs": 5, "drainPerSecMin": 2335.8, "drainPerSecMax": 3106.8 },
-        "2048": { "drainPerSec": 3124.8, "secondaryPerSec": 3233.8, "commitsPerJob": 0.0405, "stmtsPerJob": 0.035, "walKbPerJob": 2.6013, "serverMsPerJob": 0.265, "walSyncsPerJob": 0.0371, "runs": 5, "drainPerSecMin": 2687.7, "drainPerSecMax": 3282.6 },
-        "20000": { "drainPerSec": 3207.5, "secondaryPerSec": 3219.4, "commitsPerJob": 0.0316, "stmtsPerJob": 0.032, "walKbPerJob": 2.5623, "serverMsPerJob": 0.26, "walSyncsPerJob": 0.0326, "runs": 5, "drainPerSecMin": 3153.9, "drainPerSecMax": 3382.0 }
+        "64": { "drainPerSec": 4238.4, "secondaryPerSec": 12761.7, "commitsPerJob": 0.3281, "stmtsPerJob": 0.156, "walKbPerJob": 3.7941, "serverMsPerJob": 0.197, "walSyncsPerJob": 0.1875, "runs": 5, "drainPerSecMin": 3575.4, "drainPerSecMax": 4353.7 },
+        "2048": { "drainPerSec": 5271.6, "secondaryPerSec": 5459.6, "commitsPerJob": 0.0405, "stmtsPerJob": 0.035, "walKbPerJob": 2.6045, "serverMsPerJob": 0.168, "walSyncsPerJob": 0.0371, "runs": 5, "drainPerSecMin": 4663.0, "drainPerSecMax": 5591.0 },
+        "20000": { "drainPerSec": 5308.3, "secondaryPerSec": 5330.1, "commitsPerJob": 0.0323, "stmtsPerJob": 0.032, "walKbPerJob": 2.5613, "serverMsPerJob": 0.168, "walSyncsPerJob": 0.0328, "runs": 5, "drainPerSecMin": 4788.8, "drainPerSecMax": 5504.2 }
       }
     },
     {
@@ -392,9 +392,9 @@
       "workersLabel": "32",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 2302.2, "secondaryPerSec": 3250.4, "commitsPerJob": 0.7031, "stmtsPerJob": 0.25, "walKbPerJob": 4.0124, "serverMsPerJob": 0.686, "walSyncsPerJob": 0.3906, "runs": 5, "drainPerSecMin": 1927.7, "drainPerSecMax": 2461.5 },
-        "2048": { "drainPerSec": 6288.0, "secondaryPerSec": 6490.4, "commitsPerJob": 0.0825, "stmtsPerJob": 0.068, "walKbPerJob": 2.6158, "serverMsPerJob": 0.24, "walSyncsPerJob": 0.0737, "runs": 5, "drainPerSecMin": 5703.1, "drainPerSecMax": 6578.9 },
-        "20000": { "drainPerSec": 5741.8, "secondaryPerSec": 5777.8, "commitsPerJob": 0.0631, "stmtsPerJob": 0.063, "walKbPerJob": 2.5933, "serverMsPerJob": 0.27, "walSyncsPerJob": 0.0634, "runs": 5, "drainPerSecMin": 5349.7, "drainPerSecMax": 6107.2 }
+        "64": { "drainPerSec": 2782.6, "secondaryPerSec": 4378.5, "commitsPerJob": 0.7031, "stmtsPerJob": 0.25, "walKbPerJob": 4.0243, "serverMsPerJob": 0.583, "walSyncsPerJob": 0.3906, "runs": 5, "drainPerSecMin": 2318.8, "drainPerSecMax": 3316.1 },
+        "2048": { "drainPerSec": 9330.3, "secondaryPerSec": 9629.2, "commitsPerJob": 0.0825, "stmtsPerJob": 0.068, "walKbPerJob": 2.624, "serverMsPerJob": 0.182, "walSyncsPerJob": 0.0732, "runs": 5, "drainPerSecMin": 7754.6, "drainPerSecMax": 9597.0 },
+        "20000": { "drainPerSec": 8614.4, "secondaryPerSec": 8643.1, "commitsPerJob": 0.0631, "stmtsPerJob": 0.063, "walKbPerJob": 2.5919, "serverMsPerJob": 0.192, "walSyncsPerJob": 0.0633, "runs": 5, "drainPerSecMin": 8380.5, "drainPerSecMax": 9287.6 }
       }
     },
     {
@@ -406,9 +406,9 @@
       "workersLabel": "32",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 1557.2, "secondaryPerSec": 2454.8, "commitsPerJob": 0.7188, "stmtsPerJob": 0.266, "walKbPerJob": 4.2932, "serverMsPerJob": 0.98, "walSyncsPerJob": 0.4062, "runs": 5, "drainPerSecMin": 1379.3, "drainPerSecMax": 2000.0 },
-        "2048": { "drainPerSec": 4378.9, "secondaryPerSec": 4514.7, "commitsPerJob": 0.0835, "stmtsPerJob": 0.069, "walKbPerJob": 2.757, "serverMsPerJob": 0.368, "walSyncsPerJob": 0.0747, "runs": 5, "drainPerSecMin": 4027.5, "drainPerSecMax": 4806.4 },
-        "20000": { "drainPerSec": 2929.0, "secondaryPerSec": 2940.3, "commitsPerJob": 0.0641, "stmtsPerJob": 0.063, "walKbPerJob": 2.7379, "serverMsPerJob": 0.593, "walSyncsPerJob": 0.0645, "runs": 5, "drainPerSecMin": 2844.3, "drainPerSecMax": 3215.1 }
+        "64": { "drainPerSec": 2770.6, "secondaryPerSec": 4295.0, "commitsPerJob": 0.7188, "stmtsPerJob": 0.25, "walKbPerJob": 4.2688, "serverMsPerJob": 0.62, "walSyncsPerJob": 0.4062, "runs": 5, "drainPerSecMin": 2057.9, "drainPerSecMax": 2949.3 },
+        "2048": { "drainPerSec": 7687.7, "secondaryPerSec": 7996.1, "commitsPerJob": 0.0835, "stmtsPerJob": 0.069, "walKbPerJob": 2.7563, "serverMsPerJob": 0.222, "walSyncsPerJob": 0.0742, "runs": 5, "drainPerSecMin": 5583.4, "drainPerSecMax": 8085.3 },
+        "20000": { "drainPerSec": 5185.1, "secondaryPerSec": 5203.1, "commitsPerJob": 0.0633, "stmtsPerJob": 0.063, "walKbPerJob": 2.7468, "serverMsPerJob": 0.352, "walSyncsPerJob": 0.0638, "runs": 5, "drainPerSecMin": 4800.9, "drainPerSecMax": 5318.2 }
       }
     },
     {
@@ -420,9 +420,9 @@
       "workersLabel": "processor count",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 42.8, "secondaryPerSec": 43.2, "commitsPerJob": 10.1719, "stmtsPerJob": 4.312, "walKbPerJob": 1.1903, "serverMsPerJob": 0.267, "walSyncsPerJob": 1.25, "runs": 5, "drainPerSecMin": 41.5, "drainPerSecMax": 47.0 },
-        "2048": { "drainPerSec": 307.4, "secondaryPerSec": 322.1, "commitsPerJob": 3.4897, "stmtsPerJob": 4.01, "walKbPerJob": 1.3854, "serverMsPerJob": 5.283, "walSyncsPerJob": 1.0845, "runs": 5, "drainPerSecMin": 284.0, "drainPerSecMax": 404.2 },
-        "20000": { "drainPerSec": 518.3, "secondaryPerSec": 565.8, "commitsPerJob": 4.0598, "stmtsPerJob": 4.204, "walKbPerJob": 1.4222, "serverMsPerJob": 2.245, "walSyncsPerJob": 1.1381, "runs": 5, "drainPerSecMin": 509.9, "drainPerSecMax": 528.1 }
+        "64": { "drainPerSec": 45.1, "secondaryPerSec": 45.4, "commitsPerJob": 10.0781, "stmtsPerJob": 4.312, "walKbPerJob": 1.1908, "serverMsPerJob": 0.184, "walSyncsPerJob": 1.4844, "runs": 5, "drainPerSecMin": 44.5, "drainPerSecMax": 50.3 },
+        "2048": { "drainPerSec": 468.1, "secondaryPerSec": 489.9, "commitsPerJob": 2.313, "stmtsPerJob": 4.01, "walKbPerJob": 1.3809, "serverMsPerJob": 3.271, "walSyncsPerJob": 1.0581, "runs": 5, "drainPerSecMin": 437.1, "drainPerSecMax": 640.1 },
+        "20000": { "drainPerSec": 916.6, "secondaryPerSec": 998.1, "commitsPerJob": 3.6298, "stmtsPerJob": 4.001, "walKbPerJob": 1.3955, "serverMsPerJob": 1.332, "walSyncsPerJob": 1.0384, "runs": 5, "drainPerSecMin": 873.9, "drainPerSecMax": 978.7 }
       }
     },
     {
@@ -434,9 +434,9 @@
       "workersLabel": "4",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 41.3, "secondaryPerSec": 41.6, "commitsPerJob": 10.2344, "stmtsPerJob": 4.312, "walKbPerJob": 1.191, "serverMsPerJob": 0.392, "walSyncsPerJob": 1.3438, "runs": 5, "drainPerSecMin": 39.8, "drainPerSecMax": 42.1 },
-        "2048": { "drainPerSec": 335.5, "secondaryPerSec": 352.9, "commitsPerJob": 3.5039, "stmtsPerJob": 4.01, "walKbPerJob": 1.3884, "serverMsPerJob": 4.924, "walSyncsPerJob": 1.0874, "runs": 5, "drainPerSecMin": 325.1, "drainPerSecMax": 377.3 },
-        "20000": { "drainPerSec": 511.3, "secondaryPerSec": 566.7, "commitsPerJob": 3.8115, "stmtsPerJob": 4.124, "walKbPerJob": 1.411, "serverMsPerJob": 1.949, "walSyncsPerJob": 1.0998, "runs": 5, "drainPerSecMin": 502.7, "drainPerSecMax": 522.9 }
+        "64": { "drainPerSec": 47.0, "secondaryPerSec": 47.3, "commitsPerJob": 10.1406, "stmtsPerJob": 4.312, "walKbPerJob": 1.1911, "serverMsPerJob": 0.19, "walSyncsPerJob": 1.5781, "runs": 5, "drainPerSecMin": 44.9, "drainPerSecMax": 49.5 },
+        "2048": { "drainPerSec": 528.3, "secondaryPerSec": 553.3, "commitsPerJob": 2.3105, "stmtsPerJob": 4.01, "walKbPerJob": 1.3918, "serverMsPerJob": 2.898, "walSyncsPerJob": 1.041, "runs": 5, "drainPerSecMin": 463.2, "drainPerSecMax": 591.6 },
+        "20000": { "drainPerSec": 948.0, "secondaryPerSec": 1047.5, "commitsPerJob": 3.6058, "stmtsPerJob": 4.001, "walKbPerJob": 1.3864, "serverMsPerJob": 1.462, "walSyncsPerJob": 1.0335, "runs": 5, "drainPerSecMin": 919.3, "drainPerSecMax": 978.4 }
       }
     },
     {
@@ -448,9 +448,9 @@
       "workersLabel": "32",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 41.9, "secondaryPerSec": 42.5, "commitsPerJob": 10.1875, "stmtsPerJob": 4.312, "walKbPerJob": 1.197, "serverMsPerJob": 0.675, "walSyncsPerJob": 1.5, "runs": 5, "drainPerSecMin": 41.5, "drainPerSecMax": 42.8 },
-        "2048": { "drainPerSec": 323.5, "secondaryPerSec": 344.5, "commitsPerJob": 3.7144, "stmtsPerJob": 4.01, "walKbPerJob": 1.3888, "serverMsPerJob": 4.788, "walSyncsPerJob": 1.0742, "runs": 5, "drainPerSecMin": 277.2, "drainPerSecMax": 377.5 },
-        "20000": { "drainPerSec": 522.1, "secondaryPerSec": 576.9, "commitsPerJob": 3.9485, "stmtsPerJob": 4.197, "walKbPerJob": 1.4172, "serverMsPerJob": 1.711, "walSyncsPerJob": 1.1281, "runs": 5, "drainPerSecMin": 506.2, "drainPerSecMax": 546.8 }
+        "64": { "drainPerSec": 46.7, "secondaryPerSec": 48.0, "commitsPerJob": 9.8281, "stmtsPerJob": 4.312, "walKbPerJob": 1.1962, "serverMsPerJob": 0.433, "walSyncsPerJob": 1.7812, "runs": 5, "drainPerSecMin": 46.2, "drainPerSecMax": 50.8 },
+        "2048": { "drainPerSec": 490.6, "secondaryPerSec": 515.1, "commitsPerJob": 2.3101, "stmtsPerJob": 4.01, "walKbPerJob": 1.388, "serverMsPerJob": 3.121, "walSyncsPerJob": 1.042, "runs": 5, "drainPerSecMin": 436.1, "drainPerSecMax": 590.0 },
+        "20000": { "drainPerSec": 1001.3, "secondaryPerSec": 1104.9, "commitsPerJob": 3.1229, "stmtsPerJob": 4.001, "walKbPerJob": 1.3823, "serverMsPerJob": 0.883, "walSyncsPerJob": 1.0266, "runs": 5, "drainPerSecMin": 796.1, "drainPerSecMax": 1079.6 }
       }
     },
     {
@@ -462,9 +462,9 @@
       "workersLabel": "128",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 42.8, "secondaryPerSec": 43.2, "commitsPerJob": 10.2188, "stmtsPerJob": 4.312, "walKbPerJob": 1.1986, "serverMsPerJob": 1.961, "walSyncsPerJob": 1.9531, "runs": 5, "drainPerSecMin": 42.2, "drainPerSecMax": 47.1 },
-        "2048": { "drainPerSec": 309.4, "secondaryPerSec": 332.8, "commitsPerJob": 2.4312, "stmtsPerJob": 4.01, "walKbPerJob": 1.409, "serverMsPerJob": 5.728, "walSyncsPerJob": 1.0737, "runs": 5, "drainPerSecMin": 266.4, "drainPerSecMax": 362.3 },
-        "20000": { "drainPerSec": 524.3, "secondaryPerSec": 580.3, "commitsPerJob": 3.8964, "stmtsPerJob": 4.227, "walKbPerJob": 1.4261, "serverMsPerJob": 1.213, "walSyncsPerJob": 1.1457, "runs": 5, "drainPerSecMin": 492.5, "drainPerSecMax": 570.2 }
+        "64": { "drainPerSec": 47.6, "secondaryPerSec": 47.9, "commitsPerJob": 11.1719, "stmtsPerJob": 4.312, "walKbPerJob": 1.1905, "serverMsPerJob": 0.19, "walSyncsPerJob": 2.7969, "runs": 5, "drainPerSecMin": 44.8, "drainPerSecMax": 50.1 },
+        "2048": { "drainPerSec": 473.7, "secondaryPerSec": 504.4, "commitsPerJob": 2.3135, "stmtsPerJob": 4.01, "walKbPerJob": 1.3819, "serverMsPerJob": 3.07, "walSyncsPerJob": 1.0435, "runs": 5, "drainPerSecMin": 433.1, "drainPerSecMax": 621.4 },
+        "20000": { "drainPerSec": 925.6, "secondaryPerSec": 1058.7, "commitsPerJob": 3.263, "stmtsPerJob": 4.001, "walKbPerJob": 1.3854, "serverMsPerJob": 0.986, "walSyncsPerJob": 1.0292, "runs": 5, "drainPerSecMin": 804.6, "drainPerSecMax": 983.0 }
       }
     },
     {
@@ -476,9 +476,9 @@
       "workersLabel": "processor count",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 625.0, "secondaryPerSec": 737.9, "commitsPerJob": 6.8594, "stmtsPerJob": 3.125, "walKbPerJob": 1.2734, "serverMsPerJob": 0.161, "walSyncsPerJob": 0.9688, "runs": 5, "drainPerSecMin": 586.6, "drainPerSecMax": 652.4 },
-        "2048": { "drainPerSec": 1489.0, "secondaryPerSec": 1503.0, "commitsPerJob": 1.5898, "stmtsPerJob": 3.018, "walKbPerJob": 1.3933, "serverMsPerJob": 3.934, "walSyncsPerJob": 0.2251, "runs": 5, "drainPerSecMin": 1198.4, "drainPerSecMax": 2008.0 },
-        "20000": { "drainPerSec": 1820.3, "secondaryPerSec": 1834.9, "commitsPerJob": 1.9123, "stmtsPerJob": 3.014, "walKbPerJob": 1.3988, "serverMsPerJob": 2.96, "walSyncsPerJob": 0.2295, "runs": 5, "drainPerSecMin": 1788.5, "drainPerSecMax": 1972.3 }
+        "64": { "drainPerSec": 708.7, "secondaryPerSec": 786.9, "commitsPerJob": 7.4844, "stmtsPerJob": 3.125, "walKbPerJob": 1.2835, "serverMsPerJob": 0.269, "walSyncsPerJob": 1.0938, "runs": 5, "drainPerSecMin": 576.1, "drainPerSecMax": 990.7 },
+        "2048": { "drainPerSec": 2140.2, "secondaryPerSec": 2176.1, "commitsPerJob": 0.3076, "stmtsPerJob": 3.018, "walKbPerJob": 1.3932, "serverMsPerJob": 2.042, "walSyncsPerJob": 0.043, "runs": 5, "drainPerSecMin": 2071.8, "drainPerSecMax": 2392.5 },
+        "20000": { "drainPerSec": 2972.0, "secondaryPerSec": 2985.9, "commitsPerJob": 1.792, "stmtsPerJob": 3.014, "walKbPerJob": 1.3912, "serverMsPerJob": 1.757, "walSyncsPerJob": 0.2203, "runs": 5, "drainPerSecMin": 2741.2, "drainPerSecMax": 3127.8 }
       }
     },
     {
@@ -490,9 +490,9 @@
       "workersLabel": "min(5 x processors, 20)",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 194.6, "secondaryPerSec": 204.8, "commitsPerJob": 10.6719, "stmtsPerJob": 40.688, "walKbPerJob": 4.9436, "serverMsPerJob": 2.428, "walSyncsPerJob": 1.6562, "runs": 5, "drainPerSecMin": 188.2, "drainPerSecMax": 241.9 },
-        "2048": { "drainPerSec": 238.4, "secondaryPerSec": 238.9, "commitsPerJob": 19.9297, "stmtsPerJob": 40.032, "walKbPerJob": 4.5526, "serverMsPerJob": 4.383, "walSyncsPerJob": 4.665, "runs": 5, "drainPerSecMin": 225.0, "drainPerSecMax": 244.4 },
-        "20000": { "drainPerSec": 201.2, "secondaryPerSec": 201.3, "commitsPerJob": 20.8545, "stmtsPerJob": 40.016, "walKbPerJob": 4.6015, "serverMsPerJob": 15.746, "walSyncsPerJob": 4.9116, "runs": 5, "drainPerSecMin": 175.6, "drainPerSecMax": 221.9 }
+        "64": { "drainPerSec": 334.4, "secondaryPerSec": 354.0, "commitsPerJob": 3.4219, "stmtsPerJob": 40.688, "walKbPerJob": 4.8652, "serverMsPerJob": 1.276, "walSyncsPerJob": 0.8281, "runs": 5, "drainPerSecMin": 274.8, "drainPerSecMax": 422.2 },
+        "2048": { "drainPerSec": 374.9, "secondaryPerSec": 375.6, "commitsPerJob": 19.8379, "stmtsPerJob": 40.022, "walKbPerJob": 4.5386, "serverMsPerJob": 2.654, "walSyncsPerJob": 4.812, "runs": 5, "drainPerSecMin": 366.8, "drainPerSecMax": 395.0 },
+        "20000": { "drainPerSec": 238.0, "secondaryPerSec": 238.1, "commitsPerJob": 20.759, "stmtsPerJob": 40.013, "walKbPerJob": 4.5635, "serverMsPerJob": 17.492, "walSyncsPerJob": 5.3003, "runs": 5, "drainPerSecMin": 217.3, "drainPerSecMax": 251.4 }
       }
     },
     {
@@ -504,9 +504,9 @@
       "workersLabel": "4",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 164.2, "secondaryPerSec": 169.2, "commitsPerJob": 4.0312, "stmtsPerJob": 40.312, "walKbPerJob": 5.1498, "serverMsPerJob": 1.289, "walSyncsPerJob": 0.8906, "runs": 5, "drainPerSecMin": 156.8, "drainPerSecMax": 187.6 },
-        "2048": { "drainPerSec": 184.8, "secondaryPerSec": 185.0, "commitsPerJob": 20.3862, "stmtsPerJob": 40.024, "walKbPerJob": 4.5571, "serverMsPerJob": 2.606, "walSyncsPerJob": 7.061, "runs": 5, "drainPerSecMin": 181.3, "drainPerSecMax": 195.1 },
-        "20000": { "drainPerSec": 154.2, "secondaryPerSec": 154.2, "commitsPerJob": 20.911, "stmtsPerJob": 40.012, "walKbPerJob": 4.5585, "serverMsPerJob": 7.691, "walSyncsPerJob": 7.3385, "runs": 5, "drainPerSecMin": 144.8, "drainPerSecMax": 154.7 }
+        "64": { "drainPerSec": 272.7, "secondaryPerSec": 283.1, "commitsPerJob": 5.2969, "stmtsPerJob": 40.312, "walKbPerJob": 5.0579, "serverMsPerJob": 0.764, "walSyncsPerJob": 1.4375, "runs": 5, "drainPerSecMin": 266.3, "drainPerSecMax": 290.2 },
+        "2048": { "drainPerSec": 305.9, "secondaryPerSec": 306.1, "commitsPerJob": 19.3179, "stmtsPerJob": 40.01, "walKbPerJob": 4.5101, "serverMsPerJob": 1.66, "walSyncsPerJob": 6.7427, "runs": 5, "drainPerSecMin": 238.7, "drainPerSecMax": 379.9 },
+        "20000": { "drainPerSec": 207.7, "secondaryPerSec": 207.7, "commitsPerJob": 20.8091, "stmtsPerJob": 40.009, "walKbPerJob": 4.5393, "serverMsPerJob": 7.167, "walSyncsPerJob": 7.4234, "runs": 5, "drainPerSecMin": 200.5, "drainPerSecMax": 214.3 }
       }
     },
     {
@@ -518,9 +518,9 @@
       "workersLabel": "32",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 266.8, "secondaryPerSec": 295.2, "commitsPerJob": 3.4219, "stmtsPerJob": 42.688, "walKbPerJob": 4.5865, "serverMsPerJob": 5.446, "walSyncsPerJob": 0.8125, "runs": 5, "drainPerSecMin": 158.8, "drainPerSecMax": 272.2 },
-        "2048": { "drainPerSec": 284.3, "secondaryPerSec": 285.0, "commitsPerJob": 19.3145, "stmtsPerJob": 40.105, "walKbPerJob": 4.6396, "serverMsPerJob": 10.197, "walSyncsPerJob": 1.8013, "runs": 5, "drainPerSecMin": 199.4, "drainPerSecMax": 304.0 },
-        "20000": { "drainPerSec": 222.9, "secondaryPerSec": 222.9, "commitsPerJob": 20.8678, "stmtsPerJob": 40.047, "walKbPerJob": 4.6241, "serverMsPerJob": 47.065, "walSyncsPerJob": 1.8891, "runs": 5, "drainPerSecMin": 177.2, "drainPerSecMax": 227.7 }
+        "64": { "drainPerSec": 390.5, "secondaryPerSec": 462.8, "commitsPerJob": 3.4219, "stmtsPerJob": 42.375, "walKbPerJob": 4.5765, "serverMsPerJob": 2.89, "walSyncsPerJob": 0.8438, "runs": 5, "drainPerSecMin": 362.2, "drainPerSecMax": 514.5 },
+        "2048": { "drainPerSec": 436.0, "secondaryPerSec": 436.9, "commitsPerJob": 18.8008, "stmtsPerJob": 40.082, "walKbPerJob": 4.583, "serverMsPerJob": 6.302, "walSyncsPerJob": 1.9209, "runs": 5, "drainPerSecMin": 382.5, "drainPerSecMax": 474.2 },
+        "20000": { "drainPerSec": 255.0, "secondaryPerSec": 255.1, "commitsPerJob": 20.7857, "stmtsPerJob": 40.032, "walKbPerJob": 4.6045, "serverMsPerJob": 54.497, "walSyncsPerJob": 2.3165, "runs": 5, "drainPerSecMin": 249.1, "drainPerSecMax": 278.1 }
       }
     },
     {
@@ -532,9 +532,9 @@
       "workersLabel": "128",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 133.1, "secondaryPerSec": 187.4, "commitsPerJob": 34.4219, "stmtsPerJob": 66.031, "walKbPerJob": 5.3548, "serverMsPerJob": 84.948, "walSyncsPerJob": 1.0469, "runs": 5, "drainPerSecMin": 121.9, "drainPerSecMax": 165.2 },
-        "2048": { "drainPerSec": 235.1, "secondaryPerSec": 237.9, "commitsPerJob": 20.8779, "stmtsPerJob": 40.869, "walKbPerJob": 4.8359, "serverMsPerJob": 109.852, "walSyncsPerJob": 0.5596, "runs": 5, "drainPerSecMin": 229.2, "drainPerSecMax": 260.6 },
-        "20000": { "drainPerSec": 173.7, "secondaryPerSec": 174.0, "commitsPerJob": 21.2615, "stmtsPerJob": 40.597, "walKbPerJob": 4.7358, "serverMsPerJob": 332.007, "walSyncsPerJob": 0.6917, "runs": 5, "drainPerSecMin": 161.1, "drainPerSecMax": 317.9 }
+        "64": { "drainPerSec": 292.0, "secondaryPerSec": 394.0, "commitsPerJob": 23.5469, "stmtsPerJob": 58.266, "walKbPerJob": 5.0388, "serverMsPerJob": 7.775, "walSyncsPerJob": 0.9531, "runs": 5, "drainPerSecMin": 240.6, "drainPerSecMax": 356.7 },
+        "2048": { "drainPerSec": 426.6, "secondaryPerSec": 430.0, "commitsPerJob": 19.4736, "stmtsPerJob": 40.479, "walKbPerJob": 4.7657, "serverMsPerJob": 43.785, "walSyncsPerJob": 0.5625, "runs": 5, "drainPerSecMin": 342.3, "drainPerSecMax": 437.3 },
+        "20000": { "drainPerSec": 275.6, "secondaryPerSec": 275.7, "commitsPerJob": 21.0244, "stmtsPerJob": 40.255, "walKbPerJob": 4.7233, "serverMsPerJob": 235.213, "walSyncsPerJob": 0.8522, "runs": 5, "drainPerSecMin": 266.8, "drainPerSecMax": 282.8 }
       }
     },
     {
@@ -546,9 +546,9 @@
       "workersLabel": "4",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 760.1, "secondaryPerSec": 1032.0, "commitsPerJob": null, "stmtsPerJob": 4.109, "walKbPerJob": 0.893, "serverMsPerJob": 2.031, "walSyncsPerJob": 0.7656, "runs": 5, "drainPerSecMin": 728.1, "drainPerSecMax": 975.6 },
-        "2048": { "drainPerSec": 1057.5, "secondaryPerSec": 1065.2, "commitsPerJob": null, "stmtsPerJob": 3.654, "walKbPerJob": 0.835, "serverMsPerJob": 0.986, "walSyncsPerJob": 0.5894, "runs": 5, "drainPerSecMin": 1025.3, "drainPerSecMax": 1185.0 },
-        "20000": { "drainPerSec": 459.5, "secondaryPerSec": 460.0, "commitsPerJob": null, "stmtsPerJob": 3.713, "walKbPerJob": 0.8444, "serverMsPerJob": 1.389, "walSyncsPerJob": 0.6529, "runs": 5, "drainPerSecMin": 450.5, "drainPerSecMax": 461.9 }
+        "64": { "drainPerSec": 1022.4, "secondaryPerSec": 1239.8, "commitsPerJob": null, "stmtsPerJob": 4.031, "walKbPerJob": 0.8836, "serverMsPerJob": 1.094, "walSyncsPerJob": 0.6875, "runs": 5, "drainPerSecMin": 965.3, "drainPerSecMax": 1341.7 },
+        "2048": { "drainPerSec": 1728.0, "secondaryPerSec": 1751.2, "commitsPerJob": null, "stmtsPerJob": 3.618, "walKbPerJob": 0.8299, "serverMsPerJob": 0.552, "walSyncsPerJob": 0.5864, "runs": 5, "drainPerSecMin": 1493.4, "drainPerSecMax": 1789.7 },
+        "20000": { "drainPerSec": 463.9, "secondaryPerSec": 464.3, "commitsPerJob": null, "stmtsPerJob": 3.683, "walKbPerJob": 0.8412, "serverMsPerJob": 0.847, "walSyncsPerJob": 0.6524, "runs": 5, "drainPerSecMin": 458.0, "drainPerSecMax": 469.6 }
       }
     },
     {
@@ -560,9 +560,9 @@
       "workersLabel": "32",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 1675.4, "secondaryPerSec": 2731.1, "commitsPerJob": null, "stmtsPerJob": 3.547, "walKbPerJob": 0.826, "serverMsPerJob": 1.406, "walSyncsPerJob": 0.2656, "runs": 5, "drainPerSecMin": 1545.9, "drainPerSecMax": 1807.9 },
-        "2048": { "drainPerSec": 3484.8, "secondaryPerSec": 3614.6, "commitsPerJob": null, "stmtsPerJob": 3.149, "walKbPerJob": 0.7742, "serverMsPerJob": 0.371, "walSyncsPerJob": 0.0972, "runs": 5, "drainPerSecMin": 2903.7, "drainPerSecMax": 4183.0 },
-        "20000": { "drainPerSec": 776.2, "secondaryPerSec": 777.6, "commitsPerJob": null, "stmtsPerJob": 3.314, "walKbPerJob": 0.8039, "serverMsPerJob": 0.817, "walSyncsPerJob": 0.2412, "runs": 5, "drainPerSecMin": 574.2, "drainPerSecMax": 839.2 }
+        "64": { "drainPerSec": 2723.4, "secondaryPerSec": 4404.6, "commitsPerJob": null, "stmtsPerJob": 3.531, "walKbPerJob": 0.8251, "serverMsPerJob": 0.781, "walSyncsPerJob": 0.2812, "runs": 5, "drainPerSecMin": 2591.1, "drainPerSecMax": 3152.7 },
+        "2048": { "drainPerSec": 5166.5, "secondaryPerSec": 5344.5, "commitsPerJob": null, "stmtsPerJob": 3.167, "walKbPerJob": 0.7767, "serverMsPerJob": 0.254, "walSyncsPerJob": 0.1357, "runs": 5, "drainPerSecMin": 4420.5, "drainPerSecMax": 6398.0 },
+        "20000": { "drainPerSec": 726.8, "secondaryPerSec": 728.0, "commitsPerJob": null, "stmtsPerJob": 3.36, "walKbPerJob": 0.8091, "serverMsPerJob": 0.547, "walSyncsPerJob": 0.2928, "runs": 5, "drainPerSecMin": 699.5, "drainPerSecMax": 924.8 }
       }
     },
     {
@@ -574,9 +574,9 @@
       "workersLabel": "128",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 1671.0, "secondaryPerSec": 3766.5, "commitsPerJob": null, "stmtsPerJob": 3.5, "walKbPerJob": 0.82, "serverMsPerJob": 1.406, "walSyncsPerJob": 0.1562, "runs": 5, "drainPerSecMin": 1285.1, "drainPerSecMax": 1876.8 },
-        "2048": { "drainPerSec": 4491.2, "secondaryPerSec": 4719.0, "commitsPerJob": null, "stmtsPerJob": 3.096, "walKbPerJob": 0.7685, "serverMsPerJob": 0.312, "walSyncsPerJob": 0.0747, "runs": 5, "drainPerSecMin": 3970.5, "drainPerSecMax": 5089.5 },
-        "20000": { "drainPerSec": 2171.9, "secondaryPerSec": 2189.1, "commitsPerJob": null, "stmtsPerJob": 3.193, "walKbPerJob": 0.7917, "serverMsPerJob": 0.532, "walSyncsPerJob": 0.1326, "runs": 5, "drainPerSecMin": 1713.3, "drainPerSecMax": 2225.1 }
+        "64": { "drainPerSec": 1893.5, "secondaryPerSec": 4350.8, "commitsPerJob": null, "stmtsPerJob": 3.5, "walKbPerJob": 0.821, "serverMsPerJob": 0.938, "walSyncsPerJob": 0.1562, "runs": 5, "drainPerSecMin": 1488.4, "drainPerSecMax": 2770.6 },
+        "2048": { "drainPerSec": 6695.0, "secondaryPerSec": 6919.9, "commitsPerJob": null, "stmtsPerJob": 3.098, "walKbPerJob": 0.7686, "serverMsPerJob": 0.19, "walSyncsPerJob": 0.0928, "runs": 5, "drainPerSecMin": 5375.3, "drainPerSecMax": 7216.3 },
+        "20000": { "drainPerSec": 2197.7, "secondaryPerSec": 2204.7, "commitsPerJob": null, "stmtsPerJob": 3.212, "walKbPerJob": 0.7923, "serverMsPerJob": 0.302, "walSyncsPerJob": 0.1651, "runs": 5, "drainPerSecMin": 1971.4, "drainPerSecMax": 2499.9 }
       }
     },
     {
@@ -588,9 +588,9 @@
       "workersLabel": "unbounded",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 1725.1, "secondaryPerSec": 3114.7, "commitsPerJob": null, "stmtsPerJob": 3.5, "walKbPerJob": 0.8198, "serverMsPerJob": 1.25, "walSyncsPerJob": 0.1875, "runs": 5, "drainPerSecMin": 1097.8, "drainPerSecMax": 2051.3 },
-        "2048": { "drainPerSec": 4788.4, "secondaryPerSec": 8319.5, "commitsPerJob": null, "stmtsPerJob": 3.063, "walKbPerJob": 0.7643, "serverMsPerJob": 0.322, "walSyncsPerJob": 0.041, "runs": 5, "drainPerSecMin": 4758.4, "drainPerSecMax": 5621.7 },
-        "20000": { "drainPerSec": 3777.8, "secondaryPerSec": 3809.4, "commitsPerJob": null, "stmtsPerJob": 3.108, "walKbPerJob": 0.7839, "serverMsPerJob": 0.359, "walSyncsPerJob": 0.0733, "runs": 5, "drainPerSecMin": 3713.1, "drainPerSecMax": 4370.1 }
+        "64": { "drainPerSec": 1887.9, "secondaryPerSec": 4226.0, "commitsPerJob": null, "stmtsPerJob": 3.5, "walKbPerJob": 0.8193, "serverMsPerJob": 0.781, "walSyncsPerJob": 0.1875, "runs": 5, "drainPerSecMin": 1120.8, "drainPerSecMax": 3033.2 },
+        "2048": { "drainPerSec": 6828.9, "secondaryPerSec": 12493.3, "commitsPerJob": null, "stmtsPerJob": 3.063, "walKbPerJob": 0.7643, "serverMsPerJob": 0.21, "walSyncsPerJob": 0.0459, "runs": 5, "drainPerSecMin": 5927.6, "drainPerSecMax": 7922.6 },
+        "20000": { "drainPerSec": 4784.8, "secondaryPerSec": 4824.1, "commitsPerJob": null, "stmtsPerJob": 3.114, "walKbPerJob": 0.7863, "serverMsPerJob": 0.226, "walSyncsPerJob": 0.0906, "runs": 5, "drainPerSecMin": 4477.9, "drainPerSecMax": 6239.1 }
       }
     },
     {
@@ -602,9 +602,9 @@
       "workersLabel": "unbounded",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 1620.3, "secondaryPerSec": 3951.9, "commitsPerJob": null, "stmtsPerJob": 3.188, "walKbPerJob": 0.7863, "serverMsPerJob": 1.094, "walSyncsPerJob": 0.1562, "runs": 5, "drainPerSecMin": 1194.0, "drainPerSecMax": 1739.1 },
-        "2048": { "drainPerSec": 5007.3, "secondaryPerSec": 8051.3, "commitsPerJob": null, "stmtsPerJob": 3.053, "walKbPerJob": 0.7632, "serverMsPerJob": 0.327, "walSyncsPerJob": 0.0381, "runs": 5, "drainPerSecMin": 3537.7, "drainPerSecMax": 5813.2 },
-        "20000": { "drainPerSec": 3380.1, "secondaryPerSec": 3735.5, "commitsPerJob": null, "stmtsPerJob": 3.11, "walKbPerJob": 0.785, "serverMsPerJob": 0.353, "walSyncsPerJob": 0.0747, "runs": 5, "drainPerSecMin": 2445.1, "drainPerSecMax": 3897.4 }
+        "64": { "drainPerSec": 3720.9, "secondaryPerSec": 7027.1, "commitsPerJob": null, "stmtsPerJob": 3.188, "walKbPerJob": 0.7863, "serverMsPerJob": 0.625, "walSyncsPerJob": 0.1562, "runs": 5, "drainPerSecMin": 1491.8, "drainPerSecMax": 3878.8 },
+        "2048": { "drainPerSec": 6460.6, "secondaryPerSec": 10741.8, "commitsPerJob": null, "stmtsPerJob": 3.053, "walKbPerJob": 0.7633, "serverMsPerJob": 0.225, "walSyncsPerJob": 0.0562, "runs": 5, "drainPerSecMin": 5659.0, "drainPerSecMax": 7290.9 },
+        "20000": { "drainPerSec": 4811.2, "secondaryPerSec": 4847.1, "commitsPerJob": null, "stmtsPerJob": 3.114, "walKbPerJob": 0.7865, "serverMsPerJob": 0.235, "walSyncsPerJob": 0.096, "runs": 5, "drainPerSecMin": 2682.8, "drainPerSecMax": 5083.6 }
       }
     },
     {
@@ -616,9 +616,9 @@
       "workersLabel": "128",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 1542.2, "secondaryPerSec": 3112.7, "commitsPerJob": null, "stmtsPerJob": 3.516, "walKbPerJob": 0.8419, "serverMsPerJob": 1.562, "walSyncsPerJob": 0.1719, "runs": 5, "drainPerSecMin": 1144.9, "drainPerSecMax": 2206.9 },
-        "2048": { "drainPerSec": 4577.6, "secondaryPerSec": 4807.1, "commitsPerJob": null, "stmtsPerJob": 3.086, "walKbPerJob": 0.7816, "serverMsPerJob": 0.317, "walSyncsPerJob": 0.0708, "runs": 5, "drainPerSecMin": 3164.9, "drainPerSecMax": 4697.2 },
-        "20000": { "drainPerSec": 2262.7, "secondaryPerSec": 2279.7, "commitsPerJob": null, "stmtsPerJob": 3.179, "walKbPerJob": 0.8067, "serverMsPerJob": 0.469, "walSyncsPerJob": 0.1209, "runs": 5, "drainPerSecMin": 1782.5, "drainPerSecMax": 2392.9 }
+        "64": { "drainPerSec": 2870.0, "secondaryPerSec": 5018.2, "commitsPerJob": null, "stmtsPerJob": 3.516, "walKbPerJob": 0.842, "serverMsPerJob": 0.781, "walSyncsPerJob": 0.25, "runs": 5, "drainPerSecMin": 1233.1, "drainPerSecMax": 3106.8 },
+        "2048": { "drainPerSec": 6797.2, "secondaryPerSec": 7137.7, "commitsPerJob": null, "stmtsPerJob": 3.088, "walKbPerJob": 0.7823, "serverMsPerJob": 0.19, "walSyncsPerJob": 0.082, "runs": 5, "drainPerSecMin": 5668.4, "drainPerSecMax": 7855.8 },
+        "20000": { "drainPerSec": 2297.2, "secondaryPerSec": 2308.5, "commitsPerJob": null, "stmtsPerJob": 3.197, "walKbPerJob": 0.8076, "serverMsPerJob": 0.306, "walSyncsPerJob": 0.1595, "runs": 5, "drainPerSecMin": 2190.9, "drainPerSecMax": 2630.0 }
       }
     },
     {
@@ -630,9 +630,9 @@
       "workersLabel": "unbounded",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 1491.8, "secondaryPerSec": 2530.4, "commitsPerJob": null, "stmtsPerJob": 3.5, "walKbPerJob": 0.8197, "serverMsPerJob": 1.406, "walSyncsPerJob": 0.2344, "runs": 5, "drainPerSecMin": 1189.6, "drainPerSecMax": 2206.9 },
-        "2048": { "drainPerSec": 2786.0, "secondaryPerSec": 3613.7, "commitsPerJob": null, "stmtsPerJob": 3.062, "walKbPerJob": 0.7646, "serverMsPerJob": 0.42, "walSyncsPerJob": 0.0864, "runs": 5, "drainPerSecMin": 2608.6, "drainPerSecMax": 3154.2 },
-        "20000": { "drainPerSec": 3199.7, "secondaryPerSec": 5727.2, "commitsPerJob": null, "stmtsPerJob": 3.051, "walKbPerJob": 0.7628, "serverMsPerJob": 0.468, "walSyncsPerJob": 0.0544, "runs": 5, "drainPerSecMin": 2932.4, "drainPerSecMax": 3704.2 }
+        "64": { "drainPerSec": 2539.7, "secondaryPerSec": 4193.6, "commitsPerJob": null, "stmtsPerJob": 3.5, "walKbPerJob": 0.8201, "serverMsPerJob": 0.781, "walSyncsPerJob": 0.2656, "runs": 5, "drainPerSecMin": 2000.0, "drainPerSecMax": 3184.1 },
+        "2048": { "drainPerSec": 4152.5, "secondaryPerSec": 5127.6, "commitsPerJob": null, "stmtsPerJob": 3.062, "walKbPerJob": 0.7646, "serverMsPerJob": 0.254, "walSyncsPerJob": 0.0801, "runs": 5, "drainPerSecMin": 1976.5, "drainPerSecMax": 5709.5 },
+        "20000": { "drainPerSec": 5160.0, "secondaryPerSec": 8955.4, "commitsPerJob": null, "stmtsPerJob": 3.05, "walKbPerJob": 0.7628, "serverMsPerJob": 0.285, "walSyncsPerJob": 0.053, "runs": 5, "drainPerSecMin": 4056.0, "drainPerSecMax": 5463.1 }
       }
     },
     {
@@ -644,9 +644,9 @@
       "workersLabel": "unbounded",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 1376.3, "secondaryPerSec": 2582.2, "commitsPerJob": null, "stmtsPerJob": 3.188, "walKbPerJob": 0.7873, "serverMsPerJob": 1.25, "walSyncsPerJob": 0.25, "runs": 5, "drainPerSecMin": 1042.3, "drainPerSecMax": 2126.2 },
-        "2048": { "drainPerSec": 2801.6, "secondaryPerSec": 3627.0, "commitsPerJob": null, "stmtsPerJob": 3.053, "walKbPerJob": 0.7637, "serverMsPerJob": 0.435, "walSyncsPerJob": 0.0815, "runs": 5, "drainPerSecMin": 2467.2, "drainPerSecMax": 3193.5 },
-        "20000": { "drainPerSec": 3334.6, "secondaryPerSec": 5933.7, "commitsPerJob": null, "stmtsPerJob": 3.049, "walKbPerJob": 0.7628, "serverMsPerJob": 0.465, "walSyncsPerJob": 0.0584, "runs": 5, "drainPerSecMin": 2994.5, "drainPerSecMax": 3958.0 }
+        "64": { "drainPerSec": 1671.0, "secondaryPerSec": 3592.5, "commitsPerJob": null, "stmtsPerJob": 3.188, "walKbPerJob": 0.7877, "serverMsPerJob": 0.938, "walSyncsPerJob": 0.2812, "runs": 5, "drainPerSecMin": 1295.5, "drainPerSecMax": 2844.4 },
+        "2048": { "drainPerSec": 4236.7, "secondaryPerSec": 5309.1, "commitsPerJob": null, "stmtsPerJob": 3.052, "walKbPerJob": 0.7635, "serverMsPerJob": 0.273, "walSyncsPerJob": 0.0762, "runs": 5, "drainPerSecMin": 3359.6, "drainPerSecMax": 6238.2 },
+        "20000": { "drainPerSec": 5442.3, "secondaryPerSec": 9491.2, "commitsPerJob": null, "stmtsPerJob": 3.05, "walKbPerJob": 0.7627, "serverMsPerJob": 0.278, "walSyncsPerJob": 0.0556, "runs": 5, "drainPerSecMin": 4993.4, "drainPerSecMax": 5531.1 }
       }
     },
     {
@@ -658,9 +658,9 @@
       "workersLabel": "unbounded",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 70.4, "secondaryPerSec": 76.2, "commitsPerJob": 10.125, "stmtsPerJob": 4.219, "walKbPerJob": 1.7134, "serverMsPerJob": 0.472, "walSyncsPerJob": 2.25, "runs": 5, "drainPerSecMin": 60.1, "drainPerSecMax": 565.4 },
-        "2048": { "drainPerSec": 1410.7, "secondaryPerSec": 3118.8, "commitsPerJob": 1.2197, "stmtsPerJob": 4.009, "walKbPerJob": 1.6192, "serverMsPerJob": 9.15, "walSyncsPerJob": 0.1528, "runs": 5, "drainPerSecMin": 1258.3, "drainPerSecMax": 1442.2 },
-        "20000": { "drainPerSec": 2544.9, "secondaryPerSec": 11709.1, "commitsPerJob": 1.036, "stmtsPerJob": 4.002, "walKbPerJob": 1.6335, "serverMsPerJob": 17.205, "walSyncsPerJob": 0.0934, "runs": 5, "drainPerSecMin": 2420.9, "drainPerSecMax": 2970.3 }
+        "64": { "drainPerSec": 261.5, "secondaryPerSec": 332.5, "commitsPerJob": 11.8594, "stmtsPerJob": 4.172, "walKbPerJob": 1.8979, "serverMsPerJob": 0.347, "walSyncsPerJob": 2.9844, "runs": 5, "drainPerSecMin": 183.7, "drainPerSecMax": 668.8 },
+        "2048": { "drainPerSec": 1336.0, "secondaryPerSec": 2017.1, "commitsPerJob": 1.3579, "stmtsPerJob": 4.007, "walKbPerJob": 1.6255, "serverMsPerJob": 7.153, "walSyncsPerJob": 0.1772, "runs": 5, "drainPerSecMin": 1307.0, "drainPerSecMax": 3687.4 },
+        "20000": { "drainPerSec": 4111.7, "secondaryPerSec": 17353.3, "commitsPerJob": 1.0269, "stmtsPerJob": 4.001, "walKbPerJob": 1.6215, "serverMsPerJob": 12.319, "walSyncsPerJob": 0.1261, "runs": 5, "drainPerSecMin": 3750.0, "drainPerSecMax": 4247.9 }
       }
     },
     {
@@ -672,9 +672,9 @@
       "workersLabel": "4",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 253.8, "secondaryPerSec": 263.4, "commitsPerJob": 7.5, "stmtsPerJob": 5.531, "walKbPerJob": 1.7202, "serverMsPerJob": 0.313, "walSyncsPerJob": 2.6875, "runs": 5, "drainPerSecMin": 247.7, "drainPerSecMax": 256.6 },
-        "2048": { "drainPerSec": 255.7, "secondaryPerSec": 256.0, "commitsPerJob": 1.6577, "stmtsPerJob": 5.537, "walKbPerJob": 1.5312, "serverMsPerJob": 0.352, "walSyncsPerJob": 0.9512, "runs": 5, "drainPerSecMin": 250.4, "drainPerSecMax": 261.5 },
-        "20000": { "drainPerSec": 253.4, "secondaryPerSec": 253.4, "commitsPerJob": 1.5319, "stmtsPerJob": 5.533, "walKbPerJob": 1.5506, "serverMsPerJob": 0.376, "walSyncsPerJob": 0.9217, "runs": 5, "drainPerSecMin": 250.0, "drainPerSecMax": 258.1 }
+        "64": { "drainPerSec": 296.4, "secondaryPerSec": 308.6, "commitsPerJob": 7.4531, "stmtsPerJob": 5.594, "walKbPerJob": 1.6024, "serverMsPerJob": 0.175, "walSyncsPerJob": 5.2344, "runs": 5, "drainPerSecMin": 276.2, "drainPerSecMax": 300.3 },
+        "2048": { "drainPerSec": 303.4, "secondaryPerSec": 303.6, "commitsPerJob": 1.7817, "stmtsPerJob": 5.532, "walKbPerJob": 1.5295, "serverMsPerJob": 0.219, "walSyncsPerJob": 1.1318, "runs": 5, "drainPerSecMin": 291.3, "drainPerSecMax": 311.2 },
+        "20000": { "drainPerSec": 304.3, "secondaryPerSec": 304.3, "commitsPerJob": 1.5384, "stmtsPerJob": 5.527, "walKbPerJob": 1.5528, "serverMsPerJob": 0.243, "walSyncsPerJob": 1.0165, "runs": 5, "drainPerSecMin": 295.3, "drainPerSecMax": 306.8 }
       }
     },
     {
@@ -686,9 +686,9 @@
       "workersLabel": "32",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 739.0, "secondaryPerSec": 832.5, "commitsPerJob": 12.7969, "stmtsPerJob": 4.359, "walKbPerJob": 2.2059, "serverMsPerJob": 0.385, "walSyncsPerJob": 5.0469, "runs": 5, "drainPerSecMin": 631.8, "drainPerSecMax": 1063.1 },
-        "2048": { "drainPerSec": 1574.3, "secondaryPerSec": 1587.4, "commitsPerJob": 1.4312, "stmtsPerJob": 4.211, "walKbPerJob": 1.4975, "serverMsPerJob": 0.831, "walSyncsPerJob": 0.4214, "runs": 5, "drainPerSecMin": 1507.7, "drainPerSecMax": 1681.3 },
-        "20000": { "drainPerSec": 1692.0, "secondaryPerSec": 1695.5, "commitsPerJob": 1.1095, "stmtsPerJob": 4.215, "walKbPerJob": 1.5101, "serverMsPerJob": 0.913, "walSyncsPerJob": 0.2947, "runs": 5, "drainPerSecMin": 1574.1, "drainPerSecMax": 1744.1 }
+        "64": { "drainPerSec": 1235.5, "secondaryPerSec": 1593.9, "commitsPerJob": 12.6562, "stmtsPerJob": 4.297, "walKbPerJob": 1.8301, "serverMsPerJob": 0.586, "walSyncsPerJob": 4.9062, "runs": 5, "drainPerSecMin": 958.1, "drainPerSecMax": 1568.6 },
+        "2048": { "drainPerSec": 2040.7, "secondaryPerSec": 2062.3, "commitsPerJob": 1.4106, "stmtsPerJob": 4.201, "walKbPerJob": 1.496, "serverMsPerJob": 0.587, "walSyncsPerJob": 0.4268, "runs": 5, "drainPerSecMin": 1984.5, "drainPerSecMax": 2109.4 },
+        "20000": { "drainPerSec": 2214.1, "secondaryPerSec": 2215.3, "commitsPerJob": 1.0858, "stmtsPerJob": 4.196, "walKbPerJob": 1.5095, "serverMsPerJob": 0.659, "walSyncsPerJob": 0.3009, "runs": 5, "drainPerSecMin": 2166.6, "drainPerSecMax": 2240.7 }
       }
     },
     {
@@ -700,9 +700,9 @@
       "workersLabel": "128",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 604.3, "secondaryPerSec": 1683.5, "commitsPerJob": 15.9688, "stmtsPerJob": 4.734, "walKbPerJob": 1.8414, "serverMsPerJob": 0.767, "walSyncsPerJob": 5.6406, "runs": 5, "drainPerSecMin": 519.9, "drainPerSecMax": 737.3 },
-        "2048": { "drainPerSec": 1531.0, "secondaryPerSec": 1542.9, "commitsPerJob": 1.5796, "stmtsPerJob": 4.246, "walKbPerJob": 1.6709, "serverMsPerJob": 2.832, "walSyncsPerJob": 0.3579, "runs": 5, "drainPerSecMin": 1320.4, "drainPerSecMax": 1555.6 },
-        "20000": { "drainPerSec": 1708.4, "secondaryPerSec": 1711.0, "commitsPerJob": 1.1317, "stmtsPerJob": 4.233, "walKbPerJob": 1.6763, "serverMsPerJob": 3.997, "walSyncsPerJob": 0.2195, "runs": 5, "drainPerSecMin": 1643.2, "drainPerSecMax": 1780.6 }
+        "64": { "drainPerSec": 951.0, "secondaryPerSec": 2932.0, "commitsPerJob": 16.4375, "stmtsPerJob": 4.797, "walKbPerJob": 2.4094, "serverMsPerJob": 0.632, "walSyncsPerJob": 5.3906, "runs": 5, "drainPerSecMin": 764.6, "drainPerSecMax": 1077.4 },
+        "2048": { "drainPerSec": 2404.9, "secondaryPerSec": 2426.6, "commitsPerJob": 1.4351, "stmtsPerJob": 4.234, "walKbPerJob": 1.6619, "serverMsPerJob": 2.757, "walSyncsPerJob": 0.3589, "runs": 5, "drainPerSecMin": 2141.8, "drainPerSecMax": 2782.6 },
+        "20000": { "drainPerSec": 2755.4, "secondaryPerSec": 2767.7, "commitsPerJob": 1.1242, "stmtsPerJob": 4.22, "walKbPerJob": 1.6855, "serverMsPerJob": 2.963, "walSyncsPerJob": 0.2351, "runs": 5, "drainPerSecMin": 2433.4, "drainPerSecMax": 3380.1 }
       }
     },
     {
@@ -714,9 +714,9 @@
       "workersLabel": "128",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 547.5, "secondaryPerSec": 1360.5, "commitsPerJob": 15.3125, "stmtsPerJob": 4.953, "walKbPerJob": 2.4184, "serverMsPerJob": 0.516, "walSyncsPerJob": 5.4219, "runs": 5, "drainPerSecMin": 521.2, "drainPerSecMax": 591.0 },
-        "2048": { "drainPerSec": 1443.5, "secondaryPerSec": 1467.5, "commitsPerJob": 1.5654, "stmtsPerJob": 4.379, "walKbPerJob": 1.677, "serverMsPerJob": 6.555, "walSyncsPerJob": 0.3657, "runs": 5, "drainPerSecMin": 1361.4, "drainPerSecMax": 1563.7 },
-        "20000": { "drainPerSec": 1640.9, "secondaryPerSec": 1643.6, "commitsPerJob": 1.1038, "stmtsPerJob": 4.374, "walKbPerJob": 1.6856, "serverMsPerJob": 5.02, "walSyncsPerJob": 0.182, "runs": 5, "drainPerSecMin": 1400.3, "drainPerSecMax": 1799.2 }
+        "64": { "drainPerSec": 832.2, "secondaryPerSec": 2322.4, "commitsPerJob": 12.625, "stmtsPerJob": 5.0, "walKbPerJob": 2.168, "serverMsPerJob": 0.492, "walSyncsPerJob": 5.0312, "runs": 5, "drainPerSecMin": 773.9, "drainPerSecMax": 935.7 },
+        "2048": { "drainPerSec": 2489.1, "secondaryPerSec": 2515.9, "commitsPerJob": 1.4385, "stmtsPerJob": 4.366, "walKbPerJob": 1.6675, "serverMsPerJob": 3.658, "walSyncsPerJob": 0.3071, "runs": 5, "drainPerSecMin": 1838.3, "drainPerSecMax": 3034.5 },
+        "20000": { "drainPerSec": 2849.2, "secondaryPerSec": 2855.2, "commitsPerJob": 1.1147, "stmtsPerJob": 4.37, "walKbPerJob": 1.6879, "serverMsPerJob": 3.617, "walSyncsPerJob": 0.2109, "runs": 5, "drainPerSecMin": 2276.7, "drainPerSecMax": 3459.8 }
       }
     },
     {
@@ -728,9 +728,9 @@
       "workersLabel": "20 workers (default)",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 324.4, "secondaryPerSec": 2032.6, "commitsPerJob": 0.4375, "stmtsPerJob": 1.172, "walKbPerJob": 2.2228, "serverMsPerJob": 0.171, "walSyncsPerJob": 0.875, "runs": 5, "drainPerSecMin": 277.1, "drainPerSecMax": 342.6 },
-        "2048": { "drainPerSec": 4090.3, "secondaryPerSec": 5042.3, "commitsPerJob": 0.0801, "stmtsPerJob": 0.15, "walKbPerJob": 2.0203, "serverMsPerJob": 0.068, "walSyncsPerJob": 0.0947, "runs": 5, "drainPerSecMin": 3286.8, "drainPerSecMax": 4144.9 },
-        "20000": { "drainPerSec": 5506.0, "secondaryPerSec": 5749.1, "commitsPerJob": 0.0709, "stmtsPerJob": 0.125, "walKbPerJob": 1.954, "serverMsPerJob": 0.068, "walSyncsPerJob": 0.0724, "runs": 5, "drainPerSecMin": 5346.9, "drainPerSecMax": 5968.0 }
+        "64": { "drainPerSec": 399.0, "secondaryPerSec": 3816.3, "commitsPerJob": 0.4375, "stmtsPerJob": 1.109, "walKbPerJob": 2.1574, "serverMsPerJob": 0.123, "walSyncsPerJob": 0.7812, "runs": 5, "drainPerSecMin": 371.7, "drainPerSecMax": 416.9 },
+        "2048": { "drainPerSec": 5687.3, "secondaryPerSec": 7957.9, "commitsPerJob": 0.0796, "stmtsPerJob": 0.15, "walKbPerJob": 2.0173, "serverMsPerJob": 0.048, "walSyncsPerJob": 0.0938, "runs": 5, "drainPerSecMin": 5475.9, "drainPerSecMax": 5693.6 },
+        "20000": { "drainPerSec": 9114.5, "secondaryPerSec": 9486.7, "commitsPerJob": 0.0697, "stmtsPerJob": 0.123, "walKbPerJob": 1.9553, "serverMsPerJob": 0.045, "walSyncsPerJob": 0.0718, "runs": 5, "drainPerSecMin": 8851.9, "drainPerSecMax": 10215.5 }
       }
     },
     {
@@ -742,9 +742,9 @@
       "workersLabel": "10 workers + prefetch",
       "featuredInChart": true,
       "depths": {
-        "64": { "drainPerSec": 320.3, "secondaryPerSec": 2667.0, "commitsPerJob": 0.4375, "stmtsPerJob": 1.109, "walKbPerJob": 2.176, "serverMsPerJob": 0.172, "walSyncsPerJob": 0.8906, "runs": 5, "drainPerSecMin": 301.0, "drainPerSecMax": 338.4 },
-        "2048": { "drainPerSec": 3927.9, "secondaryPerSec": 4969.4, "commitsPerJob": 0.0806, "stmtsPerJob": 0.152, "walKbPerJob": 2.007, "serverMsPerJob": 0.075, "walSyncsPerJob": 0.0972, "runs": 5, "drainPerSecMin": 3250.8, "drainPerSecMax": 4038.7 },
-        "20000": { "drainPerSec": 5491.9, "secondaryPerSec": 5767.8, "commitsPerJob": 0.0709, "stmtsPerJob": 0.125, "walKbPerJob": 1.9649, "serverMsPerJob": 0.068, "walSyncsPerJob": 0.0722, "runs": 5, "drainPerSecMin": 5090.0, "drainPerSecMax": 5947.4 }
+        "64": { "drainPerSec": 410.5, "secondaryPerSec": 4464.0, "commitsPerJob": 0.4375, "stmtsPerJob": 1.109, "walKbPerJob": 2.1932, "serverMsPerJob": 0.119, "walSyncsPerJob": 0.8594, "runs": 5, "drainPerSecMin": 379.6, "drainPerSecMax": 426.1 },
+        "2048": { "drainPerSec": 5290.6, "secondaryPerSec": 7836.2, "commitsPerJob": 0.0796, "stmtsPerJob": 0.152, "walKbPerJob": 2.0077, "serverMsPerJob": 0.049, "walSyncsPerJob": 0.0933, "runs": 5, "drainPerSecMin": 3786.3, "drainPerSecMax": 5535.1 },
+        "20000": { "drainPerSec": 9290.2, "secondaryPerSec": 9732.5, "commitsPerJob": 0.0703, "stmtsPerJob": 0.124, "walKbPerJob": 1.9648, "serverMsPerJob": 0.043, "walSyncsPerJob": 0.0718, "runs": 5, "drainPerSecMin": 8592.5, "drainPerSecMax": 10227.0 }
       }
     },
     {
@@ -756,9 +756,9 @@
       "workersLabel": "4 workers + prefetch",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 326.4, "secondaryPerSec": 1477.3, "commitsPerJob": 0.5156, "stmtsPerJob": 1.078, "walKbPerJob": 2.1149, "serverMsPerJob": 0.177, "walSyncsPerJob": 1.1406, "runs": 5, "drainPerSecMin": 312.2, "drainPerSecMax": 347.6 },
-        "2048": { "drainPerSec": 2497.6, "secondaryPerSec": 2810.9, "commitsPerJob": 0.1616, "stmtsPerJob": 0.306, "walKbPerJob": 1.9937, "serverMsPerJob": 0.087, "walSyncsPerJob": 0.1826, "runs": 5, "drainPerSecMin": 2212.6, "drainPerSecMax": 2535.9 },
-        "20000": { "drainPerSec": 3100.1, "secondaryPerSec": 3145.1, "commitsPerJob": 0.1525, "stmtsPerJob": 0.284, "walKbPerJob": 1.9521, "serverMsPerJob": 0.083, "walSyncsPerJob": 0.1528, "runs": 5, "drainPerSecMin": 3044.0, "drainPerSecMax": 3323.9 }
+        "64": { "drainPerSec": 391.0, "secondaryPerSec": 2547.1, "commitsPerJob": 0.5156, "stmtsPerJob": 1.109, "walKbPerJob": 2.0867, "serverMsPerJob": 0.126, "walSyncsPerJob": 1.3125, "runs": 5, "drainPerSecMin": 351.6, "drainPerSecMax": 427.2 },
+        "2048": { "drainPerSec": 3464.7, "secondaryPerSec": 4293.2, "commitsPerJob": 0.1606, "stmtsPerJob": 0.304, "walKbPerJob": 1.9852, "serverMsPerJob": 0.058, "walSyncsPerJob": 0.1816, "runs": 5, "drainPerSecMin": 2865.5, "drainPerSecMax": 3682.1 },
+        "20000": { "drainPerSec": 5440.8, "secondaryPerSec": 5613.5, "commitsPerJob": 0.1509, "stmtsPerJob": 0.282, "walKbPerJob": 1.9448, "serverMsPerJob": 0.053, "walSyncsPerJob": 0.153, "runs": 5, "drainPerSecMin": 4950.9, "drainPerSecMax": 5710.7 }
       }
     },
     {
@@ -770,9 +770,9 @@
       "workersLabel": "20 workers (default)",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 331.1, "secondaryPerSec": 1661.0, "commitsPerJob": 0.5, "stmtsPerJob": 1.266, "walKbPerJob": 2.1517, "serverMsPerJob": 0.192, "walSyncsPerJob": 1.2031, "runs": 5, "drainPerSecMin": 300.2, "drainPerSecMax": 364.7 },
-        "2048": { "drainPerSec": 2513.8, "secondaryPerSec": 3208.8, "commitsPerJob": 0.1357, "stmtsPerJob": 0.259, "walKbPerJob": 1.9861, "serverMsPerJob": 0.086, "walSyncsPerJob": 0.1567, "runs": 5, "drainPerSecMin": 2448.6, "drainPerSecMax": 2910.7 },
-        "20000": { "drainPerSec": 3729.8, "secondaryPerSec": 3872.2, "commitsPerJob": 0.1262, "stmtsPerJob": 0.233, "walKbPerJob": 1.944, "serverMsPerJob": 0.079, "walSyncsPerJob": 0.1268, "runs": 5, "drainPerSecMin": 3548.0, "drainPerSecMax": 3891.9 }
+        "64": { "drainPerSec": 420.8, "secondaryPerSec": 2682.4, "commitsPerJob": 0.4844, "stmtsPerJob": 1.203, "walKbPerJob": 2.129, "serverMsPerJob": 0.139, "walSyncsPerJob": 1.125, "runs": 5, "drainPerSecMin": 350.5, "drainPerSecMax": 438.1 },
+        "2048": { "drainPerSec": 3588.6, "secondaryPerSec": 4609.3, "commitsPerJob": 0.1343, "stmtsPerJob": 0.256, "walKbPerJob": 2.0042, "serverMsPerJob": 0.065, "walSyncsPerJob": 0.1562, "runs": 5, "drainPerSecMin": 3409.4, "drainPerSecMax": 4411.9 },
+        "20000": { "drainPerSec": 5887.2, "secondaryPerSec": 6105.8, "commitsPerJob": 0.1244, "stmtsPerJob": 0.23, "walKbPerJob": 1.9432, "serverMsPerJob": 0.053, "walSyncsPerJob": 0.1259, "runs": 5, "drainPerSecMin": 5234.9, "drainPerSecMax": 6387.3 }
       }
     },
     {
@@ -784,9 +784,9 @@
       "workersLabel": "10",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 334.6, "secondaryPerSec": 1624.9, "commitsPerJob": 0.5, "stmtsPerJob": 1.297, "walKbPerJob": 2.1434, "serverMsPerJob": 0.19, "walSyncsPerJob": 1.1406, "runs": 5, "drainPerSecMin": 274.3, "drainPerSecMax": 352.2 },
-        "2048": { "drainPerSec": 2506.1, "secondaryPerSec": 3176.2, "commitsPerJob": 0.1357, "stmtsPerJob": 0.258, "walKbPerJob": 1.9915, "serverMsPerJob": 0.083, "walSyncsPerJob": 0.1548, "runs": 5, "drainPerSecMin": 2466.3, "drainPerSecMax": 2880.0 },
-        "20000": { "drainPerSec": 3740.4, "secondaryPerSec": 3838.6, "commitsPerJob": 0.1268, "stmtsPerJob": 0.233, "walKbPerJob": 1.9519, "serverMsPerJob": 0.08, "walSyncsPerJob": 0.1269, "runs": 5, "drainPerSecMin": 3341.8, "drainPerSecMax": 3907.2 }
+        "64": { "drainPerSec": 413.7, "secondaryPerSec": 2596.0, "commitsPerJob": 0.4844, "stmtsPerJob": 1.203, "walKbPerJob": 2.0993, "serverMsPerJob": 0.114, "walSyncsPerJob": 1.0938, "runs": 5, "drainPerSecMin": 379.8, "drainPerSecMax": 425.5 },
+        "2048": { "drainPerSec": 4283.6, "secondaryPerSec": 5361.8, "commitsPerJob": 0.1338, "stmtsPerJob": 0.256, "walKbPerJob": 1.9896, "serverMsPerJob": 0.054, "walSyncsPerJob": 0.1538, "runs": 5, "drainPerSecMin": 3424.2, "drainPerSecMax": 4430.0 },
+        "20000": { "drainPerSec": 6051.6, "secondaryPerSec": 6245.0, "commitsPerJob": 0.1235, "stmtsPerJob": 0.228, "walKbPerJob": 1.9426, "serverMsPerJob": 0.053, "walSyncsPerJob": 0.1255, "runs": 5, "drainPerSecMin": 4905.7, "drainPerSecMax": 6134.2 }
       }
     },
     {
@@ -798,9 +798,9 @@
       "workersLabel": "4",
       "featuredInChart": false,
       "depths": {
-        "64": { "drainPerSec": 345.8, "secondaryPerSec": 1059.6, "commitsPerJob": 0.6562, "stmtsPerJob": 1.359, "walKbPerJob": 2.0811, "serverMsPerJob": 0.223, "walSyncsPerJob": 1.75, "runs": 5, "drainPerSecMin": 330.2, "drainPerSecMax": 351.8 },
-        "2048": { "drainPerSec": 1413.5, "secondaryPerSec": 1569.2, "commitsPerJob": 0.3047, "stmtsPerJob": 0.587, "walKbPerJob": 1.9943, "serverMsPerJob": 0.119, "walSyncsPerJob": 0.3354, "runs": 5, "drainPerSecMin": 1314.7, "drainPerSecMax": 1430.1 },
-        "20000": { "drainPerSec": 1797.5, "secondaryPerSec": 1815.5, "commitsPerJob": 0.3013, "stmtsPerJob": 0.582, "walKbPerJob": 1.9548, "serverMsPerJob": 0.112, "walSyncsPerJob": 0.3007, "runs": 5, "drainPerSecMin": 1666.2, "drainPerSecMax": 1862.8 }
+        "64": { "drainPerSec": 394.8, "secondaryPerSec": 1358.2, "commitsPerJob": 0.6719, "stmtsPerJob": 1.391, "walKbPerJob": 2.0765, "serverMsPerJob": 0.163, "walSyncsPerJob": 1.75, "runs": 5, "drainPerSecMin": 346.9, "drainPerSecMax": 405.3 },
+        "2048": { "drainPerSec": 2102.7, "secondaryPerSec": 2486.3, "commitsPerJob": 0.3145, "stmtsPerJob": 0.608, "walKbPerJob": 1.9844, "serverMsPerJob": 0.081, "walSyncsPerJob": 0.3472, "runs": 5, "drainPerSecMin": 1849.0, "drainPerSecMax": 2341.9 },
+        "20000": { "drainPerSec": 3098.8, "secondaryPerSec": 3166.7, "commitsPerJob": 0.2998, "stmtsPerJob": 0.579, "walKbPerJob": 1.9426, "serverMsPerJob": 0.075, "walSyncsPerJob": 0.3013, "runs": 5, "drainPerSecMin": 2492.9, "drainPerSecMax": 3188.8 }
       }
     }
   ],

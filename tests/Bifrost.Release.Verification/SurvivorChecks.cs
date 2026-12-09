@@ -75,7 +75,7 @@ internal static class SurvivorChecks
     {
         Release.Program.Handoff(new OfflineIO(certified), profile, Path.Combine(scratch, "offline"));
         var manifest = Release.ReleaseContract.ManifestFile;
-        Reject(() => Release.Program.Handoff(new OfflineIO(Drift(certified, scratch, "slug", manifest, Release.ReleaseContract.Pipeline, "bifrost-release")), profile, Path.Combine(scratch, "offline-slug")));
+        Reject(() => Release.Program.Handoff(new OfflineIO(Drift(certified, scratch, "slug", manifest, Release.ReleaseContract.Pipeline, "retired-release")), profile, Path.Combine(scratch, "offline-slug")));
         Reject(() => Release.Program.Handoff(new OfflineIO(Drift(certified, scratch, "schema", manifest, Release.ReleaseContract.ManifestSchema, "lvlup-bifrost-release-manifest/v9")), profile, Path.Combine(scratch, "offline-schema")));
         var renamed = Copy(certified, Path.Combine(scratch, "renamed"));
         File.Move(Path.Combine(renamed, Release.ReleaseContract.PackagesFile), Path.Combine(renamed, "renamed-packages.json"));

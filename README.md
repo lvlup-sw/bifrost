@@ -15,7 +15,7 @@
 <a href="https://bifrost.lvlup.software/">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-snapshot-dark.svg">
-    <img src="docs/images/benchmark-snapshot.svg" alt="Durable completions per second when each engine drains 20,000 jobs, median of five interleaved rounds on one host: Bifrost Relaxed 7,763, Warp prefetch 5,506, Bifrost KeyedRelaxed with 8 capped keys 4,732, Restate 3,778, DBOS 2,545, TickerQ 1,820, Hangfire 223. Bifrost Relaxed is 2.1 times Restate and 35 times Hangfire, at 0.032 WAL syncs per job against Restate's 0.073." width="960">
+    <img src="docs/images/benchmark-snapshot.svg" alt="Durable completions per second when each engine drains 20,000 jobs, median of five interleaved rounds on one host: Bifrost Relaxed 12,576, Warp prefetch 9,114, Bifrost KeyedRelaxed with 8 capped keys 7,362, Restate 4,785, DBOS 4,112, TickerQ 2,972, Hangfire 276. Bifrost Relaxed is 2.6 times Restate and 46 times Hangfire, at 0.032 WAL syncs per job against Restate's 0.091." width="960">
   </picture>
 </a>
 
@@ -107,19 +107,19 @@ Switch the pool to keyed priority to put interactive turns ahead of background s
 
 ## Benchmarks
 
-This table backs the chart at the top. Every cell drained 20,000 durable jobs; each number is the median of five interleaved rounds in one session (2026-12-08, 4-vCPU Xeon, store and workers on separate pinned CPUs, `fsync=on`).
+This table backs the chart at the top. Every cell drained 20,000 durable jobs; each number is the median of five interleaved rounds in one session (2026-12-09, 4-vCPU Xeon, store and workers on separate pinned CPUs, `fsync=on`).
 
-| Engine & arm | 20k drain (jobs/s) | WAL syncs / job |
-| --- | ---: | ---: |
-| **Bifrost Relaxed** (PostgreSQL 16) | **7,763** | **0.032** |
-| Warp `prefetch`, 20 workers (PostgreSQL 16) | 5,506 | 0.072 |
-| **Bifrost KeyedRelaxed**, 8 keys capped (PostgreSQL 16) | **4,732** | **0.033** |
-| Restate 1.8.1 `default` (replicated loglet + RocksDB) | 3,778 | 0.073 |
-| DBOS 1.10.0 `default` (PostgreSQL 16, Go SDK) | 2,545 | 0.093 |
-| TickerQ 10.3.0 `live`, `AddBatchAsync` (PostgreSQL 16) | 1,820 | 0.230 |
-| Hangfire 1.8.25 `w32`, 32 workers (PostgreSQL 16) | 223 | 1.89 |
+| Engine & arm | 20k drain (jobs/s) | WAL syncs / job | CPU ms / job (store + worker) |
+| --- | ---: | ---: | ---: |
+| **Bifrost Relaxed** (PostgreSQL 16) | **12,576** | **0.032** | **0.152** |
+| Warp `prefetch`, 20 workers (PostgreSQL 16) | 9,114 | 0.072 | 0.163 (store only) |
+| **Bifrost KeyedRelaxed**, 8 keys capped (PostgreSQL 16) | **7,362** | **0.033** | **0.260** |
+| Restate 1.8.1 `default` (replicated loglet + RocksDB) | 4,785 | 0.091 | 0.316 |
+| DBOS 1.10.0 `default` (PostgreSQL 16, Go SDK) | 4,112 | 0.128 | 0.557 |
+| TickerQ 10.3.0 `live`, `AddBatchAsync` (PostgreSQL 16) | 2,972 | 0.220 | 0.841 |
+| Hangfire 1.8.25 `w128`, 128 workers (PostgreSQL 16) | 276 | 0.852 | 9.490 |
 
-With eight keys capped, Bifrost KeyedRelaxed drains 2.1× Restate's keyed rules and 2.9× DBOS's globally capped keyed queue. Bifrost claims and completes up to 128 jobs per SQL handoff. [Methodology, every arm and depth, where Bifrost has headroom, and reproduction](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
+With eight keys capped, Bifrost KeyedRelaxed drains 3.2× Restate's keyed rules and 2.6× DBOS's globally capped keyed queue. Bifrost claims and completes up to 128 jobs per SQL handoff. Under 4,000 jobs/s of live arrivals, Bifrost Relaxed keeps up at p99 67 ms, against p99 409 ms for Restate. Durable multi-step workflows are where Bifrost trails today: 23 three-step runs/s against Restate's 3,750. [Methodology, every arm and depth, latency, workflows, where Bifrost has headroom, and reproduction](docs/architecture/benchmarks/postgres-dispatch-comparison.md)
 
 ## Licensing
 

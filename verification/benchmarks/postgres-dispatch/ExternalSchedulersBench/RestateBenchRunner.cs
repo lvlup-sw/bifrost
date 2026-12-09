@@ -16,6 +16,8 @@ using Microsoft.Extensions.Logging;
 using Restate.Sdk;
 using Restate.Sdk.Hosting;
 
+using PostgresDispatchBench;
+
 namespace ExternalSchedulersBench;
 
 internal static class RestateBenchRunner
@@ -34,6 +36,9 @@ internal static class RestateBenchRunner
         "restate-live-send",
         "restate-go-default",
         "restate-go-default-p4",
+        "restate-workflow",
+        "restate-go-workflow",
+        "restate-latency",
     ];
 
     /// <summary>Partition count for the tuned arm, which matches the store's two vCPUs better than the 24-partition default.</summary>
@@ -155,6 +160,12 @@ internal static class RestateBenchRunner
 
                 await WarmupAsync(gates, http, ingressPort, adminPort, isVirtualObject, 200);
 
+                if (mode.EndsWith("-latency", StringComparison.Ordinal))
+                {
+                    await RunLatencyAsync(gates, http, ingressPort, adminPort, mode, rate: jobs);
+                    return string.Empty;
+                }
+
                 if (isLiveSend)
                 {
                     return await RunLiveSendAsync(gates, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
@@ -210,6 +221,7 @@ internal static class RestateBenchRunner
         int jobs,
         bool keyedRules)
     {
+        string handlerName = mode.EndsWith("-workflow", StringComparison.Ordinal) ? "Steps3" : "Run";
         if (keyedRules)
         {
             await PutRulesAsync(
@@ -243,7 +255,7 @@ internal static class RestateBenchRunner
             http,
             jobs,
             idx => (
-                $"http://127.0.0.1:{ingressPort}/restate/scope/bench/send/DispatchBenchService/Run",
+                $"http://127.0.0.1:{ingressPort}/restate/scope/bench/send/DispatchBenchService/{handlerName}",
                 keyedRules ? $"k{idx % 8}" : null),
             cts.Token);
 
@@ -255,7 +267,8 @@ internal static class RestateBenchRunner
             "restate-w32" => """[{"pattern":"bench","limits":{"concurrency":32}}]""",
             "restate-w128" => """[{"pattern":"bench","limits":{"concurrency":128}}]""",
             "restate-keyed-rules" => """[{"pattern":"bench","limits":{"concurrency":128}},{"pattern":"bench/*","limits":{"concurrency":32}}]""",
-            "restate-default" or "restate-default-p4" or "restate-go-default" or "restate-go-default-p4" => """[{"pattern":"bench","disabled":true,"limits":{"concurrency":null}}]""",
+            "restate-default" or "restate-default-p4" or "restate-go-default" or "restate-go-default-p4"
+                or "restate-workflow" or "restate-go-workflow" => """[{"pattern":"bench","disabled":true,"limits":{"concurrency":null}}]""",
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),
         };
 
@@ -269,7 +282,7 @@ internal static class RestateBenchRunner
             http,
             adminPort,
             "DispatchBenchService",
-            "Run",
+            handlerName,
             expectedCompleted: jobs,
             cts.Token,
             sinceMs);
@@ -397,7 +410,7 @@ internal static class RestateBenchRunner
 
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{mode},Restate-1.8.1,{jobs},{drainSeconds:F4},{drainRate:F1},{handlerSeconds:F4},{handlerRate:F1},{eventSeconds:F4},{eventRate:F1},,{(double)records / jobs:F3},{(double)walBytes / jobs:F1},{cpuMs / jobs:F3},{(double)syncs / jobs:F4}");
+            $"{mode},Restate-1.8.1,{jobs},{drainSeconds:F4},{drainRate:F1},{handlerSeconds:F4},{handlerRate:F1},{eventSeconds:F4},{eventRate:F1},,{(double)records / jobs:F3},{(double)walBytes / jobs:F1},{cpuMs / jobs:F3},{(double)syncs / jobs:F4},{cpuMs / jobs:F4},{BenchCpu.MsPerJob(before.WorkerCpuNs, after.WorkerCpuNs, jobs)}");
     }
 
     private static async Task WarmupAsync(IRestateGates gates, HttpClient http, int ingressPort, int adminPort, bool isVirtualObject, int warmJobs)
@@ -416,6 +429,82 @@ internal static class RestateBenchRunner
 
         await gates.WaitJobsCompletedAsync(cts.Token);
         await WaitDurableCompletedAsync(http, adminPort, serviceName, "Run", warmJobs, cts.Token);
+    }
+
+    /// <summary>
+    /// One paced-latency cell at <paramref name="rate"/> jobs per second through the default (unlimited) service. Each
+    /// send is acknowledged once the invocation is in Restate's log; completion time is the server's
+    /// <c>sys_invocation.completed_at</c>, joined to the arrival by the invocation ID the send returned.
+    /// </summary>
+    private static async Task RunLatencyAsync(IRestateGates gates, HttpClient http, int ingressPort, int adminPort, string mode, int rate)
+    {
+        var plan = BenchLatency.Plan(rate);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+        long sinceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1;
+        await gates.ResetAsync(expectedJobs: plan.TotalJobs, expectedHolds: 0);
+        string url = $"http://127.0.0.1:{ingressPort}/restate/send/DispatchBenchService/Run";
+        var invocations = new string[plan.TotalJobs];
+        long startNs = await BenchLatency.RunProducerAsync(
+            plan,
+            (first, count) => Task.WhenAll(Enumerable.Range(first, count).Select(async i =>
+                invocations[i] = await SendForIdAsync(http, url, i.ToString(CultureInfo.InvariantCulture), cts.Token))),
+            cts.Token);
+        try
+        {
+            await gates.WaitJobsCompletedAsync(cts.Token);
+            await WaitDurableCompletedAsync(http, adminPort, "DispatchBenchService", "Run", plan.TotalJobs, cts.Token, sinceMs);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            await Console.Error.WriteLineAsync($"{mode} {rate}/s: not every job was durable within the cell budget; recording the completed ones.");
+        }
+
+        using var read = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var index = new Dictionary<string, int>(plan.TotalJobs, StringComparer.Ordinal);
+        for (int i = 0; i < invocations.Length; i++)
+        {
+            index[invocations[i]] = i;
+        }
+
+        long[] completeNs = new long[plan.TotalJobs];
+        string sql = $"SELECT id, CAST(completed_at AS BIGINT) AS completed_ms FROM sys_invocation WHERE target_service_name = 'DispatchBenchService' AND target_handler_name = 'Run' AND status = 'completed' AND CAST(created_at AS BIGINT) >= {sinceMs}";
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{adminPort}/query")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { query = sql }), Encoding.UTF8, JsonMediaType),
+        };
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var resp = await http.SendAsync(req, read.Token);
+        resp.EnsureSuccessStatusCode();
+        await using var stream = await resp.Content.ReadAsStreamAsync(read.Token);
+        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: read.Token);
+        foreach (var row in doc.RootElement.GetProperty("rows").EnumerateArray())
+        {
+            if (index.TryGetValue(row.GetProperty("id").GetString()!, out int i))
+            {
+                completeNs[i] = row.GetProperty("completed_ms").GetInt64() * 1_000_000;
+            }
+        }
+
+        await BenchLatency.WriteAsync(BenchLatency.PathFor("Restate", mode, rate), plan, startNs, null, completeNs);
+    }
+
+    private static async Task<string> SendForIdAsync(HttpClient http, string url, string jsonPayload, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+            Content = new StringContent(jsonPayload, Encoding.UTF8, JsonMediaType),
+        };
+        using var resp = await http.SendAsync(req, ct);
+        string body = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"Restate ingress POST {url} failed ({(int)resp.StatusCode}): {body}");
+        }
+
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.GetProperty("invocationId").GetString()!;
     }
 
     private static async Task SendBatchAsync(
@@ -620,7 +709,8 @@ internal static class RestateBenchRunner
         long stimeTicks = long.Parse(fields[12], CultureInfo.InvariantCulture);
         double serverCpuMs = (utimeTicks + stimeTicks) * 10.0;
 
-        return new RestateCounters(walSyncs, bifrostRecords, walBytes, serverCpuMs);
+        long workerCpuNs = BenchCpu.ProcessCpuNs() + (RestateGoEndpoint.ActiveProcessId is { } pid ? BenchCpu.ProcessCpuNs(pid) : 0);
+        return new RestateCounters(walSyncs, bifrostRecords, walBytes, serverCpuMs, workerCpuNs);
     }
 
     private static long ParsePrometheusLong(string line)
@@ -685,5 +775,6 @@ internal static class RestateBenchRunner
         long WalSyncs,
         long BifrostRecords,
         long WalBytes,
-        double ServerCpuMs);
+        double ServerCpuMs,
+        long WorkerCpuNs);
 }

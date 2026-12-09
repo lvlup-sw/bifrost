@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <BifrostServiceRole>Coordinator</BifrostServiceRole>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <ProjectReference Include="../../../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Generators/Bifrost.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <CompilerVisibleProperty Include="BifrostServiceRole" />
+  </ItemGroup>
+</Project>
