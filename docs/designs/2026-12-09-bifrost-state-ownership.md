@@ -1,7 +1,7 @@
 # Who Owns the State: Bifrost Server over PostgreSQL vs. a Vertically Integrated Store
 
 - **Date:** 2026-12-09 (five-dimension PostgreSQL programme and stateless `Bifrost.Server`; reviewed against the code and #459 the same day, see [Review notes](#review-notes-2026-12-09))
-- **Tracked by:** EPIC_TBD (4.2.0 epic) · #395 (Bifrost Server epic) · #396 (phase 1 spike) · #397 (Bifrost Server design record, draft) · supersedes the record in #458
+- **Tracked by:** #461 (4.2.0 epic) · #395 (Bifrost Server epic) · #396 (phase 1 spike) · #397 (Bifrost Server design record, draft) · supersedes the record in #458
 - **Status:** Proposed. Defines the scope of the 4.2.0 milestone. Design record only; no runtime code changes in this PR.
 - **Grounded on:** `main` at `6abf46f` (runtime code unchanged since `7c71715`, which follows the `v4.1.0-rc.6` tag) and `v4.1.0-rc.1` (`96d945af`, PR #415 batch dispatch); direct code audit of `src/Bifrost`, `src/Bifrost.Durable`, `src/Bifrost.Schema`, `src/Bifrost.Inspector`, and `src/Bifrost.Agents.AgentFramework`; Restate 1.8.1, Temporal `.NET` 1.22, and DBOS primary sources as read on 2026-12-09; the 2026-12-09 benchmark session in #459
 - **Builds on:** `docs/designs/2026-12-08-bifrost-server-deployment.md` in #397 and [`docs/designs/2026-12-08-durable-batch-dispatch.md`](2026-12-08-durable-batch-dispatch.md) (#415). Read those records first; this one extends and refines them.
@@ -120,7 +120,7 @@ Before publishing #459 figures in `README.md` or release notes (`E1`):
 
 ## Recommendation set: the full scope
 
-This section is the complete, ordered scope of the 4.2.0 milestone: the six #397 refinements (`R1`–`R6`), the PostgreSQL work on the workflow path (`W1`–`W6`), dispatch (`D1`–`D6`) and agent runtime gaps (`M1`, `M2`), the #396 spike (`S1`–`S5`), the Bifrost Server deliverables (`B1`–`B8`), the evidence baseline (`E1`), positioning (`P1`), what is deferred, and the non-goals. Each row with an ID is one feature and one pull request.
+This section is the complete, ordered scope of the 4.2.0 milestone: the six #397 refinements (`R1`–`R6`), the PostgreSQL work on the workflow path (`W1`–`W6`), dispatch (`D1`–`D6`) and agent runtime gaps (`M1`, `M2`), the #396 spike (`S1`–`S5`), the Bifrost Server deliverables (`B1`–`B8`), the evidence baseline (`E1`), positioning (`P1`), what is deferred, and the non-goals. Each row with an ID is one feature and one pull request, tracked in the [v4.2.0 milestone](https://github.com/lvlup-sw/bifrost/milestone/14) under epic #461: E1 #462; W1 #463, W2 #464, W5 #465, W3 #466, W6 #467, W4 #468; D2 #469, D1 #470, D4 #471, D3 #472, D5 #473, D6 #474; M1 #475, M2 #476; S1 #477, S2 #478, S3 #479, S4 #480, S5 #481; B1 #482, B2 #483, B3 #484, B4 #485, B5 #486, B6 #487, B7 #488, B8 #489; P1 #490.
 
 **Citations & conventions.** Bracketed keys such as [459-wf] resolve in [Sources for the recommendation set](#sources-for-the-recommendation-set). Benchmark figures are medians of 5 interleaved rounds from #459 on a 4-vCPU host (PostgreSQL 16 or `restate-server` on CPUs 0–1; workers on CPUs 2–3) [459-host]. This record names #459's three workloads by what they measure (the drain, workflow and paced-latency workloads) so they do not collide with item IDs. Brackets show min–max across 5 runs; `‡` denotes a bimodal cell. Changes to observable behaviour of a shipped package are Remit-gated. **Size:** XS `< 2 days`, S `< 1 week`, M `1–3 weeks`, L `1–2 months`, XL `> 1 quarter`.
 
