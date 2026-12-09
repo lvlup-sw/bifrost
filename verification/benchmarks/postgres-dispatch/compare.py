@@ -28,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BIFROST_PROJ = HERE / "BifrostBench/BifrostBench.csproj"
 EXTERNAL_PROJ = HERE / "ExternalSchedulersBench/ExternalSchedulersBench.csproj"
+BIFROST_WORKFLOW_PROJ = HERE / "BifrostWorkflowBench/BifrostWorkflowBench.csproj"
 DBOS_DIR = HERE / "DbosBench"
 RESTATE_GO_DIR = HERE / "RestateGoBench"
 DBOS_SDK = "dbos-transact-golang v1.10.0"
@@ -242,6 +243,7 @@ def main() -> None:
     parser.add_argument("--store-cpus", default="0,1", help="CPU set for the PostgreSQL and Restate containers.")
     parser.add_argument("--worker-cpus", default="2-5", help="CPU set for every worker, driver and SDK endpoint process.")
     parser.add_argument("--seed", type=int, default=None, help="Seed for the per-round engine order (recorded in host.json).")
+    parser.add_argument("--bifrost-workflow-depths", default="64,2048", help="Runs per Bifrost workflow cell (or 'none' to skip the arm).")
     parser.add_argument("--latency-rates", default="100,1000,4000", help="Offered jobs/s for the paced-latency workload (or 'none' to skip it).")
     parser.add_argument("--latency-seconds", default="20", help="Measured seconds per latency cell, after a 3 s ramp.")
     args = parser.parse_args()
@@ -276,6 +278,11 @@ def main() -> None:
     if run_bifrost:
         run_build(dotnet, BIFROST_PROJ, ROOT, out / "bifrost-build.log", env)
         bifrost_dll = HERE / "BifrostBench/bin/Release/net10.0/BifrostBench.dll"
+    run_bifrost_workflow = run_bifrost and args.bifrost_workflow_depths.lower() != "none"
+    bifrost_workflow_dll = None
+    if run_bifrost_workflow:
+        run_build(dotnet, BIFROST_WORKFLOW_PROJ, ROOT, out / "bifrost-workflow-build.log", env)
+        bifrost_workflow_dll = HERE / "BifrostWorkflowBench/bin/Release/net10.0/BifrostWorkflowBench.dll"
 
     external_dll = None
     if run_external or run_restate:
@@ -328,6 +335,8 @@ def main() -> None:
         blocks = []
         if run_bifrost:
             blocks.append("bifrost")
+        if run_bifrost_workflow:
+            blocks.append("bifrost-workflow")
         if run_external:
             blocks.append("external")
         if run_dbos:
@@ -371,6 +380,12 @@ def main() -> None:
                             check=True,
                             env=env,
                         )
+                    elif block == "bifrost-workflow":
+                        subprocess.run(
+                            [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, args.bifrost_workflow_depths, str(out / f"bifrost-workflow.r{rnd}.csv")],
+                            check=True,
+                            env=env,
+                        )
                     elif block == "external":
                         subprocess.run(
                             [*pin, dotnet, str(external_dll), pg.conn, args.external_modes, args.depths, str(out / f"external.r{rnd}.csv")],
@@ -400,6 +415,7 @@ def main() -> None:
                     pg.close()
 
     merge_rounds(out, "bifrost", args.repeats)
+    merge_rounds(out, "bifrost-workflow", args.repeats)
     merge_rounds(out, "external", args.repeats)
     merge_rounds(out, "dbos", args.repeats)
     merge_rounds(out, "restate", args.repeats)
@@ -673,11 +689,13 @@ def write_unified_csv(out: Path) -> None:
                         "run": r.get("run", "1"),
                     }
                 )
-    for ext_path in (out / "external.csv", out / "restate.csv", out / "dbos.csv"):
+    for ext_path in (out / "bifrost-workflow.csv", out / "external.csv", out / "restate.csv", out / "dbos.csv"):
         if ext_path.exists():
             with ext_path.open(encoding="utf-8") as f:
                 for r in csv.DictReader(f):
-                    if r["engine"].startswith("Hangfire"):
+                    if r["engine"].startswith("Bifrost"):
+                        family = "Bifrost"
+                    elif r["engine"].startswith("Hangfire"):
                         family = "Hangfire"
                     elif r["engine"].startswith("Restate"):
                         family = "Restate"
