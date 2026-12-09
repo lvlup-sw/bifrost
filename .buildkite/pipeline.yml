@@ -5,6 +5,10 @@
 # secretless ci-pr cluster. The mandatory secret scan and dependency
 # review run first and are not listed here. Step logic lives in scripts/ci/.
 #
+# A new or changed step runs in its own PR only as a soft_fail preview; merge it
+# when that preview passes, because it gates every PR after. scripts/ci/local.sh
+# runs these steps locally from this file (docs/operations/local-ci.md).
+#
 # Queues: pr-small runs 2 vCPU work, pr-large runs 4 vCPU work. Every image is
 # a ghcr.io/lvlup-sw/ci-*:stable image; the ci-images pipeline in lvlup-sw/.github
 # moves :stable when the image's Dockerfile changes on main.
@@ -237,11 +241,7 @@ steps:
 
   - label: "Quality gates"
     key: quality
-    commands:
-      - bash scripts/check-agag-hygiene.sh
-      - bash scripts/check-catch-discipline.sh
-      - bash scripts/check-prose.sh
-      - python3 scripts/check-licenses.py npm
+    command: scripts/ci/quality.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 5
     cancel_on_build_failing: true
@@ -250,6 +250,11 @@ steps:
       - "tests/**"
       - "docs/**"
       - "scripts/check-*.sh"
+      - "scripts/ci/quality.sh"
+      - "scripts/ci/local*"
+      - "scripts/ci/test_local_pipeline.py"
+      - "scripts/ci/lib.sh"
+      - ".buildkite/pipeline.yml"
       - "scripts/check-licenses.py"
       - "eng/licenses/**"
       - "**/package-lock.json"
