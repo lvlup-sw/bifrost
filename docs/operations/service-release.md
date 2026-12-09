@@ -42,7 +42,7 @@ When the `release` job makes the GitHub release public, the `notify-consumers` j
 
 The job runs only on the tag ref, and only when `publish` and `release` pass. A rerun after the release is already public sends nothing, because `finish` reports `released=false`. A failed dispatch to one consumer does not stop the others, but it fails the job. To send an event again, run the consumer's own bump workflow by hand with `workflow_dispatch`.
 
-The job mints an installation token for the `lvlup-sw-pr-autoupdate` GitHub App with `contents: write` on the consumers only. It reads the app's client ID and private key from the repository secrets `PR_AUTOUPDATE_CLIENT_ID` and `PR_AUTOUPDATE_PRIVATE_KEY`.
+The job mints an installation token for the `lvlup-sw-pr-autoupdate` GitHub App with `contents: write` on the consumers only. It reads the app's client ID and private key from the repository secrets `PR_AUTOUPDATE_CLIENT_ID` and `PR_AUTOUPDATE_APP_KEY`.
 
 ### Recheck a revision-two candidate
 
