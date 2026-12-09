@@ -217,6 +217,9 @@ public sealed class WorkflowTransactionTests
             return await CreateAsync(bootstrap, null, cancellationToken);
         }
 
+        internal static Task<OwnedDatabase> CreateAsync(string bootstrap, CancellationToken cancellationToken) =>
+            CreateAsync(bootstrap, null, cancellationToken);
+
         internal Task<OwnedDatabase> CloneAsync() => CreateAsync(bootstrap, name, CancellationToken.None);
 
         private static async Task<OwnedDatabase> CreateAsync(string bootstrap, string? template, CancellationToken cancellationToken)

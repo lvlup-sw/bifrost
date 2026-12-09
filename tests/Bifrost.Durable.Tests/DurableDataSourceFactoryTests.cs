@@ -217,18 +217,13 @@ public sealed class DurableDataSourceFactoryTests
 }
 
 /// <summary>Runs a durable host whose only credential comes from a periodic password provider.</summary>
-[PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+[PasswordAuthentication.Required]
 public sealed class DurableDataSourceFactoryDatabaseTests
 {
     private const string DocumentSchema = "factory_db_docs";
     private const string MessageSchema = "factory_db_messages";
     private const string QueueSchema = "factory_db_queues";
     private const string NoticeQueue = "factory_db_notice";
-
-    /// <summary>
-    /// The provider's password when the test database has none. A trust-authenticated server, as in CI, ignores it.
-    /// </summary>
-    private const string TrustAuthenticationPassword = "trust-authentication";
 
     /// <summary>
     /// Verifies that migration, Marten, the allocator and a Wolverine queue round trip all run on a data source whose
@@ -239,9 +234,11 @@ public sealed class DurableDataSourceFactoryDatabaseTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var shutdown = timeout.Token;
-        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(shutdown);
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(PasswordAuthentication.Bootstrap, shutdown);
+        await Assert.That(await PasswordAuthentication.RefusesWithoutPasswordAsync(database.ConnectionString, shutdown)).IsTrue()
+            .Because("the fixture must require a password, or the provider is never proven to sign in");
         var credentials = new NpgsqlConnectionStringBuilder(database.ConnectionString);
-        string password = credentials.Password ?? TrustAuthenticationPassword;
+        string password = credentials.Password!;
         credentials.Password = null;
         string passwordless = credentials.ConnectionString;
         int tokenRequests = 0;
@@ -305,5 +302,46 @@ public sealed class DurableDataSourceFactoryDatabaseTests
         {
             await root.StopAsync(CancellationToken.None);
         }
+    }
+}
+
+/// <summary>
+/// The password-authenticated PostgreSQL fixture in <c>BIFROST_PASSWORD_AUTH_TEST_CONN</c>, which
+/// <c>scripts/ci/durable-validation.sh</c> starts with SCRAM required. The workload fixture trusts every login,
+/// so a test of password sign-in passes there without the password ever being read (bifrost#434).
+/// </summary>
+internal static class PasswordAuthentication
+{
+    internal const string Variable = "BIFROST_PASSWORD_AUTH_TEST_CONN";
+
+    internal static string Bootstrap =>
+        Environment.GetEnvironmentVariable(Variable) ?? throw new InvalidOperationException($"Set {Variable}.");
+
+    /// <summary>Returns whether the server refuses a login that carries no password.</summary>
+    internal static async Task<bool> RefusesWithoutPasswordAsync(string connectionString, CancellationToken cancellationToken)
+    {
+        var passwordless = new NpgsqlConnectionStringBuilder(connectionString) { Password = null, Pooling = false };
+        await using var connection = new NpgsqlConnection(passwordless.ConnectionString);
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+            return false;
+        }
+        catch (PostgresException error) when (error.SqlState is PostgresErrorCodes.InvalidPassword or PostgresErrorCodes.InvalidAuthorizationSpecification)
+        {
+            return true;
+        }
+        catch (NpgsqlException error) when (error.Message.Contains("password", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+    }
+
+    /// <summary>Skips a test unless the password-authenticated fixture is configured.</summary>
+    internal sealed class RequiredAttribute()
+        : SkipAttribute($"Set {Variable} to a password-authenticated PostgreSQL fixture")
+    {
+        public override Task<bool> ShouldSkip(TestRegisteredContext context) =>
+            Task.FromResult(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Variable)));
     }
 }

@@ -122,6 +122,7 @@ verify_migrations() {
 
 workload=
 witness=
+password_server=
 scheduler=
 redis=
 valkey=
@@ -134,6 +135,11 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   # The operator profile from the caching docs, sized for a CI runner (DFLY_<flag> sets a flag).
   start_service dragonfly 6379 "$dragonfly_image" --ulimit memlock=-1 \
     --env DFLY_proactor_threads=2 --env DFLY_maxmemory=512mb --env DFLY_cache_mode=true --env DFLY_dbfilename=
+  # The workload server trusts every login, so it cannot show that a password reached PostgreSQL. This one
+  # requires SCRAM, for the tests whose subject is signing in with a password (bifrost#434).
+  password_secret=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
+  start_service password_server 5432 "$native_image" --env POSTGRES_PASSWORD="$password_secret" \
+    --env POSTGRES_HOST_AUTH_METHOD=scram-sha-256 --env POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256
 else
   start_postgres workload "$native_image"
 fi
@@ -164,6 +170,10 @@ fi
 if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   wait_postgres "$workload"
   wait_postgres "$witness"
+  wait_postgres "$password_server"
+  password_port=$(service_port "$password_server" 5432)
+  [[ -n "$password_port" ]] || die 'The password-authenticated PostgreSQL did not publish a loopback port'
+  export BIFROST_PASSWORD_AUTH_TEST_CONN="Host=127.0.0.1;Port=$password_port;Username=postgres;Password=$password_secret;Database=postgres"
 
   export SCHEMA_TEST_CONTAINER="$workload"
   export SCHEMA_TEST_INDEPENDENT_CONTAINER="$witness"
