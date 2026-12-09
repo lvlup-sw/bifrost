@@ -8,7 +8,7 @@ The product packages carry their runtime assemblies and build tools. The core pa
 
 GitHub repository ID `1128754495` owns the unified releases. Its canonical name is `lvlup-sw/bifrost`. The original 0.7.x repository is `lvlup-sw/bifrost-legacy`. Its publishing authority is retired. Existing .NET assembly names and namespaces are preserved.
 
-The controller admits release tags on the first-parent history of main. It certifies the selected profile on the protected `bifrost-release` pipeline and dispatches the matching publisher at the same tag. Each publisher waits for a passed build, checks the enrolled pipeline UUID, repository identity, tag object, final handoff and pack jobs, and independently verifies the roster and all archive hashes. A second job retrieves the immutable Actions artifact by ID and exchanges OIDC credentials through the `bifrost-unified-publish` environment. The product profile publishes the full product roster. The contracts publisher owns the NuGet, symbols, and npm archives. The GitHub release is completed after registry verification.
+The controller admits release tags on the first-parent history of main. It certifies the selected profile on the protected `bifrost-release` pipeline and dispatches the matching publisher at the same tag. Each publisher waits for a passed build, checks the enrolled pipeline UUID, repository identity, tag object, final handoff and pack jobs, and independently verifies the roster and all archive hashes. A second job retrieves the immutable Actions artifact by ID and exchanges OIDC credentials through the `bifrost-unified-publish` environment. The product profile publishes the full product roster. The contracts publisher owns the NuGet, symbols, and npm archives. A package counts as published when `dotnet nuget push` or `npm publish` succeeds. If a push fails, the package passes only when the registry already serves the certified bytes. The publish job does not wait for nuget.org to list a package: nuget.org validates and indexes a package for 20 minutes or more after it accepts it. `eng/release/release.sh` waits for the listing on the operator's machine. The GitHub release is completed after every push succeeds.
 
 A retry resumes matching registry objects and draft release assets. Conflicting objects, a changed tag or missing provenance stop the release. The former GitHub Packages transition release at `contracts-v0.17.0` remains on its original tag. New contract releases use the existing Bifrost npm identity.
 
@@ -28,6 +28,21 @@ The repository cutover controller dispatches `operation=probe` on protected main
 7. Waits for the publish run, for each package on the registries and for a published GitHub release with its assets.
 
 Each step reads the live state first, so run the same command again to resume. `--plan` does only steps 1 and 2 and changes nothing. `--yes` approves the deployment without the prompt, and `--timeout MINUTES` sets the wait limit (default 90). The command needs `git`, `gh`, `jq` and `curl`, and a `gh` login that can push a branch, comment and merge. Only an enrolled maintainer can start a build with `/bk`, and only a repository admin can approve with `/approve`.
+
+### Consumer events
+
+When the `release` job makes the GitHub release public, the `notify-consumers` job sends one `repository_dispatch` event to each consumer:
+
+| Workflow | Event | Payload | Consumers |
+|---|---|---|---|
+| `publish-bifrost-contracts.yml` | `bifrost-contracts-released` | `{"version": "x.y.z"}` | `lvlup-sw/remit` |
+| `publish.yml` | `bifrost-released` | `{"version": "x.y.z", "contracts": "x.y.z"}` | `lvlup-sw/basileus`, `lvlup-sw/valkyrie`, `lvlup-sw/dynatoi` |
+
+`version` is the tag without its prefix. `contracts` is the `LevelUp.Bifrost.Contracts` version in `contracts/Bifrost.Contracts.csproj` at the product tag. Each consumer turns the event into one pin-bump PR. No consumer polls the registries on a schedule.
+
+The job runs only on the tag ref, and only when `publish` and `release` pass. A rerun after the release is already public sends nothing, because `finish` reports `released=false`. A failed dispatch to one consumer does not stop the others, but it fails the job. To send an event again, run the consumer's own bump workflow by hand with `workflow_dispatch`.
+
+The job mints an installation token for the `lvlup-sw-pr-autoupdate` GitHub App with `contents: write` on the consumers only. It reads the app's client ID and private key from the repository secrets `PR_AUTOUPDATE_CLIENT_ID` and `PR_AUTOUPDATE_PRIVATE_KEY`.
 
 ### Recheck a revision-two candidate
 
