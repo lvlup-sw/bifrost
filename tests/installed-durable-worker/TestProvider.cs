@@ -35,7 +35,7 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? rec
         {
             if (!launches.TryGetValue(request.LaunchId, out var launch))
             {
-                launch = new(request, claim, handlers.InvokeAsync(request, CancellationToken.None).AsTask());
+                launch = new(handed, claim, handlers.InvokeAsync(request, CancellationToken.None).AsTask());
                 launches.Add(request.LaunchId, launch);
             }
 
@@ -62,7 +62,7 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? rec
     {
         Launch old;
         lock (gate) old = launches.Values.First();
-        return (await StartAsync(old.Request, old.Claim, ct)).State == IsolatedWorkerState.Unknown;
+        return (await StartAsync(old.Handed, old.Claim, ct)).State == IsolatedWorkerState.Unknown;
     }
 
     private IsolatedWorkerObservation Observe(Launch launch)
@@ -81,5 +81,8 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? rec
             "application/json", bytes.Length), "one");
     }
 
-    private sealed record Launch(IsolatedWorkerRequest Request, SupervisedClaim Claim, Task<JsonElement> Output);
+    private sealed record Launch(IsolatedWorkerLaunch Handed, SupervisedClaim Claim, Task<JsonElement> Output)
+    {
+        public IsolatedWorkerRequest Request => this.Handed.Request;
+    }
 }
