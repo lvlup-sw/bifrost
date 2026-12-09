@@ -367,6 +367,7 @@ public sealed class DurableDispatcher(
                 byId[visit.Visit.Intent.Address.InvocationId] = visit;
             }
 
+            bool skipPhaseRewrite = transactions.DirectStepHub?.IsDirectPool(pool) == true;
             var claims = new List<ClaimedStepVisit>(grants.Count);
             foreach (var grant in grants)
             {
@@ -383,11 +384,19 @@ public sealed class DurableDispatcher(
                     WakeToken = null,
                     CapacityRetry = false,
                 };
-                documents.Store(linked);
+                if (!skipPhaseRewrite)
+                {
+                    documents.Store(linked);
+                }
+
                 claims.Add(new(new(visit.Visit.Intent.Address, grant.WorkId, lease.LeaseId), linked));
             }
 
-            await documents.SaveChangesAsync(cancellationToken);
+            if (!skipPhaseRewrite)
+            {
+                await documents.SaveChangesAsync(cancellationToken);
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
             await transaction.CommitAsync(CancellationToken.None);
             return claims;

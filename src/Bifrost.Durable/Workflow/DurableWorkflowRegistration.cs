@@ -534,6 +534,11 @@ public static class DurableWorkflowRegistration
 
         var documents = services.GetRequiredService<IDocumentStore>();
         await documents.Storage.ApplyAllConfiguredChangesToDatabaseAsync(AutoCreate.CreateOrUpdate);
+        await WorkflowActivationStore.PreseedCatalogAsync(
+            DataSource(services),
+            documents,
+            services.GetService<Bifrost.Execution.Continuation.WorkflowActivationCatalog>(),
+            cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var runtime = services.GetRequiredService<IWolverineRuntime>();
         var transport = runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);

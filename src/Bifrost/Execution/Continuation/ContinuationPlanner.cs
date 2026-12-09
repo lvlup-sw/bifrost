@@ -72,7 +72,7 @@ public sealed class ContinuationPlanner
 
         this.activation = activation;
         this.bindings = bindings;
-        this.nextId = nextId ?? Guid.NewGuid;
+        this.nextId = nextId ?? Guid.CreateVersion7;
         this.jobs = cached.GetJobs(manifest);
     }
 

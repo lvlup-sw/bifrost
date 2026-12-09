@@ -49,7 +49,14 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(child.Run.ActivationId).IsEqualTo(parent.Run.ActivationId);
         await Assert.That(child.ActivationManifest).IsEqualTo(parent.ActivationManifest);
         await Assert.That(child.Inputs).IsEqualTo(inputs);
-        await Assert.That(child.InitialState).IsEqualTo("12");
+        await Assert.That(child.InitialState).IsEqualTo(string.Empty);
+        using (var checkDocs = fixture.Documents.QuerySession())
+        {
+            var childSeed = await checkDocs.LoadAsync<WorkflowRunSeedDocument>(child.Id);
+            await Assert.That(childSeed).IsNotNull();
+            await Assert.That(childSeed!.InitialState.GetRawText()).IsEqualTo("12");
+        }
+
         await Assert.That(child.ParentCallId).IsEqualTo(parent.CursorId);
         var wake = new DurableChildOutcomeMessage(parent.Run, parent.CursorId!.Value);
         var forged = wake with { Parent = parent.Run with { Tenant = "other-tenant" } };

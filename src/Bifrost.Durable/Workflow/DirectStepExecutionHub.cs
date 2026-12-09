@@ -38,6 +38,9 @@ internal sealed class DirectStepExecutionHub
         }
     }
 
+    public bool IsDirectPool(string pool) =>
+        this.pools.ContainsKey(pool);
+
     public bool TryGetDirectLeaseDuration(WorkflowVisitDocument visit, out TimeSpan leaseDuration)
     {
         leaseDuration = default;

@@ -177,7 +177,8 @@ public sealed partial class DurableCoordinator(
         {
             if (existing.Run with { ActivationId = requested.ActivationId } != requested ||
                 (requested.ActivationId is not null && existing.Run.ActivationId != requested.ActivationId) ||
-                existing.InitialState != initialState.GetRawText() || existing.Inputs != inputs)
+                !await WorkflowActivationStore.MatchesInitialStateAsync(context.Documents, existing, initialState, cancellationToken) ||
+                existing.Inputs != inputs)
             {
                 throw new WorkflowStartConflictException();
             }
@@ -207,10 +208,16 @@ public sealed partial class DurableCoordinator(
         }
 
         var run = requested with { ActivationId = activation.Manifest.Identity };
+        await WorkflowActivationStore.EnsureActivationRecordedAsync(
+            context,
+            transactions.DataSource,
+            transactions.DocumentStore,
+            activation.Manifest,
+            cancellationToken);
         var execution = this.GetExecution(activation, run, inputs, ingressActor: ingressActor, workClass: workClass);
         var cursor = ResolveCursor(execution, execution.Table.Entry, initialState, ImmutableDictionary<string, int>.Empty);
         var entry = await this.EnterCursorAsync(context, execution, run, 1, cursor, null, null, inputs.CapturedAt, cancellationToken);
-        var started = new WorkflowRunDocument(id, run, inputs, activation.Manifest.CanonicalJson, initialState.GetRawText(),
+        var started = new WorkflowRunDocument(id, run, inputs, string.Empty, string.Empty,
             entry.Cursor.State, 1, entry.FirstIntent?.InvocationId, entry.SingleIntent?.InvocationId, entry.Cursor.Node,
             entry.CursorId, entry.Cursor.Iterations)
         {
@@ -219,6 +226,11 @@ public sealed partial class DurableCoordinator(
             WorkClass = workClass,
             TerminalOutcome = entry.Cursor.Node is null ? EdgeKind.Success : null,
         };
+        if (origin is null)
+        {
+            context.Documents.Insert(new WorkflowRunSeedDocument(id, run, initialState.Clone()));
+        }
+
         context.Documents.Insert(started);
         await context.ObserveWriteAsync("workflow-run", cancellationToken);
         await this.StageTerminalAsync(context, execution, entry, started, cancellationToken);
@@ -271,57 +283,69 @@ public sealed partial class DurableCoordinator(
         }
 
         var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
-        if (document?.Visit.Intent.Address != address || document.Visit.WorkId != notice.WorkId)
+        if (document is not null)
         {
-            return Reconcile("No matching workflow document is linked to the allocation.");
+            var preloadedRun = await WorkflowActivationStore.LoadRunWithCursorAsync(
+                context,
+                transactions.DataSource,
+                transactions.DocumentStore,
+                WorkflowRunDocument.Key(document.Visit.Intent.Run),
+                cancellationToken);
+            document = WorkflowActivationStore.ReconcileVisit(document, observed, preloadedRun);
+            if (document.Visit.Intent.Address != address || document.Visit.WorkId != notice.WorkId)
+            {
+                return Reconcile("No matching workflow document is linked to the allocation.");
+            }
+
+            var visit = document.Visit;
+            var run = preloadedRun;
+            if (run is null || run.Run != visit.Intent.Run)
+            {
+                return Reconcile("The workflow generation is missing or does not match the visit.");
+            }
+
+            if (notice.Revision <= visit.LastOutcomeRevision || visit.Phase == DispatchPhase.Completed)
+            {
+                return new(ContinuationDisposition.Ignored);
+            }
+
+            var execution = this.RestoreExecution(run, receipt.RecordedAt);
+            var outcome = await ReadOutcomeAsync(context, visit.Intent, notice, receipt, cancellationToken);
+            if (outcome is null)
+            {
+                await DurableWorkflowDocuments.OpenCaseAsync(context, address, notice.Revision, "missing-or-invalid-result",
+                    receipt.RecordedAt, cancellationToken);
+                return Reconcile("The committed success result could not be verified.");
+            }
+
+            if (document.CompensationOf is { } compTarget)
+            {
+                return await this.ResumeCompensationVisitAsync(
+                    context, run, document, execution, compTarget, outcome, receipt, cancellationToken);
+            }
+
+            if (document.ForkArm is { } arm)
+            {
+                return await this.ResumeForkArmAsync(context, run, document, execution, arm, outcome, receipt, cancellationToken);
+            }
+
+            if (run.CurrentInvocation != address.InvocationId || run.CursorId != visit.Intent.CursorId || run.NextNode != visit.Intent.Node)
+            {
+                return Reconcile("The saved cursor is no longer bound to this visit.");
+            }
+
+            var decision = execution.Planner.Plan(notice,
+                new ContinuationObservation(run.Revision, observed.ActiveGeneration, visit, run.State, receipt.Revision, outcome));
+            if (decision.Mutation is not { } mutation)
+            {
+                return decision;
+            }
+
+            var applied = await this.StageContinuationAsync(context, run, document, execution, mutation, outcome, receipt.RecordedAt, cancellationToken);
+            return decision with { Mutation = applied };
         }
 
-        var visit = document.Visit;
-        var run = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(visit.Intent.Run), cancellationToken);
-        if (run is null || run.Run != visit.Intent.Run)
-        {
-            return Reconcile("The workflow generation is missing or does not match the visit.");
-        }
-
-        if (notice.Revision <= visit.LastOutcomeRevision || visit.Phase == DispatchPhase.Completed)
-        {
-            return new(ContinuationDisposition.Ignored);
-        }
-
-        var execution = this.RestoreExecution(run, receipt.RecordedAt);
-        var outcome = await ReadOutcomeAsync(context, visit.Intent, notice, receipt, cancellationToken);
-        if (outcome is null)
-        {
-            await DurableWorkflowDocuments.OpenCaseAsync(context, address, notice.Revision, "missing-or-invalid-result",
-                receipt.RecordedAt, cancellationToken);
-            return Reconcile("The committed success result could not be verified.");
-        }
-
-        if (document.CompensationOf is { } compTarget)
-        {
-            return await this.ResumeCompensationVisitAsync(
-                context, run, document, execution, compTarget, outcome, receipt, cancellationToken);
-        }
-
-        if (document.ForkArm is { } arm)
-        {
-            return await this.ResumeForkArmAsync(context, run, document, execution, arm, outcome, receipt, cancellationToken);
-        }
-
-        if (run.CurrentInvocation != address.InvocationId || run.CursorId != visit.Intent.CursorId || run.NextNode != visit.Intent.Node)
-        {
-            return Reconcile("The saved cursor is no longer bound to this visit.");
-        }
-
-        var decision = execution.Planner.Plan(notice,
-            new ContinuationObservation(run.Revision, observed.ActiveGeneration, visit, run.State, receipt.Revision, outcome));
-        if (decision.Mutation is not { } mutation)
-        {
-            return decision;
-        }
-
-        var applied = await this.StageContinuationAsync(context, run, document, execution, mutation, outcome, receipt.RecordedAt, cancellationToken);
-        return decision with { Mutation = applied };
+        return Reconcile("No matching workflow document is linked to the allocation.");
     }
 
     private static async Task<CommittedDispatchOutcome?> ReadOutcomeAsync(
@@ -337,6 +361,13 @@ public sealed partial class DurableCoordinator(
                 record.Schema != intent.ResultSchema || record.Digest != outcome.ResultReference)
             {
                 return null;
+            }
+
+            if (record.Payload is { ValueKind: not JsonValueKind.Undefined } payloadElement && string.IsNullOrEmpty(record.Json))
+            {
+                return CanonicalJsonDigest.MatchesHex(payloadElement, record.Digest)
+                    ? new(notice, EdgeKind.Success, record.Schema, payloadElement.Clone())
+                    : null;
             }
 
             var mru = mruVerifiedResult;
@@ -451,7 +482,18 @@ public sealed partial class DurableCoordinator(
             : await this.EnterCursorAsync(context, execution, run.Run, checked(run.Revision + 1), cursor, mutation.NextCursorId, mutation.NextIntent,
                 recordedAt, cancellationToken);
 
-        context.Documents.Store(document with { Visit = mutation.After });
+        bool skipCompletedVisitRewrite = transactions.FastPathEnabled &&
+            !awaitingReview &&
+            mutation.After.Phase == DispatchPhase.Completed &&
+            document.Origin is null &&
+            document.ForkArm is null &&
+            document.CompensationOf is null &&
+            transactions.DirectStepHub?.IsDirectPool(document.Route.Pool) == true;
+        if (!skipCompletedVisitRewrite)
+        {
+            context.Documents.Store(document with { Visit = mutation.After });
+        }
+
         var advanced = run with
         {
             State = entry.Cursor.State,
@@ -463,7 +505,20 @@ public sealed partial class DurableCoordinator(
             TerminalOutcome = !awaitingReview && entry.Cursor.Node is null ? outcome.Kind : null,
             LastTerminalInvocation = !awaitingReview && entry.Cursor.Node is null ? document.Id : null,
         };
-        context.Documents.Store(advanced);
+        bool useHotCursor = skipCompletedVisitRewrite &&
+            advanced.TerminalOutcome is null &&
+            advanced.Rollback is null &&
+            advanced.CompletedVisits.IsEmpty &&
+            WorkflowActivationStore.IsCursorTableReady(transactions.DataSource, transactions.DocumentStore.Options.DatabaseSchemaName);
+        if (useHotCursor)
+        {
+            context.StageRunCursorUpdate(advanced);
+        }
+        else
+        {
+            context.Documents.Store(advanced);
+        }
+
         await StoreTerminalChildAsync(context, advanced, recordedAt, cancellationToken);
         await context.ObserveWriteAsync("workflow-continuation", cancellationToken);
         await this.StageTerminalAsync(context, execution, entry, advanced, cancellationToken,

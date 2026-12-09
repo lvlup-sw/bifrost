@@ -70,6 +70,8 @@ public sealed partial class WorkflowTransactions
 
     internal NpgsqlDataSource DataSource => this.dataSource;
 
+    internal IDocumentStore DocumentStore => this.documents;
+
     internal IDocumentSession OpenTransactionDocuments(NpgsqlTransaction transaction) =>
         this.documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
     private readonly IDocumentStore documents;
@@ -207,6 +209,7 @@ public sealed partial class WorkflowTransactions
         HashSet<string>? stagedPoolWakes;
         List<OutcomeNotification>? stagedOutcomeResumes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
+        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
         await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         await using (var session = this.documents.LightweightSession(
@@ -225,7 +228,7 @@ public sealed partial class WorkflowTransactions
             await context.WriteHistoryAsync(cancellationToken);
             if (this.FastPathEnabled)
             {
-                await MartenBatchDocumentWriter.FlushAsync(this.documents, session, transaction, cancellationToken);
+                await MartenBatchDocumentWriter.FlushAsync(this.documents, session, transaction, context.TakeStagedRunCursors(), cancellationToken);
             }
 
             await session.SaveChangesAsync(cancellationToken);
@@ -270,16 +273,27 @@ public sealed partial class WorkflowTransactions
             stagedPoolWakes = context.TakeStagedPoolWakes();
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
             stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
+            stagedActivations = context.TakeStagedActivations();
         }
 
-        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims);
+        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations);
         return result;
     }
 
     private async Task CompleteCommittedAsync(ExecutionTransaction step, Guid invocationId, MessageContext outbox,
         List<AdmissionResult>? stagedAdmissions, HashSet<string>? stagedPoolWakes, List<OutcomeNotification>? stagedOutcomeResumes,
-        List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims)
+        List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims,
+        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations = null)
     {
+        if (stagedActivations is not null)
+        {
+            for (int i = 0; i < stagedActivations.Count; i++)
+            {
+                var (ds, schema, activationId) = stagedActivations[i];
+                WorkflowActivationStore.MarkConfirmed(ds, schema, activationId);
+            }
+        }
+
         try
         {
             await outbox.FlushOutgoingMessagesAsync();

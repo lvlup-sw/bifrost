@@ -331,10 +331,13 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     throw new InvalidOperationException("The replacement worker has lost the original pinned effect plan.");
                 }
 
+                string manifestForInference = visit.Origin?.ActivationManifest
+                    ?? await WorkflowActivationStore.ReadManifestJsonAsync(context.Documents, run!, null, cancellationToken)
+                    ?? throw new InvalidOperationException("The workflow activation manifest is missing.");
                 var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
                     SupervisorLaunchPhase.Reserved, intent.AuthoredRetry?.MaxAttempts ?? 1, intent.AuthoredRetry?.Delay ?? TimeSpan.Zero,
                     CompensableEffect: last is null ? this.SelectCompensableEffect(request) : last.CompensableEffect,
-                    RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(visit.Origin?.ActivationManifest ?? run!.ActivationManifest, intent.Job), ReservedAt: now,
+                    RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(manifestForInference, intent.Job), ReservedAt: now,
                     EffectFreePlan: (last is null || last.EffectFreePlan) && declared is { Count: 0 },
                     PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null,
                     InheritedWaitUntil: inherited)

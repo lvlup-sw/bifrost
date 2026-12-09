@@ -1190,6 +1190,12 @@ public sealed class DurableFusionOptimizationTests
                             case WorkflowRunDocument runDoc:
                                 this.docs[(typeof(WorkflowRunDocument), runDoc.Id)] = runDoc;
                                 break;
+                            case WorkflowRunSeedDocument seedDoc:
+                                this.docs[(typeof(WorkflowRunSeedDocument), seedDoc.Id)] = seedDoc;
+                                break;
+                            case WorkflowActivationDocument activationDoc:
+                                this.docs[(typeof(WorkflowActivationDocument), activationDoc.Id)] = activationDoc;
+                                break;
                             case WorkflowVisitDocument visitDoc:
                                 this.docs[(typeof(WorkflowVisitDocument), visitDoc.Id)] = visitDoc;
                                 break;
@@ -1200,6 +1206,29 @@ public sealed class DurableFusionOptimizationTests
                     }
 
                     return null;
+                }
+
+                if (method.Name == nameof(IDocumentSession.LoadManyAsync) && method.IsGenericMethod && args.Length > 0)
+                {
+                    Type docType = method.GetGenericArguments()[0];
+                    Type listType = typeof(List<>).MakeGenericType(docType);
+                    var list = (System.Collections.IList)Activator.CreateInstance(listType)!;
+                    foreach (object? arg in args)
+                    {
+                        if (arg is System.Collections.IEnumerable keys && arg is not string)
+                        {
+                            foreach (object? k in keys)
+                            {
+                                if (k is not null && this.docs.TryGetValue((docType, k), out object? found))
+                                {
+                                    list.Add(found);
+                                }
+                            }
+                        }
+                    }
+
+                    Type readOnlyListType = typeof(IReadOnlyList<>).MakeGenericType(docType);
+                    return typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(readOnlyListType).Invoke(null, [list]);
                 }
 
                 if (method.Name == nameof(IDocumentSession.LoadAsync) && method.IsGenericMethod && args.Length > 0 && args[0] is { } key)

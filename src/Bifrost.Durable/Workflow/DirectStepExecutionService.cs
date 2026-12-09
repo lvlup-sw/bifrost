@@ -320,10 +320,36 @@ internal sealed partial class DirectStepExecutionService(
 
         var allocator = scopedServices.GetRequiredService<PostgresAllocator>();
         var documents = scopedServices.GetRequiredService<Marten.IDocumentStore>();
+        var activations = scopedServices.GetService<WorkflowActivationCatalog>();
+        var routes = scopedServices.GetService<DurableDispatchRoutes>();
         await using var query = documents.QuerySession();
         foreach (var candidate in candidates)
         {
             var visit = await query.LoadAsync<WorkflowVisitDocument>(candidate.Address.InvocationId, cancellationToken);
+            if (visit is null)
+            {
+                visit = await WorkflowActivationStore.TryReconstructDirectVisitAsync(
+                    dataSource,
+                    tx,
+                    query,
+                    documents.Options.DatabaseSchemaName,
+                    candidate.Address,
+                    candidate.WorkId,
+                    activations,
+                    routes,
+                    cancellationToken);
+            }
+            else if (visit.Visit.WorkId is null && visit.PendingReserved)
+            {
+                visit = visit with
+                {
+                    Visit = visit.Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = candidate.WorkId },
+                    WakeAt = null,
+                    WakeToken = null,
+                    CapacityRetry = false,
+                };
+            }
+
             if (visit is null || visit.Visit.Intent.Address != candidate.Address || visit.Visit.WorkId != candidate.WorkId
                 || !DurableDispatcher.CanDispatch(this.roles, visit))
             {

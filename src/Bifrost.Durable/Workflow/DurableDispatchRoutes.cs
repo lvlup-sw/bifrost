@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json.Serialization;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -49,33 +50,42 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
 {
     /// <summary>What a supervised step records when its external deadline passes before its provider work settles.</summary>
     /// <remarks>The value is pinned into each launch when it is reserved, so a later route change never alters a launch in flight.</remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public ExternalDeadlineOutcome ExternalDeadlineOutcome { get; init; }
 
     /// <summary>The compiled portable dependency when a deployment mapped this visit to a physical resource.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? LogicalDependency { get; init; }
 
     /// <summary>The dependency whose provider permits the supervisor reserves for work on this route.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Dependency { get; init; }
 
     /// <summary>Optional independent quota for the dependency declared by the job.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DurableDependencyQuota? DependencyQuota { get; init; }
 
     /// <summary>Optional per-launch spend reservation enforced by the workflow supervisor.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? LaunchSpend { get; init; }
 
     /// <summary>The deployment identity of an explicitly resumable isolated handler and its trusted yield policy.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? HandlerReentryPolicy { get; init; }
 
     /// <summary>Require the original work inbox resource lock rule when extending the supervisor lease for this visit.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SerializeRenewalWithDependency { get; init; }
 
     /// <summary>Release the named dependency while parked and reacquire it on the next provider observation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReleaseDependencyWhileParked { get; init; }
 
     /// <summary>The separately bounded pending backlog in this physical pool.</summary>
     public WorkflowPendingLimits Pending { get; init; } = new() { Pool = 64, PerTenant = 16 };
 
     /// <summary>Optional operator class retained with visits on this route. Older visits may have no recorded class.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowWorkClass? WorkClass { get; init; }
 
     internal RetryPolicy? StandaloneRetry { get; init; }
@@ -87,6 +97,7 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
         _ => PoolWorkClass.Default,
     };
     /// <summary>Priority within a tenant when the tenant's turn arrives.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int Priority { get; init; }
 }
 

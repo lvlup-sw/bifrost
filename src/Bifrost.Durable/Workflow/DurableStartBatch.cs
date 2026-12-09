@@ -256,6 +256,12 @@ public sealed partial class DurableCoordinator
         var preparedByPool = new SortedDictionary<string, List<PreparedBatchStart>>(StringComparer.Ordinal);
         var fallbackIndices = new List<int>();
         var currentActivation = activations.Current;
+        await WorkflowActivationStore.EnsureActivationRecordedAsync(
+            context,
+            transactions.DataSource,
+            transactions.DocumentStore,
+            currentActivation.Manifest,
+            token);
 
         for (int i = 0; i < count; i++)
         {
@@ -275,8 +281,8 @@ public sealed partial class DurableCoordinator
                     req.RunDocumentId,
                     req.Run,
                     inputs,
-                    currentActivation.Manifest.CanonicalJson,
-                    req.State.GetRawText(),
+                    string.Empty,
+                    string.Empty,
                     cursor.State,
                     1,
                     null,
@@ -292,7 +298,10 @@ public sealed partial class DurableCoordinator
                 };
                 context.Documents.Insert(terminalDoc);
                 await this.StageTerminalAsync(context, execution, new CursorEntry(cursor, null), terminalDoc, token);
-                context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service));
+                context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
+                {
+                    InitialState = req.State.Clone(),
+                });
                 results[i] = new WorkflowStartResult.Accepted(
                     new WorkflowStartReceipt(req.Run.Tenant, req.Run.Scope, req.Run.Generation, req.Job.Service, req.Run.Workflow.Name, req.Run.Workflow.Version, req.Run.GraphDigest, req.Run.ActivationId!),
                     false);
@@ -305,7 +314,7 @@ public sealed partial class DurableCoordinator
                 continue;
             }
 
-            Guid cursorId = Guid.NewGuid();
+            Guid cursorId = Guid.CreateVersion7();
             var firstIntent = Prepare(execution, req.Run, cursor, cursorId)!;
             var visitDoc = routes.CreateVisit(firstIntent, arm: null, workClass: execution.WorkClass);
             var route = visitDoc.Route;
@@ -340,8 +349,8 @@ public sealed partial class DurableCoordinator
                 {
                     directCandidates[p] = new DirectLeaseCandidate(
                         DurableDispatchRoutes.Request(poolStarts[p].Visit),
-                        Guid.NewGuid(),
-                        Guid.NewGuid());
+                        Guid.CreateVersion7(),
+                        Guid.CreateVersion7());
                 }
 
                 var directLeased = await PostgresAllocator.TryRecordAndLeaseDirectBatchAsync(
@@ -371,8 +380,8 @@ public sealed partial class DurableCoordinator
                             req.RunDocumentId,
                             req.Run,
                             ps.Inputs,
-                            currentActivation.Manifest.CanonicalJson,
-                            req.State.GetRawText(),
+                            string.Empty,
+                            string.Empty,
                             ps.Cursor.State,
                             1,
                             ps.FirstIntent.InvocationId,
@@ -387,7 +396,10 @@ public sealed partial class DurableCoordinator
                         };
 
                         context.Documents.Insert(startedRun);
-                        context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service));
+                        context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
+                        {
+                            InitialState = req.State.Clone(),
+                        });
                         results[ps.Index] = new WorkflowStartResult.Accepted(
                             new WorkflowStartReceipt(
                                 req.Run.Tenant,
@@ -473,8 +485,8 @@ public sealed partial class DurableCoordinator
                     req.RunDocumentId,
                     req.Run,
                     ps.Inputs,
-                    currentActivation.Manifest.CanonicalJson,
-                    req.State.GetRawText(),
+                    string.Empty,
+                    string.Empty,
                     ps.Cursor.State,
                     1,
                     ps.FirstIntent.InvocationId,
@@ -490,7 +502,10 @@ public sealed partial class DurableCoordinator
 
                 context.Documents.Insert(stagedVisit);
                 context.Documents.Insert(startedRun);
-                context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service));
+                context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
+                {
+                    InitialState = req.State.Clone(),
+                });
                 context.StagePoolWake(pool);
                 results[ps.Index] = new WorkflowStartResult.Accepted(
                     new WorkflowStartReceipt(
