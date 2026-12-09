@@ -251,7 +251,7 @@ internal static partial class GraphValidator
 
         ValidatePools(pools, errors);
         ValidateJobs(jobs, pools, errors);
-        ValidateSchedules(graph.Schedules, jobs, errors);
+        ValidateSchedules(graph.Schedules, jobs, workflows, errors);
 
         foreach (var flow in workflows.Values)
         {
@@ -664,6 +664,7 @@ internal static partial class GraphValidator
     private static void ValidateSchedules(
         ImmutableArray<ScheduleDefinition> schedules,
         Dictionary<VersionedKey, JobDefinition> jobs,
+        Dictionary<VersionedKey, WorkflowDefinition> workflows,
         List<CompilerDiagnostic> errors)
     {
         foreach (var schedule in schedules)
@@ -681,6 +682,28 @@ internal static partial class GraphValidator
             if (!ScheduleOccurrenceCalculator.IsValid(schedule))
             {
                 Add(errors, "BF103", $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}", "A schedule requires a valid generation, cadence, time zone and missed-fire policy.");
+            }
+
+            if (schedule.Target == ScheduleTargetKind.Workflow)
+            {
+                var at = $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}";
+                if (schedule.Job is null || !workflows.TryGetValue(schedule.Job, out var workflow))
+                {
+                    Add(errors, "BF112", $"{at}/workflow", "The schedule's workflow is not included in this service.");
+                }
+                else if (!IsValidBinding1(schedule.Input, workflow.StateSchema, PlatformSchemas.Occurrence))
+                {
+                    Add(errors, "BF112", $"{at}/input",
+                        "The schedule's input projection must map the occurrence to the workflow's state schema.");
+                }
+
+                continue;
+            }
+
+            if (!PortablePlatform.IsDefined(schedule.Target))
+            {
+                Add(errors, "BF103", $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}", "A schedule targets a job or a workflow.");
+                continue;
             }
 
             if (schedule.Job is null || !jobs.TryGetValue(schedule.Job, out var job))

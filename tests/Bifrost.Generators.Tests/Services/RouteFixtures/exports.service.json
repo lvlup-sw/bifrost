@@ -1,0 +1,198 @@
+{
+  "serviceKey": "exports",
+  "formatVersion": 1,
+  "pools": [
+    {
+      "key": "local",
+      "ordering": "TenantRotation",
+      "capacity": 64,
+      "perTenantConcurrency": 1,
+      "minimumCapacity": 1,
+      "maximumCapacity": 64
+    }
+  ],
+  "jobs": [
+    {
+      "key": {
+        "name": "copy",
+        "version": 1
+      },
+      "pool": "local",
+      "inputSchema": "exports.request.v1",
+      "resultSchema": "exports.result.v1",
+      "recovery": "Reconcile",
+      "handler": {
+        "id": "exports.copy",
+        "inputSchemas": [
+          "exports.request.v1"
+        ],
+        "outputSchema": "exports.result.v1"
+      }
+    },
+    {
+      "key": {
+        "name": "write",
+        "version": 1
+      },
+      "pool": "local",
+      "inputSchema": "exports.request.v1",
+      "resultSchema": "exports.result.v1",
+      "recovery": "Reconcile",
+      "handler": {
+        "id": "exports.write",
+        "inputSchemas": [
+          "exports.request.v1"
+        ],
+        "outputSchema": "exports.result.v1"
+      }
+    }
+  ],
+  "workflows": [
+    {
+      "key": {
+        "name": "export",
+        "version": 1
+      },
+      "stateSchema": "exports.state.v1",
+      "entry": "dispatch",
+      "nodes": [
+        {
+          "key": "dispatch",
+          "kind": "Dispatch",
+          "edges": [
+            {
+              "kind": "Success",
+              "label": "success",
+              "function": {
+                "id": "exports.apply",
+                "inputSchemas": [
+                  "exports.state.v1",
+                  "exports.result.v1"
+                ],
+                "outputSchema": "exports.state.v1"
+              }
+            },
+            {
+              "kind": "Failure",
+              "label": "failure"
+            },
+            {
+              "kind": "Cancelled",
+              "label": "cancelled"
+            },
+            {
+              "kind": "Superseded",
+              "label": "superseded"
+            },
+            {
+              "kind": "ReviewRequired",
+              "label": "review-required"
+            }
+          ],
+          "dispatch": {
+            "job": {
+              "name": "write",
+              "version": 1
+            },
+            "request": {
+              "id": "exports.project",
+              "inputSchemas": [
+                "exports.state.v1"
+              ],
+              "outputSchema": "exports.request.v1"
+            },
+            "deadline": {
+              "id": "exports.deadline",
+              "inputSchemas": [
+                "exports.state.v1"
+              ],
+              "outputSchema": "bifrost.instant.v1"
+            }
+          },
+          "joinSources": []
+        }
+      ]
+    }
+  ],
+  "schedules": [
+    {
+      "key": "daily",
+      "generation": 1,
+      "job": {
+        "name": "write",
+        "version": 1
+      },
+      "cadence": {
+        "kind": "Interval",
+        "interval": "00:00:30",
+        "jitter": {
+          "fraction": 0.2,
+          "minimumSpacing": "00:00:15"
+        }
+      },
+      "timeZone": "UTC",
+      "missed": "Skip",
+      "input": {
+        "id": "exports.schedule.input",
+        "inputSchemas": [
+          "bifrost.occurrence.v1"
+        ],
+        "outputSchema": "exports.request.v1"
+      },
+      "target": "Job"
+    },
+    {
+      "key": "nightly",
+      "generation": 1,
+      "job": {
+        "name": "export",
+        "version": 1
+      },
+      "cadence": {
+        "kind": "Cron",
+        "cron": "0 2 * * *"
+      },
+      "timeZone": "UTC",
+      "missed": "Skip",
+      "input": {
+        "id": "exports.schedule.state",
+        "inputSchemas": [
+          "bifrost.occurrence.v1"
+        ],
+        "outputSchema": "exports.state.v1"
+      },
+      "target": "Workflow"
+    },
+    {
+      "key": "registered",
+      "generation": 1,
+      "job": {
+        "name": "write",
+        "version": 1
+      },
+      "cadence": {
+        "kind": "Custom",
+        "registration": {
+          "key": {
+            "name": "agenda",
+            "version": 2
+          },
+          "payloadJson": "{\"minute\":20}",
+          "minimumSpacing": "00:00:10"
+        }
+      },
+      "timeZone": "UTC",
+      "missed": "Skip",
+      "input": {
+        "id": "exports.schedule.input",
+        "inputSchemas": [
+          "bifrost.occurrence.v1"
+        ],
+        "outputSchema": "exports.request.v1"
+      }
+    }
+  ],
+  "requiredCapabilities": [],
+  "roleContracts": [],
+  "imports": []
+}

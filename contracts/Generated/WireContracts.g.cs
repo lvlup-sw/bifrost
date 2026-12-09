@@ -736,6 +736,39 @@ public sealed record ScheduleDiscoveryQueryV1(
     long? Limit = null,
     string? Cursor = null);
 
+/// <summary>The last committed delivery disposition of a recorded occurrence.</summary>
+/// <summary>Allowed ScheduleOccurrenceStatusV1 wire values.</summary>
+public enum ScheduleOccurrenceStatusV1
+{
+    /// <summary>Wire value pending.</summary>
+    [JsonStringEnumMemberName("pending")]
+    Pending,
+    /// <summary>Wire value delivered.</summary>
+    [JsonStringEnumMemberName("delivered")]
+    Delivered,
+    /// <summary>Wire value needsReview.</summary>
+    [JsonStringEnumMemberName("needsReview")]
+    NeedsReview,
+    /// <summary>Wire value superseded.</summary>
+    [JsonStringEnumMemberName("superseded")]
+    Superseded,
+    /// <summary>Wire value rejected.</summary>
+    [JsonStringEnumMemberName("rejected")]
+    Rejected,
+    /// <summary>Wire value throttled.</summary>
+    [JsonStringEnumMemberName("throttled")]
+    Throttled,
+}
+
+/// <summary>A retained occurrence of the calendar, in any generation.</summary>
+public sealed record ScheduleOccurrenceV1(
+    string OccurrenceId,
+    long Generation,
+    DateTimeOffset NominalAt,
+    ScheduleOccurrenceStatusV1 Status,
+    string? WorkId = null,
+    string? Reason = null);
+
 /// <summary>A schedule operation scoped to the service, authenticated tenant and calendar.</summary>
 /// <summary>Allowed ScheduleOperatorActionV1 wire values.</summary>
 public enum ScheduleOperatorActionV1
@@ -767,6 +800,9 @@ public enum ScheduleOperatorActionV1
     /// <summary>Wire value history.</summary>
     [JsonStringEnumMemberName("history")]
     History,
+    /// <summary>Wire value occurrences.</summary>
+    [JsonStringEnumMemberName("occurrences")]
+    Occurrences,
 }
 
 /// <summary>A tenant-bound schedule result with the version observed by that operation.</summary>
@@ -787,7 +823,9 @@ public sealed record ScheduleOperatorReceiptV1(
     long? Through = null,
     string? HistoryId = null,
     bool? PartialHistory = null,
-    ScheduleChangeV1[]? Changes = null);
+    ScheduleChangeV1[]? Changes = null,
+    ScheduleOccurrenceV1[]? Occurrences = null,
+    string? NextCursor = null);
 
 /// <summary>A schedule mutation or read. Target generations refer only to host-installed definitions.</summary>
 public sealed record ScheduleOperatorRequestV1(
@@ -803,7 +841,9 @@ public sealed record ScheduleOperatorRequestV1(
     string? OccurrenceId = null,
     long? After = null,
     long? Limit = null,
-    string? HistoryId = null);
+    string? HistoryId = null,
+    ScheduleOccurrenceStatusV1? Status = null,
+    string? Cursor = null);
 
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
@@ -879,6 +919,8 @@ public sealed record ScheduleOperatorRequestV1(
 [JsonSerializable(typeof(ScheduleDescriptorV1))]
 [JsonSerializable(typeof(ScheduleDiscoveryPageV1))]
 [JsonSerializable(typeof(ScheduleDiscoveryQueryV1))]
+[JsonSerializable(typeof(ScheduleOccurrenceStatusV1))]
+[JsonSerializable(typeof(ScheduleOccurrenceV1))]
 [JsonSerializable(typeof(ScheduleOperatorActionV1))]
 [JsonSerializable(typeof(ScheduleOperatorReceiptV1))]
 [JsonSerializable(typeof(ScheduleOperatorRequestV1))]

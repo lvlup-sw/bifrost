@@ -79,7 +79,7 @@ public sealed class Pool(string key)
 /// Set <see cref="InputSchema"/>, <see cref="ResultSchema"/> or <see cref="HandlerKey"/> only to adopt an existing contract,
 /// such as one shared with another assembly or another runtime.
 /// </remarks>
-public sealed class Job<TRequest, TResult>(string key, int version) : IScheduledJob<TRequest>
+public sealed class Job<TRequest, TResult>(string key, int version) : IScheduleTarget<TRequest>
 {
     /// <summary>Gets the portable job key.</summary>
     public string Key { get; } = key;

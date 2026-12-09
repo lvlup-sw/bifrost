@@ -92,7 +92,7 @@ public sealed partial class ServiceDeclarationTests
     [Test]
     [Arguments(".ForkTo(LoadWindow, LoadColumns)", ".ForkTo(LoadColumns, LoadWindow)")]
     [Arguments("ReplayLimit = 2", "ReplayLimit = 3")]
-    [Arguments("Job = Export,", "Job = Preview,")]
+    [Arguments("Target = Export,", "Target = Preview,")]
     public async Task OrderExportSemanticChangesAlterIdentity(string before, string after)
     {
         var source = Fixture("OrderExportRoutes.cs.txt");

@@ -75,6 +75,19 @@ public sealed class PostgresScheduleBindings
         this.routes = new DurableDispatchRoutes([manifest], routes, fairness);
         this.bindings = manifest.Schedules.ToFrozenDictionary(schedule => schedule.Key, schedule =>
         {
+            if (schedule.Target == ScheduleTargetKind.Workflow)
+            {
+                // The compiler proved the projection output is the workflow's state schema (BF112),
+                // and the coordinator checks it again when it stages the start.
+                if (schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } flowContract ||
+                    !byHandler.TryGetValue(flowContract.Id, out var flowProjection) || flowContract.OutputSchema != flowProjection.Output)
+                {
+                    throw new ArgumentException("A scheduled workflow lacks its exact compiled projection.", nameof(projections));
+                }
+
+                return new Binding(schedule, flowProjection, null);
+            }
+
             if (!byJob.TryGetValue(schedule.Job, out var job) ||
                 this.routes.Find(graphDigest, schedule.Job) is not { } route ||
                 schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } contract ||
@@ -86,6 +99,7 @@ public sealed class PostgresScheduleBindings
 
             return new Binding(schedule, projection, route);
         }, StringComparer.Ordinal);
+        this.StartsWorkflows = this.bindings.Values.Any(binding => binding.Route is null);
     }
 
     /// <summary>The service that owns these schedule declarations.</summary>
@@ -94,10 +108,17 @@ public sealed class PostgresScheduleBindings
     /// <summary>The exact dispatcher graph supplying the projected job definitions.</summary>
     public string GraphDigest { get; }
 
+    /// <summary>Whether any schedule in this graph starts a workflow run instead of admitting a job.</summary>
+    internal bool StartsWorkflows { get; }
+
     /// <summary>The routes the schedule delivery validated and admits through.</summary>
     internal DurableDispatchRoutes Routes => this.routes;
 
     /// <summary>Delivers one protected occurrence using the registered input and fairness projections.</summary>
+    /// <remarks>
+    /// An occurrence of a workflow schedule starts one durable run in the claim's transaction and returns <see langword="null"/>,
+    /// because no job admission takes place.
+    /// </remarks>
     public async Task<AdmissionResult?> DeliverAsync(PostgresWorkflowScheduleJournal journal, ScheduleDeliveryClaim claim,
         DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken = default)
     {
@@ -110,12 +131,18 @@ public sealed class PostgresScheduleBindings
             return null;
         }
 
+        if (binding.Route is not { } route)
+        {
+            await journal.StartScheduledWorkflowAsync(claim, binding, now, retryDelay, cancellationToken);
+            return null;
+        }
+
         if (journal.VisitIssuer is not null)
-            return await journal.AdmitBoundAsync(claim, binding.Route, default, null, now, retryDelay, cancellationToken, binding);
+            return await journal.AdmitBoundAsync(claim, route, default, null, now, retryDelay, cancellationToken, binding);
         var input = binding.Projection.Project(occurrence.Projection);
-        var key = binding.Route.Limits.FairnessKey is null ? null :
+        var key = route.Limits.FairnessKey is null ? null :
             this.routes.ProjectFairnessKey(occurrence.GraphDigest, occurrence.Job, Encoding.UTF8.GetBytes(input.GetRawText()));
-        return await journal.AdmitBoundAsync(claim, binding.Route, input, key, now, retryDelay, cancellationToken);
+        return await journal.AdmitBoundAsync(claim, route, input, key, now, retryDelay, cancellationToken);
     }
 
     internal Binding? Resolve(WorkflowOccurrence occurrence) =>
@@ -127,7 +154,8 @@ public sealed class PostgresScheduleBindings
         expected.InputSchemas.SequenceEqual(occurrence.Input.InputSchemas, StringComparer.Ordinal)
             ? binding : null;
 
-    internal sealed record Binding(ScheduleDefinition Schedule, ScheduleProjection Projection, DurableJobRoute Route);
+    // Route is null for a schedule whose target is a workflow: it starts a run instead of admitting a job.
+    internal sealed record Binding(ScheduleDefinition Schedule, ScheduleProjection Projection, DurableJobRoute? Route);
 }
 
 /// <summary>Controls bounded polling and lease and retry timing for scheduled admission.</summary>
@@ -168,7 +196,7 @@ public static partial class PostgresScheduleRegistration
             DurableWorkflowRegistration.DataSource(provider), allocator: null, observer: provider.GetService<ITransactionObserver>(),
             recovery: provider.GetService<RecoveryRuntimeSession>(), limits: provider.GetService<WorkflowScheduleLimits>() ?? new(),
             cadences: provider.GetService<WorkflowScheduleCadences>())
-            { VisitIssuer = provider.GetService<ScheduledVisitIssuer>() });
+            { VisitIssuer = provider.GetService<ScheduledVisitIssuer>(), Scopes = provider.GetService<IServiceScopeFactory>() });
         services.AddSingleton<IWorkflowScheduleJournal>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.AddSingleton<IWorkflowScheduleOperations>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.AddSingleton<IWorkflowScheduleHistory>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
@@ -215,11 +243,24 @@ public static partial class PostgresScheduleRegistration
 
     private sealed partial class DeliveryHost(
         PostgresWorkflowScheduleJournal journal, PostgresScheduleDeliveryOptions options,
-        IReadOnlyDictionary<string, PostgresScheduleBindings> bindings, ILogger<DeliveryHost> logger, TimeProvider? timeProvider = null)
+        IReadOnlyDictionary<string, PostgresScheduleBindings> bindings, ILogger<DeliveryHost> logger,
+        IServiceProviderIsService services, TimeProvider? timeProvider = null)
         : BackgroundService
     {
         private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
         private readonly string[] graphs = [.. bindings.Keys];
+
+        public override Task StartAsync(CancellationToken cancellationToken)
+        {
+            // A workflow schedule starts its runs through this host's coordinator; fail before the first claim without one.
+            if (bindings.Values.Any(binding => binding.StartsWorkflows) && !services.IsService(typeof(DurableCoordinator)))
+            {
+                throw new InvalidOperationException(
+                    "A schedule targets a workflow, but this host has no durable coordinator. Register the coordinator role on the schedule host.");
+            }
+
+            return base.StartAsync(cancellationToken);
+        }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
