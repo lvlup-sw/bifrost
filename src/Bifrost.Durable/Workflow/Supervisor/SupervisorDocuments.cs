@@ -64,6 +64,12 @@ internal sealed record WorkflowDependencyBucket(string Id, DurableDependencyQuot
 {
     public bool OperatorAdjusted { get; init; }
 
+    /// <summary>The quota an operator's last change replaced, or null when no change replaced a different quota.</summary>
+    public DurableDependencyQuota? PreviousQuota { get; init; }
+
+    /// <summary>When an operator last changed the quota.</summary>
+    public DateTimeOffset? AdjustedAt { get; init; }
+
     internal decimal TokensAt(DateTimeOffset now)
     {
         var elapsed = Math.Max(0, (now - RefilledAt).Ticks) / (decimal)TimeSpan.TicksPerSecond;

@@ -7,17 +7,46 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 /// <summary>Changes a provisioned named quota through the trusted deployment host.</summary>
 public static class DurableDependencyAdministration
 {
-    /// <summary>Changes a declared resource's limits without replenishing consumed permits or revoking running work.</summary>
-    /// <remarks>Supply the known previous limits and register the replacement limits on the deployment host.
-    /// Retained visits and live hosts immediately honor the stored policy. New hosts validate it before listening.</remarks>
-    public static async Task ChangeBifrostDependencyQuotaAsync(this IServiceProvider services, string key,
-        DurableDependencyQuota expected, DurableDependencyQuota replacement, CancellationToken cancellationToken = default)
+    /// <summary>Reads the quota stored for a named dependency, or null when no work has used the dependency yet.</summary>
+    /// <remarks>The stored quota is the one every host enforces; a host that declares a different one refuses to start.</remarks>
+    public static async Task<DurableDependencyQuota?> GetBifrostDependencyQuotaAsync(this IServiceProvider services, string key,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        await using var scope = services.CreateAsyncScope();
+        var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
+        return await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, async (context, cancellationToken) =>
+            (await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken))?.Quota, cancellationToken);
+    }
+
+    /// <summary>Changes a declared resource's limits without replenishing consumed permits or revoking running work.</summary>
+    /// <remarks>Supply the known previous limits and register the replacement limits on the deployment host.
+    /// Retained visits and live hosts immediately honor the stored policy. New hosts validate it before listening.</remarks>
+    public static Task ChangeBifrostDependencyQuotaAsync(this IServiceProvider services, string key,
+        DurableDependencyQuota expected, DurableDependencyQuota replacement, CancellationToken cancellationToken = default)
+    {
         ArgumentNullException.ThrowIfNull(expected);
-        ArgumentNullException.ThrowIfNull(replacement);
         expected.Validate();
+        return ChangeAsync(services, key, expected, replacement, cancellationToken);
+    }
+
+    /// <summary>Changes a declared resource's limits to the replacement, whatever is stored now.</summary>
+    /// <remarks>
+    /// The change reads the stored limits under the dependency's lock and records them as the bucket's previous quota with the
+    /// change time, so an operator never needs to know the old value. Register the replacement limits on the deployment host
+    /// first; hosts that declare the replacement start once the change commits.
+    /// </remarks>
+    public static Task ChangeBifrostDependencyQuotaAsync(this IServiceProvider services, string key,
+        DurableDependencyQuota replacement, CancellationToken cancellationToken = default) =>
+        ChangeAsync(services, key, null, replacement, cancellationToken);
+
+    private static async Task ChangeAsync(IServiceProvider services, string key, DurableDependencyQuota? expected,
+        DurableDependencyQuota replacement, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        ArgumentNullException.ThrowIfNull(replacement);
         replacement.Validate();
         var routes = services.GetRequiredService<DurableDispatchRoutes>();
         if (!routes.NamedDependencies.TryGetValue(key, out var enrolled) || enrolled != replacement)
@@ -34,7 +63,7 @@ public static class DurableDependencyAdministration
             var now = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
             var current = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken)
                 ?? new(key, replacement, replacement.Burst, now);
-            if (current.Quota != replacement)
+            if (expected is not null && current.Quota != replacement)
             {
                 current.RequireQuota(expected);
             }
@@ -45,6 +74,8 @@ public static class DurableDependencyAdministration
                 Tokens = Math.Min(replacement.Burst, current.TokensAt(now)),
                 RefilledAt = now > current.RefilledAt ? now : current.RefilledAt,
                 OperatorAdjusted = true,
+                PreviousQuota = current.Quota == replacement ? current.PreviousQuota : current.Quota,
+                AdjustedAt = now,
             });
             return true;
         }, cancellationToken);
