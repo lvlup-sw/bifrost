@@ -1,1 +1,93 @@
 #nullable enable
+Bifrost.Ontology.Npgsql.IPostgresScopedOntologyActionBinder
+Bifrost.Ontology.Npgsql.IPostgresScopedOntologyActionBinder.BindAsync(Npgsql.NpgsqlTransaction! transaction, Bifrost.Ontology.Knowledge.KnowledgeScope! scope, string! grant, Bifrost.Ontology.Actions.ActionContext! context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Ontology.Npgsql.PostgresScopedOntologyActionBinding?>
+Bifrost.Ontology.Npgsql.IterativeScanMode
+Bifrost.Ontology.Npgsql.IterativeScanMode.Off = 0 -> Bifrost.Ontology.Npgsql.IterativeScanMode
+Bifrost.Ontology.Npgsql.IterativeScanMode.RelaxedOrder = 2 -> Bifrost.Ontology.Npgsql.IterativeScanMode
+Bifrost.Ontology.Npgsql.IterativeScanMode.StrictOrder = 1 -> Bifrost.Ontology.Npgsql.IterativeScanMode
+Bifrost.Ontology.Npgsql.IterativeScanOptions
+Bifrost.Ontology.Npgsql.IterativeScanOptions.EfSearch.get -> int?
+Bifrost.Ontology.Npgsql.IterativeScanOptions.EfSearch.init -> void
+Bifrost.Ontology.Npgsql.IterativeScanOptions.MaxScanTuples.get -> int?
+Bifrost.Ontology.Npgsql.IterativeScanOptions.MaxScanTuples.init -> void
+Bifrost.Ontology.Npgsql.IterativeScanOptions.Mode.get -> Bifrost.Ontology.Npgsql.IterativeScanMode
+Bifrost.Ontology.Npgsql.IterativeScanOptions.Mode.init -> void
+Bifrost.Ontology.Npgsql.PgVectorIndexType
+Bifrost.Ontology.Npgsql.PgVectorIndexType.Hnsw = 1 -> Bifrost.Ontology.Npgsql.PgVectorIndexType
+Bifrost.Ontology.Npgsql.PgVectorIndexType.IvfFlat = 0 -> Bifrost.Ontology.Npgsql.PgVectorIndexType
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.EnsureAllSchemasAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.EnsureSchemaAsync<T>(string? descriptorName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.EnsureSchemaAsync<T>(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.ExecuteAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.ExecuteSimilarityAsync<T>(Bifrost.Ontology.ObjectSets.SimilarityExpression! expression, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.PgVectorObjectSetProvider(Npgsql.NpgsqlDataSource! dataSource, Bifrost.Ontology.Embeddings.IEmbeddingProvider! embeddingProvider, Microsoft.Extensions.Options.IOptions<Bifrost.Ontology.Npgsql.PgVectorOptions!>! options, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider!>! logger, Bifrost.Ontology.OntologyGraph? graph = null) -> void
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.RelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.RelateAsync<TRel>(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, TRel! association, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.RelateBatchAsync(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.ObjectSets.RelateRequest!>! requests, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.StoreAsync<T>(string! descriptorName, T! item, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.StoreAsync<T>(T! item, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.StoreBatchAsync<T>(string! descriptorName, System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.StoreBatchAsync<T>(System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.StreamAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T!>!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, string! associationId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Npgsql.PgVectorOptions
+Bifrost.Ontology.Npgsql.PgVectorOptions.AutoCreateSchema.get -> bool
+Bifrost.Ontology.Npgsql.PgVectorOptions.AutoCreateSchema.set -> void
+Bifrost.Ontology.Npgsql.PgVectorOptions.ConnectionString.get -> string!
+Bifrost.Ontology.Npgsql.PgVectorOptions.ConnectionString.set -> void
+Bifrost.Ontology.Npgsql.PgVectorOptions.DefaultReadLimit.get -> int
+Bifrost.Ontology.Npgsql.PgVectorOptions.DefaultReadLimit.set -> void
+Bifrost.Ontology.Npgsql.PgVectorOptions.IndexType.get -> Bifrost.Ontology.Npgsql.PgVectorIndexType
+Bifrost.Ontology.Npgsql.PgVectorOptions.IndexType.set -> void
+Bifrost.Ontology.Npgsql.PgVectorOptions.IterativeScan.get -> Bifrost.Ontology.Npgsql.IterativeScanOptions?
+Bifrost.Ontology.Npgsql.PgVectorOptions.IterativeScan.set -> void
+Bifrost.Ontology.Npgsql.PgVectorOptions.PgVectorOptions() -> void
+Bifrost.Ontology.Npgsql.PgVectorOptions.Schema.get -> string!
+Bifrost.Ontology.Npgsql.PgVectorOptions.Schema.set -> void
+Bifrost.Ontology.Npgsql.PgVectorServiceCollectionExtensions
+Bifrost.Ontology.Npgsql.PostgresScopedOntologyActionBinding
+Bifrost.Ontology.Npgsql.PostgresScopedOntologyActionBinding.Dispatcher.get -> Bifrost.Ontology.Actions.IActionDispatcher!
+Bifrost.Ontology.Npgsql.PostgresScopedOntologyActionBinding.Dispatcher.init -> void
+Bifrost.Ontology.Npgsql.PostgresScopedOntologyActionBinding.PostgresScopedOntologyActionBinding(Bifrost.Ontology.Actions.ActionPrincipal! Principal, Bifrost.Ontology.Actions.IActionDispatcher! Dispatcher) -> void
+Bifrost.Ontology.Npgsql.PostgresScopedOntologyActionBinding.Principal.get -> Bifrost.Ontology.Actions.ActionPrincipal!
+Bifrost.Ontology.Npgsql.PostgresScopedOntologyActionBinding.Principal.init -> void
+Bifrost.Ontology.Npgsql.PostgresScopedOntologyActionDispatcher
+Bifrost.Ontology.Npgsql.PostgresScopedOntologyActionDispatcher.DispatchAsync(Bifrost.Ontology.Knowledge.KnowledgeScope! scope, string! grant, Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Npgsql.PostgresScopedOntologyActionDispatcher.PostgresScopedOntologyActionDispatcher(Npgsql.NpgsqlDataSource! dataSource, Bifrost.Ontology.Npgsql.IPostgresScopedOntologyActionBinder! binder) -> void
+Bifrost.Ontology.Npgsql.Schema.JunctionTableDescriptor
+Bifrost.Ontology.Npgsql.Schema.JunctionTableDescriptor.IsPolymorphic.get -> bool
+Bifrost.Ontology.Npgsql.Schema.JunctionTableDescriptor.IsPolymorphic.init -> void
+Bifrost.Ontology.Npgsql.Schema.JunctionTableDescriptor.LinkName.get -> string!
+Bifrost.Ontology.Npgsql.Schema.JunctionTableDescriptor.LinkName.init -> void
+Bifrost.Ontology.Npgsql.Schema.JunctionTableDescriptor.SourceTable.get -> string!
+Bifrost.Ontology.Npgsql.Schema.JunctionTableDescriptor.SourceTable.init -> void
+Bifrost.Ontology.Npgsql.Schema.JunctionTableDescriptor.TargetDescriptorName.get -> string!
+Bifrost.Ontology.Npgsql.Schema.JunctionTableDescriptor.TargetDescriptorName.init -> void
+Bifrost.Ontology.Npgsql.Schema.JunctionTableDescriptor.TargetTable.get -> string!
+Bifrost.Ontology.Npgsql.Schema.JunctionTableDescriptor.TargetTable.init -> void
+Bifrost.Ontology.Npgsql.Schema.OntologySchemaIdentifierException
+Bifrost.Ontology.Npgsql.Schema.OntologySchemaIdentifierException.DerivedIdentifier.get -> string!
+Bifrost.Ontology.Npgsql.Schema.OntologySchemaIdentifierException.FirstName.get -> string!
+Bifrost.Ontology.Npgsql.Schema.OntologySchemaIdentifierException.OntologySchemaIdentifierException(string! firstName, string! secondName, string! derivedIdentifier) -> void
+Bifrost.Ontology.Npgsql.Schema.OntologySchemaIdentifierException.SecondName.get -> string!
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.AssociationId.get -> string!
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.AssociationId.init -> void
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.SourceId.get -> string!
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.SourceId.init -> void
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.SystemFrom.get -> System.DateTimeOffset
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.SystemFrom.init -> void
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.SystemTo.get -> System.DateTimeOffset?
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.SystemTo.init -> void
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.TargetId.get -> string!
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.TargetId.init -> void
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.ValidFrom.get -> System.DateTimeOffset
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.ValidFrom.init -> void
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.ValidTo.get -> System.DateTimeOffset?
+Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow.ValidTo.init -> void
+static Bifrost.Ontology.Npgsql.PgVectorServiceCollectionExtensions.AddPgVectorObjectSets(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Bifrost.Ontology.Npgsql.PgVectorOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Ontology.Npgsql.PgVectorServiceCollectionExtensions.UsePgVector(this Bifrost.Ontology.Configuration.OntologyOptions! options, string! connectionString) -> Bifrost.Ontology.Configuration.OntologyOptions!
+static Bifrost.Ontology.Npgsql.PgVectorServiceCollectionExtensions.UsePgVector(this Bifrost.Ontology.Configuration.OntologyOptions! options, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource) -> Bifrost.Ontology.Configuration.OntologyOptions!
+static Bifrost.Ontology.Npgsql.PgVectorServiceCollectionExtensions.UsePgVector(this Bifrost.Ontology.Configuration.OntologyOptions! options, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory) -> Bifrost.Ontology.Configuration.OntologyOptions!

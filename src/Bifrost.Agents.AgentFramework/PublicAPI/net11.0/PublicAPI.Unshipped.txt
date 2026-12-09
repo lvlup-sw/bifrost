@@ -1,3 +1,1 @@
 #nullable enable
-static Bifrost.Agents.AgentFramework.BifrostAgentFrameworkExtensions.UseBifrostStepMemoization(this Microsoft.Extensions.AI.ChatClientBuilder! builder) -> Microsoft.Extensions.AI.ChatClientBuilder!
-*REMOVED*static Bifrost.Agents.AgentFramework.BifrostAgentFrameworkExtensions.UseBifrostStepMemoization(this Microsoft.Extensions.AI.IChatClient! client) -> Microsoft.Extensions.AI.IChatClient!

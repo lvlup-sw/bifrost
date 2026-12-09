@@ -1,19 +1,19 @@
 #nullable enable
 Bifrost.Schema.SchemaMigrator
 Bifrost.Schema.SchemaPlan
-Bifrost.Schema.SchemaPlan.Adopt.get -> string![]!
+Bifrost.Schema.SchemaPlan.Adopt.get -> System.Collections.Generic.IReadOnlyList<string!>!
 Bifrost.Schema.SchemaPlan.Adopt.init -> void
-Bifrost.Schema.SchemaPlan.Apply.get -> string![]!
+Bifrost.Schema.SchemaPlan.Apply.get -> System.Collections.Generic.IReadOnlyList<string!>!
 Bifrost.Schema.SchemaPlan.Apply.init -> void
 Bifrost.Schema.SchemaPlan.RenameFrom.get -> string?
 Bifrost.Schema.SchemaPlan.RenameFrom.init -> void
-Bifrost.Schema.SchemaPlan.SchemaPlan(string! Store, string! State, string! Target, string![]! Adopt, string![]! Apply) -> void
+Bifrost.Schema.SchemaPlan.SchemaPlan(string! Store, string! State, string! Target, System.Collections.Generic.IReadOnlyList<string!>! Adopt, System.Collections.Generic.IReadOnlyList<string!>! Apply) -> void
 Bifrost.Schema.SchemaPlan.State.get -> string!
 Bifrost.Schema.SchemaPlan.State.init -> void
 Bifrost.Schema.SchemaPlan.Store.get -> string!
 Bifrost.Schema.SchemaPlan.Store.init -> void
 Bifrost.Schema.SchemaPlan.Target.get -> string!
 Bifrost.Schema.SchemaPlan.Target.init -> void
-static Bifrost.Schema.SchemaMigrator.ApplyAsync(string! store, string! target, Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Schema.SchemaPlan!>!
+static Bifrost.Schema.SchemaMigrator.ApplyAsync(string! store, string! target, Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Schema.SchemaPlan!>!
 static Bifrost.Schema.SchemaMigrator.CurrentTarget(string! store) -> string!
-static Bifrost.Schema.SchemaMigrator.PlanAsync(string! store, Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Schema.SchemaPlan!>!
+static Bifrost.Schema.SchemaMigrator.PlanAsync(string! store, Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Schema.SchemaPlan!>!
