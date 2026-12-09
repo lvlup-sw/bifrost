@@ -90,7 +90,7 @@ steps:
     command: scripts/ci/release-dry-run.sh
     # The release image lvlup-sw/.github pins in ci/workloads/bifrost_release.json, which carries SDK 11 and the
     # release control's rehearsal tool. That repository's check-enrolled.sh keeps this digest equal to the pin.
-    image: ghcr.io/lvlup-sw/ci-worker-validation:7799e45e46492b4a0c34d47c666790e04c8340a7@sha256:ac7e072b85a600f325d52181a3877434a21fcc712e5d07f1d86a3f0aced95120
+    image: ghcr.io/lvlup-sw/ci-worker-validation:7784fc0ffbd811149b112d57b06578d7f7d1c43f@sha256:70e1a5c4a414660147d0a76cd1858dc6faf109692ecbd3409b9d6e00b2c8ddf6
     agents: { queue: pr-large }
     timeout_in_minutes: 30
     cancel_on_build_failing: true
