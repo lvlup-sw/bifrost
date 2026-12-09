@@ -17,7 +17,7 @@ namespace Bifrost.Architecture.Tests;
 /// </summary>
 /// <remarks>
 /// Ported: 1.1, 1.2, 1.3, 2.1, 2.2, 2.3, 3.2, 3.3, 3.4, 3.5, 4.1, 5.1, 5.1b, 6.1, 6.2,
-/// 7.1, 7.2, 8.3. Not ported, per the doc: 5.2 is an informational id-gap listing
+/// 7.1, 7.2, 8.3, 9.1, 9.2, 9.3, 9.4. Not ported, per the doc: 5.2 is an informational id-gap listing
 /// with no pass/fail; 5.3 diffs against the last release tag (needs git history and
 /// a tag to name); 8.1 and 8.2 need the context around each hit (a preceding null
 /// check, a <c>ClrType is not null</c> guard) that a line scan cannot see, so they
@@ -76,6 +76,12 @@ public class DeterministicChecksTests
     private static readonly Regex MutableCollection = new(@"\b(List|Dictionary|HashSet)<", RegexOptions.CultureInvariant);
     private static readonly Regex SymbolKeyAssignment = new(@"SymbolKey\s*=", RegexOptions.CultureInvariant);
     private static readonly Regex ConfigureAwaitFalse = new(@"\.ConfigureAwait\(\s*false\s*\)", RegexOptions.CultureInvariant);
+    private static readonly Regex NotPackable = new(@"<IsPackable>\s*false\s*</IsPackable>|<PackAsTool>\s*true\s*</PackAsTool>", RegexOptions.CultureInvariant);
+    private static readonly Regex PublicApiAnalyzersReference = new(@"<PackageReference\s+Include=""Microsoft\.CodeAnalysis\.PublicApiAnalyzers""", RegexOptions.CultureInvariant);
+    private static readonly Regex TrackingRuleId = new(@"\bRS00(16|17|36|37|41)\b", RegexOptions.CultureInvariant);
+    private static readonly Regex SilencedTrackingRule = new(@"<NoWarn>.*\bRS00(16|17|36|37|41)\b|dotnet_diagnostic\.RS00(16|17|36|37|41)\.severity\s*=\s*(none|silent|suggestion)|#pragma\s+warning\s+disable\b.*\bRS00(16|17|36|37|41)\b|SuppressMessage\(.*\bRS00(16|17|36|37|41)\b", RegexOptions.CultureInvariant);
+    private static readonly Regex PublicJsonContext = new(@"^\s*public\s+(?:\w+\s+)*class\s+\w+\s*:\s*(?:System\.Text\.Json\.Serialization\.)?JsonSerializerContext\b", RegexOptions.CultureInvariant);
+    private static readonly Regex ObliviousBaselineLine = new(@"^~", RegexOptions.CultureInvariant);
     private static readonly Regex WithCancellationConfigureAwaitFalse = new(@"\.WithCancellation\([^)]*\)\s*\.ConfigureAwait\(\s*false\s*\)", RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -328,6 +334,88 @@ public class DeterministicChecksTests
 
         await Assert.That(hits).IsNotEmpty()
             .Because("Check 8.3: no 'SymbolKey =' in tests/Bifrost.Ontology.Tests; the polyglot identity path is unexercised by tests");
+    }
+
+    /// <summary>
+    /// U-9 / 9.1: every packable <c>src/</c> library has net10.0 and net11.0 PublicAPI baselines
+    /// and references the analyzer that enforces them. Projects are found by scanning, so a new
+    /// package is covered by default; only <c>IsPackable=false</c> projects and dotnet tools are skipped.
+    /// </summary>
+    [Test]
+    public async Task Check_9_1_EveryPackableProjectTracksItsPublicApi()
+    {
+        var projects = RepoTree.Files("src", "*.csproj")
+            .Where(csproj => !NotPackable.IsMatch(File.ReadAllText(csproj)))
+            .ToList();
+        await Assert.That(projects).IsNotEmpty()
+            .Because("Check 9.1: no packable project found under src/; the scan has lost its subject");
+
+        var problems = new List<string>();
+        foreach (var csproj in projects)
+        {
+            var directory = Path.GetDirectoryName(csproj)!;
+            if (!PublicApiAnalyzersReference.IsMatch(File.ReadAllText(csproj)))
+            {
+                problems.Add($"{RepoTree.Relative(csproj)}: no Microsoft.CodeAnalysis.PublicApiAnalyzers PackageReference");
+            }
+
+            foreach (var tfm in (string[])["net10.0", "net11.0"])
+            {
+                foreach (var file in (string[])["PublicAPI.Shipped.txt", "PublicAPI.Unshipped.txt"])
+                {
+                    var baseline = Path.Combine(directory, "PublicAPI", tfm, file);
+                    if (!File.Exists(baseline))
+                    {
+                        problems.Add($"{RepoTree.Relative(baseline)}: missing");
+                    }
+                }
+            }
+        }
+
+        await Assert.That(problems).IsEmpty()
+            .Because("Check 9.1: every packable library tracks its whole public surface in PublicAPI/<tfm>/PublicAPI.{Shipped,Unshipped}.txt:\n" + string.Join("\n", problems));
+    }
+
+    /// <summary>
+    /// U-9 / 9.2: no project silences a PublicAPI tracking rule (RS0016, RS0017, RS0036, RS0037,
+    /// RS0041) through NoWarn, an analyzer config, a pragma or a SuppressMessage.
+    /// </summary>
+    [Test]
+    public async Task Check_9_2_NoPublicApiTrackingRuleIsSilenced()
+    {
+        var files = RepoTree.Files("src", "*.csproj", "*.props", "*.targets", "*.globalconfig", ".editorconfig", "*.cs")
+            .Concat([
+                RepoTree.RequireFile("Directory.Build.props"),
+                RepoTree.RequireFile("Directory.Build.targets"),
+                RepoTree.RequireFile(".editorconfig"),
+            ]);
+        var hits = RepoTree.Grep(files, SilencedTrackingRule, lineFilter: TrackingRuleId.IsMatch);
+
+        await AssertNoHits("9.2", "the PublicAPI baselines are complete only if RS0016/RS0017/RS0036/RS0037/RS0041 stay on everywhere in src/", hits);
+    }
+
+    /// <summary>
+    /// U-9 / 9.3: no public <c>JsonSerializerContext</c>. Its members are source-generated, and
+    /// generated code stays out of the public surface; cross-assembly use goes through InternalsVisibleTo.
+    /// </summary>
+    [Test]
+    public async Task Check_9_3_NoPublicSourceGeneratedJsonContexts()
+    {
+        var hits = RepoTree.Grep(RepoTree.Files("src", "*.cs"), PublicJsonContext);
+
+        await AssertNoHits("9.3", "JsonSerializerContext types are internal so their generated members stay out of the PublicAPI baselines", hits);
+    }
+
+    /// <summary>U-9 / 9.4: no oblivious (<c>~</c>) line in any PublicAPI baseline.</summary>
+    [Test]
+    public async Task Check_9_4_NoObliviousPublicApiEntries()
+    {
+        var baselines = RepoTree.Files("src", "PublicAPI.*.txt");
+        await Assert.That(baselines).IsNotEmpty()
+            .Because("Check 9.4: no PublicAPI baseline found under src/; the scan has lost its subject");
+        var hits = RepoTree.Grep(baselines, ObliviousBaselineLine);
+
+        await AssertNoHits("9.4", "every public member carries nullable annotations; a '~' line means it was compiled nullable-oblivious", hits);
     }
 
     /// <summary>

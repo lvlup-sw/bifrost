@@ -828,4 +828,4 @@ public static class ScheduleOccurrenceCalculator
 [JsonSerializable(typeof(WorkflowSchedule))]
 [JsonSerializable(typeof(WorkflowScheduleState))]
 [JsonSerializable(typeof(WorkflowOccurrence))]
-public sealed partial class ScheduleJsonContext : JsonSerializerContext;
+internal sealed partial class ScheduleJsonContext : JsonSerializerContext;

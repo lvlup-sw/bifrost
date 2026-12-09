@@ -278,3 +278,48 @@ grep -rn 'SymbolKey\s*=' tests/Bifrost.Ontology.Tests/ --include='*.cs'
 ```
 
 Expected: at least one match. Zero means the polyglot path is unexercised by tests.
+
+## U-9: Idiomatic public API, fully tracked
+
+### Check 9.1: Every packable library has PublicAPI baselines
+
+```bash
+for csproj in $(find src -name '*.csproj'); do
+  grep -qE '<IsPackable>\s*false|<PackAsTool>\s*true' "$csproj" && continue
+  dir=$(dirname "$csproj")
+  grep -q 'Include="Microsoft.CodeAnalysis.PublicApiAnalyzers"' "$csproj" || echo "$csproj: no analyzer"
+  for tfm in net10.0 net11.0; do
+    for f in PublicAPI.Shipped.txt PublicAPI.Unshipped.txt; do
+      [ -f "$dir/PublicAPI/$tfm/$f" ] || echo "$dir/PublicAPI/$tfm/$f: missing"
+    done
+  done
+done
+```
+
+Expected: empty. `contracts/` is exempt: its records are generated from TypeSpec and gated by `scripts/contracts-schema-diff.mjs`.
+
+### Check 9.2: No PublicAPI tracking rule is silenced
+
+```bash
+grep -rnE '<NoWarn>.*\bRS00(16|17|36|37|41)\b|dotnet_diagnostic\.RS00(16|17|36|37|41)\.severity\s*=\s*(none|silent|suggestion)|#pragma\s+warning\s+disable\b.*\bRS00(16|17|36|37|41)\b|SuppressMessage\(.*\bRS00(16|17|36|37|41)\b' \
+  src/ Directory.Build.props Directory.Build.targets .editorconfig \
+  --include='*.csproj' --include='*.props' --include='*.targets' --include='*.globalconfig' --include='.editorconfig' --include='*.cs'
+```
+
+Expected: empty. RS0026 and RS0027 (optional-parameter overload rules) are still suppressed. They join the gate through the analyzer ratchet in the audit design.
+
+### Check 9.3: No public source-generated JSON context
+
+```bash
+grep -rnE '^\s*public\s+(\w+\s+)*class\s+\w+\s*:\s*(System\.Text\.Json\.Serialization\.)?JsonSerializerContext\b' src/ --include='*.cs'
+```
+
+Expected: empty. Generated members stay out of the baselines; another assembly that needs the context gets `InternalsVisibleTo`.
+
+### Check 9.4: No oblivious baseline lines
+
+```bash
+grep -rn '^~' src/ --include='PublicAPI.*.txt'
+```
+
+Expected: empty.

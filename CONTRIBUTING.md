@@ -55,36 +55,31 @@ capture where required. Keep `.ConfigureAwait(false)` on an async enumerable
 after `.WithCancellation(...)`. The configured enumerator's awaiters already
 carry a capture policy and the build rewriter leaves them alone.
 
-## Cross-product API stability (builder interfaces)
+## Public API baselines
 
-The 7 `Bifrost.Builders` interfaces — `IWorkflowBuilder<TState>`,
-`IBranchBuilder<TState>`, `ILoopBuilder<TState>`, `IForkJoinBuilder<TState>`,
-`IApprovalBuilder<TState, TApprover>`, `IFailureBuilder<TState>`, and
-`IStepConfiguration<TState>` — are a **cross-product contract**. exarchos's
-`bifrost-api-mirror.test.ts` parses their signatures; an unguarded breaking
-change here is invisible until exarchos CI fails downstream.
+Every packable library under `src/` tracks its whole public surface in
+`PublicAPI/<tfm>/PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt`, enforced by
+`Microsoft.CodeAnalysis.PublicApiAnalyzers` (invariant
+[U-9](docs/architecture/invariants/U-9-idiomatic-dotnet-public-api.md)). A public
+change without a matching baseline line fails the build with RS0016 or RS0017.
 
-These interfaces are baselined in
-`src/Bifrost/PublicAPI/PublicAPI.Shipped.txt` and enforced by
-`Microsoft.CodeAnalysis.PublicApiAnalyzers`. The baseline is scoped to **only**
-those 7 interfaces (INV-1) via `src/Bifrost/PublicApi.globalconfig` (silences
-the analyzer assembly-wide, covering in-memory source-generator output) and
-`src/Bifrost/.editorconfig` (re-enables RS0016/RS0017 as build-breaking
-errors for just the 7 interface files).
+When you add, change or remove a public member:
 
-**When you change a builder signature**, the build fails (RS0016/RS0017) with:
+1. Run `dotnet format analyzers src/<Project>/<Project>.csproj --diagnostics RS0016`
+   (or apply the IDE code fix) to add the lines to `PublicAPI.Unshipped.txt`. Copy
+   them to the `net11.0` baseline as well, adding any member that exists only under
+   `NET11_0_OR_GREATER`.
+2. Add a CHANGELOG entry. A removed or changed member is a clean break: replace the
+   shape, do not keep the old one behind `[Obsolete]`.
+3. Keep generated code out of the surface. Source-generated types such as
+   `JsonSerializerContext` are `internal`; another assembly that needs one gets
+   `InternalsVisibleTo`.
 
-> Update PublicAPI.Unshipped.txt and add a CHANGELOG entry under Cross-product breaking changes.
-
-To satisfy the gate:
-
-1. Run `dotnet format analyzers src/Bifrost/Bifrost.csproj --diagnostics
-   RS0016` (or apply the IDE code-fix) to add the new/changed lines to
-   `src/Bifrost/PublicAPI/PublicAPI.Unshipped.txt`.
-2. Add an entry under the `### Cross-product breaking changes` section of
-   `CHANGELOG.md` describing the change.
-3. Adding a member is a **minor** bump; renaming or removing one is a **major**
-   bump (the diagnostic IDs and builder surface are public contract, INV-5).
+For `src/Bifrost`, `PublicAPI.Shipped.txt` lists the members in the newest `v*`
+tag and `PublicAPI.Unshipped.txt` lists the members added since;
+`scripts/check-unshipped-against-tag.sh` enforces that split. New public API should
+follow the conventions in the
+[API audit design](docs/designs/2026-12-08-idiomatic-api-audit.md).
 
 ## Pull Request Process
 

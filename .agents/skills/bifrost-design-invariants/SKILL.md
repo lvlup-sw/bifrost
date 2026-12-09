@@ -39,6 +39,7 @@ This sentence governs every invariant below. When a candidate constraint doesn't
 - [**U-6**](../../../docs/architecture/invariants/U-6-sealed-by-default.md) — Sealed-by-default for DSL and descriptor types. **HIGH** · `axiom_overlap: DIM-6` (also DIM-3)
 - [**U-7**](../../../docs/architecture/invariants/U-7-immutable-record-state.md) — Immutable record state; step results never mutate input. **HIGH** · `axiom_overlap: DIM-7` (also DIM-3, DIM-4)
 - [**U-8**](../../../docs/architecture/invariants/U-8-polyglot-identity.md) — Polyglot identity: `ClrType` OR `SymbolKey`, both first-class. **HIGH** · `axiom_overlap: DIM-3` (also DIM-1, DIM-6)
+- [**U-9**](../../../docs/architecture/invariants/U-9-idiomatic-dotnet-public-api.md) — Public API follows .NET conventions; every packable project tracks its whole surface in PublicAPI baselines. **HIGH** · `axiom_overlap: DIM-3` (also DIM-6, DIM-8)
 
 See [`deterministic-checks.md`](../../../docs/architecture/invariants/deterministic-checks.md) for mechanical grep / structural patterns per invariant. The canonical catalog lives in [`docs/architecture/invariants/`](../../../docs/architecture/invariants/README.md) with its machine-readable twin at [`.exarchos/invariants.md`](../../../.exarchos/invariants.md); ids were INV-N until 2026-09-10 and are U-N now (exarchos reserves `INV-*`).
 

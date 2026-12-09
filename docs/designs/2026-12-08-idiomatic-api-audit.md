@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-08
 - **Issue:** builds on [#423](https://github.com/lvlup-sw/bifrost/issues/423)
-- **Status:** Proposed. Method piloted on `Bifrost.Quartz`. The full audit and the CI gates are not started
+- **Status:** Accepted 2026-12-08. Method piloted on `Bifrost.Quartz`. Gate 1 (complete baselines) and invariant U-9 are implemented. The other gates and the package-by-package audit are not started
 
 ## Summary
 
@@ -12,7 +12,7 @@ The audit has eleven domains. Each domain names its source of truth (the Framewo
 
 Detection runs in four layers, cheapest first:
 
-1. **Inventory.** The PublicAPI baselines become the complete list of what ships. Today they are not (see [Baseline coverage](#baseline-coverage)).
+1. **Inventory.** The PublicAPI baselines become the complete list of what ships. They were not until Gate 1 (see [Baseline coverage](#baseline-coverage)).
 2. **Built-in analyzers.** A curated `api-audit` analyzer profile turns on the FDG-mapped CA rules for public surface, behind a ratchet so the existing count can only fall.
 3. **Repository analyzers and convention tests.** Rules no CA analyzer has, for the smells #419, #423 and #430 found by hand, live in a repo-only analyzer (`BFAPI*` ids) and in `Bifrost.Architecture.Tests`.
 4. **Review.** A per-domain checklist for what tools cannot judge, used in the audit and on every PR that changes a `PublicAPI.Unshipped.txt`.
@@ -42,6 +42,8 @@ The clearest example is #419. PostgreSQL sign-in took only a connection string. 
 ### Baseline coverage
 
 The audit needs a complete inventory, and the baselines are the cheapest one: a flat, diffable list of every public member with nullability. Three gaps stop them from serving that role.
+
+These gaps were closed with Gate 1 (see [Gate 1](#gate-1-complete-baselines)).
 
 - **The core package is partly tracked.** `Bifrost` declares about 392 public types. Its baseline lists 36. `PublicApi.globalconfig` silences the analyzer globally and re-enables it for an allowlist, because in-memory generator output once leaked into the surface (INV-1 scoping). The first allowlist section names ten builder files that #365 deleted, so the gate now covers five files.
 - **Three packable projects have no baseline:** `LevelUp.Bifrost.Knowledge.Npgsql` (12 public types), `LevelUp.Bifrost.Knowledge.Embeddings` (5) and `LevelUp.Bifrost.Inspector` (20). `Bifrost.Schema.Tool` is a dotnet tool and needs none.
@@ -187,9 +189,9 @@ Severity reuses #423's criteria.
 | **S3** | Convention drift with no behavioral effect | Naming, missing enum zero member, `string.Contains(char)` without a comparison |
 | **Info** | A rule hit to triage, often a false positive | CA1812 on DI-activated types. CA2100 on SQL built from validated identifiers |
 
-Each finding also gets a **break class** from the baseline diff: *none*, *source* (callers recompile and edit), or *binary* (callers recompile). S2 and S3 findings that are source or binary breaks are batched into one PR per package per minor version, with the CHANGELOG entry and a `docs/handoffs/` notice that #430 already uses. Anything that crosses a design-rule boundary (U-1..U-8, a BF/AGWF/AONT rule, persisted identity) is flagged with a proposal, not changed.
+Each finding also gets a **break class** from the baseline diff: *none*, *source* (callers recompile and edit), or *binary* (callers recompile). The break class sizes the CHANGELOG entry. It does not decide whether a fix ships: Bifrost has no external consumers, so every fix is a clean break. The shape is replaced, and the old one is not kept behind `[Obsolete]`, before or after 4.1.0 GA. Fixes are batched into one PR per package. Anything that crosses a design-rule boundary (U-1..U-8, a BF/AGWF/AONT rule, persisted identity) is flagged with a proposal, not changed.
 
-**Timing.** The 4.1.0 line is at rc.5. A binary break is cheapest before 4.1.0 GA. After GA, S2 fixes add the idiomatic overload and mark the old one `[Obsolete]` for a minor version before removal.
+**Timing.** No deprecation window. A fix lands when its package is audited.
 
 ## Running the audit
 
@@ -212,9 +214,11 @@ The audit runs per package, in dependency order (`Bifrost` → `Durable` → hos
 ### Gate 1: complete baselines
 
 - Add baselines to `Knowledge.Npgsql`, `Knowledge.Embeddings` and `Inspector`.
-- Replace the core package's allowlist scoping with full tracking. Generator output can be excluded by marking emitted types `[EditorBrowsable(Never)]` and `[GeneratedCode]` in an excluded namespace, or by listing the generated files in `.editorconfig` with `generated_code = true`. Either keeps the INV-1 protection that motivated the allowlist.
-- Stop suppressing RS0041 and fill in the `~` entries.
-- An architecture test fails if a packable project has no `PublicAPI/` folder.
+- Replace the core package's allowlist scoping with full tracking, and keep generated code out. PublicApiAnalyzers reports generated code, and in-memory generated files have no path an `.editorconfig` glob or `generated_code = true` can match, so generated code is kept out at the source instead: the only generated public members were the two source-generated JSON contexts, which are now `internal` (Durable and WorkerRunner.Hosting reach them through `InternalsVisibleTo`). MemoryPack and `[LoggerMessage]` add no public members of their own. `contracts/` is exempt because it is generated from TypeSpec and has its own schema-diff gate.
+- Stop suppressing RS0041 and remove the `~` entries.
+- Invariant U-9 records the rule, and `Bifrost.Architecture.Tests` checks it (9.1 to 9.4): every packable library has net10.0 and net11.0 baselines and the analyzer reference, no tracking rule is silenced, no `JsonSerializerContext` is public, and no baseline has a `~` line.
+
+**Implemented.** The core baseline grew from 148 to 3,340 Shipped lines (the new members shipped in rc.5, so they go in Shipped per the core convention). The three new baselines list 91, 36 and 282 members. `BuilderApiBaselineTests` no longer asserts the allowlist; it keeps the retired-builder and reviewed-member checks.
 
 ### Gate 2: the analyzer ratchet
 
@@ -258,7 +262,7 @@ A method with no fixture fails the test, so new registration methods cannot skip
 - A checklist file, `docs/architecture/api-review-checklist.md`, with one short section per domain.
 - A `.coderabbit.yaml` path instruction on `**/PublicAPI.Unshipped.txt` that asks for that checklist, and the reference API for any new seam.
 - An `.agents/skills/api-review` skill that wraps the checklist and the query script, as `design-invariants` wraps the invariants.
-- Optional, and a design-rule change for Reed to decide: register "public API follows the conventions in the checklist" as invariant U-9, so the architecture tests pair it with its gates.
+- Invariant U-9 (added with Gate 1) names each gate as it lands, so removing a gate or disabling a `BFAPI` rule is a design-rule change that the catalog tests surface.
 
 ## Pilot: `Bifrost.Quartz`
 
@@ -290,17 +294,17 @@ Three more hits were S3 conventions: CA1307 (three `string.Contains`/`IndexOf(ch
 
 ## Rollout
 
-1. **Baselines (Gate 1).** Fill the three missing baselines and the oblivious entries. Decide the core scoping change.
+1. **Baselines (Gate 1).** Done: the three missing baselines, full core tracking, RS0041, and invariant U-9.
 2. **Profile and ratchet (Gate 2).** Land `api-audit.globalconfig`, the SARIF ratchet and its first baseline. This makes the debt visible per rule and per package without failing any build.
 3. **Analyzers and convention tests (Gates 3 and 4).** `BFAPI001`–`BFAPI005` and `RegistrationConventionTests`, each starting in the ratchet.
-4. **Audit, package by package.** Record findings in a tracking issue linked to #423, and fix S1 and S2 in batched PRs before 4.1.0 GA where the break class allows it.
+4. **Audit, package by package.** Record findings in a tracking issue linked to #423, and fix them in batched clean-break PRs.
 5. **Review gate (Gate 5).** Checklist, CodeRabbit instruction and agent skill, once the checklist has settled through the first packages.
 
-## Decisions needed
+## Decisions (resolved 2026-12-08)
 
-| Item | Proposal |
+| Item | Decision |
 |---|---|
-| Breaking-change window | Fix S2 binary breaks (Q1, Q5 and their equivalents in other packages) before 4.1.0 GA. After GA, add overloads and obsolete the old shapes for one minor |
-| Core baseline scoping | Track the full `Bifrost` surface and exclude generator output by attribute or `generated_code`, replacing the allowlist |
-| U-9 | Register the API conventions as an invariant with its gates in `Bifrost.Architecture.Tests` |
-| Lvlup.Build | Keep the API profile in this repository first. Move it into Lvlup.Build once it has settled, so basileus and the other .NET repositories get it |
+| Breaking-change window | Clean breaks only, before and after 4.1.0 GA. Bifrost has no real consumers, so no `[Obsolete]` shims or deprecation cycles |
+| Core baseline scoping | Track the whole `Bifrost` surface except generated code. Done in Gate 1 |
+| U-9 | Add it following the existing invariant conventions (prose file, catalog entry, README row, deterministic checks). Done in Gate 1 |
+| Lvlup.Build | Tune the API profile and analyzers in this repository, then move the general parts into Lvlup.Build |

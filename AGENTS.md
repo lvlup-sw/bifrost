@@ -48,7 +48,7 @@ tests/
 samples/                         # runnable examples (ProjectReference into src/)
 scripts/                         # codegen, schema diff, packed-artifact probes, drift checks
 docs/                            # Astro + Starlight site (src/content/docs/) + adrs/ architecture/ designs/ plans/ specs/ research/ handoffs/ diagnostics/
-.exarchos/invariants.md          # machine-readable invariants catalog (U-1..U-8); .exarchos.yml registers it
+.exarchos/invariants.md          # machine-readable invariants catalog (U-1..U-9); .exarchos.yml registers it
 .agents/skills/                  # agent skills (design-invariants indexes docs/architecture/invariants/)
 ```
 

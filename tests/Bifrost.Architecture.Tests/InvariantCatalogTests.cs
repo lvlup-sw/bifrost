@@ -21,7 +21,7 @@ public class InvariantCatalogTests
 {
     private const string ProseDirectory = "docs/architecture/invariants";
 
-    private static readonly string[] ExpectedIds = ["U-1", "U-2", "U-3", "U-4", "U-5", "U-6", "U-7", "U-8"];
+    private static readonly string[] ExpectedIds = ["U-1", "U-2", "U-3", "U-4", "U-5", "U-6", "U-7", "U-8", "U-9"];
 
     private static readonly Regex ProseFileName = new(@"^(U-\d+)-.+\.md$", RegexOptions.CultureInvariant);
 
@@ -29,9 +29,9 @@ public class InvariantCatalogTests
 
     private static readonly Regex CatalogRegistration = new(@"^-\s*path:\s*\.exarchos/invariants\.md$", RegexOptions.CultureInvariant);
 
-    /// <summary>(a) The catalog carries exactly U-1..U-8, each once.</summary>
+    /// <summary>(a) The catalog carries exactly U-1..U-9, each once.</summary>
     [Test]
-    public async Task Catalog_Ids_AreExactlyU1ThroughU8_WithNoDuplicates()
+    public async Task Catalog_Ids_AreExactlyU1ThroughU9_WithNoDuplicates()
     {
         var catalog = InvariantCatalogParser.Load();
         var ids = catalog.Invariants.Select(e => e.Id).ToList();
@@ -48,7 +48,7 @@ public class InvariantCatalogTests
         await Assert.That(missing).IsEmpty()
             .Because($"{InvariantCatalogParser.CatalogPath} lost an invariant: {string.Join(", ", missing)}");
         await Assert.That(unexpected).IsEmpty()
-            .Because($"{InvariantCatalogParser.CatalogPath} carries ids outside U-1..U-8: {string.Join(", ", unexpected)}. Adding an invariant means a new U-N-*.md, a README row and an update to this test's expected set.");
+            .Because($"{InvariantCatalogParser.CatalogPath} carries ids outside U-1..U-9: {string.Join(", ", unexpected)}. Adding an invariant means a new U-N-*.md, a README row and an update to this test's expected set.");
     }
 
     /// <summary>(b) Every id has exactly one U-N-*.md and every U-N-*.md has a catalog id.</summary>

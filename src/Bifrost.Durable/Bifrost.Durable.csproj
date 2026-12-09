@@ -16,6 +16,7 @@
     <PackageReference Include="WolverineFx.Postgresql" />
     <PackageReference Include="WolverineFx.RuntimeCompilation" />
     <InternalsVisibleTo Include="Bifrost.Quartz" />
+    <InternalsVisibleTo Include="Bifrost.WorkerRunner.Hosting" />
     <InternalsVisibleTo Include="Bifrost.Durable.Tests" />
     <InternalsVisibleTo Include="Bifrost.Durable.Redis.Tests" />
     <ProjectReference Include="..\..\contracts\Bifrost.Contracts.csproj" />
@@ -23,7 +24,7 @@
   </ItemGroup>
 
   <PropertyGroup>
-    <NoWarn>$(NoWarn);RS0026;RS0027;RS0041</NoWarn>
+    <NoWarn>$(NoWarn);RS0026;RS0027</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers">

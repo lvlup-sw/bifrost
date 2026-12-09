@@ -265,4 +265,37 @@ invariants:
         without a SymbolKey fallback or an explicit CLR-only diagnostic, type a
         new public API over descriptors in terms of System.Type, or add ontology
         tests with no SymbolKey-only descriptor? Cite the offending file + line.
+
+  - id: U-9
+    dimension: idiomatic-public-api
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/**
+    summary: >
+      Every public member of a packable src/ project follows the Framework
+      Design Guidelines and the Microsoft.Extensions DI, options, hosting and
+      logging patterns. Every packable project tracks its whole public surface
+      in PublicAPI.Shipped.txt and PublicAPI.Unshipped.txt with nullable
+      annotations, no PublicAPI tracking rule is silenced, and generated code
+      (such as source-generated JSON contexts) stays internal and out of the
+      baseline. Convention fixes are clean breaks, never [Obsolete] shims.
+    references:
+      - docs/architecture/invariants/U-9-idiomatic-dotnet-public-api.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - docs/designs/2026-12-08-idiomatic-api-audit.md
+      - src/Bifrost/PublicAPI/net10.0/PublicAPI.Shipped.txt
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff add a packable project without PublicAPI baselines, silence
+        RS0016, RS0017, RS0036, RS0037 or RS0041, add a public JsonSerializerContext
+        or a ~ (oblivious) baseline line, keep an old public shape behind
+        [Obsolete] instead of replacing it, or add a public seam, registration
+        method or options type that does not follow the audit design's D1-D11
+        criteria (name the BCL or ecosystem API it should mirror)? Cite the
+        offending file + line.
 ---
