@@ -125,7 +125,7 @@ The registration fingerprint leaves out `GraphDigest`. A same-generation registr
 - Given a stored schedule at generation 3, when the same schedule registers with a new graph digest, then the outcome is `Rebound`, the next occurrence time is unchanged, and the new host delivers the pending occurrences.
 - Given the same catalog installed twice, when the installer runs, then the second run returns `Duplicate` for every schedule.
 
-### DR-11: A schedule can start a workflow (S1)
+### Deferred to the follow-up workflow: a schedule can start a workflow (S1, was DR-11)
 
 Source: register S1; `CatalogDeclarations.cs:43-86`, `ScheduleDefinition.cs:16`, `ScheduledVisitIssuer.cs`.
 
@@ -143,9 +143,9 @@ Source: register S5, S6; `DurableHealth.cs`, `ScheduleOperatorEndpoints.cs:145-1
 
 **Acceptance criteria:**
 - Given an active schedule whose due occurrence is undelivered for longer than `maxLag`, when the check runs, then it reports `Degraded` with the schedule key.
-- Given delivered occurrences, when an operator posts `Occurrences`, then the receipt pages them newest first with their dispositions and work ids.
+- Deferred to the follow-up workflow (decision D-15): given delivered occurrences, when an operator posts `Occurrences`, then the receipt pages them with their dispositions and work ids.
 
-### DR-13: Local schedule bindings are generated (S7)
+### Deferred to the follow-up workflow: local schedule bindings are generated (S7, was DR-13)
 
 Source: register S7; `LocalDispatcher.cs:71-74`, `LocalScheduleDelivery.cs:86-130`.
 
@@ -187,177 +187,516 @@ Correct the work-class ordering claim (order changes only with `AllocationLimits
 ```remit-plan-v1
 {
   "version": 1,
-  "requirements": ["DR-1", "DR-2", "DR-3", "DR-4", "DR-5", "DR-6", "DR-7", "DR-8", "DR-9", "DR-10", "DR-11", "DR-12", "DR-13", "DR-14"],
+  "requirements": [
+    "DR-1",
+    "DR-2",
+    "DR-3",
+    "DR-4",
+    "DR-5",
+    "DR-6",
+    "DR-7",
+    "DR-8",
+    "DR-9",
+    "DR-10",
+    "DR-12",
+    "DR-14"
+  ],
   "tasks": [
     {
       "id": "T-01",
       "title": "Guard every launcher call and isolate each claim in the poll",
-      "implements": ["DR-1", "DR-3", "DR-5"],
+      "implements": [
+        "DR-1",
+        "DR-3",
+        "DR-5"
+      ],
       "blockedBy": [],
-      "files": ["src/Bifrost.Durable/Workflow/Supervisor/SupervisorPollingService.cs", "src/Bifrost.Durable/Workflow/Supervisor/AttemptSupervisor.cs", "src/Bifrost.Durable/Workflow/Supervisor/SupervisorRegistration.cs", "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs", "src/Bifrost.Durable/Workflow/Supervisor/SupervisorDocuments.cs", "src/Bifrost.Durable/Workflow/Supervisor/InProcessWorkerLauncher.cs", "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt", "tests/Bifrost.Architecture.Tests/SupervisorLauncherGuardTests.cs"],
-      "testFiles": ["tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Supervisor.cs", "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.InProcessWorker.cs", "tests/Bifrost.Durable.Tests/SupervisorPollingResilienceTests.cs", "tests/Bifrost.Architecture.Tests/SupervisorLauncherGuardTests.cs"],
+      "files": [
+        "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/Workflow/DurableTracing.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/AttemptSupervisor.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/InProcessWorkerLauncher.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorContracts.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorDocuments.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorPollingService.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
+        "tests/Bifrost.Architecture.Tests/SupervisorLauncherGuardTests.cs",
+        "tests/Bifrost.Durable.Tests/SupervisorPollingResilienceTests.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.InProcessWorker.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Supervisor.cs"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Architecture.Tests/SupervisorLauncherGuardTests.cs",
+        "tests/Bifrost.Durable.Tests/SupervisorPollingResilienceTests.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.InProcessWorker.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Supervisor.cs"
+      ],
       "riskTier": "high",
       "boundaryTouching": true,
       "testLayer": "integration",
-      "acceptance": ["A throwing launcher leaves the host running and the claim kept.", "A blocked launcher call does not stop other claims from renewing in the same poll.", "Configuration refuses a launcher timeout at or above half the heartbeat lease.", "Unknown releases the claim until RecheckAt, or backs off 1 s doubling to 60 s.", "An in-process handler fault is logged once and recorded on the launch span."],
+      "acceptance": [
+        "A throwing launcher leaves the host running and the claim kept.",
+        "A blocked launcher call does not stop other claims from renewing in the same poll.",
+        "Configuration refuses a launcher timeout at or above half the heartbeat lease.",
+        "Unknown releases the claim until RecheckAt, or backs off 1 s doubling to 60 s.",
+        "An in-process handler fault is logged once and recorded on the launch span."
+      ],
       "instructions": "Add SupervisorLimits.LauncherCallTimeout (default 30 s or a third of the heartbeat lease, excluded from the pinned budget comparison). Route every launcher call in AttemptSupervisor through one guarded helper. Replace chunk-and-WhenAll with Parallel.ForEachAsync and per-claim isolation; catch and log every non-cancellation exception in the tick loop. Add UnknownCount to the launch document and schedule the next look through ReleaseForExternalRecheckAsync. Add the logger and activity exception in InProcessWorkerLauncher. Add the architecture check that no launcher member is called outside the guard. Use the Durable tests with the PostgreSQL provisioning of scripts/ci/durable-validation.sh.",
       "parallelizable": false
     },
     {
       "id": "T-02",
       "title": "Replace the launcher contract and add deferral, routed reconciliation and the deadline outcome",
-      "implements": ["DR-2", "DR-4"],
-      "blockedBy": ["T-01"],
-      "files": ["src/Bifrost.Durable/Workflow/Supervisor/SupervisorContracts.cs", "src/Bifrost.Durable/Workflow/Supervisor/AttemptSupervisor.cs", "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs", "src/Bifrost.Durable/Workflow/Supervisor/SupervisorDocuments.cs", "src/Bifrost.Durable/Workflow/Supervisor/HttpIsolatedWorkerLauncher.cs", "src/Bifrost.Durable/Workflow/Supervisor/InProcessWorkerLauncher.cs", "src/Bifrost.Durable/Workflow/Supervisor/Runner/TrustedWorkerRunner.cs", "src/Bifrost.Durable/Workflow/Supervisor/SupervisorRegistration.cs", "src/Bifrost.Durable/Workflow/DurableDispatchRoutes.cs", "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Shipped.txt", "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Shipped.txt", "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt", "samples/Bifrost.PrAssurance/AssuranceHost.cs", "samples/Bifrost.PrAssurance/AssuranceHostParity.cs", "samples/OrderExport/LocalExportWorker.cs", "tests/installed-durable-worker/TestProvider.cs", "tests/installed-durable-worker/SharedEcho.cs", "tests/installed-durable-worker/NamedDependencies.cs", "tests/installed-durable-worker/Program.cs"],
-      "testFiles": ["tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Supervisor.cs", "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.LauncherRouting.cs", "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.cs", "tests/Bifrost.Durable.Tests/LauncherDeferralTests.cs"],
+      "implements": [
+        "DR-2",
+        "DR-4"
+      ],
+      "blockedBy": [
+        "T-01"
+      ],
+      "files": [
+        "samples/Bifrost.PrAssurance/AssuranceVerification.cs",
+        "samples/OrderExport/LocalExportWorker.cs",
+        "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/Workflow/DurableDispatchRoutes.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/AttemptSupervisor.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/DurableDependencyAdministration.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/HttpIsolatedWorkerLauncher.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/InProcessWorkerLauncher.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/Runner/TrustedWorkerRunner.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorContracts.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorDocuments.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
+        "tests/Bifrost.Durable.Tests/LauncherDeferralTests.cs",
+        "tests/Bifrost.Durable.Tests/SupervisorHttpTests.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.InProcessWorker.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.LauncherRouting.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Runner.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Supervisor.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.cs",
+        "tests/installed-durable-worker/TestProvider.cs"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/LauncherDeferralTests.cs",
+        "tests/Bifrost.Durable.Tests/SupervisorHttpTests.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.InProcessWorker.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.LauncherRouting.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Runner.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Supervisor.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.cs"
+      ],
       "riskTier": "high",
       "boundaryTouching": true,
       "testLayer": "integration",
-      "acceptance": ["Lookup and stop receive the stored request and reference.", "A routed launcher that reconciles is the only reconciler asked for its jobs.", "Five deferrals then success finish on attempt 1 with every token refunded and no permit held between deferrals.", "A deferral at or past the external deadline ends Failed with DeferredPastDeadline.", "A Fail route with a confirmed stop at the deadline takes the failure edge; an unconfirmed stop goes to review; Review routes are unchanged."],
+      "acceptance": [
+        "Lookup and stop receive the stored request and reference.",
+        "A routed launcher that reconciles is the only reconciler asked for its jobs.",
+        "Five deferrals then success finish on attempt 1 with every token refunded and no permit held between deferrals.",
+        "A deferral at or past the external deadline ends Failed with DeferredPastDeadline.",
+        "A Fail route with a confirmed stop at the deadline takes the failure edge; an unconfirmed stop goes to review; Review routes are unchanged."
+      ],
       "instructions": "Collapse IIsolatedWorkerLauncher to LookupAsync, StartAsync and StopAsync over IsolatedWorkerLaunch and IsolatedWorkerStop, with no obsolete shims. Update every implementer listed. Add IsolatedWorkerState.Deferred with the IsolatedWorkerObservation.Deferred factory, Deferred and DeferredLaunches on the launch document, and the refund and release in a new SupervisorStore.DeferAsync. Route the reconciler like the verifier. Add DurableJobRoute.ExternalDeadlineOutcome, pin it on the launch document, and apply it in EndExternalWaitAsync. Move removed members out of the shipped baselines.",
       "parallelizable": false
     },
     {
       "id": "T-03",
       "title": "Read and change stored dependency quotas",
-      "implements": ["DR-6"],
-      "blockedBy": ["T-02"],
-      "files": ["src/Bifrost.Durable/Workflow/Supervisor/DurableDependencyAdministration.cs", "src/Bifrost.Durable/Workflow/Supervisor/SupervisorDocuments.cs", "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt"],
-      "testFiles": ["tests/Bifrost.Durable.Tests/DependencyQuotaAdministrationTests.cs"],
+      "implements": [
+        "DR-6"
+      ],
+      "blockedBy": [
+        "T-02"
+      ],
+      "files": [
+        "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/Workflow/Supervisor/DurableDependencyAdministration.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorDocuments.cs",
+        "tests/Bifrost.Durable.Tests/DependencyQuotaAdministrationTests.cs"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/DependencyQuotaAdministrationTests.cs"
+      ],
       "riskTier": "medium",
       "boundaryTouching": true,
       "testLayer": "integration",
-      "acceptance": ["A host reads the stored quota.", "A change without the old value records PreviousQuota and lets a host declaring the new quota start."],
+      "acceptance": [
+        "A host reads the stored quota.",
+        "A change without the old value records PreviousQuota and lets a host declaring the new quota start."
+      ],
       "instructions": "Add GetBifrostDependencyQuotaAsync and the ChangeBifrostDependencyQuotaAsync overload without expected, under the existing advisory lock. Record PreviousQuota and AdjustedAt on WorkflowDependencyBucket.",
       "parallelizable": false
     },
     {
       "id": "T-04",
       "title": "Publish telemetry names in core and stop forcing experimental OTLP settings",
-      "implements": ["DR-7"],
-      "blockedBy": [],
-      "files": ["src/Bifrost/Diagnostics/BifrostTelemetry.cs", "src/Bifrost/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost/PublicAPI/net11.0/PublicAPI.Unshipped.txt", "src/Bifrost.Aspire/BifrostAspireExtensions.cs", "src/Bifrost.Aspire/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost.Aspire/PublicAPI/net11.0/PublicAPI.Unshipped.txt", "src/Bifrost.Aspire/README.md", "tests/Bifrost.Architecture.Tests/TelemetryNamesTests.cs"],
-      "testFiles": ["tests/Bifrost.Architecture.Tests/TelemetryNamesTests.cs", "tests/Bifrost.Aspire.Tests/BifrostAspireExtensionsTests.cs"],
+      "implements": [
+        "DR-7"
+      ],
+      "blockedBy": [
+        "T-03"
+      ],
+      "files": [
+        "src/Bifrost.Aspire/Bifrost.Aspire.csproj",
+        "src/Bifrost.Aspire/BifrostAspireExtensions.cs",
+        "src/Bifrost.Aspire/README.md",
+        "src/Bifrost/Bifrost.csproj",
+        "src/Bifrost/Diagnostics/BifrostTelemetry.cs",
+        "src/Bifrost/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "src/Shared/Telemetry/BifrostTelemetryNames.cs",
+        "tests/Bifrost.Architecture.Tests/TelemetryNamesTests.cs",
+        "tests/Bifrost.Inspector.Tests/BifrostAspireExtensionsTests.cs"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Architecture.Tests/TelemetryNamesTests.cs",
+        "tests/Bifrost.Inspector.Tests/BifrostAspireExtensionsTests.cs"
+      ],
       "riskTier": "low",
       "boundaryTouching": false,
       "testLayer": "unit",
-      "acceptance": ["Every Meter and ActivitySource name under src is in the published lists.", "A publish-mode AppHost gets no OTEL_DOTNET_EXPERIMENTAL_* variable."],
+      "acceptance": [
+        "Every Meter and ActivitySource name under src is in the published lists.",
+        "A publish-mode AppHost gets no OTEL_DOTNET_EXPERIMENTAL_* variable."
+      ],
       "instructions": "Add BifrostTelemetry with MeterNames and ActivitySourceNames. Build the Aspire environment values from them and gate the experimental variables on ExecutionContext.IsRunMode. Scan src for Meter and ActivitySource names in the architecture test.",
       "parallelizable": false
     },
     {
       "id": "T-05",
       "title": "Refuse unadmittable starts and treat same-content restarts as duplicates",
-      "implements": ["DR-8"],
-      "blockedBy": [],
-      "files": ["src/Bifrost.Durable/Workflow/DurableWorkflowClient.cs", "src/Bifrost.Durable/Workflow/DurableCoordinator.cs"],
-      "testFiles": ["tests/Bifrost.Durable.Tests/WorkflowStartAdmissionTests.cs"],
+      "implements": [
+        "DR-8"
+      ],
+      "blockedBy": [
+        "T-04"
+      ],
+      "files": [
+        "src/Bifrost.Durable/Workflow/DurableCoordinator.cs",
+        "src/Bifrost.Durable/Workflow/DurableWorkflowClient.cs",
+        "src/Bifrost.Durable/Workflow/WorkflowTransactionContext.cs",
+        "tests/Bifrost.Durable.Tests/LauncherDeferralTests.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.AdmissionPolicy.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.IsolatedInference.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowStartAdmissionTests.cs"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/LauncherDeferralTests.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.AdmissionPolicy.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.IsolatedInference.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowStartAdmissionTests.cs"
+      ],
       "riskTier": "high",
       "boundaryTouching": true,
       "testLayer": "integration",
-      "acceptance": ["A start over the pending limit returns Full and leaves no run, visit or case.", "A same-state restart by another actor returns the existing receipt as a duplicate.", "A different state returns Conflict."],
+      "acceptance": [
+        "A start over the pending limit returns Full and leaves no run, visit or case.",
+        "A same-state restart by another actor returns the existing receipt as a duplicate.",
+        "A different state returns Conflict."
+      ],
       "instructions": "In StageProducerStartAsync and the caller-transaction path, detect a PendingOverloaded first visit and roll back to Rejected(Full). Drop IngressActor and WorkClass from the conflict comparison in StartCoreAsync, keep the first writer's values, and record the second actor in the run history.",
-      "parallelizable": true
+      "parallelizable": false
     },
     {
       "id": "T-06",
       "title": "Fail startup when effect-free reruns can never succeed",
-      "implements": ["DR-9"],
-      "blockedBy": [],
-      "files": ["src/Bifrost.Durable/Workflow/DurableCoordinator.WorkRerun.cs"],
-      "testFiles": ["tests/Bifrost.Durable.Tests/EffectFreeRerunRegistrationTests.cs"],
+      "implements": [
+        "DR-9"
+      ],
+      "blockedBy": [
+        "T-05"
+      ],
+      "files": [
+        "src/Bifrost.AspNetCore/README.md",
+        "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/README.md",
+        "src/Bifrost.Durable/Workflow/DurableCoordinator.WorkRerun.cs",
+        "src/Bifrost.Durable/Workflow/DurableRemoteJobAdmission.EffectFreeRerun.cs",
+        "tests/Bifrost.Durable.Tests/EffectFreeRerunRegistrationTests.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.cs"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/EffectFreeRerunRegistrationTests.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.cs"
+      ],
       "riskTier": "low",
       "boundaryTouching": false,
       "testLayer": "unit",
-      "acceptance": ["Registering effect-free reruns without an effect plan fails startup with a message naming IWorkerEffectPlan."],
-      "instructions": "Register a starting-phase IHostedLifecycleService from AddBifrostEffectFreeWorkReruns that checks for IWorkerEffectPlan and WorkflowEffectJournal.",
-      "parallelizable": true
+      "acceptance": [
+        "Registering effect-free reruns without an effect plan fails startup with a message naming IWorkerEffectPlan.",
+        "Registering effect-free reruns without an effect journal fails startup with a message naming WorkflowEffectJournal.",
+        "AddBifrostCancelledWorkReruns and its remote twin register replacement of unlaunched cancelled work with no startup check."
+      ],
+      "instructions": "Register a starting-phase IHostedLifecycleService from AddBifrostEffectFreeWorkReruns and its remote twin that checks for IWorkerEffectPlan and WorkflowEffectJournal. Per decision D-14, add AddBifrostCancelledWorkReruns and AddBifrostDurableRemoteCancelledWorkReruns for cancelled work that never launched, which need neither.",
+      "parallelizable": false
     },
     {
       "id": "T-07",
       "title": "Rebind schedules on digest changes, install catalog schedules and change schedule limits",
-      "implements": ["DR-10", "DR-6"],
-      "blockedBy": [],
-      "files": ["src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.cs", "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Operations.cs", "src/Bifrost/Execution/Scheduling/InMemoryWorkflowScheduleJournal.cs", "src/Bifrost/Execution/Scheduling/ScheduleAdministration.cs", "src/Bifrost/Services/Scheduling/ScheduleOccurrenceCalculator.cs", "src/Bifrost/Services/Scheduling/ScheduleContracts.cs", "src/Bifrost/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost/PublicAPI/net11.0/PublicAPI.Unshipped.txt", "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt"],
-      "testFiles": ["tests/Bifrost.Durable.Tests/ScheduleJournalTests.Rebind.cs", "tests/Bifrost.Tests/ScheduleInstallationTests.cs"],
+      "implements": [
+        "DR-10",
+        "DR-6"
+      ],
+      "blockedBy": [
+        "T-06"
+      ],
+      "files": [
+        "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Operations.cs",
+        "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.cs",
+        "src/Bifrost/Execution/Scheduling/InMemoryWorkflowScheduleJournal.cs",
+        "src/Bifrost/Execution/Scheduling/ScheduleAdministration.cs",
+        "src/Bifrost/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost/Services/Scheduling/ScheduleContracts.cs",
+        "src/Bifrost/Services/Scheduling/ScheduleOccurrenceCalculator.cs",
+        "tests/Bifrost.Durable.Tests/ScheduleJournalTests.Rebind.cs"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/ScheduleJournalTests.Rebind.cs"
+      ],
       "riskTier": "high",
       "boundaryTouching": true,
       "testLayer": "integration",
-      "acceptance": ["A same-generation digest change returns Rebound, keeps the next occurrence time, and the new host delivers pending occurrences, in both journals.", "Installing the same catalog twice returns Duplicate for every schedule.", "Changed schedule limits let registrations succeed again."],
+      "acceptance": [
+        "A same-generation digest change returns Rebound, keeps the next occurrence time, and the new host delivers pending occurrences, in both journals.",
+        "Installing the same catalog twice returns Duplicate for every schedule.",
+        "Changed schedule limits let registrations succeed again."
+      ],
       "instructions": "Exclude GraphDigest from RegistrationFingerprint. On a same-generation fingerprint match with a different digest, rebind the schedule body and undelivered occurrences in one transaction and return Rebound. Add InstallCatalogSchedulesAsync and the schedule limits read and change calls.",
-      "parallelizable": true
+      "parallelizable": false
     },
     {
       "id": "T-08",
-      "title": "Add PostgreSQL schedule health and the occurrence history operator action",
-      "implements": ["DR-12"],
-      "blockedBy": ["T-07"],
-      "files": ["src/Bifrost.Durable/Hosting/PostgresScheduleHealth.cs", "src/Bifrost.AspNetCore/ScheduleOperatorEndpoints.cs", "contracts/main.tsp", "contracts/Generated/WireContracts.g.cs", "contracts/Generated/WireValidators.g.cs", "contracts/schemas/ScheduleOperatorActionV1.json", "contracts/schemas/ScheduleOperatorReceiptV1.json", "contracts/schemas/ScheduleOperatorRequestV1.json", "contracts/typescript/generated.ts", "contracts/package.json", "contracts/ScheduleOperatorRules.cs", "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt"],
-      "testFiles": ["tests/Bifrost.Durable.Tests/PostgresScheduleHealthTests.cs", "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.ScheduleOperator.cs"],
+      "title": "Add PostgreSQL schedule health",
+      "implements": [
+        "DR-12"
+      ],
+      "blockedBy": [
+        "T-07"
+      ],
+      "files": [
+        "src/Bifrost.Durable/Hosting/PostgresScheduleHealth.cs",
+        "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "tests/Bifrost.Durable.Tests/PostgresScheduleHealthTests.cs"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/PostgresScheduleHealthTests.cs"
+      ],
       "riskTier": "medium",
       "boundaryTouching": true,
       "testLayer": "integration",
-      "acceptance": ["An undelivered due occurrence older than maxLag reports Degraded with its schedule key.", "The Occurrences action pages delivered occurrences newest first with dispositions and work ids."],
-      "instructions": "Add AddBifrostPostgresScheduleHealth. Add the Occurrences action and receipt page to contracts/main.tsp, regenerate with the contracts generator, bump the wire contracts version, and serve it from ScheduleOperatorEndpoints.",
-      "parallelizable": false
-    },
-    {
-      "id": "T-09",
-      "title": "Let a schedule target a workflow",
-      "implements": ["DR-11"],
-      "blockedBy": ["T-05", "T-07"],
-      "files": ["src/Bifrost/Services/Routes/CatalogDeclarations.cs", "src/Bifrost/Services/Routes/RouteDeclarations.cs", "src/Bifrost/Services/ScheduleDefinition.cs", "src/Bifrost/Services/ScheduleBuilder.cs", "src/Bifrost/Services/Compilation/GraphValidator.cs", "src/Bifrost/Execution/Scheduling/LocalScheduleDelivery.cs", "src/Bifrost/Execution/LocalDispatcher.cs", "src/Bifrost.Durable/Workflow/Scheduling/ScheduledVisitIssuer.cs", "src/Bifrost.Durable/Workflow/Scheduling/PostgresScheduleDelivery.cs", "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs", "src/Bifrost/PublicAPI/net10.0/PublicAPI.Shipped.txt", "src/Bifrost/PublicAPI/net11.0/PublicAPI.Shipped.txt", "src/Bifrost/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost/PublicAPI/net11.0/PublicAPI.Unshipped.txt"],
-      "testFiles": ["tests/Bifrost.Tests/WorkflowScheduleTargetTests.cs", "tests/Bifrost.Durable.Tests/ScheduleJournalTests.WorkflowTarget.cs", "tests/Bifrost.Generators.Tests/ScheduleTargetGeneratorTests.cs"],
-      "riskTier": "high",
-      "boundaryTouching": true,
-      "testLayer": "integration",
-      "acceptance": ["A workflow-target occurrence starts exactly one run with the projected state, locally and durably.", "A catalog compiled before the change keeps its graph digest.", "A state schema that does not match the projection is refused with a new stable diagnostic id."],
-      "instructions": "Rename IScheduledJob to IScheduleTarget, implement it on Workflow<TState>, record the target kind on ScheduleDefinition only when it is a workflow, compile and validate it, and deliver it through the start path in the local and durable runtimes.",
-      "parallelizable": false
-    },
-    {
-      "id": "T-10",
-      "title": "Generate schedule bindings for local and PostgreSQL delivery",
-      "implements": ["DR-13"],
-      "blockedBy": ["T-09"],
-      "files": ["src/Bifrost.Generators/Services/ServiceDeclarationPipeline.ScheduleBindings.cs", "src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs", "src/Bifrost/Execution/BifrostRegistration.cs", "src/Bifrost/Execution/LocalExecutionRegistration.cs"],
-      "testFiles": ["tests/Bifrost.Generators.Tests/ScheduleBindingsGeneratorTests.cs", "tests/Bifrost.Tests/GeneratedScheduleBindingsTests.cs"],
-      "riskTier": "medium",
-      "boundaryTouching": true,
-      "testLayer": "integration",
-      "acceptance": ["A catalog with schedules and no hand-written bindings delivers locally.", "A hand-built manifest with schedules and no bindings is still refused."],
-      "instructions": "Emit {Catalog}ScheduleBindings with CreateLocal and CreatePostgres from the declared target and Input projection, internal unless the catalog is public, and use it in local registration when the host passes none.",
+      "acceptance": [
+        "An undelivered due occurrence older than maxLag reports Degraded with its schedule key."
+      ],
+      "instructions": "Add AddBifrostPostgresScheduleHealth. Per decision D-15 the Occurrences operator action (S6) moves to a follow-up workflow.",
       "parallelizable": false
     },
     {
       "id": "T-11",
       "title": "Correct the docs and write the consumer upgrade notice",
-      "implements": ["DR-14"],
-      "blockedBy": ["T-02", "T-03", "T-08", "T-10"],
-      "files": ["CHANGELOG.md", "src/Bifrost.Durable/README.md", "contracts/RemoteTenantCounts.cs", "docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md"],
+      "implements": [
+        "DR-14"
+      ],
+      "blockedBy": [
+        "T-08"
+      ],
+      "files": [
+        "CHANGELOG.md",
+        "contracts/RemoteTenantCounts.cs",
+        "docs/designs/2026-12-09-rc5-consumer-gaps.md",
+        "docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md",
+        "src/Bifrost.Durable/README.md"
+      ],
       "testFiles": [],
       "riskTier": "low",
       "boundaryTouching": false,
       "testLayer": "unit",
-      "acceptance": ["The changelog, README and handoff describe work-class ordering, pool-wide tenant counts, the new launcher contract, deferral, deadline outcomes, quota and limits administration, schedule installation and rebinding, workflow schedule targets and generated bindings as built."],
+      "acceptance": [
+        "The changelog, README and handoff describe work-class ordering, pool-wide tenant counts, the new launcher contract, deferral, deadline outcomes, quota and limits administration, schedule installation, rebinding and health as built, and name S1, S6 and S7 as follow-ups."
+      ],
       "instructions": "Fix CHANGELOG.md:75, document the pool-wide census on IRemoteTenantCounts, and write the handoff with before and after code for each consumer-visible change.",
       "parallelizable": false
     }
   ],
   "decisions": [
-    { "id": "D-1", "question": "A1: should a workflow start be refused when its first visit can't be admitted? Option A: refuse with Full, always. Option B: opt-in per route.", "default": "Refuse with Full, always.", "status": "answered", "answer": "Refuse with Full, always.", "tier": "fork", "contrast": { "input": "A route at its pending limit receives a workflow start.", "optionA": "The start rolls back and returns Full.", "optionB": "The start is accepted and its first visit opens a review case unless the route opts in." }, "appliesTo": ["DR-8"], "round": 1 },
-    { "id": "D-2", "question": "S8: is a repeat start with the same state but a different caller a duplicate? Option A: duplicate, first writer wins. Option B: keep Conflict.", "default": "Duplicate, first writer wins.", "status": "answered", "answer": "Duplicate, first writer wins.", "tier": "fork", "contrast": { "input": "A run started by a batch actor is started again by an interactive actor with the same state.", "optionA": "The existing receipt is returned as a duplicate.", "optionB": "The start returns Conflict." }, "appliesTo": ["DR-8"], "round": 1 },
-    { "id": "D-3", "question": "S3: how should a schedule handle a catalog change that only alters the graph digest? Option A: rebind in place. Option B: keep the generation bump and fail the build.", "default": "Rebind in place.", "status": "answered", "answer": "Rebind in place.", "tier": "fork", "contrast": { "input": "A stored generation-3 schedule is registered again with a new graph digest.", "optionA": "The schedule rebinds to the new digest and keeps its cadence state.", "optionB": "The registration conflicts until the generation is raised." }, "appliesTo": ["DR-10"], "round": 1 },
-    { "id": "D-4", "question": "L6: what should happen when a step's external deadline passes? Option A: a route option to fail the step. Option B: no new option, document the reconciler path.", "default": "Route option to fail the step.", "status": "answered", "answer": "Route option to fail the step.", "tier": "fork", "contrast": { "input": "A provider job never finishes and the external deadline passes with a confirmed stop.", "optionA": "A Fail route ends the step Failed and runs the failure edge.", "optionB": "The step goes to review unless the reconciler says it is safe to retry." }, "appliesTo": ["DR-4"], "round": 1 },
-    { "id": "D-5", "question": "L1: what default launcher call timeout?", "default": "30 seconds, or a third of the heartbeat lease when shorter; an explicit value must be below half the lease.", "status": "delegated", "tier": "delegated", "appliesTo": ["T-01"], "round": 1 },
-    { "id": "D-6", "question": "L4: what backoff for Unknown without a recheck time?", "default": "1 second doubling to a 60 second cap, per launch.", "status": "delegated", "tier": "delegated", "appliesTo": ["T-01"], "round": 1 },
-    { "id": "D-7", "question": "L5: what happens to a deferral at or past the external deadline?", "default": "The work ends Failed with reason DeferredPastDeadline.", "status": "delegated", "tier": "delegated", "appliesTo": ["T-02"], "round": 1 },
-    { "id": "D-8", "question": "S1: which run identity does a workflow schedule occurrence use?", "default": "Scope schedule-{key}-{occurrence id}, generation 1.", "status": "delegated", "tier": "delegated", "appliesTo": ["T-09"], "round": 1 },
-    { "id": "D-9", "question": "S2: which anchor does the catalog installer use for a schedule that already exists?", "default": "The stored anchor; the supplied anchor only for a new schedule.", "status": "delegated", "tier": "delegated", "appliesTo": ["T-07"], "round": 1 },
-    { "id": "D-10", "question": "H4: when does WithBifrostTelemetry set the experimental OTLP variables?", "default": "Only in run mode.", "status": "delegated", "tier": "delegated", "appliesTo": ["T-04"], "round": 1 },
-    { "id": "D-11", "question": "S6: how does the Occurrences page order two occurrences with the same nominal time?", "default": "Newest nominal time first, then occurrence id descending, matching ReadHistoryAsync's cursor.", "status": "delegated", "tier": "delegated", "appliesTo": ["T-08"], "round": 1 },
-    { "id": "D-12", "question": "S6: what does Occurrences return for a schedule with no retained occurrences or a cursor past the end?", "default": "An empty page with no next cursor, outcome Found.", "status": "delegated", "tier": "delegated", "appliesTo": ["T-08"], "round": 1 },
-    { "id": "D-13", "question": "Failures across the change: throw or return a typed refusal?", "default": "Follow the surface being changed: startup and configuration errors throw; runtime start, registration and operator calls return their existing typed result or outcome enum.", "status": "delegated", "tier": "delegated", "appliesTo": ["DR-6", "DR-8", "DR-10", "DR-12"], "round": 1 }
+    {
+      "id": "D-1",
+      "question": "A1: should a workflow start be refused when its first visit can't be admitted? Option A: refuse with Full, always. Option B: opt-in per route.",
+      "default": "Refuse with Full, always.",
+      "status": "answered",
+      "answer": "Refuse with Full, always.",
+      "tier": "fork",
+      "contrast": {
+        "input": "A route at its pending limit receives a workflow start.",
+        "optionA": "The start rolls back and returns Full.",
+        "optionB": "The start is accepted and its first visit opens a review case unless the route opts in."
+      },
+      "appliesTo": [
+        "DR-8"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-2",
+      "question": "S8: is a repeat start with the same state but a different caller a duplicate? Option A: duplicate, first writer wins. Option B: keep Conflict.",
+      "default": "Duplicate, first writer wins.",
+      "status": "answered",
+      "answer": "Duplicate, first writer wins.",
+      "tier": "fork",
+      "contrast": {
+        "input": "A run started by a batch actor is started again by an interactive actor with the same state.",
+        "optionA": "The existing receipt is returned as a duplicate.",
+        "optionB": "The start returns Conflict."
+      },
+      "appliesTo": [
+        "DR-8"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-3",
+      "question": "S3: how should a schedule handle a catalog change that only alters the graph digest? Option A: rebind in place. Option B: keep the generation bump and fail the build.",
+      "default": "Rebind in place.",
+      "status": "answered",
+      "answer": "Rebind in place.",
+      "tier": "fork",
+      "contrast": {
+        "input": "A stored generation-3 schedule is registered again with a new graph digest.",
+        "optionA": "The schedule rebinds to the new digest and keeps its cadence state.",
+        "optionB": "The registration conflicts until the generation is raised."
+      },
+      "appliesTo": [
+        "DR-10"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-4",
+      "question": "L6: what should happen when a step's external deadline passes? Option A: a route option to fail the step. Option B: no new option, document the reconciler path.",
+      "default": "Route option to fail the step.",
+      "status": "answered",
+      "answer": "Route option to fail the step.",
+      "tier": "fork",
+      "contrast": {
+        "input": "A provider job never finishes and the external deadline passes with a confirmed stop.",
+        "optionA": "A Fail route ends the step Failed and runs the failure edge.",
+        "optionB": "The step goes to review unless the reconciler says it is safe to retry."
+      },
+      "appliesTo": [
+        "DR-4"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-5",
+      "question": "L1: what default launcher call timeout?",
+      "default": "30 seconds, or a third of the heartbeat lease when shorter; an explicit value must be below half the lease.",
+      "status": "delegated",
+      "tier": "delegated",
+      "appliesTo": [
+        "T-01"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-6",
+      "question": "L4: what backoff for Unknown without a recheck time?",
+      "default": "1 second doubling to a 60 second cap, per launch.",
+      "status": "delegated",
+      "tier": "delegated",
+      "appliesTo": [
+        "T-01"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-7",
+      "question": "L5: what happens to a deferral at or past the external deadline?",
+      "default": "The work ends Failed with reason DeferredPastDeadline.",
+      "status": "delegated",
+      "tier": "delegated",
+      "appliesTo": [
+        "T-02"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-9",
+      "question": "S2: which anchor does the catalog installer use for a schedule that already exists?",
+      "default": "The stored anchor; the supplied anchor only for a new schedule.",
+      "status": "delegated",
+      "tier": "delegated",
+      "appliesTo": [
+        "T-07"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-10",
+      "question": "H4: when does WithBifrostTelemetry set the experimental OTLP variables?",
+      "default": "Only in run mode.",
+      "status": "delegated",
+      "tier": "delegated",
+      "appliesTo": [
+        "T-04"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-13",
+      "question": "Failures across the change: throw or return a typed refusal?",
+      "default": "Follow the surface being changed: startup and configuration errors throw; runtime start, registration and operator calls return their existing typed result or outcome enum.",
+      "status": "delegated",
+      "tier": "delegated",
+      "appliesTo": [
+        "DR-6",
+        "DR-8",
+        "DR-10",
+        "DR-12"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-14",
+      "question": "D1: should startup refuse effect-free reruns registered without an effect plan, given cancelled unlaunched work needs none? Option A: split the registration. Option B: warn only.",
+      "default": "Split the registration.",
+      "status": "answered",
+      "answer": "Split the registration.",
+      "tier": "fork",
+      "contrast": {
+        "input": "AddBifrostEffectFreeWorkReruns without IWorkerEffectPlan, used for cancelled work that never launched.",
+        "optionA": "The effect-free registration fails startup; AddBifrostCancelledWorkReruns covers cancelled work with no check.",
+        "optionB": "One registration, a startup warning and a reason on the ineligible answer."
+      },
+      "appliesTo": [
+        "DR-9"
+      ],
+      "round": 2
+    },
+    {
+      "id": "D-15",
+      "question": "Ship the finished gaps now, or hold the PR for S1, S6 and S7? Option A: ship now, follow up. Option B: hold.",
+      "default": "Ship now, follow up.",
+      "status": "answered",
+      "answer": "Ship now, follow up.",
+      "tier": "fork",
+      "contrast": {
+        "input": "S1 needs a new workflow target form and S6 needs blocked contracts codegen.",
+        "optionA": "This workflow ships L1-L7, H3, H4, A1, S8, D1 and S2-S5; S1, S6 and S7 move to a follow-up workflow.",
+        "optionB": "The PR waits for S1, S6 and S7."
+      },
+      "appliesTo": [
+        "DR-12",
+        "DR-14"
+      ],
+      "round": 2
+    }
   ]
 }
 ```
