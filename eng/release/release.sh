@@ -9,9 +9,9 @@
 #   1. plan      Check the tag against eng/release/contract.json and the registries. Find the
 #                package ids that are new to nuget.org and npm.
 #   2. declare   Open a PR that sets eng/release/candidate.json to the tag and the new ids.
-#   3. merge     Post /bk and /approve, wait for buildkite/strategos-pr and the approval on the
+#   3. merge     Post /bk and /approve, wait for buildkite/bifrost-pr and the approval on the
 #                PR head, then squash-merge. The merge is the release authority.
-#   4. tag       Wait for strategos-release to prove and pack main and create the tag.
+#   4. tag       Wait for bifrost-release to prove and pack main and create the tag.
 #   5. approve   Wait for the publish workflow. Ask once, then approve its pending deployment.
 #   6. confirm   Wait for the publish run, for every package on nuget.org and npm, and for a
 #                published GitHub release with its assets.
@@ -189,8 +189,8 @@ comment_once() {
 
 pr_checked() {
   local state
-  state=$(gh api "repos/$repo/commits/$1/statuses" --jq '[.[] | select(.context == "buildkite/strategos-pr")][0].state // "missing"')
-  [[ "$state" == failure || "$state" == error ]] && die "buildkite/strategos-pr failed on $1. Fix the PR, then run the command again."
+  state=$(gh api "repos/$repo/commits/$1/statuses" --jq '[.[] | select(.context == "buildkite/bifrost-pr")][0].state // "missing"')
+  [[ "$state" == failure || "$state" == error ]] && die "buildkite/bifrost-pr failed on $1. Fix the PR, then run the command again."
   [[ "$state" == success ]]
 }
 
@@ -205,8 +205,8 @@ step_merge() {
   sha=$(head_sha)
   comment_once /bk "$sha"
   comment_once /approve "$sha"
-  say "Wait for buildkite/strategos-pr and an approval on $sha"
-  wait_for "buildkite/strategos-pr on #$pr" pr_checked "$sha"
+  say "Wait for buildkite/bifrost-pr and an approval on $sha"
+  wait_for "buildkite/bifrost-pr on #$pr" pr_checked "$sha"
   wait_for "an approval on #$pr" pr_approved "$sha"
   gh api -X PUT "repos/$repo/pulls/$pr/merge" -f sha="$sha" -f merge_method=squash \
     -f commit_title="release: Declare $tag (#$pr)" -f commit_message="" >/dev/null
