@@ -1016,7 +1016,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             : budget;
     }
 
-    // The budget document is created once, in its own transaction, so the guarded change always finds its row.
+    // The budget document is created once, in its own transaction, so the guarded change always finds its row. A failed
+    // insert is accepted only when another supervisor created the document first; anything else is rethrown.
     private async Task CreateBudgetAsync(CancellationToken cancellationToken)
     {
         await using var create = documents.LightweightSession();
@@ -1027,7 +1028,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
-            // Another supervisor created it first. Anything else leaves the document missing and is rethrown.
             await using var read = documents.QuerySession();
             if (await read.LoadAsync<WorkflowSupervisorBudget>(limits.Budget, cancellationToken) is null)
             {

@@ -141,7 +141,8 @@ public sealed class AttemptSupervisor
         return this.store.IsRetiredAsync(launchId, cancellationToken);
     }
 
-    // Unknown or quarantined scopes retain the durable reservation.
+    // Unknown or quarantined scopes retain the durable reservation. Under recovery, a quarantined scope keeps its launch
+    // running: only a permitted recheck may stop it.
     /// <summary>Reconciles open launches after their work has permanently lost eligibility.</summary>
     /// <remarks>Expired leases remain available for takeover. Ambiguous stop results retain their capacity and spend.</remarks>
     public async Task<int> SweepRetiredAsync(int limit, CancellationToken cancellationToken = default)
@@ -152,7 +153,6 @@ public sealed class AttemptSupervisor
         {
             try
             {
-                // Under recovery, a quarantined scope keeps its launch running: only a permitted recheck may stop it.
                 if (this.recovery is not null && !await this.store.IsRetiredAsync(launch, cancellationToken))
                 {
                     continue;

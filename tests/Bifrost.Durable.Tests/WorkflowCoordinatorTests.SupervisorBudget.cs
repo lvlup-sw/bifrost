@@ -15,6 +15,7 @@ namespace Bifrost.Durable.Tests;
 // W1 (#463): the supervised step path keeps every budget limit exact without the pool lock and without repeated round trips.
 public sealed partial class WorkflowCoordinatorTests
 {
+    // After the launches commit, slots and permits return, and the spend allowance keeps each launch's confirmed spend of 1.
     [Test]
     public async Task ConcurrentReservationsFromSharingSupervisorsNeverExceedTheCpuSlots()
     {
@@ -44,7 +45,6 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         }
 
-        // Slots and permits return; the spend allowance keeps each launch's confirmed spend of 1.
         var released = await ReadBudgetAsync(fixture, limits);
         await Assert.That((released.Cpu, released.Providers, released.Waits, released.Spend)).IsEqualTo((0, 0, 0, 3L));
     }
@@ -117,6 +117,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(runner.Received.Count(entry => entry.Call == "retire")).IsZero();
     }
 
+    // A fresh start costs two transactions for its invocation: the begin transaction and the runner's own authority check at
+    // acceptance. There is no clock or supervisor pre-check.
     [Test]
     public async Task AFreshLaunchStartsWithoutClockOrSupervisorAuthorityTransactions()
     {
@@ -133,7 +135,6 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That(started.LaunchId).IsNotNull();
         await Assert.That(runner.StartCount).IsEqualTo(1);
-        // The begin transaction and the runner's own authority check at acceptance; no clock or supervisor pre-check.
         await Assert.That(counter.Begun.Skip(before).Count(checkpoint => checkpoint.InvocationId == invocation)).IsEqualTo(2);
         await Assert.That(runner.Received.Where(entry => entry.Call is "lookup" or "start").All(entry => entry.Launch.ReservedHere)).IsTrue();
 
