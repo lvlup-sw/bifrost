@@ -148,11 +148,12 @@ public sealed class AttemptSupervisor
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         int settled = 0;
-        foreach (var launch in await this.store.ReadActiveAsync(cancellationToken))
+        foreach (var launch in await this.store.ReadRetiredAsync(cancellationToken))
         {
             try
             {
-                if (!await this.store.IsRetiredAsync(launch, cancellationToken))
+                // Under recovery, a quarantined scope keeps its launch running: only a permitted recheck may stop it.
+                if (this.recovery is not null && !await this.store.IsRetiredAsync(launch, cancellationToken))
                 {
                     continue;
                 }
@@ -185,7 +186,8 @@ public sealed class AttemptSupervisor
 
     private async Task<SupervisorResult> AdvanceCoreAsync(SupervisedClaim claim, CancellationToken cancellationToken)
     {
-        var (disposition, launch, beforeLaunchOutcome) = await this.store.BeginAsync(claim, cancellationToken);
+        var begun = await this.store.BeginAsync(claim, cancellationToken);
+        var (disposition, launch, beforeLaunchOutcome) = begun;
         if (beforeLaunchOutcome is not null)
         {
             var result = await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
@@ -206,7 +208,7 @@ public sealed class AttemptSupervisor
 
         try
         {
-            return await this.AdvanceLaunchAsync(claim, launch, cancellationToken);
+            return await this.AdvanceLaunchAsync(claim, launch, begun.Now, begun.Fresh, cancellationToken);
         }
         catch (WorkerLaunchUncertainException)
         {
@@ -219,10 +221,12 @@ public sealed class AttemptSupervisor
     // Require a provider tombstone before a new attempt can reuse the stable effect identity.
     // A deferral is accepted only as the answer to starting a reserved launch, and only with a time to start again.
     // An unknown start keeps the claim: the next advance looks the launch up, and only an unknown lookup backs off.
-    private async Task<SupervisorResult> AdvanceLaunchAsync(
-        SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
+    // The begin transaction already renewed the lease and read the clock, so its time stands in for a separate clock read.
+    // A launch it reserved was checked for authority in that same transaction, and every runner checks it again on start.
+    private async Task<SupervisorResult> AdvanceLaunchAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch,
+        DateTimeOffset? begunAt, bool fresh, CancellationToken cancellationToken)
     {
-        var now = await this.store.ClockAsync(claim, cancellationToken);
+        var now = begunAt ?? await this.store.ClockAsync(claim, cancellationToken);
         if (now is null)
         {
             return new(SupervisorDisposition.LeaseLost, launch.Id);
@@ -239,7 +243,7 @@ public sealed class AttemptSupervisor
         }
 
         var seen = await this.CallLauncherAsync(launch, LauncherCall.Lookup, DurableTracing.Recheck,
-            (guarded, ct) => guarded.LookupAsync(Handed(launch), ct), null, cancellationToken);
+            (guarded, ct) => guarded.LookupAsync(Handed(launch, fresh), ct), null, cancellationToken);
         if (this.recovery is { } current && seen.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown) &&
             seen.RecoveryEpoch != current.Epoch)
         {
@@ -250,13 +254,13 @@ public sealed class AttemptSupervisor
         if (seen.State == IsolatedWorkerState.Missing && launch.Phase == SupervisorLaunchPhase.Reserved)
         {
             started = true;
-            if (!await this.VerifyLaunchAuthorityAsync(claim, launch.Id, cancellationToken))
+            if (!fresh && !await this.VerifyLaunchAuthorityAsync(claim, launch.Id, cancellationToken))
             {
                 return new(SupervisorDisposition.Waiting, launch.Id);
             }
 
             seen = await this.CallLauncherAsync(launch, LauncherCall.Start, DurableTracing.Launch,
-                (guarded, ct) => guarded.StartAsync(Handed(launch), claim, ct),
+                (guarded, ct) => guarded.StartAsync(Handed(launch, fresh), claim, ct),
                 observed => observed.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown or IsolatedWorkerState.Deferred),
                 cancellationToken);
         }
@@ -548,7 +552,8 @@ public sealed class AttemptSupervisor
     private IWorkerEffectReconciler EffectsFor(WorkflowSupervisorLaunch launch) =>
         this.launchers?.Find(launch.Request.Executable.Job.Name) as IWorkerEffectReconciler ?? this.effects;
 
-    private static IsolatedWorkerLaunch Handed(WorkflowSupervisorLaunch launch) => new(launch.Request, launch.ExternalReference);
+    private static IsolatedWorkerLaunch Handed(WorkflowSupervisorLaunch launch, bool fresh = false) =>
+        new(launch.Request, launch.ExternalReference) { ReservedHere = fresh };
 
     // A stop carries the recovery epoch only to a launcher that checks it, which construction already requires of every launcher
     // when recovery is on; the check here keeps an epoch stop from ever reaching any other launcher.

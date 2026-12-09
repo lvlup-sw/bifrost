@@ -53,6 +53,12 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
     internal sealed record BeginResult(SupervisorDisposition Disposition, WorkflowSupervisorLaunch? Launch, AllocationOutcome? BeforeLaunchOutcome = null)
     {
         internal string? BusyDependency { get; init; }
+
+        /// <summary>The database time read by the transaction that renewed the lease, or null when it was not renewed.</summary>
+        internal DateTimeOffset? Now { get; init; }
+
+        /// <summary>True when this transaction reserved the launch, so no runner can have seen it yet.</summary>
+        internal bool Fresh { get; init; }
     }
 
     // Release the workload transaction, recovery permit and scope locks before waiting for this resource.
@@ -71,7 +77,19 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
     // This provider invocation finished and its actual spend was verified. Transfer its slot and any
     // retained resource reservation atomically to the next authorized invocation.
     // Releases before the child carried the decision key recorded the same mapping on its parent.
-    private Task<BeginResult> BeginOnceAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
+    private async Task<BeginResult> BeginOnceAsync(SupervisedClaim claim, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await this.ReserveOnceAsync(claim, cancellationToken);
+        }
+        catch (BudgetExhaustedException exhausted)
+        {
+            return new(SupervisorDisposition.Throttled, exhausted.Last);
+        }
+    }
+
+    private Task<BeginResult> ReserveOnceAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync<BeginResult>(
             ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
             {
@@ -170,7 +188,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                         context.Documents.Store(last);
                     }
 
-                    return new(SupervisorDisposition.Waiting, last);
+                    return new(SupervisorDisposition.Waiting, last) { Now = now };
                 }
 
                 if (resume)
@@ -187,13 +205,13 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                             Reason = "The yielded handler lacks current authority for another effect observation." };
                         refused = await RecordDependencyTransitionAsync(context, refused, now.Value, cancellationToken);
                         await RecordSupervisorStateAsync(context.Transaction, refused, cancellationToken);
-                        var refusedBudget = await LockBudgetAsync(context, cancellationToken);
-                        StoreClosure(context, refusedBudget, prior, refused, prior.ActualSpend!.Value);
+                        await this.StoreClosureAsync(context, prior, refused, prior.ActualSpend!.Value, cancellationToken);
                         return new(SupervisorDisposition.Waiting, refused);
                     }
                 }
 
-                var budget = await LockBudgetAsync(context, cancellationToken);
+                var budget = await this.ReadBudgetAsync(context, cancellationToken);
+                var throttled = last;
                 if (resume)
                 {
                     var prior = last!;
@@ -209,6 +227,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 if (limits.TenantProviderPermits is { } tenantLimit)
                 {
+                    await this.LockTenantPermitsAsync(context, cancellationToken);
                     var tenant = claim.Address.Tenant;
                     var held = await context.Documents.Query<WorkflowSupervisorLaunch>()
                         .CountAsync(entry => entry.Budget == limits.Budget && entry.Request.Address.Tenant == tenant &&
@@ -321,9 +340,16 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 launch = await RecordDependencyTransitionAsync(context, launch, now.Value, cancellationToken);
                 await RecordSupervisorStateAsync(context.Transaction, launch, cancellationToken);
                 context.Documents.Insert(launch);
-                context.Documents.Store(budget with { Cpu = budget.Cpu + 1, Providers = budget.Providers + 1, Spend = budget.Spend + limits.LaunchSpend });
+                var reserved = resume
+                    ? new BudgetDelta(1, 0, -1, limits.LaunchSpend - throttled!.Request.SpendLimit + throttled.ActualSpend!.Value)
+                    : new BudgetDelta(1, 1, 0, limits.LaunchSpend);
+                if (!await this.ChangeBudgetAsync(context, reserved, cancellationToken))
+                {
+                    throw new BudgetExhaustedException(throttled);
+                }
+
                 await context.ObserveWriteAsync("supervisor-launch-reserved", cancellationToken);
-                return new(SupervisorDisposition.Waiting, launch);
+                return new(SupervisorDisposition.Waiting, launch) { Now = now, Fresh = true };
             }, cancellationToken);
 
     // Lease grants count independently of provider launches. An externally parked operation may acquire another lease.
@@ -417,13 +443,41 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             await recoveryArtifacts!.IsRegistrationCurrentAsync(registration, false, cancellationToken))) &&
         await policy.CanResumeAsync(context, claim, prior.Request, artifact, cancellationToken);
 
-    internal async Task<IReadOnlyList<WorkflowSupervisorLaunch>> ReadActiveAsync(CancellationToken cancellationToken)
+    // One read-only statement: an idle sweep opens no transaction. SettleRetiredAsync still rechecks retirement under its
+    // own locks, so a launch read here as retired is never settled while its work is live.
+    internal async Task<IReadOnlyList<WorkflowSupervisorLaunch>> ReadRetiredAsync(CancellationToken cancellationToken)
     {
+        await using var command = transactions.DataSource.CreateCommand($"""
+            SELECT l.id FROM {documents.Options.DatabaseSchemaName}.mt_doc_workflowsupervisorlaunch l
+            JOIN bifrost_allocation.intent i ON i.tenant = l.data->'Request'->'Address'->>'Tenant'
+                AND i.scope = l.data->'Request'->'Address'->>'Scope'
+                AND i.invocation_id = (l.data->'Request'->'Address'->>'InvocationId')::uuid
+            JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope
+            LEFT JOIN bifrost_allocation.outcome o ON o.tenant = i.tenant AND o.work_id = i.work_id AND o.revision = i.revision
+            WHERE l.data->>'Budget' = $1 AND (l.data->>'Phase')::int <> 2
+                AND i.work_id = (l.data->>'WorkId')::uuid
+                AND i.generation = (l.data->'Request'->'Address'->>'Generation')::bigint
+                AND (g.generation > i.generation OR o.outcome_kind IS NOT NULL)
+            LIMIT $2
+            """);
+        command.Parameters.AddWithValue(limits.Budget);
+        command.Parameters.AddWithValue(limits.ProviderPermits);
+        var ids = new List<Guid>();
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                ids.Add(reader.GetGuid(0));
+            }
+        }
+
+        if (ids.Count == 0)
+        {
+            return [];
+        }
+
         await using var read = documents.QuerySession();
-        var budget = limits.Budget;
-        return await read.Query<WorkflowSupervisorLaunch>()
-            .Where(launch => launch.Budget == budget && launch.Phase != SupervisorLaunchPhase.Closed)
-            .Take(limits.ProviderPermits).ToListAsync(cancellationToken);
+        return await read.LoadManyAsync<WorkflowSupervisorLaunch>(cancellationToken, ids);
     }
 
     internal async Task<SupervisorProviderOccupancy> ReadOccupancyAsync(string tenant, CancellationToken cancellationToken)
@@ -453,16 +507,9 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
     internal Task<bool> SettleRetiredAsync(WorkflowSupervisorLaunch known, long actualSpend, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, known.Id, null, Scope(known.Request.Address), async (context, cancellationToken) =>
         {
-            var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(known.Id, cancellationToken);
+            var launch = await this.LoadLaunchForUpdateAsync(context, known.Id, cancellationToken);
             if (launch is null || launch.Request.Address != known.Request.Address ||
                 !await this.IsRetiredAsync(context, launch, cancellationToken))
-            {
-                return false;
-            }
-
-            var budget = await LockBudgetAsync(context, cancellationToken);
-            launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(known.Id, cancellationToken);
-            if (launch is null || launch.Phase == SupervisorLaunchPhase.Closed)
             {
                 return false;
             }
@@ -476,7 +523,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             };
             retired = await RecordDependencyTransitionAsync(context, retired, retired.ClosedAt!.Value, cancellationToken);
             await RecordSupervisorStateAsync(context.Transaction, retired, cancellationToken);
-            StoreClosure(context, budget, launch, retired, actualSpend);
+            await this.StoreClosureAsync(context, launch, retired, actualSpend, cancellationToken);
             await context.ObserveWriteAsync("supervisor-retired-launch-closed", cancellationToken);
             return true;
         }, cancellationToken);
@@ -554,12 +601,25 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
     internal sealed record CompletedYield(long Spend, WorkerResultArtifact Artifact, RecoveryArtifactRegistration? Registration);
 
-    internal Task<bool> WaitAsync(SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation, CancellationToken cancellationToken,
-        CompletedYield? yielded = null) =>
+    internal async Task<bool> WaitAsync(SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation,
+        CancellationToken cancellationToken, CompletedYield? yielded = null)
+    {
+        try
+        {
+            return await this.ParkAsync(claim, launchId, observation, cancellationToken, yielded);
+        }
+        catch (BudgetExhaustedException)
+        {
+            return false;
+        }
+    }
+
+    private Task<bool> ParkAsync(SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation, CancellationToken cancellationToken,
+        CompletedYield? yielded) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
         {
             var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
+            var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
             if (launch is null || launch.Phase == SupervisorLaunchPhase.Closed)
             {
                 return false;
@@ -580,14 +640,10 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return false;
             }
 
-            WorkflowSupervisorBudget? budget = null;
-            if (launch.Phase != SupervisorLaunchPhase.ExternalWait)
+            bool parking = launch.Phase != SupervisorLaunchPhase.ExternalWait;
+            if (parking && (await this.ReadBudgetAsync(context, cancellationToken)).Waits >= limits.WaitSlots)
             {
-                budget = await LockBudgetAsync(context, cancellationToken);
-                if (budget.Waits >= limits.WaitSlots)
-                {
-                    return false;
-                }
+                return false;
             }
 
             DateTimeOffset? recheckAt = observation.RecheckAt is { } requested && requested > until ? until : observation.RecheckAt;
@@ -598,12 +654,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return false;
             }
 
-            if (budget is not null)
-            {
-                context.Documents.Store(budget with { Cpu = budget.Cpu - 1, Waits = budget.Waits + 1 });
-            }
-
-            if (budget is not null || recheckAt is not null)
+            if (parking || recheckAt is not null)
             {
                 var reason = observation.WaitReason is { Length: > 0 and <= 256 } supplied ? supplied : "External operation pending.";
                 var waiting = launch with
@@ -629,6 +680,11 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 context.Documents.Store(launch with { DependencyHeld = false });
             }
 
+            if (parking && !await this.ChangeBudgetAsync(context, new BudgetDelta(-1, 0, 1, 0), cancellationToken))
+            {
+                throw new BudgetExhaustedException(launch);
+            }
+
             await context.ObserveWriteAsync("supervisor-external-wait", cancellationToken);
             return true;
         }, cancellationToken);
@@ -641,7 +697,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             Scope(claim.Address), async (context, cancellationToken) =>
         {
             var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
+            var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
             if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget)
             {
                 return null;
@@ -664,7 +720,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 }
             }
 
-            var budget = await LockBudgetAsync(context, cancellationToken);
             now = await RenewAsync(context, claim, null, cancellationToken);
             if (now is null)
             {
@@ -705,7 +760,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             };
             closed = await RecordDependencyTransitionAsync(context, closed, now!.Value, cancellationToken);
             await RecordSupervisorStateAsync(context.Transaction, closed, cancellationToken);
-            StoreClosure(context, budget, launch, closed, actualSpend);
+            await this.StoreClosureAsync(context, launch, closed, actualSpend, cancellationToken);
             await context.ObserveWriteAsync("supervisor-launch-closed", cancellationToken);
             return closed;
         }, cancellationToken);
@@ -719,7 +774,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
     /// closes the launch Failed with reason DeferredPastDeadline.
     /// </summary>
     /// <remarks>
-    /// The dependency lock comes before the budget lock, the order a serialized renewal takes them in.
+    /// The dependency lock comes before the budget change, the order a serialized renewal takes them in.
     /// </remarks>
     internal Task<WorkflowSupervisorLaunch?> DeferAsync(
         SupervisedClaim claim, Guid launchId, DateTimeOffset retryAt, string? reason, CancellationToken cancellationToken) =>
@@ -727,7 +782,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             Scope(claim.Address), async (context, cancellationToken) =>
         {
             var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
+            var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
             if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget ||
                 launch.Phase != SupervisorLaunchPhase.Reserved)
             {
@@ -739,7 +794,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 await DurableDependencyAdministration.LockAsync(context.Transaction, dependency, cancellationToken);
             }
 
-            var budget = await LockBudgetAsync(context, cancellationToken);
             now = await RenewAsync(context, claim, null, cancellationToken);
             if (now is null)
             {
@@ -761,7 +815,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             };
             closed = await RecordDependencyTransitionAsync(context, closed, now.Value, cancellationToken);
             await RecordSupervisorStateAsync(context.Transaction, closed, cancellationToken);
-            StoreClosure(context, budget, launch, closed, 0);
             if (launch is { DependencyKey: { } key, DependencyHeld: true })
             {
                 await RefundDependencyAsync(context, key, now.Value, cancellationToken);
@@ -773,6 +826,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     claim.LeaseId, at, cancellationToken);
             }
 
+            await this.StoreClosureAsync(context, launch, closed, 0, cancellationToken);
             await context.ObserveWriteAsync("supervisor-launch-deferred", cancellationToken);
             return closed;
         }, cancellationToken);
@@ -884,8 +938,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static void StoreClosure(WorkflowTransactionContext context, WorkflowSupervisorBudget budget,
-        WorkflowSupervisorLaunch launch, WorkflowSupervisorLaunch closed, long actualSpend)
+    private Task StoreClosureAsync(WorkflowTransactionContext context, WorkflowSupervisorLaunch launch, WorkflowSupervisorLaunch closed,
+        long actualSpend, CancellationToken cancellationToken)
     {
         if (actualSpend < 0 || actualSpend > launch.Request.SpendLimit)
         {
@@ -894,13 +948,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
         bool externalWait = launch.Phase == SupervisorLaunchPhase.ExternalWait;
         context.Documents.Store(closed with { DependencyHeld = false });
-        context.Documents.Store(budget with
-        {
-            Cpu = budget.Cpu - (externalWait ? 0 : 1),
-            Providers = budget.Providers - 1,
-            Waits = budget.Waits - (externalWait ? 1 : 0),
-            Spend = budget.Spend - launch.Request.SpendLimit + actualSpend,
-        });
+        return this.ChangeBudgetAsync(context, new BudgetDelta(externalWait ? 0 : -1, -1, externalWait ? -1 : 0,
+            actualSpend - launch.Request.SpendLimit), cancellationToken);
     }
 
     private static async Task<bool> ReserveDependencyAsync(WorkflowTransactionContext context, DurableJobRoute route, DateTimeOffset now, CancellationToken cancellationToken, Guid? existingLaunch = null)
@@ -940,19 +989,104 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         return true;
     }
 
-    private async Task<WorkflowSupervisorBudget> LockBudgetAsync(WorkflowTransactionContext context, CancellationToken cancellationToken)
+    // Only TenantProviderPermits, a count of launch documents, needs the pool lock: every counter limit is enforced by the
+    // guarded change at the end of the transaction, so no other launch or closure waits on this budget's lock.
+    private async Task LockTenantPermitsAsync(WorkflowTransactionContext context, CancellationToken cancellationToken)
     {
         await using var mutex = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 76331))",
             context.Transaction.Connection, context.Transaction);
         mutex.Parameters.AddWithValue(limits.Budget);
         await mutex.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    // Reads the counters without a lock. The read only decides early refusals; the guarded change decides admission.
+    private async Task<WorkflowSupervisorBudget> ReadBudgetAsync(WorkflowTransactionContext context, CancellationToken cancellationToken)
+    {
         var budget = await context.Documents.LoadAsync<WorkflowSupervisorBudget>(limits.Budget, cancellationToken);
-        if (budget is not null && budget.Limits.Pinned != limits.Pinned)
+        if (budget is null)
         {
-            throw new InvalidOperationException("The shared supervisor budget already has different pinned limits.");
+            await this.CreateBudgetAsync(cancellationToken);
+            return new WorkflowSupervisorBudget(limits.Budget, limits);
         }
 
-        return budget ?? new WorkflowSupervisorBudget(limits.Budget, limits);
+        return budget.Limits.Pinned != limits.Pinned
+            ? throw new InvalidOperationException("The shared supervisor budget already has different pinned limits.")
+            : budget;
+    }
+
+    // The budget document is created once, in its own transaction, so the guarded change always finds its row.
+    private async Task CreateBudgetAsync(CancellationToken cancellationToken)
+    {
+        await using var create = documents.LightweightSession();
+        create.Insert(new WorkflowSupervisorBudget(limits.Budget, limits));
+        try
+        {
+            await create.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Another supervisor created it first. Anything else leaves the document missing and is rethrown.
+            await using var read = documents.QuerySession();
+            if (await read.LoadAsync<WorkflowSupervisorBudget>(limits.Budget, cancellationToken) is null)
+            {
+                throw;
+            }
+        }
+    }
+
+    private string BudgetTable => $"{documents.Options.DatabaseSchemaName}.mt_doc_workflowsupervisorbudget";
+
+    // Applies the counter change as one statement. A positive change of a counter must stay within its pinned limit,
+    // otherwise nothing changes and the caller rolls its transaction back. Decrements are never refused.
+    private async Task<bool> ChangeBudgetAsync(WorkflowTransactionContext context, BudgetDelta delta, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand($"""
+            UPDATE {this.BudgetTable} SET data = data || jsonb_build_object(
+                    'Cpu', coalesce((data->>'Cpu')::int, 0) + $2, 'Providers', coalesce((data->>'Providers')::int, 0) + $3,
+                    'Waits', coalesce((data->>'Waits')::int, 0) + $4, 'Spend', coalesce((data->>'Spend')::bigint, 0) + $5),
+                mt_last_modified = transaction_timestamp()
+            WHERE id = $1
+                AND ($2 <= 0 OR coalesce((data->>'Cpu')::int, 0) + $2 <= $6)
+                AND ($3 <= 0 OR coalesce((data->>'Providers')::int, 0) + $3 <= $7)
+                AND ($4 <= 0 OR coalesce((data->>'Waits')::int, 0) + $4 <= $8)
+                AND ($5 <= 0 OR coalesce((data->>'Spend')::bigint, 0) + $5 <= $9)
+            """, context.Transaction.Connection, context.Transaction);
+        command.Parameters.AddWithValue(limits.Budget);
+        command.Parameters.AddWithValue(delta.Cpu);
+        command.Parameters.AddWithValue(delta.Providers);
+        command.Parameters.AddWithValue(delta.Waits);
+        command.Parameters.AddWithValue(delta.Spend);
+        command.Parameters.AddWithValue(limits.CpuSlots);
+        command.Parameters.AddWithValue(limits.ProviderPermits);
+        command.Parameters.AddWithValue(limits.WaitSlots);
+        command.Parameters.AddWithValue(limits.SpendLimit);
+        if (await command.ExecuteNonQueryAsync(cancellationToken) == 1)
+        {
+            return true;
+        }
+
+        return delta is { Cpu: <= 0, Providers: <= 0, Waits: <= 0, Spend: <= 0 }
+            ? throw new InvalidOperationException("The supervisor budget document is missing.")
+            : false;
+    }
+
+    // Serializes the closers of one launch, so two of them can never both release its reservations.
+    private async Task<WorkflowSupervisorLaunch?> LoadLaunchForUpdateAsync(WorkflowTransactionContext context, Guid launchId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand($"""
+            SELECT 1 FROM {documents.Options.DatabaseSchemaName}.mt_doc_workflowsupervisorlaunch WHERE id = $1 FOR UPDATE
+            """, context.Transaction.Connection, context.Transaction);
+        command.Parameters.AddWithValue(launchId);
+        await command.ExecuteScalarAsync(cancellationToken);
+        return await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
+    }
+
+    private readonly record struct BudgetDelta(int Cpu, int Providers, int Waits, long Spend);
+
+    private sealed class BudgetExhaustedException(WorkflowSupervisorLaunch? last) : Exception
+    {
+        internal WorkflowSupervisorLaunch? Last { get; } = last;
     }
 
     internal static RecoveryScope Scope(DispatchAddress address) => new(address.Tenant, address.Scope);
