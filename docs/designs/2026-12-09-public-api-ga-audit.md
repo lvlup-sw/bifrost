@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-09
 - **Issue:** [#441](https://github.com/lvlup-sw/bifrost/issues/441), builds on [#423](https://github.com/lvlup-sw/bifrost/issues/423) and the [idiomatic API audit](2026-12-08-idiomatic-api-audit.md)
-- **Status:** Proposed. Open forks F-A to F-D wait for a decision
+- **Status:** Accepted 2026-12-09. Reed delegated the forks. F-A to F-D each take Option A, with the reasons under [Decisions](#decisions)
 
 ## Summary
 
@@ -41,7 +41,7 @@ Severity uses the scale of the 2026-12-08 design. Every row is a binary and sour
 | 5 | `[CallerFilePath]`/`[CallerLineNumber]` on `UseLocalExecution`, `AddBifrostLocalExecution`, `AddBifrostKeyedLocalExecution`, `AddBifrostHostProfile` (sweep) | Remove from all four. The host-profile diagnostic uses the registration method name as the source label. `HostConfigurationSource.CSharp(file, line)` keeps its caller-info parameters, because capturing a source location is what that factory is for. Record it as a reviewed exception | delegated |
 | 6a | `LocalPoolLimits(int, int, int, TimeSpan)` and `LocalReceiptOptions(int, TimeSpan)` | Parameterless sealed classes with settable properties and defaults, configured through the options callback | delegated |
 | 3 | `ScopedJobBinding.Use<T>()` and `ScopedDurableJobBinding.Use<T>()` do not register `T` | Both call `TryAddScoped<TWorker>()`. Mirrors `AddHttpClient<TClient>` and `AddHostedService<T>`. An application registration made earlier still wins | delegated |
-| 8a | Local admission needs an application `IJobStartPolicy` and a scoped `RemoteJobPrincipal`, with no local default | See F-C | F-C |
+| 8a | Local admission needs an application `IJobStartPolicy` and a scoped `RemoteJobPrincipal`, with no local default | Allow-all local default, see F-C | F-C |
 | 8b | `Bind` and `BindPipeline` default the work class to `Batch` | Decline. `Batch` gets no interactive boost, so it is the safe default. `Interactive` stays opt-in through the explicit overload. Document the default in the XML doc | declined |
 | 7 | `AddBifrost(CompiledService, JsonSerializerOptions)` cannot take a `JsonSerializerContext` | Additive overload `AddBifrost(CompiledService, JsonSerializerContext)` that uses `context.Options`. Mirrors `ConfigureHttpJsonOptions` taking a resolver | delegated |
 
@@ -49,9 +49,9 @@ Severity uses the scale of the 2026-12-08 design. Every row is a binary and sour
 
 | # | Finding | Fix | Fork |
 |---|---|---|---|
-| 9 | `ReceiptV1.WorkId` is a `string`; `GetStatusAsync`/`GetResultAsync` take a `Guid` | See F-B | F-B |
-| 10 | Read methods ask again for the handle the receipt already identifies | See F-B | F-B |
-| 12 | Read methods are generic over an unused `TRequest` | See F-B | F-B |
+| 9 | `ReceiptV1.WorkId` is a `string`; `GetStatusAsync`/`GetResultAsync` take a `Guid` | Typed `JobTicket`, see F-B | F-B |
+| 10 | Read methods ask again for the handle the receipt already identifies | Typed `JobTicket`, see F-B | F-B |
+| 12 | Read methods are generic over an unused `TRequest` | Typed `JobTicket`, see F-B | F-B |
 | 11 | `JobClient.GetResultAsync` throws `NotSupportedException` when the transport lacks `IJobResultTransport` | Every shipped carrier implements results (`BifrostClient`, `ScopedJobTransport` over the local and durable stores). Fold `GetResultAsync` into `IJobStartTransport` and `IStandaloneJobResults` into `IStandaloneJobStore`, then delete the two capability interfaces. The failure becomes a compile error for a third-party carrier | delegated |
 
 ### Sweep findings beyond the twelve
@@ -67,27 +67,33 @@ The sweep ran the #441 dimensions against every baseline. The same-type-paramete
 
 The builder works package by package through the remaining baselines with the same dimensions and adds rows here before settle. A new row that is a behavioral fork goes to Reed through `remit propose-decision`.
 
-## Open forks
+## Decisions
+
+Each fork takes Option A. The reason for each is in its **Decision** line.
 
 ### F-A: How `Routes.Job` names its schemas
 
 - **Option A (recommended).** `required init` properties `InputSchema` and `ResultSchema`, key and version stay in the constructor. Matches `Pool` (key in the constructor, the rest `init`). Small generator change.
 - **Option B.** A strong `SchemaId` type for both. Still swappable, because both parameters have the same new type. Rejected unless paired with A.
+- **Decision: A.** It removes the swap with the smallest change to the authoring surface and the generator. A strong type alone does not stop the swap.
 
 ### F-B: How the client reads a started job (findings 9, 10, 12)
 
 - **Option A (recommended).** `StartJobAsync` and `RecoverAsync` return a typed `JobTicket<TResult>` in the accepted result, which carries the job key, the result schema and a `Guid WorkId`. `GetStatusAsync(JobTicket ticket)` and `GetResultAsync<TResult>(JobTicket<TResult> ticket)` take it. `JobHandle.Ticket(Guid workId)` rebuilds a ticket from a stored work id. No wire change: `ReceiptV1` stays as it is and the ticket parses `WorkId` once.
 - **Option B.** Change `ReceiptV1.workId` in `main.tsp` to a UUID format so the generated record has a `Guid`, and drop `TRequest` from the read methods. A wire break: Contracts minor, allowlist entry, and the Zod projection that exarchos pins changes.
+- **Decision: A.** It fixes 9, 10 and 12 with no wire break, so exarchos and the Contracts schema diff are not affected. `JobHandle.Ticket(Guid)` covers a caller that stores only the work id.
 
 ### F-C: Local admission defaults (finding 8a)
 
 - **Option A (recommended).** `UseLocalExecution` registers, with `TryAdd*`, an allow-all `IJobStartPolicy` and a fixed local `RemoteJobPrincipal`. An application registration wins. `Bifrost.AspNetCore` endpoint mapping fails at startup when the allow-all default is the active policy, so the default never reaches a network caller.
 - **Option B.** Keep both explicit. Ship a public `AllowAllJobStartPolicy` and a one-line `UseLocalPrincipal()` that the application opts into, and move the missing-policy error from the first admission to startup validation.
+- **Decision: A.** #441 asks that the local path work out of the box. The AspNetCore startup guard keeps the allow-all default away from network callers, so the risk stays in process.
 
 ### F-D: Scope of this PR
 
 - **Option A (recommended).** The fixes above in one Remit-gated PR. The process half of #441 in a separate PR.
 - **Option B.** Everything in #441 in one PR.
+- **Decision: A.** The project rule is one Remit workflow for one behavioral feature. The process half changes no shipped behavior, so it goes in its own PR.
 
 ## Out of scope
 
