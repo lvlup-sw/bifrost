@@ -34,20 +34,29 @@ public static partial class DurableRemoteJobRegistration
     }
 
     /// <summary>Enables remote replacement of cancelled work that never launched, with the application's explicit rerun grant.</summary>
+    /// <remarks>
+    /// Every other rerun answers ineligible, even when the host also registers an effect plan and the effect journal; only
+    /// <see cref="AddBifrostDurableRemoteEffectFreeReruns{TAccess}(IServiceCollection)"/> lets launched work be replaced.
+    /// </remarks>
     public static IServiceCollection AddBifrostDurableRemoteCancelledWorkReruns<TAccess>(this IServiceCollection services)
         where TAccess : class, IWorkflowWorkRerunAccess
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddBifrostDurableRemoteJobAdmission();
         services.AddBifrostCancelledWorkReruns<TAccess>();
-        services.TryAddScoped<IRemoteJobEffectFreeRerun, DurableRemoteEffectFreeReruns>();
+        services.TryAddScoped<IRemoteJobEffectFreeRerun>(provider =>
+        {
+            var (effects, journal) = DurableWorkRerunRegistration.LaunchedWorkEvidence(provider);
+            return new DurableRemoteEffectFreeReruns(provider.GetRequiredService<DurableRemoteJobAdmission>(),
+                provider.GetRequiredService<DurableCoordinator>(), provider.GetRequiredService<IWorkflowWorkRerunAccess>(), effects, journal);
+        });
         return services;
     }
 }
 
 internal sealed class DurableRemoteEffectFreeReruns(
     DurableRemoteJobAdmission admissions, DurableCoordinator coordinator, IWorkflowWorkRerunAccess access,
-    IWorkerEffectPlan? effects = null, WorkflowEffectJournal? journal = null) : IRemoteJobEffectFreeRerun
+    IWorkerEffectPlan? effects, WorkflowEffectJournal? journal) : IRemoteJobEffectFreeRerun
 {
     public ValueTask<RemoteJobEffectFreeRerun> IssueEffectFreeRerunAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid parentWorkId,
         Guid decisionId, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default) =>

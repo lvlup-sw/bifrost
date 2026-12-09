@@ -336,6 +336,76 @@ public sealed partial class WorkflowCoordinatorTests
             [SupervisorEffectPlan.Create(request.EffectId, "invoice")];
     }
 
+    // The registration a host chose decides eligibility, not which other services it happens to register. Under the cancelled-only
+    // registration a closed effect-free launch is never replaced, even with an effect plan and journal registered; adding the
+    // effect-free registration, before or after, makes the same visit replaceable. The directly constructed effect-free issuer proves
+    // the refused visit is otherwise eligible.
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task RegisteredRerunPolicyDecidesWhetherAClosedEffectFreeLaunchIsReplaced(bool remote, bool effectFree)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = timeout.Token;
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var policy = new FixtureRerunAccess();
+        var plan = new FixtureRerunEffectPlan();
+        await using var fixture = await Fixture.StartAsync(
+            supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), terminalFirst: true, effects: true, effectPlan: plan,
+            remoteAccess: new OperatorVisitAccess(), configureProducer: services =>
+            {
+                services.AddSingleton<IWorkflowWorkRerunAccess>(policy);
+                services.AddBifrostDurableRemoteCancelledWorkReruns<FixtureRerunAccess>();
+                if (effectFree)
+                {
+                    services.AddBifrostDurableRemoteEffectFreeReruns<FixtureRerunAccess>();
+                }
+            });
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var launch = await supervisor.AdvanceAsync(claim, ct);
+        runner.Succeed(launch.LaunchId!.Value, 13);
+        await Assert.That((await supervisor.AdvanceAsync(claim, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await fixture.Coordinator.ResumeAsync(new(claim.Address, claim.WorkId, 1), cancellationToken: ct);
+        var original = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent;
+        var principal = new RemoteJobPrincipal(claim.Address.Tenant, "operator");
+        var action = new WorkflowWorkRerun(claim.Address, claim.WorkId, Guid.NewGuid(), 1, "Replace closed effect-free work.");
+
+        await using var scope = fixture.OpenEffectScope();
+        if (remote)
+        {
+            var reruns = scope.ServiceProvider.GetRequiredService<IRemoteJobEffectFreeRerun>();
+            var result = await reruns.IssueEffectFreeRerunAsync(
+                principal, ToWire(original).Job, claim.WorkId, action.DecisionId, new(1, action.Reason), ct);
+            await Assert.That(result.Status)
+                .IsEqualTo(effectFree ? RemoteJobEffectFreeRerunStatus.Recorded : RemoteJobEffectFreeRerunStatus.Ineligible);
+        }
+        else
+        {
+            var reruns = scope.ServiceProvider.GetRequiredService<DurableWorkReruns>();
+            await Assert.That((await reruns.IssueAsync(principal, action, ct)).Status)
+                .IsEqualTo(effectFree ? WorkflowWorkRerunStatus.Issued : WorkflowWorkRerunStatus.Ineligible);
+        }
+
+        await Assert.That(await fixture.CountIntentsAsync(original.Run)).IsEqualTo(effectFree ? 2L : 1L);
+        if (!effectFree)
+        {
+            var chosen = new DurableWorkReruns(
+                fixture.Coordinator, policy, plan, scope.ServiceProvider.GetRequiredService<WorkflowEffectJournal>());
+            await Assert.That((await chosen.IssueAsync(principal, action, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
+        }
+    }
+
+    private sealed class OperatorVisitAccess : IRemoteWorkflowVisitAccess
+    {
+        public ValueTask<bool> AllowsAsync(
+            RemoteJobPrincipal principal, DispatchIntent intent, bool submit, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(!submit && principal.ActorId == "operator" && principal.TenantId == intent.Run.Tenant);
+    }
+
     private sealed class FixtureRerunAccess : IExternalWorkRerunAccess
     {
         public ValueTask<bool> AllowsAsync(

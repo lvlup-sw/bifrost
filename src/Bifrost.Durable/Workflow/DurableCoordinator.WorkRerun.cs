@@ -131,20 +131,42 @@ public static class DurableWorkRerunRegistration
         where TAccess : class, IWorkflowWorkRerunAccess
     {
         services.AddBifrostCancelledWorkReruns<TAccess>();
+        services.TryAddSingleton<EffectFreeRerunPolicy>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EffectFreeRerunPreflight>());
         return services;
     }
 
     /// <summary>Binds the issuer to the application's operator policy for replacing cancelled work that never launched.</summary>
-    /// <remarks>Needs no effect plan: work that never launched has no effects. Every other rerun answers ineligible.</remarks>
+    /// <remarks>
+    /// Needs no effect plan: work that never launched has no effects. Every other rerun answers ineligible, even when the host also
+    /// registers <see cref="IWorkerEffectPlan"/> and <see cref="WorkflowEffectJournal"/>; only
+    /// <see cref="AddBifrostEffectFreeWorkReruns{TAccess}(IServiceCollection)"/> lets launched work be replaced.
+    /// </remarks>
     public static IServiceCollection AddBifrostCancelledWorkReruns<TAccess>(this IServiceCollection services)
         where TAccess : class, IWorkflowWorkRerunAccess
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddScoped<IWorkflowWorkRerunAccess, TAccess>();
-        services.TryAddScoped<DurableWorkReruns>();
+        services.TryAddScoped(provider =>
+        {
+            var (effects, journal) = LaunchedWorkEvidence(provider);
+            return new DurableWorkReruns(
+                provider.GetRequiredService<DurableCoordinator>(), provider.GetRequiredService<IWorkflowWorkRerunAccess>(), effects, journal);
+        });
         return services;
     }
+
+    // The effect plan and journal that let launched work be replaced, handed over only when the host chose the effect-free
+    // registration. Under the cancelled-only registration both stay null whatever else is registered, so the issuer replaces only
+    // cancelled work that never launched.
+    internal static (IWorkerEffectPlan? Effects, WorkflowEffectJournal? Journal) LaunchedWorkEvidence(IServiceProvider services) =>
+        services.GetService<EffectFreeRerunPolicy>() is null
+            ? (null, null)
+            : (services.GetService<IWorkerEffectPlan>(), services.GetService<WorkflowEffectJournal>());
+
+    // Registered only by the effect-free registration, in either order with the cancelled-only one: its presence is the host's choice
+    // to let reviewed, closed effect-free launches be replaced.
+    private sealed class EffectFreeRerunPolicy;
 
     // Without a pinned effect plan and its journal only unlaunched cancelled work can be replaced, so the host refuses to start.
     private sealed class EffectFreeRerunPreflight(IServiceProviderIsService registered) : IHostedLifecycleService
