@@ -22,12 +22,10 @@ public class ReleaseRosterTests
     private static readonly Regex PackageId = new(@"<PackageId>\s*([^<\s]+)\s*</PackageId>", RegexOptions.CultureInvariant);
     private static readonly Regex NotPackable = new(@"<IsPackable>\s*false\s*</IsPackable>|<IsTestProject>\s*true\s*</IsTestProject>", RegexOptions.CultureInvariant);
 
-    // Strategos-era artifact and pipeline names. The Buildkite pipelines kept their slugs, so strategos-release and
-    // strategos-pr stay; strategos-contracts is the old roster key that the schema diff still refuses on a base commit.
-    private static readonly Regex RetiredStrategosName = new(@"\bstrategos-(?!release\b|pr\b|contracts\b)[a-z0-9]", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-
-    // The release pipeline is strategos-release. bifrost-release names only the verifier tool and its manifest files.
-    private static readonly Regex RetiredPipelineSlug = new(@"pipelines/bifrost-release\b|`bifrost-release` pipeline|slug""?\s*[:=]\s*""bifrost-release""", RegexOptions.CultureInvariant);
+    // Strategos-era artifact and pipeline names. The Buildkite pipelines are now bifrost-pr, bifrost-pr-run and
+    // bifrost-release, so strategos-pr and strategos-release are retired too. strategos-contracts is the old roster key
+    // that the schema diff still refuses on a base commit.
+    private static readonly Regex RetiredStrategosName = new(@"\bstrategos-(?!contracts\b)[a-z0-9]", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly string[] TextExtensions = [".cs", ".md", ".mdx", ".sh", ".mjs", ".js", ".ts", ".json", ".yml", ".yaml", ".py", ".props", ".targets", ".csproj", ".slnx", ".html", ".txt", ".tsp"];
 
@@ -78,9 +76,9 @@ public class ReleaseRosterTests
             .Select(RepoTree.Absolute)
             .Where(File.Exists)
             .ToList();
-        var hits = RepoTree.Grep(files, RetiredStrategosName).Concat(RepoTree.Grep(files, RetiredPipelineSlug)).ToList();
+        var hits = RepoTree.Grep(files, RetiredStrategosName).ToList();
 
         await Assert.That(hits).IsEmpty()
-            .Because($"use the current artifact names and the strategos-release pipeline slug. Offending lines:\n{RepoTree.Format(hits)}");
+            .Because($"use the current artifact and pipeline names. Offending lines:\n{RepoTree.Format(hits)}");
     }
 }

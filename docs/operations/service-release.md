@@ -8,7 +8,7 @@ The product packages carry their runtime assemblies and build tools. The core pa
 
 GitHub repository ID `1128754495` owns the unified releases. Its canonical name is `lvlup-sw/bifrost`. The original 0.7.x repository is `lvlup-sw/bifrost-legacy`. Its publishing authority is retired. Existing .NET assembly names and namespaces are preserved.
 
-The controller admits release tags on the first-parent history of main. It certifies the selected profile on the protected `strategos-release` pipeline and dispatches the matching publisher at the same tag. Each publisher waits for a passed build, checks the enrolled pipeline UUID, repository identity, tag object, final handoff and pack jobs, and independently verifies the roster and all archive hashes. A second job retrieves the immutable Actions artifact by ID and exchanges OIDC credentials through the `bifrost-unified-publish` environment. The product profile publishes the full product roster. The contracts publisher owns the NuGet, symbols, and npm archives. The GitHub release is completed after registry verification.
+The controller admits release tags on the first-parent history of main. It certifies the selected profile on the protected `bifrost-release` pipeline and dispatches the matching publisher at the same tag. Each publisher waits for a passed build, checks the enrolled pipeline UUID, repository identity, tag object, final handoff and pack jobs, and independently verifies the roster and all archive hashes. A second job retrieves the immutable Actions artifact by ID and exchanges OIDC credentials through the `bifrost-unified-publish` environment. The product profile publishes the full product roster. The contracts publisher owns the NuGet, symbols, and npm archives. The GitHub release is completed after registry verification.
 
 A retry resumes matching registry objects and draft release assets. Conflicting objects, a changed tag or missing provenance stop the release. The former GitHub Packages transition release at `contracts-v0.17.0` remains on its original tag. New contract releases use the existing Bifrost npm identity.
 
@@ -22,8 +22,8 @@ The repository cutover controller dispatches `operation=probe` on protected main
 1. Selects the profile from the tag prefixes in `eng/release/contract.json`. For a contracts tag, it checks that `contracts/package.json` pins the same version.
 2. Asks nuget.org and npm about each roster id of the profile. It stops if the version is already published, and it lists the ids that are new.
 3. Opens a PR that sets `eng/release/candidate.json` to the tag and the new ids.
-4. Posts `/bk` and `/approve`, waits for `buildkite/strategos-pr` and an approval on the PR head, then squash-merges the PR.
-5. Waits for `strategos-release` to prove and pack main and to create the tag.
+4. Posts `/bk` and `/approve`, waits for `buildkite/bifrost-pr` and an approval on the PR head, then squash-merges the PR.
+5. Waits for `bifrost-release` to prove and pack main and to create the tag.
 6. Waits for the publish workflow and asks once before it approves the `bifrost-unified-publish` deployment.
 7. Waits for the publish run, for each package on the registries and for a published GitHub release with its assets.
 
