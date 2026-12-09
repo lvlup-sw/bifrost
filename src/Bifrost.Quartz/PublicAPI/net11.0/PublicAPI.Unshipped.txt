@@ -1,2 +1,1 @@
 #nullable enable
-*REMOVED*Bifrost.Quartz.PortableScheduleSourceSettings.PortableScheduleSourceSettings(System.TimeSpan MinimumCadence, System.TimeSpan LateThreshold, System.TimeSpan DefaultAdmissionWindow) -> void
