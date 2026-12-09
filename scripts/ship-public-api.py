@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Move the public API a release shipped from PublicAPI.Unshipped.txt to PublicAPI.Shipped.txt.
+"""Move public API from PublicAPI.Unshipped.txt to PublicAPI.Shipped.txt.
 
-scripts/check-unshipped-against-tag.sh fails while an Unshipped line was already in the newest v* tag's
-baselines. Run this after a release, with that tag, to satisfy it:
+A product tag must point at a commit whose every PublicAPI.Unshipped.txt holds no entry
+(scripts/check-public-api-rolled.sh). eng/release/release.sh runs ``--all`` in the PR that
+declares the tag, so the tagged commit already lists its whole surface in Shipped:
 
-  * a line in Unshipped that the tag's Shipped or Unshipped lists moves to Shipped;
-  * a ``*REMOVED*X`` line the tag's Unshipped lists removes X from Shipped and is dropped;
-  * a line added after the tag stays in Unshipped.
+  * an added line moves to Shipped;
+  * a ``*REMOVED*X`` line removes X from Shipped and is dropped.
 
-Usage: scripts/ship-public-api.py [TAG]   (TAG defaults to the newest v* tag reachable from HEAD)
+With TAG instead of ``--all``, only the lines that TAG's Shipped or Unshipped lists move. This
+repairs a tag that was cut before its baselines rolled; a line added after TAG stays in Unshipped.
+
+Usage: scripts/ship-public-api.py --all
+       scripts/ship-public-api.py [TAG]   (TAG defaults to the newest v* tag reachable from HEAD)
 """
 
 import subprocess
@@ -37,12 +41,15 @@ def write(path: Path, entries: list[str]) -> None:
     path.write_text("\n".join([HEADER, *entries]) + "\n", encoding="utf-8")
 
 
-def ship(directory: Path, tag: str) -> int:
+def ship(directory: Path, tag: str | None) -> int:
     shipped_path, unshipped_path = directory / "PublicAPI.Shipped.txt", directory / "PublicAPI.Unshipped.txt"
     shipped = lines(shipped_path.read_text(encoding="utf-8"))
     unshipped = lines(unshipped_path.read_text(encoding="utf-8"))
-    released = at_tag(tag, shipped_path) | at_tag(tag, unshipped_path)
-    moved = [line for line in unshipped if line in released]
+    if tag is None:
+        moved = list(unshipped)
+    else:
+        released = at_tag(tag, shipped_path) | at_tag(tag, unshipped_path)
+        moved = [line for line in unshipped if line in released]
     if not moved:
         return 0
     removed = {line[len(REMOVED):] for line in moved if line.startswith(REMOVED)}
@@ -55,10 +62,17 @@ def ship(directory: Path, tag: str) -> int:
 
 def main() -> int:
     root = ROOT
-    tag = sys.argv[1] if len(sys.argv) > 1 else git("-C", str(root), "describe", "--tags", "--abbrev=0", "--match", "v*").stdout.strip()
-    if git("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}", check=False).returncode != 0:
-        print(f"error: no tag {tag}", file=sys.stderr)
+    if len(sys.argv) > 2:
+        print(__doc__.rsplit("Usage:", 1)[1].strip(), file=sys.stderr)
         return 2
+    tag: str | None
+    if sys.argv[1:] == ["--all"]:
+        tag = None
+    else:
+        tag = sys.argv[1] if len(sys.argv) > 1 else git("-C", str(root), "describe", "--tags", "--abbrev=0", "--match", "v*").stdout.strip()
+        if git("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}", check=False).returncode != 0:
+            print(f"error: no tag {tag}", file=sys.stderr)
+            return 2
     total = 0
     for unshipped in sorted(root.glob("src/*/PublicAPI/*/PublicAPI.Unshipped.txt")):
         directory = unshipped.parent
@@ -69,7 +83,7 @@ def main() -> int:
         if count:
             print(f"{directory.relative_to(root)}: shipped {count} line(s)")
             total += count
-    print(f"Shipped {total} line(s) released in {tag}.")
+    print(f"Shipped {total} line(s)" + (" for the release commit." if tag is None else f" released in {tag}."))
     return 0
 
 
