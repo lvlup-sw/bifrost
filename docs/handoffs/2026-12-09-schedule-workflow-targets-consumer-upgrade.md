@@ -25,3 +25,4 @@ A catalog schedule can now start a workflow, local hosts no longer write schedul
 - Locally an occurrence is `Delivered` once its run starts, and the run continues in the background. Register a `LocalWorkflowRunner`; a catalog with a workflow schedule and no runner fails when the delivery service is resolved.
 - `BF112` reports a workflow schedule whose workflow is not included or whose input projection does not return the workflow's state schema.
 - The schedule operator route's new `occurrences` action pages newest first, at most 100 per page, with an optional `status` filter. Its `nextCursor` is opaque and only valid with the same filter.
+- `ScheduleOperatorActionV1` gains the enum member `occurrences`. A client that switches over the action exhaustively, or validates receipts against the 0.22.0 schema, must accept it before an operator uses the new action.
