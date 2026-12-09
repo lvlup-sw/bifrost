@@ -1,0 +1,30 @@
+# Remit project configuration. Remit settles agent work against an approved design;
+# see the "Remit governance" section of the project instructions for how threads use it.
+
+# TreatWarningsAsErrors makes the build the analyzer gate (AGWF/AONT/BF diagnostics, PublicAPI, CA rules).
+typecheck: dotnet build bifrost.slnx
+test: dotnet test --solution bifrost.slnx
+
+artifacts:
+  # Dated design records already live here (CLAUDE.md, Documentation Index).
+  spec-dir: docs/designs/
+
+invariants:
+  catalogs:
+    # The U-1..U-9 catalog, shared with exarchos (.exarchos.yml registers the same file).
+    - { path: .exarchos/invariants.md, tier: user }
+
+verification:
+  tests:
+    globs:
+      - tests/**/*Tests.cs
+      - tests/**/*Tests.*.cs
+    probe:
+      # --solution is required on the .NET 10 SDK, and Microsoft.Testing.Platform takes no file filter.
+      command: dotnet test --solution bifrost.slnx
+      files: none
+  # This list replaces the detected checks and runs in order.
+  staticAnalysis:
+    build: dotnet build bifrost.slnx
+  integration:
+    command: dotnet test --solution bifrost.slnx
