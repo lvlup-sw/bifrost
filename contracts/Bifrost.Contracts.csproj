@@ -2,7 +2,7 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>LevelUp.Bifrost.Contracts</PackageId>
-    <Version>0.22.0</Version>
+    <Version>0.23.0</Version>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
     <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>

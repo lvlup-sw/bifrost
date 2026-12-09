@@ -12,17 +12,21 @@ A top-level static partial class marked with `[Service(key)]` declares a portabl
 | `ServiceOptions` | One optional property. Set `NormalizationVersion`, `RequiredCapabilities`, `RoleContracts` and `Imports`. Each role contract specifies the role, schema version and capabilities. Each module reference specifies a versioned key and its pinned digest. |
 | `Pool(key)` | Set `Ordering` to a `PoolOrdering` value, `PerTenantConcurrency`, and `PendingCapacity` with `Default`, `Minimum` and `Maximum`. Use `Tenant` and `FairnessKey` for optional dispatcher bindings. Each takes a `new PoolKeySelector<TInput>(inputSchema, select)` with a named static method returning a string. |
 | `Job<TRequest,TResult>(key, version)` | Set `Pool`. `InputSchema` and `ResultSchema` default to `{key}.input.v{version}` and `{key}.result.v{version}`, and `HandlerKey` defaults to the job key; set them only to adopt an existing contract. Optional settings are `Recovery`, `Dependency`, `ReceiptRetention`, and `StandaloneRetry = new(maxAttempts, delay)`. The worker host supplies the implementation for the handler key. |
-| `Schedule<TRequest>(key, generation)` | Set `Job`, `Cadence` and `Input`. The job accepts the request returned by `Input(ScheduleOccurrence)`. `TimeZone` defaults to UTC. Set `Missed` to `Skip`, `Coalesce`, or `Replay`. Supply a positive `ReplayLimit` for replay. |
+| `Schedule<TRequest>(key, generation)` | Set `Target`, `Cadence` and `Input`. `Target` is a job, or `new WorkflowTarget<TWorkflow, TState>()` to start one run of an included workflow per occurrence. The target accepts the value returned by `Input(ScheduleOccurrence)`: the job's request, or the workflow's initial state. `TimeZone` defaults to UTC. Set `Missed` to `Skip`, `Coalesce`, or `Replay`. Supply a positive `ReplayLimit` for replay. |
 
 `CadenceDefinition` supplies `CronExpression(expression)`, `Every(interval)`, `Every(interval, jitter, minimumSpacing)`, `Once(instant)` and `Custom(id, version, payloadJson, minimumSpacing)`. The payload text is part of a custom calendar's identity. Use the existing schedule compiler to validate a cadence and time zone.
 
 Use literal collections and descriptor constructors for nested options. For example, a worker can require `RoleContracts = [new(ServiceRole.Worker, 1, ["orders.write"])]`. For `Imports = [new(new("common", 3), digest)]`, pass the matching module JSON as an MSBuild `AdditionalFiles` item with `BifrostServiceModuleVersion="3"`. Supply transitive modules as well. The generated catalog resolves the same module versions when a host reads `CompiledService`.
 
+A schedule that targets a workflow must name a workflow the catalog includes, and its input projection must return the workflow's state schema; otherwise the catalog fails with `BF112`. Each occurrence starts one run under the schedule's own principal (`schedule:{key}`) with no start facts, in a run scope named `schedule-{key}-{occurrenceId}`. The host's `IDurableWorkflowStartPolicy` is not consulted: the schedule is the grant. Locally the occurrence is delivered when its run starts, and the run continues in the background on the registered `LocalWorkflowRunner`. On PostgreSQL the run is staged in the transaction that settles the occurrence, so the schedule delivery host must also run the coordinator.
+
+For local execution the generator emits `{Catalog}ScheduleBindings.CreateLocal(compiled, serializers)` and registers it, so `UseLocalExecution` needs no hand-written `LocalScheduleBindings`. Durable hosts still build `PostgresScheduleBindings`, because job routes are deployment settings the catalog does not declare.
+
 A local worker can use a declared job directly with `ToTypedJob()` from `Bifrost.Execution`. For example, `RouterCatalog.Answer.ToTypedJob()` supplies the versioned job and both schemas to `WorkerBindings.Bind` and `LocalDispatcher.TryDispatch`. The host uses `RouterCatalog.CompiledService` for the graph and role contracts.
 
 ### Installation-relative schedules
 
-Use `InstallRelativeSchedule<TRequest>` for a one-shot schedule whose due instant depends on installation. It takes the same key, generation, job, input projection, time zone and missed-occurrence settings as a fixed schedule.
+Use `InstallRelativeSchedule<TRequest>` for a one-shot schedule whose due instant depends on installation. It takes the same key, generation, target, input projection, time zone and missed-occurrence settings as a fixed schedule.
 
 ```csharp
 public static InstallRelativeSchedule<string> DailyReport { get; } = new("daily-report", 1)

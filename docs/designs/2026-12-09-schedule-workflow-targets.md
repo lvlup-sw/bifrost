@@ -38,7 +38,7 @@ The operator route gains an `occurrences` action that pages `IWorkflowScheduleHi
 
 ### DR-3: Local schedule bindings are generated (S7)
 
-The generator emits `{Catalog}ScheduleBindings` with `CreateLocal(...)` and `CreatePostgres(...)` from each schedule's declared target and `Input` projection, internal unless the catalog is public. Local registration uses the generated bindings when the host passes none. The fail-closed throw stays for a hand-built manifest with schedules and no bindings.
+The generator emits an internal `{Catalog}ScheduleBindings` with `CreateLocal(...)` from each schedule's declared target and `Input` projection, and registers it for the catalog's service key. No `CreatePostgres(...)` is generated: `PostgresScheduleBindings` needs each job's deployment route (physical pool and limits), which the catalog does not declare, so durable hosts keep building it. A workflow schedule needs no route there. Local registration uses the generated bindings when the host passes none. The fail-closed throw stays for a hand-built manifest with schedules and no bindings.
 
 **Acceptance criteria:**
 - Given a catalog with schedules and no hand-written bindings, when a local host starts, then schedule delivery runs.
