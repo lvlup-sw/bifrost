@@ -437,13 +437,41 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             await recoveryArtifacts!.IsRegistrationCurrentAsync(registration, false, cancellationToken))) &&
         await policy.CanResumeAsync(context, claim, prior.Request, artifact, cancellationToken);
 
-    internal async Task<IReadOnlyList<WorkflowSupervisorLaunch>> ReadActiveAsync(CancellationToken cancellationToken)
+    // One read-only statement: an idle sweep opens no transaction. SettleRetiredAsync still rechecks retirement under its
+    // own locks, so a launch read here as retired is never settled while its work is live.
+    internal async Task<IReadOnlyList<WorkflowSupervisorLaunch>> ReadRetiredAsync(CancellationToken cancellationToken)
     {
+        await using var command = transactions.DataSource.CreateCommand($"""
+            SELECT l.id FROM {documents.Options.DatabaseSchemaName}.mt_doc_workflowsupervisorlaunch l
+            JOIN bifrost_allocation.intent i ON i.tenant = l.data->'Request'->'Address'->>'Tenant'
+                AND i.scope = l.data->'Request'->'Address'->>'Scope'
+                AND i.invocation_id = (l.data->'Request'->'Address'->>'InvocationId')::uuid
+            JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope
+            LEFT JOIN bifrost_allocation.outcome o ON o.tenant = i.tenant AND o.work_id = i.work_id AND o.revision = i.revision
+            WHERE l.data->>'Budget' = $1 AND (l.data->>'Phase')::int <> 2
+                AND i.work_id = (l.data->>'WorkId')::uuid
+                AND i.generation = (l.data->'Request'->'Address'->>'Generation')::bigint
+                AND (g.generation > i.generation OR o.outcome_kind IS NOT NULL)
+            LIMIT $2
+            """);
+        command.Parameters.AddWithValue(limits.Budget);
+        command.Parameters.AddWithValue(limits.ProviderPermits);
+        var ids = new List<Guid>();
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                ids.Add(reader.GetGuid(0));
+            }
+        }
+
+        if (ids.Count == 0)
+        {
+            return [];
+        }
+
         await using var read = documents.QuerySession();
-        var budget = limits.Budget;
-        return await read.Query<WorkflowSupervisorLaunch>()
-            .Where(launch => launch.Budget == budget && launch.Phase != SupervisorLaunchPhase.Closed)
-            .Take(limits.ProviderPermits).ToListAsync(cancellationToken);
+        return await read.LoadManyAsync<WorkflowSupervisorLaunch>(cancellationToken, ids);
     }
 
     internal async Task<SupervisorProviderOccupancy> ReadOccupancyAsync(string tenant, CancellationToken cancellationToken)

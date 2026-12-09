@@ -148,11 +148,12 @@ public sealed class AttemptSupervisor
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         int settled = 0;
-        foreach (var launch in await this.store.ReadActiveAsync(cancellationToken))
+        foreach (var launch in await this.store.ReadRetiredAsync(cancellationToken))
         {
             try
             {
-                if (!await this.store.IsRetiredAsync(launch, cancellationToken))
+                // Under recovery, a quarantined scope keeps its launch running: only a permitted recheck may stop it.
+                if (this.recovery is not null && !await this.store.IsRetiredAsync(launch, cancellationToken))
                 {
                     continue;
                 }

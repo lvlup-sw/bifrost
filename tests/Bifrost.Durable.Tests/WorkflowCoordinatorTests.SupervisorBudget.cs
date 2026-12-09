@@ -95,6 +95,28 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((released.Cpu, released.Providers, released.Spend)).IsEqualTo((0, 0, 1L));
     }
 
+    [Test]
+    public async Task AnIdleSweepOpensNoTransaction()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var counter = new TransactionCounter();
+        var limits = BudgetLimits(cpu: 8, providers: 8, spendLimit: 100, launchSpend: 1);
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
+            allocationLimits: new() { Pool = 8, PerTenant = 8 }, transactionObserver: counter);
+        runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+        var launches = new HashSet<string>();
+        for (int i = 0; i < 8; i++)
+        {
+            var claim = await StartSupervisedAsync(fixture);
+            launches.Add((await fixture.Supervisor.AdvanceAsync(claim)).LaunchId!.Value.ToString("N"));
+        }
+
+        int before = counter.Begun.Count;
+        await Assert.That(await fixture.Supervisor.SweepRetiredAsync(8)).IsZero();
+        await Assert.That(counter.Begun.Skip(before).Count(checkpoint => launches.Contains(checkpoint.InvocationId))).IsZero();
+        await Assert.That(runner.Received.Count(entry => entry.Call == "retire")).IsZero();
+    }
+
     private static SupervisorLimits BudgetLimits(int cpu, int providers, long spendLimit, long launchSpend) =>
         new()
         {
@@ -107,5 +129,20 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var read = fixture.Documents.QuerySession();
         return (await read.LoadAsync<WorkflowSupervisorBudget>(limits.Budget))!;
+    }
+
+    private sealed class TransactionCounter : ITransactionObserver
+    {
+        public ConcurrentQueue<TransactionCheckpoint> Begun { get; } = new();
+
+        public ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
+        {
+            if (checkpoint.Moment == TransactionMoment.BeforeBegin)
+            {
+                this.Begun.Enqueue(checkpoint);
+            }
+
+            return ValueTask.CompletedTask;
+        }
     }
 }
