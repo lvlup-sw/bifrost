@@ -97,6 +97,7 @@ public sealed class WorkflowPlan<TState> : IReadOnlyList<WorkflowFlowItem<TState
 }
 
 /// <summary>Collection-expression factories for <see cref="WorkflowPlan{TState}"/>, <see cref="WorkflowFlowBranch{TState}"/>, and <see cref="WorkflowFlowArm{TState}"/>.</summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1711", Justification = "The [CollectionBuilder] factory for workflow plans; callers write collection expressions and never name it.")]
 public static class WorkflowPlanCollection
 {
     /// <summary>Creates a <see cref="WorkflowPlan{TState}"/> from a span of flow items.</summary>

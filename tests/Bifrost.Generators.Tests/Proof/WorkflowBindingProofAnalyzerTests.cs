@@ -297,7 +297,7 @@ public sealed class WorkflowBindingProofAnalyzerTests
             {
                 public static Pool Main { get; } = new("main");
                 public static Job<int, int> Work { get; } =
-                    new("work-job", 1, "req.v1", "res.v1") { Pool = Main, HandlerKey = "worker.work" };
+                    new("work-job", 1) { InputSchema = "req.v1", ResultSchema = "res.v1", Pool = Main, HandlerKey = "worker.work" };
             }
 
             [Workflow("{{boundWorkflowName}}", 1, "orders.flow.v1")]
@@ -558,9 +558,9 @@ public sealed class WorkflowBindingProofAnalyzerTests
             {
                 public static Pool Main { get; } = new("main");
                 public static Job<int, int> WorkJob { get; } =
-                    new("work-job", 1, "req.v1", "res.v1") { Pool = Main, HandlerKey = "worker.work" };
+                    new("work-job", 1) { InputSchema = "req.v1", ResultSchema = "res.v1", Pool = Main, HandlerKey = "worker.work" };
                 public static Job<int, int> UndoJob { get; } =
-                    new("undo-job", 1, "req.v1", "res.v1") { Pool = Main, HandlerKey = "worker.undo" };
+                    new("undo-job", 1) { InputSchema = "req.v1", ResultSchema = "res.v1", Pool = Main, HandlerKey = "worker.undo" };
             }
 
             [Workflow("comp-flow", 1, "orders.comp.v1")]

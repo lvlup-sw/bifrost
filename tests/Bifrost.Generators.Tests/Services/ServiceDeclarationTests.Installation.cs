@@ -12,8 +12,8 @@ public sealed partial class ServiceDeclarationTests
         public static partial class Catalog
         {
             public static Pool Reports { get; } = new("reports");
-            public static Job<int, int> Report { get; } = new("report", 1, "number", "number")
-                { Pool = Reports, HandlerKey = "report" };
+            public static Job<int, int> Report { get; } = new("report", 1)
+                { InputSchema = "number", ResultSchema = "number", Pool = Reports, HandlerKey = "report" };
             public static Schedule<int> Fixed { get; } = new("fixed", 1)
                 { Job = Report, Cadence = CadenceDefinition.Once(DateTimeOffset.UnixEpoch), Input = Project };
             public static InstallRelativeSchedule<int> Hour { get; } = new("hour", 1)

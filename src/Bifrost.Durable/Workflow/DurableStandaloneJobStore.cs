@@ -39,7 +39,7 @@ public delegate ValueTask<JobStartResult.Rejected?> PostgresJobAdmissionEffect(
 public sealed class DurableStandaloneJobStore(
     WorkflowTransactions transactions, PostgresAllocator allocator, WorkflowActivationCatalog activations,
     DurableDispatchRoutes routes, IJobStartPolicy policy, IEnumerable<RemoteJobInput> inputs, IDocumentStore documents,
-    NpgsqlDataSource database, DurableProducerCatalog catalog, DurableDispatcher dispatcher, TimeSpan admissionWindow) : IStandaloneJobStore, IStandaloneJobResults
+    NpgsqlDataSource database, DurableProducerCatalog catalog, DurableDispatcher dispatcher, TimeSpan admissionWindow) : IStandaloneJobStore
 {
     private const int MaxWireEnvelopeBytes = 1_048_576;
     private const int FixedJobStartEnvelopeOverheadBytes = 103;

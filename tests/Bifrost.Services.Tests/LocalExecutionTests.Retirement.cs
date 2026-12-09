@@ -32,7 +32,7 @@ public sealed partial class LocalExecutionTests
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddBifrostHostProfile(HostProfile.Development);
         var limits = Limits(1, 1, 2);
-        limits[pool] = limits[pool] with { Observation = new(1, 1, 2) };
+        limits[pool] = limits[pool] with { Observation = new() { SubscriberLimit = 1, BufferPerSubscriber = 1, DeadLetterCapacity = 2 } };
         builder.Services.AddBifrostLocalExecution(fixture.Service, worker, limits);
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;
@@ -129,7 +129,7 @@ public sealed partial class LocalExecutionTests
             return input;
         });
         var limits = Limits(8, 8, 1);
-        limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 16, Observation = new(2, 8, 4) };
+        limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 16, Observation = new() { SubscriberLimit = 2, BufferPerSubscriber = 8, DeadLetterCapacity = 4 } };
         await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
         var observer = local.GetPoolObserver("shared")!;
         using var subscription = observer.SubscribeWork("other");

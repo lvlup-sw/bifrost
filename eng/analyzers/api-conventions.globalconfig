@@ -1,6 +1,13 @@
 is_global = true
 global_level = 1
 dotnet_code_quality.api_surface = public, protected
+# Every Design and Naming rule is on, including rules a future SDK adds, so a new rule fails the build and forces a decision.
+# The explicit lines below keep the rules this profile has always named; opt-outs at the end of the file say why.
+dotnet_analyzer_diagnostic.category-Design.severity = warning
+dotnet_analyzer_diagnostic.category-Naming.severity = warning
+# Optional parameters on overloads (FDG parameter design; checklist P4).
+dotnet_diagnostic.RS0026.severity = warning
+dotnet_diagnostic.RS0027.severity = warning
 dotnet_diagnostic.CA1002.severity = warning
 dotnet_diagnostic.CA1003.severity = warning
 dotnet_diagnostic.CA1008.severity = warning
@@ -51,3 +58,14 @@ dotnet_diagnostic.CA2217.severity = warning
 dotnet_diagnostic.CA2227.severity = warning
 dotnet_diagnostic.CA2231.severity = warning
 dotnet_diagnostic.CA2234.severity = warning
+# Opt-outs from the Design and Naming categories. Each is a decision; remove a line to revisit it.
+# CA1716: names that are Visual Basic keywords (End, Loop, Step, Then, Property). The workflow DSL uses these domain words on purpose (U-4), and Bifrost ships for C#.
+dotnet_diagnostic.CA1716.severity = none
+# CA1720: Decimal and Integer name value kinds in the action calculus, not CLR types.
+dotnet_diagnostic.CA1720.severity = none
+# CA1000: Result<T>, StepResult<T> and the DSL nodes use static factories on the generic type, as Task.FromResult and ImmutableArray.Create do.
+dotnet_diagnostic.CA1000.severity = none
+# CA1068: check 9.5 replaces it. It also allows the token just before a params array, and checks only the public surface.
+dotnet_diagnostic.CA1068.severity = none
+# CA1001: its hits are internal pooled types (LocalPool, its caller relay, LocalScheduleDelivery) that release their signals on shutdown; the public seams are reviewed under D5.2.
+dotnet_diagnostic.CA1001.severity = none

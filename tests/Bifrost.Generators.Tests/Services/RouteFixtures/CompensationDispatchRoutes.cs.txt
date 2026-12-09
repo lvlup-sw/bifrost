@@ -46,14 +46,18 @@ internal static partial class CompensationCatalog
 
     public static Pool Reservations { get; } = new("reservations");
 
-    public static Job<int, int> Reserve { get; } = new("reserve", 1, "reserve.v1", "reserve.v1")
+    public static Job<int, int> Reserve { get; } = new("reserve", 1)
     {
+        InputSchema = "reserve.v1",
+        ResultSchema = "reserve.v1",
         Pool = Reservations,
         HandlerKey = "reserve.apply",
     };
 
-    public static Job<int, int> Release { get; } = new("release", 1, "reserve.v1", "reserve.v1")
+    public static Job<int, int> Release { get; } = new("release", 1)
     {
+        InputSchema = "reserve.v1",
+        ResultSchema = "reserve.v1",
         Pool = Reservations,
         HandlerKey = "reserve.release",
     };

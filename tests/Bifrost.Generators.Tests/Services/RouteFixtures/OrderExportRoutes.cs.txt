@@ -15,20 +15,24 @@ internal static partial class Orders
     public static Pool Exports { get; } = new("exports")
     {
         PerTenantConcurrency = 2,
-        PendingCapacity = new(Default: 64, Minimum: 1, Maximum: 256),
+        PendingCapacity = new() { Default = 64, Minimum = 1, Maximum = 256 },
     };
 
     public static Job<ExportOrders, ArtifactRefV1> Export { get; } =
-        new("export-orders", 1, "orders.request.v1", "orders.file.v1")
+        new("export-orders", 1)
         {
+            InputSchema = "orders.request.v1",
+            ResultSchema = "orders.file.v1",
             Pool = Exports,
             HandlerKey = "orders.export.write",
             Recovery = JobRecovery.Idempotent,
         };
 
     public static Job<ExportOrders, ArtifactRefV1> Preview { get; } =
-        new("preview-orders", 1, "orders.request.v1", "orders.preview.v1")
+        new("preview-orders", 1)
         {
+            InputSchema = "orders.request.v1",
+            ResultSchema = "orders.preview.v1",
             Pool = Exports,
             HandlerKey = "orders.export.preview",
         };

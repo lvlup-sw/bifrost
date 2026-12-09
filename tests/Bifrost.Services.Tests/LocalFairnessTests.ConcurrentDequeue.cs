@@ -20,7 +20,7 @@ public sealed partial class LocalFairnessTests
         }).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            ["documents"] = new(64, 64, 1, TimeSpan.Zero) { FairnessKey = new(40, 1), RelaxedStripeCount = stripes },
+            ["documents"] = new() { Pending = 64, PendingPerTenant = 64, Concurrency = 1, FairnessKey = new() { Pending = 40, Concurrency = 1 }, RelaxedStripeCount = stripes },
         };
         await using var local = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);
         local.SetPoolConcurrencyTarget("documents", 0);
@@ -55,7 +55,7 @@ public sealed partial class LocalFairnessTests
         }).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            ["documents"] = new(stripes + 4, stripes + 4, 1, TimeSpan.Zero) { FairnessKey = new(stripes + 2, 1), RelaxedStripeCount = stripes },
+            ["documents"] = new() { Pending = stripes + 4, PendingPerTenant = stripes + 4, Concurrency = 1, FairnessKey = new() { Pending = stripes + 2, Concurrency = 1 }, RelaxedStripeCount = stripes },
         };
         await using var local = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);
         local.SetPoolConcurrencyTarget("documents", 0);
@@ -244,9 +244,12 @@ public sealed partial class LocalFairnessTests
         }).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            ["documents"] = new(count, count, 16, TimeSpan.Zero)
+            ["documents"] = new()
             {
-                FairnessKey = new(count, 16), RelaxedStripeCount = 16,
+                Pending = count,
+                PendingPerTenant = count,
+                Concurrency = 16,
+                FairnessKey = new() { Pending = count, Concurrency = 16 }, RelaxedStripeCount = 16,
             },
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);

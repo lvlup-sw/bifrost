@@ -4,8 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using System.Runtime.CompilerServices;
-
 using Bifrost.Services.Compilation;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -74,13 +72,10 @@ public static class HostPreflightRegistration
     /// <param name="services">The host service collection.</param>
     /// <param name="profile">The minimum guarantees for this deployment.</param>
     /// <param name="workerDeployment">The observed compatible worker deployment and its availability.</param>
-    /// <param name="source">The configuration origin when it differs from the calling declaration.</param>
-    /// <param name="file">The source basename captured from the calling declaration.</param>
-    /// <param name="line">The source line captured from the calling declaration.</param>
+    /// <param name="source">Where preflight diagnostics say the profile came from, such as <see cref="HostConfigurationSource.CSharp"/>.</param>
     /// <returns>The same service collection.</returns>
     public static IServiceCollection AddBifrostHostProfile(this IServiceCollection services, HostProfile profile,
-        HostWorkerDeployment? workerDeployment = null, HostConfigurationSource? source = null,
-        [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
+        HostWorkerDeployment? workerDeployment = null, HostConfigurationSource? source = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(profile);
@@ -89,7 +84,7 @@ public static class HostPreflightRegistration
             throw new InvalidOperationException("A Bifrost host can select only one deployment profile.");
         }
 
-        services.AddSingleton(new HostDeploymentProfile(profile, workerDeployment, source ?? HostConfigurationSource.CSharp(file, line)));
+        services.AddSingleton(new HostDeploymentProfile(profile, workerDeployment, source ?? HostConfigurationSource.Unspecified));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, HostProfileGuard>());
         return services;
     }

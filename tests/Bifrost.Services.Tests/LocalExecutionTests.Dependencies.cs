@@ -25,7 +25,7 @@ public sealed partial class LocalExecutionTests
         builder.Services.AddBifrostHostProfile(HostProfile.Development);
         builder.Services.AddBifrostLocalExecution(graph, worker, new Dictionary<string, LocalPoolLimits>
         {
-            ["work"] = new(4, 4, 1, TimeSpan.Zero) { DependencyLimits = new Dictionary<string, int> { ["renderer"] = 1 } },
+            ["work"] = new() { Pending = 4, PendingPerTenant = 4, Concurrency = 1, DependencyLimits = new Dictionary<string, int> { ["renderer"] = 1 } },
         });
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;
@@ -86,10 +86,13 @@ public sealed partial class LocalExecutionTests
                 return ValueTask.FromResult(value);
             })
             .Bind(plainJob, "plain", (_, value, _) => ValueTask.FromResult(value)).Build();
-        var limits = new LocalPoolLimits(4, 4, 1, TimeSpan.Zero)
+        var limits = new LocalPoolLimits
         {
+            Pending = 4,
+            PendingPerTenant = 4,
+            Concurrency = 1,
             DependencyLimits = new Dictionary<string, int> { ["renderer"] = 1 },
-            FairnessKey = keyed ? new(4, 1) : null,
+            FairnessKey = keyed ? new() { Pending = 4, Concurrency = 1 } : null,
         };
         var both = new Dictionary<string, LocalPoolLimits> { ["a"] = limits, ["b"] = limits };
         LocalDispatcher Open() => new(graph.Dispatcher, worker, graph.Digest, both, clock, null, null,
@@ -164,10 +167,13 @@ public sealed partial class LocalExecutionTests
         var clock = new FakeTimeProvider(Start);
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            ["work"] = new(4, 4, 4, TimeSpan.Zero)
+            ["work"] = new()
             {
+                Pending = 4,
+                PendingPerTenant = 4,
+                Concurrency = 4,
                 DependencyLimits = new Dictionary<string, int> { ["renderer"] = 2 },
-                FairnessKey = keyed ? new(4, 4) : null,
+                FairnessKey = keyed ? new() { Pending = 4, Concurrency = 4 } : null,
             },
         };
         await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock, null, null,

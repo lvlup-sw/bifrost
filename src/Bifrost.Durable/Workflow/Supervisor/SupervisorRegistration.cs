@@ -82,7 +82,7 @@ public static class SupervisorRegistration
             throw new InvalidOperationException("Register supervisor polling once per dispatcher host.");
         }
 
-        options.Services.AddSingleton(polling);
+        options.Services.AddSingleton(polling.Validated());
         options.Services.TryAddScoped<SupervisorRefillSlot>();
         options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SupervisorPollingService>());
         return options;
@@ -96,6 +96,7 @@ public static class SupervisorRegistration
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tenantConcurrency);
         ArgumentNullException.ThrowIfNull(policy);
+        policy.Validated();
         if (services.Any(registration => registration.ServiceType == typeof(IWorkerTarget) && Equals(registration.ServiceKey, pool)))
         {
             throw new InvalidOperationException("Register one scaling controller per physical pool.");

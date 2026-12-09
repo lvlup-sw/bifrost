@@ -40,9 +40,12 @@ public sealed partial class LocalFairnessTests
         }).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            ["documents"] = new(count, count, workers, TimeSpan.Zero)
+            ["documents"] = new()
             {
-                FairnessKey = new(count, workers), RelaxedStripeCount = 16,
+                Pending = count,
+                PendingPerTenant = count,
+                Concurrency = workers,
+                FairnessKey = new() { Pending = count, Concurrency = workers }, RelaxedStripeCount = 16,
             },
         };
         var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null, [fairness]);
@@ -121,9 +124,12 @@ public sealed partial class LocalFairnessTests
         }).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            ["documents"] = new(count, count, 4, TimeSpan.Zero)
+            ["documents"] = new()
             {
-                FairnessKey = new(count, 4), RelaxedStripeCount = 16,
+                Pending = count,
+                PendingPerTenant = count,
+                Concurrency = 4,
+                FairnessKey = new() { Pending = count, Concurrency = 4 }, RelaxedStripeCount = 16,
             },
         };
         var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null, [fairness]);

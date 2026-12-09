@@ -74,7 +74,7 @@ public partial class ConcurrentWorkflowBenchmarks
             compiled.Digest,
             new Dictionary<string, LocalPoolLimits>
             {
-                ["main"] = new(256, 256, 128, TimeSpan.Zero),
+                ["main"] = new() { Pending = 256, PendingPerTenant = 256, Concurrency = 128 },
             });
         _runner = new LocalWorkflowRunner(compiled, new ConcurrentContinuationBindings(), _dispatcher, new LocalWorkflowJobs());
     }

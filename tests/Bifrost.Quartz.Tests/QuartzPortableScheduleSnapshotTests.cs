@@ -41,8 +41,7 @@ public sealed partial class QuartzWakeTests
             var identity = new PortableScheduleSource("bifrost_v3_handover_fixture",
                 Guid.Parse("a499a276-fc1c-4358-a6f4-e0559275898b"), "tenant-a", "snapshot",
                 Guid.Parse("6a3cad54-a4e9-48de-9620-4cd4012e0659"), 7);
-            var sourceSettings = new PortableScheduleSourceSettings(
-                TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
+            var sourceSettings = new PortableScheduleSourceSettings { MinimumCadence = TimeSpan.FromSeconds(10), LateThreshold = TimeSpan.FromMinutes(1), DefaultAdmissionWindow = TimeSpan.FromMinutes(5) };
             var anchor = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
             var target = new WorkflowSchedule(new("fixture", "tenant-a", "snapshot"),
                 new("snapshot", 1, new("report", 1), CadenceDefinition.Every(TimeSpan.FromMinutes(1)),

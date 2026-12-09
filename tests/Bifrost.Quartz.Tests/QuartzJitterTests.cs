@@ -64,7 +64,7 @@ public sealed partial class QuartzWakeTests
             return ValueTask.FromResult(input);
         }).Build();
         local.Services.AddBifrostLocalExecution(graph, localWorker,
-            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) },
+            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new() { Pending = 1, PendingPerTenant = 1, Concurrency = 1 } },
             schedules: new LocalScheduleBindings(graph.Dispatcher,
                 [LocalScheduleBinding.Create(scope.Key, "report.request", typedJob, ProjectJitteredOccurrence)]));
         var localHost = local.Build();
@@ -92,7 +92,7 @@ public sealed partial class QuartzWakeTests
         postgres.Services.AddBifrostPostgresScheduleDelivery(
             [new(graph.Dispatcher, graph.Digest,
                 [ScheduleProjection.Create("report.request", schema, JitterTestJson.Default.String, ProjectJitteredOccurrence)],
-                [new DurableJobRoute(graph.Digest, typedJob.Key, scope.Service, new(1, 1))])],
+                [new DurableJobRoute(graph.Digest, typedJob.Key, scope.Service, new() { Pool = 1, PerTenant = 1 })])],
             options =>
             {
                 options.Service = scope.Service;

@@ -24,9 +24,12 @@ public sealed partial class LocalFairnessTests
         }).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            ["documents"] = new(count, count, 1, TimeSpan.Zero)
+            ["documents"] = new()
             {
-                FairnessKey = new(rounds, 1), RelaxedStripeCount = ordering == PoolOrdering.TenantRotationRelaxedPriority ? 16 : null,
+                Pending = count,
+                PendingPerTenant = count,
+                Concurrency = 1,
+                FairnessKey = new() { Pending = rounds, Concurrency = 1 }, RelaxedStripeCount = ordering == PoolOrdering.TenantRotationRelaxedPriority ? 16 : null,
             },
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);
@@ -71,9 +74,12 @@ public sealed partial class LocalFairnessTests
         }).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            ["documents"] = new(count, count, 4, TimeSpan.Zero)
+            ["documents"] = new()
             {
-                FairnessKey = new(2, 1), RelaxedStripeCount = ordering == PoolOrdering.TenantRotationRelaxedPriority ? 16 : null,
+                Pending = count,
+                PendingPerTenant = count,
+                Concurrency = 4,
+                FairnessKey = new() { Pending = 2, Concurrency = 1 }, RelaxedStripeCount = ordering == PoolOrdering.TenantRotationRelaxedPriority ? 16 : null,
             },
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);

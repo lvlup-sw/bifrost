@@ -83,6 +83,7 @@
   <Project Path="tests/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj" />
   <Project Path="tests/Bifrost.Quartz.Tests/Bifrost.Quartz.Tests.csproj" />
   <Project Path="tests/Bifrost.Rag.Tests/Bifrost.Rag.Tests.csproj" />
+  <Project Path="tests/Bifrost.Scenarios/Bifrost.Scenarios.csproj" />
   <Project Path="tests/Bifrost.Services.Tests/Bifrost.Services.Tests.csproj" />
   <Project Path="tests/Bifrost.Testing.Tests/Bifrost.Testing.Tests.csproj" />
   <Project Path="tests/Bifrost.Tests/Bifrost.Tests.csproj" />

@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -23,13 +21,12 @@ public static partial class LocalExecutionRegistration
     /// <param name="limits">The deployed pool limits.</param>
     /// <param name="capabilities">The registered capabilities of these roles.</param>
     /// <param name="schedules">The explicit typed local schedule bindings when the dispatcher declares schedules.</param>
-    /// <param name="file">The source file of the registration.</param>
-    /// <param name="line">The source line of the registration.</param>
+    /// <param name="source">Where preflight diagnostics say this registration came from.</param>
     /// <returns>The same service collection.</returns>
     public static IServiceCollection AddBifrostLocalExecution(this IServiceCollection services, CompiledService compiled,
         BoundWorker worker, IReadOnlyDictionary<string, LocalPoolLimits> limits, IReadOnlySet<string>? capabilities = null,
-        LocalScheduleBindings? schedules = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0) =>
-        AddLocalExecution(services, compiled, worker, limits, capabilities, schedules, [], file, line);
+        LocalScheduleBindings? schedules = null, HostConfigurationSource? source = null) =>
+        AddLocalExecution(services, compiled, worker, limits, capabilities, schedules, [], source ?? HostConfigurationSource.Unspecified);
 
     /// <summary>Adds local roles with the typed projections for their declared fairness keys.</summary>
     /// <param name="services">The host service collection.</param>
@@ -39,30 +36,29 @@ public static partial class LocalExecutionRegistration
     /// <param name="fairness">The typed projection binding for each declared local fairness key.</param>
     /// <param name="capabilities">The registered capabilities of these roles.</param>
     /// <param name="schedules">The explicit typed local schedule bindings when the dispatcher declares schedules.</param>
-    /// <param name="file">The source file of the registration.</param>
-    /// <param name="line">The source line of the registration.</param>
+    /// <param name="source">Where preflight diagnostics say this registration came from.</param>
     /// <returns>The same service collection.</returns>
     public static IServiceCollection AddBifrostKeyedLocalExecution(this IServiceCollection services, CompiledService compiled,
         BoundWorker worker, IReadOnlyDictionary<string, LocalPoolLimits> limits, IEnumerable<LocalFairnessBinding> fairness,
-        IReadOnlySet<string>? capabilities = null, LocalScheduleBindings? schedules = null,
-        [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
+        IReadOnlySet<string>? capabilities = null, LocalScheduleBindings? schedules = null, HostConfigurationSource? source = null)
     {
         ArgumentNullException.ThrowIfNull(fairness);
-        return AddLocalExecution(services, compiled, worker, limits, capabilities, schedules, fairness.ToArray(), file, line);
+        return AddLocalExecution(services, compiled, worker, limits, capabilities, schedules, fairness.ToArray(),
+            source ?? HostConfigurationSource.Unspecified);
     }
 
     private static IServiceCollection AddLocalExecution(IServiceCollection services, CompiledService compiled, BoundWorker worker,
         IReadOnlyDictionary<string, LocalPoolLimits> limits, IReadOnlySet<string>? capabilities,
-        LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, string file, int line)
+        LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, HostConfigurationSource source)
     {
         ArgumentNullException.ThrowIfNull(worker);
-        return AddLocalExecution(services, compiled, worker.Manifest, _ => worker, limits, capabilities, schedules, fairnessBindings, file, line);
+        return AddLocalExecution(services, compiled, worker.Manifest, _ => worker, limits, capabilities, schedules, fairnessBindings, source);
     }
 
     internal static IServiceCollection AddLocalExecution(IServiceCollection services, CompiledService compiled, WorkerManifest manifest,
         Func<IServiceProvider, BoundWorker> createWorker,
         IReadOnlyDictionary<string, LocalPoolLimits> limits, IReadOnlySet<string>? capabilities,
-        LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, string file, int line, TimeSpan? receiptLifetime = null)
+        LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, HostConfigurationSource source, TimeSpan? receiptLifetime = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(compiled);
@@ -72,7 +68,6 @@ public static partial class LocalExecutionRegistration
             throw new InvalidOperationException("A Bifrost host can register only one local dispatcher.");
         }
 
-        var source = HostConfigurationSource.CSharp(file, line);
         var configuredLimits = limits.ToDictionary(StringComparer.Ordinal);
         var registeredCapabilities = new HashSet<string>(capabilities ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
         var workerRequirements = RoleArtifacts.Requirements(compiled.Worker);

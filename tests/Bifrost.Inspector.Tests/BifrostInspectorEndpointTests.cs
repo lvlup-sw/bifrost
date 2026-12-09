@@ -566,10 +566,14 @@ public sealed class BifrostInspectorEndpointTests
             worker,
             new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
             {
-                [OrderFulfillmentCatalog.KeyedRelaxed.Key] = new(64, 32, 2, TimeSpan.FromSeconds(10))
+                [OrderFulfillmentCatalog.KeyedRelaxed.Key] = new()
                 {
+                    Pending = 64,
+                    PendingPerTenant = 32,
+                    Concurrency = 2,
+                    InteractiveBoost = TimeSpan.FromSeconds(10),
                     TerminalHistoryCapacity = 64,
-                    FairnessKey = new LocalFairnessKeyLimits(16, 1),
+                    FairnessKey = new LocalFairnessKeyLimits { Pending = 16, Concurrency = 1 },
                 },
             },
             [

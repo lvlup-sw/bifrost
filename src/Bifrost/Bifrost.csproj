@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+    <InternalsVisibleTo Include="Bifrost.AspNetCore" />
     <InternalsVisibleTo Include="Bifrost.Durable" />
     <InternalsVisibleTo Include="Bifrost.Testing" />
     <!-- Internal graph assembly helpers construct runtime test fixtures without a public fluent API. -->

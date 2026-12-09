@@ -10,8 +10,14 @@ using Bifrost.Execution.Continuation;
 namespace Bifrost.Durable.Allocation;
 
 /// <summary>Bounds pending workflow admission separately from live worker capacity.</summary>
-public readonly record struct WorkflowPendingLimits(int Pool, int PerTenant)
+public readonly record struct WorkflowPendingLimits
 {
+    /// <summary>Gets the maximum pending workflow admissions in the pool.</summary>
+    public required int Pool { get; init; }
+
+    /// <summary>Gets the maximum pending workflow admissions per tenant.</summary>
+    public required int PerTenant { get; init; }
+
     /// <summary>Optional lower ceiling on all pending work for the tenant when admitting this job route.</summary>
     /// <remarks>Set a lower ceiling on batch job routes to reserve admission headroom for interactive jobs in the same pool.</remarks>
     public int? RoutePerTenant { get; init; }
@@ -27,11 +33,17 @@ public readonly record struct WorkflowPendingLimits(int Pool, int PerTenant)
 }
 
 /// <summary>Rejects a work class at or above its fraction of the pool's pending capacity.</summary>
-/// <param name="Batch">Fraction of pending capacity available to batch work.</param>
-/// <param name="Default">Fraction of pending capacity available to ordinary work.</param>
-/// <param name="Interactive">Fraction of pending capacity available to interactive work.</param>
-public sealed record DurableClassWatermarks(double Batch = 0.90, double Default = 0.95, double Interactive = 1.0)
+public sealed record DurableClassWatermarks
 {
+    /// <summary>Gets the fraction of pending capacity available to batch work. The default is 0.90.</summary>
+    public double Batch { get; init; } = 0.90;
+
+    /// <summary>Gets the fraction of pending capacity available to ordinary work. The default is 0.95.</summary>
+    public double Default { get; init; } = 0.95;
+
+    /// <summary>Gets the fraction of pending capacity available to interactive work. The default is 1.0.</summary>
+    public double Interactive { get; init; } = 1.0;
+
     internal void Validate()
     {
         if (!(this.Batch > 0 && this.Batch <= this.Default && this.Default <= this.Interactive && this.Interactive <= 1))

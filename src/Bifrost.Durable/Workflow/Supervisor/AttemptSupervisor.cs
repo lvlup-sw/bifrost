@@ -48,6 +48,7 @@ public sealed class AttemptSupervisor
         ArgumentNullException.ThrowIfNull(transactions);
         ArgumentNullException.ThrowIfNull(allocator);
         ArgumentNullException.ThrowIfNull(limits);
+        limits.Validated();
         if (limits.TenantProviderPermits is { } tenantPermits)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(tenantPermits, 1);

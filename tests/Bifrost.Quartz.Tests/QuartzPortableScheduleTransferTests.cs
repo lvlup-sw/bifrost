@@ -58,7 +58,7 @@ public sealed partial class QuartzWakeTests
                 Guid.Parse("a499a276-fc1c-4358-a6f4-e0559275898b"), "tenant-a", "plain",
                 Guid.Parse("6a3cad54-a4e9-48de-9620-4cd4012e0659"), 8);
             var transfer = new PortableScheduleTransfer(Guid.NewGuid(), source, Guid.Parse("34f92af0-4c12-4515-9b40-859589fc295a"),
-                new(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5)), target, "review-1", [writerRole]);
+                new() { MinimumCadence = TimeSpan.FromSeconds(10), LateThreshold = TimeSpan.FromMinutes(1), DefaultAdmissionWindow = TimeSpan.FromMinutes(5) }, target, "review-1", [writerRole]);
             var authority = new TransferFixtureAuthority(transfer);
             var installer = new PortableScheduleHandoverInstaller(journal, authority);
 

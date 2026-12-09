@@ -25,7 +25,7 @@ public sealed class KnowledgeCompositionTests
         services.AddOntology(options => options.AddDomain<NoteOntology>().UseObjectSetProvider<InMemoryObjectSetProvider>());
         services.AddKnowledgeQueries<Visibility>();
         services.AddInferenceWorker<string, string, string>(
-            binding, new(2, 1024, 0), FixtureJson.Default.String, FixtureJson.Default.String,
+            binding, new AgentLimits { EvidenceItems = 2, EvidenceBytes = 1024, ToolCalls = 0 }, FixtureJson.Default.String, FixtureJson.Default.String,
             _ => new InferenceWorkerTests.FixtureProvider(context => new AgentFinal<string>(context.Evidence.Single().Value)),
             scope => [new ScopedNoteEvidence(scope.GetRequiredService<KnowledgeQuery>())]);
         await using var host = services.BuildServiceProvider();

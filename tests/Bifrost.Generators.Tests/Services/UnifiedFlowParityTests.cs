@@ -170,8 +170,10 @@ public sealed class UnifiedFlowParityTests
             {
                 public static ServiceOptions Options { get; } = new() { NormalizationVersion = 2 };
                 public static Pool Counts { get; } = new("counts");
-                public static Job<int, int> Count { get; } = new("count", 1, "count.v1", "count.v1")
+                public static Job<int, int> Count { get; } = new("count", 1)
                 {
+                    InputSchema = "count.v1",
+                    ResultSchema = "count.v1",
                     Pool = Counts,
                     HandlerKey = "count.handle",
                 };
@@ -408,22 +410,22 @@ public sealed class UnifiedFlowParityTests
                 public static Pool Reviews { get; } = new("reviews")
                 {
                     PerTenantConcurrency = 1,
-                    PendingCapacity = new(16, 1, 64),
+                    PendingCapacity = new() { Default = 16, Minimum = 1, Maximum = 64 },
                 };
 
                 public static Pool Repairs { get; } = new("repairs")
                 {
                     PerTenantConcurrency = 1,
-                    PendingCapacity = new(8, 1, 32),
+                    PendingCapacity = new() { Default = 8, Minimum = 1, Maximum = 32 },
                 };
 
                 public static Job<ReviewRequest, Report> Review { get; } =
-                    new("static-review", 1, "assurance.review-request.v1", "assurance.evidence-artifact.v1")
-                    { Pool = Reviews, HandlerKey = "assurance.static-review", Recovery = JobRecovery.Idempotent };
+                    new("static-review", 1)
+                    { InputSchema = "assurance.review-request.v1", ResultSchema = "assurance.evidence-artifact.v1", Pool = Reviews, HandlerKey = "assurance.static-review", Recovery = JobRecovery.Idempotent };
 
                 public static Job<RepairRequest, Patch> Repair { get; } =
-                    new("prepare-patch", 1, "assurance.repair-request.v1", "assurance.patch.v1")
-                    { Pool = Repairs, HandlerKey = "assurance.repair.run" };
+                    new("prepare-patch", 1)
+                    { InputSchema = "assurance.repair-request.v1", ResultSchema = "assurance.patch.v1", Pool = Repairs, HandlerKey = "assurance.repair.run" };
             }
 
             [Workflow("review-generation", 1, "assurance.evaluation.v1")]
@@ -558,20 +560,24 @@ public sealed class UnifiedFlowParityTests
             public static Pool Exports { get; } = new("exports")
             {
                 PerTenantConcurrency = 2,
-                PendingCapacity = new(Default: 64, Minimum: 1, Maximum: 256),
+                PendingCapacity = new() { Default = 64, Minimum = 1, Maximum = 256 },
             };
 
             public static Job<ExportOrders, ArtifactRefV1> Export { get; } =
-                new("export-orders", 1, "orders.request.v1", "orders.file.v1")
+                new("export-orders", 1)
                 {
+                    InputSchema = "orders.request.v1",
+                    ResultSchema = "orders.file.v1",
                     Pool = Exports,
                     HandlerKey = "orders.export.write",
                     Recovery = JobRecovery.Idempotent,
                 };
 
             public static Job<ExportOrders, ArtifactRefV1> Preview { get; } =
-                new("preview-orders", 1, "orders.request.v1", "orders.preview.v1")
+                new("preview-orders", 1)
                 {
+                    InputSchema = "orders.request.v1",
+                    ResultSchema = "orders.preview.v1",
                     Pool = Exports,
                     HandlerKey = "orders.export.preview",
                 };

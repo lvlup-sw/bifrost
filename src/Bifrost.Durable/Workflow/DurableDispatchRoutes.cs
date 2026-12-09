@@ -43,7 +43,7 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
     public bool ReleaseDependencyWhileParked { get; init; }
 
     /// <summary>The separately bounded pending backlog in this physical pool.</summary>
-    public WorkflowPendingLimits Pending { get; init; } = new(64, 16);
+    public WorkflowPendingLimits Pending { get; init; } = new() { Pool = 64, PerTenant = 16 };
 
     /// <summary>Optional operator class retained with visits on this route. Older visits may have no recorded class.</summary>
     public WorkflowWorkClass? WorkClass { get; init; }

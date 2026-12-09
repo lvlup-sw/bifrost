@@ -37,7 +37,7 @@ public sealed partial class LocalExecutionTests
             return input;
         }).Build();
         var limits = Limits(16, 12, 2, TimeSpan.FromDays(1));
-        limits["shared"] = limits["shared"] with { FairnessKey = new(6, 1) };
+        limits["shared"] = limits["shared"] with { FairnessKey = new() { Pending = 6, Concurrency = 1 } };
         await using var local = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock, null, null,
             [LocalFairnessBinding.Create("shared", "fifo.key", ValueSchema, Key)]);
         local.SetPoolConcurrencyTarget("shared", 1);

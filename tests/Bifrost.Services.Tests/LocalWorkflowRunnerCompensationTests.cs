@@ -114,7 +114,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
             compiled.Digest,
             new Dictionary<string, LocalPoolLimits>
             {
-                ["main"] = new(32, 32, 4, TimeSpan.Zero),
+                ["main"] = new() { Pending = 32, PendingPerTenant = 32, Concurrency = 4 },
             });
 
         var jobs = new LocalWorkflowJobs()
@@ -224,7 +224,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
             compiled.Digest,
             new Dictionary<string, LocalPoolLimits>
             {
-                ["main"] = new(32, 32, 4, TimeSpan.Zero),
+                ["main"] = new() { Pending = 32, PendingPerTenant = 32, Concurrency = 4 },
             });
 
         var jobs = new LocalWorkflowJobs()

@@ -69,7 +69,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
             compiled.Digest,
             new Dictionary<string, LocalPoolLimits>
             {
-                ["main"] = new(32, 32, 4, TimeSpan.Zero) { TerminalHistoryCapacity = 64 },
+                ["main"] = new() { Pending = 32, PendingPerTenant = 32, Concurrency = 4, TerminalHistoryCapacity = 64 },
             });
 
         var jobs = new LocalWorkflowJobs()
@@ -122,7 +122,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
             compiled.Dispatcher,
             worker,
             compiled.Digest,
-            new Dictionary<string, LocalPoolLimits> { ["main"] = new(32, 32, 4, TimeSpan.Zero) });
+            new Dictionary<string, LocalPoolLimits> { ["main"] = new() { Pending = 32, PendingPerTenant = 32, Concurrency = 4 } });
         var runner = new LocalWorkflowRunner(
             compiled,
             new TestContinuationBindings(),

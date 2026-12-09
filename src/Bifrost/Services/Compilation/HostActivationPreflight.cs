@@ -38,6 +38,8 @@ public sealed class HostConfigurationSource
     /// <summary>Reports locations as JSON pointers rooted at the checked configuration object.</summary>
     public static HostConfigurationSource Json { get; } = new(null);
 
+    internal static HostConfigurationSource Unspecified { get; } = new("C# declaration");
+
     /// <summary>Captures a C# declaration with its basename and line, excluding the directory.</summary>
     public static HostConfigurationSource CSharp([CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
     {

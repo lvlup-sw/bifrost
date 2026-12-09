@@ -21,7 +21,7 @@ internal static partial class Catalog
     public static Pool Work { get; } = new("work")
     {
         Ordering = PoolOrdering.TenantRotationRelaxedPriority,
-        PendingCapacity = new(12, 2, 32),
+        PendingCapacity = new() { Default = 12, Minimum = 2, Maximum = 32 },
         PerTenantConcurrency = 4,
         Tenant = new PoolKeySelector<int>("catalog.request", CatalogBindings.Tenant),
         FairnessKey = new PoolKeySelector<string>("catalog.scope", CatalogBindings.Group),
@@ -30,8 +30,10 @@ internal static partial class Catalog
     public static Pool Fifo { get; } = new("fifo") { Ordering = PoolOrdering.FirstInFirstOut };
     public static Pool Priority { get; } = new("priority") { Ordering = PoolOrdering.PoolWidePriority };
 
-    public static Job<int, string> Send { get; } = new("send", 3, "catalog.request", "catalog.result")
+    public static Job<int, string> Send { get; } = new("send", 3)
     {
+        InputSchema = "catalog.request",
+        ResultSchema = "catalog.result",
         Pool = Work,
         HandlerKey = "catalog.send",
         Recovery = JobRecovery.Idempotent,

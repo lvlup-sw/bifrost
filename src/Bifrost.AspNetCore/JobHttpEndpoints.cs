@@ -118,14 +118,10 @@ public static partial class JobHttpEndpoints
                 (HttpContext context, string service, string job, long version) => ReadCapabilitiesAsync(context, new(service, job, version)));
         }
 
-        if (registered?.IsService(typeof(IStandaloneJobResults)) == true)
+        if (registered?.IsService(typeof(IStandaloneJobStore)) == true)
         {
             group.MapGet(JobHttpProtocol.StandaloneResultPattern, (HttpContext context, string service, string job, long version, Guid workId) =>
                 ReadStandaloneResultAsync(context, new(service, job, version), workId));
-        }
-
-        if (registered?.IsService(typeof(IStandaloneJobStore)) == true)
-        {
             group.MapGet(JobHttpProtocol.StandaloneStatusPattern,
                 (HttpContext context, string service, string job, long version, Guid workId) =>
                     ReadStandaloneStatusAsync(context, new(service, job, version), workId));

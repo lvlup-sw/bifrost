@@ -116,7 +116,7 @@ public sealed partial class LocalExecutionTests
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddBifrostLocalExecution(portable, worker, new Dictionary<string, LocalPoolLimits>
         {
-            ["shared"] = new(4, 2, 2, TimeSpan.FromSeconds(10)) { RelaxedStripeCount = 16 },
+            ["shared"] = new() { Pending = 4, PendingPerTenant = 2, Concurrency = 2, InteractiveBoost = TimeSpan.FromSeconds(10), RelaxedStripeCount = 16 },
         });
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;
@@ -157,7 +157,7 @@ public sealed partial class LocalExecutionTests
     public async Task StripeSizingCannotOverrideAnExactPool()
     {
         var fixture = Compile();
-        var limits = new Dictionary<string, LocalPoolLimits> { ["shared"] = new(4, 2, 1, TimeSpan.Zero) { RelaxedStripeCount = 16 } };
+        var limits = new Dictionary<string, LocalPoolLimits> { ["shared"] = new() { Pending = 4, PendingPerTenant = 2, Concurrency = 1, RelaxedStripeCount = 16 } };
         var error = Assert.Throws<ArgumentException>(() =>
             new LocalDispatcher(fixture.Service.Dispatcher, Bind(fixture, Echo), fixture.Service.Digest, limits));
         await Assert.That(error!.Message).Contains("requires a compiled relaxed priority pool");
@@ -182,10 +182,13 @@ public sealed partial class LocalExecutionTests
         var worker = new WorkerBindings(graph.Worker, graph.Digest).Bind(job, "relaxed.first", Echo).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            ["shared"] = new(64, 64, concurrencyLimit, TimeSpan.Zero)
+            ["shared"] = new()
             {
+                Pending = 64,
+                PendingPerTenant = 64,
+                Concurrency = concurrencyLimit,
                 RelaxedStripeCount = 16,
-                FairnessKey = new(64, concurrencyLimit),
+                FairnessKey = new() { Pending = 64, Concurrency = concurrencyLimit },
             },
         };
 

@@ -22,7 +22,7 @@ public sealed partial class ProviderBoundDispatchTests
 
     private static async Task AssertSameAgentReadAsync(KnowledgeQuery knowledge, string tenant, string actor, JsonElement mcp)
     {
-        var worker = new AgentWorker<string, string, string[]>(PositionBinding, new ScopedPositionProvider(), new(10, 4096, 0),
+        var worker = new AgentWorker<string, string, string[]>(PositionBinding, new ScopedPositionProvider(), new AgentLimits { EvidenceItems = 10, EvidenceBytes = 4096, ToolCalls = 0 },
             PositionEvidenceJson, PositionResultJson, [new ScopedPositionSource(knowledge)]);
         var attempt = new AgentAttempt(PositionBinding.Identity, new(tenant, actor, ["read"]),
             Guid.NewGuid().ToString("N"), 1, Guid.NewGuid().ToString("N"));

@@ -90,6 +90,17 @@ public class DeterministicChecksTests
     private static readonly Regex ConnectionStringMethod = new(@"^(?:static )?([\w.<>]+)\(.*\bstring! connectionString\b", RegexOptions.CultureInvariant);
     private static readonly Regex DataSourceFactoryParameter = new(@"System\.Func<System\.IServiceProvider!, Npgsql\.NpgsqlDataSource!>! \w+", RegexOptions.CultureInvariant);
     private static readonly Regex ExtensionReceiver = new(@"^static [\w.]+(?:<[^>]*>)?\(this ([\w.]+)", RegexOptions.CultureInvariant);
+    private static readonly Regex CallerInfoParameter = new(
+        @"\bstring!? (?:file|filePath|callerFilePath|sourceFilePath|memberName|callerMemberName) = """"|\bint (?:line|lineNumber|callerLineNumber|sourceLineNumber) = 0\b",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex ConfigurationConstructor = new(
+        @"^[\w.]+\.(?<type>\w+(?:Options|Limits|Policy|Settings|Capacity|Watermarks))\.\k<type>\((?<parameters>[^)]*)\) -> void$",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex ExtensionMethod = new(
+        @"^static (?<method>[\w.]+)(?:<[^>]*>)?\(this [^,)]+(?:, (?<parameters>.*))?\) -> ",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex PrimitiveParameterType = new(
+        @"^(?:int|long|double|float|decimal|bool|string[!?]|System\.TimeSpan|System\.Guid)\??$", RegexOptions.CultureInvariant);
     private static readonly Regex WithCancellationConfigureAwaitFalse = new(@"\.WithCancellation\([^)]*\)\s*\.ConfigureAwait\(\s*false\s*\)", RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -556,6 +567,105 @@ public class DeterministicChecksTests
             .ToList();
 
         await AssertNoHits("9.8", "add an overload that takes Func<IServiceProvider, NpgsqlDataSource> beside every connection-string seam", hits);
+    }
+
+    /// <summary>The public members check 9.9 allows to capture caller information, each with the reason.</summary>
+    private static readonly Dictionary<string, string> CallerCaptureMembers = new(StringComparer.Ordinal)
+    {
+        ["static Bifrost.Services.Compilation.HostConfigurationSource.CSharp("] = "its purpose is to capture the declaring file and line",
+    };
+
+    /// <summary>
+    /// U-9 / 9.9: no public member takes <c>[CallerFilePath]</c>, <c>[CallerLineNumber]</c> or <c>[CallerMemberName]</c>
+    /// parameters, except a member whose purpose is to capture the caller. On a registration method they add optional
+    /// positional parameters a caller can fill by mistake (#441 finding 5); pass a <c>HostConfigurationSource</c> instead.
+    /// </summary>
+    [Test]
+    public async Task Check_9_9_NoPublicCallerInfoParameters()
+    {
+        var hits = CurrentPublicApi()
+            .Where(hit => CallerInfoParameter.IsMatch(hit.Text))
+            .Where(hit => !CallerCaptureMembers.Keys.Any(member => hit.Text.StartsWith(member, StringComparison.Ordinal)))
+            .ToList();
+
+        await AssertNoHits("9.9", "take a HostConfigurationSource instead of caller-info parameters on public API", hits);
+    }
+
+    /// <summary>
+    /// Configuration types check 9.10 accepts with positional constructors, each with the reason. A type here is an
+    /// always-valid value whose constructor enforces invariants across its arguments; review it again when it changes.
+    /// </summary>
+    private static readonly Dictionary<string, string> PositionalConfigurationTypes = new(StringComparer.Ordinal)
+    {
+        ["LocalScheduleRestartPolicy"] = "always-valid value: the constructor bounds the window and backoff",
+    };
+
+    /// <summary>
+    /// U-9 / 9.10: a configuration input (a type named *Options, *Limits, *Policy, *Settings, *Capacity or *Watermarks)
+    /// has no public constructor with two adjacent parameters of the same primitive type. Swapping them still compiles
+    /// (#441 findings 1 and 6); use required init properties instead.
+    /// </summary>
+    [Test]
+    public async Task Check_9_10_ConfigurationTypesAreNotPositional()
+    {
+        var hits = CurrentPublicApi()
+            .Where(hit => ConfigurationConstructor.Match(hit.Text) is { Success: true } match
+                && !PositionalConfigurationTypes.ContainsKey(match.Groups["type"].Value)
+                && HasAdjacentPrimitives(match.Groups["parameters"].Value))
+            .ToList();
+
+        await AssertNoHits("9.10", "configuration types use named init properties, not adjacent same-typed constructor parameters", hits);
+    }
+
+    private static readonly Dictionary<string, string> PositionalExtensionMethods = new(StringComparer.Ordinal)
+    {
+        ["Bifrost.Aspire.BifrostAspireExtensions.WithBifrostInspector"] =
+            "follows Aspire's resource-builder convention of optional parameters passed by name, as WithHttpEndpoint(port, targetPort, name) does",
+        ["Bifrost.Agents.AgentFramework.BifrostAgentFrameworkExtensions.CreateDurableAIAgent"] =
+            "mirrors Agent Framework's ChatClientAgent factory (instructions, name, description), which callers already know",
+    };
+
+    /// <summary>
+    /// U-9 / 9.11: a public extension method, the shape every registration and getting-started call takes, has no two
+    /// adjacent parameters of the same primitive type. <c>UseBifrostDurableWorkflow(connection, "docs", "messages",
+    /// "queues", ...)</c> compiled with any order of the three schemas (#441 audit); group them in a named type instead.
+    /// </summary>
+    [Test]
+    public async Task Check_9_11_ExtensionMethodsTakeNoAdjacentPrimitives()
+    {
+        var hits = CurrentPublicApi()
+            .Where(hit => ExtensionMethod.Match(hit.Text) is { Success: true } match
+                && !PositionalExtensionMethods.ContainsKey(match.Groups["method"].Value)
+                && HasAdjacentPrimitives(match.Groups["parameters"].Value))
+            .ToList();
+
+        await AssertNoHits("9.11", "public extension methods take no adjacent same-typed primitive parameters", hits);
+    }
+
+    private static bool HasAdjacentPrimitives(string parameters)
+    {
+        var types = new List<string>();
+        var depth = 0;
+        var start = 0;
+        for (var index = 0; index <= parameters.Length; index++)
+        {
+            if (index < parameters.Length && parameters[index] is '<' or '(')
+            {
+                depth++;
+            }
+            else if (index < parameters.Length && parameters[index] is '>' or ')')
+            {
+                depth--;
+            }
+            else if (index == parameters.Length || (parameters[index] == ',' && depth == 0))
+            {
+                var parameter = parameters[start..index].Trim().Split(" = ")[0];
+                types.Add(parameter.Contains(' ', StringComparison.Ordinal) ? parameter[..parameter.LastIndexOf(' ')] : parameter);
+                start = index + 1;
+            }
+        }
+
+        return types.Zip(types.Skip(1)).Any(pair => pair.First == pair.Second && PrimitiveParameterType.IsMatch(pair.First));
     }
 
     /// <summary>

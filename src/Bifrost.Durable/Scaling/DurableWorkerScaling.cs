@@ -45,7 +45,7 @@ public sealed class DurableWorkerScaling : IWorkerTarget
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tenantConcurrency);
         _source = source ?? throw new ArgumentNullException(nameof(source));
-        _options = policy ?? throw new ArgumentNullException(nameof(policy));
+        _options = (policy ?? throw new ArgumentNullException(nameof(policy))).Validated();
         _pool = pool;
         _tenantConcurrency = tenantConcurrency;
         _timeProvider = timeProvider ?? TimeProvider.System;
