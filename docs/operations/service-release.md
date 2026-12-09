@@ -15,6 +15,20 @@ A retry resumes matching registry objects and draft release assets. Conflicting 
 The repository cutover controller dispatches `operation=probe` on protected main for each publisher. That job exchanges credentials and returns without publishing. Real releases require a certified tag and repository variable `BIFROST_UNIFIED_PUBLISH_ENABLED=true`. The controller supplies the pinned pipeline ID in `BIFROST_RELEASE_PIPELINE_ID` and a read-only Buildkite credential in `BUILDKITE_RELEASE_READ_TOKEN`. Registry enrollment and post-merge qualification are tracked in [Bifrost legacy #218](https://github.com/lvlup-sw/bifrost-legacy/issues/218).
 
 
+### Release with one command
+
+`eng/release/release.sh TAG` runs a whole release from a clean checkout of main. TAG is a product tag such as `v4.1.0-rc.7` or a contracts tag such as `bifrost-contracts-v0.21.4`. The command:
+
+1. Selects the profile from the tag prefixes in `eng/release/contract.json`. For a contracts tag, it checks that `contracts/package.json` pins the same version.
+2. Asks nuget.org and npm about each roster id of the profile. It stops if the version is already published, and it lists the ids that are new.
+3. Opens a PR that sets `eng/release/candidate.json` to the tag and the new ids.
+4. Posts `/bk` and `/approve`, waits for `buildkite/strategos-pr` and an approval on the PR head, then squash-merges the PR.
+5. Waits for `strategos-release` to prove and pack main and to create the tag.
+6. Waits for the publish workflow and asks once before it approves the `bifrost-unified-publish` deployment.
+7. Waits for the publish run, for each package on the registries and for a published GitHub release with its assets.
+
+Each step reads the live state first, so run the same command again to resume. `--plan` does only steps 1 and 2 and changes nothing. `--yes` approves the deployment without the prompt, and `--timeout MINUTES` sets the wait limit (default 90). The command needs `git`, `gh`, `jq` and `curl`, and a `gh` login that can push a branch, comment and merge. Only an enrolled maintainer can start a build with `/bk`, and only a repository admin can approve with `/approve`.
+
 ### Recheck a revision-two candidate
 
 For the original component-based release layout, use a separate clean checkout of that
