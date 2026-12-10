@@ -103,6 +103,11 @@ public sealed partial class WorkflowCoordinatorTests
         var rawStop = await fixture.WorkStop!.RequestStopAsync(actor, job, raw.WorkId, Guid.NewGuid(), "Another claimer held it.", ct);
         await Assert.That(rawStop.Audit!.Outcome).IsEqualTo(OutcomeKindV1.ReviewRequired);
 
+        await fixture.Coordinator.ResumeAsync(new(raw.Address, raw.WorkId, rawStop.Audit.CommittedRevision), cancellationToken: ct);
+        var resolved = await fixture.ReviewResolution!.ResolveReviewAsync(actor, job, raw.WorkId, Guid.NewGuid(),
+            rawStop.Audit.CommittedRevision, RemoteJobReviewOutcome.Failed, "Nothing ran under the other claim.", ct);
+        await Assert.That(resolved.Status).IsEqualTo(RemoteJobWorkReviewResolutionStatus.Recorded);
+
         var reclaimed = await StartSupervisedAsync(fixture);
         await fixture.ExpireLeaseAsync(reclaimed);
         var foreign = (await fixture.ClaimAsync(reclaimed.Address.Tenant, reclaimed.WorkId))!;

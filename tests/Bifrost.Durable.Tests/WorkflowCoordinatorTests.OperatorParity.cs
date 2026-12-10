@@ -102,8 +102,13 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.ReadVisitAsync(first.InvocationId))!.IssuedRerun).IsNull();
     }
 
-    private sealed class ParityAuthority : IRemoteWorkflowWorkStopAccess, IRemoteWorkflowActionAuditAccess, IWorkflowWorkRerunAccess
+    private sealed class ParityAuthority : IRemoteWorkflowWorkStopAccess, IRemoteWorkflowActionAuditAccess, IWorkflowWorkRerunAccess,
+        IRemoteWorkflowWorkReviewAccess
     {
+        public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, Guid decisionId, RemoteJobReviewOutcome outcome,
+            string reason, CancellationToken ct) =>
+            this.AllowsAsync(principal, intent, decisionId, ct);
+
         public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, WorkflowWorkRerun rerun, CancellationToken ct) =>
             this.AllowsAsync(principal, intent, rerun.DecisionId, ct);
 

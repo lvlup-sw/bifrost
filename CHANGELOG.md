@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LevelUp.Bifrost.Agents.Mcp` and `LevelUp.Bifrost.Ontology.MCP.Hosting` no longer override Microsoft.Extensions.AI.Abstractions to 10.8.3.
 - An MCP peer that reports no server information is refused as unavailable. ModelContextProtocol 2.4 makes `McpClient.ServerInfo` nullable.
 
+### rc.7 consumer gaps: review dead ends
+
+- **New warning `BF113`.** A dispatch that suspends its run for review with no `onReviewRequired` reducer and no review target now warns. With warnings as errors this fails the build. Add a reducer, route review to an approval, or suppress `BF113`. The samples and the `bifrost-aspire` template now record the review in their state.
+- A stop of work that only the supervisor leased and never launched records `Cancelled`, not `ReviewRequired`. This holds for the supervisor's single claim and its batch grant. Allocation migration 27 adds `supervised_lease` and `foreign_leased` to the allocation intents. Work leased any other way, or launched, still goes to review.
+- Operators can fail or cancel reviewed work that has no effect case and no open launch: `AddBifrostDurableWorkReviewResolution<TAccess>()`, `MapBifrostWorkReviewResolution()` (`POST .../revisions/{expectedRevision}/fail` and `.../cancel`) and `BifrostClient.Operations.ReviewResolutions`. The run takes the dispatch's failure or cancellation edge. `IBifrostOperations` gains the `ReviewResolutions` property, so a class outside Bifrost that implements that interface must add it.
+- `LevelUp.Bifrost.Contracts` 0.24.0 adds `IRemoteJobWorkReviewResolution`, `RemoteJobReviewOutcome` and `RemoteJobWorkReviewResolution`.
+
 ### rc.5 consumer gaps (see the [upgrade notice](docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md))
 
 - **Breaking: the isolated worker launcher takes the stored launch.** `IIsolatedWorkerLauncher.LookupAsync`, `StartAsync` and `StopAsync` receive an `IsolatedWorkerLaunch` (the stored `IsolatedWorkerRequest` and the provider's external reference), and a stop receives an `IsolatedWorkerStop` that says whether it carries live authority, a recovery epoch, or is a retirement. A launcher no longer needs its own map from launch ID to request. `ExternalReference` is null until a start or lookup returns one, for example after a start that timed out. If the provider cannot find a job by its launch ID, keep the launcher's map from launch ID to provider job ID.

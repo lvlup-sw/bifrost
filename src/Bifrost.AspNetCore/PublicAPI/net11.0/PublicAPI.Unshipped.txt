@@ -1,1 +1,2 @@
 #nullable enable
+static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostWorkReviewResolution(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!

@@ -1,1 +1,5 @@
 #nullable enable
+Bifrost.Durable.Workflow.DurableWorkReviewResolutionRegistration
+Bifrost.Durable.Workflow.IRemoteWorkflowWorkReviewAccess
+Bifrost.Durable.Workflow.IRemoteWorkflowWorkReviewAccess.AllowsAsync(Bifrost.Execution.RemoteJobPrincipal! principal, Bifrost.Execution.Continuation.DispatchIntent! intent, System.Guid decisionId, Bifrost.Execution.RemoteJobReviewOutcome outcome, string! reason, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+static Bifrost.Durable.Workflow.DurableWorkReviewResolutionRegistration.AddBifrostDurableWorkReviewResolution<TAccess>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
