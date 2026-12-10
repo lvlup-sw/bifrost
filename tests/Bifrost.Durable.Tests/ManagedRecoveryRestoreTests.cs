@@ -50,7 +50,9 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(fresh.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
         await Assert.That(observer.Calls).Contains(fresh.Case!.Id);
 
-        await Assert.That(await gate.ClearRestoreAsync()).IsTrue();
+        var reviewed = (await gate.ReadRestoreMarkAsync())!.Value;
+        await Assert.That(await gate.ClearRestoreAsync(reviewed.AddTicks(-10))).IsFalse();
+        await Assert.That(await gate.ClearRestoreAsync(reviewed)).IsTrue();
         var afterClear = await fixture.Effects.AuthorizeExternalAsync(claim, NewEffect("after-clear"));
         await Assert.That(afterClear.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
         await Assert.That(observer.Calls).DoesNotContain(afterClear.Case!.Id);

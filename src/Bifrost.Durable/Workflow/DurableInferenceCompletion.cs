@@ -70,7 +70,7 @@ public sealed class DurableInferenceCompletion(
 
     internal Task<OutcomeResult> CommitIsolatedAsync(
         SupervisedClaim claim, IsolatedWorkerRequest request, WorkerInferenceCandidate candidate, WorkerResultArtifact artifact,
-        WorkflowEffectIntent? effect, CancellationToken cancellationToken)
+        WorkflowEffectIntent? effect, CancellationToken cancellationToken, RecoveryEpoch? recoveryFence = null)
     {
         var admission = new WorkerInferenceAdmission(claim.Address, claim.WorkId, claim.LeaseId,
             request.ActivationId, request.Executable, request.ResultSchema)
@@ -78,7 +78,7 @@ public sealed class DurableInferenceCompletion(
             IsolatedLaunchId = request.LaunchId,
         };
         return writer.CompleteInferenceAsync(
-            new InferenceCompletion(admission, candidate, activations, authority, artifact), cancellationToken, effect);
+            new InferenceCompletion(admission, candidate, activations, authority, artifact), cancellationToken, effect, recoveryFence);
     }
 }
 

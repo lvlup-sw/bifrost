@@ -14,7 +14,10 @@ public interface IManagedRecoveryHighWater
 }
 
 /// <summary>Keeps the managed epoch high-water mark in one file per installation, replaced atomically.</summary>
-/// <remarks>Each host keeps its own file. Use a shared store when several hosts must detect the same restore.</remarks>
+/// <remarks>
+/// Each host keeps its own file. Use a shared store when several hosts must detect the same restore. Stores in several
+/// processes that share the directory serialize each update with an exclusive lock file, so a lower epoch never replaces a higher one.
+/// </remarks>
 public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
 {
     private readonly string directory;
@@ -49,12 +52,13 @@ public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
         await this.writer.WaitAsync(cancellationToken);
         try
         {
+            Directory.CreateDirectory(this.directory);
+            await using var exclusive = await LockAsync(this.PathOf(epoch.Installation) + ".lock", cancellationToken);
             if (await this.ReadAsync(epoch.Installation, cancellationToken) is { } recorded && recorded >= epoch.Value)
             {
                 return;
             }
 
-            Directory.CreateDirectory(this.directory);
             var path = this.PathOf(epoch.Installation);
             var staged = $"{path}.{Guid.NewGuid():N}.staged";
             await using (var stream = new FileStream(staged, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
@@ -68,6 +72,22 @@ public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
         finally
         {
             this.writer.Release();
+        }
+    }
+
+    /// <summary>Opens the lock file without sharing. Waits while another process holds it.</summary>
+    private static async Task<FileStream> LockAsync(string path, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(20), cancellationToken);
+            }
         }
     }
 

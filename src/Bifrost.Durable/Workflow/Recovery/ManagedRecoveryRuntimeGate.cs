@@ -33,6 +33,7 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
     {
         ArgumentNullException.ThrowIfNull(workload);
         ArgumentNullException.ThrowIfNull(options);
+        options = options.Copy();
         ValidateId(options.Installation, nameof(options));
         ArgumentOutOfRangeException.ThrowIfLessThan(options.DrainTimeout, TimeSpan.Zero, nameof(options));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(options.DrainTimeout, TimeSpan.FromMilliseconds(int.MaxValue), nameof(options));
@@ -71,7 +72,7 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         }
 
         await this.RenewAsync(preflight: true, cancellationToken);
-        return this.CurrentEpoch!;
+        return this.CurrentEpoch ?? throw new RecoveryGateException("The managed recovery gate did not join an epoch.");
     }
 
     /// <inheritdoc />
@@ -150,7 +151,25 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
                 wait = this.renewal.Task;
             }
 
-            await wait.WaitAsync(cancellationToken);
+            await this.WaitRenewalAsync(wait, cancellationToken);
+        }
+    }
+
+    /// <summary>Gets the longest time that a caller waits for a renewal: twice the drain timeout and 30 seconds.</summary>
+    private TimeSpan RenewalBound =>
+        TimeSpan.FromMilliseconds(Math.Min(2 * this.options.DrainTimeout.TotalMilliseconds + 30_000, int.MaxValue));
+
+    /// <summary>Waits for a renewal that another caller runs, and refuses the caller when the renewal passes its bound.</summary>
+    private async Task WaitRenewalAsync(Task renewal, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await renewal.WaitAsync(this.RenewalBound, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            Refusals.Add(1);
+            throw new RecoveryGateException("The managed recovery epoch renewal did not finish in time. The mutation is refused.");
         }
     }
 
@@ -176,11 +195,19 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
     }
 
     /// <summary>Locks the epoch row in the workload transaction, so the mutation commits only under its own epoch.</summary>
+    /// <remarks>
+    /// The row must also name the server of the transaction connection. A promoted copy of the row keeps the epoch number but
+    /// runs on a new timeline, so a permit admitted before the failover cannot commit on the promoted server.
+    /// </remarks>
     internal static async Task StageAsync(NpgsqlTransaction transaction, RecoveryEpoch epoch, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand("""
+        await using var command = new NpgsqlCommand($"""
             SELECT 1 FROM bifrost_allocation.managed_epoch
-            WHERE installation = $1 AND epoch = $2 AND NOT pg_catalog.pg_is_in_recovery() FOR SHARE
+            WHERE installation = $1 AND epoch = $2 AND NOT pg_catalog.pg_is_in_recovery()
+              AND server_address IS NOT DISTINCT FROM pg_catalog.host(pg_catalog.inet_server_addr())
+              AND server_port IS NOT DISTINCT FROM pg_catalog.inet_server_port()
+              AND pg_catalog.split_part(COALESCE(system_identifier, ''), '/', 2) = {Timeline}
+            FOR SHARE
             """, transaction.Connection, transaction);
         command.Parameters.AddWithValue(epoch.Installation);
         command.Parameters.AddWithValue(epoch.Value);

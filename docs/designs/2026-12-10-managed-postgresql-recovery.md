@@ -270,12 +270,12 @@ The failover test runs two PostgreSQL clusters and routes the workload data sour
       "question": "After a managed failover renews the epoch, does work issued under the old epoch still count?",
       "default": "The session epoch follows the renewed epoch, and old-epoch launches, stops and callbacks are refused.",
       "status": "answered",
-      "answer": "Option B: the session epoch follows the renewal. Launches, stops and callbacks issued under the old epoch are refused, and the supervisor retires and re-runs those attempts.",
+      "answer": "Option B: the session epoch follows the renewal. Launches, stops and callbacks issued under the old epoch are refused. A launch from the old epoch is not started, and a result accepted under the old epoch goes to review (ReviewRequired), as after a protected fence. The supervisor does not re-run it automatically.",
       "tier": "fork",
       "contrast": {
         "input": {"event": "a worker launched under epoch 4 reports its result after the host renewed to epoch 5"},
         "optionA": "Keep the session epoch fixed. The gate tracks renewals inside the process, and the result is accepted.",
-        "optionB": "The session epoch follows the renewal. The result is refused, and the supervisor retires and re-runs the attempt, as after a protected fence.",
+        "optionB": "The session epoch follows the renewal. The result is refused and goes to review, as after a protected fence.",
         "frame": "A workload write or external send prepared under epoch 4 is refused in both."
       },
       "appliesTo": ["DR-3", "DR-5"],

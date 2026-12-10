@@ -86,7 +86,7 @@ public sealed class ManagedRecoveryFailoverTests
     }
 
     [Test]
-    public async Task Failover_PermitInFlight_StaleWriteIsRefusedAtCommit()
+    public async Task Failover_PermitInFlight_StaleWriteIsRefusedAtCommitBeforeAndAfterRenewal()
     {
         var name = $"managed_{Guid.NewGuid():N}";
         var primary = await CreateDatabaseAsync(Primary, name: name);
@@ -126,7 +126,8 @@ public sealed class ManagedRecoveryFailoverTests
             await using (var open = await workload.OpenConnectionAsync())
             await using (var transaction = await open.BeginTransactionAsync())
             {
-                await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, CancellationToken.None);
+                await Assert.ThrowsAsync<RecoveryGateException>(() =>
+                    PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, CancellationToken.None));
             }
 
             await permit.DisposeAsync();

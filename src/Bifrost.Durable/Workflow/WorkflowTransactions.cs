@@ -199,6 +199,7 @@ public sealed partial class WorkflowTransactions
                 transaction, session, outbox, step, invocationId, this.observer, this.recovery, this.recordHistory)
             {
                 BatchDispatch = this.BatchDispatchAvailable,
+                PermitEpoch = permit is ManagedRecoveryRuntimeGate.ManagedPermit managed ? managed.Epoch : this.recovery?.Epoch,
             };
 
             result = await work(context, cancellationToken);

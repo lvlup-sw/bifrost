@@ -31,9 +31,28 @@ public sealed partial class ManagedRecoveryRuntimeGate
     private string IdentityQuery => this.systemReadable ? ReadableIdentityQuery : LimitedIdentityQuery;
 
     /// <summary>Reads the epoch row and the server identity in one statement. Reports a stale epoch and the restore mark.</summary>
+    /// <remarks>
+    /// A replacement server can refuse the system identifier to a role that the old server allowed. The check then repeats with
+    /// the limited identity, so the server change is still found. A writable server with no epoch row is stale, so the renewal
+    /// creates the row above the saved floor.
+    /// </remarks>
     private async Task<(ServerState? Stale, bool Restored)> CheckAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
     {
         var generation = await this.ReadGenerationAsync(cancellationToken);
+        try
+        {
+            return await this.CheckIdentityAsync(epoch, generation, cancellationToken);
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.InsufficientPrivilege && this.systemReadable)
+        {
+            this.systemReadable = false;
+            return await this.CheckIdentityAsync(epoch, generation, cancellationToken);
+        }
+    }
+
+    private async Task<(ServerState? Stale, bool Restored)> CheckIdentityAsync(RecoveryEpoch epoch, string? generation,
+        CancellationToken cancellationToken)
+    {
         await using var command = this.workload.CreateCommand($"""
             SELECT e.epoch, e.server_address, e.server_port, e.system_identifier, e.endpoint_generation, server.*,
                    e.restored_at IS NOT NULL
@@ -52,7 +71,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
 
         if (await reader.IsDBNullAsync(0, cancellationToken))
         {
-            throw new RecoveryGateException("The managed recovery installation has no epoch row.");
+            return (server, false);
         }
 
         var recorded = await ReadIdentityAsync(reader, 1, null, inRecovery: false, cancellationToken) with
@@ -76,48 +95,80 @@ public sealed partial class ManagedRecoveryRuntimeGate
     }
 
     /// <summary>Drains the permits in flight, then joins or moves the installation epoch with compare-and-swap.</summary>
+    /// <remarks>
+    /// The whole renewal has a deadline of <see cref="RenewalBound"/>. A renewal that passes it does not adopt its epoch.
+    /// A start that waited for another renewal runs its own when that renewal joined no epoch.
+    /// </remarks>
     private async Task RenewAsync(bool preflight, CancellationToken cancellationToken)
     {
-        TaskCompletionSource mine;
-        Task drain;
-        lock (this.sync)
+        while (true)
         {
-            if (this.renewal is { } running)
+            TaskCompletionSource? mine = null;
+            Task drain;
+            lock (this.sync)
             {
-                drain = running.Task;
-                mine = null!;
-            }
-            else
-            {
-                mine = this.renewal = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                this.drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                if (this.inFlight == 0)
+                if (this.renewal is { } running)
                 {
-                    this.drained.TrySetResult();
+                    drain = running.Task;
+                }
+                else
+                {
+                    mine = this.renewal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    this.drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    if (this.inFlight == 0)
+                    {
+                        this.drained.TrySetResult();
+                    }
+
+                    drain = this.drained.Task;
+                }
+            }
+
+            if (mine is null)
+            {
+                await this.WaitRenewalAsync(drain, cancellationToken);
+                if (preflight && this.CurrentEpoch is null)
+                {
+                    continue;
                 }
 
-                drain = this.drained.Task;
+                return;
+            }
+
+            try
+            {
+                await this.RenewOwnedAsync(drain, preflight, cancellationToken);
+                return;
+            }
+            finally
+            {
+                lock (this.sync)
+                {
+                    this.renewal = null;
+                    this.drained = null;
+                }
+
+                mine.TrySetResult();
             }
         }
+    }
 
-        if (mine is null)
-        {
-            await drain.WaitAsync(cancellationToken);
-            return;
-        }
-
+    private async Task RenewOwnedAsync(Task drain, bool preflight, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(this.RenewalBound);
         try
         {
             try
             {
-                await drain.WaitAsync(this.options.DrainTimeout, cancellationToken);
+                await drain.WaitAsync(this.options.DrainTimeout, deadline.Token);
             }
             catch (TimeoutException)
             {
                 LogDrainTimeout(this.logger, this.options.Installation, Interlocked.Read(ref this.inFlight));
             }
 
-            for (int attempt = 1; !await this.MoveAsync(preflight, cancellationToken); attempt++)
+            for (int attempt = 1; !await this.MoveAsync(preflight, deadline.Token); attempt++)
             {
                 if (attempt == 3)
                 {
@@ -125,15 +176,9 @@ public sealed partial class ManagedRecoveryRuntimeGate
                 }
             }
         }
-        finally
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            lock (this.sync)
-            {
-                this.renewal = null;
-                this.drained = null;
-            }
-
-            mine.TrySetResult();
+            throw new RecoveryGateException("The managed recovery epoch renewal did not finish in time. The mutation is refused.");
         }
     }
 
@@ -193,7 +238,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
         }
 
         long floor = Math.Max(mark ?? 0, this.CurrentEpoch?.Value ?? 0);
-        bool restored = prior is null ? mark is not null : prior < floor;
+        bool restored = prior is null ? floor > 0 : prior < floor;
         bool moved = prior is null || restored || !recorded!.SameServer(server);
         long next = moved ? Math.Max(prior ?? 0, floor) + 1 : prior!.Value;
         await using (var write = new NpgsqlCommand("""

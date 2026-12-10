@@ -124,6 +124,6 @@ public sealed record RecoveryRuntimeSession(IRecoveryRuntimeGate Gate, RecoveryE
             throw new RecoveryGateException("The incoming callback belongs to a different recovery epoch.");
         }
 
-        return this.EnterAsync(scope, RecoveryMutation.Callback, operationId, cancellationToken);
+        return this.Gate.EnterAsync(issuedEpoch, scope, RecoveryMutation.Callback, operationId, cancellationToken);
     }
 }

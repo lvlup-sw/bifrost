@@ -65,12 +65,12 @@ public sealed class AttemptSupervisor
         this.readers = readers ?? throw new ArgumentNullException(nameof(readers));
         this.effects = effects ?? throw new ArgumentNullException(nameof(effects));
         this.recovery = recovery;
-        this.recoveryArtifacts = recoveryArtifacts;
+        this.recoveryArtifacts = recovery is null ? null : recoveryArtifacts;
         this.activations = activations;
         this.inference = inference;
         this.inferenceArtifact = inferenceStore is null ? null : new(inferenceStore);
         this.reentry = effectPlan as IWorkerHandlerReentryPlan;
-        this.store = new SupervisorStore(transactions, allocator, documents, limits, effectPlan, recovery, recoveryArtifacts);
+        this.store = new SupervisorStore(transactions, allocator, documents, limits, effectPlan, recovery, this.recoveryArtifacts);
         IIsolatedWorkerLauncher[] runners = [launcher, .. launchers?.All ?? []];
         if (recovery is not null && runners.Any(runner => !runner.EnforcesRecoveryEpoch))
         {
@@ -518,11 +518,12 @@ public sealed class AttemptSupervisor
                 launch.Request.ResultSchema,
                 JsonSerializer.Deserialize(json, DurableDefaultJsonContext.Default.JsonElement))
             : null;
+        var fence = this.recovery is null ? null : launch.Request.RecoveryEpoch;
         OutcomeResult recorded;
         if (outcome.Kind == AllocationOutcomeKind.Succeeded && this.RequiresInference(launch))
         {
             recorded = this.inference is not null && launch.InferenceCandidate is { } candidate && launch.Artifact is { } artifact
-                ? await this.inference.CommitIsolatedAsync(claim, launch.Request, candidate, artifact, launch.CompensableEffect, cancellationToken)
+                ? await this.inference.CommitIsolatedAsync(claim, launch.Request, candidate, artifact, launch.CompensableEffect, cancellationToken, fence)
                 : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
                     new(AllocationOutcomeKind.ReviewRequired, Reason: "The isolated launch has no verified inference evidence."),
                     cancellationToken: cancellationToken);
@@ -530,8 +531,8 @@ public sealed class AttemptSupervisor
         else
         {
             recorded = outcome.Kind == AllocationOutcomeKind.Succeeded && launch.CompensableEffect is { } effect
-                ? await this.outcomes.CompleteWithEffectAsync(claim.Address, claim.WorkId, claim.LeaseId, result!, effect, cancellationToken)
-                : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, outcome, result, cancellationToken);
+                ? await this.outcomes.CompleteWithEffectAsync(claim.Address, claim.WorkId, claim.LeaseId, result!, effect, cancellationToken, fence)
+                : await this.outcomes.CompleteFencedAsync(claim.Address, claim.WorkId, claim.LeaseId, outcome, result, fence, cancellationToken);
         }
 
         return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
