@@ -93,10 +93,34 @@ public sealed class DurableAgentRunner
     /// <param name="turn">The immutable turn input carrying session identity, prompt, and optional inline session snapshot.</param>
     /// <param name="cancellationToken">Attempt cancellation token linking worker shutdown and attempt timeout deadlines.</param>
     /// <returns>The immutable turn outcome containing assistant reply text, updated session JSON, and replay counters.</returns>
-    public async ValueTask<AgentTurnOutcome> RunTurnAsync(
+    public ValueTask<AgentTurnOutcome> RunTurnAsync(
         JobAttemptContext context,
         AgentTurnEnvelope turn,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        this.RunTurnCoreAsync(context, turn, streaming: false, onUpdate: null, cancellationToken);
+
+    /// <summary>
+    /// Streams one <see cref="AIAgent"/> turn within <paramref name="context"/> via <see cref="AIAgent.RunStreamingAsync(string, AgentSession?, AgentRunOptions?, CancellationToken)"/>,
+    /// delivering live updates to <paramref name="onUpdate"/> while memoizing model and tool sub-steps so retried attempts replay without calling the model.
+    /// </summary>
+    /// <param name="context">The active Bifrost job attempt context supplying tenant, effect scope, and step memoizer.</param>
+    /// <param name="turn">The immutable turn input carrying session identity, prompt, and optional inline session snapshot.</param>
+    /// <param name="onUpdate">Optional callback invoked for each streamed <see cref="AgentResponseUpdate"/>.</param>
+    /// <param name="cancellationToken">Attempt cancellation token linking worker shutdown and attempt timeout deadlines.</param>
+    /// <returns>The immutable turn outcome containing assistant reply text, updated session JSON, and replay counters.</returns>
+    public ValueTask<AgentTurnOutcome> RunStreamingTurnAsync(
+        JobAttemptContext context,
+        AgentTurnEnvelope turn,
+        Func<AgentResponseUpdate, CancellationToken, ValueTask>? onUpdate = null,
+        CancellationToken cancellationToken = default) =>
+        this.RunTurnCoreAsync(context, turn, streaming: true, onUpdate, cancellationToken);
+
+    private async ValueTask<AgentTurnOutcome> RunTurnCoreAsync(
+        JobAttemptContext context,
+        AgentTurnEnvelope turn,
+        bool streaming,
+        Func<AgentResponseUpdate, CancellationToken, ValueTask>? onUpdate,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(turn);
@@ -143,9 +167,29 @@ public sealed class DurableAgentRunner
             }
 
             AgentResponse response;
-            using (AttemptStepMemoScope.Push(memoScope))
+            if (streaming)
             {
-                response = await this.agent.RunAsync(turn.Prompt, session, cancellationToken: cancellationToken);
+                var updates = new List<AgentResponseUpdate>();
+                using (AttemptStepMemoScope.Push(memoScope))
+                {
+                    await foreach (var update in this.agent.RunStreamingAsync(turn.Prompt, session, cancellationToken: cancellationToken))
+                    {
+                        updates.Add(update);
+                        if (onUpdate is not null)
+                        {
+                            await onUpdate(update, cancellationToken);
+                        }
+                    }
+                }
+
+                response = updates.ToAgentResponse();
+            }
+            else
+            {
+                using (AttemptStepMemoScope.Push(memoScope))
+                {
+                    response = await this.agent.RunAsync(turn.Prompt, session, cancellationToken: cancellationToken);
+                }
             }
 
             cancellationToken.ThrowIfCancellationRequested();

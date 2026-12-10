@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -70,7 +71,7 @@ internal sealed class AttemptStepMemoScope
 }
 
 /// <summary>
-/// <see cref="DelegatingChatClient"/> that routes each non-streaming model round-trip inside a <see cref="DurableAgentRunner"/> turn
+/// <see cref="DelegatingChatClient"/> that routes each non-streaming and streaming model round-trip inside a <see cref="DurableAgentRunner"/> turn
 /// through <see cref="JobAttemptContext.RunAsync{T}"/> so retried attempts replay completed model turns without re-invoking the provider.
 /// </summary>
 public sealed class MemoizingAgentChatClient : DelegatingChatClient
@@ -130,6 +131,115 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
 
             activity?.SetTag("bifrost.memo.replayed", !executedLive);
             return response;
+        }
+        catch (Exception ex)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+            throw;
+        }
+    }
+
+    /// <inheritdoc />
+    public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        var scope = AttemptStepMemoScope.Current;
+        if (scope is null)
+        {
+            return base.GetStreamingResponseAsync(messages, options, cancellationToken);
+        }
+
+        var snapshot = messages as ChatMessage[] ?? messages.ToArray();
+        return this.StreamMemoizedAsync(scope, snapshot, options, cancellationToken);
+    }
+
+    private async IAsyncEnumerable<ChatResponseUpdate> StreamMemoizedAsync(
+        AttemptStepMemoScope scope,
+        ChatMessage[] snapshot,
+        ChatOptions? options,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        int ordinal = scope.NextChatOrdinal();
+        using var activity = AgentFrameworkTelemetry.StartChat(scope, ordinal);
+        string promptDigest = ComputePromptDigest(snapshot);
+        string stepKey = $"maf-chat:{ordinal}:{promptDigest}";
+
+        if (scope.Context.StepMemoizer is { } memoizer)
+        {
+            var attemptKey = new AttemptStepKey(scope.Context.Tenant, scope.Context.EffectId.ToString("N"), stepKey);
+            ChatResponse? replayed = null;
+            try
+            {
+                if (await memoizer.TryReadAsync(attemptKey, ChatStepSchemaId, cancellationToken) is not null)
+                {
+                    replayed = await scope.Context.RunAsync(
+                        stepKey,
+                        ChatResponseTypeInfo,
+                        static _ => throw new InvalidOperationException("Expected memoized chat response."),
+                        ChatStepSchemaId,
+                        cancellationToken);
+                    scope.MarkChatReplayed();
+                    activity?.SetTag("bifrost.memo.replayed", true);
+                }
+            }
+            catch (Exception ex)
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+                throw;
+            }
+
+            if (replayed is not null)
+            {
+                foreach (var replayedUpdate in replayed.ToChatResponseUpdates())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    yield return replayedUpdate;
+                }
+
+                yield break;
+            }
+        }
+
+        var collected = new List<ChatResponseUpdate>();
+        await using (var enumerator = base.GetStreamingResponseAsync(snapshot, options, cancellationToken).GetAsyncEnumerator(cancellationToken))
+        {
+            while (true)
+            {
+                bool hasNext;
+                try
+                {
+                    hasNext = await enumerator.MoveNextAsync();
+                }
+                catch (Exception ex)
+                {
+                    activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+                    throw;
+                }
+
+                if (!hasNext)
+                {
+                    break;
+                }
+
+                var update = enumerator.Current;
+                collected.Add(update);
+                yield return update;
+            }
+        }
+
+        try
+        {
+            var aggregated = collected.ToChatResponse();
+            await scope.Context.RunAsync(
+                stepKey,
+                ChatResponseTypeInfo,
+                _ => ValueTask.FromResult(aggregated),
+                ChatStepSchemaId,
+                cancellationToken);
+            activity?.SetTag("bifrost.memo.replayed", false);
         }
         catch (Exception ex)
         {
