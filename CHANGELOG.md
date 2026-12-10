@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LevelUp.Bifrost.Agents.Mcp` and `LevelUp.Bifrost.Ontology.MCP.Hosting` no longer override Microsoft.Extensions.AI.Abstractions to 10.8.3.
 - An MCP peer that reports no server information is refused as unavailable. ModelContextProtocol 2.4 makes `McpClient.ServerInfo` nullable.
 
+### rc.7 host configuration (see the [design](docs/designs/2026-12-10-host-configuration-asks.md))
+
+- `NpgsqlDataSourceBuilder.ApplyBifrostDefaults()` applies the Npgsql defaults that Bifrost uses on the data sources it builds (auto-prepare 64 statements after 2 uses, unless the connection string sets them or sets `NoResetOnClose`). Call it on a data source that the host builds and passes to the factory overload.
+- `ChangeBifrostPoolOrderingAsync(pool, replacement)` changes the `DurableVirtualPriority` offsets stored for a physical pool. The calling host must declare the replacement on every route of the pool. Only `InteractiveBoost` and `BatchPenalty` can change; FIFO, absolute-priority and `PoolWide` changes are refused. Pending reservations keep their virtual time, and hosts that still declare the old offsets refuse admission to the pool until they are replaced.
+- A gracefully stopping supervisor gives its claims back. It cancels its in-process launches, waits up to five seconds for them, and expires its owned leases so another replica reclaims them on its next poll instead of after the heartbeat lease. If an in-process handler is still running, the leases are kept and lapse as before.
+- `WorkflowPendingLimits.TenantClassWatermarks` applies class fractions to a tenant's pending ceiling. A start whose class is over its fraction of `PerTenant` returns `Rejected(Full)`. Like `ClassWatermarks`, the fractions are not stored, so every dispatcher of a pool must use the same values.
+- The Aspire README shows how a resource without an environment passes the telemetry names as parameters. `WithBifrostTelemetry` keeps its constraint.
+
 ### rc.5 consumer gaps (see the [upgrade notice](docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md))
 
 - **Breaking: the isolated worker launcher takes the stored launch.** `IIsolatedWorkerLauncher.LookupAsync`, `StartAsync` and `StopAsync` receive an `IsolatedWorkerLaunch` (the stored `IsolatedWorkerRequest` and the provider's external reference), and a stop receives an `IsolatedWorkerStop` that says whether it carries live authority, a recovery epoch, or is a retirement. A launcher no longer needs its own map from launch ID to request. `ExternalReference` is null until a start or lookup returns one, for example after a start that timed out. If the provider cannot find a job by its launch ID, keep the launcher's map from launch ID to provider job ID.
