@@ -48,7 +48,7 @@ internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> regi
                 {
                     if (reuse && slot is not null)
                     {
-                        var lease = await allocator.ClaimAsync(context.Transaction, winner.Tenant, receipt.WorkId,
+                        var lease = await allocator.ClaimSupervisedAsync(context.Transaction, winner.Tenant, receipt.WorkId,
                             slot.Duration, cancellationToken);
                         if (lease is not null)
                         {

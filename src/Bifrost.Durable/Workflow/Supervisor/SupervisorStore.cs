@@ -39,7 +39,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 }
 
                 var (lease, firstClaimDelay) = await allocator.ClaimWithTimingAsync(
-                    context.Transaction, address.Tenant, workId, limits.HeartbeatLease, cancellationToken);
+                    context.Transaction, address.Tenant, workId, limits.HeartbeatLease, cancellationToken, supervised: true);
                 return lease is null ? default : (new SupervisedClaim(address, workId, lease.LeaseId), firstClaimDelay);
             }, cancellationToken);
         if (delay is { } first)
