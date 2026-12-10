@@ -13,5 +13,6 @@
     <Compile Include="../../templates/Bifrost.Templates/content/bifrost-aspire/BifrostStarter.Catalog/OrderFulfillmentCatalog.cs" Link="Template/OrderFulfillmentCatalog.cs" />
     <Compile Include="../../templates/Bifrost.Templates/content/bifrost-aspire/BifrostStarter.Catalog/FulfillOrder.cs" Link="Template/FulfillOrder.cs" />
     <Compile Include="../../templates/Bifrost.Templates/content/bifrost-aspire/BifrostStarter.Worker/ValidateAndPriceHandler.cs" Link="Template/ValidateAndPriceHandler.cs" />
+    <Compile Include="../../templates/Bifrost.Templates/content/bifrost-aspire-server/BifrostServerStarter.Catalog/ServerOrderCatalog.cs" Link="TemplateServer/ServerOrderCatalog.cs" />
   </ItemGroup>
 </Project>
