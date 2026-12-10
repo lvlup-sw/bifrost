@@ -1,4 +1,6 @@
 #nullable enable
-static Bifrost.Durable.Workflow.DurableWorkflowRegistration.ApplyBifrostDefaults(this Npgsql.NpgsqlDataSourceBuilder! builder) -> Npgsql.NpgsqlDataSourceBuilder!
+Bifrost.Durable.Allocation.WorkflowPendingLimits.TenantClassWatermarks.get -> Bifrost.Durable.Allocation.DurableClassWatermarks?
+Bifrost.Durable.Allocation.WorkflowPendingLimits.TenantClassWatermarks.init -> void
 Bifrost.Durable.Workflow.DurablePoolAdministration
 static Bifrost.Durable.Workflow.DurablePoolAdministration.ChangeBifrostPoolOrderingAsync(this System.IServiceProvider! services, string! pool, Bifrost.Durable.Allocation.DurableVirtualPriority! replacement, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Bifrost.Durable.Workflow.DurableWorkflowRegistration.ApplyBifrostDefaults(this Npgsql.NpgsqlDataSourceBuilder! builder) -> Npgsql.NpgsqlDataSourceBuilder!

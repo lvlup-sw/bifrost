@@ -205,6 +205,7 @@ public sealed class DurableDispatchRoutes
             }
 
             route.Pending.ClassWatermarks?.Validate();
+            route.Pending.TenantClassWatermarks?.Validate();
 
             var binding = bindings.GetValueOrDefault((route.GraphDigest, job.Pool));
             if ((pool.FairnessKey is null) != (route.Limits.FairnessKey is null) ||
