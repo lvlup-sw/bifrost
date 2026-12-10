@@ -536,6 +536,9 @@ public sealed partial class DurableOutcomeWriter(
                 Reason: "The activation's selected effect does not have an exact applied journal event."), cancellationToken);
     }
 
+    private string? ValidateResult(DispatchIntent intent, AllocationOutcome outcome, DurableTypedResult? result) =>
+        this.ValidateAndDigestResult(intent, outcome, result, out _) ? result!.Value.GetRawText() : null;
+
     private bool ValidateAndDigestResult(
         DispatchIntent intent,
         AllocationOutcome outcome,
