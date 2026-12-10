@@ -13,17 +13,28 @@ Bifrost.Server.Sdk.BifrostHandlerRegistry.AddUpcaster(Bifrost.Server.Sdk.IWorkfl
 Bifrost.Server.Sdk.BifrostHandlerRegistry.AddWorkflowEvaluator(string! workflowName, int workflowVersion, string! stateSchemaId, int stateSchemaVersion, System.Func<Bifrost.Contracts.Generated.BindingEvaluateItemV1!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Bifrost.Contracts.Generated.BindingEvaluateResultV1!>>! evaluator) -> Bifrost.Server.Sdk.BifrostHandlerRegistry!
 Bifrost.Server.Sdk.BifrostHandlerRegistry.BifrostHandlerRegistry() -> void
 Bifrost.Server.Sdk.BifrostHandlerSdkOptions
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.AllowedClientCertificateSubjects.get -> System.Collections.Generic.ISet<string!>!
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.AllowedClientCertificateThumbprints.get -> System.Collections.Generic.ISet<string!>!
 Bifrost.Server.Sdk.BifrostHandlerSdkOptions.BifrostHandlerSdkOptions() -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ClientCertificate.get -> System.Security.Cryptography.X509Certificates.X509Certificate2?
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ClientCertificate.set -> void
 Bifrost.Server.Sdk.BifrostHandlerSdkOptions.DeploymentName.get -> string!
 Bifrost.Server.Sdk.BifrostHandlerSdkOptions.DeploymentName.set -> void
 Bifrost.Server.Sdk.BifrostHandlerSdkOptions.HeartbeatInterval.get -> System.TimeSpan
 Bifrost.Server.Sdk.BifrostHandlerSdkOptions.HeartbeatInterval.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.RequireClientCertificate.get -> bool
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.RequireClientCertificate.set -> void
 Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ServerBaseUri.get -> System.Uri?
 Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ServerBaseUri.set -> void
 Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ServerHttpMessageHandlerFactory.get -> System.Func<System.Net.Http.HttpMessageHandler!>?
 Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ServerHttpMessageHandlerFactory.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.SignatureReplayWindow.get -> System.TimeSpan
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.SignatureReplayWindow.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.TransportSigningKey.get -> System.ReadOnlyMemory<byte>
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.TransportSigningKey.set -> void
 Bifrost.Server.Sdk.BifrostHandlerSdkRegistration
 Bifrost.Server.Sdk.BifrostHandlerSdkTelemetry
+Bifrost.Server.Sdk.BifrostHandlerTransportSecurity
 Bifrost.Server.Sdk.BifrostLeaseLostException
 Bifrost.Server.Sdk.BifrostLeaseLostException.BifrostLeaseLostException() -> void
 Bifrost.Server.Sdk.BifrostLeaseLostException.BifrostLeaseLostException(string! message) -> void
@@ -85,10 +96,21 @@ Bifrost.Server.Sdk.RemoteAttemptStepMemoizer.RemoteWriteCount.get -> int
 Bifrost.Server.Sdk.RemoteAttemptStepMemoizer.ReplayedMemoCount.get -> int
 Bifrost.Server.Sdk.RemoteAttemptStepMemoizer.StoreIfAbsentAsync(Bifrost.Server.Sdk.RemoteAttemptStepKey! key, System.Text.Json.JsonElement value, string? schemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement>
 Bifrost.Server.Sdk.RemoteAttemptStepMemoizer.TryReadAsync(Bifrost.Server.Sdk.RemoteAttemptStepKey! key, string? expectedSchemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement?>
+Bifrost.Server.Sdk.BifrostTransportSigningHandler
+Bifrost.Server.Sdk.BifrostTransportSigningHandler.BifrostTransportSigningHandler(System.Net.Http.HttpMessageHandler! innerHandler, System.ReadOnlyMemory<byte> signingKey, System.TimeProvider? timeProvider = null) -> void
+Bifrost.Server.Sdk.TransportAuthVerdict
+Bifrost.Server.Sdk.TransportAuthVerdict.Allowed = 0 -> Bifrost.Server.Sdk.TransportAuthVerdict
+Bifrost.Server.Sdk.TransportAuthVerdict.Forbidden = 2 -> Bifrost.Server.Sdk.TransportAuthVerdict
+Bifrost.Server.Sdk.TransportAuthVerdict.Unauthorized = 1 -> Bifrost.Server.Sdk.TransportAuthVerdict
 Bifrost.Server.Sdk.WorkflowStateUpcasterChain
 Bifrost.Server.Sdk.WorkflowStateUpcasterChain.ToDiscoveryDescriptors() -> System.Collections.Generic.IReadOnlyList<Bifrost.Contracts.Generated.HandlerUpcasterDescriptorV1!>!
 Bifrost.Server.Sdk.WorkflowStateUpcasterChain.UpcastToVersion(Bifrost.Contracts.Generated.StateEnvelopeV1! envelope, int? targetVersion = null) -> Bifrost.Contracts.Generated.StateEnvelopeV1!
 Bifrost.Server.Sdk.WorkflowStateUpcasterChain.WorkflowStateUpcasterChain(System.Collections.Generic.IEnumerable<Bifrost.Server.Sdk.IWorkflowStateUpcaster!>! upcasters) -> void
 const Bifrost.Server.Sdk.BifrostHandlerSdkTelemetry.ActivitySourceName = "Bifrost.Server.Sdk" -> string!
+const Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.SignatureHeaderName = "X-Bifrost-Signature" -> string!
+const Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.TimestampHeaderName = "X-Bifrost-Timestamp" -> string!
 static Bifrost.Server.Sdk.BifrostHandlerSdkRegistration.AddBifrostHandlerSdk(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Bifrost.Server.Sdk.BifrostHandlerSdkOptions!>? configureOptions = null, System.Action<Bifrost.Server.Sdk.BifrostHandlerRegistry!>? configureHandlers = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Server.Sdk.BifrostHandlerSdkRegistration.MapBifrostHandlerSdk(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! prefix = "/bifrost/v1") -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
+static Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.ComputeSignature(System.ReadOnlySpan<byte> signingKey, long unixTimestampSeconds, string! httpMethod, string! pathAndQuery, System.ReadOnlySpan<byte> bodyBytes) -> string!
+static Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.TryVerifySignature(System.ReadOnlySpan<byte> signingKey, string? timestampHeader, string? signatureHeader, string! httpMethod, string! pathAndQuery, System.ReadOnlySpan<byte> bodyBytes, System.DateTimeOffset nowUtc, System.TimeSpan replayWindow) -> bool
+static Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.VerifyClientCertificate(System.Security.Cryptography.X509Certificates.X509Certificate2? certificate, System.DateTimeOffset nowUtc, System.Collections.Generic.IReadOnlySet<string!>? allowedThumbprints = null, System.Collections.Generic.IReadOnlySet<string!>? allowedSubjects = null) -> Bifrost.Server.Sdk.TransportAuthVerdict

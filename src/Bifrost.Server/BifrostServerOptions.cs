@@ -7,6 +7,7 @@
 using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -20,6 +21,8 @@ namespace Bifrost.Server;
 public sealed class BifrostServerOptions
 {
     private byte[] leaseSigningKey = RandomNumberGenerator.GetBytes(32);
+    private byte[] handlerTransportSigningKey = [];
+    private TimeSpan handlerSignatureReplayWindow = TimeSpan.FromMinutes(5);
     private int maxInlineStateBytes = 262_144;
     private int maxBindingBatchSize = 128;
     private TimeSpan stepLeaseDuration = TimeSpan.FromSeconds(30);
@@ -144,6 +147,53 @@ public sealed class BifrostServerOptions
 
     /// <summary>Gets or sets a value indicating whether unauthenticated tenant header resolution is permitted (defaults to <see langword="true"/> for local/Development paved-path startup; disable with strict auth policies).</summary>
     public bool AllowTenantHeaderFallback { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether ingress, operator, deployment, and inspection requests require an authenticated <c>ClaimsPrincipal</c> carrying <see cref="TenantClaimType"/>.</summary>
+    public bool RequireAuthenticatedCalls { get; set; }
+
+    /// <summary>Gets or sets an optional ASP.NET Core authorization policy name applied to <c>MapBifrostServer</c> ingress and operator routes.</summary>
+    public string? AuthorizationPolicy { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional 32+-byte HMAC-SHA256 shared secret used to sign outbound <c>Bifrost.Server</c> requests to
+    /// Handler SDK workers and verify inbound handler callbacks (<see cref="ReadOnlyMemory{T}.Empty"/> disables HMAC transport signing).
+    /// </summary>
+    public ReadOnlyMemory<byte> HandlerTransportSigningKey
+    {
+        get => this.handlerTransportSigningKey;
+        set
+        {
+            if (!value.IsEmpty && value.Length < 32)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), "HandlerTransportSigningKey must be empty or at least 32 bytes.");
+            }
+
+            this.handlerTransportSigningKey = value.ToArray();
+        }
+    }
+
+    /// <summary>Gets or sets the maximum clock-skew and replay window tolerated for signed handler callbacks.</summary>
+    public TimeSpan HandlerSignatureReplayWindow
+    {
+        get => this.handlerSignatureReplayWindow;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(value, TimeSpan.Zero, nameof(value));
+            this.handlerSignatureReplayWindow = value;
+        }
+    }
+
+    /// <summary>Gets or sets an optional X.509 client certificate presented on outbound HTTP/2 calls to Handler SDK workers.</summary>
+    public X509Certificate2? HandlerClientCertificate { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether inbound handler callbacks (<c>/memos:write</c>, <c>/effects:*</c>, <c>/awakeables:create</c>) must present a valid mTLS client certificate.</summary>
+    public bool RequireHandlerClientCertificate { get; set; }
+
+    /// <summary>Gets the optional case-insensitive SHA-1/SHA-256 certificate thumbprint allowlist for inbound handler mTLS callbacks.</summary>
+    public ISet<string> AllowedHandlerCertificateThumbprints { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Gets the optional distinguished-name certificate subject allowlist for inbound handler mTLS callbacks.</summary>
+    public ISet<string> AllowedHandlerCertificateSubjects { get; } = new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>Gets or sets an optional custom HTTP message handler factory used by server-to-handler HTTP/2 clients (for example, in-memory test servers or custom mTLS certificates).</summary>
     public Func<HttpMessageHandler>? HandlerHttpMessageHandlerFactory { get; set; }

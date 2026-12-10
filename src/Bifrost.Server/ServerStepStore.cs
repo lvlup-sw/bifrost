@@ -188,6 +188,8 @@ public sealed class ServerStepStore
     /// <param name="schemaId">Optional portable schema identifier.</param>
     /// <param name="value">The JSON payload to memoize.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="expectedInvocationId">Optional expected invocation identifier verified against the lease token.</param>
+    /// <param name="expectedWorkId">Optional expected work identifier verified against the lease token.</param>
     /// <returns>The fence status and stored JSON payload when applied.</returns>
     public async ValueTask<(LeaseFenceStatus Status, JsonElement? StoredValue)> WriteFencedMemoAsync(
         string leaseToken,
@@ -196,9 +198,11 @@ public sealed class ServerStepStore
         string stepKey,
         string? schemaId,
         JsonElement value,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? expectedInvocationId = null,
+        Guid? expectedWorkId = null)
     {
-        var check = this.VerifyTokenClaims(leaseToken, tenant, expectedInvocationId: null, expectedWorkId: null, out var claims);
+        var check = this.VerifyTokenClaims(leaseToken, tenant, expectedInvocationId, expectedWorkId, out var claims);
         if (check != LeaseFenceStatus.Applied || claims is null)
         {
             return (check, null);

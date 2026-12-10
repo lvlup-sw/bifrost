@@ -250,6 +250,14 @@ public sealed record ServerMemoWriteRequest
     [JsonPropertyName("tenant")]
     public required string Tenant { get; init; }
 
+    /// <summary>Gets an optional invocation identifier verified against the lease token claims when provided.</summary>
+    [JsonPropertyName("invocationId")]
+    public Guid? InvocationId { get; init; }
+
+    /// <summary>Gets an optional allocator work identifier verified against the lease token claims when provided.</summary>
+    [JsonPropertyName("workId")]
+    public Guid? WorkId { get; init; }
+
     /// <summary>Gets the invariant visit effect scope.</summary>
     [JsonPropertyName("effectScope")]
     public required string EffectScope { get; init; }

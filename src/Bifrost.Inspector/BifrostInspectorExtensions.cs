@@ -164,7 +164,19 @@ public static class BifrostInspectorExtensions
                     "Authenticate before accessing Bifrost Inspector outside Development.");
             }
 
-            return await next(invocationContext);
+            try
+            {
+                return await next(invocationContext);
+            }
+            catch (UnauthorizedAccessException denied)
+            {
+                bool forbidden = denied.Data["BifrostStatusCode"] is StatusCodes.Status403Forbidden
+                    || http.User.Identities.Any(identity => identity.IsAuthenticated);
+                return WriteProblem(
+                    forbidden ? StatusCodes.Status403Forbidden : StatusCodes.Status401Unauthorized,
+                    forbidden ? "Forbidden tenant inspection access." : "Authorized tenant context required.",
+                    denied.Message);
+            }
         });
 
         group.MapGet(string.Empty, () => ReadHtmlAsset(normalizedPrefix));

@@ -10,12 +10,36 @@ using Microsoft.AspNetCore.Http;
 
 namespace Bifrost.Server;
 
+/// <summary>Outcome of evaluating caller tenant authorization on a server or inspection request.</summary>
+public enum TenantAuthorizationVerdict
+{
+    /// <summary>Caller holds an authorized tenant context.</summary>
+    Authorized = 0,
+
+    /// <summary>Caller is unauthenticated or provided no tenant credentials (<c>401 Unauthorized</c>).</summary>
+    Unauthorized = 1,
+
+    /// <summary>Caller is authenticated, but lacks an authorized tenant claim or attempted cross-tenant header spoofing (<c>403 Forbidden</c>).</summary>
+    Forbidden = 2,
+}
+
 /// <summary>Resolves the active caller's authorized tenant partition for server and Inspector operations.</summary>
 public interface IBifrostTenantContextAccessor
 {
     /// <summary>Resolves the current authorized tenant identifier, or <see langword="null"/> when no tenant context is bound.</summary>
     /// <returns>The authorized tenant identifier, or <see langword="null"/>.</returns>
     string? ResolveAuthorizedTenant();
+
+    /// <summary>Evaluates caller authentication and tenant-claim authorization, distinguishing <c>401 Unauthorized</c> from <c>403 Forbidden</c>.</summary>
+    /// <param name="tenant">The authorized tenant identifier when <see cref="TenantAuthorizationVerdict.Authorized"/>.</param>
+    /// <returns>The <see cref="TenantAuthorizationVerdict"/>.</returns>
+    TenantAuthorizationVerdict EvaluateAuthorization(out string? tenant)
+    {
+        tenant = this.ResolveAuthorizedTenant();
+        return string.IsNullOrWhiteSpace(tenant)
+            ? TenantAuthorizationVerdict.Unauthorized
+            : TenantAuthorizationVerdict.Authorized;
+    }
 }
 
 /// <summary>
@@ -53,36 +77,94 @@ public sealed class HttpContextBifrostTenantContextAccessor : IBifrostTenantCont
     }
 
     /// <inheritdoc/>
-    public string? ResolveAuthorizedTenant()
+    public string? ResolveAuthorizedTenant() =>
+        this.EvaluateAuthorization(out string? tenant) == TenantAuthorizationVerdict.Authorized
+            ? tenant
+            : null;
+
+    /// <inheritdoc/>
+    public TenantAuthorizationVerdict EvaluateAuthorization(out string? tenant)
     {
         if (!string.IsNullOrWhiteSpace(AmbientOverride.Value))
         {
-            return AmbientOverride.Value;
+            tenant = AmbientOverride.Value;
+            return TenantAuthorizationVerdict.Authorized;
         }
 
         var http = this.httpContextAccessor.HttpContext;
         if (http is null)
         {
-            return null;
+            tenant = null;
+            return TenantAuthorizationVerdict.Unauthorized;
         }
 
-        var claim = http.User.FindFirst(this.options.TenantClaimType);
-        if (claim is not null && !string.IsNullOrWhiteSpace(claim.Value))
+        bool isAuthenticated = http.User.Identities.Any(identity => identity.IsAuthenticated);
+        string? claimTenant = http.User.FindFirst(this.options.TenantClaimType)?.Value?.Trim();
+        if (string.IsNullOrWhiteSpace(claimTenant))
         {
-            return claim.Value;
+            claimTenant = null;
         }
 
-        if (this.options.AllowTenantHeaderFallback &&
-            http.Request.Headers.TryGetValue(this.options.TenantHeaderName, out var headerValues))
+        string? headerTenant = null;
+        if (http.Request.Headers.TryGetValue(this.options.TenantHeaderName, out var headerValues))
         {
-            string? candidate = headerValues.ToString();
-            if (!string.IsNullOrWhiteSpace(candidate))
+            string rawHeader = headerValues.ToString().Trim();
+            if (!string.IsNullOrWhiteSpace(rawHeader))
             {
-                return candidate.Trim();
+                headerTenant = rawHeader;
             }
         }
 
-        return null;
+        if (isAuthenticated)
+        {
+            if (claimTenant is not null)
+            {
+                if (headerTenant is not null && !string.Equals(claimTenant, headerTenant, StringComparison.Ordinal))
+                {
+                    tenant = null;
+                    return TenantAuthorizationVerdict.Forbidden;
+                }
+
+                tenant = claimTenant;
+                return TenantAuthorizationVerdict.Authorized;
+            }
+
+            if (!this.options.RequireAuthenticatedCalls && this.options.AllowTenantHeaderFallback && headerTenant is not null)
+            {
+                tenant = headerTenant;
+                return TenantAuthorizationVerdict.Authorized;
+            }
+
+            tenant = null;
+            return TenantAuthorizationVerdict.Forbidden;
+        }
+
+        if (this.options.RequireAuthenticatedCalls)
+        {
+            tenant = null;
+            return TenantAuthorizationVerdict.Unauthorized;
+        }
+
+        if (claimTenant is not null)
+        {
+            if (headerTenant is not null && !string.Equals(claimTenant, headerTenant, StringComparison.Ordinal))
+            {
+                tenant = null;
+                return TenantAuthorizationVerdict.Forbidden;
+            }
+
+            tenant = claimTenant;
+            return TenantAuthorizationVerdict.Authorized;
+        }
+
+        if (this.options.AllowTenantHeaderFallback && headerTenant is not null)
+        {
+            tenant = headerTenant;
+            return TenantAuthorizationVerdict.Authorized;
+        }
+
+        tenant = null;
+        return TenantAuthorizationVerdict.Unauthorized;
     }
 
     private sealed class PopScope(string? prior) : IDisposable
@@ -178,7 +260,23 @@ public sealed class TenantScopedWorkflowInspectionSource : IWorkflowInspectionSo
         return await this.inner.DecideApprovalAsync(cursorId, decisionId, actor, approved, grants, cancellationToken);
     }
 
-    private string RequireAuthorizedTenant() =>
-        this.tenantAccessor.ResolveAuthorizedTenant()
-        ?? throw new UnauthorizedAccessException("Workflow inspection requires an authorized tenant context.");
+    private string RequireAuthorizedTenant()
+    {
+        var verdict = this.tenantAccessor.EvaluateAuthorization(out string? tenant);
+        if (verdict == TenantAuthorizationVerdict.Authorized && !string.IsNullOrWhiteSpace(tenant))
+        {
+            return tenant;
+        }
+
+        var error = new UnauthorizedAccessException(
+            verdict == TenantAuthorizationVerdict.Forbidden
+                ? "Caller is not authorized for the requested tenant context."
+                : "Workflow inspection requires an authorized tenant context.");
+        if (verdict == TenantAuthorizationVerdict.Forbidden)
+        {
+            error.Data["BifrostStatusCode"] = StatusCodes.Status403Forbidden;
+        }
+
+        throw error;
+    }
 }

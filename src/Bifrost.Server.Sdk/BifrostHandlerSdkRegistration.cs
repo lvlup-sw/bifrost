@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Bifrost.Contracts;
@@ -24,6 +25,9 @@ namespace Bifrost.Server.Sdk;
 /// </summary>
 public sealed class BifrostHandlerSdkOptions
 {
+    private byte[] transportSigningKey = [];
+    private TimeSpan signatureReplayWindow = TimeSpan.FromMinutes(5);
+
     /// <summary>Gets or sets the logical deployment name advertised in <c>GET /bifrost/v1/discovery</c>.</summary>
     public string DeploymentName { get; set; } = "default";
 
@@ -35,6 +39,47 @@ public sealed class BifrostHandlerSdkOptions
 
     /// <summary>Gets or sets an optional custom <see cref="HttpMessageHandler"/> factory for outbound callbacks to <c>Bifrost.Server</c>.</summary>
     public Func<HttpMessageHandler>? ServerHttpMessageHandlerFactory { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional 32+-byte HMAC-SHA256 shared secret used to verify inbound <c>Bifrost.Server</c>
+    /// requests and sign outbound handler callbacks (<see cref="ReadOnlyMemory{T}.Empty"/> disables HMAC transport signing).
+    /// </summary>
+    public ReadOnlyMemory<byte> TransportSigningKey
+    {
+        get => this.transportSigningKey;
+        set
+        {
+            if (!value.IsEmpty && value.Length < 32)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), "TransportSigningKey must be empty or at least 32 bytes.");
+            }
+
+            this.transportSigningKey = value.ToArray();
+        }
+    }
+
+    /// <summary>Gets or sets the maximum clock-skew and replay window tolerated for signed transport requests.</summary>
+    public TimeSpan SignatureReplayWindow
+    {
+        get => this.signatureReplayWindow;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(value, TimeSpan.Zero, nameof(value));
+            this.signatureReplayWindow = value;
+        }
+    }
+
+    /// <summary>Gets or sets a value indicating whether inbound requests must present a valid mTLS client certificate.</summary>
+    public bool RequireClientCertificate { get; set; }
+
+    /// <summary>Gets the optional case-insensitive SHA-1/SHA-256 certificate thumbprint allowlist for mTLS verification.</summary>
+    public ISet<string> AllowedClientCertificateThumbprints { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Gets the optional distinguished-name certificate subject allowlist for mTLS verification.</summary>
+    public ISet<string> AllowedClientCertificateSubjects { get; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Gets or sets an optional X.509 client certificate presented on outbound mTLS callbacks to <c>Bifrost.Server</c>.</summary>
+    public X509Certificate2? ClientCertificate { get; set; }
 }
 
 /// <summary>
@@ -299,9 +344,11 @@ public static class BifrostHandlerSdkRegistration
         var registry = new BifrostHandlerRegistry();
         configureHandlers?.Invoke(registry);
 
+        services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(options);
         services.AddSingleton(registry);
-        services.TryAddSingleton(_ => new ServerCallbackHttpClientHolder(CreateHttp2Client(options.ServerHttpMessageHandlerFactory)));
+        services.TryAddSingleton(provider => new ServerCallbackHttpClientHolder(
+            CreateHttp2Client(options, provider.GetService<TimeProvider>())));
         return services;
     }
 
@@ -321,6 +368,19 @@ public static class BifrostHandlerSdkRegistration
 
         string normalizedPrefix = "/" + prefix.Trim('/');
         var group = endpoints.MapGroup(normalizedPrefix);
+        group.AddEndpointFilter(async (invocationContext, next) =>
+        {
+            var http = invocationContext.HttpContext;
+            var sdkOptions = http.RequestServices.GetRequiredService<BifrostHandlerSdkOptions>();
+            var clock = http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
+            var authFailure = await VerifyInboundTransportAsync(http, sdkOptions, clock);
+            if (authFailure is not null)
+            {
+                return authFailure;
+            }
+
+            return await next(invocationContext);
+        });
 
         group.MapGet("/discovery", (
             BifrostHandlerSdkOptions options,
@@ -635,15 +695,95 @@ public static class BifrostHandlerSdkRegistration
         }
     }
 
-    private static HttpClient CreateHttp2Client(Func<HttpMessageHandler>? handlerFactory)
+    private static async ValueTask<IResult?> VerifyInboundTransportAsync(
+        HttpContext http,
+        BifrostHandlerSdkOptions options,
+        TimeProvider clock)
     {
-        HttpMessageHandler handler = handlerFactory is not null
-            ? handlerFactory()
-            : new SocketsHttpHandler
+        DateTimeOffset nowUtc = clock.GetUtcNow();
+        if (options.RequireClientCertificate)
+        {
+            var cert = await http.Connection.GetClientCertificateAsync(http.RequestAborted);
+            var verdict = BifrostHandlerTransportSecurity.VerifyClientCertificate(
+                cert,
+                nowUtc,
+                (IReadOnlySet<string>)options.AllowedClientCertificateThumbprints,
+                (IReadOnlySet<string>)options.AllowedClientCertificateSubjects);
+            if (verdict == TransportAuthVerdict.Unauthorized)
+            {
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            }
+
+            if (verdict == TransportAuthVerdict.Forbidden)
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+        }
+
+        if (!options.TransportSigningKey.IsEmpty)
+        {
+            http.Request.EnableBuffering();
+            byte[] bodyBytes;
+            using (var ms = new MemoryStream())
+            {
+                await http.Request.Body.CopyToAsync(ms, http.RequestAborted);
+                bodyBytes = ms.ToArray();
+            }
+
+            http.Request.Body.Position = 0;
+            string pathAndQuery = string.Concat(http.Request.PathBase.ToUriComponent(), http.Request.Path.ToUriComponent(), http.Request.QueryString.ToUriComponent());
+            if (string.IsNullOrEmpty(pathAndQuery))
+            {
+                pathAndQuery = "/";
+            }
+
+            string? tsHeader = http.Request.Headers[BifrostHandlerTransportSecurity.TimestampHeaderName].ToString();
+            string? sigHeader = http.Request.Headers[BifrostHandlerTransportSecurity.SignatureHeaderName].ToString();
+            bool valid = BifrostHandlerTransportSecurity.TryVerifySignature(
+                options.TransportSigningKey.Span,
+                tsHeader,
+                sigHeader,
+                http.Request.Method,
+                pathAndQuery,
+                bodyBytes,
+                nowUtc,
+                options.SignatureReplayWindow);
+            if (!valid)
+            {
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            }
+        }
+
+        return null;
+    }
+
+    private static HttpClient CreateHttp2Client(BifrostHandlerSdkOptions options, TimeProvider? timeProvider)
+    {
+        HttpMessageHandler handler;
+        if (options.ServerHttpMessageHandlerFactory is not null)
+        {
+            handler = options.ServerHttpMessageHandlerFactory();
+        }
+        else
+        {
+            var sockets = new SocketsHttpHandler
             {
                 EnableMultipleHttp2Connections = true,
                 PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
             };
+            if (options.ClientCertificate is not null)
+            {
+                sockets.SslOptions.ClientCertificates ??= [];
+                sockets.SslOptions.ClientCertificates.Add(options.ClientCertificate);
+            }
+
+            handler = sockets;
+        }
+
+        if (!options.TransportSigningKey.IsEmpty)
+        {
+            handler = new BifrostTransportSigningHandler(handler, options.TransportSigningKey, timeProvider);
+        }
 
         return new HttpClient(handler, disposeHandler: true)
         {

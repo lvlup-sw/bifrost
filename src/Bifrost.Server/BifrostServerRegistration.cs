@@ -14,6 +14,8 @@ using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Server.Sdk;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -115,10 +117,10 @@ public static class BifrostServerRegistration
         group.MapPost("/jobs:start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.job_start");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var request = await JsonSerializer.DeserializeAsync<ServerJobStartRequest>(http.Request.Body, WireOptions, cancellationToken);
@@ -141,10 +143,10 @@ public static class BifrostServerRegistration
         group.MapPost("/jobs:start-batch", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.job_start_batch");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var requests = await JsonSerializer.DeserializeAsync<ServerJobStartRequest[]>(http.Request.Body, WireOptions, cancellationToken);
@@ -167,10 +169,10 @@ public static class BifrostServerRegistration
         group.MapGet("/jobs/{id:guid}", async (Guid id, HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.job_status");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var status = await runtime.GetJobStatusAsync(tenant, id, cancellationToken);
@@ -182,10 +184,10 @@ public static class BifrostServerRegistration
         group.MapPost("/workflows:start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.workflow_start");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var request = await JsonSerializer.DeserializeAsync<ServerWorkflowStartRequest>(http.Request.Body, WireOptions, cancellationToken);
@@ -208,10 +210,10 @@ public static class BifrostServerRegistration
         group.MapPost("/workflows:signal-with-start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.signal_with_start");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var request = await JsonSerializer.DeserializeAsync<ServerWorkflowSignalWithStartRequest>(http.Request.Body, WireOptions, cancellationToken);
@@ -241,10 +243,10 @@ public static class BifrostServerRegistration
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.workflow_signal");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var request = await JsonSerializer.DeserializeAsync<ServerWorkflowSignalRequest>(http.Request.Body, WireOptions, cancellationToken);
@@ -278,10 +280,10 @@ public static class BifrostServerRegistration
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.workflow_query");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var snapshot = await runtime.QueryWorkflowStateAsync(tenant, workflowName, version, scope, cancellationToken);
@@ -300,10 +302,10 @@ public static class BifrostServerRegistration
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.workflow_attach");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var snapshot = await runtime.AttachWorkflowAsync(tenant, workflowName, version, scope, cancellationToken);
@@ -322,10 +324,10 @@ public static class BifrostServerRegistration
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.operator.workflow_pause");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             ServerWorkflowPauseRequest? request = http.Request.ContentLength is > 0
@@ -356,10 +358,10 @@ public static class BifrostServerRegistration
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.operator.workflow_resume");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             ServerWorkflowResumeRequest? request = http.Request.ContentLength is > 0
@@ -398,10 +400,10 @@ public static class BifrostServerRegistration
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.operator.workflow_restart");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var request = await JsonSerializer.DeserializeAsync<ServerWorkflowRestartRequest>(http.Request.Body, WireOptions, cancellationToken);
@@ -435,12 +437,19 @@ public static class BifrostServerRegistration
 
         group.MapPost("/awakeables:create", async (
             HttpContext http,
+            BifrostServerOptions serverOptions,
             ServerWorkflowRuntime runtime,
             ServerLeaseTokenCodec leaseCodec,
             AwakeableTokenCodec awakeableCodec,
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.callback.awakeable_create");
+            var transportFailure = await VerifyHandlerCallbackTransportAsync(http, serverOptions);
+            if (transportFailure is not null)
+            {
+                return transportFailure;
+            }
+
             var request = await JsonSerializer.DeserializeAsync<ServerAwakeableCreateRequest>(http.Request.Body, WireOptions, cancellationToken);
             if (request is null)
             {
@@ -459,19 +468,39 @@ public static class BifrostServerRegistration
 
         group.MapPost("/awakeables:resolve", async (
             HttpContext http,
+            BifrostServerOptions serverOptions,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
             AwakeableTokenCodec awakeableCodec,
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.awakeable_resolve");
+            string? callerTenant;
+            if (serverOptions.RequireAuthenticatedCalls || !string.IsNullOrWhiteSpace(serverOptions.AuthorizationPolicy))
+            {
+                var (authorizedTenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+                if (authFailure is not null)
+                {
+                    return authFailure;
+                }
+
+                callerTenant = authorizedTenant;
+            }
+            else
+            {
+                var verdict = tenants.EvaluateAuthorization(out callerTenant);
+                if (verdict == TenantAuthorizationVerdict.Forbidden)
+                {
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                }
+            }
+
             var request = await JsonSerializer.DeserializeAsync<ServerAwakeableResolveRequest>(http.Request.Body, WireOptions, cancellationToken);
             if (request is null || string.IsNullOrWhiteSpace(request.AwakeableId))
             {
                 return Results.BadRequest();
             }
 
-            string? callerTenant = tenants.ResolveAuthorizedTenant();
             var (status, snapshot) = await runtime.ResolveAwakeableAsync(callerTenant, request, awakeableCodec, cancellationToken);
             return status switch
             {
@@ -484,19 +513,39 @@ public static class BifrostServerRegistration
 
         group.MapPost("/awakeables:reject", async (
             HttpContext http,
+            BifrostServerOptions serverOptions,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
             AwakeableTokenCodec awakeableCodec,
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.awakeable_reject");
+            string? callerTenant;
+            if (serverOptions.RequireAuthenticatedCalls || !string.IsNullOrWhiteSpace(serverOptions.AuthorizationPolicy))
+            {
+                var (authorizedTenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+                if (authFailure is not null)
+                {
+                    return authFailure;
+                }
+
+                callerTenant = authorizedTenant;
+            }
+            else
+            {
+                var verdict = tenants.EvaluateAuthorization(out callerTenant);
+                if (verdict == TenantAuthorizationVerdict.Forbidden)
+                {
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                }
+            }
+
             var request = await JsonSerializer.DeserializeAsync<ServerAwakeableRejectRequest>(http.Request.Body, WireOptions, cancellationToken);
             if (request is null || string.IsNullOrWhiteSpace(request.AwakeableId))
             {
                 return Results.BadRequest();
             }
 
-            string? callerTenant = tenants.ResolveAuthorizedTenant();
             var (status, snapshot) = await runtime.RejectAwakeableAsync(callerTenant, request, awakeableCodec, cancellationToken);
             return status switch
             {
@@ -507,9 +556,19 @@ public static class BifrostServerRegistration
             };
         });
 
-        group.MapPost("/memos:write", async (HttpContext http, ServerStepStore stepStore, CancellationToken cancellationToken) =>
+        group.MapPost("/memos:write", async (
+            HttpContext http,
+            BifrostServerOptions serverOptions,
+            ServerStepStore stepStore,
+            CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.callback.memo_write");
+            var transportFailure = await VerifyHandlerCallbackTransportAsync(http, serverOptions);
+            if (transportFailure is not null)
+            {
+                return transportFailure;
+            }
+
             var request = await JsonSerializer.DeserializeAsync<ServerMemoWriteRequest>(http.Request.Body, WireOptions, cancellationToken);
             if (request is null)
             {
@@ -526,7 +585,9 @@ public static class BifrostServerRegistration
                 request.StepKey,
                 request.SchemaId,
                 value,
-                cancellationToken);
+                cancellationToken,
+                request.InvocationId,
+                request.WorkId);
             return status switch
             {
                 LeaseFenceStatus.Applied => Results.Json(new { value = stored }, WireOptions),
@@ -536,9 +597,19 @@ public static class BifrostServerRegistration
             };
         });
 
-        group.MapPost("/effects:authorize", async (HttpContext http, ServerStepStore stepStore, CancellationToken cancellationToken) =>
+        group.MapPost("/effects:authorize", async (
+            HttpContext http,
+            BifrostServerOptions serverOptions,
+            ServerStepStore stepStore,
+            CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.callback.effect_authorize");
+            var transportFailure = await VerifyHandlerCallbackTransportAsync(http, serverOptions);
+            if (transportFailure is not null)
+            {
+                return transportFailure;
+            }
+
             var request = await JsonSerializer.DeserializeAsync<EffectAuthorizeRequestV1>(http.Request.Body, WireOptions, cancellationToken);
             if (request is null)
             {
@@ -555,9 +626,19 @@ public static class BifrostServerRegistration
             };
         });
 
-        group.MapPost("/effects:observe", async (HttpContext http, ServerStepStore stepStore, CancellationToken cancellationToken) =>
+        group.MapPost("/effects:observe", async (
+            HttpContext http,
+            BifrostServerOptions serverOptions,
+            ServerStepStore stepStore,
+            CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.callback.effect_observe");
+            var transportFailure = await VerifyHandlerCallbackTransportAsync(http, serverOptions);
+            if (transportFailure is not null)
+            {
+                return transportFailure;
+            }
+
             var request = await JsonSerializer.DeserializeAsync<EffectObserveRequestV1>(http.Request.Body, WireOptions, cancellationToken);
             if (request is null)
             {
@@ -581,10 +662,10 @@ public static class BifrostServerRegistration
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.admin.deployment_register");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var request = await JsonSerializer.DeserializeAsync<ServerRegisterDeploymentRequest>(http.Request.Body, WireOptions, cancellationToken);
@@ -615,10 +696,10 @@ public static class BifrostServerRegistration
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.admin.deployment_list");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var list = await deployments.ListDeploymentsAsync(tenant, cancellationToken);
@@ -633,10 +714,10 @@ public static class BifrostServerRegistration
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.admin.deployment_get");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var status = await deployments.GetDeploymentStatusAsync(tenant, deploymentId, cancellationToken);
@@ -651,10 +732,10 @@ public static class BifrostServerRegistration
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.admin.deployment_drain_status");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var status = await deployments.GetDeploymentStatusAsync(tenant, deploymentId, cancellationToken);
@@ -669,10 +750,10 @@ public static class BifrostServerRegistration
             CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.admin.deployment_drain");
-            string? tenant = tenants.ResolveAuthorizedTenant();
-            if (string.IsNullOrWhiteSpace(tenant))
+            var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
+            if (authFailure is not null)
             {
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                return authFailure;
             }
 
             var status = await deployments.MarkDrainingAsync(tenant, deploymentId, cancellationToken);
@@ -706,7 +787,7 @@ public static class BifrostServerRegistration
 
         services.AddSingleton(provider =>
         {
-            var client = CreateHttp2Client(options.HandlerHttpMessageHandlerFactory);
+            var client = CreateHttp2Client(options, provider.GetService<TimeProvider>());
             return new HttpStepExecutor(
                 client,
                 ownsHttpClient: true,
@@ -718,7 +799,7 @@ public static class BifrostServerRegistration
 
         services.AddSingleton(provider =>
         {
-            var client = CreateHttp2Client(options.HandlerHttpMessageHandlerFactory);
+            var client = CreateHttp2Client(options, provider.GetService<TimeProvider>());
             return new HttpRemoteContinuationBindings(
                 client,
                 ownsHttpClient: true,
@@ -728,7 +809,7 @@ public static class BifrostServerRegistration
 
         services.AddSingleton(provider =>
         {
-            var client = CreateHttp2Client(options.HandlerHttpMessageHandlerFactory);
+            var client = CreateHttp2Client(options, provider.GetService<TimeProvider>());
             return new ServerDeploymentRegistry(
                 dataSourceResolver(provider),
                 provider.GetRequiredService<ServerHandlerEndpointRegistry>(),
@@ -798,11 +879,115 @@ public static class BifrostServerRegistration
         return services;
     }
 
-    private static HttpClient CreateHttp2Client(Func<HttpMessageHandler>? handlerFactory)
+    private static async ValueTask<(string Tenant, IResult? Failure)> AuthorizeTenantAsync(
+        HttpContext http,
+        IBifrostTenantContextAccessor tenants)
     {
-        HttpMessageHandler handler = handlerFactory is not null
-            ? handlerFactory()
-            : new SocketsHttpHandler
+        var serverOptions = http.RequestServices.GetRequiredService<BifrostServerOptions>();
+        if (!string.IsNullOrWhiteSpace(serverOptions.AuthorizationPolicy))
+        {
+            bool isAuthenticated = http.User.Identities.Any(id => id.IsAuthenticated);
+            if (!isAuthenticated)
+            {
+                return (string.Empty, Results.StatusCode(StatusCodes.Status401Unauthorized));
+            }
+
+            var authz = http.RequestServices.GetService<IAuthorizationService>()
+                ?? throw new InvalidOperationException("BifrostServerOptions.AuthorizationPolicy requires ASP.NET Core authorization services.");
+            var policyResult = await authz.AuthorizeAsync(http.User, null, serverOptions.AuthorizationPolicy);
+            if (!policyResult.Succeeded)
+            {
+                return (string.Empty, Results.StatusCode(StatusCodes.Status403Forbidden));
+            }
+        }
+
+        var verdict = tenants.EvaluateAuthorization(out string? resolved);
+        if (verdict == TenantAuthorizationVerdict.Authorized && !string.IsNullOrWhiteSpace(resolved))
+        {
+            return (resolved, null);
+        }
+
+        return (
+            string.Empty,
+            Results.StatusCode(
+                verdict == TenantAuthorizationVerdict.Forbidden
+                    ? StatusCodes.Status403Forbidden
+                    : StatusCodes.Status401Unauthorized));
+    }
+
+    private static async ValueTask<IResult?> VerifyHandlerCallbackTransportAsync(
+        HttpContext http,
+        BifrostServerOptions options)
+    {
+        var clock = http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
+        DateTimeOffset nowUtc = clock.GetUtcNow();
+
+        if (options.RequireHandlerClientCertificate)
+        {
+            var cert = await http.Connection.GetClientCertificateAsync(http.RequestAborted);
+            var verdict = BifrostHandlerTransportSecurity.VerifyClientCertificate(
+                cert,
+                nowUtc,
+                (IReadOnlySet<string>)options.AllowedHandlerCertificateThumbprints,
+                (IReadOnlySet<string>)options.AllowedHandlerCertificateSubjects);
+            if (verdict == TransportAuthVerdict.Unauthorized)
+            {
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            }
+
+            if (verdict == TransportAuthVerdict.Forbidden)
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+        }
+
+        if (!options.HandlerTransportSigningKey.IsEmpty)
+        {
+            http.Request.EnableBuffering();
+            byte[] bodyBytes;
+            using (var ms = new MemoryStream())
+            {
+                await http.Request.Body.CopyToAsync(ms, http.RequestAborted);
+                bodyBytes = ms.ToArray();
+            }
+
+            http.Request.Body.Position = 0;
+            string pathAndQuery = string.Concat(http.Request.PathBase.ToUriComponent(), http.Request.Path.ToUriComponent(), http.Request.QueryString.ToUriComponent());
+            if (string.IsNullOrEmpty(pathAndQuery))
+            {
+                pathAndQuery = "/";
+            }
+
+            string? tsHeader = http.Request.Headers[BifrostHandlerTransportSecurity.TimestampHeaderName].ToString();
+            string? sigHeader = http.Request.Headers[BifrostHandlerTransportSecurity.SignatureHeaderName].ToString();
+            bool valid = BifrostHandlerTransportSecurity.TryVerifySignature(
+                options.HandlerTransportSigningKey.Span,
+                tsHeader,
+                sigHeader,
+                http.Request.Method,
+                pathAndQuery,
+                bodyBytes,
+                nowUtc,
+                options.HandlerSignatureReplayWindow);
+            if (!valid)
+            {
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            }
+        }
+
+        return null;
+    }
+
+    private static HttpClient CreateHttp2Client(BifrostServerOptions options, TimeProvider? timeProvider)
+    {
+        HttpMessageHandler handler;
+        if (options.HandlerHttpMessageHandlerFactory is not null)
+        {
+            handler = options.HandlerHttpMessageHandlerFactory();
+        }
+        else
+        {
+            var sockets = new SocketsHttpHandler
             {
                 EnableMultipleHttp2Connections = true,
                 PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
@@ -810,6 +995,19 @@ public static class BifrostServerRegistration
                 KeepAlivePingTimeout = TimeSpan.FromSeconds(15),
                 KeepAlivePingPolicy = HttpKeepAlivePingPolicy.WithActiveRequests,
             };
+            if (options.HandlerClientCertificate is not null)
+            {
+                sockets.SslOptions.ClientCertificates ??= [];
+                sockets.SslOptions.ClientCertificates.Add(options.HandlerClientCertificate);
+            }
+
+            handler = sockets;
+        }
+
+        if (!options.HandlerTransportSigningKey.IsEmpty)
+        {
+            handler = new BifrostTransportSigningHandler(handler, options.HandlerTransportSigningKey, timeProvider);
+        }
 
         return new HttpClient(handler, disposeHandler: true)
         {
