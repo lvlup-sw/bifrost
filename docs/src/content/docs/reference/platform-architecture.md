@@ -1195,6 +1195,41 @@ flowchart TB
 - Leases fence a worker that lost its authority
 - Optimistic concurrency prevents conflicting updates
 
+**Completion in a host transaction:**
+
+A trusted host that shares the durable database can complete an attempt in its own transaction, so the terminal
+outcome and the host's own record or message commit or roll back together:
+
+```csharp
+await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+var completion = await writer.CompleteAsync(transaction, address, workId, leaseId, outcome, result, cancellationToken);
+if (completion.IsRecorded)
+{
+    await WriteFollowUpAsync(transaction, workId); // must be idempotent: a retry can return Duplicate
+    await transaction.CommitAsync(cancellationToken);
+    await completion.Commit.AfterCommitAsync();
+}
+else
+{
+    await transaction.RollbackAsync(cancellationToken);
+}
+```
+
+- **Lifetime.** The host owns the connection and transaction. Bifrost never commits, rolls back or disposes them.
+- **Isolation.** Read committed, on the durable store's database. Other isolation levels and other databases are refused.
+- **Concurrency.** One call at a time per transaction. The completion holds the work row lock until the host commits or
+  rolls back, so a lease reclaim waits for the host. Keep the transaction shorter than the lease, for example with
+  `idle_in_transaction_session_timeout`.
+- **Failure.** If the call throws, the host rolls back. Bifrost also tries to return the transaction to a savepoint
+  taken before its first write, as defense in depth. Each call takes one savepoint, so prefer one completion per
+  transaction.
+- **Fencing.** An expired or replaced lease returns `Stale` and stages nothing. `IsRecorded` is true only for `Applied`
+  and `Duplicate`.
+- **Delivery.** The outcome notice is in the outbox. `AfterCommitAsync` delivers it at once; outbox recovery delivers it
+  if the host skips the call. A rollback removes it.
+- **Grants.** The host role needs the same grants as the durable store role. Hosts protected by an independent
+  recovery session refuse this path.
+
 ### 4.11 Infrastructure Integration Mapping
 
 | Workflow Concept | Runtime Artifact | PostgreSQL / Marten / Wolverine Primitive |

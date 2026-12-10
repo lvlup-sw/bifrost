@@ -23,6 +23,10 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - `WorkerIsolationProtocol` in `LevelUp.Bifrost.Durable` states the paths and the JSON contract between a backend and its worker image, so one image runs on every backend.
 - `LevelUp.Bifrost.WorkerRunner.Hosting` (`MapBifrostTrustedWorkerRunner`) is published for the first time.
 
+### Completion in a caller-owned transaction (#337)
+
+- `DurableOutcomeWriter.CompleteAsync(NpgsqlTransaction, ...)` completes an attempt inside a read-committed PostgreSQL transaction that the host owns, so the terminal outcome and the host's own record commit or roll back together. It returns `PostgresOutcomeCompletion` with the `OutcomeResult`, an `IsRecorded` flag (true for `Applied` and `Duplicate`) and a `CallerTransactionCommit` for post-commit delivery. An expired or replaced lease returns `Stale` and stages nothing. The overload without a transaction is unchanged. Hosts protected by an independent recovery session refuse the new path. If a caller-owned call throws (completion, typed admission or workflow start), the host must roll back; Bifrost also undoes its own writes to a savepoint first.
+
 ### Dependencies
 
 - MemoryPack is 1.22.0, for its security fix.
