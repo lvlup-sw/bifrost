@@ -77,7 +77,7 @@ flowchart LR
 - **Database choice.** Pointing the server at the team's existing PostgreSQL keeps same-transaction admission through `IPostgresRemoteJobAdmission.SubmitAsync`.
 - **Registration.** `POST /deployments` with a handler URL or Lambda ARN. The server calls the handler's discovery endpoint for job keys, versions, schemas and served workflow definitions as Contracts IR. Deployments are immutable; in-flight work stays pinned through generation fencing and pinned activations.
 - **Handler protocol.** One HTTP/2 request per step attempt, carrying workflow and visit IDs, step, attempt, lease fingerprint and state; the response is the new state or a typed failure. Defined in TypeSpec under Contracts. Batched step attempts per request are allowed.
-- **Runtime-registered workflows.** A generator-emitted interpreter saga lowers registered IR, validated with the same AGWF checks at registration.
+- **Runtime-registered workflows.** `ServiceCompiler.CompileJson` validates registered portable service declarations with the same `AGWF*` checks as C# compilation, and `DurableCoordinator` executes them through remote binding adapters ([U-1 server-mode ADR](../adrs/2026-12-09-u1-server-mode-and-continuation-fusion.md)).
 
 **Must change or add:** an ADR on U-1; a runtime IR loader with registration-time validation; the handler protocol, a .NET handler SDK and a remote step executor that batches and multiplexes; a deployment registry with drain tracking and CLI commands; the server host, image and authentication model (mTLS or signed requests).
 
@@ -132,14 +132,14 @@ sequenceDiagram
 
 Embedded mode runs steps 4 and 5 in-process; steps 2, 3 and 6 are identical in both modes.
 
-Per-step overhead by deployment mode. **Bifrost rows are a model, not measurements.** Commit time is derived from the 469 commits/s single-slot fsync ceiling in [`docs/research/2026-12-06-postgres-14k-dispatch-replay.md`](../research/2026-12-06-postgres-14k-dispatch-replay.md); network hops use typical figures.
+Per-step overhead by deployment mode. **Bifrost rows are a single-flight model, not measurements** (concurrent runs batch up to 128 completions per WAL flush). An earlier draft of this table misread Act 2's `469.0 jobs/s` in [`docs/research/2026-12-06-postgres-14k-dispatch-replay.md`](../research/2026-12-06-postgres-14k-dispatch-replay.md) (lines 71–74) as `469 commits/s` (`2.1 ms`); that replay actually executed `0.25` commits per job (`117.2 commits/s` across four serial worker slots). Single-commit WAL flush latency below uses the `E1` `pg_test_fsync` calibration ([`postgres-dispatch-2026-12-09-e1-host.json`](../architecture/benchmarks/postgres-dispatch-2026-12-09-e1-host.json): single 8 KB `fdatasync` = `559.0 us/op`, `1,788.7 ops/s`, `~0.56 ms`, plus `~0.24 ms` prepared SQL = `~0.8 ms` per unbatched commit); network hops use typical figures.
 
-| Mode | PostgreSQL commit | Sync replica ack | Handler round trip | Total |
+| Mode | PostgreSQL commit (unbatched) | Sync replica ack | Handler round trip | Total |
 | --- | ---: | ---: | ---: | ---: |
-| Embedded, single node | 2.1 ms | none | none | 2.1 ms |
-| Embedded, sync replica | 2.1 ms | 1.0 ms | none | 3.1 ms |
-| Server, sidecar handler | 2.1 ms | 1.0 ms | 0.2 ms | 3.3 ms |
-| Server, same-zone handler | 2.1 ms | 1.0 ms | 0.8 ms | 3.9 ms |
+| Embedded, single node | 0.8 ms | none | none | 0.8 ms |
+| Embedded, sync replica | 0.8 ms | 1.0 ms | none | 1.8 ms |
+| Server, sidecar handler | 0.8 ms | 1.0 ms | 0.2 ms | 2.0 ms |
+| Server, same-zone handler | 0.8 ms | 1.0 ms | 0.8 ms | 2.6 ms |
 | Restate, 3-AZ replicated ([published](https://www.restate.dev/blog/durable_coroutines)) | | | | 2.5 ms p50, 9 ms p99 |
 
 Restate also reports 16 ms p50 and 40 ms p99 for a one-step workflow at 23,131 requests/s ([Restate 1.2](https://restate.dev/blog/announcing-restate-1.2)). Lambda adds roughly 10 to 30 ms per warm call.
@@ -216,6 +216,6 @@ flowchart TB
 ## Open questions
 
 - Default database: the team's existing PostgreSQL (keeps same-transaction admission) or a dedicated one.
-- A generic interpreter saga under U-1, or loading customer-built assemblies.
+- Resolved by [U-1 server-mode ADR](../adrs/2026-12-09-u1-server-mode-and-continuation-fusion.md): runtime-registered portable declarations enter through `ServiceCompiler.CompileJson` and execute on `DurableCoordinator` through remote binding adapters (no interpreter saga or customer assembly loading in the server).
 - Handler protocol: HTTP/2 with JSON first, or gRPC from the start.
 - Owner and timing for the license amendment and trademark clearance.
