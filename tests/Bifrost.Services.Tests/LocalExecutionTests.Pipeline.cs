@@ -72,10 +72,10 @@ public sealed partial class LocalExecutionTests
         dispatcher.SetPoolConcurrencyTarget("shared", 0);
         await using var scope = host.Services.CreateAsyncScope();
         var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
-        await Assert.That(await client.StartJobAsync(batchId, "batch", "b")).IsTypeOf<JobStartResult.Accepted>();
-        await Assert.That(await client.StartJobAsync(batchId, "blocked", "b2")).IsEqualTo(new JobStartResult.Rejected(JobStartFailure.Full));
-        await Assert.That(await client.StartJobAsync(normalId, "normal", "n")).IsTypeOf<JobStartResult.Accepted>();
-        await Assert.That(await client.StartJobAsync(highId, "interactive", "h")).IsTypeOf<JobStartResult.Accepted>();
+        await Assert.That(await client.StartJobAsync(batchId, "batch", "b")).IsTypeOf<JobStartResult<string>.Accepted>();
+        await Assert.That(await client.StartJobAsync(batchId, "blocked", "b2")).IsEqualTo(new JobStartResult<string>.Rejected(JobStartFailure.Full));
+        await Assert.That(await client.StartJobAsync(normalId, "normal", "n")).IsTypeOf<JobStartResult<string>.Accepted>();
+        await Assert.That(await client.StartJobAsync(highId, "interactive", "h")).IsTypeOf<JobStartResult<string>.Accepted>();
         var ops = host.Services.GetRequiredService<IWorkflowScheduleOperations>();
         var journal = host.Services.GetRequiredService<IWorkflowScheduleJournal>();
         var owner = new ScheduleScope("source-classes", "tenant", "calendar");
@@ -126,10 +126,10 @@ public sealed partial class LocalExecutionTests
         await host.StartAsync();
         await using var scope = host.Services.CreateAsyncScope();
         var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
-        var accepted = (JobStartResult.Accepted)await client.StartJobAsync(handle, 1, "scope");
+        var accepted = (JobStartResult<JsonElement>.Accepted)await client.StartJobAsync(handle, 1, "scope");
         await host.StopAsync();
-        var first = await client.GetResultAsync(handle.Ticket(accepted.Receipt));
-        var replay = await client.GetResultAsync(handle.Ticket(accepted.Receipt));
+        var first = await client.GetResultAsync(accepted.Ticket);
+        var replay = await client.GetResultAsync(accepted.Ticket);
         await Assert.That(first!.Value.GetInt32()).IsEqualTo(42);
         await Assert.That(replay!.Value.GetInt32()).IsEqualTo(42);
     }
@@ -200,8 +200,8 @@ public sealed partial class LocalExecutionTests
         var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
         var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
         using var stream = dispatcher.GetPoolObserver("shared")!.SubscribeWork("tenant");
-        var accepted = (JobStartResult.Accepted)await client.StartJobAsync(handle, "value", "stable-delivery");
-        await Assert.That(await client.StartJobAsync(handle, "value", "stable-delivery")).IsEqualTo(new JobStartResult.Accepted(accepted.Receipt, true));
+        var accepted = (JobStartResult<string>.Accepted)await client.StartJobAsync(handle, "value", "stable-delivery");
+        await Assert.That(await client.StartJobAsync(handle, "value", "stable-delivery")).IsEqualTo(accepted with { Replayed = true });
         await host.StopAsync();
         var terminal = (await stream.ReadAllAsync().OfType<LocalWorkNotification>().ToListAsync()).Last();
         await Assert.That(terminal.State).IsEqualTo(LocalWorkState.Succeeded);

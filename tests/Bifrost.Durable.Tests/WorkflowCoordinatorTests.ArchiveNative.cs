@@ -34,8 +34,8 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task CheckNativeAndArchiveAsync(HttpClient http, BifrostClient client, RetainedBifrostWork archived)
     {
         var jobs = client.Jobs(new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() });
-        var accepted = (JobStartResult.Accepted)await jobs.StartJobAsync(Invoice, 7, "new-invoice");
-        var id = Guid.Parse(accepted.Receipt.WorkId);
+        var accepted = (JobStartResult<int>.Accepted)await jobs.StartJobAsync(Invoice, 7, "new-invoice");
+        var id = accepted.Ticket.WorkId;
         var status = (await client.Inspection.FindStatusByWorkIdAsync(Invoice.Key, id))!;
         await Assert.That(status.State).IsEqualTo(JobStateV1.Pending);
         var stop = client.Operations.Stops;

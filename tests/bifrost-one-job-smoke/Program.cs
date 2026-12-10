@@ -28,8 +28,8 @@ if (exact != Echo.Jobs.EchoV1)
 }
 var starts = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
     jobs.StartJobAsync(exact, new EchoRequest("hello"), "delivery-1").AsTask()));
-var first = starts.OfType<JobStartResult.Accepted>().Single(result => !result.Replayed).Receipt;
-if (starts.Any(result => result is not JobStartResult.Accepted accepted || accepted.Receipt != first))
+var first = starts.OfType<JobStartResult<string>.Accepted>().Single(result => !result.Replayed).Receipt;
+if (starts.Any(result => result is not JobStartResult<string>.Accepted accepted || accepted.Receipt != first))
 {
     throw new InvalidOperationException("Concurrent deliveries must return one receipt.");
 }
@@ -37,9 +37,9 @@ if (starts.Any(result => result is not JobStartResult.Accepted accepted || accep
 var replay = await jobs.RecoverAsync(exact, "delivery-1");
 var changed = await jobs.StartJobAsync(exact, new EchoRequest("different"), "delivery-1");
 var wrong = await jobs.StartJobAsync(exact with { InputSchema = "wrong.v1" }, new EchoRequest("hello"), "other");
-if (replay != new JobStartResult.Accepted(first, true) ||
-    changed is not JobStartResult.Rejected { Reason: JobStartFailure.Conflict } ||
-    wrong is not JobStartResult.Rejected { Reason: JobStartFailure.InvalidRequest })
+if (replay != new JobStartResult<string>.Accepted(exact.Ticket(first), first, true) ||
+    changed is not JobStartResult<string>.Rejected { Reason: JobStartFailure.Conflict } ||
+    wrong is not JobStartResult<string>.Rejected { Reason: JobStartFailure.InvalidRequest })
 {
     throw new InvalidOperationException("Recovery, conflicting input or schema validation returned the wrong decision.");
 }

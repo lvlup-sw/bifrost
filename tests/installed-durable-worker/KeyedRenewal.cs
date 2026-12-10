@@ -17,7 +17,7 @@ internal static class KeyedRenewal
         await using var origin = producer.Services.CreateAsyncScope();
         var client = origin.ServiceProvider.GetRequiredService<IJobClient>();
         async Task<ReceiptV1> Submit(IJobClient ingress, JobHandle<int,int> job, int input) =>
-            ((JobStartResult.Accepted)await ingress.StartJobAsync(job, input, "renew-" + input, ct)).Receipt;
+            ((JobStartResult<int>.Accepted)await ingress.StartJobAsync(job, input, "renew-" + input, ct)).Receipt;
         var keyedReceipt = await Submit(client, retained, 7000);
         var plainReceipt = await Submit(client, plain, 7001);
         await producer.StopAsync(ct);
