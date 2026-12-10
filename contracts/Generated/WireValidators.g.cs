@@ -13502,6 +13502,7 @@ internal static partial class WireValidators
         long p_revision = 0;
         DateTimeOffset? p_lastFiredAt = null;
         DateTimeOffset? p_nextFireAt = null;
+        string? p_tenant = null;
 
         while (reader.Read())
         {
@@ -13638,6 +13639,22 @@ internal static partial class WireValidators
                 var childPath = new WirePath(path, "nextFireAt");
                 p_nextFireAt = WireJson.ReadUtcInstant(ref reader, childPath);
             }
+            else if (reader.ValueTextEquals("tenant"u8))
+            {
+                if ((seenMask & (1u << 8)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'tenant'.");
+                }
+
+                seenMask |= 1u << 8;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "tenant");
+                p_tenant = ReadPlainString(ref reader, childPath);
+            }
             else
             {
                 throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
@@ -13672,7 +13689,7 @@ internal static partial class WireValidators
             }
         }
 
-        return new ScheduleDescriptorV1(p_name, p_state, p_cadence, p_isRunning, p_generation, p_revision, p_lastFiredAt, p_nextFireAt);
+        return new ScheduleDescriptorV1(p_name, p_state, p_cadence, p_isRunning, p_generation, p_revision, p_lastFiredAt, p_nextFireAt, p_tenant);
     }
 
     private static void Validate_ScheduleDiscoveryPageV1(ScheduleDiscoveryPageV1? value, scoped WirePath path)
@@ -13908,6 +13925,7 @@ internal static partial class WireValidators
         string? p_name = null;
         long? p_limit = null;
         string? p_cursor = null;
+        bool? p_allTenants = null;
 
         while (reader.Read())
         {
@@ -14012,6 +14030,22 @@ internal static partial class WireValidators
                 var childPath = new WirePath(path, "cursor");
                 p_cursor = ReadPlainString(ref reader, childPath);
             }
+            else if (reader.ValueTextEquals("allTenants"u8))
+            {
+                if ((seenMask & (1u << 6)) != 0)
+                {
+                    throw new JsonException("Duplicate JSON property 'allTenants'.");
+                }
+
+                seenMask |= 1u << 6;
+                if (!reader.Read())
+                {
+                    throw new JsonException("Unexpected end of JSON.");
+                }
+
+                var childPath = new WirePath(path, "allTenants");
+                p_allTenants = WireJson.ReadBoolean(ref reader, childPath);
+            }
             else
             {
                 throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");
@@ -14034,7 +14068,7 @@ internal static partial class WireValidators
             }
         }
 
-        return new ScheduleDiscoveryQueryV1(p_schemaVersion, p_service, p_tenant, p_name, p_limit, p_cursor);
+        return new ScheduleDiscoveryQueryV1(p_schemaVersion, p_service, p_tenant, p_name, p_limit, p_cursor, p_allTenants);
     }
 
     private static void Validate_ScheduleOccurrenceStatusV1(ScheduleOccurrenceStatusV1 value, scoped WirePath path)

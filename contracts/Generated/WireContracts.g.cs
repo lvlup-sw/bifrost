@@ -717,7 +717,8 @@ public sealed record ScheduleDescriptorV1(
     long Generation,
     long Revision,
     DateTimeOffset? LastFiredAt = null,
-    DateTimeOffset? NextFireAt = null);
+    DateTimeOffset? NextFireAt = null,
+    string? Tenant = null);
 
 /// <summary>A bounded page of authorized calendar descriptors. The opaque continuation is exclusive.</summary>
 public sealed record ScheduleDiscoveryPageV1(
@@ -734,7 +735,8 @@ public sealed record ScheduleDiscoveryQueryV1(
     string Tenant,
     string? Name = null,
     long? Limit = null,
-    string? Cursor = null);
+    string? Cursor = null,
+    bool? AllTenants = null);
 
 /// <summary>The last committed delivery disposition of a recorded occurrence.</summary>
 /// <summary>Allowed ScheduleOccurrenceStatusV1 wire values.</summary>

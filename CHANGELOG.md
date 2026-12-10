@@ -46,6 +46,15 @@ Host configuration from the rc.7 consumer report (see the [design](docs/designs/
 - `WorkflowPendingLimits.TenantClassWatermarks` applies class fractions to a tenant's pending ceiling. A start whose class is over its fraction of `PerTenant` returns `Rejected(Full)`. Like `ClassWatermarks`, the fractions are not stored, so every dispatcher of a pool must use the same values.
 - The Aspire README shows how a resource without an environment passes the telemetry names as parameters. `WithBifrostTelemetry` keeps its constraint.
 
+### Schedules (rc.7: S8 to S13, see the [upgrade notice](docs/handoffs/2026-12-10-schedule-storage-and-routing-consumer-upgrade.md))
+
+- **S10. The storage migration covers schedules.** `MigrateBifrostWorkflowStorageAsync` applies the schema of every store the host's registrations need, so a host with `AddBifrostPostgresSchedules` no longer calls `PostgresWorkflowScheduleJournal.InitializeAsync` itself. With `ProvisionQuartzSchema` and a schema-qualified `TablePrefix`, it also creates the Quartz schema; Quartz still creates its tables at start.
+- **S11. Schedule delivery can use the runtime's routes.** `new PostgresScheduleBindings(manifest, graphDigest, projections)` takes no routes. `AddBifrostPostgresScheduleDelivery` takes each job's route from the registered `DurableDispatchRoutes`, and fails at resolution if the host registers none. The constructors with routes are unchanged.
+- **S12. The Quartz connection string is optional with `DataSourceFactory`.** The factory's data source opens every connection. `ConfigureDataSource` and the plain form still need `ConnectionString`.
+- **S9. A changed `WakeInterval` reschedules the stored poll trigger** instead of stopping the host. Any other difference in that trigger still stops it.
+- **S8. A service-wide calendar listing.** `IWorkflowScheduleServiceDiscovery.DiscoverServiceAsync(service, afterTenant, afterKey, limit)` pages the live calendars of a service in all tenants, in ordinal (tenant, key) order. Both journals implement it, and `AddBifrostPostgresSchedules` registers it. The operator `/discover` route serves it when the query sets `allTenants`, behind the new `IScheduleOperatorAccess.AllowsServiceListingAsync` grant (default: refused); each calendar still needs its state-read grant in its own tenant, and each item carries its `tenant` (`LevelUp.Bifrost.Contracts` 0.26.0).
+- **S13. Rollback across a schedule generation.** `InstallCatalogSchedulesAsync` rebinds a higher stored generation to an older graph that has the same target and input contract, and answers `Rebound`. The calendar keeps its definition, generation and cadence, and roll-forward rebinds it back. A higher generation that the older graph cannot deliver still answers `Superseded`.
+
 ## [4.1.0-rc.7] - 2026-12-09
 
 PRs #451 and #491. Read the upgrade notices for the [rc.5 consumer gaps](docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md), the [schedules that start workflows](docs/handoffs/2026-12-09-schedule-workflow-targets-consumer-upgrade.md) and the [getting-started API audit](docs/handoffs/2026-12-09-api-audit-consumer-upgrade.md).
