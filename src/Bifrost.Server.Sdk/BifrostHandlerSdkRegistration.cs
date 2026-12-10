@@ -431,11 +431,14 @@ public static class BifrostHandlerSdkRegistration
             using var writeGate = new SemaphoreSlim(1, 1);
             async ValueTask WriteFrameSafeAsync(StepStreamFrameV1 frame, CancellationToken ct)
             {
-                string line = JsonSerializer.Serialize<StepStreamFrameV1>(frame, WireOptions) + "\n";
+                byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes<StepStreamFrameV1>(frame, WireOptions);
+                byte[] framed = new byte[jsonBytes.Length + 1];
+                Buffer.BlockCopy(jsonBytes, 0, framed, 0, jsonBytes.Length);
+                framed[jsonBytes.Length] = (byte)'\n';
                 await writeGate.WaitAsync(ct);
                 try
                 {
-                    await http.Response.WriteAsync(line, Encoding.UTF8, ct);
+                    await http.Response.Body.WriteAsync(framed, ct);
                     await http.Response.Body.FlushAsync(ct);
                 }
                 finally
@@ -460,22 +463,20 @@ public static class BifrostHandlerSdkRegistration
                 serverUri,
                 WriteFrameSafeAsync);
 
-            await WriteFrameSafeAsync(
-                new StepHeartbeatFrameV1
-                {
-                    ObservedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                    ProgressDetail = "started",
-                },
-                http.RequestAborted);
-
-            using var heartbeatCts = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted);
-            Task heartbeatPump = RunPeriodicHeartbeatsAsync(options.HeartbeatInterval, WriteFrameSafeAsync, heartbeatCts.Token);
-
+            PeriodicTimer? heartbeatTimer = null;
+            Task? heartbeatPump = null;
             StepStreamFrameV1 terminalFrame;
             try
             {
                 JsonElement inputElement = WorkflowStateUpcasterChain.ToJsonElement(request.Input);
-                JsonElement outputElement = await jobEntry.Handler(attemptContext, inputElement, http.RequestAborted);
+                ValueTask<JsonElement> handlerVt = jobEntry.Handler(attemptContext, inputElement, http.RequestAborted);
+                if (!handlerVt.IsCompleted && options.HeartbeatInterval > TimeSpan.Zero)
+                {
+                    heartbeatTimer = new PeriodicTimer(options.HeartbeatInterval);
+                    heartbeatPump = RunPeriodicHeartbeatsAsync(heartbeatTimer, WriteFrameSafeAsync, http.RequestAborted);
+                }
+
+                JsonElement outputElement = await handlerVt;
 
                 if (attemptContext.SpeculativeContinuation is null &&
                     request.ContinuationContext is { } contCtx &&
@@ -493,7 +494,6 @@ public static class BifrostHandlerSdkRegistration
                     Outcome = StepAttemptOutcomeKindV1.Succeeded,
                     Result = outputElement,
                     ResultSchemaId = jobEntry.ResultSchemaId,
-                    ResultDigest = WorkflowStateUpcasterChain.ComputePrefixedSha256(outputElement),
                     InferenceEvidence = attemptContext.InferenceEvidence,
                     SpeculativeContinuation = attemptContext.SpeculativeContinuation,
                 };
@@ -523,8 +523,11 @@ public static class BifrostHandlerSdkRegistration
             }
             finally
             {
-                await heartbeatCts.CancelAsync();
-                await heartbeatPump;
+                heartbeatTimer?.Dispose();
+                if (heartbeatPump is not null)
+                {
+                    await heartbeatPump;
+                }
             }
 
             await WriteFrameSafeAsync(terminalFrame, http.RequestAborted);
@@ -667,18 +670,12 @@ public static class BifrostHandlerSdkRegistration
     }
 
     private static async Task RunPeriodicHeartbeatsAsync(
-        TimeSpan interval,
+        PeriodicTimer timer,
         Func<StepStreamFrameV1, CancellationToken, ValueTask> writer,
         CancellationToken cancellationToken)
     {
-        if (interval <= TimeSpan.Zero)
-        {
-            return;
-        }
-
         try
         {
-            using var timer = new PeriodicTimer(interval);
             while (await timer.WaitForNextTickAsync(cancellationToken))
             {
                 await writer(
@@ -690,7 +687,7 @@ public static class BifrostHandlerSdkRegistration
                     cancellationToken);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
     }

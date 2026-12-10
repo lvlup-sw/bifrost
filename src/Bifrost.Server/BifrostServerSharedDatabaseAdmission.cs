@@ -81,6 +81,7 @@ public sealed class BifrostServerSharedDatabaseAdmission
                 kind = "job",
                 deploymentId = request.DeploymentId,
                 graphDigest = EmptyGraphDigest,
+                workflowScope = jobScope,
                 jobName = request.JobName,
                 jobVersion = request.JobVersion,
                 operationKey = request.OperationKey,

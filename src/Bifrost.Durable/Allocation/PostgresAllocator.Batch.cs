@@ -24,7 +24,14 @@ public sealed record AllocatedWorkGrant(
     Guid WorkId,
     DateTimeOffset AdmittedAt,
     AllocationLease? Lease = null,
-    long Rank = 0);
+    long Rank = 0)
+{
+    internal (Guid WorkId, Guid LeaseId)? ActiveLeaseOverride { get; set; }
+
+    internal object? DirectSingleSlotRunToken { get; set; }
+
+    internal bool CompletedInline { get; set; }
+}
 
 /// <summary>One leased work outcome submitted in a completion or handoff batch.</summary>
 /// <param name="Tenant">Authorized tenant that owns the work.</param>
@@ -93,7 +100,7 @@ public sealed partial class PostgresAllocator
               AND wp.dispatch_stripe = -2
               AND pl.room > 0
               AND wp.dispatch_deadline > t.now
-              AND i.work_id IS NULL
+              AND i.admitted_at IS NULL
               AND i.deadline > t.now
               AND (i.first_grant_after IS NULL OR i.first_grant_after <= t.now)
               AND i.external_recheck_at IS NULL
@@ -191,9 +198,19 @@ public sealed partial class PostgresAllocator
                 result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(u.res, '') ELSE i.result_reference END,
                 outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(u.rsn, '') ELSE i.outcome_reason END
             FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::smallint[], $5::text[], $6::text[])
-                AS u(tn, wid, lid, kd, res, rsn), timing
-            WHERE i.tenant = u.tn AND i.work_id = u.wid AND i.lease_id = u.lid AND i.outcome_kind IS NULL
+                AS u(tn, wid, lid, kd, res, rsn),
+            timing
+            WHERE i.tenant = u.tn
+              AND i.work_id = u.wid
+              AND i.lease_id = u.lid
+              AND i.outcome_kind IS NULL
               AND i.lease_expires_at > timing.now
+              AND EXISTS (
+                  SELECT 1
+                  FROM bifrost_allocation.generation AS g
+                  WHERE g.tenant = i.tenant
+                    AND g.scope = i.scope
+                    AND g.generation = i.generation)
             RETURNING i.tenant, i.work_id, i.revision, u.kd, NULLIF(u.res, '') AS res, NULLIF(u.rsn, '') AS rsn, u.lid, timing.now, i.fast_claim, i.fast_lease_id
         ),
         written AS (
@@ -295,7 +312,7 @@ public sealed partial class PostgresAllocator
               AND wp.dispatch_stripe = -2
               AND gr.room > 0
               AND wp.dispatch_deadline > t.now
-              AND i.work_id IS NULL
+              AND i.admitted_at IS NULL
               AND i.deadline > t.now
               AND (i.first_grant_after IS NULL OR i.first_grant_after <= t.now)
               AND i.external_recheck_at IS NULL

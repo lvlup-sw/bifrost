@@ -26,11 +26,12 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
     ILogger<WorkflowPendingDeadlineSweeper> logger) : BackgroundService
 {
     private const string SelectOverduePendingSql = """
-        SELECT p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
+        SELECT p.position, p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
         FROM bifrost_allocation.workflow_pending AS p
         WHERE p.dispatch_deadline <= clock_timestamp()
-        ORDER BY p.dispatch_deadline
-        LIMIT 32
+          AND p.position > $1
+        ORDER BY p.position
+        LIMIT 64
         """;
 
     private readonly bool hasDispatcherRole = registrations.Any(role => role.Role == ServiceRole.Dispatcher);
@@ -78,25 +79,6 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         Marten.IDocumentStore documents,
         CancellationToken cancellationToken)
     {
-        var overdue = new List<DispatchAddress>();
-        await using (var cmd = dataSource.CreateCommand(SelectOverduePendingSql))
-        await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                overdue.Add(new DispatchAddress(
-                    reader.GetString(0),
-                    reader.GetString(1),
-                    reader.GetInt64(2),
-                    reader.GetGuid(3)));
-            }
-        }
-
-        if (overdue.Count == 0)
-        {
-            return 0;
-        }
-
         await using var scope = scopes.CreateAsyncScope();
         var dispatcher = scope.ServiceProvider.GetService<DurableDispatcher>();
         if (dispatcher is null)
@@ -104,20 +86,55 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             return 0;
         }
 
-        await using var query = documents.QuerySession();
-        var visits = await query.LoadManyAsync<WorkflowVisitDocument>(cancellationToken, overdue.Select(a => a.InvocationId));
-        var byId = new Dictionary<Guid, WorkflowVisitDocument>(visits.Count);
-        foreach (var visit in visits)
-        {
-            byId[visit.Id] = visit;
-        }
-
         int settled = 0;
-        foreach (var address in overdue)
+        long cursor = 0;
+        var overdue = new List<DispatchAddress>(64);
+        while (true)
         {
-            byId.TryGetValue(address.InvocationId, out var visit);
-            await dispatcher.AdmitAsync(new DurableAdmissionMessage(address, visit?.WakeAt, visit?.WakeToken), incoming: null, cancellationToken);
-            settled++;
+            overdue.Clear();
+            await using (var cmd = dataSource.CreateCommand(SelectOverduePendingSql))
+            {
+                cmd.Parameters.AddWithValue(cursor);
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    cursor = reader.GetInt64(0);
+                    overdue.Add(new DispatchAddress(
+                        reader.GetString(1),
+                        reader.GetString(2),
+                        reader.GetInt64(3),
+                        reader.GetGuid(4)));
+                }
+            }
+
+            if (overdue.Count == 0)
+            {
+                break;
+            }
+
+            await using var query = documents.QuerySession();
+            var visits = await query.LoadManyAsync<WorkflowVisitDocument>(cancellationToken, overdue.Select(a => a.InvocationId));
+            var byId = new Dictionary<Guid, WorkflowVisitDocument>(visits.Count);
+            foreach (var visit in visits)
+            {
+                byId[visit.Id] = visit;
+            }
+
+            foreach (var address in overdue)
+            {
+                if (!byId.TryGetValue(address.InvocationId, out var visit))
+                {
+                    continue;
+                }
+
+                await dispatcher.AdmitAsync(new DurableAdmissionMessage(address, visit.WakeAt, visit.WakeToken), incoming: null, cancellationToken);
+                settled++;
+            }
+
+            if (overdue.Count < 64)
+            {
+                break;
+            }
         }
 
         return settled;
