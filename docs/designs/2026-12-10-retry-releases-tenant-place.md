@@ -20,7 +20,7 @@ Treat a retry that is not yet due like work that holds no worker: it gives back 
 
 Source: report A3 and ask 1, part 1; `PostgresAllocator.WorkflowPending.cs` activity CTEs; `DurableTenantCounts.cs:41-55`.
 
-Every PostgreSQL grant path that counts active work against `AllocationLimits.PerTenant` or `DurableFairnessLimits` leaves out an intent whose `supervisor_retry_at` is later than the database clock. A retry whose time has come counts again. The pool-wide active limit (`AllocationLimits.Pool`) and the pending limits do not change. One shared SQL predicate expresses "holds a tenant place", and an architecture or unit check fails when a grant path counts tenant activity without it.
+Every PostgreSQL grant path that counts active work against `AllocationLimits.PerTenant` or `DurableFairnessLimits` leaves out an intent whose `supervisor_retry_at` is later than the database clock. A retry whose time has come counts again. The pool-wide active limit (`AllocationLimits.Pool`) and the pending limits do not change. The batch grant and handoff functions live in allocator migrations, so a new allocator migration re-declares them with the predicate. Relaxed-priority pools keep tenant and key activity in the trigger-kept `pool_shard_key.active_count`; the migration moves that counter when a retry is parked and recounts it once. A counter cannot see time pass, so the supervisor clears the retry mark when it sees a due retry, and in those pools a due retry counts again at that next supervisor look. One shared SQL predicate expresses "holds a tenant place", and an architecture or unit check fails when a grant path counts tenant activity without it.
 
 **Acceptance criteria:**
 - Given `PerTenant` 2, two allocated intents of tenant T with `supervisor_retry_at` in the future, and a pending visit of T, when the dispatcher grants, then the pending visit is granted.
@@ -84,20 +84,31 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
 ```remit-plan-v1
 {
   "version": 1,
-  "requirements": ["DR-1", "DR-2", "DR-3", "DR-4"],
+  "requirements": [
+    "DR-1",
+    "DR-2",
+    "DR-3",
+    "DR-4"
+  ],
   "tasks": [
     {
       "id": "T-01",
       "title": "Leave future retries out of tenant and key activity in every grant path",
-      "implements": ["DR-1"],
+      "implements": [
+        "DR-1"
+      ],
       "blockedBy": [],
       "files": [
         "src/Bifrost.Durable/Allocation/PostgresAllocator.WorkflowPending.cs",
         "src/Bifrost.Durable/Allocation/PostgresAllocator.cs",
         "src/Bifrost.Durable/Allocation/PostgresAllocator.Batch.cs",
-        "src/Bifrost.Durable/Allocation/PostgresWorkDispatcher.cs"
+        "src/Bifrost.Durable/Allocation/PostgresWorkDispatcher.cs",
+        "src/Bifrost.Schema/Allocator/Migrations/",
+        "src/Bifrost.Schema/Allocator/AllocatorContext.cs"
       ],
-      "testFiles": ["tests/Bifrost.Durable.Tests/PostgresAllocatorTests.RetryPlace.cs"],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/PostgresAllocatorTests.RetryPlace.cs"
+      ],
       "riskTier": "high",
       "boundaryTouching": true,
       "testLayer": "integration",
@@ -105,28 +116,36 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
         "A pending visit of a tenant at PerTenant is granted when the tenant's allocated intents all have a future supervisor_retry_at.",
         "A due retry counts again: with one due and one future retry at PerTenant 2, exactly one more visit is granted.",
         "A fairness-key limit of 1 does not block a pending visit when the only active intent on that key has a future retry.",
-        "A check fails when a grant path counts tenant or key activity without the shared predicate."
+        "A check fails when a grant path counts tenant or key activity without the shared predicate.",
+        "In a relaxed-priority pool, a parked retry frees its tenant and key counter place, and the counter is restored when the supervisor clears the mark of a due retry."
       ],
-      "instructions": "Add one internal SQL predicate for holding a tenant place and use it in every activity CTE and tenant or key capacity count. Keep pool-wide counts unchanged. Test against PostgreSQL with each dispatch mode the allocator supports (FIFO, rank, rotated exact, rotated relaxed, and the batch path).",
+      "instructions": "Add one internal SQL predicate for holding a tenant place and use it in every activity CTE and tenant or key capacity count. Keep pool-wide counts unchanged. Test against PostgreSQL with each dispatch mode the allocator supports (FIFO, rank, rotated exact, rotated relaxed, and the batch path). Add one allocator migration (numbered after any migration already on main at merge) that re-declares the batch grant and handoff functions and log_admitted_work with the predicate and recounts pool_shard_key.active_count.",
       "parallelizable": true
     },
     {
       "id": "T-02",
       "title": "Hold a due retry until its tenant has a place",
-      "implements": ["DR-2"],
-      "blockedBy": ["T-01"],
+      "implements": [
+        "DR-2"
+      ],
+      "blockedBy": [
+        "T-01"
+      ],
       "files": [
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
         "src/Bifrost.Durable/Workflow/Supervisor/AttemptSupervisor.cs"
       ],
-      "testFiles": ["tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.RetryPlace.cs"],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.RetryPlace.cs"
+      ],
       "riskTier": "high",
       "boundaryTouching": true,
       "testLayer": "integration",
       "acceptance": [
         "With PerTenant 1, a due retry whose tenant is full does not launch, and its attempt number, dependency tokens and permits do not change.",
         "When the tenant's other step completes, the waiting retry launches before any new visit of the tenant is granted.",
-        "A due retry with a free place launches as before."
+        "A due retry with a free place launches as before.",
+        "When the supervisor sees a due retry it clears intent.supervisor_retry_at, so counter-based pools count it again."
       ],
       "instructions": "In the begin path, check tenant and key activity with the T-01 predicate before reserving a launch for a due retry, and return Waiting when over the limit. Drive the scenario end to end through the durable coordinator and supervisor on PostgreSQL.",
       "parallelizable": false
@@ -134,7 +153,9 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
     {
       "id": "T-03",
       "title": "End a step at once on a final failure",
-      "implements": ["DR-3"],
+      "implements": [
+        "DR-3"
+      ],
       "blockedBy": [],
       "files": [
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorContracts.cs",
@@ -143,7 +164,9 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
         "src/Bifrost.Durable/PublicAPI.Unshipped.txt"
       ],
-      "testFiles": ["tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.FinalFailure.cs"],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.FinalFailure.cs"
+      ],
       "riskTier": "high",
       "boundaryTouching": true,
       "testLayer": "integration",
@@ -159,14 +182,24 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
     {
       "id": "T-04",
       "title": "Document the retry place and final failures",
-      "implements": ["DR-4"],
-      "blockedBy": ["T-02", "T-03"],
-      "files": ["CHANGELOG.md", "docs/src/content/docs/"],
+      "implements": [
+        "DR-4"
+      ],
+      "blockedBy": [
+        "T-02",
+        "T-03"
+      ],
+      "files": [
+        "CHANGELOG.md",
+        "docs/src/content/docs/"
+      ],
       "testFiles": [],
       "riskTier": "low",
       "boundaryTouching": false,
       "testLayer": "acceptance",
-      "acceptance": ["The changelog and the Durable docs describe both behavior changes, the exception type and the final observation, with an example."],
+      "acceptance": [
+        "The changelog and the Durable docs describe both behavior changes, the exception type and the final observation, with an example."
+      ],
       "instructions": "Add the changelog entries under [Unreleased] and update the page that describes tenant limits and retries.",
       "parallelizable": false
     }
@@ -253,6 +286,29 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
       "status": "delegated",
       "tier": "delegated",
       "appliesTo": [
+        "T-02"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-6",
+      "question": "Relaxed-priority pools count tenant work in trigger-kept counters, and the batch grant functions live in allocator migrations. Cover them too?",
+      "default": "A: cover them with a new allocator migration.",
+      "status": "answered",
+      "answer": "A: Add an allocator migration that re-declares the batch grant and handoff functions with the predicate and moves the counter when a retry is parked. The supervisor clears the retry mark when it sees a due retry, so in those pools a due retry counts again on its next supervisor look.",
+      "tier": "fork",
+      "contrast": {
+        "input": {
+          "pool": "relaxed priority, PerTenant 2",
+          "retries": "2 parked, then 1 comes due"
+        },
+        "optionA": "Migration covers batch and counter paths; due retry counts again at the next supervisor look.",
+        "optionB": "Only query-based paths change; relaxed pools keep holding the place.",
+        "frame": "Exact, FIFO and rank pools behave the same in both."
+      },
+      "appliesTo": [
+        "DR-1",
+        "T-01",
         "T-02"
       ],
       "round": 1
