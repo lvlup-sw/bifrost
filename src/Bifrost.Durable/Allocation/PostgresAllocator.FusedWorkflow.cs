@@ -206,7 +206,7 @@ public sealed partial class PostgresAllocator
         ORDER BY c.ord
         """;
 
-    internal static async Task<Dictionary<int, DateTimeOffset>> TryRecordAndLeaseDirectBatchAsync(
+    internal static Task<Dictionary<int, DateTimeOffset>> TryRecordAndLeaseDirectBatchAsync(
         NpgsqlTransaction transaction,
         string pool,
         WorkflowPendingLimits pending,
@@ -216,6 +216,28 @@ public sealed partial class PostgresAllocator
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(transaction);
+        return TryRecordAndLeaseDirectBatchAsync(
+            transaction.Connection!,
+            transaction,
+            pool,
+            pending,
+            limits,
+            leaseDuration,
+            candidates,
+            cancellationToken);
+    }
+
+    internal static async Task<Dictionary<int, DateTimeOffset>> TryRecordAndLeaseDirectBatchAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction,
+        string pool,
+        WorkflowPendingLimits pending,
+        AllocationLimits limits,
+        TimeSpan leaseDuration,
+        IReadOnlyList<DirectLeaseCandidate> candidates,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
         ArgumentNullException.ThrowIfNull(candidates);
         var leased = new Dictionary<int, DateTimeOffset>(candidates.Count);
@@ -254,7 +276,9 @@ public sealed partial class PostgresAllocator
             leaseIds[i] = candidate.LeaseId;
         }
 
-        await using var cmd = Command(transaction, TryRecordAndLeaseDirectBatchSql);
+        await using var cmd = transaction is not null
+            ? Command(transaction, TryRecordAndLeaseDirectBatchSql)
+            : new NpgsqlCommand(TryRecordAndLeaseDirectBatchSql, connection);
         AddTextParam(cmd, pool);
         cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
         cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
@@ -283,6 +307,166 @@ public sealed partial class PostgresAllocator
         }
 
         return leased;
+    }
+
+    private const string TryRecordOverflowPendingBatchSql = """
+        WITH pool_state AS MATERIALIZED (
+            SELECT p.pool,
+                   (SELECT count(*)::int FROM (
+                       SELECT 1 FROM bifrost_allocation.workflow_pending AS wp
+                       WHERE wp.pool = p.pool
+                       LIMIT $9) AS pp) AS pending_pool
+            FROM bifrost_allocation.pool AS p
+            WHERE p.pool = $1
+              AND p.workflow_capacity = $9
+              AND p.workflow_tenant_capacity = $10
+              AND COALESCE(p.virtual_policy, '') = $13
+              AND p.relaxed_version = 0
+              AND coalesce(p.fairness_pending, 0) = 0
+              AND coalesce(p.fairness_concurrency, 0) = 0
+            FOR KEY SHARE OF p
+        ),
+        timing AS MATERIALIZED (
+            SELECT clock_timestamp() AS now
+        ),
+        candidates AS (
+            SELECT u.ord, u.tenant, u.invocation_id, u.scope, u.generation, u.op_key, u.fingerprint, u.payload,
+                   u.deadline,
+                   row_number() OVER (ORDER BY u.ord) AS pool_rank,
+                   row_number() OVER (PARTITION BY u.tenant ORDER BY u.ord) AS tenant_rank
+            FROM unnest($2::int[], $3::text[], $4::uuid[], $5::text[], $6::bigint[], $7::text[], $8::bytea[], $11::text[],
+                        $12::timestamptz[])
+                AS u(ord, tenant, invocation_id, scope, generation, op_key, fingerprint, payload, deadline)
+        ),
+        tenant_pending AS MATERIALIZED (
+            SELECT dt.tenant,
+                   CASE WHEN $10 >= $9 THEN 0 ELSE (
+                       SELECT count(*)::int FROM (
+                           SELECT 1 FROM bifrost_allocation.workflow_pending AS tp
+                           WHERE tp.pool = $1 AND tp.tenant = dt.tenant
+                           LIMIT $10) AS trows
+                   ) END AS pending_cnt
+            FROM (SELECT DISTINCT tenant FROM candidates) AS dt
+        ),
+        gen_check AS MATERIALIZED (
+            SELECT g.tenant, g.scope, g.generation
+            FROM bifrost_allocation.generation AS g
+            JOIN (SELECT DISTINCT tenant, scope FROM candidates) AS dg
+              ON g.tenant = dg.tenant AND g.scope = dg.scope
+            ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
+            FOR SHARE OF g
+        ),
+        ins_intent AS (
+            INSERT INTO bifrost_allocation.intent (
+                tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline)
+            SELECT c.tenant, c.invocation_id, c.scope, c.generation, $1, c.op_key, c.fingerprint, c.payload, c.deadline
+            FROM candidates AS c
+            CROSS JOIN pool_state AS ps
+            CROSS JOIN timing AS t
+            JOIN tenant_pending AS tpb ON tpb.tenant = c.tenant
+            JOIN gen_check AS gc ON gc.tenant = c.tenant AND gc.scope = c.scope AND gc.generation = c.generation
+            WHERE t.now < c.deadline
+              AND ps.pending_pool + c.pool_rank <= $9
+              AND tpb.pending_cnt + c.tenant_rank <= $10
+            ON CONFLICT DO NOTHING
+            RETURNING tenant, invocation_id
+        ),
+        ins_pending AS (
+            INSERT INTO bifrost_allocation.workflow_pending (
+                tenant, invocation_id, pool, priority, virtual_time,
+                dispatch_key, dispatch_stripe, dispatch_rank, dispatch_scope, dispatch_generation, dispatch_deadline)
+            SELECT c.tenant, c.invocation_id, $1, 0,
+                   CASE WHEN $14 = -10001 THEN (EXTRACT(EPOCH FROM t.now) * 1000000)::bigint END,
+                   '', $14,
+                   CASE WHEN $14 = -10001 THEN (EXTRACT(EPOCH FROM t.now) * 1000000)::bigint ELSE 0::bigint END,
+                   c.scope, c.generation, c.deadline
+            FROM candidates AS c
+            CROSS JOIN timing AS t
+            JOIN ins_intent AS ii ON ii.tenant = c.tenant AND ii.invocation_id = c.invocation_id
+            ORDER BY c.ord
+            RETURNING 1
+        )
+        SELECT count(*)::int FROM ins_pending
+        """;
+
+    internal static async Task<bool> TryRecordOverflowPendingBatchAsync(
+        NpgsqlTransaction transaction,
+        string pool,
+        WorkflowPendingLimits pending,
+        AllocationLimits limits,
+        IReadOnlyList<AllocationRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        ArgumentNullException.ThrowIfNull(requests);
+        int count = requests.Count;
+        if (count == 0)
+        {
+            return true;
+        }
+
+        int initialStripe = limits.FirstInFirstOut
+            ? -10002
+            : limits.VirtualPriority?.PoolWide == true
+                ? -10001
+                : 0;
+
+        int[] ords = new int[count];
+        string[] tenants = new string[count];
+        Guid[] invocations = new Guid[count];
+        string[] scopes = new string[count];
+        long[] generations = new long[count];
+        string[] opKeys = new string[count];
+        byte[][] fingerprints = new byte[count][];
+        string[] payloads = new string[count];
+        DateTimeOffset[] deadlines = new DateTimeOffset[count];
+
+        for (int i = 0; i < count; i++)
+        {
+            var req = requests[i];
+            if (req.FirstGrantAfter is not null || !string.IsNullOrEmpty(req.FairnessKey))
+            {
+                return false;
+            }
+
+            ords[i] = i;
+            tenants[i] = req.Tenant;
+            invocations[i] = req.InvocationId;
+            scopes[i] = req.Scope;
+            generations[i] = req.Generation;
+            opKeys[i] = req.OperationKey;
+            fingerprints[i] = Fingerprint(req);
+            payloads[i] = req.Payload;
+            deadlines[i] = req.Deadline;
+        }
+
+        await transaction.SaveAsync("sp_overflow_batch", cancellationToken);
+        await using var cmd = Command(transaction, TryRecordOverflowPendingBatchSql);
+        AddTextParam(cmd, pool);
+        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
+        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = opKeys });
+        cmd.Parameters.Add(new NpgsqlParameter<byte[][]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, TypedValue = fingerprints });
+        AddIntParam(cmd, pending.Pool);
+        AddIntParam(cmd, pending.PerTenant);
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = payloads });
+        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = deadlines });
+        AddTextParam(cmd, limits.OrderingIdentity);
+        AddIntParam(cmd, initialStripe);
+
+        int inserted = (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        if (inserted == count)
+        {
+            await transaction.ReleaseAsync("sp_overflow_batch", cancellationToken);
+            return true;
+        }
+
+        await transaction.RollbackAsync("sp_overflow_batch", cancellationToken);
+        return false;
     }
 
     private const string HandOffFreedSlotsBatchSql = """

@@ -19,6 +19,7 @@
     <ProjectReference Include="..\..\src\Bifrost.WorkerRunner.Hosting\Bifrost.WorkerRunner.Hosting.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.AspNetCore\Bifrost.AspNetCore.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Client\Bifrost.Client.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost.Platform.Contracts\Bifrost.Platform.Contracts.csproj" />
     <ProjectReference Include="../../samples/Bifrost.Wolverine/Bifrost.Wolverine.csproj" />
   </ItemGroup>
 </Project>

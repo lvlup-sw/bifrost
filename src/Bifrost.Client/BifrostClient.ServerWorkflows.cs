@@ -317,11 +317,6 @@ public sealed record ClientWorkflowSnapshot
 
 public sealed partial class BifrostClient
 {
-    private static readonly JsonSerializerOptions ServerWireOptions = new(ContractsJson.Options)
-    {
-        WriteIndented = false,
-    };
-
     /// <summary>Atomically starts or signals a workflow run on <c>Bifrost.Server</c> (<c>POST /bifrost/v1/workflows:signal-with-start</c>).</summary>
     /// <param name="request">The atomic signal-with-start request.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -439,7 +434,7 @@ public sealed partial class BifrostClient
         TBody body,
         CancellationToken cancellationToken)
     {
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(body, ServerWireOptions);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(body, ServerWireDefaults.Options);
         using var req = new HttpRequestMessage(HttpMethod.Post, relativePath)
         {
             Version = this.httpClient.DefaultRequestVersion,
@@ -450,7 +445,15 @@ public sealed partial class BifrostClient
         using var resp = await this.httpClient.SendAsync(req, cancellationToken);
         resp.EnsureSuccessStatusCode();
         await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
-        return await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireOptions, cancellationToken)
+        return await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireDefaults.Options, cancellationToken)
             ?? throw new HttpRequestException("Server returned an empty workflow snapshot response.");
+    }
+
+    private static class ServerWireDefaults
+    {
+        public static readonly JsonSerializerOptions Options = new(ContractsJson.Options)
+        {
+            WriteIndented = false,
+        };
     }
 }

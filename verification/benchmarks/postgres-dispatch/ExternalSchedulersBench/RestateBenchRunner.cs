@@ -779,8 +779,31 @@ internal static class RestateBenchRunner
 
             int cpuCount = CountCpus(storeCpuset);
             string cid = (await ExecCaptureAsync(containerEngine, [.. BuildArgs(string.Create(CultureInfo.InvariantCulture, $"--cpus={cpuCount}"))], TimeSpan.FromMinutes(2))).Trim();
-            string pid = (await ExecCaptureAsync(containerEngine, ["inspect", "--format", "{{.State.Pid}}", cid], TimeSpan.FromSeconds(10))).Trim();
-            await ExecCaptureAsync("taskset", ["-apc", storeCpuset, pid], TimeSpan.FromSeconds(10));
+            try
+            {
+                string pid = (await ExecCaptureAsync(containerEngine, ["inspect", "--format", "{{.State.Pid}}", cid], TimeSpan.FromSeconds(10))).Trim();
+                await ExecCaptureAsync("taskset", ["-pc", storeCpuset, pid], TimeSpan.FromSeconds(10));
+                try
+                {
+                    await ExecCaptureAsync("taskset", ["-apc", storeCpuset, pid], TimeSpan.FromSeconds(10));
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
+            catch
+            {
+                try
+                {
+                    await ExecCaptureAsync(containerEngine, ["rm", "-f", "-v", cid], TimeSpan.FromSeconds(15));
+                }
+                catch (InvalidOperationException)
+                {
+                }
+
+                throw;
+            }
+
             return cid;
         }
     }
