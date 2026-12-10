@@ -191,6 +191,11 @@ public static partial class JobHttpEndpoints
                 ReadPoolTenantCountsAsync(context, service, physicalPool));
         }
 
+        if (registered?.IsService(typeof(IWorkflowRunCensus)) == true)
+        {
+            group.MapGet(JobHttpProtocol.RunCensusPattern, (HttpContext context, string service) => ReadRunCensusAsync(context, service));
+        }
+
         return group;
     }
 

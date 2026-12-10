@@ -19,6 +19,7 @@ internal static class JobHttpProtocol
     internal const string ReceiptLookup = "/receipts/lookup";
     internal const string TenantCountsPattern = "/jobs/tenant-counts/{service}/{job}/{version:long:min(1)}/{physicalPool}";
     internal const string PoolTenantCountsPattern = "/jobs/tenant-counts/{service}/{physicalPool}";
+    internal const string RunCensusPattern = "/workflows/run-census/{service}";
     internal const string StatusLookup = "/jobs/status";
     internal const string ScopeSearch = "/jobs/search";
     internal const string PoolSearch = "/jobs/search/pool";
@@ -320,6 +321,19 @@ internal static class JobHttpProtocol
         JobWorkerLaunchStateV1.Retired => launch.Outcome is null && launch.RetryAt is null,
         _ => false,
     };
+
+    internal static bool IsValidRunCensusQuery(string service, string? tenant, string? activation) =>
+        IsIdentifier(service) && (tenant is null || IsIdentifier(tenant)) &&
+        (activation is null || (activation.Length == 64 && activation.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'))));
+
+    internal static bool Matches(string service, string? tenant, string? activation, WorkflowRunCensusV1 census) =>
+        census.SchemaVersion == 1 && census.Service == service && census.TenantId == tenant && census.ActivationId == activation &&
+        census.Entries is { Length: <= 1000 } entries && entries.All(entry => entry is not null &&
+            (activation is null || entry.ActivationId == activation) && entry.Unfinished >= entry.Sleeping + entry.AwaitingSignal + entry.AwaitingApproval);
+
+    private static bool IsIdentifier(string value) =>
+        value.Length is >= 1 and <= 128 && char.IsAsciiLetterOrDigit(value[0]) &&
+        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or ':' or '-');
 
     internal static bool IsValid(JobScopeSearchV1 query) =>
         !string.IsNullOrWhiteSpace(query.Scope) && !query.Scope.Contains('\0') &&

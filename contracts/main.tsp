@@ -305,6 +305,42 @@ model PoolTenantCountsV1 {
   unclassified: NonnegativeInteger;
 }
 
+@doc("Whether the reading host can resume runs of an activation.")
+enum WorkflowActivationStandingV1 {
+  current,
+  retained,
+  notServed,
+}
+
+@doc("Unfinished runs of one workflow version on one activation.")
+model WorkflowRunCensusEntryV1 {
+  @doc("The pinned activation. Absent for runs started before activations existed.")
+  activationId?: Sha256;
+  graphDigest: Sha256;
+  workflow: Identifier;
+  workflowVersion: SequenceNumber;
+  standing: WorkflowActivationStandingV1;
+  unfinished: NonnegativeInteger;
+  @doc("Runs that wait in a Delay node.")
+  sleeping: NonnegativeInteger;
+  @doc("Runs that wait for a signal.")
+  awaitingSignal: NonnegativeInteger;
+  @doc("Runs that wait for an approval.")
+  awaitingApproval: NonnegativeInteger;
+}
+
+@doc("The unfinished runs of a service, grouped by activation and workflow version, for a drain before a graph change.")
+model WorkflowRunCensusV1 {
+  schemaVersion: 1;
+  service: Identifier;
+  @doc("The tenant read. Absent when the census covers every tenant.")
+  tenantId?: Identifier;
+  @doc("The activation read. Absent when the census covers every activation.")
+  activationId?: Sha256;
+  @maxItems(1000)
+  entries: WorkflowRunCensusEntryV1[];
+}
+
 @doc("One committed operator decision for an authorized retained job admission.")
 model JobActionAuditV1 {
   schemaVersion: 1;
