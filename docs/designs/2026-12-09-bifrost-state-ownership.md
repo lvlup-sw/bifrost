@@ -267,7 +267,7 @@ These parts of the design are direction, not 4.2.0 scope. Each reopens under #39
 | State envelope (`S3`)                                | **Resolved for v1:** inline `StateEnvelope` with `(SchemaId, SchemaVersion)`, digest and a size cap; tiering and encryption deferred. | S3          | S3, B1        |
 | Wire transport (`S3`)                                | **Resolved for v1:** HTTP/2 with NDJSON response streaming for `steps:execute`, unary `effects:*` and `bindings:evaluate`; no `protoc` toolchain. Reverse streams deferred. | S3          | S3, B1        |
 | Server database topology (`B1`, `B5`, `B7`)          | **Proposed:** co-locate in isolated `bifrost_*` schemas inside the application's PostgreSQL when present, keeping atomic `admit_remote_v1`; a dedicated managed PostgreSQL for teams without one. | Reed        | B1, B7        |
-| License self-hosting grant and trademark (`S5`)      | Pending owner decision and legal clearance.                  | Reed        | G2            |
+| License self-hosting grant and trademark (`S5`)      | **Resolved (Reed, 2026-12-09):** `LICENSE` Additional Use Grant permits self-hosting `LevelUp.Bifrost.Server` for an organization's own internal or customer-facing applications while retaining the third-party hosted/managed-service prohibition; `LevelUp.Bifrost.Server.Sdk` ships under Apache-2.0; nominative disambiguation recorded in `TRADEMARKS.md` (#481). | Reed        | G2            |
 | #459 provenance                                      | Closed by re-running on the `v4.1.0` tag (`E1`).             | E1          | Public claims |
 
 ### Sources for the recommendation set
