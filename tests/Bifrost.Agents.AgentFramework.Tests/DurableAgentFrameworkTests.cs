@@ -22,6 +22,9 @@ using Bifrost.Services.Routes;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Time.Testing;
 
+// These catalogs do not exercise review; BF113 asks production catalogs for an onReviewRequired reducer.
+#pragma warning disable BF113
+
 namespace Bifrost.Agents.AgentFramework.Tests;
 
 public sealed record SupportConversationState(

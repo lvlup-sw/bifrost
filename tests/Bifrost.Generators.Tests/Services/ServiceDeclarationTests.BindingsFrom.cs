@@ -76,7 +76,7 @@ public sealed partial class ServiceDeclarationTests
         var library = EmitLibrary(SharedRulesLibrary, out _);
         var run = GenerateWithReference(library, SharedRulesCatalog.Replace("ATTRIBUTE", string.Empty, StringComparison.Ordinal), out _);
 
-        var diagnostic = run.Diagnostics.Single();
+        var diagnostic = run.Diagnostics.ExceptReviewReducers().Single();
         await Assert.That(diagnostic.Id).IsEqualTo("BF002");
         await Assert.That(diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("explicitly allowed binding assembly");
     }
@@ -89,7 +89,7 @@ public sealed partial class ServiceDeclarationTests
         var library = EmitLibrary(SharedRulesLibrary, out var image);
         var run = GenerateWithReference(library,
             SharedRulesCatalog.Replace("ATTRIBUTE", "[BindingsFrom(typeof(SharedRules))]", StringComparison.Ordinal), out var output);
-        await Assert.That(run.Diagnostics).IsEmpty();
+        await Assert.That(run.Diagnostics.ExceptReviewReducers()).IsEmpty();
 
         using var stream = new MemoryStream();
         var emitted = output.Emit(stream);

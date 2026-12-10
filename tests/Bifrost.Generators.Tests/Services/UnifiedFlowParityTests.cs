@@ -66,8 +66,8 @@ public sealed class UnifiedFlowParityTests
         var routes = RunForRole(role, routesSource);
         var imported = RunForRole(role, string.Empty, new TestFile("assurance.service.json", goldenJson));
 
-        await Assert.That(unified.Diagnostics).IsEmpty();
-        await Assert.That(routes.Diagnostics).IsEmpty();
+        await Assert.That(unified.Diagnostics.ExceptReviewReducers()).IsEmpty();
+        await Assert.That(routes.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(imported.Diagnostics).IsEmpty();
 
         var goldenCompiled = ServiceCompiler.CompileJson(goldenJson).Service!;
@@ -92,8 +92,8 @@ public sealed class UnifiedFlowParityTests
         var unifiedResult = GenerateWithOutput("Coordinator", unifiedSource, out var unifiedCompilation);
         var routesResult = GenerateWithOutput("Coordinator", routesSource, out var routesCompilation);
 
-        await Assert.That(unifiedResult.Diagnostics).IsEmpty();
-        await Assert.That(routesResult.Diagnostics).IsEmpty();
+        await Assert.That(unifiedResult.Diagnostics.ExceptReviewReducers()).IsEmpty();
+        await Assert.That(routesResult.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(PortableJson(unifiedResult)).IsEqualTo(PortableJson(routesResult));
         await Assert.That(RoleArtifact(unifiedResult)).IsEqualTo(RoleArtifact(routesResult));
 
@@ -138,8 +138,8 @@ public sealed class UnifiedFlowParityTests
         var goldenJson = graph.ToJsonString();
         var imported = RunForRole(role, string.Empty, new TestFile("order-export.service.json", goldenJson));
 
-        await Assert.That(unified.Diagnostics).IsEmpty();
-        await Assert.That(routes.Diagnostics).IsEmpty();
+        await Assert.That(unified.Diagnostics.ExceptReviewReducers()).IsEmpty();
+        await Assert.That(routes.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(imported.Diagnostics).IsEmpty();
 
         var goldenCompiled = ServiceCompiler.CompileJson(goldenJson).Service!;
@@ -255,7 +255,7 @@ public sealed class UnifiedFlowParityTests
             """;
 
         var result = RunForRole("Coordinator", source);
-        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
         var compiled = ServiceCompiler.CompileJson(PortableJson(result)).Service!;
         var flow = compiled.Transitions.Single(t => t.Key.Name == "process");
         await Assert.That(flow.Entry).IsEqualTo("fork");

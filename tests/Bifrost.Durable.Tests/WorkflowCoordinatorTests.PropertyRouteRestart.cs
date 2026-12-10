@@ -6,6 +6,9 @@ using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using R = Bifrost.Services.Routes;
 
+// These catalogs do not exercise review; BF113 asks production catalogs for an onReviewRequired reducer.
+#pragma warning disable BF113
+
 namespace Bifrost.Durable.Tests;
 
 [Service("durable-proof")]

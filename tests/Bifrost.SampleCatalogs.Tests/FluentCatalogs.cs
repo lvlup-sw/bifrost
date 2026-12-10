@@ -42,7 +42,8 @@ internal static class FluentCatalogs
         {
             var work = service.Job(job, 1, state, state).In(pool).Handler($"coder.{job}");
             route.Dispatch(job, work, dispatch => dispatch.Request("coder.request", Request)
-                .Deadline("coder.deadline", Deadline).OnSuccess("coder.apply-result", Apply, successor));
+                .Deadline("coder.deadline", Deadline).OnSuccess("coder.apply-result", Apply, successor)
+                .OnReviewRequired("coder.await-review", AwaitReview));
         }
 
         route.Loop("refinement", 3, "coder.needs-refinement", NeedsRefinement, "generate", "human-review")
@@ -58,6 +59,8 @@ internal static class FluentCatalogs
     private static DateTimeOffset Deadline(CoderRun run) => run.Deadline;
 
     private static CoderRun Apply(CoderRun run, CoderState state) => run with { State = state };
+
+    private static CoderRun AwaitReview(CoderRun run, DispatchReviewRequired review) => run with { PendingReview = review.Code };
 
     private static bool NeedsRefinement(CoderRun run) => run.State.LatestTestResults?.Passed != true;
 
