@@ -36,7 +36,8 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 /// </para>
 /// <para>
 /// A handler that throws is logged once with its exception, and the launch's execution span records the exception with an
-/// error status, before the launch reads as failed.
+/// error status, before the launch reads as failed. A handler that throws <see cref="Execution.NonRetryableJobException"/>
+/// reads as a final failure, so the supervisor schedules no retry for it.
 /// </para>
 /// </remarks>
 public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IDisposable
@@ -275,11 +276,13 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     private static IsolatedWorkerObservation Stopped() => new(IsolatedWorkerState.Stopped, ActualSpend: 0);
 
     private void ReportFault(IsolatedWorkerRequest request, Exception error) =>
-        LogHandlerFailed(this.logger, request.Executable.Job.Name, request.LaunchId, request.EffectId, error.GetType().Name, error);
+        LogHandlerFailed(this.logger, request.Executable.Job.Name, request.LaunchId, request.EffectId, error.GetType().Name,
+            error is Bifrost.Execution.NonRetryableJobException, error);
 
     [LoggerMessage(EventId = 1210, Level = LogLevel.Error,
-        Message = "In-process handler for job {Job} failed in launch {LaunchId} (effect {EffectId}) with {ErrorType}.")]
-    private static partial void LogHandlerFailed(ILogger logger, string job, Guid launchId, Guid effectId, string errorType, Exception error);
+        Message = "In-process handler for job {Job} failed in launch {LaunchId} (effect {EffectId}) with {ErrorType} (final: {Final}).")]
+    private static partial void LogHandlerFailed(
+        ILogger logger, string job, Guid launchId, Guid effectId, string errorType, bool final, Exception error);
 
     private static IsolatedWorkerObservation Observe(Launch launch)
     {
@@ -288,8 +291,14 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
             return Observe(completed);
         }
 
-        return launch.Execution is { IsCompleted: true }
-            ? new(IsolatedWorkerState.Failed, ActualSpend: 0) : new(IsolatedWorkerState.Running);
+        if (launch.Execution is not { IsCompleted: true } execution)
+        {
+            return new(IsolatedWorkerState.Running);
+        }
+
+        return execution.Exception?.InnerException is Bifrost.Execution.NonRetryableJobException final
+            ? IsolatedWorkerObservation.FinalFailure(final.Message, actualSpend: 0)
+            : new(IsolatedWorkerState.Failed, ActualSpend: 0);
     }
 
     private static IsolatedWorkerObservation Observe(CompletedOutput completed) =>

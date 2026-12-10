@@ -601,6 +601,37 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             return true;
         }, cancellationToken);
 
+    internal const int MaxFinalFailureReason = 256;
+
+    internal const string DefaultFinalFailureReason = "The worker reported a failure that another attempt cannot fix.";
+
+    /// <summary>Remembers that a launcher reported the launch's failure as final, so the closure schedules no retry.</summary>
+    internal Task<WorkflowSupervisorLaunch?> MarkFinalFailureAsync(
+        SupervisedClaim claim, Guid launchId, string? reason, CancellationToken cancellationToken) =>
+        transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Admit, claim.Address.InvocationId, null,
+            Scope(claim.Address), async (context, cancellationToken) =>
+        {
+            var now = await RenewAsync(context, claim, null, cancellationToken);
+            var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
+            if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed)
+            {
+                return null;
+            }
+
+            if (launch.FinalFailureReason is not null)
+            {
+                return launch;
+            }
+
+            var marked = launch with { FinalFailureReason = BoundFinalReason(reason) };
+            context.Documents.Store(marked);
+            return marked;
+        }, cancellationToken);
+
+    internal static string BoundFinalReason(string? reason) =>
+        string.IsNullOrWhiteSpace(reason) ? DefaultFinalFailureReason
+            : reason.Length <= MaxFinalFailureReason ? reason : reason[..MaxFinalFailureReason];
+
     internal sealed record CompletedYield(long Spend, WorkerResultArtifact Artifact, RecoveryArtifactRegistration? Registration);
 
     internal async Task<bool> WaitAsync(SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation,
@@ -718,7 +749,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 if (canRetry)
                 {
                     outcome = AllocationOutcomeKind.Failed;
-                    reason = "Isolated worker stopped before producing a successful result.";
+                    reason = launch.FinalFailureReason ?? "Isolated worker stopped before producing a successful result.";
+                    canRetry = launch.FinalFailureReason is null;
                 }
             }
 

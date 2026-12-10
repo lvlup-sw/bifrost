@@ -1,1 +1,5 @@
 #nullable enable
+Bifrost.Execution.NonRetryableJobException
+Bifrost.Execution.NonRetryableJobException.NonRetryableJobException() -> void
+Bifrost.Execution.NonRetryableJobException.NonRetryableJobException(string? message) -> void
+Bifrost.Execution.NonRetryableJobException.NonRetryableJobException(string? message, System.Exception? innerException) -> void

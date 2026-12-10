@@ -216,6 +216,25 @@ public sealed record IsolatedWorkerObservation(
     public static IsolatedWorkerObservation Deferred(DateTimeOffset retryAt, string? reason = null) =>
         new(IsolatedWorkerState.Deferred) { RecheckAt = retryAt, WaitReason = reason };
 
+    /// <summary>Reports a failure that another attempt cannot fix, so the supervisor schedules no retry.</summary>
+    /// <param name="reason">The outcome reason. The supervisor keeps at most 256 characters of it.</param>
+    /// <param name="actualSpend">The spend the worker used, when the provider knows it.</param>
+    /// <remarks>
+    /// The supervisor stops the launch as for any failure and asks the effect reconciler. When the reconciler reports the
+    /// effects safe to retry, the work ends Failed with <paramref name="reason"/>, whatever attempts remain. Otherwise it goes
+    /// to review. The supervisor remembers the first final failure of a launch, so a later lookup or stop may report the
+    /// launch as Failed or Stopped without the mark.
+    /// </remarks>
+    public static IsolatedWorkerObservation FinalFailure(string? reason = null, long? actualSpend = null) =>
+        new(IsolatedWorkerState.Failed, actualSpend) { IsFinalFailure = true, FailureReason = reason };
+
+    /// <summary>Whether this failed observation reports a failure that another attempt cannot fix.</summary>
+    /// <remarks>Build it with <see cref="FinalFailure"/>. The supervisor reads it only on the Failed state.</remarks>
+    public bool IsFinalFailure { get; init; }
+
+    /// <summary>The outcome reason of a final failure, at most 256 characters of which are kept.</summary>
+    public string? FailureReason { get; init; }
+
     /// <summary>
     /// The provider's opaque identity for this launch, such as an external job ID, at most 512 UTF-8 bytes.
     /// The supervisor stores the first one a start or lookup reports and passes it back to every later lookup and stop.
