@@ -102,7 +102,7 @@ internal static partial class OrderExportDefinition
             throw new InvalidOperationException("The export result does not identify the pinned source snapshot.");
         }
 
-        return state with { Result = result };
+        return state with { Result = result, PendingReview = null };
     }
 
     private static CompiledService Require(ServiceCompilation result) => result.Service ??

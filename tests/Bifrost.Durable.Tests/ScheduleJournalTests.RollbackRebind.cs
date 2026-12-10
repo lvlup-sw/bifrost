@@ -94,6 +94,28 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(after.Revision).IsEqualTo(before.Revision);
     }
 
+    /// <summary>A rollback host whose minimum interval is above the stored cadence leaves the newer calendar Superseded.</summary>
+    /// <returns>A task that completes after the refused rebind.</returns>
+    [Test]
+    public async Task AnOlderGraphOnAStricterHostLeavesAFasterHigherGenerationSuperseded()
+    {
+        await using var source = DataSource();
+        var loose = await JournalAsync(source, true, new WorkflowScheduleLimits());
+        var strict = await JournalAsync(source, true, new WorkflowScheduleLimits { MinimumInterval = TimeSpan.FromMinutes(1) });
+        var now = DateTimeOffset.UtcNow;
+        var service = $"rollback-{Guid.NewGuid():N}";
+        var tenant = $"tenant-{Guid.NewGuid():N}";
+        var newer = CompileRollbackService(service, generation: 2, jobVersion: 1, TimeSpan.FromSeconds(30));
+        var older = CompileRollbackService(service, generation: 1, jobVersion: 1, TimeSpan.FromMinutes(1));
+
+        await Assert.That((await InstallAsync(loose, newer.Dispatcher, newer.Digest, service, tenant, now)).Single().Outcome)
+            .IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        await Assert.That((await InstallAsync(strict, older.Dispatcher, older.Digest, service, tenant, now)).Single().Outcome)
+            .IsEqualTo(ScheduleRegistrationOutcome.Superseded);
+        var kept = (await loose.ReadScheduleAsync(new(service, tenant, "report")))!;
+        await Assert.That(kept.Schedule.GraphDigest).IsEqualTo(newer.Digest);
+    }
+
     private static CompiledService CompileRollbackService(string serviceKey, long generation, int jobVersion, TimeSpan every) =>
         CompileRollback(serviceKey, generation, jobVersion, every).Compiled;
 

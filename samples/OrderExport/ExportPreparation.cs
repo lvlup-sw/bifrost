@@ -79,7 +79,7 @@ internal static class ExportPreparation
     [Binding("orders.prepare.attach-preview")]
     internal static PrepareExportState AttachPreview(PrepareExportState state, ExportResult result) =>
         result.Artifact.MediaType == "application/json" && result.Source == state.Export.Source && result.Rows == state.RowCount
-            ? state with { Preview = result }
+            ? state with { Preview = result, PendingReview = null }
             : throw new InvalidOperationException("The preview must describe the pinned export.");
 
     [Binding("orders.prepare.release-preview")]
@@ -87,5 +87,5 @@ internal static class ExportPreparation
 
     [Binding("orders.prepare.attach-file")]
     internal static PrepareExportState AttachFile(PrepareExportState state, ExportResult result) =>
-        state with { Export = OrderExportDefinition.Record(state.Export, result) };
+        state with { Export = OrderExportDefinition.Record(state.Export, result), PendingReview = null };
 }

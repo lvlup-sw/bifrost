@@ -123,7 +123,7 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
     internal static DateTimeOffset Deadline(CoderRun run) => run.Deadline;
 
     [Binding("coder.apply-result")]
-    internal static CoderRun ApplyResult(CoderRun run, CoderState result) => run with { State = result };
+    internal static CoderRun ApplyResult(CoderRun run, CoderState result) => run with { State = result, PendingReview = null };
 
     [Binding("coder.await-review")]
     internal static CoderRun AwaitReview(CoderRun run, DispatchReviewRequired review) => run with { PendingReview = review.Code };
