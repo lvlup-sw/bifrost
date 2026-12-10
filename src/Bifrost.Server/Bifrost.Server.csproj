@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>LevelUp.Bifrost.Server</PackageId>
+    <Description>Stateless Bifrost Server host over PostgreSQL with HTTP/2 NDJSON step execution, batched remote binding evaluation, W3C distributed tracing, and tenant-scoped inspection.</Description>
+    <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <EnableSdkContainerSupport>true</EnableSdkContainerSupport>
+    <ContainerRepository>lvlup-sw/bifrost-server</ContainerRepository>
+    <ContainerImageTags>latest</ContainerImageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
+    <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
+    <ProjectReference Include="../Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" PrivateAssets="all" />
+    <ProjectReference Include="../Bifrost/Bifrost.csproj" />
+    <ProjectReference Include="../Bifrost.Schema/Bifrost.Schema.csproj" />
+    <ProjectReference Include="../Bifrost.Durable/Bifrost.Durable.csproj" />
+    <ProjectReference Include="../Bifrost.AspNetCore/Bifrost.AspNetCore.csproj" />
+    <ProjectReference Include="../Bifrost.Inspector/Bifrost.Inspector.csproj" />
+    <InternalsVisibleTo Include="Bifrost.Server.Tests" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);RS0026;RS0027</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <AdditionalFiles Include="PublicAPI/net10.0/PublicAPI.Shipped.txt" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <AdditionalFiles Include="PublicAPI/net10.0/PublicAPI.Unshipped.txt" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <AdditionalFiles Include="PublicAPI/net11.0/PublicAPI.Shipped.txt" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <AdditionalFiles Include="PublicAPI/net11.0/PublicAPI.Unshipped.txt" Condition="'$(TargetFramework)' == 'net11.0'" />
+  </ItemGroup>
+</Project>
