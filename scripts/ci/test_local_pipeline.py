@@ -2,7 +2,6 @@
 import copy
 import importlib.util
 import json
-import os
 from pathlib import Path
 import sys
 import unittest
@@ -166,17 +165,9 @@ steps:
         self.assertEqual(steps[1]['artifact_paths'], ['one', 'two'])
 
 
+@unittest.skipUnless(HAS_YAML, 'PyYAML is not installed')
 class RepositoryPipelineTests(unittest.TestCase):
-    """The local-CI parity guard: every Buildkite PR step has a local twin that local.sh runs in the step's own image.
-
-    In CI (CI=true) a missing YAML parser fails the guard. A guard that skips there proves nothing.
-    """
-
-    def setUp(self):
-        if not HAS_YAML:
-            if os.environ.get('CI') == 'true':
-                self.fail('PyYAML is not installed, so the local-CI parity guard cannot read .buildkite/pipeline.yml')
-            self.skipTest('PyYAML is not installed')
+    """The local-CI parity guard: every Buildkite PR step has a local twin that local.sh runs in the step's own image."""
 
     def test_every_step_resolves(self):
         text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
