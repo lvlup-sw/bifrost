@@ -98,7 +98,7 @@ Both C# authoring forms and portable JSON feed the same graph validator and role
 
 Set `BifrostServiceRole` to `Coordinator`, `Dispatcher`, or `Worker` for a role-specific build. Each role has its own manifest, requirements, and job catalog. The coordinator owns workflow bindings, the dispatcher owns pool selectors and schedule inputs, and the worker owns handler contracts. `<Catalog>.CompiledService` exposes the normalized graph and digest. Generated job and workflow handles preserve their typed wire contracts.
 
-The [authoring guide](../../guide/workflow-routes/) shows a complete route and a migration check. When migrating, compare canonical graph bytes, the digest, and each role artifact. Keep IDs, versions, normalization, policy values and ordered edges intact.
+The [authoring guide](../../guide/workflow-routes/) shows a complete route and a migration check. To change a graph that already has durable runs, follow [Change a deployed workflow](../../guide/change-a-workflow/): keep the old activation on each role and drain it with the run census. When migrating, compare canonical graph bytes, the digest, and each role artifact. Keep IDs, versions, normalization, policy values and ordered edges intact.
 
 
 ## Terminal delivery

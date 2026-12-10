@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LevelUp.Bifrost.Agents.Mcp` and `LevelUp.Bifrost.Ontology.MCP.Hosting` no longer override Microsoft.Extensions.AI.Abstractions to 10.8.3.
 - An MCP peer that reports no server information is refused as unavailable. ModelContextProtocol 2.4 makes `McpClient.ServerInfo` nullable.
 
+### Retained activations on workers (rc.7: H6, O1, N6; see the [upgrade notice](docs/handoffs/2026-12-10-retained-activation-workers-upgrade.md))
+
+- `DurableWorkerHandlerBuilder.Retain(role, activation, deployed)` lets one worker serve the jobs of retained activations. A handler binds once for every activation with the same job key and schemas. A retained job with no handler fails the build, and a request for an activation that the worker does not serve fails.
+- `IRemoteTenantCounts` counts a job that the current or a retained activation declares. The new `IRemotePoolTenantCounts` (`AddBifrostDurablePoolTenantCounts<TAccess>`, `GET /bifrost/v1/jobs/tenant-counts/{service}/{physicalPool}`, `BifrostClient.ReadPoolTenantCountsAsync`) reads the pool census without a job.
+- `AllVersions` on scope and pool work search finds each version of the named job. Access is asked once for each version found. Local hosts refuse it.
+- `IWorkflowRunCensus` (`AddBifrostWorkflowRunCensus<TAccess>`, `GET /bifrost/v1/workflows/run-census/{service}`, `BifrostClient.ReadRunCensusAsync`) counts unfinished runs per activation and workflow version, with sleeping and waiting counts and the activation's standing on the host.
+- Contracts 0.25.0: `PoolTenantCountsV1`, `WorkflowActivationStandingV1`, `WorkflowRunCensusEntryV1`, `WorkflowRunCensusV1`, and the optional `allVersions` on `JobScopeSearchV1` and `JobPoolSearchV1`.
+- New guide: [Change a deployed workflow](docs/src/content/docs/guide/change-a-workflow.md).
+
 ### rc.5 consumer gaps (see the [upgrade notice](docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md))
 
 - **Breaking: the isolated worker launcher takes the stored launch.** `IIsolatedWorkerLauncher.LookupAsync`, `StartAsync` and `StopAsync` receive an `IsolatedWorkerLaunch` (the stored `IsolatedWorkerRequest` and the provider's external reference), and a stop receives an `IsolatedWorkerStop` that says whether it carries live authority, a recovery epoch, or is a retirement. A launcher no longer needs its own map from launch ID to request. `ExternalReference` is null until a start or lookup returns one, for example after a start that timed out. If the provider cannot find a job by its launch ID, keep the launcher's map from launch ID to provider job ID.
