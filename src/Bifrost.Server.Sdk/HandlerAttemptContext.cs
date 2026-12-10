@@ -1,0 +1,439 @@
+// =============================================================================
+// <copyright file="HandlerAttemptContext.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
+
+namespace Bifrost.Server.Sdk;
+
+/// <summary>
+/// Execution context passed to remote Handler SDK job and workflow step handlers over <c>bifrost.handler.v1</c>,
+/// providing zero-read retry memo replay, lease-fenced sub-step memoization, pre-authorized external effect permits,
+/// heartbeats, lease yields, and <c>B1</c> speculative continuation piggybacking.
+/// </summary>
+public sealed class HandlerAttemptContext
+{
+    private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
+    {
+        WriteIndented = false,
+    };
+
+    private readonly HttpClient? serverClient;
+    private readonly Uri? serverBaseUri;
+    private readonly Func<StepStreamFrameV1, CancellationToken, ValueTask>? streamWriter;
+    private WorkflowInferenceEvidenceV1? inferenceEvidence;
+    private SpeculativeContinuationV1? speculativeContinuation;
+
+    /// <summary>Initializes a new instance of the <see cref="HandlerAttemptContext"/> class.</summary>
+    /// <param name="request">The inbound <c>steps:execute</c> wire request.</param>
+    /// <param name="memoizer">The attempt-scoped remote step memoizer.</param>
+    /// <param name="serverClient">Optional HTTP/2 client targeting <c>Bifrost.Server</c>.</param>
+    /// <param name="serverBaseUri">Optional base URI of <c>Bifrost.Server</c> for unary callbacks.</param>
+    /// <param name="streamWriter">Optional callback writing frames onto the active NDJSON response stream.</param>
+    public HandlerAttemptContext(
+        StepExecuteRequestV1 request,
+        IRemoteAttemptStepMemoizer memoizer,
+        HttpClient? serverClient = null,
+        Uri? serverBaseUri = null,
+        Func<StepStreamFrameV1, CancellationToken, ValueTask>? streamWriter = null)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(memoizer);
+
+        this.Tenant = request.Tenant;
+        this.InvocationId = request.InvocationId;
+        this.WorkId = request.WorkId;
+        this.EffectScope = request.EffectScope;
+        this.LeaseToken = request.LeaseToken;
+        this.Generation = request.Generation;
+        this.Attempt = request.Attempt;
+        this.JobName = request.JobName;
+        this.JobVersion = request.JobVersion;
+        this.OperationKey = request.OperationKey;
+        this.DeadlineUtc = DateTimeOffset.TryParse(request.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dl)
+            ? dl
+            : DateTimeOffset.UtcNow.AddMinutes(5);
+        this.ContinuationContext = request.ContinuationContext;
+        this.StepMemoizer = memoizer;
+        this.serverClient = serverClient;
+        this.serverBaseUri = serverBaseUri;
+        this.streamWriter = streamWriter;
+    }
+
+    /// <summary>Gets the authoritative tenant identifier.</summary>
+    public string Tenant { get; }
+
+    /// <summary>Gets the invocation identifier.</summary>
+    public string InvocationId { get; }
+
+    /// <summary>Gets the allocator work identifier.</summary>
+    public string WorkId { get; }
+
+    /// <summary>Gets the invariant visit effect scope preserved across retries.</summary>
+    public string EffectScope { get; }
+
+    /// <summary>Gets the scoped lease token fencing all memo and effect callbacks.</summary>
+    public string LeaseToken { get; }
+
+    /// <summary>Gets the fenced workflow or job generation.</summary>
+    public int Generation { get; }
+
+    /// <summary>Gets the 1-based attempt ordinal.</summary>
+    public int Attempt { get; }
+
+    /// <summary>Gets the catalog job name.</summary>
+    public string JobName { get; }
+
+    /// <summary>Gets the catalog job version.</summary>
+    public int JobVersion { get; }
+
+    /// <summary>Gets the idempotent operation key.</summary>
+    public string OperationKey { get; }
+
+    /// <summary>Gets the UTC lease execution deadline.</summary>
+    public DateTimeOffset DeadlineUtc { get; }
+
+    /// <summary>Gets the optional workflow cursor context for <c>B1</c> speculative continuation evaluation.</summary>
+    public StepContinuationContextV1? ContinuationContext { get; }
+
+    /// <summary>Gets the attempt-scoped remote step memoizer.</summary>
+    public IRemoteAttemptStepMemoizer StepMemoizer { get; }
+
+    /// <summary>Gets the inference evidence attached to this attempt, if reported.</summary>
+    public WorkflowInferenceEvidenceV1? InferenceEvidence => this.inferenceEvidence;
+
+    /// <summary>Gets the speculative <c>B1</c> continuation attached to this attempt, if computed.</summary>
+    public SpeculativeContinuationV1? SpeculativeContinuation => this.speculativeContinuation;
+
+    /// <summary>
+    /// Executes or replays a deterministic sub-step keyed by <c>(Tenant, EffectScope, stepKey)</c> using reflection JSON serialization.
+    /// </summary>
+    /// <typeparam name="T">The sub-step return type.</typeparam>
+    /// <param name="stepKey">The unique sub-step key within this handler.</param>
+    /// <param name="action">The sub-step action invoked only on cache miss.</param>
+    /// <param name="schemaId">Optional portable schema identifier.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The replayed or newly computed sub-step value.</returns>
+    public async ValueTask<T> RunAsync<T>(
+        string stepKey,
+        Func<CancellationToken, ValueTask<T>> action,
+        string? schemaId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stepKey);
+        ArgumentNullException.ThrowIfNull(action);
+
+        var key = new RemoteAttemptStepKey
+        {
+            Tenant = this.Tenant,
+            EffectScope = this.EffectScope,
+            StepKey = stepKey,
+        };
+
+        var existing = await this.StepMemoizer.TryReadAsync(key, schemaId, cancellationToken);
+        if (existing is { } cached)
+        {
+            return DeserializeValue<T>(cached);
+        }
+
+        T computed = await action(cancellationToken);
+        JsonElement serialized = JsonSerializer.SerializeToElement(computed, WireOptions);
+        JsonElement committed = await this.StepMemoizer.StoreIfAbsentAsync(key, serialized, schemaId, cancellationToken);
+        return DeserializeValue<T>(committed);
+    }
+
+    /// <summary>
+    /// Executes or replays a deterministic sub-step keyed by <c>(Tenant, EffectScope, stepKey)</c> using source-generated <paramref name="typeInfo"/>.
+    /// </summary>
+    /// <typeparam name="T">The sub-step return type.</typeparam>
+    /// <param name="stepKey">The unique sub-step key within this handler.</param>
+    /// <param name="typeInfo">The source-generated JSON type metadata.</param>
+    /// <param name="action">The sub-step action invoked only on cache miss.</param>
+    /// <param name="schemaId">Optional portable schema identifier.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The replayed or newly computed sub-step value.</returns>
+    public async ValueTask<T> RunAsync<T>(
+        string stepKey,
+        JsonTypeInfo<T> typeInfo,
+        Func<CancellationToken, ValueTask<T>> action,
+        string? schemaId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stepKey);
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        ArgumentNullException.ThrowIfNull(action);
+
+        var key = new RemoteAttemptStepKey
+        {
+            Tenant = this.Tenant,
+            EffectScope = this.EffectScope,
+            StepKey = stepKey,
+        };
+
+        var existing = await this.StepMemoizer.TryReadAsync(key, schemaId, cancellationToken);
+        if (existing is { } cached)
+        {
+            return cached.ValueKind == JsonValueKind.Null
+                ? default!
+                : cached.Deserialize(typeInfo)
+                    ?? throw new InvalidOperationException($"Memoized step '{stepKey}' deserialized to null.");
+        }
+
+        T computed = await action(cancellationToken);
+        JsonElement serialized = JsonSerializer.SerializeToElement(computed, typeInfo);
+        JsonElement committed = await this.StepMemoizer.StoreIfAbsentAsync(key, serialized, schemaId, cancellationToken);
+        return committed.ValueKind == JsonValueKind.Null
+            ? default!
+            : committed.Deserialize(typeInfo)
+                ?? throw new InvalidOperationException($"Memoized step '{stepKey}' deserialized to null.");
+    }
+
+    /// <summary>
+    /// Executes a non-idempotent external side effect bracketed by unary <c>effects:authorize</c> and <c>effects:observe</c>
+    /// callbacks fenced by <see cref="LeaseToken"/>. Any crash or disconnect between authorization and observation quarantines
+    /// the visit in <c>ReviewRequired</c> instead of re-executing blindly.
+    /// </summary>
+    /// <typeparam name="T">The external observation result type.</typeparam>
+    /// <param name="effectKey">The deterministic effect key within <see cref="EffectScope"/>.</param>
+    /// <param name="resource">The logical external system or destination resource.</param>
+    /// <param name="requestPayload">The outbound payload used to compute the canonical <c>sha256:</c> digest.</param>
+    /// <param name="externalAction">The external I/O callback invoked only when a permit is granted.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The recorded or newly observed external effect result.</returns>
+    public async ValueTask<T> ExecuteExternalEffectAsync<T>(
+        string effectKey,
+        string resource,
+        object? requestPayload,
+        Func<CancellationToken, ValueTask<T>> externalAction,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(effectKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(resource);
+        ArgumentNullException.ThrowIfNull(externalAction);
+
+        if (this.serverClient is null || this.serverBaseUri is null)
+        {
+            throw new InvalidOperationException(
+                "BifrostHandlerSdkOptions.ServerBaseUri must be configured to execute pre-authorized external effects.");
+        }
+
+        JsonElement payloadElement = WorkflowStateUpcasterChain.ToJsonElement(requestPayload);
+        string digest = WorkflowStateUpcasterChain.ComputePrefixedSha256(payloadElement);
+
+        EffectAuthorizeResponseV1 permit;
+        using (var authActivity = BifrostHandlerSdkTelemetry.Source.StartActivity("bifrost.sdk.effect.authorize"))
+        {
+            authActivity?.SetTag("bifrost.effect.key", effectKey);
+            authActivity?.SetTag("bifrost.effect.resource", resource);
+
+            Uri authUri = new(this.serverBaseUri, "/bifrost/v1/effects:authorize");
+            using var authHttp = new HttpRequestMessage(HttpMethod.Post, authUri)
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
+            BifrostHandlerSdkTelemetry.InjectTraceContext(authHttp, authActivity);
+            byte[] authBytes = JsonSerializer.SerializeToUtf8Bytes(
+                new EffectAuthorizeRequestV1
+                {
+                    ProtocolVersion = "1.0",
+                    Tenant = this.Tenant,
+                    InvocationId = this.InvocationId,
+                    WorkId = this.WorkId,
+                    EffectScope = this.EffectScope,
+                    LeaseToken = this.LeaseToken,
+                    EffectKey = effectKey,
+                    Resource = resource,
+                    PayloadDigest = digest,
+                },
+                WireOptions);
+            authHttp.Content = new ByteArrayContent(authBytes);
+            authHttp.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+
+            using var authResponse = await this.serverClient.SendAsync(authHttp, cancellationToken);
+            if (authResponse.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                throw new BifrostLeaseLostException(
+                    authResponse.StatusCode,
+                    $"External effect authorization for '{effectKey}' was rejected with HTTP {(int)authResponse.StatusCode}.");
+            }
+
+            authResponse.EnsureSuccessStatusCode();
+            await using var authStream = await authResponse.Content.ReadAsStreamAsync(cancellationToken);
+            permit = await JsonSerializer.DeserializeAsync<EffectAuthorizeResponseV1>(authStream, WireOptions, cancellationToken)
+                ?? throw new InvalidOperationException("Server returned an empty effects:authorize response.");
+        }
+
+        if (permit.Disposition == EffectPermitDispositionV1.AlreadyObserved)
+        {
+            JsonElement recorded = WorkflowStateUpcasterChain.ToJsonElement(permit.RecordedObservation);
+            return DeserializeValue<T>(recorded);
+        }
+
+        if (permit.Disposition == EffectPermitDispositionV1.QuarantinedReviewRequired)
+        {
+            throw new BifrostEffectQuarantinedException(
+                $"External effect '{effectKey}' (permit '{permit.PermitId}') is quarantined in ReviewRequired.");
+        }
+
+        T result;
+        try
+        {
+            result = await externalAction(cancellationToken);
+        }
+        catch (Exception error) when (error is not BifrostLeaseLostException)
+        {
+            await this.TrySendUncertainObservationAsync(permit.PermitId, effectKey, error.Message);
+            throw;
+        }
+
+        using var obsActivity = BifrostHandlerSdkTelemetry.Source.StartActivity("bifrost.sdk.effect.observe");
+        obsActivity?.SetTag("bifrost.effect.key", effectKey);
+        obsActivity?.SetTag("bifrost.effect.permit.id", permit.PermitId);
+
+        Uri obsUri = new(this.serverBaseUri, "/bifrost/v1/effects:observe");
+        using var obsHttp = new HttpRequestMessage(HttpMethod.Post, obsUri)
+        {
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+        BifrostHandlerSdkTelemetry.InjectTraceContext(obsHttp, obsActivity);
+        JsonElement resultElement = JsonSerializer.SerializeToElement(result, WireOptions);
+        byte[] obsBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new EffectObserveRequestV1
+            {
+                ProtocolVersion = "1.0",
+                Tenant = this.Tenant,
+                InvocationId = this.InvocationId,
+                WorkId = this.WorkId,
+                EffectScope = this.EffectScope,
+                LeaseToken = this.LeaseToken,
+                PermitId = permit.PermitId,
+                EffectKey = effectKey,
+                Outcome = EffectObservationDispositionV1.Applied,
+                Observation = resultElement,
+            },
+            WireOptions);
+        obsHttp.Content = new ByteArrayContent(obsBytes);
+        obsHttp.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+
+        using var obsResponse = await this.serverClient.SendAsync(obsHttp, cancellationToken);
+        if (obsResponse.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            throw new BifrostLeaseLostException(
+                obsResponse.StatusCode,
+                $"External effect observation for '{effectKey}' was rejected with HTTP {(int)obsResponse.StatusCode}.");
+        }
+
+        obsResponse.EnsureSuccessStatusCode();
+        return result;
+    }
+
+    /// <summary>Emits a <see cref="StepHeartbeatFrameV1"/> onto the active HTTP/2 NDJSON response stream.</summary>
+    /// <param name="progressDetail">Optional diagnostic progress detail.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the frame is flushed.</returns>
+    public ValueTask HeartbeatAsync(string? progressDetail = null, CancellationToken cancellationToken = default)
+    {
+        if (this.streamWriter is null)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        return this.streamWriter(
+            new StepHeartbeatFrameV1
+            {
+                ObservedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                ProgressDetail = progressDetail,
+            },
+            cancellationToken);
+    }
+
+    /// <summary>Releases the active step lease with a recheck timestamp without consuming retry budget.</summary>
+    /// <param name="recheckAtUtc">The UTC timestamp after which the step may be re-granted.</param>
+    /// <param name="reason">Optional diagnostic yield reason.</param>
+    public void YieldUntil(DateTimeOffset recheckAtUtc, string? reason = null) =>
+        throw new HandlerYieldException(recheckAtUtc, reason);
+
+    /// <summary>Attaches inference token, latency, and cost evidence to the terminal <see cref="StepCompletedFrameV1"/>.</summary>
+    /// <param name="evidence">The inference telemetry payload.</param>
+    public void ReportInferenceEvidence(WorkflowInferenceEvidenceV1 evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        this.inferenceEvidence = evidence;
+    }
+
+    /// <summary>Attaches a <c>B1</c> speculative workflow continuation to the terminal <see cref="StepCompletedFrameV1"/>.</summary>
+    /// <param name="continuation">The speculative continuation computed against <see cref="ContinuationContext"/>.</param>
+    public void SetSpeculativeContinuation(SpeculativeContinuationV1 continuation)
+    {
+        ArgumentNullException.ThrowIfNull(continuation);
+        this.speculativeContinuation = continuation;
+    }
+
+    private static T DeserializeValue<T>(JsonElement element)
+    {
+        if (typeof(T) == typeof(JsonElement))
+        {
+            return (T)(object)element.Clone();
+        }
+
+        if (element.ValueKind == JsonValueKind.Null)
+        {
+            return default!;
+        }
+
+        return element.Deserialize<T>(WireOptions)
+            ?? throw new InvalidOperationException($"Could not deserialize memoized JSON payload as '{typeof(T).Name}'.");
+    }
+
+    private async Task TrySendUncertainObservationAsync(string permitId, string effectKey, string reason)
+    {
+        if (this.serverClient is null || this.serverBaseUri is null)
+        {
+            return;
+        }
+
+        try
+        {
+            Uri obsUri = new(this.serverBaseUri, "/bifrost/v1/effects:observe");
+            using var obsHttp = new HttpRequestMessage(HttpMethod.Post, obsUri)
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
+            byte[] obsBytes = JsonSerializer.SerializeToUtf8Bytes(
+                new EffectObserveRequestV1
+                {
+                    ProtocolVersion = "1.0",
+                    Tenant = this.Tenant,
+                    InvocationId = this.InvocationId,
+                    WorkId = this.WorkId,
+                    EffectScope = this.EffectScope,
+                    LeaseToken = this.LeaseToken,
+                    PermitId = permitId,
+                    EffectKey = effectKey,
+                    Outcome = EffectObservationDispositionV1.Uncertain,
+                    Reason = reason,
+                },
+                WireOptions);
+            obsHttp.Content = new ByteArrayContent(obsBytes);
+            obsHttp.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            using var response = await this.serverClient.SendAsync(obsHttp, CancellationToken.None);
+        }
+        catch (HttpRequestException)
+        {
+        }
+        catch (TaskCanceledException)
+        {
+        }
+    }
+}
