@@ -53,9 +53,14 @@ public static class WorkflowScheduleInstallation
     /// <summary>
     /// Installs each compiled schedule idempotently and returns one outcome per schedule, in declaration order.
     /// A stored schedule keeps its anchor, windows and full-pool policy; a missing one is created at the installation
-    /// anchor; the same generation with a new graph digest is rebound; a lower stored generation is replaced; a higher
-    /// one is left alone and answers <see cref="ScheduleRegistrationOutcome.Superseded"/>.
+    /// anchor; the same generation with a new graph digest is rebound; a lower stored generation is replaced.
     /// </summary>
+    /// <remarks>
+    /// A higher stored generation comes from a newer release, for example before a rollback. When this graph can deliver
+    /// it (same target kind, target key and input contract, and a cadence this host computes), the stored calendar is
+    /// rebound to this graph and keeps its definition, generation and cadence. Otherwise it is left alone and answers
+    /// <see cref="ScheduleRegistrationOutcome.Superseded"/>. Roll-forward rebinds it back, because the generation is the same.
+    /// </remarks>
     /// <param name="store">The schedule store.</param>
     /// <param name="installation">The compiled schedules and their target.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
@@ -74,6 +79,16 @@ public static class WorkflowScheduleInstallation
         {
             var scope = new ScheduleScope(installation.Service, installation.Tenant, definition.Key);
             var stored = await store.ReadScheduleAsync(scope, cancellationToken);
+            long generation = definition.Generation;
+            long storedGeneration = stored?.Schedule.Definition.Generation ?? 0;
+            if (stored is not null && storedGeneration > generation && stored.Lifecycle != ScheduleLifecycle.Removed &&
+                CanDeliver(stored.Schedule.Definition, definition))
+            {
+                installed.Add(new(definition.Key,
+                    await store.CreateAsync(stored.Schedule with { GraphDigest = installation.GraphDigest }, cancellationToken)));
+                continue;
+            }
+
             var schedule = stored is null
                 ? (installation.Configure ?? (fresh => fresh))(new WorkflowSchedule(scope, definition, installation.GraphDigest, installation.Anchor))
                 : stored.Schedule with { Definition = definition, GraphDigest = installation.GraphDigest };
@@ -82,8 +97,6 @@ public static class WorkflowScheduleInstallation
                 throw new InvalidOperationException("Schedule configuration may change only deployment settings, not the scope, definition or digest.");
             }
 
-            long generation = definition.Generation;
-            long storedGeneration = stored?.Schedule.Definition.Generation ?? 0;
             var outcome = stored switch
             {
                 null => await store.CreateAsync(schedule, cancellationToken),
@@ -97,4 +110,14 @@ public static class WorkflowScheduleInstallation
 
         return installed;
     }
+
+    /// <summary>
+    /// Returns whether a graph that compiles <paramref name="compiled"/> can deliver the occurrences of <paramref name="stored"/>:
+    /// the same target kind, target key and input contract, and no application calendar that this graph does not declare.
+    /// </summary>
+    private static bool CanDeliver(ScheduleDefinition stored, ScheduleDefinition compiled) =>
+        stored.Key == compiled.Key && stored.Target == compiled.Target && stored.Job == compiled.Job &&
+        stored.Input is { } input && compiled.Input is { } expected && input.Id == expected.Id &&
+        input.OutputSchema == expected.OutputSchema && input.InputSchemas.SequenceEqual(expected.InputSchemas, StringComparer.Ordinal) &&
+        (stored.Cadence.Registration is null || stored.Cadence.Registration.Key == compiled.Cadence.Registration?.Key);
 }

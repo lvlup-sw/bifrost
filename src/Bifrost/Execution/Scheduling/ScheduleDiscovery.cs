@@ -12,6 +12,63 @@ public interface IWorkflowScheduleDiscovery
         string? afterKey, int limit, CancellationToken cancellationToken = default);
 }
 
+/// <summary>Reads the live calendars of one service in every tenant, for trusted host code.</summary>
+/// <remarks>
+/// This listing crosses tenants, so it is an in-process API only. No operator route serves it. Use it, for example, to find a
+/// calendar after its tenant changed.
+/// </remarks>
+public interface IWorkflowScheduleServiceDiscovery
+{
+    /// <summary>Reads one bounded page in ordinal (tenant, key) order, after an exclusive (tenant, key) cursor.</summary>
+    /// <param name="service">The schedule service.</param>
+    /// <param name="afterTenant">The tenant of the last listing read, or <see langword="null"/> for the first page.</param>
+    /// <param name="afterKey">The key of the last listing read. Set it exactly when <paramref name="afterTenant"/> is set.</param>
+    /// <param name="limit">The page size, 1 to 100.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The page. A page shorter than <paramref name="limit"/> is the last one.</returns>
+    ValueTask<IReadOnlyList<ScheduleListing>> DiscoverServiceAsync(string service, string? afterTenant, string? afterKey, int limit,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>One live calendar of a service-wide listing.</summary>
+/// <param name="Tenant">The tenant that owns the calendar.</param>
+/// <param name="Descriptor">The calendar's descriptor, as per-tenant discovery projects it.</param>
+public sealed record ScheduleListing(string Tenant, ScheduleDescriptorV1 Descriptor);
+
+/// <summary>Validates a service-wide listing page.</summary>
+internal static class ScheduleServiceListing
+{
+    /// <summary>Validates the service, the (tenant, key) cursor and the page size.</summary>
+    internal static void ValidatePage(string service, string? afterTenant, string? afterKey, int limit)
+    {
+        _ = new OperationKey(service);
+        if ((afterTenant is null) != (afterKey is null))
+        {
+            throw new ArgumentException("Set both the tenant and the key of the cursor, or neither.", nameof(afterKey));
+        }
+
+        if (afterTenant is not null)
+        {
+            ScheduleDeliveryRules.ValidateSchedulePage(service, afterTenant, afterKey, limit);
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 100);
+    }
+
+    /// <summary>Returns whether a calendar scope comes after the exclusive (tenant, key) cursor.</summary>
+    internal static bool IsAfter(ScheduleScope scope, string? afterTenant, string? afterKey)
+    {
+        if (afterTenant is null)
+        {
+            return true;
+        }
+
+        int tenant = string.CompareOrdinal(scope.Tenant, afterTenant);
+        return tenant > 0 || (tenant == 0 && string.CompareOrdinal(scope.Key, afterKey) > 0);
+    }
+}
+
 /// <summary>Projects a live registration and its acknowledged dispatch checkpoint.</summary>
 public static class WorkflowScheduleDescriptor
 {

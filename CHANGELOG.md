@@ -83,6 +83,15 @@ Each package now has a compiled getting-started scenario in `tests/Bifrost.Scena
 - **Occurrence history on the operator route.** The schedule operator route has an `occurrences` action that pages one schedule's occurrences newest first, with an optional status filter and an opaque cursor (`LevelUp.Bifrost.Contracts` 0.23.0). `IWorkflowScheduleHistory.ReadHistoryAsync` takes a `WorkflowOccurrenceHistoryOrder`, and a cursor is valid only for the order that produced it.
 - A `Delivered` occurrence records its delivery time even when the delivery has no job work id, so retention and archive also cover workflow deliveries.
 
+### Schedules (rc.7: S8 to S13, see the [upgrade notice](docs/handoffs/2026-12-10-schedule-storage-and-routing-consumer-upgrade.md))
+
+- **S10. The storage migration covers schedules.** `MigrateBifrostWorkflowStorageAsync` applies the schema of every store the host's registrations need, so a host with `AddBifrostPostgresSchedules` no longer calls `PostgresWorkflowScheduleJournal.InitializeAsync` itself. With `ProvisionQuartzSchema` and a schema-qualified `TablePrefix`, it also creates the Quartz schema; Quartz still creates its tables at start.
+- **S11. Schedule delivery can use the runtime's routes.** `new PostgresScheduleBindings(manifest, graphDigest, projections)` takes no routes. `AddBifrostPostgresScheduleDelivery` takes each job's route from the registered `DurableDispatchRoutes`, and fails at resolution if the host registers none. The constructors with routes are unchanged.
+- **S12. The Quartz connection string is optional with `DataSourceFactory`.** The factory's data source opens every connection. `ConfigureDataSource` and the plain form still need `ConnectionString`.
+- **S9. A changed `WakeInterval` reschedules the stored poll trigger** instead of stopping the host. Any other difference in that trigger still stops it.
+- **S8. A service-wide calendar listing.** `IWorkflowScheduleServiceDiscovery.DiscoverServiceAsync(service, afterTenant, afterKey, limit)` pages the live calendars of a service in all tenants, in ordinal (tenant, key) order. It is for trusted host code; no operator route serves it. Both journals implement it, and `AddBifrostPostgresSchedules` registers it.
+- **S13. Rollback across a schedule generation.** `InstallCatalogSchedulesAsync` rebinds a higher stored generation to an older graph that has the same target and input contract, and answers `Rebound`. The calendar keeps its definition, generation and cadence, and roll-forward rebinds it back. A higher generation that the older graph cannot deliver still answers `Superseded`.
+
 ### Upgrading a 4.0.0 database
 
 - `bifrost-schema apply` renames each 4.0.0 `strategos_*` store to its `bifrost_*` name and keeps its data. Stop all 4.0.0 hosts, drain the `strategos_workflow_admit` and `strategos_workflow_outcome` queues (now `bifrost_workflow_*`), then apply `allocator`, `effects`, `scheduler`, `control`, `catalog` and `runner` in that order. The `StepRuntime` wire value `"strategos"` is now `"bifrost"`. The full procedure is in the [consumer-upgrade notice](docs/handoffs/2026-12-07-rc-after-4.0.0-consumer-upgrade.md).

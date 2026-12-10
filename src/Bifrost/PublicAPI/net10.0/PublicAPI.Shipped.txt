@@ -3179,7 +3179,6 @@ Bifrost.Steps.StepContext.StepName.get -> string!
 Bifrost.Steps.StepContext.StepName.init -> void
 Bifrost.Steps.StepContext.Timestamp.get -> System.DateTimeOffset
 Bifrost.Steps.StepContext.Timestamp.init -> void
-Bifrost.Steps.StepContext.WorkflowId.get -> System.Guid
 Bifrost.Steps.StepContext.WorkflowId.init -> void
 Bifrost.Steps.StepResult<TState>
 Bifrost.Steps.StepResult<TState>.Confidence.get -> double?
