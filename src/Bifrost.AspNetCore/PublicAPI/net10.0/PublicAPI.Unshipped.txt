@@ -1,1 +1,2 @@
 #nullable enable
+Bifrost.AspNetCore.IScheduleOperatorAccess.AllowsServiceListingAsync(Bifrost.AspNetCore.JobHttpPrincipal! actor, string! service, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>

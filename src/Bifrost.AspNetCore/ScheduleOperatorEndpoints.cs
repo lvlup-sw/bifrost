@@ -20,6 +20,14 @@ public interface IScheduleOperatorAccess
     ValueTask<bool> AllowsListingAsync(JobHttpPrincipal actor, string service, string tenant, CancellationToken cancellationToken) =>
         ValueTask.FromResult(false);
 
+    /// <summary>Permits enumeration of the service's calendars in every tenant. Each returned calendar also requires its current state-read grant.</summary>
+    /// <remarks>
+    /// The default refuses. Grant it only to a trusted operator, because the page crosses tenants. The state-read check for each
+    /// calendar receives that calendar's own tenant, not the actor's.
+    /// </remarks>
+    ValueTask<bool> AllowsServiceListingAsync(JobHttpPrincipal actor, string service, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(false);
+
     /// <summary>Resolves a host-approved, compiled calendar definition for the exact authorized address and generation.</summary>
     ValueTask<WorkflowSchedule?> FindDefinitionAsync(ScheduleScope scope, long generation, CancellationToken cancellationToken);
 }
