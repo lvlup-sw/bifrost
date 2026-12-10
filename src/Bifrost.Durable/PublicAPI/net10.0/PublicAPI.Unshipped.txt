@@ -1,1 +1,2 @@
 #nullable enable
+Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder.Retain(Bifrost.Services.Compilation.WorkerManifest! role, Bifrost.Services.Compilation.ActivationManifest! activation, System.Collections.Generic.IEnumerable<Bifrost.Services.Compilation.ActivatedJobExecutable!>! deployed) -> Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder!

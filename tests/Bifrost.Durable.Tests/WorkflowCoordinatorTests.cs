@@ -698,7 +698,7 @@ public sealed partial class WorkflowCoordinatorTests
             string? coordinatorArtifact = null, WorkflowActivation? retained = null,
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null,
             bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null,
-            Func<DurableJobRoute, DurableJobRoute>? configureRoute = null)
+            Func<DurableJobRoute, DurableJobRoute>? configureRoute = null, CompiledService? retainedService = null)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -799,9 +799,10 @@ public sealed partial class WorkflowCoordinatorTests
                     options.Services.AddBifrostDurableRemoteEffectFreeReruns<FixtureRerunAccess>();
                 }
 
+                CompiledService[] graphs = retainedService is null ? [compiled] : [compiled, retainedService];
                 options.Services.AddSingleton(new DurableDispatchRoutes(
-                    [compiled.Dispatcher],
-                    [.. compiled.Worker.Jobs.Select(job => (configureRoute ?? (route => route))(new DurableJobRoute(compiled.Digest, job.Key, pool, allocationLimits ?? (fork ? new() { Pool = 2, PerTenant = 2 } : new() { Pool = 1, PerTenant = 1 })) { Pending = pending ?? new() { Pool = 64, PerTenant = 16 }, WorkClass = workClass }))],
+                    [.. graphs.Select(graph => graph.Dispatcher)],
+                    [.. graphs.SelectMany(graph => graph.Worker.Jobs.Select(job => (configureRoute ?? (route => route))(new DurableJobRoute(graph.Digest, job.Key, pool, allocationLimits ?? (fork ? new() { Pool = 2, PerTenant = 2 } : new() { Pool = 1, PerTenant = 1 })) { Pending = pending ?? new() { Pool = 64, PerTenant = 16 }, WorkClass = workClass })))],
                     fairnessKey is null ? [] :
                         [DurableFairnessBinding.Create(compiled.Digest, "logical", "durable.conversation",
                             new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)],
@@ -813,8 +814,13 @@ public sealed partial class WorkflowCoordinatorTests
                     if (inProcessWorker is not null)
                     {
                         var handle = new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema);
-                        options.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options)
-                            .Bind(handle, (_, input, attempt, ct) => inProcessWorker(input, attempt, ct));
+                        var workers = options.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options);
+                        if (retainedService is not null)
+                        {
+                            workers.Retain(retainedService.Worker, retained!.Manifest, retained.Manifest.Workers);
+                        }
+
+                        workers.Bind(handle, (_, input, attempt, ct) => inProcessWorker(input, attempt, ct));
                         options.Services.AddBifrostInProcessWorker();
                     }
                     else
@@ -844,6 +850,11 @@ public sealed partial class WorkflowCoordinatorTests
                         ? [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(compiled.Dispatcher))]
                         : [Check(RoleArtifacts.Requirements(compiled.Coordinator)), Check(RoleArtifacts.Requirements(compiled.Dispatcher)),
                             Check(RoleArtifacts.Requirements(compiled.Worker))];
+                    if (retainedService is not null)
+                    {
+                        hosted = [.. hosted, Check(RoleArtifacts.Requirements(retainedService.Dispatcher)), Check(RoleArtifacts.Requirements(retainedService.Worker))];
+                    }
+
                     options.UseBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" }, hosted);
                     if (polling is null)
                     {
