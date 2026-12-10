@@ -866,6 +866,41 @@ public sealed record ScheduleOperatorRequestV1(
     ScheduleOccurrenceStatusV1? Status = null,
     string? Cursor = null);
 
+/// <summary>Whether the reading host can resume runs of an activation.</summary>
+/// <summary>Allowed WorkflowActivationStandingV1 wire values.</summary>
+public enum WorkflowActivationStandingV1
+{
+    /// <summary>Wire value current.</summary>
+    [JsonStringEnumMemberName("current")]
+    Current,
+    /// <summary>Wire value retained.</summary>
+    [JsonStringEnumMemberName("retained")]
+    Retained,
+    /// <summary>Wire value notServed.</summary>
+    [JsonStringEnumMemberName("notServed")]
+    NotServed,
+}
+
+/// <summary>Unfinished runs of one workflow version on one activation.</summary>
+public sealed record WorkflowRunCensusEntryV1(
+    string GraphDigest,
+    string Workflow,
+    long WorkflowVersion,
+    WorkflowActivationStandingV1 Standing,
+    long Unfinished,
+    long Sleeping,
+    long AwaitingSignal,
+    long AwaitingApproval,
+    string? ActivationId = null);
+
+/// <summary>The unfinished runs of a service, grouped by activation and workflow version, for a drain before a graph change.</summary>
+public sealed record WorkflowRunCensusV1(
+    long SchemaVersion,
+    string Service,
+    WorkflowRunCensusEntryV1[] Entries,
+    string? TenantId = null,
+    string? ActivationId = null);
+
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -946,4 +981,7 @@ public sealed record ScheduleOperatorRequestV1(
 [JsonSerializable(typeof(ScheduleOperatorActionV1))]
 [JsonSerializable(typeof(ScheduleOperatorReceiptV1))]
 [JsonSerializable(typeof(ScheduleOperatorRequestV1))]
+[JsonSerializable(typeof(WorkflowActivationStandingV1))]
+[JsonSerializable(typeof(WorkflowRunCensusEntryV1))]
+[JsonSerializable(typeof(WorkflowRunCensusV1))]
 internal sealed partial class WireJsonContext : JsonSerializerContext;

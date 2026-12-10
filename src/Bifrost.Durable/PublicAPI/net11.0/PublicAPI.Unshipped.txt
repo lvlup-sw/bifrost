@@ -3,4 +3,7 @@ Bifrost.Durable.Workflow.WorkflowWorkSearchQuery.AllVersions.get -> bool (forwar
 Bifrost.Durable.Workflow.WorkflowWorkSearchQuery.AllVersions.init -> void (forwarded, contained in Bifrost.Contracts)
 Bifrost.Durable.Workflow.IRemotePoolTenantCountAccess
 Bifrost.Durable.Workflow.IRemotePoolTenantCountAccess.AllowsAsync(Bifrost.Execution.RemoteJobPrincipal! principal, string! service, string! physicalPool, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+Bifrost.Durable.Workflow.IWorkflowRunCensusAccess
+Bifrost.Durable.Workflow.IWorkflowRunCensusAccess.AllowsAsync(Bifrost.Execution.RemoteJobPrincipal! principal, string! service, string? tenant, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
 static Bifrost.Durable.Workflow.DurableRemoteJobRegistration.AddBifrostDurablePoolTenantCounts<TAccess>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Durable.Workflow.DurableRemoteJobRegistration.AddBifrostWorkflowRunCensus<TAccess>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/WorkflowActivationStandingV1.json",
+  "type": "string",
+  "enum": [
+    "current",
+    "retained",
+    "notServed"
+  ],
+  "description": "Whether the reading host can resume runs of an activation."
+}

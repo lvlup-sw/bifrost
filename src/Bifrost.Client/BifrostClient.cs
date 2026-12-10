@@ -20,6 +20,7 @@ public sealed partial class BifrostClient
     private const int MaxReceiptBytes = 16 * 1024;
     private const int MaxHistoryBytes = 64 * 1024;
     private const int MaxSearchPageBytes = 384 * 1024;
+    private const int MaxRunCensusBytes = 1024 * 1024;
     private static readonly ActivitySource Source = new(ActivitySourceName, "1.0.0");
     private readonly HttpClient httpClient;
 
@@ -341,6 +342,38 @@ public sealed partial class BifrostClient
         var counts = await ReadJobResponseAsync<PoolTenantCountsV1>(response, MaxReceiptBytes, cancellationToken);
         return counts is null || (counts.TenantId == tenant && counts.Service == service && counts.PhysicalPool == physicalPool)
             ? counts : throw new HttpRequestException("The server returned counts outside the requested tenant, service or pool.");
+    }
+
+    /// <summary>Reads the unfinished runs of a service per activation and workflow version, for a drain before a graph change.</summary>
+    /// <param name="service">The service whose runs to count.</param>
+    /// <param name="tenant">The tenant to count, or null for every tenant the caller may read.</param>
+    /// <param name="activationId">The activation to count, or null for every activation.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    public async Task<WorkflowRunCensusV1?> ReadRunCensusAsync(string service, string? tenant = null, string? activationId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!JobHttpProtocol.IsValidRunCensusQuery(service ?? throw new ArgumentNullException(nameof(service)), tenant, activationId))
+        {
+            throw new ArgumentException("Specify a service identifier, an optional tenant identifier and an optional activation digest.");
+        }
+
+        var query = new List<string>(2);
+        if (tenant is not null)
+        {
+            query.Add("tenant=" + Uri.EscapeDataString(tenant));
+        }
+
+        if (activationId is not null)
+        {
+            query.Add("activation=" + activationId);
+        }
+
+        string path = $"bifrost/v1/workflows/run-census/{Uri.EscapeDataString(service)}" + (query.Count == 0 ? string.Empty : "?" + string.Join('&', query));
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var census = await ReadJobResponseAsync<WorkflowRunCensusV1>(response, MaxRunCensusBytes, cancellationToken);
+        return census is null || JobHttpProtocol.Matches(service, tenant, activationId, census)
+            ? census : throw new HttpRequestException("The server returned a run census outside the requested service, tenant or activation.");
     }
 
     private static void ValidateWorkId(JobKeyV1 job, Guid workId)

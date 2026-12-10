@@ -32,7 +32,7 @@ const declaredSchemaNames = [
   'LegacyWorkRerunAudit', 'LegacyWorkRerunReceipt', 'LegacyWorkState', 'LegacyWorkStatusV2', 'LegacyWorkStopAction',
   'LegacyWorkStopAudit', 'LegacyWorkStopReceipt', 'LegacyWorkStopState', 'MediaType', 'NonnegativeInteger',
   'OutcomeKindV1', 'PoolTenantCountsV1', 'ReceiptV1', 'RoleBindingV1', 'ScheduleCadenceV1', 'ScheduleChangeV1', 'ScheduleDescriptorV1', 'ScheduleDiscoveryPageV1', 'ScheduleDiscoveryQueryV1', 'ScheduleOccurrenceStatusV1', 'ScheduleOccurrenceV1', 'ScheduleOperatorActionV1', 'ScheduleOperatorReceiptV1', 'ScheduleOperatorRequestV1', 'SequenceNumber', 'Sha256',
-  'UtcInstant', 'WorkSearchCursor',
+  'UtcInstant', 'WorkSearchCursor', 'WorkflowActivationStandingV1', 'WorkflowRunCensusEntryV1', 'WorkflowRunCensusV1',
 ];
 
 if (JSON.stringify([...schemas.keys()]) !== JSON.stringify(declaredSchemaNames)) {
