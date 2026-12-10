@@ -11,6 +11,12 @@ The library bridges agent frameworks and workflow engines by treating each agent
 
 When creating or updating a pull request, follow [the repository PR writing instructions](.agents/skills/write-pr/SKILL.md). Use the five headings in [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) and keep the body short and in Simple English.
 
+Before you push, follow the "PR shape" section of the same skill: one feature in one PR, at most 150 changed files, and a `gh stack` with one layer for each kind of change when the work is larger. The convention fleet copies that skill from lvlup-sw/.github, so change it there, not here. In this repository:
+
+- Validate locally with `scripts/ci/fast-gates.sh` and the affected test projects. `scripts/ci/local.sh` runs the Buildkite PR steps in their own CI images; `scripts/ci/test_local_pipeline.py` is the guard that every step has that local twin.
+- A change to a `PublicAPI.*.txt` file, `src/Bifrost.Platform.Contracts/` or `docs/architecture/invariants/` makes a priority PR, which also gets a CodeRabbit review.
+- Open the PR ready for review. Do not post `/bk` or ask for approval: the delivery steward does both.
+
 ## Tech Stack
 
 - **Language**: C# (.NET 10)

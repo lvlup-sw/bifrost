@@ -1,1 +1,10 @@
 #nullable enable
+Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.OutputDirectory = "/bifrost/out" -> string!
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.RequestPath = "/bifrost/request.json" -> string!
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.RequestVariable = "BIFROST_REQUEST" -> string!
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.ResultPath = "/bifrost/out/result.json" -> string!
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.ResultVariable = "BIFROST_RESULT" -> string!
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.WorkDirectory = "/bifrost" -> string!
+static Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.Observation.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>!
+static Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.Request.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest!>!

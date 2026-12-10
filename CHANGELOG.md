@@ -9,6 +9,14 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Local installations and worker isolation (#504)
+
+- `AddBifrostInstallation(name, new BifrostInstallationProjects { CoordinatorProjectPath = ..., RunnerProjectPath = ... }, configure)` in `LevelUp.Bifrost.Aspire` adds a coordinator host, a trusted worker runner host, a workload database and a runner ledger database in one call. It starts two PostgreSQL servers by default; `SharePostgresServer` puts both databases on one. The hosts read their role and connection names from `BifrostInstallationVariables`. `LevelUp.Bifrost.Aspire` now depends on `Aspire.Hosting.PostgreSQL` and `Aspire.Hosting.Dotnet`.
+- New package `LevelUp.Bifrost.WorkerRunner.Docker`: `DockerWorkerIsolationBackend` runs each launch as one container named by its launch ID, with durable stop tombstones, and `FileWorkerArtifactVerifier` checks its results on the dispatcher. It is for local and unprotected installations.
+- New package `LevelUp.Bifrost.WorkerRunner.Testing`: a conformance kit of 11 cases that any `IWorkerIsolationBackend` runs from any test framework.
+- `WorkerIsolationProtocol` in `LevelUp.Bifrost.Durable` states the paths and the JSON contract between a backend and its worker image, so one image runs on every backend.
+- `LevelUp.Bifrost.WorkerRunner.Hosting` (`MapBifrostTrustedWorkerRunner`) is published for the first time.
+
 ### Dependencies
 
 - MemoryPack is 1.22.0, for its security fix.

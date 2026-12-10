@@ -241,7 +241,15 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(backend.ReservationSeen).IsTrue();
             await Assert.That(backend.Creates).IsEqualTo(0);
 
+            var retryAt = DateTimeOffset.UtcNow.AddMinutes(5);
             backend.RefuseStart = false;
+            backend.DeferUntil = retryAt;
+            var deferred = await originalRunner.StartAsync(request, claim, CancellationToken.None);
+            await Assert.That(deferred.State).IsEqualTo(IsolatedWorkerState.Deferred);
+            await Assert.That(deferred.RecheckAt).IsEqualTo(retryAt);
+            await Assert.That(backend.Creates).IsEqualTo(0);
+
+            backend.DeferUntil = null;
             await Assert.That((await replacementRunner.StartAsync(request, claim, CancellationToken.None)).State)
                 .IsEqualTo(IsolatedWorkerState.Unknown);
             await Assert.That(backend.Creates).IsEqualTo(0);
@@ -307,6 +315,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public bool RefuseStart { get; set; }
 
+        public DateTimeOffset? DeferUntil { get; set; }
+
         public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken) =>
             ValueTask.FromResult(this.observations.GetValueOrDefault(launchId, new(IsolatedWorkerState.Missing)));
 
@@ -316,6 +326,11 @@ public sealed partial class WorkflowCoordinatorTests
             await using var count = database.CreateCommand("SELECT count(*) FROM bifrost_worker_runner.launch WHERE launch_id = $1");
             count.Parameters.AddWithValue(launch.Request.LaunchId);
             this.ReservationSeen = await count.ExecuteScalarAsync(cancellationToken) is 1L;
+            if (this.DeferUntil is { } retryAt)
+            {
+                return IsolatedWorkerObservation.Deferred(retryAt, "The image is not available.");
+            }
+
             if (this.RefuseStart || launch.Request.RecoveryEpoch != expectedEpoch || !await authorizeAcceptance(cancellationToken))
             {
                 return new(IsolatedWorkerState.Unknown);
