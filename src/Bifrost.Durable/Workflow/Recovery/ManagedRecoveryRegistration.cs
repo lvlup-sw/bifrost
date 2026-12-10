@@ -1,0 +1,48 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Bifrost.Durable.Workflow.Recovery;
+
+/// <summary>Opts a host into the managed PostgreSQL recovery profile.</summary>
+public static class ManagedRecoveryRegistration
+{
+    /// <summary>Registers the managed epoch gate and joins the installation epoch before the host starts listeners.</summary>
+    /// <remarks>
+    /// The epoch row lives in the workload database. Migrate the allocator store before the host starts. A host takes either
+    /// this profile or <see cref="RuntimeRecoveryRegistration.AddBifrostRecoveryRuntime"/>, never both.
+    /// </remarks>
+    public static IServiceCollection AddBifrostManagedRecovery(this IServiceCollection services, ManagedRecoveryOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(options);
+        if (services.Any(value => value.ServiceType == typeof(RecoveryRuntimeSession)))
+        {
+            throw new InvalidOperationException(
+                "The host already has a recovery profile. Register either the managed or the protected recovery profile, not both.");
+        }
+
+        services.AddSingleton(provider => new ManagedRecoveryRuntimeGate(DurableWorkflowRegistration.DataSource(provider), options,
+            provider.GetService<ILogger<ManagedRecoveryRuntimeGate>>()));
+        services.AddSingleton(provider => new RecoveryRuntimeSession(provider.GetRequiredService<ManagedRecoveryRuntimeGate>(),
+            new RecoveryEpoch(options.Installation, 1)));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ManagedRecoveryStartup>());
+        return services;
+    }
+
+    private sealed class ManagedRecoveryStartup(ManagedRecoveryRuntimeGate gate) : IHostedLifecycleService
+    {
+        public Task StartingAsync(CancellationToken cancellationToken) => gate.StartAsync(cancellationToken);
+
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+}

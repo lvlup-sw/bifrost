@@ -132,6 +132,7 @@ public sealed partial class WorkflowTransactions
             null => Task.CompletedTask,
             { Gate: PostgresRecoveryRuntimeGate gate } session =>
                 gate.RecordExternalEffectSendAsync(session.Epoch, effect, cancellationToken),
+            { Gate: ManagedRecoveryRuntimeGate managed } session => managed.VerifySendAsync(session.Epoch, cancellationToken),
             _ => throw new RecoveryGateException("Protected external sends require an independent send journal."),
         };
 
