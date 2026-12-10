@@ -32,7 +32,7 @@ internal sealed class SamplePolicy : IJobStartPolicy
 {
     public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal principal, JobKeyV1 job, JobStartOperation operation,
         CancellationToken cancellationToken) => ValueTask.FromResult(
-        principal == new RemoteJobPrincipal("tenant-a", "producer") && job == Echo.Jobs.EchoV1.Key
+        principal == new RemoteJobPrincipal { TenantId = "tenant-a", ActorId = "producer" } && job == Echo.Jobs.EchoV1.Key
             ? JobStartAccess.Allowed : JobStartAccess.Concealed);
 }
 

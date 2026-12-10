@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Collections.Frozen;
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text.Json;
 
@@ -124,7 +125,7 @@ public sealed class DurableAgentRunner
             JsonElement? priorState = turn.SerializedSession;
             if (priorState is null && this.options.SessionStore is { } store)
             {
-                var identity = new AgentSessionIdentity(context.Tenant, turn.SessionId).Validate();
+                var identity = new AgentSessionIdentity { Tenant = context.Tenant, SessionId = turn.SessionId }.Validate();
                 lease = await store.CheckOutAsync(identity, cancellationToken);
                 priorState = lease.SerializedSession;
             }
@@ -213,10 +214,12 @@ public sealed class DurableAgentRunner
 
         var authority = this.options.AuthorityFactory is { } factory
             ? factory(context, turn)
-            : new AgentAuthority(
-                context.Tenant,
-                string.IsNullOrWhiteSpace(turn.Actor) ? "agent-framework" : turn.Actor,
-                turn.Grants.IsDefault ? [] : turn.Grants);
+            : new AgentAuthority
+            {
+                Tenant = context.Tenant,
+                Actor = string.IsNullOrWhiteSpace(turn.Actor) ? "agent-framework" : turn.Actor,
+                Grants = turn.Grants.IsDefault ? [] : turn.Grants.ToImmutableHashSet(StringComparer.Ordinal),
+            };
         var attempt = new AgentAttempt(
             this.options.JobIdentity,
             authority,

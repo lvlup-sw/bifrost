@@ -109,7 +109,7 @@ public sealed partial class WorkflowCoordinatorTests
         var claim = await StartSupervisedAsync(fixture);
         var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent;
         var job = ToWire(visit).Job;
-        var principal = new RemoteJobPrincipal(claim.Address.Tenant, "producer");
+        var principal = new RemoteJobPrincipal { TenantId = claim.Address.Tenant, ActorId = "producer" };
         async Task<JobTenantCountsV1> CountsAsync() => (await client.ReadTenantCountsAsync(job, principal.TenantId, pool))!;
         async Task FindAsync(JobStateV1 state)
         {
@@ -145,7 +145,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(observed.RecheckAt).IsEqualTo(deadline);
             await Assert.That(observed.Observations).IsEqualTo((long)poll + 1);
             await Assert.That(observed.Reason).IsEqualTo("renderer busy");
-            await Assert.That(await fixture.ExternalWaitHistory.ReadAsync(new("foreign", "producer"), job, claim.WorkId, 0, 5)).IsNull();
+            await Assert.That(await fixture.ExternalWaitHistory.ReadAsync(new() { TenantId = "foreign", ActorId = "producer" }, job, claim.WorkId, 0, 5)).IsNull();
 
             var page = await client.FindExternalWaitHistoryAsync(principal.TenantId, job, claim.WorkId, limit: 1);
             var wired = page!.Entries.Single();
@@ -285,7 +285,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
         var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent;
-        var principal = new RemoteJobPrincipal(claim.Address.Tenant, "producer");
+        var principal = new RemoteJobPrincipal { TenantId = claim.Address.Tenant, ActorId = "producer" };
         var job = ToWire(visit).Job;
         var original = await supervisor.AdvanceAsync(claim);
         runner.Fail(original.LaunchId!.Value);

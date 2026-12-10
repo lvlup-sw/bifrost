@@ -52,7 +52,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var scope = fixture.OpenEffectScope();
         var census = scope.ServiceProvider.GetRequiredService<IWorkflowRunCensus>();
-        var operatorPrincipal = new RemoteJobPrincipal("tenant-test", "operator");
+        var operatorPrincipal = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "operator" };
         var all = (await census.ReadAsync(operatorPrincipal, "durable-sleep-signal", null, null))!;
         var current = all.Entries.Single(entry => entry.Standing == WorkflowActivationStandingV1.Current);
         var notServed = all.Entries.Single(entry => entry.Standing == WorkflowActivationStandingV1.NotServed);
@@ -74,7 +74,7 @@ public sealed partial class WorkflowCoordinatorTests
         var tenant = (await census.ReadAsync(operatorPrincipal, "durable-sleep-signal", "tenant-test", current.ActivationId))!;
         await Assert.That(tenant.Entries.Single().Unfinished).IsEqualTo(1L);
         await Assert.That(tenant.TenantId).IsEqualTo("tenant-test");
-        await Assert.That(await census.ReadAsync(new RemoteJobPrincipal("tenant-test", "producer"), "durable-sleep-signal", null, null)).IsNull();
+        await Assert.That(await census.ReadAsync(new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer" }, "durable-sleep-signal", null, null)).IsNull();
         await Assert.That(await census.ReadAsync(operatorPrincipal, "other-service", null, null)).IsNull();
     }
 

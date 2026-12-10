@@ -85,7 +85,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using var replayScope = fixture.OpenEffectScope();
             var coordinator = replayScope.ServiceProvider.GetRequiredService<DurableCoordinator>();
-            var replay = await coordinator.StartProducerAsync(new RemoteJobPrincipal(tenant, "schedule:nightly"),
+            var replay = await coordinator.StartProducerAsync(new RemoteJobPrincipal { TenantId = tenant, ActorId = "schedule:nightly" },
                 new JobKeyV1(schedule.Service, "flow", 1), new("flow", 1), Schema, JsonSerializer.SerializeToElement(5),
                 trigger.OccurrenceId!, new(JobStartAccess.Allowed, JsonSerializer.SerializeToElement(new { }), run.Scope, 1), ct);
             await Assert.That(((WorkflowStartResult.Accepted)replay).Replayed).IsTrue();

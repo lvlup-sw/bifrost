@@ -43,7 +43,7 @@ public static partial class JobHttpEndpoints
 
         var reader = context.RequestServices.GetRequiredService<IRetainedBifrostJournal>();
         var work = new RetainedBifrostWork(sourceSchema, pool[0]!, workId);
-        var caller = new Bifrost.Execution.RemoteJobPrincipal(principal.TenantId, principal.ActorId);
+        var caller = new Bifrost.Execution.RemoteJobPrincipal { TenantId = principal.TenantId, ActorId = principal.ActorId };
         var ct = context.RequestAborted;
         byte[]? bytes = null;
         if (actionId is { } decision)

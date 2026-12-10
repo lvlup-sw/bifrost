@@ -40,12 +40,11 @@ After the host starts, resolve `IJobClient` from a scope. Producers in the same 
 ```csharp
 var jobs = scope.ServiceProvider.GetRequiredService<IJobClient>();
 var start = await jobs.StartJobAsync(Documents.Jobs.RenderV1, new RenderRequest("invoice-42"), "invoice-42", cancellationToken);
-if (start is not JobStartResult.Accepted { Receipt: var receipt })
+if (start is not JobStartResult<Pdf>.Accepted { Ticket: var ticket })
 {
     return null;
 }
 
-var ticket = Documents.Jobs.RenderV1.Ticket(receipt);
 var status = await jobs.GetStatusAsync(ticket, cancellationToken);
 ```
 

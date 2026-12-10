@@ -274,7 +274,7 @@ public sealed partial class JobHttpIngressPooledBodyAndClaimsParityTests
         var unauthenticated = new ClaimsIdentity([new Claim("extra", "ignored")]);
         var combinedValid = new ClaimsPrincipal([unauthenticated, primaryAuth]);
         var resolved = resolver.Resolve(combinedValid);
-        await Assert.That(resolved).IsEqualTo(new JobHttpPrincipal("t-1", "u-1"));
+        await Assert.That(resolved).IsEqualTo(new JobHttpPrincipal { TenantId = "t-1", ActorId = "u-1" });
 
         var secondAuth = new ClaimsIdentity(
             [new Claim(JobHttpClaimsResolver.TenantClaim, "t-1"), new Claim("sub", "u-1")],

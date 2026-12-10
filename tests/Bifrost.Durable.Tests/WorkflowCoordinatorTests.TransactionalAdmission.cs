@@ -255,7 +255,7 @@ public sealed partial class WorkflowCoordinatorTests
     private sealed class TransactionalAdmissionFixture(Fixture fixture, JobHandle<int, int> job, string schema) : IAsyncDisposable
     {
         public Fixture Fixture { get; } = fixture;
-        public RemoteJobPrincipal Principal { get; } = new(schema, "author");
+        public RemoteJobPrincipal Principal { get; } = new() { TenantId = schema, ActorId = "author" };
 
         public static async Task<TransactionalAdmissionFixture> StartAsync(int poolCapacity = 5, ITransactionObserver? observer = null)
         {

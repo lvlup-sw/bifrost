@@ -31,25 +31,25 @@ catch (LostResponseException)
 }
 
 var recovered = await jobs.RecoverAsync(job, delivery, ct);
-if (recovered is not JobStartResult.Accepted { Replayed: true } confirmed ||
+if (recovered is not JobStartResult<string>.Accepted { Replayed: true } confirmed ||
     await jobs.StartJobAsync(job, new("first"), delivery, ct) != recovered ||
-    await jobs.StartJobAsync(job, new("changed"), delivery, ct) is not JobStartResult.Rejected { Reason: JobStartFailure.Conflict })
+    await jobs.StartJobAsync(job, new("changed"), delivery, ct) is not JobStartResult<string>.Rejected { Reason: JobStartFailure.Conflict })
 {
     throw new InvalidOperationException("A committed start could not be recovered and replayed after response loss.");
 }
 
 var work = confirmed.Receipt;
-if (await other.RecoverAsync(job, delivery, ct) is not JobStartResult.Rejected { Reason: JobStartFailure.NotFound } ||
+if (await other.RecoverAsync(job, delivery, ct) is not JobStartResult<string>.Rejected { Reason: JobStartFailure.NotFound } ||
     await other.GetStatusAsync(job.Ticket(work), ct) is not null || await other.GetResultAsync(job.Ticket(work), ct) is not null ||
-    await Jobs(anonymous).RecoverAsync(job, delivery, ct) is not JobStartResult.Rejected { Reason: JobStartFailure.Unauthenticated })
+    await Jobs(anonymous).RecoverAsync(job, delivery, ct) is not JobStartResult<string>.Rejected { Reason: JobStartFailure.Unauthenticated })
 {
     throw new InvalidOperationException("The HTTP carrier exposed a receipt or result outside its authenticated tenant.");
 }
 
 var staleVersion = job with { Key = new("fresh-service", "echo", 2) };
-if (await jobs.StartJobAsync(staleVersion, new("first"), "stale-version", ct) is not JobStartResult.Rejected { Reason: JobStartFailure.NotFound } ||
+if (await jobs.StartJobAsync(staleVersion, new("first"), "stale-version", ct) is not JobStartResult<string>.Rejected { Reason: JobStartFailure.NotFound } ||
     await jobs.StartJobAsync(job with { InputSchema = "old.input" }, new("wrong"), "stale-input", ct)
-        is not JobStartResult.Rejected { Reason: JobStartFailure.InvalidRequest })
+        is not JobStartResult<string>.Rejected { Reason: JobStartFailure.InvalidRequest })
 {
     throw new InvalidOperationException("A stale version or input schema reached a handler.");
 }
@@ -64,7 +64,7 @@ catch (InvalidDataException)
 {
 }
 
-if (await jobs.StartJobAsync(job, new("second"), "distinct", ct) is not JobStartResult.Accepted { Replayed: false } second ||
+if (await jobs.StartJobAsync(job, new("second"), "distinct", ct) is not JobStartResult<string>.Accepted { Replayed: false } second ||
     second.Receipt.WorkId == confirmed.Receipt.WorkId)
 {
     throw new InvalidOperationException("A distinct start must produce its own work and scope.");
@@ -77,8 +77,8 @@ if (untilExpiry > TimeSpan.Zero)
     await Task.Delay(untilExpiry, ct);
 }
 
-if (await jobs.RecoverAsync(job, delivery, ct) is not JobStartResult.Rejected { Reason: JobStartFailure.Expired } ||
-    await jobs.StartJobAsync(job, new("first"), delivery, ct) is not JobStartResult.Rejected { Reason: JobStartFailure.Expired } ||
+if (await jobs.RecoverAsync(job, delivery, ct) is not JobStartResult<string>.Rejected { Reason: JobStartFailure.Expired } ||
+    await jobs.StartJobAsync(job, new("first"), delivery, ct) is not JobStartResult<string>.Rejected { Reason: JobStartFailure.Expired } ||
     await jobs.GetStatusAsync(job.Ticket(work), ct) is not null || await jobs.GetResultAsync(job.Ticket(work), ct) is not null)
 {
     throw new InvalidOperationException("An expired delivery was reissued or exposed retained data.");

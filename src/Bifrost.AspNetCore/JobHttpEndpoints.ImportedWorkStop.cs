@@ -54,7 +54,7 @@ public static partial class JobHttpEndpoints
         var reason = await ReadStopReasonAsync(context);
         if (reason is null) return;
         var port = context.RequestServices.GetRequiredService<IImportedWorkStop>();
-        var result = await port.RequestStopAsync(new(principal.TenantId, principal.ActorId), new(sourceSchema, pool[0]!, workId),
+        var result = await port.RequestStopAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, new(sourceSchema, pool[0]!, workId),
             sourceRevision, nativeRevision, decision, reason, context.RequestAborted);
         if (result.Status != RemoteJobWorkStopStatus.Recorded)
         {

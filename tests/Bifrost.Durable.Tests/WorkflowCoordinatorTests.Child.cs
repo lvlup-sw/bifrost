@@ -23,7 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(service: CompileChildWorkflow());
         var run = fixture.NewRun();
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var principal = new RemoteJobPrincipal(run.Tenant, "original-actor");
+        var principal = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "original-actor" };
         fixture.Fault.Cut(ExecutionTransaction.Request, "workflow-child-start");
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.StartAuthenticatedAsync(principal, run, Json(2), inputs));
         using (var documents = fixture.Documents.QuerySession())

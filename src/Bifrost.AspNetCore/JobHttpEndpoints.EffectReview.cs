@@ -37,7 +37,7 @@ public static partial class JobHttpEndpoints
         }
 
         var store = context.RequestServices.GetRequiredService<IRemoteEffectReview>();
-        var caller = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
+        var caller = new RemoteJobPrincipal { TenantId = principal.TenantId, ActorId = principal.ActorId };
         var ct = context.RequestAborted;
         if (HttpMethods.IsGet(context.Request.Method))
         {

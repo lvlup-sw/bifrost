@@ -34,8 +34,8 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task CheckNativeAndArchiveAsync(HttpClient http, BifrostClient client, RetainedBifrostWork archived)
     {
         var jobs = client.Jobs(new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() });
-        var accepted = (JobStartResult.Accepted)await jobs.StartJobAsync(Invoice, 7, "new-invoice");
-        var id = Guid.Parse(accepted.Receipt.WorkId);
+        var accepted = (JobStartResult<int>.Accepted)await jobs.StartJobAsync(Invoice, 7, "new-invoice");
+        var id = accepted.Ticket.WorkId;
         var status = (await client.Inspection.FindStatusByWorkIdAsync(Invoice.Key, id))!;
         await Assert.That(status.State).IsEqualTo(JobStateV1.Pending);
         var stop = client.Operations.Stops;
@@ -78,6 +78,6 @@ public sealed partial class WorkflowCoordinatorTests
             string? scope, LocalWorkSnapshot? work) => pool == "invoices" && Visible(principal, job);
 
         private static bool Visible(RemoteJobPrincipal principal, JobKeyV1 job) =>
-            principal == new RemoteJobPrincipal("tenant-test", "producer") && job == Invoice.Key;
+            principal == new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer" } && job == Invoice.Key;
     }
 }

@@ -62,7 +62,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
             return Interlocked.Increment(ref runs) == 1
                 ? throw new JobDeferredException(DateTimeOffset.UtcNow, "provider throttled")
                 : ValueTask.FromResult(input);
-        }, new LocalHandlerRetry(5, TimeSpan.FromMinutes(1), TimeSpan.Zero, static _ => true));
+        }, new LocalHandlerRetry { MaximumAttempts = 5, Budget = TimeSpan.FromMinutes(1), Delay = TimeSpan.Zero, ShouldRetry = static _ => true });
 
         await Assert.That(result.Outcome).IsEqualTo(EdgeKind.Success);
         await Assert.That(runs).IsEqualTo(2);

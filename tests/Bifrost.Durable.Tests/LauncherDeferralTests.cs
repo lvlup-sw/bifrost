@@ -20,7 +20,7 @@ public sealed partial class WorkflowCoordinatorTests
         var dependency = "deferring-" + Guid.NewGuid().ToString("N");
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
             service: Compile(supervisedRetry: true, dependency: dependency),
-            configureRoute: route => route with { Dependency = dependency, DependencyQuota = new(1, 1, 0.0001m) });
+            configureRoute: route => route with { Dependency = dependency, DependencyQuota = new() { MaximumConcurrent = 1, Burst = 1, StartsPerSecond = 0.0001m } });
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         int deferrals = 0;
@@ -204,7 +204,7 @@ public sealed partial class WorkflowCoordinatorTests
         var dependency = "lookup-deferring-" + Guid.NewGuid().ToString("N");
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
             service: Compile(supervisedRetry: true, dependency: dependency),
-            configureRoute: route => route with { Dependency = dependency, DependencyQuota = new(1, 1, 0.0001m) });
+            configureRoute: route => route with { Dependency = dependency, DependencyQuota = new() { MaximumConcurrent = 1, Burst = 1, StartsPerSecond = 0.0001m } });
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);

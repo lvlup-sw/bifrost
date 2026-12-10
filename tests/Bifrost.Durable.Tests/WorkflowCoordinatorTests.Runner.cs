@@ -35,7 +35,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(supervisedRunner: capture, supervisedLimits: NewSupervisorLimits());
         capture.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var run = fixture.NewRun();
-        var principal = new RemoteJobPrincipal(run.Tenant, "authorized-worker-actor");
+        var principal = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "authorized-worker-actor" };
         var intent = (await fixture.Coordinator.StartAuthenticatedAsync(principal, run, Json(2),
             Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var work = await fixture.WaitForAsync("runner authenticated admission",

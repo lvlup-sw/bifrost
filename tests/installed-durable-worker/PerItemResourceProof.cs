@@ -12,7 +12,7 @@ internal static class PerItemResourceProof
         Action release, CancellationToken ct)
     {
         const string first = "image/客é", second = "image/客e\u0301";
-        var quota = new DurableDependencyQuota(1, 32, 32);
+        var quota = new DurableDependencyQuota { MaximumConcurrent = 1, Burst = 32, StartsPerSecond = 32 };
         var resources = new Dictionary<string, DurableDependencyQuota>(StringComparer.Ordinal) { [first] = quota, [second] = quota };
         DurableDependencyBinding Bind(Func<int, string?> select) =>
             DurableDependencyBinding.Create(graph, job, WorkerJson.Default.Int32, resources, select, allowUnkeyed: true);
@@ -24,14 +24,14 @@ internal static class PerItemResourceProof
         await using var actor = producer.Services.CreateAsyncScope();
         var client = actor.ServiceProvider.GetRequiredService<IJobClient>();
         async Task<Guid> Submit(IJobClient destination, int value) =>
-            Guid.Parse(((JobStartResult.Accepted)await destination.StartJobAsync(job, value, "resource-" + value, ct)).Receipt.WorkId);
+            Guid.Parse(((JobStartResult<int>.Accepted)await destination.StartJobAsync(job, value, "resource-" + value, ct)).Receipt.WorkId);
         async Task Succeeded(Guid id)
         {
             while ((await client.GetStatusAsync(job.Ticket(id), ct))?.State != JobStateV1.Succeeded) await Task.Delay(40, ct);
         }
 
         await producer.Services.ChangeBifrostDependencyQuotaAsync(first, quota, quota, ct);
-        if (await client.StartJobAsync(job, 6003, "resource-6003", ct) is not JobStartResult.Rejected { Reason: JobStartFailure.InvalidRequest })
+        if (await client.StartJobAsync(job, 6003, "resource-6003", ct) is not JobStartResult<int>.Rejected { Reason: JobStartFailure.InvalidRequest })
             throw new InvalidOperationException("An unenrolled per-item key obtained an admission.");
         var held = await Submit(client, 6000);
         using (var before = build(changed, true))
@@ -48,7 +48,7 @@ internal static class PerItemResourceProof
         await after.StartAsync(ct);
         await using var again = after.Services.CreateAsyncScope();
         var replayClient = again.ServiceProvider.GetRequiredService<IJobClient>();
-        var replay = (JobStartResult.Accepted)await replayClient.StartJobAsync(job, 6000, "resource-6000", ct);
+        var replay = (JobStartResult<int>.Accepted)await replayClient.StartJobAsync(job, 6000, "resource-6000", ct);
         if (!replay.Replayed || Guid.Parse(replay.Receipt.WorkId) != held) throw new InvalidOperationException("Physical resource replay lost identity.");
         await Succeeded(independent);
         await Succeeded(unkeyed);

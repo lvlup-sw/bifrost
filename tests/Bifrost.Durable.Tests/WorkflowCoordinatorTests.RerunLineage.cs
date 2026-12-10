@@ -241,7 +241,7 @@ public sealed partial class WorkflowCoordinatorTests
             rights.BeforeVisitAccess = null;
             await using var stopScope = app.Services.CreateAsyncScope();
             var stop = stopScope.ServiceProvider.GetRequiredService<IRemoteJobWorkStop>();
-            var stopped = await stop.RequestStopAsync(new(original.Address.Tenant, "different-actor"), job, workId,
+            var stopped = await stop.RequestStopAsync(new() { TenantId = original.Address.Tenant, ActorId = "different-actor" }, job, workId,
                 stopDecision, "Stop while a historical status read is in progress.", ct);
             await Assert.That(stopped.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         }
@@ -300,7 +300,7 @@ public sealed partial class WorkflowCoordinatorTests
         async Task<WorkflowWorkRerunReceipt> RerunAsync(SupervisedClaim claim)
         {
             await MarkForRerunAsync(claim);
-            var result = await reruns.IssueAsync(new(claim.Address.Tenant, "operator"),
+            var result = await reruns.IssueAsync(new() { TenantId = claim.Address.Tenant, ActorId = "operator" },
                 new(claim.Address, claim.WorkId, Guid.NewGuid(), 1, "Retry verified effect-free work."), ct);
             await Assert.That(result.Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
             return result.Receipt!;

@@ -12,13 +12,19 @@ using Bifrost.Services;
 namespace Bifrost.Services.Compilation;
 
 /// <summary>Minimum deployment guarantees selected separately from the execution backend.</summary>
-public sealed record HostProfile(bool RequiresDurableContinuation, bool RequiresWorkerDeployment)
+public sealed record HostProfile
 {
     /// <summary>Allows local execution and independent role testing.</summary>
-    public static HostProfile Development { get; } = new(false, false);
+    public static HostProfile Development { get; } = new() { RequiresDurableContinuation = false, RequiresWorkerDeployment = false };
 
     /// <summary>Requires durable continuation and a compatible worker deployment.</summary>
-    public static HostProfile Production { get; } = new(true, true);
+    public static HostProfile Production { get; } = new() { RequiresDurableContinuation = true, RequiresWorkerDeployment = true };
+
+    /// <summary>Gets a value indicating whether the host must provide durable continuation.</summary>
+    public required bool RequiresDurableContinuation { get; init; }
+
+    /// <summary>Gets a value indicating whether the host must observe a compatible worker deployment.</summary>
+    public required bool RequiresWorkerDeployment { get; init; }
 }
 
 /// <summary>The identity and available replica count of an observed worker deployment.</summary>

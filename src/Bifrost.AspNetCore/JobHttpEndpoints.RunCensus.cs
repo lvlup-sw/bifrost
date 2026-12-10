@@ -30,7 +30,7 @@ public static partial class JobHttpEndpoints
         }
 
         var census = await context.RequestServices.GetRequiredService<IWorkflowRunCensus>()
-            .ReadAsync(new(principal.TenantId, principal.ActorId), service, tenant, activation, context.RequestAborted);
+            .ReadAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, service, tenant, activation, context.RequestAborted);
         if (census is null)
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;

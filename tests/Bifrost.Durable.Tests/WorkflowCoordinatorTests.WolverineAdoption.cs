@@ -106,7 +106,7 @@ public sealed partial class WorkflowCoordinatorTests
             await ReadProducerSqliteAsync(sqlite, "DROP TABLE ApprovedInvoiceAdoptions", ct);
             await using var ops = fixture.OpenEffectScope();
             var reruns = ops.ServiceProvider.GetRequiredService<DurableWorkReruns>();
-            var issued = await reruns.IssueAsync(new(run.Tenant, "operator"),
+            var issued = await reruns.IssueAsync(new() { TenantId = run.Tenant, ActorId = "operator" },
                 new(visit.Address, firstWork, Guid.NewGuid(), 1, "Verified effect-free fixture."), ct);
             await Assert.That(issued.Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
             var child = issued.Receipt!;

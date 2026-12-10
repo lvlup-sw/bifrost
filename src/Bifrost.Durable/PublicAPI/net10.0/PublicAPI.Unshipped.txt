@@ -88,3 +88,4 @@ Bifrost.Durable.Workflow.PostgresOutcomeCompletion.IsRecorded.get -> bool
 Bifrost.Durable.Workflow.PostgresOutcomeCompletion.Outcome.get -> Bifrost.Durable.Allocation.OutcomeResult
 Bifrost.Durable.Workflow.PostgresOutcomeCompletion.Outcome.init -> void
 Bifrost.Durable.Workflow.PostgresOutcomeCompletion.PostgresOutcomeCompletion(Bifrost.Durable.Allocation.OutcomeResult Outcome, Bifrost.Durable.Workflow.CallerTransactionCommit! Commit) -> void
+*REMOVED*Bifrost.Durable.Workflow.DurableDependencyQuota.DurableDependencyQuota(int MaximumConcurrent, int Burst, decimal StartsPerSecond) -> void

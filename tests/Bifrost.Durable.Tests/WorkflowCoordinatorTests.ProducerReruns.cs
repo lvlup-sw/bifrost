@@ -61,7 +61,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         await using var firstScope = fixture.OpenEffectScope();
         var store = firstScope.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
-        var caller = new RemoteJobPrincipal("rerun-" + Guid.NewGuid().ToString("N"), "author");
+        var caller = new RemoteJobPrincipal { TenantId = "rerun-" + Guid.NewGuid().ToString("N"), ActorId = "author" };
         var request = new JobStartV1(1, key, "invoice", job.InputSchema, Json(2));
         var journal = firstScope.ServiceProvider.GetRequiredService<PostgresWorkflowScheduleJournal>();
         await journal.InitializeAsync(ct);

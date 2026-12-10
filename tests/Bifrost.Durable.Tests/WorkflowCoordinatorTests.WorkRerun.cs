@@ -38,7 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
         var first = await StartSupervisedAsync(fixture);
         var originalEffect = await SendToReview(first);
         var original = (await fixture.ReadVisitAsync(first.Address.InvocationId))!.Visit.Intent;
-        var principal = new RemoteJobPrincipal(first.Address.Tenant, "operator");
+        var principal = new RemoteJobPrincipal { TenantId = first.Address.Tenant, ActorId = "operator" };
         var action = new WorkflowWorkRerun(first.Address, first.WorkId, Guid.NewGuid(), 1, "Retry verified effect-free work.");
 
         await using var operatorScope = fixture.OpenEffectScope();
@@ -151,7 +151,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var scope = fixture.OpenEffectScope();
         var reruns = scope.ServiceProvider.GetRequiredService<DurableWorkReruns>();
         var action = new WorkflowWorkRerun(claim.Address, claim.WorkId, Guid.NewGuid(), 1, "An empty current plan is insufficient.");
-        await Assert.That((await reruns.IssueAsync(new(claim.Address.Tenant, "operator"), action, ct)).Status)
+        await Assert.That((await reruns.IssueAsync(new() { TenantId = claim.Address.Tenant, ActorId = "operator" }, action, ct)).Status)
             .IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
         var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!;
         await Assert.That(await fixture.CountIntentsAsync(visit.Visit.Intent.Run)).IsEqualTo(1L);
@@ -173,14 +173,14 @@ public sealed partial class WorkflowCoordinatorTests
         var launched = await supervisor.AdvanceAsync(claim, ct);
         var job = ToWire((await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent).Job;
         var stop = await fixture.WorkStop!.RequestStopAsync(
-            new(claim.Address.Tenant, "producer"), job, claim.WorkId, Guid.NewGuid(), "Stop the running step.", ct);
+            new() { TenantId = claim.Address.Tenant, ActorId = "producer" }, job, claim.WorkId, Guid.NewGuid(), "Stop the running step.", ct);
         await Assert.That(stop.Audit!.Outcome).IsEqualTo(OutcomeKindV1.ReviewRequired);
         await fixture.Coordinator.ResumeAsync(new(claim.Address, claim.WorkId, 1), cancellationToken: ct);
         await Assert.That((await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingReview);
 
         await using var scope = fixture.OpenEffectScope();
         var reruns = scope.ServiceProvider.GetRequiredService<DurableWorkReruns>();
-        var principal = new RemoteJobPrincipal(claim.Address.Tenant, "operator");
+        var principal = new RemoteJobPrincipal { TenantId = claim.Address.Tenant, ActorId = "operator" };
         var action = new WorkflowWorkRerun(claim.Address, claim.WorkId, Guid.NewGuid(), 1, "Run the stopped step again.");
         await Assert.That((await reruns.IssueAsync(principal, action, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
 
@@ -223,7 +223,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var scope = fixture.OpenEffectScope();
         var reruns = scope.ServiceProvider.GetRequiredService<DurableWorkReruns>();
-        var principal = new RemoteJobPrincipal(run.Tenant, "operator");
+        var principal = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "operator" };
         var issued = await reruns.IssueAsync(principal, new(left.Address, left.WorkId, Guid.NewGuid(), 1, "Rerun the reviewed arm."), ct);
         await Assert.That(issued.Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
         var child = issued.Receipt!;
@@ -371,7 +371,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await supervisor.AdvanceAsync(claim, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         await fixture.Coordinator.ResumeAsync(new(claim.Address, claim.WorkId, 1), cancellationToken: ct);
         var original = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent;
-        var principal = new RemoteJobPrincipal(claim.Address.Tenant, "operator");
+        var principal = new RemoteJobPrincipal { TenantId = claim.Address.Tenant, ActorId = "operator" };
         var action = new WorkflowWorkRerun(claim.Address, claim.WorkId, Guid.NewGuid(), 1, "Replace closed effect-free work.");
 
         await using var scope = fixture.OpenEffectScope();

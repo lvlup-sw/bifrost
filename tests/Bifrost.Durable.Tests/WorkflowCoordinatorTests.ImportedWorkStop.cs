@@ -75,12 +75,12 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         await using var scope = fixture.OpenEffectScope();
         var store = scope.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
-        var actor = new RemoteJobPrincipal("tenant-test", "different-actor");
+        var actor = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "different-actor" };
         SupervisedClaim? active = null;
         Guid? activeLaunch = null;
         foreach (var original in historical)
         {
-            var admission = (JobStartResult.Accepted)await store.StartAsync(new("tenant-test", "importer"),
+            var admission = (JobStartResult.Accepted)await store.StartAsync(new() { TenantId = "tenant-test", ActorId = "importer" },
                 new(1, key, "import-" + original.Work.WorkId.ToString("N"), job.InputSchema, Json(2)), ct);
             var id = Guid.Parse(admission.Receipt.InvocationId);
             var work = Guid.Parse(admission.Receipt.WorkId);
@@ -172,10 +172,10 @@ public sealed partial class WorkflowCoordinatorTests
         public bool Granted { get; set; } = true;
 
         public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, RetainedBifrostWork work, bool actionAudit, CancellationToken ct) =>
-            ValueTask.FromResult(principal == new RemoteJobPrincipal("tenant-test", "different-actor"));
+            ValueTask.FromResult(principal == new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "different-actor" });
 
         public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, ImportedWorkHandoff handoff, Guid decision, string reason, CancellationToken ct) =>
-            ValueTask.FromResult(this.Granted && principal == new RemoteJobPrincipal("tenant-test", "different-actor"));
+            ValueTask.FromResult(this.Granted && principal == new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "different-actor" });
     }
 
     internal sealed class HistoricalOperatorDatabaseAttribute() : SkipAttribute("Requires a frozen database populated by the historical 0.7.3 writer.")

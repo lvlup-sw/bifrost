@@ -84,7 +84,7 @@ public sealed partial class WorkflowCoordinatorTests
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var first = (await fixture.Coordinator.StartAsync(run, Json(3), window))!;
         var work = (await fixture.Dispatcher.AdmitAsync(new(first.Address))).Receipt!.WorkId;
-        var actor = new RemoteJobPrincipal(run.Tenant, "producer");
+        var actor = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
         var job = ToWire(first).Job;
         await fixture.WorkStop!.RequestStopAsync(actor, job, work, Guid.NewGuid(), "withdraw");
         var request = new JobEffectFreeRerunRequestV1(1, "replace");
