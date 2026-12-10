@@ -216,13 +216,19 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
 
             CREATE OR REPLACE FUNCTION bifrost_allocation.clean_deleted_open_work()
             RETURNS trigger
-            LANGUAGE plpgsql AS $$
+            LANGUAGE plpgsql
+            SET enable_seqscan = off
+            AS $$
             BEGIN
                 IF EXISTS (SELECT 1 FROM old_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL) THEN
+                    WITH closed AS MATERIALIZED (
+                        SELECT DISTINCT o.pool, o.tenant, o.work_id
+                        FROM old_rows AS o
+                        WHERE o.work_id IS NOT NULL AND o.outcome_kind IS NULL AND o.dispatch_shard IS NULL
+                    )
                     DELETE FROM bifrost_allocation.open_work AS ow
-                    USING old_rows AS o
-                    WHERE o.work_id IS NOT NULL AND o.outcome_kind IS NULL AND o.dispatch_shard IS NULL
-                      AND ow.pool = o.pool AND ow.tenant = o.tenant AND ow.work_id = o.work_id;
+                    USING closed
+                    WHERE ow.pool = closed.pool AND ow.tenant = closed.tenant AND ow.work_id = closed.work_id;
                 END IF;
                 RETURN NULL;
             END
@@ -393,67 +399,69 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
 
             CREATE OR REPLACE FUNCTION bifrost_allocation.log_admitted_work()
             RETURNS trigger
-            LANGUAGE plpgsql AS $$
+            LANGUAGE plpgsql
+            SET enable_seqscan = off
+            AS $$
             DECLARE
                 rec record;
             BEGIN
-                IF EXISTS (
-                    SELECT 1
-                    FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL OR dispatch_shard IS NOT NULL) AS o
-                    JOIN (SELECT tenant, invocation_id FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL) AS n
-                        USING (tenant, invocation_id)) THEN
-                    INSERT INTO bifrost_allocation.open_work (pool, tenant, work_id, invocation_id, fairness_key)
-                    SELECT n.pool, n.tenant, n.work_id, n.invocation_id, n.fairness_key
-                    FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL OR dispatch_shard IS NOT NULL) AS o
-                    JOIN (SELECT pool, tenant, work_id, invocation_id, fairness_key FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL) AS n
-                        USING (tenant, invocation_id)
-                    ON CONFLICT (pool, tenant, work_id) DO NOTHING;
+                IF EXISTS (SELECT 1 FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL) THEN
+                    IF EXISTS (
+                        SELECT 1
+                        FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL OR dispatch_shard IS NOT NULL) AS o
+                        JOIN (SELECT tenant, invocation_id FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL) AS n
+                            USING (tenant, invocation_id)) THEN
+                        INSERT INTO bifrost_allocation.open_work (pool, tenant, work_id, invocation_id, fairness_key)
+                        SELECT n.pool, n.tenant, n.work_id, n.invocation_id, n.fairness_key
+                        FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL OR dispatch_shard IS NOT NULL) AS o
+                        JOIN (SELECT pool, tenant, work_id, invocation_id, fairness_key FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL) AS n
+                            USING (tenant, invocation_id)
+                        ON CONFLICT (pool, tenant, work_id) DO NOTHING;
+                    END IF;
                 END IF;
 
-                IF EXISTS (
-                    SELECT 1
-                    FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL) AS o
-                    JOIN (SELECT tenant, invocation_id FROM new_rows WHERE outcome_kind IS NOT NULL OR dispatch_shard IS NOT NULL) AS n
-                        USING (tenant, invocation_id)) THEN
+                IF EXISTS (SELECT 1 FROM new_rows WHERE work_id IS NOT NULL AND (outcome_kind IS NOT NULL OR dispatch_shard IS NOT NULL)) THEN
+                    WITH closed AS MATERIALIZED (
+                        SELECT DISTINCT n.pool, n.tenant, n.work_id
+                        FROM new_rows AS n
+                        WHERE n.work_id IS NOT NULL AND (n.outcome_kind IS NOT NULL OR n.dispatch_shard IS NOT NULL)
+                    )
                     DELETE FROM bifrost_allocation.open_work AS ow
-                    USING (
-                        SELECT o.pool, o.tenant, o.work_id
-                        FROM old_rows AS o
-                        JOIN new_rows AS n USING (tenant, invocation_id)
-                        WHERE o.work_id IS NOT NULL AND o.outcome_kind IS NULL AND o.dispatch_shard IS NULL
-                          AND (n.outcome_kind IS NOT NULL OR n.dispatch_shard IS NOT NULL)
-                    ) AS closed
+                    USING closed
                     WHERE ow.pool = closed.pool AND ow.tenant = closed.tenant AND ow.work_id = closed.work_id;
                 END IF;
 
-                IF EXISTS (
-                    SELECT 1
-                    FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL) AS o
-                    JOIN (SELECT tenant, invocation_id FROM new_rows WHERE work_id IS NOT NULL AND NOT fast_claim) AS n
-                        USING (tenant, invocation_id)) THEN
-                    INSERT INTO bifrost_allocation.work_history (tenant, work_id, revision, kind, recorded_at, snapshot, from_admission)
-                    SELECT n.tenant, n.work_id, 1, 'admitted', n.admitted_at,
-                        jsonb_build_object('state', 'pending', 'attempts', 0, 'failures', 0, 'waits', 0, 'permit', false, 'eligible', n.first_grant_after),
-                        true
-                    FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL) AS o
-                    JOIN (SELECT * FROM new_rows WHERE work_id IS NOT NULL AND NOT fast_claim) AS n
-                        USING (tenant, invocation_id);
+                IF EXISTS (SELECT 1 FROM new_rows WHERE work_id IS NOT NULL AND NOT fast_claim) THEN
+                    IF EXISTS (
+                        SELECT 1
+                        FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL) AS o
+                        JOIN (SELECT tenant, invocation_id FROM new_rows WHERE work_id IS NOT NULL AND NOT fast_claim) AS n
+                            USING (tenant, invocation_id)) THEN
+                        INSERT INTO bifrost_allocation.work_history (tenant, work_id, revision, kind, recorded_at, snapshot, from_admission)
+                        SELECT n.tenant, n.work_id, 1, 'admitted', n.admitted_at,
+                            jsonb_build_object('state', 'pending', 'attempts', 0, 'failures', 0, 'waits', 0, 'permit', false, 'eligible', n.first_grant_after),
+                            true
+                        FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL) AS o
+                        JOIN (SELECT * FROM new_rows WHERE work_id IS NOT NULL AND NOT fast_claim) AS n
+                            USING (tenant, invocation_id);
+                    END IF;
+
+                    FOR rec IN
+                        SELECT DISTINCT n.tenant, n.work_id
+                        FROM (SELECT tenant, invocation_id FROM old_rows WHERE fast_claim) AS o
+                        JOIN (SELECT tenant, invocation_id, work_id FROM new_rows WHERE NOT fast_claim AND work_id IS NOT NULL) AS n
+                            USING (tenant, invocation_id)
+                    LOOP
+                        PERFORM bifrost_allocation.materialize_fast_claim_history(rec.tenant, rec.work_id);
+                    END LOOP;
                 END IF;
 
-                FOR rec IN
-                    SELECT DISTINCT n.tenant, n.work_id
-                    FROM (SELECT tenant, invocation_id FROM old_rows WHERE fast_claim) AS o
-                    JOIN (SELECT tenant, invocation_id, work_id FROM new_rows WHERE NOT fast_claim AND work_id IS NOT NULL) AS n
-                        USING (tenant, invocation_id)
-                LOOP
-                    PERFORM bifrost_allocation.materialize_fast_claim_history(rec.tenant, rec.work_id);
-                END LOOP;
-
-                IF EXISTS (
-                    SELECT 1
-                    FROM (SELECT tenant, invocation_id, pool, dispatch_shard FROM old_rows WHERE outcome_kind IS NULL AND dispatch_shard IS NOT NULL) AS o
-                    JOIN (SELECT tenant, invocation_id FROM new_rows WHERE outcome_kind IS NOT NULL AND dispatch_shard IS NOT NULL) AS n
-                        USING (tenant, invocation_id)) THEN
+                IF EXISTS (SELECT 1 FROM new_rows WHERE outcome_kind IS NOT NULL AND dispatch_shard IS NOT NULL) THEN
+                    IF EXISTS (
+                        SELECT 1
+                        FROM (SELECT tenant, invocation_id, pool, dispatch_shard FROM old_rows WHERE outcome_kind IS NULL AND dispatch_shard IS NOT NULL) AS o
+                        JOIN (SELECT tenant, invocation_id FROM new_rows WHERE outcome_kind IS NOT NULL AND dispatch_shard IS NOT NULL) AS n
+                            USING (tenant, invocation_id)) THEN
                     UPDATE bifrost_allocation.pool_shard AS ps
                     SET active_count = greatest(0, ps.active_count - d.cnt)
                     FROM (
@@ -477,6 +485,7 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
                         GROUP BY o.pool, o.dispatch_shard, o.tenant, coalesce(o.fairness_key, '')
                     ) AS d
                     WHERE psk.pool = d.pool AND psk.shard = d.shard AND psk.tenant = d.tenant AND psk.key = d.key;
+                    END IF;
                 END IF;
 
                 RETURN NULL;

@@ -20,14 +20,20 @@ internal sealed class DirectStepExecutionHub
     public ChannelReader<ClaimedStepVisit> RegisterPool(string pool, TimeSpan leaseDuration)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
-        var channel = Channel.CreateUnbounded<ClaimedStepVisit>(new UnboundedChannelOptions
-        {
-            SingleReader = true,
-            SingleWriter = false,
-            AllowSynchronousContinuations = false,
-        });
-        this.pools[pool] = new PoolRegistration(leaseDuration, channel);
-        return channel.Reader;
+        var registration = this.pools.GetOrAdd(
+            pool,
+            static (_, duration) =>
+            {
+                var channel = Channel.CreateUnbounded<ClaimedStepVisit>(new UnboundedChannelOptions
+                {
+                    SingleReader = true,
+                    SingleWriter = false,
+                    AllowSynchronousContinuations = false,
+                });
+                return new PoolRegistration(duration, channel);
+            },
+            leaseDuration);
+        return registration.Channel.Reader;
     }
 
     public void UnregisterPool(string pool)

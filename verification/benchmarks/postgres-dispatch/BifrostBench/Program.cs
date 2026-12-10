@@ -4,6 +4,10 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -123,7 +127,7 @@ internal static partial class Program
             bool cold = mode == "cold";
             bool hosted = mode == "hosted";
             await using var warmDataSource = NpgsqlDataSource.Create(benchConn);
-            await SeedAndWarmAsync(warmDataSource, harnessConn, mode, policy, jobs, seedBench: !hosted);
+            await SeedAndWarmAsync(warmDataSource, harnessConn, mode, policy, jobs, seedBench: !hosted && !cold);
             if (!cold)
             {
                 await PrewarmConnectionsAsync(warmDataSource, connections: 3);
@@ -133,7 +137,7 @@ internal static partial class Program
             var options = BuildOptions(mode);
             var success = new AllocationOutcome(AllocationOutcomeKind.Succeeded, "done");
 
-            long startTick;
+            long startTick = 0;
             long firstHandlerTick = 0;
             double drainSeconds;
             NpgsqlDataSource? coldDataSource = cold ? NpgsqlDataSource.Create(benchConn) : null;
@@ -143,78 +147,136 @@ internal static partial class Program
             string? walStart = null;
             try
             {
-                await using var dispatcher = new PostgresWorkDispatcher(
-                    coldDataSource ?? warmDataSource,
-                    "bench-pool",
-                    limits,
-                    (_, _) =>
-                    {
-                        if (Volatile.Read(ref firstHandlerTick) == 0)
-                        {
-                            Interlocked.CompareExchange(ref firstHandlerTick, Stopwatch.GetTimestamp(), 0);
-                        }
-
-                        return ValueTask.FromResult(success);
-                    },
-                    options);
-
-                if (!cold)
-                {
-                    await dispatcher.WarmAsync();
-                }
-
                 long completed;
-                if (hosted)
+                if (cold)
                 {
-                    using var runCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-                    Task<long> runTask = dispatcher.RunUntilCompletedAsync(HostedWarmupJobs + jobs, runCts.Token);
-                    int capacity = HostedWarmupJobs + jobs + 16;
-                    await SeedPoolAsync(harnessConn, new PostgresAllocator(), "bench-pool", limits, policy, HostedWarmupJobs, opPrefix: "warm-", pendingCapacity: capacity);
-                    while (dispatcher.CompletedCount < HostedWarmupJobs)
+                    await ConfigureEmptyPoolRowAsync(harnessConn, "bench-pool", limits, pendingCapacity: jobs + 16);
+                    using var coldHost = Host.CreateDefaultBuilder()
+                        .ConfigureLogging(logging => logging.ClearProviders())
+                        .ConfigureServices(services =>
+                        {
+                            services.AddSingleton(coldDataSource!);
+                            services.AddBifrostPostgresWorkDispatcher(
+                                "bench-pool",
+                                limits,
+                                (_, _, _) =>
+                                {
+                                    if (Volatile.Read(ref firstHandlerTick) == 0)
+                                    {
+                                        Interlocked.CompareExchange(ref firstHandlerTick, Stopwatch.GetTimestamp(), 0);
+                                    }
+
+                                    return ValueTask.FromResult(success);
+                                });
+                        })
+                        .Build();
+
+                    await coldHost.StartAsync();
+                    try
                     {
-                        if (runTask.IsCompleted)
-                        {
-                            await runTask;
-                        }
+                        var coldDispatcher = coldHost.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("bench-pool");
+                        await Task.Delay(TimeSpan.FromMilliseconds(1200));
+                        await CheckpointAndResetCountersAsync(monitorConn);
+                        before = await ReadCountersAsync(monitorConn, dbName);
+                        walStart = await ReadWalLsnAsync(monitorConn);
 
-                        await Task.Delay(5);
+                        using var runCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+                        await SeedPoolAsync(
+                            harnessConn,
+                            new PostgresAllocator(),
+                            "bench-pool",
+                            limits,
+                            policy,
+                            jobs,
+                            onCommit: () =>
+                            {
+                                Volatile.Write(ref firstHandlerTick, 0);
+                                startTick = Stopwatch.GetTimestamp();
+                            },
+                            pendingCapacity: jobs + 16);
+                        cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
+                        await coldDispatcher.WaitForCompletedCountAsync(jobs, runCts.Token);
+                        drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
+                        cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
+                        completed = coldDispatcher.CompletedCount;
                     }
-
-                    await Task.Delay(TimeSpan.FromMilliseconds(1200));
-                    await CheckpointAndResetCountersAsync(monitorConn);
-                    before = await ReadCountersAsync(monitorConn, dbName);
-                    walStart = await ReadWalLsnAsync(monitorConn);
-                    startTick = 0;
-                    await SeedPoolAsync(
-                        harnessConn,
-                        new PostgresAllocator(),
-                        "bench-pool",
-                        limits,
-                        policy,
-                        jobs,
-                        onCommit: () =>
-                        {
-                            Volatile.Write(ref firstHandlerTick, 0);
-                            startTick = Stopwatch.GetTimestamp();
-                        },
-                        pendingCapacity: capacity);
-                    cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
-                    completed = await runTask - HostedWarmupJobs;
-                    drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
-                    cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
+                    finally
+                    {
+                        await coldHost.StopAsync();
+                        await PostgresWakeNotifier.SharedFor(coldDataSource!).DisposeAsync();
+                    }
                 }
                 else
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(1200));
-                    await CheckpointAndResetCountersAsync(monitorConn);
-                    before = await ReadCountersAsync(monitorConn, dbName);
-                    walStart = await ReadWalLsnAsync(monitorConn);
-                    cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
+                    await using var dispatcher = new PostgresWorkDispatcher(
+                        warmDataSource,
+                        "bench-pool",
+                        limits,
+                        (_, _) =>
+                        {
+                            if (Volatile.Read(ref firstHandlerTick) == 0)
+                            {
+                                Interlocked.CompareExchange(ref firstHandlerTick, Stopwatch.GetTimestamp(), 0);
+                            }
 
-                    startTick = Stopwatch.GetTimestamp();
-                    completed = await dispatcher.DrainAsync();
-                    drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
-                    cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
+                            return ValueTask.FromResult(success);
+                        },
+                        options);
+
+                    await dispatcher.WarmAsync();
+
+                    if (hosted)
+                    {
+                        using var runCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+                        Task<long> runTask = dispatcher.RunUntilCompletedAsync(HostedWarmupJobs + jobs, runCts.Token);
+                        int capacity = HostedWarmupJobs + jobs + 16;
+                        await SeedPoolAsync(harnessConn, new PostgresAllocator(), "bench-pool", limits, policy, HostedWarmupJobs, opPrefix: "warm-", pendingCapacity: capacity);
+                        while (dispatcher.CompletedCount < HostedWarmupJobs)
+                        {
+                            if (runTask.IsCompleted)
+                            {
+                                await runTask;
+                            }
+
+                            await Task.Delay(5);
+                        }
+
+                        await Task.Delay(TimeSpan.FromMilliseconds(1200));
+                        await CheckpointAndResetCountersAsync(monitorConn);
+                        before = await ReadCountersAsync(monitorConn, dbName);
+                        walStart = await ReadWalLsnAsync(monitorConn);
+                        startTick = 0;
+                        await SeedPoolAsync(
+                            harnessConn,
+                            new PostgresAllocator(),
+                            "bench-pool",
+                            limits,
+                            policy,
+                            jobs,
+                            onCommit: () =>
+                            {
+                                Volatile.Write(ref firstHandlerTick, 0);
+                                startTick = Stopwatch.GetTimestamp();
+                            },
+                            pendingCapacity: capacity);
+                        cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
+                        completed = await runTask - HostedWarmupJobs;
+                        drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
+                        cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
+                    }
+                    else
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(1200));
+                        await CheckpointAndResetCountersAsync(monitorConn);
+                        before = await ReadCountersAsync(monitorConn, dbName);
+                        walStart = await ReadWalLsnAsync(monitorConn);
+                        cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
+
+                        startTick = Stopwatch.GetTimestamp();
+                        completed = await dispatcher.DrainAsync();
+                        drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
+                        cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
+                    }
                 }
 
                 if (completed != jobs)
@@ -569,6 +631,37 @@ internal static partial class Program
         }
 
         await tx.CommitAsync();
+    }
+
+    [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]
+    private static async Task ConfigureEmptyPoolRowAsync(
+        string harnessConn,
+        string pool,
+        AllocationLimits limits,
+        int pendingCapacity)
+    {
+        var topology = limits.RelaxedPriority?.Bind();
+        await using var conn = new NpgsqlConnection(harnessConn);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand(
+            CommentPrefix + """
+            INSERT INTO bifrost_allocation.pool
+                (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy, fairness_pending, fairness_concurrency,
+                 relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes)
+            VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9)
+            ON CONFLICT (pool) DO NOTHING
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(pool);
+        cmd.Parameters.AddWithValue(pendingCapacity);
+        cmd.Parameters.AddWithValue(string.IsNullOrEmpty(limits.OrderingIdentity) ? DBNull.Value : limits.OrderingIdentity);
+        cmd.Parameters.AddWithValue(limits.FairnessKey is { } fk ? fk.Pending : DBNull.Value);
+        cmd.Parameters.AddWithValue(limits.FairnessKey is { } fk2 ? fk2.Concurrency : DBNull.Value);
+        cmd.Parameters.AddWithValue(topology is null ? 0 : 1);
+        cmd.Parameters.AddWithValue(topology?.SizingInput ?? 0);
+        cmd.Parameters.AddWithValue(topology?.ExplicitSizing ?? false);
+        cmd.Parameters.AddWithValue(topology?.StripeCount ?? 0);
+        await cmd.ExecuteNonQueryAsync();
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]

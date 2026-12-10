@@ -31,10 +31,57 @@ internal sealed partial class DirectStepExecutionService(
     IServiceScopeFactory scopes,
     IEnumerable<HostActivationCheck> registrations,
     TimeProvider clock,
-    ILogger<DirectStepExecutionService> logger) : BackgroundService
+    ILogger<DirectStepExecutionService> logger) : BackgroundService, IHostedLifecycleService
 {
     private readonly HostActivationCheck[] roles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
     private readonly ConcurrentDictionary<Guid, ActiveLease> activeLeases = new();
+
+    public Task StartingAsync(CancellationToken cancellationToken)
+    {
+        if (this.roles.Length == 0 || rootServices.GetService<IStepExecutor>() is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var explicitOptions = rootServices.GetService<StepExecutionOptions>();
+        var pollingPolicy = rootServices.GetService<SupervisorPollingPolicy>();
+        if (explicitOptions is null && pollingPolicy is null && rootServices.GetService<ManualSupervisionMarker>() is not null)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (rootServices.GetService<DurableDispatchRoutes>() is not { } routes ||
+            rootServices.GetService<DirectStepExecutionHub>() is not { } directHub)
+        {
+            return Task.CompletedTask;
+        }
+
+        var graphs = this.roles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
+        var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();
+        bool recoveryEnabled = rootServices.GetService<RecoveryRuntimeSession>() is not null;
+        var activations = rootServices.GetService<WorkflowActivationCatalog>();
+        string[] pools = routes.DirectPoolsFor(graphs, customLaunchers, recoveryEnabled, activations);
+        if (pools.Length == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        TimeSpan leaseDuration = explicitOptions?.LeaseDuration
+            ?? rootServices.GetService<SupervisorLimits>()?.HeartbeatLease
+            ?? TimeSpan.FromSeconds(30);
+        foreach (string pool in pools)
+        {
+            directHub.RegisterPool(pool, leaseDuration);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
