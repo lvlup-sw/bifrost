@@ -171,6 +171,92 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
       "parallelizable": false
     }
   ],
-  "decisions": []
+  "decisions": [
+    {
+      "id": "D-1",
+      "question": "A3: when a parked retry comes due but its team is full, what happens? A: wait for a free place. B: launch over the limit.",
+      "default": "A: wait for a free place.",
+      "status": "answered",
+      "answer": "A: The due retry counts again and blocks new grants for that tenant, so it takes the next free place. The tenant never runs over PerTenant.",
+      "tier": "fork",
+      "contrast": {
+        "input": {
+          "perTenant": 1,
+          "dueRetries": 1,
+          "running": 1
+        },
+        "optionA": "The due retry waits, counted, until the running step ends.",
+        "optionB": "The due retry launches at once; the tenant briefly runs 2.",
+        "frame": "A due retry with a free place launches the same way in both."
+      },
+      "appliesTo": [
+        "DR-2"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-2",
+      "question": "A3: should freeing the place on retry always apply, or be an opt-in host setting?",
+      "default": "A: always, as a clean break.",
+      "status": "answered",
+      "answer": "A: Always, with no setting. The changelog notes the change.",
+      "tier": "fork",
+      "contrast": {
+        "input": {
+          "hostSetting": "none"
+        },
+        "optionA": "Every PostgreSQL host frees the place on a scheduled retry.",
+        "optionB": "Only hosts that set AllocationLimits.RetryHoldsPlace=false free it.",
+        "frame": "Work with no scheduled retry counts the same in both."
+      },
+      "appliesTo": [
+        "DR-1"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-3",
+      "question": "A3: how should a step stop retries on a failure a retry cannot fix? A: the step reports a final failure. B: a RetryOn filter on RetryPolicy.",
+      "default": "A: the step reports a final failure.",
+      "status": "answered",
+      "answer": "A: The handler throws a new sealed exception, or the launcher returns a failed observation marked final. The graph and its digest do not change.",
+      "tier": "fork",
+      "contrast": {
+        "input": {
+          "retry": "RetryPolicy(5, 1 minute)",
+          "fault": "final"
+        },
+        "optionA": "The step signals final at runtime; no graph change.",
+        "optionB": "The catalog declares RetryOn with a host classifier; the graph digest changes.",
+        "frame": "A non-final fault retries the same in both."
+      },
+      "appliesTo": [
+        "DR-3"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-4",
+      "question": "Final failure: what is the new exception type called?",
+      "default": "FinalStepFailureException, or a better FDG name found in review.",
+      "status": "delegated",
+      "tier": "delegated",
+      "appliesTo": [
+        "T-03"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-5",
+      "question": "Due retry waiting for a place: when does the supervisor look again?",
+      "default": "On the next supervisor poll.",
+      "status": "delegated",
+      "tier": "delegated",
+      "appliesTo": [
+        "T-02"
+      ],
+      "round": 1
+    }
+  ]
 }
 ```
