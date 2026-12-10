@@ -30,12 +30,13 @@ public sealed partial class ManagedRecoveryRuntimeGate
 
     private string IdentityQuery => this.systemReadable ? ReadableIdentityQuery : LimitedIdentityQuery;
 
-    /// <summary>Reads the epoch row and the server identity in one statement. Returns the state when the epoch is stale.</summary>
-    private async Task<ServerState?> CheckAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
+    /// <summary>Reads the epoch row and the server identity in one statement. Reports a stale epoch and the restore mark.</summary>
+    private async Task<(ServerState? Stale, bool Restored)> CheckAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
     {
         var generation = await this.ReadGenerationAsync(cancellationToken);
         await using var command = this.workload.CreateCommand($"""
-            SELECT e.epoch, e.server_address, e.server_port, e.system_identifier, e.endpoint_generation, server.*
+            SELECT e.epoch, e.server_address, e.server_port, e.system_identifier, e.endpoint_generation, server.*,
+                   e.restored_at IS NOT NULL
             FROM ({this.IdentityQuery}) AS server(address, port, system_identifier, in_recovery)
             LEFT JOIN bifrost_allocation.managed_epoch e ON e.installation = $1
             """);
@@ -58,7 +59,8 @@ public sealed partial class ManagedRecoveryRuntimeGate
         {
             Generation = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4),
         };
-        return reader.GetInt64(0) == epoch.Value && recorded.SameServer(server) ? null : server;
+        var current = reader.GetInt64(0) == epoch.Value && recorded.SameServer(server);
+        return (current ? null : server, reader.GetBoolean(9));
     }
 
     /// <summary>Refuses a stale mutation. Renews the epoch only when no renewal moved it past the epoch the caller observed.</summary>

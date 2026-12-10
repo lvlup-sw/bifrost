@@ -62,6 +62,7 @@ public sealed partial class WorkflowEffectJournal
             return new(WorkflowEffectDisposition.Ineligible);
         }
 
+        var prepared = transactions.RecoveryEpoch;
         var result = await transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope), async (context, cancellationToken) =>
         {
@@ -105,12 +106,9 @@ public sealed partial class WorkflowEffectJournal
             return grant;
         }, cancellationToken);
 
-        if (result.Disposition == WorkflowEffectDisposition.SendAuthorized)
-        {
-            await transactions.RecordExternalEffectSendAsync(result.Case!, cancellationToken);
-        }
-
-        return result;
+        return result.Disposition == WorkflowEffectDisposition.SendAuthorized
+            ? await this.ReleaseSendAsync(result, prepared, cancellationToken)
+            : result;
     }
 
     /// <summary>Records exact destination evidence for a publication, including after supersession.</summary>

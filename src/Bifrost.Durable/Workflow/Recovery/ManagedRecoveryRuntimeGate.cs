@@ -87,7 +87,7 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         ServerState? stale;
         try
         {
-            stale = await this.CheckAsync(epoch, cancellationToken);
+            (stale, _) = await this.CheckAsync(epoch, cancellationToken);
         }
         catch
         {
@@ -104,25 +104,23 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         throw await this.RefuseStaleAsync(epoch, cancellationToken);
     }
 
-    /// <summary>Checks that an external send prepared under the epoch may go out now.</summary>
-    internal async Task VerifySendAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
+    /// <summary>Checks that an external send prepared under the epoch may go out now. Returns whether the restore mark is set.</summary>
+    internal async Task<bool> VerifySendAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(epoch);
         await this.AdmitAsync(epoch, cancellationToken);
         ServerState? stale;
+        bool restored;
         try
         {
-            stale = await this.CheckAsync(epoch, cancellationToken);
+            (stale, restored) = await this.CheckAsync(epoch, cancellationToken);
         }
         finally
         {
             this.Leave();
         }
 
-        if (stale is not null)
-        {
-            throw await this.RefuseStaleAsync(epoch, cancellationToken);
-        }
+        return stale is null ? restored : throw await this.RefuseStaleAsync(epoch, cancellationToken);
     }
 
     private async Task AdmitAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
