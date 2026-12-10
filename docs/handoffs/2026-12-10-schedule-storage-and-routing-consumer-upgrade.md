@@ -22,4 +22,6 @@ A durable schedule host needs less code. The changes are additive, except that a
 - After a rollback rebind the calendar keeps the newer release's generation, definition and cadence. The older graph delivers its occurrences to its own target. Roll-forward rebinds it back.
 - Delivery accepts an occurrence whose generation is higher than the compiled schedule's generation only when the digest, target and input contract match. This is the state a rollback rebind leaves.
 - An all-tenants discovery page sets `tenant` on each item; a one-tenant page never does. A client that checks a page's order must order an all-tenants page by (tenant, name).
+- Before you grant `AllowsServiceListingAsync`, make sure `IScheduleOperatorAccess.AllowsAsync` checks `scope.Tenant`. On an all-tenants page the route calls it with the tenant of each calendar, not the tenant of the actor.
+- One all-tenants request reads at most 1,024 calendars. When it stops there, the page can be short or empty and still carries a cursor. Follow the cursor until it is absent.
 - Route-free `PostgresScheduleBindings` throw if `DeliverAsync` is called before `AddBifrostPostgresScheduleDelivery` binds them.

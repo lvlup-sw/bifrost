@@ -11,6 +11,9 @@ namespace Bifrost.AspNetCore;
 
 public static partial class JobHttpEndpoints
 {
+    /// <summary>The most calendars one all-tenants discovery request reads, visible or not.</summary>
+    internal const int ServiceListingScanLimit = 1024;
+
     // Keep a normal page within the client's default byte bound. A single large custom declaration remains readable.
     private static async Task RunScheduleDiscoveryAsync(HttpContext context)
     {
@@ -129,7 +132,9 @@ public static partial class JobHttpEndpoints
     /// <summary>Pages the service's calendars in every tenant for an actor with a service-wide listing grant.</summary>
     /// <remarks>
     /// The cursor protects the last (tenant, name) pair, separated by a line feed, which no identifier contains.
-    /// Each calendar also needs its state-read grant in its own tenant.
+    /// Each calendar also needs its state-read grant in its own tenant. One request reads at most
+    /// <see cref="ServiceListingScanLimit"/> calendars. When it stops there, the cursor names the last calendar read, which the
+    /// actor can be unable to see, so a short or empty page can still carry a cursor.
     /// </remarks>
     private static async Task RunServiceScheduleDiscoveryAsync(HttpContext context, JobHttpPrincipal actor, IScheduleOperatorAccess access,
         ScheduleDiscoveryQueryV1 query, CancellationToken ct)
@@ -172,11 +177,13 @@ public static partial class JobHttpEndpoints
         var visible = new List<ScheduleDescriptorV1>();
         string? continuation = null;
         long used = 0;
+        int scanned = 0;
         while (continuation is null)
         {
             var rows = await store.DiscoverServiceAsync(query.Service, afterTenant, afterKey, batch, ct);
             foreach (var row in rows)
             {
+                scanned++;
                 (afterTenant, afterKey) = (row.Tenant, row.Descriptor.Name);
                 var scope = new ScheduleScope(query.Service, row.Tenant, row.Descriptor.Name);
                 if (!await access.AllowsAsync(actor, scope,
@@ -198,6 +205,10 @@ public static partial class JobHttpEndpoints
             }
 
             if (rows.Count < batch) break;
+            if (continuation is null && scanned >= ServiceListingScanLimit)
+            {
+                continuation = protector.Protect(afterTenant + "\n" + afterKey);
+            }
         }
 
         var page = new ScheduleDiscoveryPageV1(1, query.Service, query.Tenant, visible.ToArray(), continuation);

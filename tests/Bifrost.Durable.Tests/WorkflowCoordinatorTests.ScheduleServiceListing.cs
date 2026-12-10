@@ -60,6 +60,41 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(async () => await client.DiscoverSchedulesAsync(query with { Name = "every", Limit = null }, ct)).Throws<ArgumentException>();
     }
 
+    /// <summary>
+    /// One all-tenants request stops after the scan limit of 1,024 calendars, even when the actor can read none of the calendars it read. The page
+    /// is empty and carries a cursor, and the next request continues after the last calendar read.
+    /// </summary>
+    /// <returns>A task that completes after the second page.</returns>
+    [Test]
+    public async Task ScheduleDiscoveryOfEveryTenantStopsAtTheScanLimit()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var ct = timeout.Token;
+        var service = "listing-" + Guid.NewGuid().ToString("N");
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        WorkflowSchedule Calendar(string tenant, string key) => new(new(service, tenant, key),
+            new(key, 1, new("export", 1), CadenceDefinition.Every(TimeSpan.FromMinutes(1)), "UTC", MissedOccurrencePolicy.Skip, null,
+                new("project", [PlatformSchemas.Occurrence], "job-input")), new string('a', 64), now, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5));
+        var store = new InMemoryWorkflowScheduleJournal(new WorkflowScheduleLimits { SchedulesPerService = 4096 });
+        for (int index = 0; index < 1034; index++)
+        {
+            await store.CreateAsync(Calendar($"tenant-{index:D5}", "secret"), ct);
+        }
+
+        await store.CreateAsync(Calendar("tenant-z", "every"), ct);
+        await using var host = await StartCalendar(store, new ServiceListingAccess(service), ct);
+        using var http = ConnectCalendar(host, "operator-fixture");
+        var client = new BifrostClient(http);
+        var query = new ScheduleDiscoveryQueryV1(1, service, "tenant-test", Limit: 5, AllTenants: true);
+
+        var first = (await client.DiscoverSchedulesAsync(query, ct))!;
+        await Assert.That(first.Items.Length).IsEqualTo(0);
+        await Assert.That(first.Cursor).IsNotNull();
+        var second = (await client.DiscoverSchedulesAsync(query with { Cursor = first.Cursor }, ct))!;
+        await Assert.That(second.Items.Select(item => (item.Tenant, item.Name)).SequenceEqual([("tenant-z", "every")])).IsTrue();
+        await Assert.That(second.Cursor).IsNull();
+    }
+
     private sealed class ServiceListingAccess(string service) : IScheduleOperatorAccess
     {
         public ValueTask<bool> AllowsListingAsync(JobHttpPrincipal actor, string selected, string tenant, CancellationToken cancellationToken) =>

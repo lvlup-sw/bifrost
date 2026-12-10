@@ -14,8 +14,9 @@ public interface IWorkflowScheduleDiscovery
 
 /// <summary>Reads the live calendars of one service in every tenant, for trusted host code.</summary>
 /// <remarks>
-/// This listing crosses tenants, so it is an in-process API only. No operator route serves it. Use it, for example, to find a
-/// calendar after its tenant changed.
+/// This listing crosses tenants. The operator discovery route serves it only for a query with <c>allTenants</c>, to an actor
+/// that has the service-wide listing grant and the state-read grant of each calendar. Use it, for example, to find a calendar
+/// after its tenant changed.
 /// </remarks>
 public interface IWorkflowScheduleServiceDiscovery
 {

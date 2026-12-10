@@ -1,4 +1,5 @@
 using Bifrost.Builders;
+using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Scheduling;
@@ -7,6 +8,7 @@ using Bifrost.Execution.Scheduling;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Scheduling;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Bifrost.Durable.Tests;
 
@@ -54,6 +56,12 @@ public sealed partial class ScheduleJournalTests
         var localBindings = new LocalScheduleBindings(local.Compiled.Dispatcher,
             [LocalScheduleBinding.Create("report", "rollback.request", local.Job, ProjectRollback)]);
         await Assert.That(localBindings.Resolve(claim.Occurrence)).IsNotNull();
+        var otherJob = claim.Occurrence with { Job = new(claim.Occurrence.Job.Name, claim.Occurrence.Job.Version + 1) };
+        var otherInput = claim.Occurrence with { Input = claim.Occurrence.Input with { Id = "rollback.other" } };
+        await Assert.That(RollbackPostgresBindings(older).Resolve(otherJob)).IsNull();
+        await Assert.That(RollbackPostgresBindings(older).Resolve(otherInput)).IsNull();
+        await Assert.That(localBindings.Resolve(otherJob)).IsNull();
+        await Assert.That(localBindings.Resolve(otherInput)).IsNull();
 
         await Assert.That((await InstallAsync(journal, newer.Dispatcher, newer.Digest, service, tenant, now)).Single().Outcome)
             .IsEqualTo(ScheduleRegistrationOutcome.Rebound);
@@ -105,6 +113,74 @@ public sealed partial class ScheduleJournalTests
             [new DurableJobRoute(compiled.Digest, compiled.Worker.Jobs.Single().Key, "rollback", new AllocationLimits { Pool = 1, PerTenant = 1 })]);
 
     private static string ProjectRollback(ScheduleOccurrence occurrence) => occurrence.Schedule;
+}
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    /// <summary>
+    /// After a rollback across a schedule generation, the older graph delivers the newer calendar's occurrence to its own target.
+    /// The visit runs on the older graph and keeps the calendar's higher generation in its dispatch address.
+    /// </summary>
+    /// <returns>A task that completes after the delivery.</returns>
+    [Test]
+    public async Task AnOlderGraphDeliversARolledBackCalendarToItsOwnTarget()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        var serviceKey = "rollback-" + Guid.NewGuid().ToString("N");
+        var newer = CompileRollbackDelivery(serviceKey, generation: 2, TimeSpan.FromHours(1));
+        var older = CompileRollbackDelivery(serviceKey, generation: 1, TimeSpan.FromHours(24));
+        await Assert.That(older.Digest).IsNotEqualTo(newer.Digest);
+        var job = older.Worker.Jobs.Single();
+        var key = new JobKeyV1(serviceKey, job.Key.Name, job.Key.Version);
+        var providerSchema = "p" + Guid.NewGuid().ToString("N");
+        var pool = "rollback-" + Guid.NewGuid().ToString("N");
+        var limits = new AllocationLimits { Pool = 2, PerTenant = 2 };
+        var bindings = RebindBindings(older, pool, limits);
+        var tenant = "rollback-" + Guid.NewGuid().ToString("N");
+        var schedule = new ScheduleScope(serviceKey, tenant, "invoice");
+
+        await using var fixture = await Fixture.StartAsync(service: older, providerSchema: providerSchema, physicalPool: pool,
+            allocationLimits: limits, configureProducer: RebindProducer(older, bindings, key));
+        await using var scope = fixture.OpenEffectScope();
+        var journal = scope.ServiceProvider.GetRequiredService<PostgresWorkflowScheduleJournal>();
+        await journal.InitializeAsync(ct);
+        var anchor = DateTimeOffset.UtcNow;
+        CatalogScheduleInstallation Install(CompiledService compiled) => new()
+        {
+            Dispatcher = compiled.Dispatcher, GraphDigest = compiled.Digest, Service = serviceKey, Tenant = tenant, Anchor = anchor,
+        };
+        await Assert.That((await journal.InstallCatalogSchedulesAsync(Install(newer), ct)).Single().Outcome)
+            .IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        await Assert.That((await journal.InstallCatalogSchedulesAsync(Install(older), ct)).Single().Outcome)
+            .IsEqualTo(ScheduleRegistrationOutcome.Rebound);
+
+        var state = (await journal.ReadScheduleAsync(schedule, ct))!;
+        await Assert.That(state.Schedule.Definition.Generation).IsEqualTo(2L);
+        var trigger = await journal.TriggerAsync(schedule, new(2, state.Revision), "after-rollback", DateTimeOffset.UtcNow, ct);
+        var claim = (await journal.ClaimCompatibleAsync(serviceKey, [older.Digest], DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1), ct))!;
+        await Assert.That(claim).IsNotNull();
+        await Assert.That(claim.Occurrence.Id).IsEqualTo(trigger.OccurrenceId);
+        await Assert.That(claim.Occurrence.Generation).IsEqualTo(2L);
+
+        var admitted = await bindings.DeliverAsync(journal, claim, DateTimeOffset.UtcNow, TimeSpan.FromMilliseconds(1), ct);
+        await Assert.That(admitted?.Status).IsEqualTo(AdmissionStatus.Accepted);
+        await Assert.That((await journal.ReadOccurrenceAsync(schedule, trigger.OccurrenceId!, ct))!.Status)
+            .IsEqualTo(WorkflowOccurrenceStatus.Delivered);
+        var visit = (await fixture.ReadVisitAsync(OccurrenceInvocation(trigger.OccurrenceId!)))!;
+        await Assert.That(visit.Visit.Intent.Run.GraphDigest).IsEqualTo(older.Digest);
+        await Assert.That(visit.Visit.Intent.Address.Generation).IsEqualTo(2L);
+    }
+
+    /// <summary>Compiles one schedule generation of the same job and input, with its own cadence.</summary>
+    private static CompiledService CompileRollbackDelivery(string serviceKey, long generation, TimeSpan every)
+    {
+        var service = Service.Create(serviceKey);
+        var schema = new Schema<int>(Schema);
+        var declaration = service.Job("execute", 1, schema, schema).In(service.Pool("logical")).Handler("durable.execute");
+        service.Schedule("invoice", generation, declaration, CadenceDefinition.Every(every)).Input("daily.input", ProjectInvoice);
+        return ServiceCompiler.Compile(service.Build()).Service!;
+    }
 }
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(string))]
