@@ -8,3 +8,49 @@ const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.ResultV
 const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.WorkDirectory = "/bifrost" -> string!
 static Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.Observation.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>!
 static Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.Request.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest!>!
+Bifrost.Durable.Workflow.Recovery.FileManagedRecoveryHighWater
+Bifrost.Durable.Workflow.Recovery.FileManagedRecoveryHighWater.FileManagedRecoveryHighWater(string! directory) -> void
+Bifrost.Durable.Workflow.Recovery.FileManagedRecoveryHighWater.ReadAsync(string! installation, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<long?>
+Bifrost.Durable.Workflow.Recovery.FileManagedRecoveryHighWater.WriteAsync(Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Bifrost.Durable.Workflow.Recovery.IEffectDestinationObserver
+Bifrost.Durable.Workflow.Recovery.IEffectDestinationObserver.ObserveAsync(Bifrost.Durable.Workflow.Effects.WorkflowEffectCase! effect, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Effects.WorkflowEffectObservation!>
+Bifrost.Durable.Workflow.Recovery.IManagedRecoveryHighWater
+Bifrost.Durable.Workflow.Recovery.IManagedRecoveryHighWater.ReadAsync(string! installation, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<long?>
+Bifrost.Durable.Workflow.Recovery.IManagedRecoveryHighWater.WriteAsync(Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Bifrost.Durable.Workflow.Recovery.ManagedCommitAcknowledgment
+Bifrost.Durable.Workflow.Recovery.ManagedCommitAcknowledgment.Asynchronous = 2 -> Bifrost.Durable.Workflow.Recovery.ManagedCommitAcknowledgment
+Bifrost.Durable.Workflow.Recovery.ManagedCommitAcknowledgment.Synchronous = 1 -> Bifrost.Durable.Workflow.Recovery.ManagedCommitAcknowledgment
+Bifrost.Durable.Workflow.Recovery.ManagedCommitAcknowledgment.Unknown = 0 -> Bifrost.Durable.Workflow.Recovery.ManagedCommitAcknowledgment
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.Acknowledgment.get -> Bifrost.Durable.Workflow.Recovery.ManagedCommitAcknowledgment
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.Acknowledgment.set -> void
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.AutomaticFailover.get -> bool
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.AutomaticFailover.set -> void
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.DrainTimeout.get -> System.TimeSpan
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.DrainTimeout.set -> void
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.EndpointGeneration.get -> System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<string?>>?
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.EndpointGeneration.set -> void
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.HighWater.get -> Bifrost.Durable.Workflow.Recovery.IManagedRecoveryHighWater?
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.HighWater.set -> void
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.HighWaterDirectory.get -> string?
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.HighWaterDirectory.set -> void
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.Installation.get -> string!
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.Installation.set -> void
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.ManagedRecoveryOptions() -> void
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.Observer.get -> Bifrost.Durable.Workflow.Recovery.IEffectDestinationObserver?
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.Observer.set -> void
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.RecoveryWindow.get -> System.TimeSpan?
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.RecoveryWindow.set -> void
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.RequireLosslessFailover.get -> bool
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions.RequireLosslessFailover.set -> void
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRegistration
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate.ClearRestoreAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate.CurrentEpoch.get -> Bifrost.Durable.Workflow.Recovery.RecoveryEpoch?
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate.EnterAsync(Bifrost.Durable.Workflow.Recovery.RecoveryEpoch! epoch, Bifrost.Durable.Workflow.Recovery.RecoveryScope? scope, Bifrost.Durable.Workflow.Recovery.RecoveryMutation mutation, System.Guid operationId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Recovery.IRecoveryMutationPermit!>
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate.ManagedRecoveryRuntimeGate(Npgsql.NpgsqlDataSource! workload, Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions! options, Microsoft.Extensions.Logging.ILogger<Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate!>? logger = null) -> void
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate.ReadRestoreMarkAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.DateTimeOffset?>!
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate.RecordRestoreAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Recovery.RecoveryEpoch!>!
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate.RenewalCount.get -> long
+Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate.StartAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.Recovery.RecoveryEpoch!>!
+static Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRegistration.AddBifrostManagedRecovery(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Bifrost.Durable.Workflow.Recovery.ManagedRecoveryOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

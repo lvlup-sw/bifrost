@@ -126,14 +126,25 @@ public sealed partial class WorkflowTransactions
         return await query.LoadAsync<T>(id, cancellationToken);
     }
 
-    internal Task RecordExternalEffectSendAsync(WorkflowEffectCase effect, CancellationToken cancellationToken) =>
-        this.recovery switch
+    internal RecoveryEpoch? RecoveryEpoch => this.recovery?.Epoch;
+
+    // A managed gate can hold the send back after a restore. Null releases the send.
+    internal async Task<WorkflowEffectObservation?> RecordExternalEffectSendAsync(WorkflowEffectCase effect, RecoveryEpoch? prepared,
+        CancellationToken cancellationToken)
+    {
+        switch (this.recovery)
         {
-            null => Task.CompletedTask,
-            { Gate: PostgresRecoveryRuntimeGate gate } session =>
-                gate.RecordExternalEffectSendAsync(session.Epoch, effect, cancellationToken),
-            _ => throw new RecoveryGateException("Protected external sends require an independent send journal."),
-        };
+            case null:
+                return null;
+            case { Gate: PostgresRecoveryRuntimeGate gate } session:
+                await gate.RecordExternalEffectSendAsync(session.Epoch, effect, cancellationToken);
+                return null;
+            case { Gate: ManagedRecoveryRuntimeGate managed } session:
+                return await managed.AuthorizeSendAsync(prepared ?? session.Epoch, effect, cancellationToken);
+            default:
+                throw new RecoveryGateException("Protected external sends require an independent send journal.");
+        }
+    }
 
     // A request cancellation must not interrupt the caller-owned commit after it starts.
     // Durable envelope delivery can recover separately. The transaction already committed.
