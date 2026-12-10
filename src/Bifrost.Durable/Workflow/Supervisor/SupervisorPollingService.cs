@@ -59,6 +59,7 @@ internal sealed partial class SupervisorPollingService(
     internal static readonly int AdvanceBatchSize = Math.Clamp(Environment.ProcessorCount, 4, 16);
     private readonly HostActivationCheck[] roles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
     private readonly Dictionary<Guid, (SupervisedClaim Lease, string Pool)> claims = [];
+    private static readonly TimeSpan InProcessStopWait = TimeSpan.FromSeconds(5);
     private Guid after;
 
     // A fault must never end the supervisor: the host would stop, or keep running without supervision.
@@ -85,6 +86,55 @@ internal sealed partial class SupervisorPollingService(
             }
         }
         while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
+
+    // A graceful stop gives the owned claims back, so another replica reclaims them on its next poll instead of after the
+    // heartbeat lease. A failed release only delays the reclaim, so it never fails the stop.
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken);
+        if (this.ExecuteTask is not { IsCompleted: true } || this.claims.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var owned = this.claims.Values.Select(item => item.Lease).ToArray();
+            this.claims.Clear();
+            if (await GiveBackAsync(scope.ServiceProvider, owned, InProcessStopWait, cancellationToken) is { } released)
+            {
+                LogClaimsReleased(logger, released);
+            }
+            else
+            {
+                LogClaimsKept(logger, owned.Length);
+            }
+        }
+        catch (Exception error)
+        {
+            LogReleaseFailure(logger, error);
+        }
+    }
+
+    // In-process launches end first. While one still runs, every lease is kept and lapses as after a crash, so no other
+    // replica starts a second copy beside it. Returns the number of leases expired, or null when they are kept.
+    internal static async Task<int?> GiveBackAsync(IServiceProvider services, IReadOnlyCollection<SupervisedClaim> claims,
+        TimeSpan inProcessWait, CancellationToken cancellationToken)
+    {
+        if (services.GetService<InProcessWorkerLauncher>() is { } inProcess)
+        {
+            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            bounded.CancelAfter(inProcessWait);
+            if (!await inProcess.ShutdownAsync(bounded.Token))
+            {
+                return null;
+            }
+        }
+
+        return claims.Count == 0 ? 0
+            : await PostgresAllocator.ExpireOwnedLeasesAsync(DurableWorkflowRegistration.DataSource(services), claims, cancellationToken);
     }
 
     // The allocator row remains eligible when its independent recovery scope is cleared.
@@ -272,6 +322,18 @@ internal sealed partial class SupervisorPollingService(
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         return await PostgresAllocator.ReadSupervisionCandidatesAsync(tx, pools, this.after, policy.ScanBatch, cancellationToken);
     }
+
+    [LoggerMessage(EventId = 1221, Level = LogLevel.Information,
+        Message = "The stopping supervisor gave back {Count} claims. Another replica can reclaim them on its next poll.")]
+    private static partial void LogClaimsReleased(ILogger<SupervisorPollingService> logger, int count);
+
+    [LoggerMessage(EventId = 1222, Level = LogLevel.Warning,
+        Message = "An in-process launch was still running when the supervisor stopped. Its {Count} claims keep their leases until they lapse.")]
+    private static partial void LogClaimsKept(ILogger<SupervisorPollingService> logger, int count);
+
+    [LoggerMessage(EventId = 1223, Level = LogLevel.Warning,
+        Message = "The stopping supervisor could not give back its claims. They are reclaimed when their leases lapse.")]
+    private static partial void LogReleaseFailure(ILogger<SupervisorPollingService> logger, Exception error);
 
     [LoggerMessage(EventId = 1202, Level = LogLevel.Warning,
         Message = "The supervisor poll encountered a transient database failure. Durable work remains eligible for another poll.")]

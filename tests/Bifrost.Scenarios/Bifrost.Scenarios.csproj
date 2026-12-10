@@ -25,5 +25,8 @@
     <ProjectReference Include="../../src/Bifrost.Agents.AgentFramework/Bifrost.Agents.AgentFramework.csproj" />
     <ProjectReference Include="../../src/Bifrost.Testing/Bifrost.Testing.csproj" />
     <ProjectReference Include="../../src/Bifrost.Schema/Bifrost.Schema.csproj" />
+    <ProjectReference Include="../../src/Bifrost.WorkerRunner.Hosting/Bifrost.WorkerRunner.Hosting.csproj" />
+    <ProjectReference Include="../../src/Bifrost.WorkerRunner.Docker/Bifrost.WorkerRunner.Docker.csproj" />
+    <ProjectReference Include="../../src/Bifrost.WorkerRunner.Testing/Bifrost.WorkerRunner.Testing.csproj" />
   </ItemGroup>
 </Project>

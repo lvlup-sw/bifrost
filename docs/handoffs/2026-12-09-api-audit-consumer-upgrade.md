@@ -1,7 +1,7 @@
 # Getting-started API audit: consumer-upgrade notice
 
 **Date:** 2026-12-09
-**Status:** Prepared for the next release candidate. Requires `LevelUp.Bifrost.Contracts` 0.22.0.
+**Status:** Shipped in 4.1.0-rc.7. Requires `LevelUp.Bifrost.Contracts` 0.22.0.
 **Source:** [#441](https://github.com/lvlup-sw/bifrost/issues/441)
 
 The audit replaced the public shapes that compiled when called wrongly, or that made the first job harder to write than the README suggested. Every change is a clean break: the old member is gone and the compiler names each call site. No persisted data or wire format changes.
