@@ -27,12 +27,11 @@ The repository cutover controller dispatches `operation=probe` on protected main
 6. Waits for the publish workflow and asks once before it approves the `bifrost-unified-publish` deployment.
 7. Waits for the publish run, for each package on the registries and for a published GitHub release with its assets.
 
-The command does not edit `CHANGELOG.md`. For a product tag, do these steps by hand:
+The command does not edit `CHANGELOG.md` or the release notes. For a product tag, do these steps by hand:
 
 - Before step 1, on main, move the `[Unreleased]` entries under a heading `## [X.Y.Z] - YYYY-MM-DD` for the tag, and add its link at the end of the file. A release candidate gets its own heading, such as `## [4.1.0-rc.7]`.
 - If an upgrade notice in `docs/handoffs/` is in the release, set its status to "Shipped in" the tag.
-
-The tag-push job writes the changelog section of the tag as the GitHub release notes. A tag with no section gets the git-cliff commit list.
+- After step 7, replace the generated notes of the GitHub release with the changelog section of the tag.
 
 Each step reads the live state first, so run the same command again to resume. `--plan` does only steps 1 and 2 and changes nothing. `--yes` approves the deployment without the prompt, and `--timeout MINUTES` sets the wait limit (default 90). The command needs `git`, `gh`, `jq` and `curl`, and a `gh` login that can push a branch, comment and merge. Only an enrolled maintainer can start a build with `/bk`, and only a repository admin can approve with `/approve`.
 
@@ -50,16 +49,6 @@ When the `release` job makes the GitHub release public, the `notify-consumers` j
 The job runs only on the tag ref, and only when `publish` and `release` pass. A rerun after the release is already public sends nothing, because `finish` reports `released=false`. A failed dispatch to one consumer does not stop the others, but it fails the job. To send an event again, run the consumer's own bump workflow by hand with `workflow_dispatch`.
 
 The job mints an installation token for the `lvlup-sw-pr-autoupdate` GitHub App with `contents: write` on the consumers only. It reads the app's client ID and private key from the repository secrets `PR_AUTOUPDATE_CLIENT_ID` and `PR_AUTOUPDATE_APP_KEY`.
-
-### Release rules
-
-These rules keep a release to one command and one tag (#434).
-
-- **Scope freezes at the declaring commit.** A release holds exactly the main commit that sets `eng/release/candidate.json` to its tag. A PR that merges after that commit goes into the next release, also when it fixes something for this one. To ship it, declare the next `rc.N`.
-- **Merge the release scope first.** Run `eng/release/release.sh` only when every PR planned for the tag is merged. The candidate PR is the last merge for that version.
-- **Never move or delete a tag.** If the candidate build fails before `release-tag`, no tag or version is spent: fix main and run the same command again. If a tag build fails after the tag exists, declare the next version.
-- **Every merge to main has a passing `buildkite/bifrost-pr`.** The `main` ruleset requires it, and the source proof needs the tested merge of the PR that made the commit.
-- **One `/bk` for each review round.** Validate locally first with `scripts/ci/fast-gates.sh` and `scripts/ci/local.sh`. Post `/bk` only when the PR is ready for review. Make all fixes from one review round, push once, then post `/bk` once. A new head needs a new `/bk`. On agent PRs the delivery steward posts `/bk` and `/approve`. `release.sh` posts them for its own candidate PR.
 
 ### Recheck a revision-two candidate
 

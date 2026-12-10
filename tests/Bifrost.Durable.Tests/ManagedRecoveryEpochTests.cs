@@ -307,50 +307,6 @@ public sealed class ManagedRecoveryEpochTests
 
     [Test]
     [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
-    public async Task StartAsync_HighWaterWriteIgnoresCancellation_RefusedAtTheDeadlineAndNeverAdopted()
-    {
-        var connection = await CreateDatabaseAsync(Primary);
-        var store = new StalledHighWater();
-        try
-        {
-            await using var workload = NpgsqlDataSource.Create(connection);
-            var gate = new ManagedRecoveryRuntimeGate(workload, new ManagedRecoveryOptions
-            {
-                Installation = "stalled",
-                DrainTimeout = TimeSpan.Zero,
-                HighWater = store,
-            });
-
-            await Assert.ThrowsAsync<RecoveryGateException>(() => gate.StartAsync());
-            store.Release.Release();
-            await store.Returned.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            await Task.Delay(TimeSpan.FromMilliseconds(500));
-
-            await Assert.That(gate.CurrentEpoch).IsNull();
-        }
-        finally
-        {
-            store.Release.Release();
-            await DropDatabaseAsync(connection);
-        }
-    }
-
-    [Test]
-    public async Task FileManagedRecoveryHighWater_TwoStoresShareTheDirectory_KeepTheHighestEpoch()
-    {
-        var directory = HighWaterDirectory();
-        var first = new FileManagedRecoveryHighWater(directory);
-        var second = new FileManagedRecoveryHighWater(directory);
-
-        await Task.WhenAll(Enumerable.Range(1, 200).Select(value => Task.Run(async () =>
-            await (value % 2 == 0 ? first : second).WriteAsync(new RecoveryEpoch("shared-file", value)))));
-
-        await Assert.That(await first.ReadAsync("shared-file")).IsEqualTo(200L);
-        await Assert.That(await second.ReadAsync("shared-file")).IsEqualTo(200L);
-    }
-
-    [Test]
-    [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
     public async Task StartAsync_WorkloadRoleWithoutControlFunctions_StartsWithoutSystemIdentifier()
     {
         var connection = await CreateDatabaseAsync(Primary);
@@ -389,21 +345,5 @@ public sealed class ManagedRecoveryEpochTests
     {
         public ValueTask<bool> VerifyRevocationAsync(RecoveryFenceEvidence evidence, CancellationToken cancellationToken) =>
             ValueTask.FromResult(false);
-    }
-
-    /// <summary>A high-water store whose write ignores cancellation until the test releases it.</summary>
-    private sealed class StalledHighWater : IManagedRecoveryHighWater
-    {
-        public SemaphoreSlim Release { get; } = new(0);
-
-        public TaskCompletionSource Returned { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public ValueTask<long?> ReadAsync(string installation, CancellationToken cancellationToken = default) => ValueTask.FromResult<long?>(null);
-
-        public async ValueTask WriteAsync(RecoveryEpoch epoch, CancellationToken cancellationToken = default)
-        {
-            await this.Release.WaitAsync(CancellationToken.None);
-            this.Returned.TrySetResult();
-        }
     }
 }

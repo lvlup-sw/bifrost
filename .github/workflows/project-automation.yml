@@ -494,26 +494,6 @@ jobs:
           config: .github/cliff.toml
           args: --latest --strip header
 
-      - name: Read the changelog section of the tag
-        id: notes
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          version="${TAG#v}"
-          awk -v head="## [$version]" '
-            index($0, head) == 1 { found = 1; next }
-            found && /^## \[/ { exit }
-            found && /^\[[^]]+\]: https:/ { next }
-            found { print }
-          ' CHANGELOG.md \
-            | sed -E "s#\]\((docs/[^)]+)\)#](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/\1)#g" > release-notes.md
-          if grep -q '[^[:space:]]' release-notes.md; then
-            printf '\n**Full changelog:** https://github.com/%s/blob/%s/CHANGELOG.md\n' "$GITHUB_REPOSITORY" "$TAG" >> release-notes.md
-          else
-            rm -f release-notes.md
-          fi
-
       - name: Create GitHub Release
         # publish.yml's release step uploads the certified archives and then
         # publishes this release. It refuses a published release without its
@@ -523,10 +503,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           draft: true
-          # The CHANGELOG section of the tag is the release text. git-cliff's
-          # commit list is the fallback for a tag with no section.
           body: ${{ steps.changelog.outputs.content }}
-          body_path: ${{ hashFiles('release-notes.md') != '' && 'release-notes.md' || '' }}
           generate_release_notes: false
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}

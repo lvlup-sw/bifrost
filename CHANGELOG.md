@@ -9,10 +9,6 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
-### Release tooling
-
-- The tag-push release job uses the changelog section of the tag as the GitHub release notes, and links its `docs/` pages at the tag.
-
 ### Pull request delivery template (#505)
 
 - New template `bifrost-pr-delivery` in `LevelUp.Bifrost.Templates`: `dotnet new bifrost-pr-delivery -n Acme.Delivery` creates an Aspire solution with an intake that keys each delivery by the pull request head, a worker that runs in an isolated Docker container and returns a patch, and a publisher that applies the patch only if the head did not move. The publisher uses a local Git host. Implement `IPullRequestHost` for another forge.
