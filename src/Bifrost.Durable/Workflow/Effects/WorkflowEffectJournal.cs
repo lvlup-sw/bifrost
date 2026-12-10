@@ -56,10 +56,11 @@ public sealed partial class WorkflowEffectJournal(
                 return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
             }
 
-            var prepared = transactions.RecoveryEpoch;
+            RecoveryEpoch? prepared = null;
             var result = await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
                 new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, cancellationToken) =>
             {
+                prepared = transactions.RecoveryEpoch;
                 var (owned, visit) = await this.OwnsAsync(context, claim, cancellationToken);
                 if (!owned)
                 {

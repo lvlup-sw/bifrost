@@ -62,10 +62,11 @@ public sealed partial class WorkflowEffectJournal
             return new(WorkflowEffectDisposition.Ineligible);
         }
 
-        var prepared = transactions.RecoveryEpoch;
+        RecoveryEpoch? prepared = null;
         var result = await transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope), async (context, cancellationToken) =>
         {
+            prepared = transactions.RecoveryEpoch;
             var tx = context.Transaction;
             var active = await PostgresAllocator.LockGenerationAsync(tx, address.Tenant, address.Scope, cancellationToken);
             if (active != address.Generation ||

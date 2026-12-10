@@ -76,12 +76,51 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(again.Disposition).IsNotEqualTo(WorkflowEffectDisposition.SendAuthorized);
     }
 
+    [Test]
+    public async Task ManagedRestore_ObserverFailsOrProvesAnOlderSend_EffectGoesToReview()
+    {
+        var observer = new UnprovenDestination();
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var installation = $"managed-unproven-{Guid.NewGuid():N}";
+        var gate = ManagedRecoveryFixture.Gate(workload, installation, ManagedRecoveryFixture.HighWaterDirectory(), observer: observer);
+        var session = new RecoveryRuntimeSession(gate, new RecoveryEpoch(installation, 1));
+        await using var fixture = await Fixture.StartAsync(effects: true, recovery: session);
+        await gate.StartAsync();
+        await gate.RecordRestoreAsync();
+        var claim = (await StartEffectVisitAsync(fixture)).Claim;
+
+        var failing = await fixture.Effects.AuthorizeExternalAsync(claim, NewEffect("observer-fails"));
+        var older = await fixture.Effects.AuthorizeExternalAsync(claim, NewEffect("older-revision"));
+
+        await Assert.That(failing.Disposition).IsEqualTo(WorkflowEffectDisposition.Existing);
+        await Assert.That(failing.Case!.Observation).IsTypeOf<WorkflowEffectObservation.Unknown>();
+        await Assert.That(older.Disposition).IsEqualTo(WorkflowEffectDisposition.Existing);
+        await Assert.That(older.Case!.Observation).IsTypeOf<WorkflowEffectObservation.Unknown>();
+        await Assert.That(observer.Calls).IsEqualTo(2);
+    }
+
     private static async Task MoveEpochAsync(NpgsqlDataSource workload, string installation, long epoch)
     {
         await using var command = workload.CreateCommand("UPDATE bifrost_allocation.managed_epoch SET epoch = $2 WHERE installation = $1");
         command.Parameters.AddWithValue(installation);
         command.Parameters.AddWithValue(epoch);
         await command.ExecuteNonQueryAsync();
+    }
+
+    private sealed class UnprovenDestination : IEffectDestinationObserver
+    {
+        private int calls;
+
+        public int Calls => Volatile.Read(ref this.calls);
+
+        public ValueTask<WorkflowEffectObservation> ObserveAsync(WorkflowEffectCase effect, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref this.calls);
+            return effect.Intent!.Key.ItemKey == "observer-fails"
+                ? throw new InvalidOperationException("The destination lookup failed.")
+                : ValueTask.FromResult<WorkflowEffectObservation>(
+                    new WorkflowEffectObservation.ProvenNotApplied("lookup", (effect.LastSendRevision ?? 1) - 1));
+        }
     }
 
     private sealed class RecordingDestination : IEffectDestinationObserver

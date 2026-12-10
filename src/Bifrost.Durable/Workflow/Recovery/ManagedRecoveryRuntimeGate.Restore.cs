@@ -47,7 +47,9 @@ public sealed partial class ManagedRecoveryRuntimeGate
         await using var command = this.workload.CreateCommand(
             "SELECT restored_at FROM bifrost_allocation.managed_epoch WHERE installation = $1");
         command.Parameters.AddWithValue(this.options.Installation);
-        return await command.ExecuteScalarAsync(cancellationToken) is DateTime at ? new DateTimeOffset(at, TimeSpan.Zero) : null;
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime at
+            ? at.Kind == DateTimeKind.Local ? new DateTimeOffset(at) : new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc))
+            : null;
     }
 
     /// <summary>Checks the send epoch and, while the restore mark is set, observes the effect at its destination.</summary>
