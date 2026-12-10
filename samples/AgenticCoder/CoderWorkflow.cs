@@ -32,6 +32,8 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
         Request = Request,
         AdmissionDeadline = Deadline,
         OnSuccess = ApplyResult,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
         OnReviewRequired = AwaitReview,
     };
 
@@ -42,6 +44,8 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
         Request = Request,
         AdmissionDeadline = Deadline,
         OnSuccess = ApplyResult,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
         OnReviewRequired = AwaitReview,
     };
 
@@ -52,6 +56,8 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
         Request = Request,
         AdmissionDeadline = Deadline,
         OnSuccess = ApplyResult,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
         OnReviewRequired = AwaitReview,
     };
 
@@ -62,6 +68,8 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
         Request = Request,
         AdmissionDeadline = Deadline,
         OnSuccess = ApplyResult,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
         OnReviewRequired = AwaitReview,
     };
 
@@ -72,6 +80,8 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
         Request = Request,
         AdmissionDeadline = Deadline,
         OnSuccess = ApplyResult,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
         OnReviewRequired = AwaitReview,
     };
 
@@ -82,6 +92,8 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
         Request = Request,
         AdmissionDeadline = Deadline,
         OnSuccess = ApplyResult,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
         OnReviewRequired = AwaitReview,
     };
 
@@ -124,6 +136,14 @@ internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
 
     [Binding("coder.apply-result")]
     internal static CoderRun ApplyResult(CoderRun run, CoderState result) => run with { State = result, PendingReview = null };
+
+    /// <summary>Clears the review code when a step job fails, so a failed run shows no pending review.</summary>
+    [Binding("coder.step-failed")]
+    internal static CoderRun EndAfterFailure(CoderRun run, DispatchFailure failure) => run with { PendingReview = null };
+
+    /// <summary>Clears the review code when a step job is cancelled.</summary>
+    [Binding("coder.step-cancelled")]
+    internal static CoderRun EndAfterCancellation(CoderRun run, DispatchCancellation cancellation) => run with { PendingReview = null };
 
     [Binding("coder.await-review")]
     internal static CoderRun AwaitReview(CoderRun run, DispatchReviewRequired review) => run with { PendingReview = review.Code };
