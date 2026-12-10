@@ -41,6 +41,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(accepted.State).IsEqualTo(IsolatedWorkerState.Running);
             await Assert.That(accepted.RecoveryEpoch).IsEqualTo(epoch);
 
+            await Assert.That(await fixture.Supervisor.VerifyLaunchAuthorityAsync(claim, request.LaunchId)).IsTrue();
             await using (var move = workload.CreateCommand("UPDATE bifrost_allocation.managed_epoch SET epoch = 2 WHERE installation = $1"))
             {
                 move.Parameters.AddWithValue(installation);
@@ -55,6 +56,7 @@ public sealed partial class WorkflowCoordinatorTests
             var staleLaunch = await runner.StartAsync(request, claim, CancellationToken.None);
             await Assert.That(staleLaunch.State).IsEqualTo(IsolatedWorkerState.Unknown);
             await Assert.That(backend.Creates).IsEqualTo(1);
+            await Assert.That(await fixture.Supervisor.VerifyLaunchAuthorityAsync(claim, request.LaunchId)).IsFalse();
         }
         finally
         {
