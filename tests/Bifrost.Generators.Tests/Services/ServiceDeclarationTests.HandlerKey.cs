@@ -16,8 +16,8 @@ public sealed partial class ServiceDeclarationTests
         var explicitKey = Run(Declaration.Replace("HandlerKey = \"exports.write\"", "HandlerKey = \"write\"", StringComparison.Ordinal));
         var omitted = Run(Declaration.Replace(", HandlerKey = \"exports.write\"", string.Empty, StringComparison.Ordinal));
 
-        await Assert.That(explicitKey.Diagnostics).IsEmpty();
-        await Assert.That(omitted.Diagnostics).IsEmpty();
+        await Assert.That(explicitKey.Diagnostics.ExceptReviewReducers()).IsEmpty();
+        await Assert.That(omitted.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(RoleArtifact(omitted)).IsEqualTo(RoleArtifact(explicitKey));
     }
 }

@@ -13,7 +13,8 @@ internal sealed record InvoiceState(
     DateTimeOffset Deadline,
     string Status = "issued",
     string? ReminderMessageId = null,
-    decimal AmountPaid = 0);
+    decimal AmountPaid = 0,
+    string? PendingReview = null);
 
 internal sealed record ReminderRequest(string InvoiceId, string Customer, decimal AmountDue);
 
@@ -48,6 +49,7 @@ internal sealed class InvoiceReminderWorkflow : Workflow<InvoiceState>
             InvoiceBindings.BuildReminder,
             InvoiceBindings.ReadDeadline,
             InvoiceBindings.ApplyReminder,
+            onReviewRequired: InvoiceBindings.AwaitReview,
             policy: new(Retry: new RetryPolicy(3, TimeSpan.Zero))),
         AwaitSignal<PaymentReceived>(
             "await-payment",
@@ -76,6 +78,11 @@ internal static class InvoiceBindings
     [Binding("invoice.apply-reminder")]
     public static InvoiceState ApplyReminder(InvoiceState state, ReminderReceipt receipt) =>
         state with { Status = "reminded", ReminderMessageId = receipt.MessageId };
+
+    /// <summary>Records why the reminder waits for an operator, so the run shows the review.</summary>
+    [Binding("invoice.await-review")]
+    public static InvoiceState AwaitReview(InvoiceState state, DispatchReviewRequired review) =>
+        state with { Status = "awaiting-review", PendingReview = review.Code };
 
     [Binding("invoice.apply-payment")]
     public static InvoiceState ApplyPayment(InvoiceState state, PaymentReceived payment) =>
