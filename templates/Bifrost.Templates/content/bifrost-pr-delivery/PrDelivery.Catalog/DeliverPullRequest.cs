@@ -24,6 +24,7 @@ public sealed class DeliverPullRequest : WorkflowDefinition<DeliveryState>
         OperationKey = DeliveryCatalog.Operation,
         AdmissionDeadline = DeliveryCatalog.Deadline,
         OnSuccess = DeliveryCatalog.AttachPatch,
+        OnReviewRequired = DeliveryCatalog.AwaitReview,
     };
 
     /// <summary>Ends the run with the patch for the publisher.</summary>
