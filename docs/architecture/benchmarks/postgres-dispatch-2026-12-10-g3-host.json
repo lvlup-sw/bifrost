@@ -1,0 +1,130 @@
+{
+  "started_utc": "2026-12-10T21:48:03+00:00",
+  "bifrost_commit": "e9d5dd90f9150188a48677b206b167391c530c72",
+  "bifrost_describe": "v4.1.0-rc.7-27-ge9d5dd90",
+  "platform": "Linux-7.3.8-300.fc45.x86_64-x86_64-with-glibc2.44",
+  "kernel": "7.3.8-300.fc45.x86_64",
+  "lscpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           46 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              13th Gen Intel(R) Core(TM) i9-13900K\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      24\nSocket(s):                               1\nStepping:                                1\nMicrocode version:                       0x137\nCPU(s) scaling MHz:                      40%\nCPU max MHz:                             5800.0000\nCPU min MHz:                             800.0000\nBogoMIPS:                                5990.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb intel_pt sha_ni xsaveopt xsavec xgetbv1 xsaves split_lock_detect user_shstk avx_vnni dtherm ida arat pln pts hwp hwp_notify hwp_act_window hwp_epp hwp_pkg_req hfi vnmi umip pku ospke waitpkg gfni vaes vpclmulqdq rdpid movdiri movdir64b fsrm md_clear serialize pconfig arch_lbr ibt flush_l1d arch_capabilities\nVirtualization:                          VT-x\nL1d cache:                               896 KiB (24 instances)\nL1i cache:                               1.3 MiB (24 instances)\nL2 cache:                                32 MiB (12 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Not affected\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Mitigation; IBPB before exit to userspace",
+  "nproc": 32,
+  "meminfo_total": "MemTotal:       65517836 kB",
+  "disk": "Filesystem     Type   Size  Used Avail Use% Mounted on\n/dev/nvme0n1p3 btrfs  1.9T  926G  921G  51% /",
+  "block_devices": "NAME    ROTA SIZE MODEL\nzram0      0   8G \nnvme1n1    0 3.6T WD_BLACK SN850X 4000GB\nnvme0n1    0 1.8T SHPP41-2000GM",
+  "container_runtime": "6.2.1",
+  "loadavg_start": "1.17 0.95 1.51 3/3836 2845230",
+  "store_cpus": "0,1",
+  "worker_cpus": "2,3",
+  "repeats": 5,
+  "block_cooldown_seconds": 30.0,
+  "order_seed": 1620923775,
+  "postgres_settings": {
+    "max_connections": "300",
+    "fsync": "on",
+    "synchronous_commit": "on",
+    "full_page_writes": "on",
+    "shared_buffers": "1GB",
+    "max_wal_size": "4GB",
+    "checkpoint_timeout": "30min",
+    "shared_preload_libraries": "pg_stat_statements",
+    "pg_stat_statements.track": "top",
+    "pg_stat_statements.track_planning": "off"
+  },
+  "pg_test_fsync": {
+    "pin_mode": "host-taskset+cpus-quota",
+    "single_8kb_write": {
+      "open_datasync": {
+        "ops_per_sec": 1672.443,
+        "usecs_per_op": 598.0
+      },
+      "fdatasync": {
+        "ops_per_sec": 1857.661,
+        "usecs_per_op": 538.0
+      },
+      "fsync": {
+        "ops_per_sec": 2169.704,
+        "usecs_per_op": 461.0
+      },
+      "open_sync": {
+        "ops_per_sec": 1146.317,
+        "usecs_per_op": 872.0
+      }
+    }
+  },
+  "tools": {
+    "dotnet": "11.0.100",
+    "go": "go1.27.4-X:nodwarf5"
+  },
+  "finished_utc": "2026-12-10T22:38:28+00:00",
+  "loadavg_end": "7.67 9.12 7.17 1/3782 2940788",
+  "rounds": [
+    {
+      "round": 1,
+      "order": [
+        "restate",
+        "bifrost-server-workflow",
+        "restate-latency",
+        "dbos-latency",
+        "dbos",
+        "bifrost-server",
+        "bifrost-server-latency"
+      ],
+      "started_utc": "2026-12-10T21:48:03+00:00",
+      "failed_blocks": []
+    },
+    {
+      "round": 2,
+      "order": [
+        "bifrost-server-latency",
+        "restate",
+        "restate-latency",
+        "bifrost-server-workflow",
+        "dbos-latency",
+        "dbos",
+        "bifrost-server"
+      ],
+      "started_utc": "2026-12-10T21:58:57+00:00",
+      "failed_blocks": []
+    },
+    {
+      "round": 3,
+      "order": [
+        "bifrost-server-workflow",
+        "dbos",
+        "restate-latency",
+        "bifrost-server-latency",
+        "dbos-latency",
+        "bifrost-server",
+        "restate"
+      ],
+      "started_utc": "2026-12-10T22:08:40+00:00",
+      "failed_blocks": []
+    },
+    {
+      "round": 4,
+      "order": [
+        "dbos-latency",
+        "restate-latency",
+        "dbos",
+        "bifrost-server-workflow",
+        "restate",
+        "bifrost-server-latency",
+        "bifrost-server"
+      ],
+      "started_utc": "2026-12-10T22:18:48+00:00",
+      "failed_blocks": []
+    },
+    {
+      "round": 5,
+      "order": [
+        "restate",
+        "restate-latency",
+        "bifrost-server-workflow",
+        "bifrost-server-latency",
+        "dbos",
+        "dbos-latency",
+        "bifrost-server"
+      ],
+      "started_utc": "2026-12-10T22:28:18+00:00",
+      "failed_blocks": []
+    }
+  ]
+}
