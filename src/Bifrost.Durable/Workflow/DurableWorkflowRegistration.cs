@@ -320,8 +320,9 @@ public static class DurableWorkflowRegistration
     /// when the host first needs the data source, and its result backs the same stores as the other overloads.
     /// </para>
     /// <para>
-    /// Bifrost applies no defaults to a data source that is already built. Use
-    /// <see cref="UseBifrostWorkflowPostgresql(WolverineOptions, string, Action{IServiceProvider, NpgsqlDataSourceBuilder}, DurableWorkflowSchemas, Action{StoreOptions}?)"/> to get the auto-prepare defaults.
+    /// Bifrost applies no defaults to a data source that is already built. Call
+    /// <see cref="ApplyBifrostDefaults(NpgsqlDataSourceBuilder)"/> on the host's builder, or use
+    /// <see cref="UseBifrostWorkflowPostgresql(WolverineOptions, string, Action{IServiceProvider, NpgsqlDataSourceBuilder}, DurableWorkflowSchemas, Action{StoreOptions}?)"/>, to get the auto-prepare defaults.
     /// </para>
     /// </remarks>
     /// <param name="options">Wolverine options for the durable host.</param>
@@ -481,6 +482,26 @@ public static class DurableWorkflowRegistration
 
     internal static NpgsqlDataSource? TryGetDataSource(IServiceProvider services) =>
         services.GetKeyedService<NpgsqlDataSource>(WorkflowDataSource);
+
+    /// <summary>Applies the Npgsql defaults that Bifrost uses on the data sources it builds.</summary>
+    /// <remarks>
+    /// <para>
+    /// Call this on a data source builder that the host owns, for example one shared with other stores, before it builds the
+    /// data source that it passes to Bifrost. It sets <see cref="NpgsqlConnectionStringBuilder.MaxAutoPrepare"/> to 64, and
+    /// <see cref="NpgsqlConnectionStringBuilder.AutoPrepareMinUsages"/> to 2 while auto-prepare is on. A value that the
+    /// connection string sets explicitly is kept. A builder with <see cref="NpgsqlConnectionStringBuilder.NoResetOnClose"/>
+    /// set is left unchanged, because that setting marks a transaction-pooling proxy.
+    /// </para>
+    /// <para>The connection-string overloads apply the same defaults, so a later change of the defaults reaches both.</para>
+    /// </remarks>
+    /// <param name="builder">The host's data source builder.</param>
+    /// <returns>The same builder.</returns>
+    public static NpgsqlDataSourceBuilder ApplyBifrostDefaults(this NpgsqlDataSourceBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ApplyDefaultDataSourceSettings(builder.ConnectionStringBuilder);
+        return builder;
+    }
 
     internal static NpgsqlConnectionStringBuilder ApplyDefaultDataSourceSettings(string connectionString)
     {
