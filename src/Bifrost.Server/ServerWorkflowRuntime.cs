@@ -92,6 +92,21 @@ public sealed class ServerWorkflowRuntime
             recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             PRIMARY KEY (tenant, workflow_name, workflow_version, scope, deduplication_id)
         );
+
+        CREATE TABLE IF NOT EXISTS bifrost_server.deployment (
+            tenant text COLLATE "C" NOT NULL,
+            deployment_id text COLLATE "C" NOT NULL,
+            deployment_name text COLLATE "C" NOT NULL,
+            base_uri text COLLATE "C" NOT NULL,
+            protocol_version text COLLATE "C" NOT NULL,
+            graph_digest text COLLATE "C" NOT NULL,
+            manifest jsonb NOT NULL,
+            state_schema_versions jsonb NOT NULL DEFAULT '{}'::jsonb,
+            draining boolean NOT NULL DEFAULT false,
+            registered_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            drained_at timestamptz NULL,
+            PRIMARY KEY (tenant, deployment_id)
+        );
         """;
 
     private readonly NpgsqlDataSource dataSource;
@@ -99,6 +114,7 @@ public sealed class ServerWorkflowRuntime
     private readonly HttpStepExecutor stepExecutor;
     private readonly HttpRemoteContinuationBindings remoteBindings;
     private readonly PostgresWorkDispatcher dispatcher;
+    private readonly ServerDeploymentRegistry? deploymentRegistry;
     private readonly WorkflowPendingLimits pendingLimits;
     private readonly AllocationLimits allocationLimits;
     private readonly ConcurrentDictionary<string, RegisteredWorkflowBinding> workflowsByKey = new(StringComparer.Ordinal);
@@ -111,12 +127,14 @@ public sealed class ServerWorkflowRuntime
     /// <param name="stepExecutor">The push HTTP/2 NDJSON step executor.</param>
     /// <param name="remoteBindings">The batched <c>B2</c> / <c>B3-lite</c> binding evaluator.</param>
     /// <param name="dispatcher">The underlying PostgreSQL work dispatcher.</param>
+    /// <param name="deploymentRegistry">Optional durable deployment registry for activation pinning and drain routing.</param>
     public ServerWorkflowRuntime(
         NpgsqlDataSource dataSource,
         BifrostServerOptions options,
         HttpStepExecutor stepExecutor,
         HttpRemoteContinuationBindings remoteBindings,
-        PostgresWorkDispatcher dispatcher)
+        PostgresWorkDispatcher dispatcher,
+        ServerDeploymentRegistry? deploymentRegistry = null)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(options);
@@ -129,6 +147,7 @@ public sealed class ServerWorkflowRuntime
         this.stepExecutor = stepExecutor;
         this.remoteBindings = remoteBindings;
         this.dispatcher = dispatcher;
+        this.deploymentRegistry = deploymentRegistry;
         int cap = Math.Max(16, options.DefaultPoolCapacity);
         this.allocationLimits = new AllocationLimits { Pool = cap, PerTenant = cap, FirstInFirstOut = true };
         int pendingCap = Math.Max(65_536, cap * 64);
@@ -232,10 +251,13 @@ public sealed class ServerWorkflowRuntime
 
         Guid invocationId = Guid.CreateVersion7();
         JsonElement inputJson = ToJsonElement(request.Input);
+        string? resolvedDeploymentId = this.deploymentRegistry is not null
+            ? this.deploymentRegistry.TryResolveJobDeploymentForNewStart(tenant, request.JobName, request.JobVersion, request.DeploymentId)
+            : request.DeploymentId;
         var envelope = new DispatchedGrantPayload
         {
             Kind = "job",
-            DeploymentId = request.DeploymentId,
+            DeploymentId = resolvedDeploymentId,
             GraphDigest = new string('0', 64),
             JobName = request.JobName,
             JobVersion = request.JobVersion,
@@ -301,10 +323,13 @@ public sealed class ServerWorkflowRuntime
             ids[i] = invocationId;
             string jobScope = $"job:{req.OperationKey}";
             scopes[i] = jobScope;
+            string? resolvedDeploymentId = this.deploymentRegistry is not null
+                ? this.deploymentRegistry.TryResolveJobDeploymentForNewStart(tenant, req.JobName, req.JobVersion, req.DeploymentId)
+                : req.DeploymentId;
             var envelope = new DispatchedGrantPayload
             {
                 Kind = "job",
-                DeploymentId = req.DeploymentId,
+                DeploymentId = resolvedDeploymentId,
                 GraphDigest = emptyDigest,
                 JobName = req.JobName,
                 JobVersion = req.JobVersion,
@@ -438,7 +463,7 @@ public sealed class ServerWorkflowRuntime
             return existing;
         }
 
-        var binding = this.ResolveWorkflowBinding(request.WorkflowName, request.WorkflowVersion, request.DeploymentId);
+        var binding = this.ResolveWorkflowBinding(tenant, request.WorkflowName, request.WorkflowVersion, request.DeploymentId);
         SpeculativeContinuationV1 continuation;
         if (request.PrecomputedStart is not null && request.PrecomputedStart.ExpectedRunRevision == 0)
         {
@@ -504,7 +529,7 @@ public sealed class ServerWorkflowRuntime
         var existing = await this.QueryWorkflowStateAsync(tenant, request.WorkflowName, request.WorkflowVersion, request.Scope, cancellationToken);
         if (existing is null)
         {
-            var binding = this.ResolveWorkflowBinding(request.WorkflowName, request.WorkflowVersion, request.DeploymentId);
+            var binding = this.ResolveWorkflowBinding(tenant, request.WorkflowName, request.WorkflowVersion, request.DeploymentId);
             var startEval = await this.remoteBindings.EvaluateItemAsync(
                 binding.DeploymentId,
                 binding.GraphDigest,
@@ -996,8 +1021,21 @@ public sealed class ServerWorkflowRuntime
         }
     }
 
-    private RegisteredWorkflowBinding ResolveWorkflowBinding(string workflowName, int workflowVersion, string? deploymentOverride)
+    private RegisteredWorkflowBinding ResolveWorkflowBinding(string tenant, string workflowName, int workflowVersion, string? deploymentOverride)
     {
+        if (this.deploymentRegistry is not null &&
+            this.deploymentRegistry.TryResolveWorkflowForNewStart(
+                tenant,
+                workflowName,
+                workflowVersion,
+                deploymentOverride,
+                out string regDepId,
+                out string regDigest,
+                out var regTable))
+        {
+            return new RegisteredWorkflowBinding(regDepId, regDigest, regTable);
+        }
+
         string key = FormatWorkflowKey(workflowName, workflowVersion);
         if (this.workflowsByKey.TryGetValue(key, out var found))
         {

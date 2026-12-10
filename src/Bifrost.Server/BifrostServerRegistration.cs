@@ -126,8 +126,15 @@ public static class BifrostServerRegistration
                 return Results.BadRequest();
             }
 
-            var receipt = await runtime.StartJobAsync(tenant, request, cancellationToken);
-            return Results.Json(receipt, WireOptions, statusCode: StatusCodes.Status202Accepted);
+            try
+            {
+                var receipt = await runtime.StartJobAsync(tenant, request, cancellationToken);
+                return Results.Json(receipt, WireOptions, statusCode: StatusCodes.Status202Accepted);
+            }
+            catch (DeploymentConflictException conflict)
+            {
+                return Results.Conflict(new { error = conflict.Message });
+            }
         });
 
         group.MapPost("/jobs:start-batch", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
@@ -145,8 +152,15 @@ public static class BifrostServerRegistration
                 return Results.BadRequest();
             }
 
-            var ids = await runtime.StartJobBatchAsync(tenant, requests, cancellationToken);
-            return Results.Json(new { workIds = ids }, WireOptions, statusCode: StatusCodes.Status202Accepted);
+            try
+            {
+                var ids = await runtime.StartJobBatchAsync(tenant, requests, cancellationToken);
+                return Results.Json(new { workIds = ids }, WireOptions, statusCode: StatusCodes.Status202Accepted);
+            }
+            catch (DeploymentConflictException conflict)
+            {
+                return Results.Conflict(new { error = conflict.Message });
+            }
         });
 
         group.MapGet("/jobs/{id:guid}", async (Guid id, HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
@@ -179,8 +193,15 @@ public static class BifrostServerRegistration
                 return Results.BadRequest();
             }
 
-            var snapshot = await runtime.StartWorkflowAsync(tenant, request, cancellationToken);
-            return Results.Json(snapshot, WireOptions, statusCode: StatusCodes.Status201Created);
+            try
+            {
+                var snapshot = await runtime.StartWorkflowAsync(tenant, request, cancellationToken);
+                return Results.Json(snapshot, WireOptions, statusCode: StatusCodes.Status201Created);
+            }
+            catch (DeploymentConflictException conflict)
+            {
+                return Results.Conflict(new { error = conflict.Message });
+            }
         });
 
         group.MapPost("/workflows:signal-with-start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
@@ -357,6 +378,111 @@ public static class BifrostServerRegistration
             };
         });
 
+        group.MapPost("/deployments", async (
+            HttpContext http,
+            ServerDeploymentRegistry deployments,
+            IBifrostTenantContextAccessor tenants,
+            CancellationToken cancellationToken) =>
+        {
+            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.admin.deployment_register");
+            string? tenant = tenants.ResolveAuthorizedTenant();
+            if (string.IsNullOrWhiteSpace(tenant))
+            {
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            }
+
+            var request = await JsonSerializer.DeserializeAsync<ServerRegisterDeploymentRequest>(http.Request.Body, WireOptions, cancellationToken);
+            if (request is null)
+            {
+                return Results.BadRequest();
+            }
+
+            try
+            {
+                var registered = await deployments.RegisterDeploymentAsync(tenant, request, cancellationToken);
+                return Results.Json(registered, WireOptions, statusCode: StatusCodes.Status201Created);
+            }
+            catch (DeploymentPreflightException preflight)
+            {
+                return Results.BadRequest(new { error = preflight.Message });
+            }
+            catch (DeploymentConflictException conflict)
+            {
+                return Results.Conflict(new { error = conflict.Message });
+            }
+        });
+
+        group.MapGet("/deployments", async (
+            HttpContext http,
+            ServerDeploymentRegistry deployments,
+            IBifrostTenantContextAccessor tenants,
+            CancellationToken cancellationToken) =>
+        {
+            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.admin.deployment_list");
+            string? tenant = tenants.ResolveAuthorizedTenant();
+            if (string.IsNullOrWhiteSpace(tenant))
+            {
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            }
+
+            var list = await deployments.ListDeploymentsAsync(tenant, cancellationToken);
+            return Results.Json(list, WireOptions);
+        });
+
+        group.MapGet("/deployments/{deploymentId}", async (
+            string deploymentId,
+            HttpContext http,
+            ServerDeploymentRegistry deployments,
+            IBifrostTenantContextAccessor tenants,
+            CancellationToken cancellationToken) =>
+        {
+            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.admin.deployment_get");
+            string? tenant = tenants.ResolveAuthorizedTenant();
+            if (string.IsNullOrWhiteSpace(tenant))
+            {
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            }
+
+            var status = await deployments.GetDeploymentStatusAsync(tenant, deploymentId, cancellationToken);
+            return status is null ? Results.NotFound() : Results.Json(status, WireOptions);
+        });
+
+        group.MapGet("/deployments/{deploymentId}/drain", async (
+            string deploymentId,
+            HttpContext http,
+            ServerDeploymentRegistry deployments,
+            IBifrostTenantContextAccessor tenants,
+            CancellationToken cancellationToken) =>
+        {
+            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.admin.deployment_drain_status");
+            string? tenant = tenants.ResolveAuthorizedTenant();
+            if (string.IsNullOrWhiteSpace(tenant))
+            {
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            }
+
+            var status = await deployments.GetDeploymentStatusAsync(tenant, deploymentId, cancellationToken);
+            return status is null ? Results.NotFound() : Results.Json(status, WireOptions);
+        });
+
+        group.MapPost("/deployments/{deploymentId}:drain", async (
+            string deploymentId,
+            HttpContext http,
+            ServerDeploymentRegistry deployments,
+            IBifrostTenantContextAccessor tenants,
+            CancellationToken cancellationToken) =>
+        {
+            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.admin.deployment_drain");
+            string? tenant = tenants.ResolveAuthorizedTenant();
+            if (string.IsNullOrWhiteSpace(tenant))
+            {
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            }
+
+            var status = await deployments.MarkDrainingAsync(tenant, deploymentId, cancellationToken);
+            return status is null ? Results.NotFound() : Results.Json(status, WireOptions);
+        });
+
         return group;
     }
 
@@ -403,8 +529,20 @@ public static class BifrostServerRegistration
                 options.MaxBindingBatchSize);
         });
 
+        services.AddSingleton(provider =>
+        {
+            var client = CreateHttp2Client(options.HandlerHttpMessageHandlerFactory);
+            return new ServerDeploymentRegistry(
+                dataSourceResolver(provider),
+                provider.GetRequiredService<ServerHandlerEndpointRegistry>(),
+                provider.GetRequiredService<HttpRemoteContinuationBindings>(),
+                client,
+                ownsClient: true);
+        });
+
         services.AddSingleton<IHostedService>(provider => new ServerSchemaInitializerHostedService(
-            dataSourceResolver(provider)));
+            dataSourceResolver(provider),
+            provider.GetRequiredService<ServerDeploymentRegistry>()));
 
         services.TryAddSingleton<IPoolWakeNotifier>(provider => new PostgresWakeNotifier(dataSourceResolver(provider)));
 
@@ -427,7 +565,8 @@ public static class BifrostServerRegistration
             options,
             provider.GetRequiredService<HttpStepExecutor>(),
             provider.GetRequiredService<HttpRemoteContinuationBindings>(),
-            provider.GetRequiredKeyedService<PostgresWorkDispatcher>(options.DefaultPool)));
+            provider.GetRequiredKeyedService<PostgresWorkDispatcher>(options.DefaultPool),
+            provider.GetRequiredService<ServerDeploymentRegistry>()));
 
         var existingInspection = services.FirstOrDefault(d => d.ServiceType == typeof(IWorkflowInspectionSource));
         if (existingInspection is not null)
@@ -504,10 +643,15 @@ public static class BifrostServerRegistration
 
     private sealed record InnerInspectionHolder(IWorkflowInspectionSource Inner);
 
-    private sealed class ServerSchemaInitializerHostedService(NpgsqlDataSource dataSource) : IHostedLifecycleService
+    private sealed class ServerSchemaInitializerHostedService(
+        NpgsqlDataSource dataSource,
+        ServerDeploymentRegistry deploymentRegistry) : IHostedLifecycleService
     {
-        public Task StartingAsync(CancellationToken cancellationToken) =>
-            ServerWorkflowRuntime.InitializeStorageAsync(dataSource, cancellationToken);
+        public async Task StartingAsync(CancellationToken cancellationToken)
+        {
+            await ServerWorkflowRuntime.InitializeStorageAsync(dataSource, cancellationToken);
+            await deploymentRegistry.HydrateFromDatabaseAsync(cancellationToken);
+        }
 
         public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
