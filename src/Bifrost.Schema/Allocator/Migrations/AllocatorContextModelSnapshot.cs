@@ -672,7 +672,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "Position" }, "dispatch_key_position")
                         .HasFilter("((dispatch_stripe >= 0) AND (dispatch_key <> ''::text))");
 
-                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "Position" }, "dispatch_key_position"), new[] { "InvocationId", "DispatchScope", "DispatchGeneration", "DispatchDeadline" });
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "Position" }, "dispatch_key_position"), new[] { "DispatchStripe", "InvocationId", "DispatchScope", "DispatchGeneration", "DispatchDeadline" });
 
                     b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "DispatchStripe", "DispatchRank", "Position" }, "workflow_pending_lane_stripe_rank")
                         .HasFilter("(dispatch_stripe >= 0)");
