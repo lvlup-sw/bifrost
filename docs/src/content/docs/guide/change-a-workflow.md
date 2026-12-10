@@ -20,7 +20,9 @@ A change to the body of a handler or a binding implementation does not change th
 
 ## Keep the old graph beside the new one
 
-Save `CompiledService.PortableJson` for each graph that you deploy. When you deploy a new graph, read the old one with `ServiceCompiler.ReadPortableJson` and compile it, so that each role can serve both activations until the old runs finish.
+For each graph that you deploy, save `CompiledService.PortableJson` and every value that you pass to `ActivationManifest.Create`: the artifact digest, each `ActivatedJobExecutable` with its worker, handler and reader digests, and the effective settings. The activation identity is a hash of all of them. When you deploy a new graph, read the old one with `ServiceCompiler.ReadPortableJson`, compile it, and build its activation from the saved values, so that each role can serve both activations until the old runs finish. Do not rebuild the old pins from the new build: one different digest or setting makes another identity, and the old runs stay `NotServed`.
+
+The coordinator also needs the old binding implementations. The generated `Activate` of a catalog checks every binding that the coordinator manifest names, and throws `ArgumentException` when one is missing. The current catalog's bindings therefore activate the old coordinator only when the new catalog still declares every binding of the old one, with the same readers. Before you remove or rename a binding, keep the old catalog class in the build beside the new one, and activate the old coordinator with its generated bindings.
 
 Each role needs the old activation:
 
@@ -30,22 +32,28 @@ Each role needs the old activation:
 4. **Role checks.** Add a `HostActivationCheck` for the old activation to each role, so that the supervisor claims its work.
 
 ```csharp
-// Build one activation per graph, the same way for the current graph and the saved one.
-static WorkflowActivation Activate(CompiledService graph, string artifactDigest, JsonSerializerOptions json)
+// The values that you passed to ActivationManifest.Create when you deployed a graph. Save them with its portable JSON.
+public sealed record DeployedPins(string ArtifactDigest, ActivatedJobExecutable[] Workers, JsonElement Settings);
+
+// Build one activation per graph from its own binding implementation and its own saved pins.
+static WorkflowActivation Activate(CompiledService graph, IActivatedContinuationBindings bindings, DeployedPins pins)
 {
-    var bindings = new OrderExportDefinitionContinuationBindings(json).Activate(graph.Coordinator, artifactDigest);
-    var manifest = ActivationManifest.Create(graph.Coordinator, graph.Worker, artifactDigest, bindings.Bindings, bindings.Readers,
-        graph.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id, artifactDigest, artifactDigest,
-            artifactDigest, artifactDigest)),
-        JsonSerializer.SerializeToElement(new { environment = "production" }));
+    var manifest = ActivationManifest.Create(graph.Coordinator, graph.Worker, pins.ArtifactDigest, bindings.Bindings, bindings.Readers,
+        pins.Workers, pins.Settings);
     return new WorkflowActivation(manifest, graph.Coordinator, bindings);
 }
 
 var current = OrderExportDefinition.CompiledService;
-var previous = ServiceCompiler.Compile(ServiceCompiler.ReadPortableJson(savedPortableJson, out var diagnostic)
+var previous = ServiceCompiler.Compile(ServiceCompiler.ReadPortableJson(saved.PortableJson, out var diagnostic)
     ?? throw new InvalidOperationException(diagnostic?.ToString())).Service!;
-var currentActivation = Activate(current, currentArtifactDigest, ExportJson.Default.Options);
-var previousActivation = Activate(previous, previousArtifactDigest, ExportJson.Default.Options);
+var currentActivation = Activate(current,
+    new OrderExportDefinitionContinuationBindings(ExportJson.Default.Options).Activate(current.Coordinator, currentPins.ArtifactDigest),
+    currentPins);
+
+// The previous catalog class stays in the build until its runs drain, so its generated bindings serve the old coordinator.
+var previousActivation = Activate(previous,
+    new PreviousOrderExportDefinitionContinuationBindings(ExportJson.Default.Options).Activate(previous.Coordinator, saved.Pins.ArtifactDigest),
+    saved.Pins);
 
 services.AddSingleton(new WorkflowActivationCatalog(currentActivation, [previousActivation]));
 services.AddSingleton(new DurableDispatchRoutes([current.Dispatcher, previous.Dispatcher], [.. currentRoutes, .. previousRoutes]));
@@ -54,7 +62,7 @@ services.AddBifrostDurableWorker(current.Worker, currentActivation.Manifest, cur
     .Bind(OrderExportDefinition.Export, ExportAsync);
 ```
 
-The `artifactDigest` values are the digests of the builds that you deployed for each graph. Keep the old build's digest with its portable JSON. `currentRoutes` and `previousRoutes` are the `DurableJobRoute` lists of each graph, with the graph digest of that graph.
+`currentPins` are the values for the build that you deploy now. `saved` holds the portable JSON and the pins of the old graph, exactly as you deployed it. `PreviousOrderExportDefinition` is the old catalog class, kept under a new name until its runs drain. `currentRoutes` and `previousRoutes` are the `DurableJobRoute` lists of each graph, with the graph digest of that graph.
 
 `Retain` refuses an activation from another service, an activation whose graph digest is not the digest of the role manifest that you pass with it, and an activation that the builder already serves. At startup, the build fails when a retained job has no handler. The error names the retained activation. A request for an activation that the worker does not serve fails. It does not run under another activation.
 

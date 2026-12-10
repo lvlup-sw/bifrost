@@ -54,7 +54,7 @@ public sealed class DurableWorkerHandlerBuilder
     private readonly List<ServedActivation> activations = [];
     private readonly JsonSerializerOptions serializers;
     private readonly IReadOnlySet<string>? capabilities;
-    private readonly Dictionary<VersionedKey, IHandlerBinding> registrations = [];
+    private readonly Dictionary<(VersionedKey Key, string Input, string Result), IHandlerBinding> registrations = [];
 
     internal DurableWorkerHandlerBuilder(IServiceCollection services, WorkerManifest role, ActivationManifest activation,
         IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerOptions serializers, IReadOnlySet<string>? capabilities)
@@ -142,7 +142,7 @@ public sealed class DurableWorkerHandlerBuilder
         var typed = new TypedJob<TRequest, TResult>(contract.Key, new(handle.InputSchema), new(handle.ResultSchema));
         var input = (JsonTypeInfo<TRequest>)this.serializers.GetTypeInfo(typeof(TRequest));
         var output = (JsonTypeInfo<TResult>)this.serializers.GetTypeInfo(typeof(TResult));
-        this.registrations.Add(contract.Key, new HandlerBinding<TRequest, TResult>(typed, input, output, handler, policy, resume));
+        this.registrations.Add((contract.Key, contract.InputSchema, contract.ResultSchema), new HandlerBinding<TRequest, TResult>(typed, input, output, handler, policy, resume));
         return this;
     }
 
@@ -155,7 +155,8 @@ public sealed class DurableWorkerHandlerBuilder
             var bound = new List<(IHandlerBinding Binding, WorkerJobContract Contract)>();
             foreach (var contract in served.Role.Jobs)
             {
-                if (this.registrations.TryGetValue(contract.Key, out var registration) && registration.Serves(contract))
+                if (this.registrations.TryGetValue((contract.Key, contract.InputSchema, contract.ResultSchema), out var registration) &&
+                    registration.Serves(contract))
                 {
                     registration.Register(worker, contract, scopes);
                     bound.Add((registration, contract));
