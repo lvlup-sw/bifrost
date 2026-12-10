@@ -9,6 +9,23 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Public API freeze for GA (#449)
+
+This section removes the last positional strings and same-type pairs from the public surface. Each change is a source break with no shim. The JSON wire format does not change. See `docs/handoffs/2026-12-10-public-api-freeze.md` for each before and after form.
+
+- **Breaking: caller identities name the tenant and the actor.** `RemoteJobPrincipal` and `JobHttpPrincipal` have required `TenantId` and `ActorId` init properties. `AgentAuthority` has required `Tenant`, `Actor` and `Grants` (`ImmutableHashSet<string>`). `AgentSessionIdentity` has required `Tenant` and `SessionId`. The positional constructors are removed, so a swapped tenant and actor no longer compiles.
+- **Breaking: same-type values are named.** `HostProfile`, `LocalHandlerRetry` and `DurableDependencyQuota` have required init properties in place of positional constructors.
+- **Breaking: a typed start returns a typed ticket.** `IJobClient.StartJobAsync` and `RecoverAsync` return `JobStartResult<TResult>`. `JobStartResult<TResult>.Accepted` carries `JobTicket<TResult>`, the receipt and `Replayed`. Match on `JobStartResult<TResult>.Accepted { Ticket: var ticket }`.
+- **Breaking: local workflows take a scope record.** `LocalWorkflowRunner.RunAsync`, `RunJsonAsync`, `DeliverSignalAsync` and `DeliverSignalJsonAsync` take `LocalWorkflowScope` (`Tenant`, `Scope`, `Generation`, default 1) in place of the tenant, scope and generation values. A run now refuses a generation of zero or less, as signal delivery already did.
+- **Breaking: signals take a signal record.** The local runner, `DurableCoordinator.DeliverSignalAsync` and `DurableWorkflowClient.SendSignalAsync` take `WorkflowSignal` (`Name`, `PayloadSchema`, `DeliveryKey`) in place of three strings.
+- **Breaking: operator decisions take request records.** `IssueExternalRerunAsync` on `BifrostClient`, `IBifrostOperations` and `IRemoteJobExternalRerun` takes `EffectReviewTarget` (`Job`, `WorkId`, `CaseId`, `DecisionId`) and the case revision. `IRemoteJobEffectFreeRerun.IssueEffectFreeRerunAsync` and `BifrostEffectFreeRerunClient.IssueAsync` take `EffectFreeRerunTarget` (`Job`, `WorkId`, `DecisionId`). `StopImportedWorkAsync` takes the tenant and `ImportedWorkStop` (`Work`, `SourceRevision`, `NativeRevision`, `Decision`, `Reason`).
+- **Breaking: `StepContext.Create` is removed.** Use an initializer with `WorkflowId`, `StepName` and `CurrentPhase`. `CorrelationId`, `ExecutionId` and `Timestamp` now have defaults.
+- **Breaking: HTTP and worker options.** `MapBifrostJobHttp` takes an optional `Action<JobHttpOptions>` (`MaxBodyBytes`, default 1 MiB) in place of an `int`. `AddBifrostDurableWorker` has no `capabilities` parameter. Declare capabilities with `DurableWorkerHandlerBuilder.WithCapabilities`.
+- `AddBifrostJobClient`, `AddDurableWorkflowStarts` and `AddBifrostDurableWorker` have overloads that take a `JsonSerializerContext`.
+- **Breaking: Knowledge writes and queries take identity records.** `IObjectSetWriter.RelateAsync` and `UnrelateAsync` take `RelateRequest`. The attributed `RelateAsync<TRel>` takes the `RelateRequest`, the association descriptor and the association. The attributed `UnrelateAsync` takes the `RelateRequest` and `RelationAssociation` (`Descriptor`, `Id`). `OntologyNodeRef` has required `Domain` and `ObjectTypeName` init properties and an optional `Key`. The domain-qualified `IOntologyQuery` overloads (`GetCandidateActions`, `GetActionConstraintReport`, `GetCandidateActionsAsync`, `GetValidActionsAsync`) take an `OntologyNodeRef`. The async forms read the instance from `Key`. The in-memory and PostgreSQL providers write the same rows as before.
+- `Bind` and `BindPipeline` with no work class bind the job to `PoolWorkClass.Default`. Their documentation now says so, and a test holds it.
+- `LevelUp.Bifrost.Contracts` is 0.28.0.
+
 ### Release tooling
 
 - The tag-push release job uses the changelog section of the tag as the GitHub release notes, and links its `docs/` pages at the tag.

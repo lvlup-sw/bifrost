@@ -192,6 +192,7 @@ public sealed class BifrostServiceBuilder
         new(this, job ?? throw new ArgumentNullException(nameof(job)));
 
     /// <summary>Resolves dependencies in a fresh scope for each handler invocation.</summary>
+    /// <remarks>The job runs in <see cref="PoolWorkClass.Default"/>. Use the overload with a work class to select <see cref="PoolWorkClass.Interactive"/> or <see cref="PoolWorkClass.Batch"/>.</remarks>
     public BifrostServiceBuilder Bind<TRequest, TResult>(JobHandle<TRequest, TResult> job,
         Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler, Func<TRequest, bool>? validate = null)
         => this.Bind(job, PoolWorkClass.Default, handler, validate);
@@ -202,6 +203,7 @@ public sealed class BifrostServiceBuilder
         => this.BindCore(job, handler, validate, null, workClass);
 
     /// <summary>Wraps a typed handler in application decorators, with an optional single retry budget.</summary>
+    /// <remarks>The job runs in <see cref="PoolWorkClass.Default"/>. Use the overload with a work class to select <see cref="PoolWorkClass.Interactive"/> or <see cref="PoolWorkClass.Batch"/>.</remarks>
     public BifrostServiceBuilder BindPipeline<TRequest, TResult>(JobHandle<TRequest, TResult> job,
         LocalJobHandler<TRequest, TResult> handler, IReadOnlyList<LocalJobDecorator<TRequest, TResult>> decorators,
         LocalHandlerRetry? retry = null, Func<TRequest, bool>? validate = null)
