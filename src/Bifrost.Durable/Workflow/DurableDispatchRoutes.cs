@@ -314,6 +314,9 @@ public sealed class DurableDispatchRoutes
             .ToFrozenDictionary(group => group.Key, group => group.Max(route => route.Limits.Pool), StringComparer.Ordinal);
     }
 
+    internal IEnumerable<AllocationLimits> LimitsInPool(string physicalPool) =>
+        this.routes.Values.Where(route => route.Pool == physicalPool).Select(route => route.Limits);
+
     internal int? GetPoolCeiling(string physicalPool) =>
         this.poolCeilings.TryGetValue(physicalPool, out int ceiling) ? ceiling : null;
 
