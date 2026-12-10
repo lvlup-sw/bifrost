@@ -192,8 +192,8 @@ public sealed class PrDeliveryFenceTests
     }
 
     /// <summary>
-    /// Runs each launch through the worker's file protocol in this process, and stores the result as the Docker backend
-    /// does, so the coordinator's artifact verifier reads it.
+    /// Runs each launch through the worker's file protocol in this process, and stores the result and its launch binding
+    /// as the Docker backend does, so the coordinator's artifact verifier reads it.
     /// </summary>
     private sealed class ProtocolLauncher(string artifacts) : IIsolatedWorkerLauncher
     {
@@ -234,6 +234,7 @@ public sealed class PrDeliveryFenceTests
                 var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
                 Directory.CreateDirectory(artifacts);
                 await File.WriteAllBytesAsync(Path.Combine(artifacts, sha + ".json"), bytes, cancellationToken);
+                await File.WriteAllTextAsync(Path.Combine(artifacts, launch.LaunchId.ToString("N") + ".launch"), sha, cancellationToken);
                 observation = new(IsolatedWorkerState.Succeeded, 0,
                     new WorkerResultArtifact(new ArtifactRefV1(1, "bifrost-artifact:sha256:" + sha, sha, "application/json", bytes.Length), sha),
                     JsonSerializer.Deserialize<JsonElement>(bytes), launch.Request.ActivationId, launch.Request.Executable.ArtifactDigest);
