@@ -165,9 +165,9 @@ Use the managed profile when a provider runs the WAL archive, the replicas and t
 
 - The writer epoch is one row in `bifrost_allocation.managed_epoch`, in the workload database. Every host of an installation follows that row.
 - Each workload mutation locks the row `FOR SHARE` in its own transaction. The mutation commits only under its own epoch.
-- Each check compares the server identity with the identity on the row: `inet_server_addr()`, `inet_server_port()`, the system identifier when the role can read `pg_control_system()`, and an optional endpoint generation from the host. A server in recovery refuses the mutation.
-- When the identity changes, the host renews the epoch in process. It stops granting permits, drains the permits in flight for at most `DrainTimeout` (30 seconds by default), moves the epoch with compare-and-swap, and continues. The call that found the change is refused, and the caller retries under the new epoch. `RecoveryRuntimeSession.Epoch` follows the renewal, so a launch, stop or worker callback from the old epoch is refused, and the supervisor re-runs that attempt.
-- After each epoch move, the host writes a high-water mark outside the database. When a database holds an epoch row below that mark, the host detects a restore. It moves the epoch past the mark and sets the restore mark on the row.
+- Each check compares the server identity with the identity on the row: `inet_server_addr()`, `inet_server_port()`, the system identifier and checkpoint timeline when the role can read `pg_control_system()` and `pg_control_checkpoint()`, and an optional endpoint generation from the host. A physical standby has the same system identifier as its primary, so the timeline, which changes on each promotion, is the part that detects a failover that keeps the address. If the role cannot read those functions, supply `EndpointGeneration`. A server in recovery refuses the mutation.
+- When the identity changes, the host renews the epoch in process. It stops granting permits, drains the permits in flight for at most `DrainTimeout` (30 seconds by default), moves the epoch with compare-and-swap, and continues. The renewal waits for the epoch row lock at most `DrainTimeout`, then refuses. The call that found the change is refused, and the caller retries under the new epoch. `RecoveryRuntimeSession.Epoch` follows the renewal, so a launch, stop or worker callback from the old epoch is refused. A launch from the old epoch loses its authority and is not started. A result that was accepted under the old epoch goes to review, as after a protected fence.
+- After each epoch move, the host writes a high-water mark outside the database. When a database holds an epoch row below that mark, the host detects a restore. It moves the epoch past the mark and sets the restore mark on the row. The mark detects only a restore to a point before the last epoch move. Call `RecordRestoreAsync` after every restore that you start, and treat the automatic detection as a backstop.
 - While the restore mark is set, each external send asks `IEffectDestinationObserver` for the state of the effect at its destination before the send goes out. `Applied` records the receipt and does not send. `ProvenNotApplied` for the current send revision releases the send under the original case identity. `Unknown`, or no observer, records `Unknown` on the effect case, which sends it to review.
 - The trusted worker runner accepts a ledger on the workload cluster, in its own database, or on a second managed cluster.
 
@@ -207,8 +207,8 @@ Set `RequireLosslessFailover` only on a `Synchronous` provider. Startup refuses 
    });
    ```
 
-4. Give the hosts one shared `IManagedRecoveryHighWater`, for example in the provider's object store. The default `FileManagedRecoveryHighWater` keeps one file per host, under `HighWaterDirectory`, so only a host that kept its file detects a restore.
-5. Supply an `IEffectDestinationObserver` for each destination that can look up an effect by its case identity. Without one, every send after a restore goes to review.
+4. Give the hosts one shared `IManagedRecoveryHighWater`, in the options or registered in the container, for example in the provider's object store. The default `FileManagedRecoveryHighWater` keeps one file per host, under `HighWaterDirectory`, so only a host that kept its file detects a restore.
+5. Supply an `IEffectDestinationObserver`, in the options or registered in the container, for each destination that can look up an effect by its case identity. Without one, every send after a restore goes to review.
 6. If the provider exposes an endpoint or failover generation, return it from `EndpointGeneration`. It detects a failover that keeps the address and port.
 
 ### Restore
