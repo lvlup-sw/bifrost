@@ -1,5 +1,7 @@
 using Npgsql;
+using NpgsqlTypes;
 
+using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution.Continuation;
 
 namespace Bifrost.Durable.Allocation;
@@ -30,6 +32,23 @@ public sealed partial class PostgresAllocator
         }
 
         return candidates;
+    }
+
+    // The row is left exactly as a lapsed lease leaves it, so the next owner takes the same path as after a crash.
+    internal static async Task<int> ExpireOwnedLeasesAsync(
+        NpgsqlDataSource source, IReadOnlyCollection<SupervisedClaim> claims, CancellationToken cancellationToken)
+    {
+        await using var command = source.CreateCommand("""
+            UPDATE bifrost_allocation.intent AS i
+            SET lease_expires_at = clock_timestamp()
+            FROM unnest($1::text[], $2::uuid[], $3::uuid[]) AS owned(tenant, work_id, lease_id)
+            WHERE i.tenant = owned.tenant AND i.work_id = owned.work_id AND i.lease_id = owned.lease_id
+                AND i.lease_expires_at > clock_timestamp() AND i.outcome_kind IS NULL
+            """);
+        command.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = claims.Select(claim => claim.Address.Tenant).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = claims.Select(claim => claim.WorkId).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = claims.Select(claim => claim.LeaseId).ToArray() });
+        return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     internal static async Task<bool> ReleaseForExternalRecheckAsync(

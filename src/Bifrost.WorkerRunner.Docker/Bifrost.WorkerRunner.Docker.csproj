@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>LevelUp.Bifrost.WorkerRunner.Docker</PackageId>
+    <Description>A local Docker isolation backend for the Bifrost trusted worker runner, with launch-ID idempotency and durable stop tombstones.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <ProjectReference Include="../Bifrost.Durable/Bifrost.Durable.csproj" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+    <InternalsVisibleTo Include="Bifrost.WorkerRunner.Docker.Tests" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);RS0026;RS0027</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <AdditionalFiles Include="PublicAPI/net10.0/PublicAPI.Shipped.txt" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <AdditionalFiles Include="PublicAPI/net10.0/PublicAPI.Unshipped.txt" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <AdditionalFiles Include="PublicAPI/net11.0/PublicAPI.Shipped.txt" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <AdditionalFiles Include="PublicAPI/net11.0/PublicAPI.Unshipped.txt" Condition="'$(TargetFramework)' == 'net11.0'" />
+  </ItemGroup>
+</Project>

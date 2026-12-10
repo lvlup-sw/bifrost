@@ -15,7 +15,7 @@ namespace Bifrost.Schema.Allocator.Migrations;
 /// with <c>false</c>. Existing rows stay <c>NULL</c>, because their lease history is unknown.
 /// </remarks>
 [DbContext(typeof(AllocatorContext))]
-[Migration("20261204000027_SupervisedLeaseProvenance")]
+[Migration("20261204000028_SupervisedLeaseProvenance")]
 internal sealed class SupervisedLeaseProvenance : Microsoft.EntityFrameworkCore.Migrations.Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -67,7 +67,7 @@ internal sealed class SupervisedLeaseProvenance : Microsoft.EntityFrameworkCore.
                 FOR EACH ROW EXECUTE FUNCTION bifrost_allocation.remember_foreign_lease();
             """);
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 27, schema: "bifrost_allocation");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 28, schema: "bifrost_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

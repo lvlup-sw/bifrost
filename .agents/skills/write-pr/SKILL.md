@@ -5,9 +5,11 @@ description: >
   are Background, Design Decisions, Changes, Verification Performed, and
   Post-Merge Operations. When you create, open, submit, or update a pull
   request, use this skill. Use it for a PR description or for gh pr create.
+  Also use it to decide the shape of a PR before you push: one feature per PR,
+  the 150-file limit, stacks, CI cost, and who starts CI.
   Do not use this skill for commit messages alone.
 metadata:
-  version: "1.0.0"
+  version: "1.2.0"
   internal: true
 ---
 
@@ -21,11 +23,40 @@ When you create, open, submit, or update a pull request, use this skill.
 Use it for `gh pr create`, GitHub MCP `create_pull_request`, and body edits.
 Do not use a different heading set. Do not add a Summary or a Test Plan.
 
+## PR shape
+
+These rules apply to every agent that opens a pull request in an lvlup-sw
+repository. Decide the shape before you push.
+
+1. Put one feature in one pull request. Split a change only when a reviewer must decide on the parts separately, or when one part must merge first.
+2. Keep a pull request at 150 changed files or fewer. This is the CodeRabbit limit. The steward refuses a larger pull request.
+3. If the work needs more than 150 files, deliver it as a `gh stack`. Make one layer for each kind of change.
+4. Make fewer, larger pull requests. Each Buildkite build costs money. A code change pays for the full plan, whatever its size.
+5. Keep a comment-only layer or a docs layer pure. One code, configuration, or generated file gives that layer the full plan.
+6. Put a configuration change in the code layer that needs it. Put a document in the code layer that it describes.
+7. Keep stacks short. Each layer builds at least once. A change to a lower layer needs a new build of each layer above it.
+8. Validate locally with the commands of the repository before you push. If the repository has a local CI runner, use it. It runs the Buildkite steps in the CI images.
+9. Push once, when the local checks pass. Do not push fixes one at a time to make CI pass.
+10. Open the pull request ready for review, not as a draft.
+11. If the work has a Remit capsule, name the capsule in Verification Performed. Put the `Remit-Capsule: <digest>` trailer on each commit.
+12. Do not post `/bk` or `/approve`, and do not ask for approval. When delivery is on for the repository, the steward does both. Until then, a maintainer starts CI.
+
+The shared copy of this skill is in `lvlup-sw/.github`. The convention fleet
+copies it to each repository. Change it there, not in a copy.
+
 ## Before you write
 
 1. Read the full diff against the base branch.
 2. Read the commit subjects on this branch.
 3. If linked issues or design docs add facts the diff does not show, read them.
+4. If the branch is the work of a Remit workflow, read the decisions of that workflow one time:
+
+```bash
+remit design -f <featureId> --export decisions --json
+```
+
+The `markdown` field holds one `### <id>: <question>` section for each decision. If `empty` is true, the
+workflow has no decisions. This read changes no state.
 
 ## Hard limits
 
@@ -75,7 +106,14 @@ Do not restate the diff.
 
 ### Design Decisions (descriptive)
 
-State only the choices a reviewer cannot infer from the diff.
+When the export holds decisions, write this section from the export, not from memory.
+Write one bullet for each decision of the export, in the order of the export.
+Start the bullet with the decision id, then state the question and the decision in at most 25 words.
+For a delegated point, state the choice that the build recorded in the rationale of its claim.
+If the build recorded no choice, state the default of the export.
+Do not leave out a decision of the export, and do not add a decision that it does not hold.
+
+When there is no export, state only the choices a reviewer cannot infer from the diff.
 Use a short bullet list.
 If you made no such choice, write `None.`
 Do not narrate the design history.

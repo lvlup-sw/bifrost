@@ -168,6 +168,37 @@ public sealed partial class InProcessWorkerLauncher : IIsolatedWorkerLauncher, I
     /// <summary>Cancels every running launch when the host shuts down.</summary>
     public void Dispose() => this.disposal.Cancel();
 
+    /// <summary>Cancels every running launch and waits for each one to end.</summary>
+    /// <remarks>
+    /// The launcher takes no new launch after this call. The result is false when a handler is still running when the wait
+    /// ends, because it ignored its cancellation or the caller cancelled the wait.
+    /// </remarks>
+    internal async Task<bool> ShutdownAsync(CancellationToken cancellationToken)
+    {
+        await this.disposal.CancelAsync();
+        foreach (var launch in this.launches.Values)
+        {
+            if (launch.Execution is not { } execution)
+            {
+                continue;
+            }
+
+            try
+            {
+                await execution.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception) when (execution.IsCompleted)
+            {
+            }
+        }
+
+        return true;
+    }
+
     private async ValueTask<IsolatedWorkerObservation> StopCoreAsync(Guid launchId, CancellationToken cancellationToken)
     {
         if (!this.launches.TryGetValue(launchId, out var launch))
