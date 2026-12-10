@@ -45,6 +45,24 @@ namespace Bifrost.Contracts.Generated
             "soft",
         };
 
+        /// <summary>The 13 wire values of the closed <c>BindingEvaluateKindV1</c> enum.</summary>
+        public static readonly string[] BindingEvaluateKindV1 = new[]
+        {
+            "workflow_start",
+            "step_continuation",
+            "signal_delivered",
+            "signal_timed_out",
+            "approval_decided",
+            "sleep_wake",
+            "child_completed",
+            "fork_join_merge",
+            "failure_or_compensation",
+            "prepare_compensation",
+            "upcast_and_prepare",
+            "standalone_submission",
+            "schedule_occurrence",
+        };
+
         /// <summary>The 4 wire values of the closed <c>CodingAttemptOutcome</c> enum.</summary>
         public static readonly string[] CodingAttemptOutcome = new[]
         {
@@ -119,6 +137,22 @@ namespace Bifrost.Contracts.Generated
             "schema",
             "config",
             "mixed",
+        };
+
+        /// <summary>The 3 wire values of the closed <c>EffectObservationDispositionV1</c> enum.</summary>
+        public static readonly string[] EffectObservationDispositionV1 = new[]
+        {
+            "applied",
+            "aborted",
+            "uncertain",
+        };
+
+        /// <summary>The 3 wire values of the closed <c>EffectPermitDispositionV1</c> enum.</summary>
+        public static readonly string[] EffectPermitDispositionV1 = new[]
+        {
+            "granted",
+            "already_observed",
+            "quarantined_review_required",
         };
 
         /// <summary>The 2 wire values of the closed <c>EventSource</c> enum.</summary>
@@ -253,6 +287,13 @@ namespace Bifrost.Contracts.Generated
             "enriched",
             "executing",
             "completed",
+            "failed",
+        };
+
+        /// <summary>The 2 wire values of the closed <c>StepAttemptOutcomeKindV1</c> enum.</summary>
+        public static readonly string[] StepAttemptOutcomeKindV1 = new[]
+        {
+            "succeeded",
             "failed",
         };
 

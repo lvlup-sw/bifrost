@@ -2,7 +2,7 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>LevelUp.Bifrost.Contracts</PackageId>
-    <Version>0.23.0</Version>
+    <Version>0.24.0</Version>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
     <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
@@ -29,6 +29,7 @@
     <None Include="../src/Bifrost.Platform.Contracts/schemas/**/*.json" Pack="true" PackagePath="contentFiles/any/any/schemas/platform/%(RecursiveDir)%(Filename)%(Extension)" />
     <None Include="../src/Bifrost.Platform.Contracts/Generated/agwf-catalog.json" Pack="true" PackagePath="contentFiles/any/any/diagnostics/" />
     <None Include="../src/Bifrost.Platform.Contracts/fixtures/invariants/**/*" Pack="true" PackagePath="contentFiles/any/any/invariant-fixtures/%(RecursiveDir)%(Filename)%(Extension)" />
+    <None Include="../src/Bifrost.Platform.Contracts/fixtures/handler-protocol-v1/**/*" Pack="true" PackagePath="contentFiles/any/any/handler-protocol-v1-fixtures/%(RecursiveDir)%(Filename)%(Extension)" />
     <None Include="../artifacts/builder-fixtures/**/*.json" Pack="true" PackagePath="contentFiles/any/any/fixtures/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
   <Import Project="../eng/packaging/Bundle.targets" />

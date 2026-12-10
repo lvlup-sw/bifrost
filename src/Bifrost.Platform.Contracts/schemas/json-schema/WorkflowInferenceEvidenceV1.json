@@ -1,0 +1,37 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "WorkflowInferenceEvidenceV1.json",
+    "type": "object",
+    "properties": {
+        "actor": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Authenticated actor or service principal under which inference ran."
+        },
+        "modelId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Provider model identifier that produced the step output."
+        },
+        "retrieval": {
+            "$ref": "InferenceRetrievalPinV1.json",
+            "description": "Optional retrieval profile pin."
+        },
+        "evidence": {
+            "type": "array",
+            "items": {
+                "$ref": "InferenceSourceEvidenceV1.json"
+            },
+            "description": "Supporting source evidence entries (may be empty for pure generation)."
+        }
+    },
+    "required": [
+        "actor",
+        "modelId",
+        "evidence"
+    ],
+    "description": "Optional authenticated model provenance attached to a `completed` step frame.",
+    "additionalProperties": false
+}

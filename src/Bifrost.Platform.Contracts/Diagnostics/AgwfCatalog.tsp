@@ -11,7 +11,7 @@ namespace LevelUp.Bifrost.Contracts;
  * generated `AgwfCode` C# enum, and the codegen pipeline emits the canonical
  * `agwf-catalog.json` data artifact + `docs/diagnostics/agwf.md` reference.
  *
- * Ground truth = exactly **46 defined codes** with gaps preserved as gaps
+ * Ground truth = exactly **47 defined codes** with gaps preserved as gaps
  * (INV-5: never renumber). Member NAMES are the wire identity: the enum
  * round-trips by name and never by ordinal, so a member may be added but never
  * renamed or reordered without a major bump.
@@ -68,6 +68,7 @@ enum AgwfCode {
   ForkFrameConflict: "AGWF050",
   InvalidStepIdentifier: "AGWF051",
   RetryMaxAttemptsAboveLimit: "AGWF052",
+  DuplicateAttemptStepKey: "AGWF053",
 }
 
 /** AGWF001 — Empty workflow name. */
@@ -528,4 +529,14 @@ model AgwfEntryRetryMaxAttemptsAboveLimit {
   summary: "Retry maxAttempts above limit";
   remediation: "Step '{0}' in workflow '{1}' declares a retry maxAttempts of {2}. The maxAttempts value must be at most {3}.";
   since: "0.19.0";
+}
+
+/** AGWF053 — Duplicate literal attempt stepKey within one handler (#483). */
+@jsonSchema
+model AgwfEntryDuplicateAttemptStepKey {
+  id: "AGWF053";
+  severity: "error";
+  summary: "Duplicate literal attempt stepKey in handler";
+  remediation: "Handler '{0}' calls JobAttemptContext.RunAsync with duplicate literal stepKey '{1}'. Give each memoized sub-step in a handler a distinct stepKey so retry replay cannot collide.";
+  since: "0.24.0";
 }

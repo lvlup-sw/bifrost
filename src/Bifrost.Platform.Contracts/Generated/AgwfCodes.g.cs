@@ -152,5 +152,8 @@ namespace Bifrost.Contracts.Generated
 
         /// <summary>AGWF052 — Retry maxAttempts above limit.</summary>
         public const string RetryMaxAttemptsAboveLimit = "AGWF052";
+
+        /// <summary>AGWF053 — Duplicate literal attempt stepKey in handler.</summary>
+        public const string DuplicateAttemptStepKey = "AGWF053";
     }
 }
