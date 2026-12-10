@@ -47,6 +47,9 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         this.RecordHistory = recordHistory;
     }
 
+    /// <summary>Gets the recovery epoch of the permit that this transaction holds, or null without recovery protection.</summary>
+    internal RecoveryEpoch? PermitEpoch { get; init; }
+
     // The host grants its pools in batches: outcomes and recorded visits pulse the pool instead of granting a successor.
     internal bool BatchDispatch { get; init; }
 

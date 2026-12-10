@@ -65,19 +65,19 @@ public sealed class AttemptSupervisor
         this.readers = readers ?? throw new ArgumentNullException(nameof(readers));
         this.effects = effects ?? throw new ArgumentNullException(nameof(effects));
         this.recovery = recovery;
-        this.recoveryArtifacts = recoveryArtifacts;
+        this.recoveryArtifacts = recovery is null ? null : recoveryArtifacts;
         this.activations = activations;
         this.inference = inference;
         this.inferenceArtifact = inferenceStore is null ? null : new(inferenceStore);
         this.reentry = effectPlan as IWorkerHandlerReentryPlan;
-        this.store = new SupervisorStore(transactions, allocator, documents, limits, effectPlan, recovery?.Epoch, recoveryArtifacts);
+        this.store = new SupervisorStore(transactions, allocator, documents, limits, effectPlan, recovery, this.recoveryArtifacts);
         IIsolatedWorkerLauncher[] runners = [launcher, .. launchers?.All ?? []];
         if (recovery is not null && runners.Any(runner => !runner.EnforcesRecoveryEpoch))
         {
             throw new RecoveryGateException("The isolated runner must enforce the independent recovery epoch before accepting a launch or stop.");
         }
 
-        if (recovery is not null && recoveryArtifacts is null)
+        if (recovery is { Gate: not ManagedRecoveryRuntimeGate } && recoveryArtifacts is null)
         {
             throw new RecoveryGateException("The recovery-protected supervisor requires an independent worker artifact registrar.");
         }
@@ -95,7 +95,7 @@ public sealed class AttemptSupervisor
             throw new RecoveryGateException("The active supervisor is not bound to the host's issued recovery epoch.");
         }
 
-        return this.recovery is null ? Task.CompletedTask : this.recoveryArtifacts!.VerifyAsync(cancellationToken);
+        return this.recoveryArtifacts is null ? Task.CompletedTask : this.recoveryArtifacts.VerifyAsync(cancellationToken);
     }
 
     /// <summary>Reads trusted dispatcher occupancy, including external waits awaiting confirmed termination.</summary>
@@ -348,9 +348,9 @@ public sealed class AttemptSupervisor
             : null;
         string? reason = verified ? null : "Isolated worker result evidence failed verification.";
         RecoveryArtifactRegistration? registration = null;
-        if (callback is not null)
+        if (callback is not null && this.recoveryArtifacts is not null)
         {
-            var receipt = await this.recoveryArtifacts!.RegisterAsync(request, artifact!, cancellationToken);
+            var receipt = await this.recoveryArtifacts.RegisterAsync(request, artifact!, cancellationToken);
             registration = receipt.Registration;
             if (registration is null)
             {
@@ -505,9 +505,9 @@ public sealed class AttemptSupervisor
             {
                 outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The isolated result was accepted under a different recovery epoch.");
             }
-            else if (this.recovery is not null && (launch.Artifact is not { } saved || launch.ArtifactRegistration is not { } receipt ||
+            else if (this.recoveryArtifacts is not null && (launch.Artifact is not { } saved || launch.ArtifactRegistration is not { } receipt ||
                 !RecoveryWorkerArtifactRegistrar.Matches(launch.Request.Address, saved, receipt.Reference) ||
-                !await this.recoveryArtifacts!.IsRegistrationCurrentAsync(receipt, receipt == recentlyVerified, cancellationToken)))
+                !await this.recoveryArtifacts.IsRegistrationCurrentAsync(receipt, receipt == recentlyVerified, cancellationToken)))
             {
                 outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The saved isolated result could not be verified against its independent artifact registration.");
             }
@@ -518,11 +518,12 @@ public sealed class AttemptSupervisor
                 launch.Request.ResultSchema,
                 JsonSerializer.Deserialize(json, DurableDefaultJsonContext.Default.JsonElement))
             : null;
+        var fence = this.recovery is null ? null : launch.Request.RecoveryEpoch;
         OutcomeResult recorded;
         if (outcome.Kind == AllocationOutcomeKind.Succeeded && this.RequiresInference(launch))
         {
             recorded = this.inference is not null && launch.InferenceCandidate is { } candidate && launch.Artifact is { } artifact
-                ? await this.inference.CommitIsolatedAsync(claim, launch.Request, candidate, artifact, launch.CompensableEffect, cancellationToken)
+                ? await this.inference.CommitIsolatedAsync(claim, launch.Request, candidate, artifact, launch.CompensableEffect, cancellationToken, fence)
                 : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
                     new(AllocationOutcomeKind.ReviewRequired, Reason: "The isolated launch has no verified inference evidence."),
                     cancellationToken: cancellationToken);
@@ -530,8 +531,8 @@ public sealed class AttemptSupervisor
         else
         {
             recorded = outcome.Kind == AllocationOutcomeKind.Succeeded && launch.CompensableEffect is { } effect
-                ? await this.outcomes.CompleteWithEffectAsync(claim.Address, claim.WorkId, claim.LeaseId, result!, effect, cancellationToken)
-                : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, outcome, result, cancellationToken);
+                ? await this.outcomes.CompleteWithEffectAsync(claim.Address, claim.WorkId, claim.LeaseId, result!, effect, cancellationToken, fence)
+                : await this.outcomes.CompleteFencedAsync(claim.Address, claim.WorkId, claim.LeaseId, outcome, result, fence, cancellationToken);
         }
 
         return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate

@@ -190,6 +190,34 @@ public sealed class DurableDataSourceFactoryTests
         await Assert.That(pooled.MaxAutoPrepare).IsEqualTo(0);
     }
 
+    /// <summary>Verifies that the public helper applies the defaults that Bifrost uses on the data sources it builds.</summary>
+    [Test]
+    [Arguments("", 64, 2)]
+    [Arguments(";Max Auto Prepare=16", 16, 2)]
+    [Arguments(";Auto Prepare Min Usages=5", 64, 5)]
+    [Arguments(";Max Auto Prepare=0", 0, 5)]
+    [Arguments(";No Reset On Close=true", 0, 5)]
+    public async Task ApplyBifrostDefaults_HostBuilder_MatchesTheBuiltDataSource(string suffix, int maxAutoPrepare, int minUsages)
+    {
+        var builder = new NpgsqlDataSourceBuilder(SampleConnectionString + suffix);
+
+        var returned = builder.ApplyBifrostDefaults();
+
+        await Assert.That(returned).IsSameReferenceAs(builder);
+        await Assert.That(builder.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(maxAutoPrepare);
+        await Assert.That(builder.ConnectionStringBuilder.AutoPrepareMinUsages).IsEqualTo(minUsages);
+        await using var source = builder.Build();
+        var built = new NpgsqlConnectionStringBuilder(source.ConnectionString);
+        var expected = DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(SampleConnectionString + suffix);
+        await Assert.That(built.MaxAutoPrepare).IsEqualTo(expected.MaxAutoPrepare);
+        await Assert.That(built.AutoPrepareMinUsages).IsEqualTo(expected.AutoPrepareMinUsages);
+    }
+
+    /// <summary>Verifies the guard on the public helper.</summary>
+    [Test]
+    public async Task ApplyBifrostDefaults_NullBuilder_Throws() =>
+        await Assert.That(() => DurableWorkflowRegistration.ApplyBifrostDefaults(null!)).Throws<ArgumentNullException>();
+
     /// <summary>Verifies the guards on the builder overload.</summary>
     [Test]
     public async Task UseBifrostWorkflowPostgresql_ConfigureDataSource_GuardsArguments()

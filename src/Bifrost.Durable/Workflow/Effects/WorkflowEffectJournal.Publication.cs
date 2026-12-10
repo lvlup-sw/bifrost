@@ -62,9 +62,11 @@ public sealed partial class WorkflowEffectJournal
             return new(WorkflowEffectDisposition.Ineligible);
         }
 
+        RecoveryEpoch? prepared = null;
         var result = await transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope), async (context, cancellationToken) =>
         {
+            prepared = transactions.RecoveryEpoch;
             var tx = context.Transaction;
             var active = await PostgresAllocator.LockGenerationAsync(tx, address.Tenant, address.Scope, cancellationToken);
             if (active != address.Generation ||
@@ -105,12 +107,9 @@ public sealed partial class WorkflowEffectJournal
             return grant;
         }, cancellationToken);
 
-        if (result.Disposition == WorkflowEffectDisposition.SendAuthorized)
-        {
-            await transactions.RecordExternalEffectSendAsync(result.Case!, cancellationToken);
-        }
-
-        return result;
+        return result.Disposition == WorkflowEffectDisposition.SendAuthorized
+            ? await this.ReleaseSendAsync(result, prepared, cancellationToken)
+            : result;
     }
 
     /// <summary>Records exact destination evidence for a publication, including after supersession.</summary>

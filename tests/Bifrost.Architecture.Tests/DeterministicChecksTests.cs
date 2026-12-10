@@ -519,6 +519,7 @@ public class DeterministicChecksTests
         ["Microsoft.AspNetCore.Routing.IEndpointRouteBuilder"] = "endpoint mapping",
         ["Microsoft.AspNetCore.Http.HttpContext"] = "ingress from a request, like SignInAsync",
         ["Wolverine.WolverineOptions"] = "durable host registration",
+        ["Npgsql.NpgsqlDataSourceBuilder"] = "the Bifrost data-source defaults that a host applies to its own builder",
         ["Aspire.Hosting.ApplicationModel.IResourceBuilder"] = "Aspire resources",
         ["Aspire.Hosting.IDistributedApplicationBuilder"] = "Aspire AppHost composition, as AddPostgres and AddDotnetProject",
         ["System.IServiceProvider"] = "startup migrations and operator actions on a built host",

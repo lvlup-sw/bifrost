@@ -44,28 +44,35 @@ public sealed class DurableOutcomeWriter(
     public Task<OutcomeResult> CompleteAsync(
         DispatchAddress address, Guid workId, Guid leaseId, AllocationOutcome outcome, DurableTypedResult? result = null,
         CancellationToken cancellationToken = default) =>
+        this.CompleteFencedAsync(address, workId, leaseId, outcome, result, null, cancellationToken);
+
+    /// <summary>Records an outcome. A success commits only when the transaction permit holds the fence epoch, else it goes to review.</summary>
+    internal Task<OutcomeResult> CompleteFencedAsync(
+        DispatchAddress address, Guid workId, Guid leaseId, AllocationOutcome outcome, DurableTypedResult? result,
+        RecoveryEpoch? recoveryFence, CancellationToken cancellationToken) =>
         this.WriteAsync(address, workId, outcome, result,
             (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
                 context.Transaction, address, activeGeneration, workId, leaseId, staged, cancellationToken),
-            cancellationToken, batchLeaseCompletion: true);
+            cancellationToken, batchLeaseCompletion: true, recoveryFence: recoveryFence);
 
     internal Task<OutcomeResult> CompleteWithEffectAsync(
         DispatchAddress address, Guid workId, Guid leaseId, DurableTypedResult result, WorkflowEffectIntent effect,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken, RecoveryEpoch? recoveryFence = null) =>
         this.WriteAsync(address, workId, new AllocationOutcome(AllocationOutcomeKind.Succeeded), result,
             (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
                 context.Transaction, address, activeGeneration, workId, leaseId, staged, cancellationToken),
-            cancellationToken, effect);
+            cancellationToken, effect, recoveryFence: recoveryFence);
 
     internal Task<OutcomeResult> CompleteInferenceAsync(
-        InferenceCompletion inference, CancellationToken cancellationToken, WorkflowEffectIntent? effect = null)
+        InferenceCompletion inference, CancellationToken cancellationToken, WorkflowEffectIntent? effect = null,
+        RecoveryEpoch? recoveryFence = null)
     {
         var admission = inference.Admission;
         return this.WriteAsync(admission.Address, admission.WorkId, new(AllocationOutcomeKind.Succeeded),
             new(admission.ResultSchema, inference.Candidate.Output),
             (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
                 context.Transaction, admission.Address, activeGeneration, admission.WorkId, admission.LeaseId, staged, cancellationToken),
-            cancellationToken, effect, inference);
+            cancellationToken, effect, inference, recoveryFence: recoveryFence);
     }
 
     /// <summary>Records a revision-checked decision from an authorized operator.</summary>
@@ -185,14 +192,14 @@ public sealed class DurableOutcomeWriter(
         DispatchAddress address, Guid workId, AllocationOutcome outcome, DurableTypedResult? result,
         Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
         CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
-        bool batchLeaseCompletion = false)
+        bool batchLeaseCompletion = false, RecoveryEpoch? recoveryFence = null)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
 
         Task<OutcomeResult> Stage(WorkflowTransactionContext context, CancellationToken cancellationToken) =>
-            this.WriteInTransactionAsync(context, address, workId, outcome, result, write, cancellationToken, effect, inference);
+            this.WriteInTransactionAsync(context, address, workId, outcome, result, write, cancellationToken, effect, inference, recoveryFence);
 
         if (batchLeaseCompletion && transactions.CompletionBatch is { } batch)
         {
@@ -208,8 +215,17 @@ public sealed class DurableOutcomeWriter(
     private async Task<OutcomeResult> WriteInTransactionAsync(
         WorkflowTransactionContext context, DispatchAddress address, Guid workId, AllocationOutcome outcome,
         DurableTypedResult? result, Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
-        CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null)
+        CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
+        RecoveryEpoch? recoveryFence = null)
     {
+        if (recoveryFence is not null && outcome.Kind == AllocationOutcomeKind.Succeeded && context.PermitEpoch != recoveryFence)
+        {
+            outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The isolated result was accepted under a different recovery epoch.");
+            result = null;
+            effect = null;
+            inference = null;
+        }
+
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
         if (observed is null || observed.VisitGeneration != address.Generation || observed.WorkId != workId)
         {

@@ -1,0 +1,267 @@
+using System.Diagnostics.Metrics;
+using System.Text;
+
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+
+namespace Bifrost.Durable.Workflow.Recovery;
+
+/// <summary>Fences workload mutations and external sends by a writer epoch kept in the managed workload database.</summary>
+/// <remarks>
+/// Every host of an installation follows one epoch row. A provider failover or a restore moves the epoch, and each host drains
+/// its permits in flight before it grants permits under the new epoch. Needs only the privileges of the workload role.
+/// </remarks>
+public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
+{
+    private static readonly Meter Meter = new("Bifrost.Durable");
+    private static readonly Counter<long> Renewals = Meter.CreateCounter<long>("bifrost.recovery.managed.renewals", "{renewal}");
+    private static readonly Counter<long> Refusals = Meter.CreateCounter<long>("bifrost.recovery.managed.refusals", "{mutation}");
+
+    private readonly NpgsqlDataSource workload;
+    private readonly ManagedRecoveryOptions options;
+    private readonly IManagedRecoveryHighWater highWater;
+    private readonly ILogger logger;
+    private readonly Lock sync = new();
+    private RecoveryEpoch? current;
+    private long inFlight;
+    private TaskCompletionSource? renewal;
+    private TaskCompletionSource? drained;
+
+    /// <summary>Binds the gate to the workload database and the stated provider guarantees.</summary>
+    public ManagedRecoveryRuntimeGate(NpgsqlDataSource workload, ManagedRecoveryOptions options, ILogger<ManagedRecoveryRuntimeGate>? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(workload);
+        ArgumentNullException.ThrowIfNull(options);
+        options = options.Copy();
+        ValidateId(options.Installation, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.DrainTimeout, TimeSpan.Zero, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.DrainTimeout, TimeSpan.FromMilliseconds(int.MaxValue), nameof(options));
+        if (options.Acknowledgment is < ManagedCommitAcknowledgment.Unknown or > ManagedCommitAcknowledgment.Asynchronous)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "The commit acknowledgment is not a defined value.");
+        }
+
+        this.workload = workload;
+        this.options = options;
+        this.highWater = options.HighWater ?? new FileManagedRecoveryHighWater(options.HighWaterDirectory ?? AppContext.BaseDirectory);
+        this.logger = (ILogger?)logger ?? NullLogger.Instance;
+        if (options.HighWater is null)
+        {
+            LogPerHostHighWater(this.logger, options.Installation, options.HighWaterDirectory ?? AppContext.BaseDirectory);
+        }
+    }
+
+    /// <summary>Gets the epoch this host follows, or null before <see cref="StartAsync"/> completes.</summary>
+    public RecoveryEpoch? CurrentEpoch => Volatile.Read(ref this.current);
+
+    /// <summary>Gets the number of epoch moves that this host made or followed since it started.</summary>
+    public long RenewalCount => Interlocked.Read(ref this.renewalCount);
+
+    private long renewalCount;
+
+    /// <summary>Checks the stated guarantees, records them with the server identity, and joins or moves the installation epoch.</summary>
+    public async Task<RecoveryEpoch> StartAsync(CancellationToken cancellationToken = default)
+    {
+        if (this.options.RequireLosslessFailover && this.options.Acknowledgment != ManagedCommitAcknowledgment.Synchronous)
+        {
+            throw new RecoveryGateException(
+                $"ManagedRecoveryOptions.RequireLosslessFailover needs a provider with synchronous commit acknowledgment, but " +
+                $"ManagedRecoveryOptions.Acknowledgment is {this.options.Acknowledgment}. Enable synchronous replication on the provider, " +
+                "or clear RequireLosslessFailover.");
+        }
+
+        await this.RenewAsync(preflight: true, cancellationToken);
+        return this.CurrentEpoch ?? throw new RecoveryGateException("The managed recovery gate did not join an epoch.");
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<IRecoveryMutationPermit> EnterAsync(RecoveryEpoch epoch, RecoveryScope? scope, RecoveryMutation mutation,
+        Guid operationId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(epoch);
+        ArgumentOutOfRangeException.ThrowIfEqual(operationId, Guid.Empty);
+        ArgumentOutOfRangeException.ThrowIfLessThan((int)mutation, 0);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((int)mutation, (int)RecoveryMutation.Callback);
+        await this.AdmitAsync(epoch, cancellationToken);
+        var permit = new ManagedPermit(this, epoch);
+        ServerState? stale;
+        try
+        {
+            (stale, _) = await this.CheckAsync(epoch, cancellationToken);
+        }
+        catch
+        {
+            permit.Release();
+            throw;
+        }
+
+        if (stale is null)
+        {
+            return permit;
+        }
+
+        permit.Release();
+        throw await this.RefuseStaleAsync(epoch, cancellationToken);
+    }
+
+    /// <summary>Checks that an external send prepared under the epoch may go out now. Returns whether the restore mark is set.</summary>
+    internal async Task<bool> VerifySendAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(epoch);
+        await this.AdmitAsync(epoch, cancellationToken);
+        ServerState? stale;
+        bool restored;
+        try
+        {
+            (stale, restored) = await this.CheckAsync(epoch, cancellationToken);
+        }
+        finally
+        {
+            this.Leave();
+        }
+
+        return stale is null ? restored : throw await this.RefuseStaleAsync(epoch, cancellationToken);
+    }
+
+    private async Task AdmitAsync(RecoveryEpoch epoch, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task wait;
+            lock (this.sync)
+            {
+                if (this.renewal is null)
+                {
+                    if (this.current is null)
+                    {
+                        throw new RecoveryGateException("The managed recovery gate has not joined an epoch.");
+                    }
+
+                    if (this.current != epoch)
+                    {
+                        Refusals.Add(1);
+                        throw new RecoveryGateException("The mutation belongs to a different recovery epoch.");
+                    }
+
+                    this.inFlight++;
+                    return;
+                }
+
+                wait = this.renewal.Task;
+            }
+
+            await this.WaitRenewalAsync(wait, cancellationToken);
+        }
+    }
+
+    /// <summary>Gets the longest time that a caller waits for a renewal: twice the drain timeout and 30 seconds.</summary>
+    private TimeSpan RenewalBound =>
+        TimeSpan.FromMilliseconds(Math.Min(2 * this.options.DrainTimeout.TotalMilliseconds + 30_000, int.MaxValue));
+
+    /// <summary>Waits for a renewal that another caller runs, and refuses the caller when the renewal passes its bound.</summary>
+    private async Task WaitRenewalAsync(Task renewal, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await renewal.WaitAsync(this.RenewalBound, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            Refusals.Add(1);
+            throw new RecoveryGateException("The managed recovery epoch renewal did not finish in time. The mutation is refused.");
+        }
+    }
+
+    private void Leave()
+    {
+        lock (this.sync)
+        {
+            this.inFlight--;
+            if (this.inFlight == 0)
+            {
+                this.drained?.TrySetResult();
+            }
+        }
+    }
+
+    private static void ValidateId(string id, string parameter)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id, parameter);
+        if (Encoding.UTF8.GetByteCount(id) > 320 || id.Contains('\0'))
+        {
+            throw new ArgumentException("The recovery identity exceeds the supported bounds.", parameter);
+        }
+    }
+
+    /// <summary>Locks the epoch row in the workload transaction, so the mutation commits only under its own epoch.</summary>
+    /// <remarks>
+    /// The row must also name the server of the transaction connection. A promoted copy of the row keeps the epoch number but
+    /// runs on a new timeline, so a permit admitted before the failover cannot commit on the promoted server.
+    /// </remarks>
+    internal static async Task StageAsync(NpgsqlTransaction transaction, RecoveryEpoch epoch, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand($"""
+            SELECT 1 FROM bifrost_allocation.managed_epoch
+            WHERE installation = $1 AND epoch = $2 AND NOT pg_catalog.pg_is_in_recovery()
+              AND server_address IS NOT DISTINCT FROM pg_catalog.host(pg_catalog.inet_server_addr())
+              AND server_port IS NOT DISTINCT FROM pg_catalog.inet_server_port()
+              AND pg_catalog.split_part(COALESCE(system_identifier, ''), '/', 2) = {Timeline}
+            FOR SHARE
+            """, transaction.Connection, transaction);
+        command.Parameters.AddWithValue(epoch.Installation);
+        command.Parameters.AddWithValue(epoch.Value);
+        object? row;
+        try
+        {
+            row = await command.ExecuteScalarAsync(cancellationToken);
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.ReadOnlySqlTransaction)
+        {
+            Refusals.Add(1);
+            throw new RecoveryGateException($"The managed workload server is read-only ({error.SqlState}). The mutation is refused.");
+        }
+
+        if (row is not 1)
+        {
+            Refusals.Add(1);
+            throw new RecoveryGateException("The managed recovery epoch moved before the mutation committed.");
+        }
+    }
+
+    internal sealed class ManagedPermit(ManagedRecoveryRuntimeGate owner, RecoveryEpoch epoch) : IRecoveryMutationPermit
+    {
+        private int released;
+
+        internal RecoveryEpoch Epoch => epoch;
+
+        public ValueTask RecordCommittedAsync(CancellationToken cancellationToken = default) => this.Complete();
+
+        public ValueTask RecordNoMutationAsync(CancellationToken cancellationToken = default) => this.Complete();
+
+        public ValueTask DisposeAsync()
+        {
+            this.Release();
+            return ValueTask.CompletedTask;
+        }
+
+        internal void Release()
+        {
+            if (Interlocked.Exchange(ref this.released, 1) == 0)
+            {
+                owner.Leave();
+            }
+        }
+
+        private ValueTask Complete()
+        {
+            if (Volatile.Read(ref this.released) != 0)
+            {
+                throw new InvalidOperationException("The recovery write permit was already completed.");
+            }
+
+            this.Release();
+            return ValueTask.CompletedTask;
+        }
+    }
+}

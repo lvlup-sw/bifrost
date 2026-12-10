@@ -92,10 +92,20 @@ public interface IRecoveryRuntimeGate
         Guid operationId, CancellationToken cancellationToken = default);
 }
 
-/// <summary>A host-local immutable epoch and the independent gate used to verify it.</summary>
+/// <summary>A host-local epoch and the gate used to verify it.</summary>
+/// <remarks>On the protected gate the epoch is the issued epoch. On a managed gate it follows each renewal of the installation epoch.</remarks>
 public sealed record RecoveryRuntimeSession(IRecoveryRuntimeGate Gate, RecoveryEpoch Epoch)
 {
-    /// <summary>Registers a boundary using this host's originally issued epoch.</summary>
+    private readonly RecoveryEpoch issued = Epoch;
+
+    /// <summary>Gets the epoch that new permits, launches and callbacks must carry.</summary>
+    public RecoveryEpoch Epoch
+    {
+        get => this.Gate is ManagedRecoveryRuntimeGate { CurrentEpoch: { } renewed } ? renewed : this.issued;
+        init => this.issued = value;
+    }
+
+    /// <summary>Registers a boundary using this host's current epoch.</summary>
     public ValueTask<IRecoveryMutationPermit> EnterAsync(RecoveryScope? scope, RecoveryMutation mutation, Guid operationId,
         CancellationToken cancellationToken = default) => this.Gate.EnterAsync(this.Epoch, scope, mutation, operationId, cancellationToken);
 
@@ -114,6 +124,6 @@ public sealed record RecoveryRuntimeSession(IRecoveryRuntimeGate Gate, RecoveryE
             throw new RecoveryGateException("The incoming callback belongs to a different recovery epoch.");
         }
 
-        return this.EnterAsync(scope, RecoveryMutation.Callback, operationId, cancellationToken);
+        return this.Gate.EnterAsync(issuedEpoch, scope, RecoveryMutation.Callback, operationId, cancellationToken);
     }
 }
