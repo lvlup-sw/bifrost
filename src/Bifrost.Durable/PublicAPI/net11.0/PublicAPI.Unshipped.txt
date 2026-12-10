@@ -22,6 +22,7 @@ static Bifrost.Durable.Workflow.DurablePoolAdministration.ChangeBifrostPoolOrder
 static Bifrost.Durable.Workflow.DurableWorkflowRegistration.ApplyBifrostDefaults(this Npgsql.NpgsqlDataSourceBuilder! builder) -> Npgsql.NpgsqlDataSourceBuilder!
 static Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.Observation.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>!
 static Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.Request.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest!>!
+Bifrost.Durable.Workflow.Supervisor.IIsolatedWorkerLauncher.CallTimeout.get -> System.TimeSpan?
 Bifrost.Durable.Workflow.Recovery.FileManagedRecoveryHighWater
 Bifrost.Durable.Workflow.Recovery.FileManagedRecoveryHighWater.FileManagedRecoveryHighWater(string! directory) -> void
 Bifrost.Durable.Workflow.Recovery.FileManagedRecoveryHighWater.ReadAsync(string! installation, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<long?>

@@ -68,7 +68,8 @@ public sealed record SupervisorLimits
     /// <summary>The longest the supervisor waits for one launcher call before it treats the call as uncertain.</summary>
     /// <remarks>
     /// When unset, the supervisor uses 30 seconds or a third of <see cref="HeartbeatLease"/>, whichever is shorter. An explicit
-    /// value must be less than half the heartbeat lease, so a slow provider call can never let a claim's lease lapse. A timed-out
+    /// value must be less than half the heartbeat lease, so a slow provider call can never let a claim's lease lapse. A launcher
+    /// can set its own bound with <see cref="IIsolatedWorkerLauncher.CallTimeout"/>, under the same ceiling. A timed-out
     /// lookup reads as <see cref="IsolatedWorkerState.Unknown"/>, and a timed-out start or stop as uncertain. The value is a
     /// per-host setting and is not part of the budget limits that hosts sharing a budget must agree on.
     /// </remarks>
@@ -186,11 +187,13 @@ public enum IsolatedWorkerState
 
     /// <summary>The provider refused the start for now and ran nothing; start again at <see cref="IsolatedWorkerObservation.RecheckAt"/>.</summary>
     /// <remarks>
-    /// Build it with <see cref="IsolatedWorkerObservation.Deferred"/>. The supervisor accepts it only from the start of a
-    /// reserved launch: it closes the launch with no outcome, releases its CPU slot, provider permit and spend, refunds its
-    /// dependency start token, and releases the claim until the retry. A deferral does not count as an attempt. A deferral at
-    /// or past the external deadline ends the work Failed with reason DeferredPastDeadline. A deferral with no time, or from
-    /// any other call, reads as Unknown.
+    /// Build it with <see cref="IsolatedWorkerObservation.Deferred"/>. The supervisor accepts it from the start of a reserved
+    /// launch, and from a lookup of a reserved launch that has no provider identity: no stored external reference and none in
+    /// the observation. A launcher that starts its provider work in the background reports a refusal this way. The supervisor
+    /// closes the launch with no outcome, releases its CPU slot, provider permit and spend, refunds its dependency start token,
+    /// and releases the claim until the retry. A deferral does not count as an attempt. A deferral at or past the external
+    /// deadline ends the work Failed with reason DeferredPastDeadline. A deferral with no time, from a stop, from a launch in an
+    /// external wait, or from a launch that has a provider identity reads as Unknown.
     /// </remarks>
     Deferred,
 }
@@ -282,8 +285,9 @@ public sealed record IsolatedWorkerStop
 
 /// <summary>Controls isolated launches by durable caller-supplied id.</summary>
 /// <remarks>
-/// The supervisor bounds every call by <see cref="SupervisorLimits.LauncherCallTimeout"/>. A call that throws or times out
-/// never stops the host: a lookup reads as <see cref="IsolatedWorkerState.Unknown"/> and a start or stop as uncertain.
+/// The supervisor bounds every call by <see cref="CallTimeout"/>, or by <see cref="SupervisorLimits.LauncherCallTimeout"/> when
+/// the launcher sets none. A call that throws or times out never stops the host: a lookup reads as
+/// <see cref="IsolatedWorkerState.Unknown"/> and a start or stop as uncertain.
 /// </remarks>
 public interface IIsolatedWorkerLauncher
 {
@@ -293,7 +297,21 @@ public interface IIsolatedWorkerLauncher
     /// <summary>Whether the runner checks the independently issued epoch at launch, effect and stop acceptance.</summary>
     bool EnforcesRecoveryEpoch => false;
 
+    /// <summary>The longest the supervisor waits for one call to this launcher, or null to use the host's bound.</summary>
+    /// <remarks>
+    /// The value must be less than half of <see cref="SupervisorLimits.HeartbeatLease"/>, or the supervisor refuses the launcher
+    /// at construction. Set the launcher's own provider timeout below this value, so the provider call ends before the
+    /// supervisor abandons it. A provider operation that takes longer runs in the background: report it as
+    /// <see cref="IsolatedWorkerState.Running"/>, and report a later refusal as <see cref="IsolatedWorkerObservation.Deferred"/>
+    /// from a lookup.
+    /// </remarks>
+    TimeSpan? CallTimeout => null;
+
     /// <summary>Reads the existing launch. An ambiguous lookup returns Unknown.</summary>
+    /// <remarks>
+    /// Return <see cref="IsolatedWorkerObservation.Deferred"/> when a start that runs in the background was refused for now and
+    /// the provider ran nothing. The supervisor accepts it only while the launch has no provider identity.
+    /// </remarks>
     ValueTask<IsolatedWorkerObservation> LookupAsync(IsolatedWorkerLaunch launch, CancellationToken cancellationToken);
 
     /// <summary>Starts or recovers one launch. The runner verifies the authority at acceptance and never includes it in worker input.</summary>

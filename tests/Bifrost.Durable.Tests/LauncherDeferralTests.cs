@@ -171,7 +171,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    public async Task DeferralFromALookupOrWithoutATimeIsNotADeferral()
+    public async Task DeferralWithoutATimeIsNotADeferral()
     {
         var runner = new SupervisorRunner { LoseResponse = false };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
@@ -188,10 +188,97 @@ public sealed partial class WorkflowCoordinatorTests
         runner.StartAnswer = null;
         var started = await supervisor.AdvanceAsync(claim);
         await Assert.That(started.LaunchId).IsEqualTo(untimed.LaunchId);
-        runner.Defer(started.LaunchId!.Value, DateTimeOffset.UtcNow.AddSeconds(30));
+        runner.DeferWithoutATime(started.LaunchId!.Value);
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
         await Assert.That((await fixture.ReadSupervisorLaunchAsync(started.LaunchId.Value)).GetProperty("Deferred").GetBoolean()).IsFalse();
         await Assert.That((await fixture.ReadSupervisorLaunchAsync(started.LaunchId.Value)).GetProperty("UnknownCount").GetInt32()).IsEqualTo(1);
+    }
+
+    // A launcher that starts its provider work in the background reports Running, then learns of a refusal on a later lookup.
+    // With no provider identity, that deferral gets the same refunds as a deferred start and spends no attempt.
+    [Test]
+    public async Task LookupDeferralOfALaunchWithoutAProviderIdentityClosesItWithEverythingRefunded()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var limits = NewSupervisorLimits();
+        var dependency = "lookup-deferring-" + Guid.NewGuid().ToString("N");
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
+            service: Compile(supervisedRetry: true, dependency: dependency),
+            configureRoute: route => route with { Dependency = dependency, DependencyQuota = new(1, 1, 0.0001m) });
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var started = await supervisor.AdvanceAsync(claim);
+        await Assert.That(started.Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+        var launch = started.LaunchId!.Value;
+
+        runner.Defer(launch, DateTimeOffset.UtcNow.AddMinutes(1));
+        var deferred = await supervisor.AdvanceAsync(claim);
+        await Assert.That(deferred.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        await Assert.That(deferred.LaunchId).IsEqualTo(launch);
+        await Assert.That(await supervisor.ClaimAsync(claim.Address, claim.WorkId)).IsNull();
+        var stored = await fixture.ReadSupervisorLaunchAsync(launch);
+        await Assert.That(stored.GetProperty("Deferred").GetBoolean()).IsTrue();
+        await Assert.That(stored.GetProperty("RetryAt").GetDateTimeOffset()).IsGreaterThan(DateTimeOffset.UtcNow.AddSeconds(30));
+        await Assert.That((await supervisor.ReadProviderOccupancyAsync(claim.Address.Tenant)).Total).IsEqualTo(0);
+        await using (var session = fixture.Documents.QuerySession())
+        {
+            await Assert.That((await session.LoadAsync<WorkflowDependencyBucket>(dependency))!.Tokens).IsGreaterThanOrEqualTo(1m);
+            var budget = (await session.LoadAsync<WorkflowSupervisorBudget>(limits.Budget))!;
+            await Assert.That((budget.Cpu, budget.Providers, budget.Spend)).IsEqualTo((0, 0, 0L));
+        }
+
+        claim = await ReclaimDeferredAsync(fixture, supervisor, claim, launch);
+        var next = await supervisor.AdvanceAsync(claim);
+        await Assert.That(next.LaunchId).IsNotEqualTo(launch);
+        var second = await fixture.ReadSupervisorLaunchAsync(next.LaunchId!.Value);
+        await Assert.That(second.GetProperty("Number").GetInt32()).IsEqualTo(2);
+        await Assert.That(second.GetProperty("DeferredLaunches").GetInt32()).IsEqualTo(1);
+        await Assert.That(runner.EffectIdFor(next.LaunchId.Value)).IsEqualTo(runner.EffectIdFor(launch));
+        runner.Succeed(next.LaunchId.Value, 27);
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+            .IsEqualTo(AllocationOutcomeKind.Succeeded);
+    }
+
+    // Once the provider has identified the launch, provider work may exist, so a lookup deferral is not proof that nothing ran.
+    [Test]
+    public async Task LookupDeferralOfALaunchWithAProviderIdentityReadsAsUnknown()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false, ReportedReference = "provider-job-7" };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        await Assert.That((await fixture.ReadSupervisorLaunchAsync(launch)).GetProperty("ExternalReference").GetString())
+            .IsEqualTo("provider-job-7");
+
+        runner.Defer(launch, DateTimeOffset.UtcNow.AddMinutes(1));
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        var stored = await fixture.ReadSupervisorLaunchAsync(launch);
+        await Assert.That(stored.GetProperty("Deferred").GetBoolean()).IsFalse();
+        await Assert.That(stored.GetProperty("UnknownCount").GetInt32()).IsEqualTo(1);
+        await Assert.That((await supervisor.ReadProviderOccupancyAsync(claim.Address.Tenant)).Total).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task LookupDeferralAtOrPastTheExternalDeadlineFailsTheWork()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
+            externalWork: _ => new(TimeSpan.FromMinutes(2)));
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+
+        runner.Defer(launch, DateTimeOffset.UtcNow.AddHours(1));
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome;
+        await Assert.That(outcome.Kind).IsEqualTo(AllocationOutcomeKind.Failed);
+        await Assert.That(outcome.Reason).IsEqualTo("DeferredPastDeadline");
+        await Assert.That((await supervisor.ReadProviderOccupancyAsync(claim.Address.Tenant)).Total).IsEqualTo(0);
     }
 
     [Test]

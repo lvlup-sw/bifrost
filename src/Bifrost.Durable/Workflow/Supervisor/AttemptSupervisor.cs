@@ -86,6 +86,11 @@ public sealed class AttemptSupervisor
         {
             throw new InvalidOperationException("The runner must enforce the current launch authority and pinned worker identity.");
         }
+
+        foreach (var runner in runners)
+        {
+            ValidateCallTimeout(runner, limits.HeartbeatLease);
+        }
     }
 
     internal Task VerifyRecoveryConfigurationAsync(RecoveryRuntimeSession? expected, CancellationToken cancellationToken)
@@ -219,7 +224,8 @@ public sealed class AttemptSupervisor
     // The runner verifies the claim and independent epoch at acceptance and keeps the caller-supplied ID.
     // An external waiter may settle without a worker. Reacquiring CPU needs a separately reserved slot.
     // Require a provider tombstone before a new attempt can reuse the stable effect identity.
-    // A deferral is accepted only as the answer to starting a reserved launch, and only with a time to start again.
+    // A deferral needs a time to start again. It is accepted as the answer to starting a reserved launch, or from a lookup of a
+    // reserved launch that has no provider identity, which is how a launcher that starts in the background reports a refusal.
     // An unknown start keeps the claim: the next advance looks the launch up, and only an unknown lookup backs off.
     // The begin transaction already renewed the lease and read the clock, so its time stands in for a separate clock read.
     // A launch it reserved was checked for authority in that same transaction, and every runner checks it again on start.
@@ -267,7 +273,7 @@ public sealed class AttemptSupervisor
 
         if (seen.State == IsolatedWorkerState.Deferred)
         {
-            if (started && seen.RecheckAt is { } retryAt)
+            if (seen.RecheckAt is { } retryAt && (started || NothingStarted(launch, seen)))
             {
                 return await this.DeferLaunchAsync(claim, launch, retryAt, seen.WaitReason, cancellationToken);
             }
@@ -409,6 +415,11 @@ public sealed class AttemptSupervisor
 
         return result;
     }
+
+    // A launch in an external wait, or one the provider has already identified, may hold provider work, so its deferral is not
+    // proof that nothing ran.
+    private static bool NothingStarted(WorkflowSupervisorLaunch launch, IsolatedWorkerObservation seen) =>
+        launch.Phase == SupervisorLaunchPhase.Reserved && launch.ExternalReference is null && seen.ExternalReference is null;
 
     private async Task<SupervisorResult> DeferLaunchAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch, DateTimeOffset retryAt,
         string? reason, CancellationToken cancellationToken)
@@ -631,8 +642,9 @@ public sealed class AttemptSupervisor
         IIsolatedWorkerLauncher target, Func<IIsolatedWorkerLauncher, CancellationToken, ValueTask<IsolatedWorkerObservation>> invoke,
         CancellationToken cancellationToken, bool retired)
     {
+        var timeout = target.CallTimeout ?? this.launcherTimeout;
         var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        bounded.CancelAfter(this.launcherTimeout);
+        bounded.CancelAfter(timeout);
         Task<IsolatedWorkerObservation>? running = null;
         try
         {
@@ -654,7 +666,7 @@ public sealed class AttemptSupervisor
             }
 
             throw new WorkerLaunchUncertainException(bounded.IsCancellationRequested
-                ? $"The launcher {call} call did not finish within {this.launcherTimeout}."
+                ? $"The launcher {call} call did not finish within {timeout}."
                 : $"The launcher {call} call failed with {error.GetType().Name}.", error);
         }
         finally
@@ -671,6 +683,17 @@ public sealed class AttemptSupervisor
                     ((CancellationTokenSource)state!).Dispose();
                 }, bounded, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
+        }
+    }
+
+    // A launcher's own bound has the same ceiling as the host bound: a longer call would hold the poll tick past the point where
+    // the other claims' leases need renewal.
+    private static void ValidateCallTimeout(IIsolatedWorkerLauncher launcher, TimeSpan heartbeatLease)
+    {
+        if (launcher.CallTimeout is { } timeout && (timeout < TimeSpan.FromMicroseconds(1) || timeout >= heartbeatLease / 2))
+        {
+            throw new ArgumentOutOfRangeException(nameof(launcher), timeout,
+                $"The CallTimeout of launcher {launcher.GetType().Name} ({timeout}) must be at least one microsecond and less than half of HeartbeatLease ({heartbeatLease}).");
         }
     }
 
