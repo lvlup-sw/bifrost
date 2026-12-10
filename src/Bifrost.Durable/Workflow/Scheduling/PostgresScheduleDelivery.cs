@@ -46,8 +46,30 @@ public sealed class ScheduleProjection
 /// <summary>Validates the deployed scheduled routes and projections for one compiled dispatcher graph.</summary>
 public sealed class PostgresScheduleBindings
 {
-    private readonly FrozenDictionary<string, Binding> bindings;
-    private readonly DurableDispatchRoutes routes;
+    private readonly DispatcherManifest manifest;
+    private readonly FrozenDictionary<string, ScheduleProjection> projections;
+    private readonly FrozenDictionary<string, Binding>? bindings;
+    private readonly DurableDispatchRoutes? routes;
+
+    /// <summary>Requires the exact compiled occurrence projections, and takes each job's route from the host's registered routes.</summary>
+    /// <remarks>
+    /// <c>AddBifrostPostgresScheduleDelivery</c> resolves the routes from the registered <see cref="DurableDispatchRoutes"/>,
+    /// so the schedule host and the runtime share one route table. The host must register <see cref="DurableDispatchRoutes"/>.
+    /// </remarks>
+    public PostgresScheduleBindings(DispatcherManifest manifest, string graphDigest, IEnumerable<ScheduleProjection> projections)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(projections);
+        if (RoleArtifacts.CheckCompatibility(manifest.Header, ServiceRole.Dispatcher, ServiceCompiler.FormatVersion, graphDigest) is { } mismatch)
+        {
+            throw new ArgumentException(mismatch.Message, nameof(manifest));
+        }
+
+        this.manifest = manifest;
+        this.Service = manifest.Header.ServiceKey;
+        this.GraphDigest = graphDigest;
+        this.projections = projections.ToFrozenDictionary(projection => projection.Id, StringComparer.Ordinal);
+    }
 
     /// <summary>Requires an exact versioned route and typed named projection for each compiled schedule.</summary>
     public PostgresScheduleBindings(DispatcherManifest manifest, string graphDigest,
@@ -63,44 +85,23 @@ public sealed class PostgresScheduleBindings
     /// </remarks>
     public PostgresScheduleBindings(DispatcherManifest manifest, string graphDigest,
         IEnumerable<ScheduleProjection> projections, IEnumerable<DurableJobRoute> routes, IEnumerable<DurableFairnessBinding> fairness)
+        : this(manifest, graphDigest, projections)
     {
-        ArgumentNullException.ThrowIfNull(manifest);
-        ArgumentNullException.ThrowIfNull(projections);
         ArgumentNullException.ThrowIfNull(routes);
-        if (RoleArtifacts.CheckCompatibility(manifest.Header, ServiceRole.Dispatcher, ServiceCompiler.FormatVersion, graphDigest) is { } mismatch)
-        {
-            throw new ArgumentException(mismatch.Message, nameof(manifest));
-        }
-
-        this.Service = manifest.Header.ServiceKey;
-        this.GraphDigest = graphDigest;
-        var byHandler = projections.ToFrozenDictionary(projection => projection.Id, StringComparer.Ordinal);
-        var byJob = manifest.Jobs.ToFrozenDictionary(job => job.Key);
+        ArgumentNullException.ThrowIfNull(fairness);
         this.routes = new DurableDispatchRoutes([manifest], routes, fairness);
-        this.bindings = manifest.Schedules.ToFrozenDictionary(schedule => schedule.Key, schedule =>
-        {
-            if (schedule.Target == ScheduleTargetKind.Workflow)
-            {
-                if (schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } flowContract ||
-                    !byHandler.TryGetValue(flowContract.Id, out var flowProjection) || flowContract.OutputSchema != flowProjection.Output)
-                {
-                    throw new ArgumentException("A scheduled workflow lacks its exact compiled projection.", nameof(projections));
-                }
+        this.bindings = this.Validate(this.routes, nameof(projections));
+        this.StartsWorkflows = this.bindings.Values.Any(binding => binding.Route is null);
+    }
 
-                return new Binding(schedule, flowProjection, null);
-            }
-
-            if (!byJob.TryGetValue(schedule.Job, out var job) ||
-                this.routes.Find(graphDigest, schedule.Job) is not { } route ||
-                schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } contract ||
-                !byHandler.TryGetValue(contract.Id, out var projection) || projection.Output != job.InputSchema ||
-                contract.OutputSchema != projection.Output)
-            {
-                throw new ArgumentException("A scheduled job lacks its exact compiled projection or allocation route.", nameof(projections));
-            }
-
-            return new Binding(schedule, projection, route);
-        }, StringComparer.Ordinal);
+    private PostgresScheduleBindings(PostgresScheduleBindings unbound, DurableDispatchRoutes routes)
+    {
+        this.manifest = unbound.manifest;
+        this.Service = unbound.Service;
+        this.GraphDigest = unbound.GraphDigest;
+        this.projections = unbound.projections;
+        this.routes = routes;
+        this.bindings = this.Validate(routes, "bindings");
         this.StartsWorkflows = this.bindings.Values.Any(binding => binding.Route is null);
     }
 
@@ -113,8 +114,11 @@ public sealed class PostgresScheduleBindings
     /// <summary>Whether any schedule in this graph starts a workflow run instead of admitting a job.</summary>
     internal bool StartsWorkflows { get; }
 
+    /// <summary>Whether these bindings take their routes from the host's registered <see cref="DurableDispatchRoutes"/>.</summary>
+    internal bool NeedsRoutes => this.routes is null;
+
     /// <summary>The routes the schedule delivery validated and admits through.</summary>
-    internal DurableDispatchRoutes Routes => this.routes;
+    internal DurableDispatchRoutes Routes => this.routes ?? throw Unbound();
 
     /// <summary>Delivers one protected occurrence using the registered input and fairness projections.</summary>
     /// <remarks>
@@ -127,6 +131,11 @@ public sealed class PostgresScheduleBindings
         ArgumentNullException.ThrowIfNull(journal);
         ArgumentNullException.ThrowIfNull(claim);
         var occurrence = claim.Occurrence;
+        if (this.bindings is null)
+        {
+            throw Unbound();
+        }
+
         if (this.Resolve(occurrence) is not { } binding)
         {
             await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, now, cancellationToken: cancellationToken);
@@ -143,18 +152,57 @@ public sealed class PostgresScheduleBindings
             return await journal.AdmitBoundAsync(claim, route, default, null, now, retryDelay, cancellationToken, binding);
         var input = binding.Projection.Project(occurrence.Projection);
         var key = route.Limits.FairnessKey is null ? null :
-            this.routes.ProjectFairnessKey(occurrence.GraphDigest, occurrence.Job, Encoding.UTF8.GetBytes(input.GetRawText()));
+            this.Routes.ProjectFairnessKey(occurrence.GraphDigest, occurrence.Job, Encoding.UTF8.GetBytes(input.GetRawText()));
         return await journal.AdmitBoundAsync(claim, route, input, key, now, retryDelay, cancellationToken);
     }
 
+    /// <summary>Binds route-free bindings to the host's registered route table, and validates each job schedule's route there.</summary>
+    internal PostgresScheduleBindings Bind(DurableDispatchRoutes registered) => this.routes is null ? new(this, registered) : this;
+
+    /// <remarks>
+    /// An occurrence of a higher generation resolves when its digest, target and input contract match: an older graph that
+    /// can deliver a newer calendar rebinds it on rollback, and the calendar keeps its generation.
+    /// </remarks>
     internal Binding? Resolve(WorkflowOccurrence occurrence) =>
         this.Service == occurrence.Scope.Service && this.GraphDigest == occurrence.GraphDigest &&
-        this.bindings.TryGetValue(occurrence.Scope.Key, out var binding) &&
-        binding.Schedule.Job == occurrence.Job && binding.Schedule.Generation == occurrence.Generation &&
+        this.bindings is not null && this.bindings.TryGetValue(occurrence.Scope.Key, out var binding) &&
+        binding.Schedule.Job == occurrence.Job && binding.Schedule.Generation <= occurrence.Generation &&
         binding.Schedule.Input is { } expected && expected.Id == occurrence.Input.Id &&
         expected.OutputSchema == occurrence.Input.OutputSchema &&
         expected.InputSchemas.SequenceEqual(occurrence.Input.InputSchemas, StringComparer.Ordinal)
             ? binding : null;
+
+    private static InvalidOperationException Unbound() => new(
+        "These schedule bindings take their routes from DurableDispatchRoutes. Register them with AddBifrostPostgresScheduleDelivery.");
+
+    private FrozenDictionary<string, Binding> Validate(DurableDispatchRoutes table, string parameter)
+    {
+        var byJob = this.manifest.Jobs.ToFrozenDictionary(job => job.Key);
+        return this.manifest.Schedules.ToFrozenDictionary(schedule => schedule.Key, schedule =>
+        {
+            if (schedule.Target == ScheduleTargetKind.Workflow)
+            {
+                if (schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } flowContract ||
+                    !this.projections.TryGetValue(flowContract.Id, out var flowProjection) || flowContract.OutputSchema != flowProjection.Output)
+                {
+                    throw new ArgumentException("A scheduled workflow lacks its exact compiled projection.", parameter);
+                }
+
+                return new Binding(schedule, flowProjection, null);
+            }
+
+            if (!byJob.TryGetValue(schedule.Job, out var job) ||
+                table.Find(this.GraphDigest, schedule.Job) is not { } route ||
+                schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } contract ||
+                !this.projections.TryGetValue(contract.Id, out var projection) || projection.Output != job.InputSchema ||
+                contract.OutputSchema != projection.Output)
+            {
+                throw new ArgumentException("A scheduled job lacks its exact compiled projection or allocation route.", parameter);
+            }
+
+            return new Binding(schedule, projection, route);
+        }, StringComparer.Ordinal);
+    }
 
     // Route is null for a schedule whose target is a workflow: it starts a run instead of admitting a job.
     internal sealed record Binding(ScheduleDefinition Schedule, ScheduleProjection Projection, DurableJobRoute? Route);
@@ -203,6 +251,7 @@ public static partial class PostgresScheduleRegistration
         services.AddSingleton<IWorkflowScheduleOperations>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.AddSingleton<IWorkflowScheduleHistory>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.AddSingleton<IWorkflowScheduleArchive>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
+        services.AddSingleton<IWorkflowScheduleServiceDiscovery>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.TryAddSingleton<WorkflowScheduleRunner>();
         return services;
     }
@@ -238,7 +287,20 @@ public static partial class PostgresScheduleRegistration
         }
 
         services.AddSingleton(options);
-        services.AddSingleton<IReadOnlyDictionary<string, PostgresScheduleBindings>>(byGraph);
+        if (byGraph.Values.Any(binding => binding.NeedsRoutes))
+        {
+            services.AddSingleton<IReadOnlyDictionary<string, PostgresScheduleBindings>>(provider =>
+            {
+                var registered = provider.GetService<DurableDispatchRoutes>() ?? throw new InvalidOperationException(
+                    "Schedule bindings without routes take them from DurableDispatchRoutes. Register DurableDispatchRoutes on the schedule host.");
+                return byGraph.ToFrozenDictionary(pair => pair.Key, pair => pair.Value.Bind(registered), StringComparer.Ordinal);
+            });
+        }
+        else
+        {
+            services.AddSingleton<IReadOnlyDictionary<string, PostgresScheduleBindings>>(byGraph);
+        }
+
         services.AddHostedService<DeliveryHost>();
         return services;
     }

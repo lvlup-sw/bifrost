@@ -248,7 +248,7 @@ public sealed class LocalScheduleBindings
         }
 
         var schedule = entry.Schedule;
-        return schedule.Generation == occurrence.Generation
+        return schedule.Generation <= occurrence.Generation
             && schedule.Job == occurrence.Job
             && schedule.Input is { } input
             && string.Equals(occurrence.Input.Id, input.Id, StringComparison.Ordinal)

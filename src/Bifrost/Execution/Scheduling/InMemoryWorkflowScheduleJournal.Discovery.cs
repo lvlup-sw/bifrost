@@ -9,8 +9,30 @@ using Bifrost.Services.Scheduling;
 
 namespace Bifrost.Execution.Scheduling;
 
-public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleDiscovery
+public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleDiscovery, IWorkflowScheduleServiceDiscovery
 {
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<ScheduleListing>> DiscoverServiceAsync(string service, string? afterTenant, string? afterKey, int limit,
+        CancellationToken cancellationToken = default)
+    {
+        ScheduleServiceListing.ValidatePage(service, afterTenant, afterKey, limit);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (this.gate)
+        {
+            var page = this.schedules.Values
+                .Select(entry => entry.State)
+                .Where(state => state.Lifecycle != ScheduleLifecycle.Removed
+                    && string.Equals(state.Schedule.Scope.Service, service, StringComparison.Ordinal)
+                    && ScheduleServiceListing.IsAfter(state.Schedule.Scope, afterTenant, afterKey))
+                .OrderBy(state => state.Schedule.Scope.Tenant, StringComparer.Ordinal)
+                .ThenBy(state => state.Schedule.Scope.Key, StringComparer.Ordinal)
+                .Take(limit)
+                .Select(state => new ScheduleListing(state.Schedule.Scope.Tenant, this.ProjectSingleStateLocked(state)))
+                .ToList();
+            return ValueTask.FromResult<IReadOnlyList<ScheduleListing>>(page);
+        }
+    }
+
     /// <inheritdoc />
     public ValueTask<IReadOnlyList<ScheduleDescriptorV1>> DiscoverAsync(string service, string tenant, string? name,
         string? afterKey, int limit, CancellationToken cancellationToken = default)
