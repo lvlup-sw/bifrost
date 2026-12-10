@@ -183,7 +183,8 @@ Reed chose to publish `LevelUp.Bifrost.Templates` (decision D-1).
         "DR-4"
       ],
       "blockedBy": [
-        "T-01"
+        "T-01",
+        "T-05"
       ],
       "files": [
         "templates/Bifrost.Templates/content/bifrost-pr-delivery/PrDelivery.Coordinator/PrDelivery.Coordinator.csproj",
@@ -217,7 +218,8 @@ Reed chose to publish `LevelUp.Bifrost.Templates` (decision D-1).
         "DR-5"
       ],
       "blockedBy": [
-        "T-01"
+        "T-01",
+        "T-02"
       ],
       "files": [
         "templates/Bifrost.Templates/content/bifrost-pr-delivery/PrDelivery.Runner/PrDelivery.Runner.csproj",
@@ -278,7 +280,7 @@ Reed chose to publish `LevelUp.Bifrost.Templates` (decision D-1).
         "DR-7"
       ],
       "blockedBy": [
-        "T-04"
+        "T-01"
       ],
       "files": [
         "eng/release/roster.json",
