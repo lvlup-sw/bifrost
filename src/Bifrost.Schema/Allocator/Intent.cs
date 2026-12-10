@@ -59,6 +59,10 @@ internal partial class Intent
 
     public Guid? FastLeaseId { get; set; }
 
+    public Guid? SupervisedLease { get; set; }
+
+    public bool? ForeignLeased { get; set; }
+
     public virtual ICollection<AttemptEvent> AttemptEvents { get; set; } = new List<AttemptEvent>();
 
     public virtual Generation GenerationNavigation { get; set; } = null!;

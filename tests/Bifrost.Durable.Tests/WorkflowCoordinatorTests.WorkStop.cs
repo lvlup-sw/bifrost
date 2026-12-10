@@ -156,8 +156,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         var expired = await StartSupervisedAsync(fixture);
         await fixture.ExpireLeaseAsync(expired);
-        var uncertain = await op.RequestStopAsync(job, expired.WorkId, Guid.NewGuid(), reason, ct);
-        await Assert.That(uncertain.Audit!.Outcome).IsEqualTo(OutcomeKindV1.ReviewRequired);
+        var unlaunched = await op.RequestStopAsync(job, expired.WorkId, Guid.NewGuid(), reason, ct);
+        await Assert.That(unlaunched.Audit!.Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
         await Assert.That(await fixture.ClaimAsync(expired.Address.Tenant, expired.WorkId)).IsNull();
 
         var succeeded = await StartSupervisedAsync(fixture);

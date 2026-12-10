@@ -13,7 +13,8 @@ internal sealed record SupportEscalationState(
     string? SessionJson,
     string? InitialReply,
     string? FollowUpReply,
-    DateTimeOffset Deadline);
+    DateTimeOffset Deadline,
+    string? PendingReview = null);
 
 [JsonSerializable(typeof(SupportEscalationState))]
 [JsonSerializable(typeof(AgentTurnEnvelope))]
@@ -39,7 +40,8 @@ internal sealed class SupportEscalationWorkflow : Workflow<SupportEscalationStat
             SupportEscalationCatalog.AgentTurn,
             SupportEscalationBindings.BuildTurn,
             SupportEscalationBindings.ReadDeadline,
-            SupportEscalationBindings.ApplyInitialReply),
+            SupportEscalationBindings.ApplyInitialReply,
+            onReviewRequired: SupportEscalationBindings.AwaitReview),
         AwaitSignal<string>(
             "await-customer-reply",
             "support.customer-reply",
@@ -53,7 +55,8 @@ internal sealed class SupportEscalationWorkflow : Workflow<SupportEscalationStat
             SupportEscalationCatalog.AgentTurn,
             SupportEscalationBindings.BuildTurn,
             SupportEscalationBindings.ReadDeadline,
-            SupportEscalationBindings.ApplyFollowUpReply),
+            SupportEscalationBindings.ApplyFollowUpReply,
+            onReviewRequired: SupportEscalationBindings.AwaitReview),
         Finish("resolved"),
     ];
 }
@@ -74,6 +77,10 @@ internal static class SupportEscalationBindings
             InitialReply = outcome.ResponseText,
             SessionJson = outcome.SerializedSessionJson,
         };
+
+    [Binding("escalation.await-review")]
+    public static SupportEscalationState AwaitReview(SupportEscalationState state, DispatchReviewRequired review) =>
+        state with { PendingReview = review.Code };
 
     [Binding("escalation.apply-signal")]
     public static SupportEscalationState ApplyCustomerSignal(SupportEscalationState state, string reply) =>

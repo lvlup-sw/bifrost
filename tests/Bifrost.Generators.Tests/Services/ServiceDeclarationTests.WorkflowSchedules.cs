@@ -10,7 +10,7 @@ public sealed partial class ServiceDeclarationTests
     public async Task WorkflowScheduleTargetMatchesPortableJson()
     {
         var authored = Run(Declaration);
-        await Assert.That(authored.Diagnostics).IsEmpty();
+        await Assert.That(authored.Diagnostics.ExceptReviewReducers()).IsEmpty();
         var golden = Fixture("exports.service.json");
         var canonical = ServiceCompiler.CompileJson(golden).Service!;
         await Assert.That(PortableJson(authored)).IsEqualTo(canonical.PortableJson);

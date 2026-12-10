@@ -27,6 +27,13 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - `LevelUp.Bifrost.Agents.Mcp` and `LevelUp.Bifrost.Ontology.MCP.Hosting` no longer override Microsoft.Extensions.AI.Abstractions to 10.8.3.
 - An MCP peer that reports no server information is refused as unavailable. ModelContextProtocol 2.4 makes `McpClient.ServerInfo` nullable.
 
+### rc.7 consumer gaps: review dead ends
+
+- **New warning `BF113`.** A dispatch that suspends its run for review with no `onReviewRequired` reducer and no review target now warns. With warnings as errors this fails the build. Add a reducer, route review to an approval, or suppress `BF113`. The samples and the `bifrost-aspire` template now record the review in their state.
+- A stop of work that only the supervisor leased and never launched records `Cancelled`, not `ReviewRequired`. This holds for the supervisor's single claim and its batch grant. Allocation migration 28 adds `supervised_lease` and `foreign_leased` to the allocation intents. Work leased any other way, or launched, still goes to review.
+- Operators can fail or cancel reviewed work that has no effect case and no open launch: `AddBifrostDurableWorkReviewResolution<TAccess>()`, `MapBifrostWorkReviewResolution()` (`POST .../revisions/{expectedRevision}/fail` and `.../cancel`) and `BifrostClient.Operations.ReviewResolutions`. The run takes the dispatch's failure or cancellation edge. `IBifrostOperations` gains the `ReviewResolutions` property, so a class outside Bifrost that implements that interface must add it.
+- `LevelUp.Bifrost.Contracts` 0.24.0 adds `IRemoteJobWorkReviewResolution`, `RemoteJobReviewOutcome` and `RemoteJobWorkReviewResolution`.
+
 ### Durable runtime
 
 Managed PostgreSQL recovery (#503):
