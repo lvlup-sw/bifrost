@@ -16,35 +16,35 @@ public enum ManagedCommitAcknowledgment
 /// <summary>The guarantees that a managed PostgreSQL provider states, and the host settings of the managed recovery profile.</summary>
 public sealed class ManagedRecoveryOptions
 {
-    /// <summary>Gets the installation identity that every host of this workload shares.</summary>
-    public required string Installation { get; init; }
+    /// <summary>Gets or sets the installation identity that every host of this workload shares.</summary>
+    public string Installation { get; set; } = string.Empty;
 
-    /// <summary>Gets the commit acknowledgment that the provider states.</summary>
-    public ManagedCommitAcknowledgment Acknowledgment { get; init; }
+    /// <summary>Gets or sets the commit acknowledgment that the provider states.</summary>
+    public ManagedCommitAcknowledgment Acknowledgment { get; set; }
 
-    /// <summary>Gets a value indicating whether the provider promotes a replica without an operator.</summary>
-    public bool AutomaticFailover { get; init; }
+    /// <summary>Gets or sets a value indicating whether the provider promotes a replica without an operator.</summary>
+    public bool AutomaticFailover { get; set; }
 
-    /// <summary>Gets the point-in-time recovery window that the provider states, if any.</summary>
-    public TimeSpan? RecoveryWindow { get; init; }
+    /// <summary>Gets or sets the point-in-time recovery window that the provider states, if any.</summary>
+    public TimeSpan? RecoveryWindow { get; set; }
 
-    /// <summary>Gets a value indicating whether startup refuses a provider that can lose acknowledged commits on failover.</summary>
-    public bool RequireLosslessFailover { get; init; }
+    /// <summary>Gets or sets a value indicating whether startup refuses a provider that can lose acknowledged commits on failover.</summary>
+    public bool RequireLosslessFailover { get; set; }
 
-    /// <summary>Gets how long an epoch renewal waits for permits in flight. A permit that finishes later is refused at its commit.</summary>
-    public TimeSpan DrainTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    /// <summary>Gets or sets how long an epoch renewal waits for permits in flight. A permit that finishes later is refused at its commit.</summary>
+    public TimeSpan DrainTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Gets an optional source of the provider endpoint generation, which joins the server identity.</summary>
-    public Func<CancellationToken, ValueTask<string?>>? EndpointGeneration { get; init; }
+    /// <summary>Gets or sets an optional source of the provider endpoint generation, which joins the server identity.</summary>
+    public Func<CancellationToken, ValueTask<string?>>? EndpointGeneration { get; set; }
 
-    /// <summary>Gets the independent high-water mark store. Null keeps the default file store under <see cref="HighWaterDirectory"/>.</summary>
-    public IManagedRecoveryHighWater? HighWater { get; init; }
+    /// <summary>Gets or sets the independent high-water mark store. Null keeps the default file store under <see cref="HighWaterDirectory"/>.</summary>
+    public IManagedRecoveryHighWater? HighWater { get; set; }
 
-    /// <summary>Gets the directory of the default file high-water store. Null uses the application base directory.</summary>
-    public string? HighWaterDirectory { get; init; }
+    /// <summary>Gets or sets the directory of the default file high-water store. Null uses the application base directory.</summary>
+    public string? HighWaterDirectory { get; set; }
 
-    /// <summary>Gets the observer that reports the state of an effect at its destination after a restore.</summary>
-    public IEffectDestinationObserver? Observer { get; init; }
+    /// <summary>Gets or sets the observer that reports the state of an effect at its destination after a restore.</summary>
+    public IEffectDestinationObserver? Observer { get; set; }
 }
 
 /// <summary>Reads the state of an effect at its destination, by the effect's stable case identity.</summary>

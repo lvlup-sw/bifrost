@@ -13,10 +13,17 @@ public static class ManagedRecoveryRegistration
     /// The epoch row lives in the workload database. Migrate the allocator store before the host starts. A host takes either
     /// this profile or <see cref="RuntimeRecoveryRegistration.AddBifrostRecoveryRuntime"/>, never both.
     /// </remarks>
-    public static IServiceCollection AddBifrostManagedRecovery(this IServiceCollection services, ManagedRecoveryOptions options)
+    public static IServiceCollection AddBifrostManagedRecovery(this IServiceCollection services, Action<ManagedRecoveryOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(services);
-        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(configure);
+        var options = new ManagedRecoveryOptions();
+        configure(options);
+        if (string.IsNullOrWhiteSpace(options.Installation))
+        {
+            throw new ArgumentException("Set ManagedRecoveryOptions.Installation to the identity that every host of this workload shares.", nameof(configure));
+        }
+
         if (services.Any(value => value.ServiceType == typeof(RecoveryRuntimeSession)))
         {
             throw new InvalidOperationException(

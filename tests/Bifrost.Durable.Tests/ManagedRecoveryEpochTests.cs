@@ -32,14 +32,14 @@ public sealed class ManagedRecoveryEpochTests
     public async Task AddBifrostManagedRecovery_WithProtectedProfile_FailsAtStartup()
     {
         await using var control = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1");
-        var options = new ManagedRecoveryOptions { Installation = "both" };
-        var managedFirst = new ServiceCollection().AddBifrostManagedRecovery(options);
+        Action<ManagedRecoveryOptions> configure = options => options.Installation = "both";
+        var managedFirst = new ServiceCollection().AddBifrostManagedRecovery(configure);
         var protectedFirst = new ServiceCollection()
             .AddBifrostRecoveryRuntime(control, new RecoveryEpoch("both", 1), new RefusingAuthority());
 
         await Assert.That(() => managedFirst.AddBifrostRecoveryRuntime(control, new RecoveryEpoch("both", 1), new RefusingAuthority()))
             .Throws<InvalidOperationException>();
-        await Assert.That(() => protectedFirst.AddBifrostManagedRecovery(options)).Throws<InvalidOperationException>();
+        await Assert.That(() => protectedFirst.AddBifrostManagedRecovery(configure)).Throws<InvalidOperationException>();
     }
 
     [Test]
