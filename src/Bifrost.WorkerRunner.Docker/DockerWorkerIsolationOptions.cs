@@ -42,6 +42,7 @@ public sealed class DockerWorkerIsolationOptions
 
     internal bool IsValid() =>
         this.Endpoint is not null
+        && DockerEngineClient.IsSupported(this.Endpoint)
         && !string.IsNullOrWhiteSpace(this.StateDirectory)
         && !string.IsNullOrWhiteSpace(this.ArtifactDirectory)
         && !string.IsNullOrWhiteSpace(this.ContainerPrefix)
@@ -54,6 +55,11 @@ public sealed class DockerWorkerIsolationOptions
     internal void Validate()
     {
         ArgumentNullException.ThrowIfNull(this.Endpoint);
+        if (!DockerEngineClient.IsSupported(this.Endpoint))
+        {
+            throw new ArgumentException($"The Docker endpoint '{this.Endpoint}' is not supported.", nameof(this.Endpoint));
+        }
+
         ArgumentException.ThrowIfNullOrWhiteSpace(this.StateDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(this.ArtifactDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(this.ContainerPrefix);
