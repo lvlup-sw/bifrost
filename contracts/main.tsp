@@ -227,6 +227,8 @@ model JobScopeSearchV1 {
   limit: integer;
   state?: JobStateV1;
   cursor?: WorkSearchCursor;
+  @doc("Find work of every version of the job name. Each item carries its own version.")
+  allVersions?: boolean;
 }
 
 @doc("A page of currently visible work from the requested exact scope.")
@@ -250,6 +252,8 @@ model JobPoolSearchV1 {
   limit: integer;
   state?: JobStateV1;
   cursor?: WorkSearchCursor;
+  @doc("Find work of every version of the job name. Each item carries its own version.")
+  allVersions?: boolean;
 }
 
 @doc("A newest-first page of currently visible work for the requested physical allocation pool.")
@@ -279,6 +283,26 @@ model JobTenantCountsV1 {
   retryScheduled?: NonnegativeInteger;
   retryDue?: NonnegativeInteger;
   unclassified?: NonnegativeInteger;
+}
+
+@doc("The authorized tenant's backlog and retained work counts in one physical pool, across every job of the service.")
+model PoolTenantCountsV1 {
+  schemaVersion: 1;
+  service: Identifier;
+  tenantId: Identifier;
+  physicalPool: Identifier;
+  reservedPending: NonnegativeInteger;
+  admittedPending: NonnegativeInteger;
+  running: NonnegativeInteger;
+  reviewRequired: NonnegativeInteger;
+  succeeded: NonnegativeInteger;
+  failed: NonnegativeInteger;
+  cancelled: NonnegativeInteger;
+  superseded: NonnegativeInteger;
+  waiting: NonnegativeInteger;
+  retryScheduled: NonnegativeInteger;
+  retryDue: NonnegativeInteger;
+  unclassified: NonnegativeInteger;
 }
 
 @doc("One committed operator decision for an authorized retained job admission.")

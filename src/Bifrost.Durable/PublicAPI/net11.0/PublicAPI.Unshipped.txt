@@ -1,1 +1,6 @@
 #nullable enable
+Bifrost.Durable.Workflow.WorkflowWorkSearchQuery.AllVersions.get -> bool (forwarded, contained in Bifrost.Contracts)
+Bifrost.Durable.Workflow.WorkflowWorkSearchQuery.AllVersions.init -> void (forwarded, contained in Bifrost.Contracts)
+Bifrost.Durable.Workflow.IRemotePoolTenantCountAccess
+Bifrost.Durable.Workflow.IRemotePoolTenantCountAccess.AllowsAsync(Bifrost.Execution.RemoteJobPrincipal! principal, string! service, string! physicalPool, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+static Bifrost.Durable.Workflow.DurableRemoteJobRegistration.AddBifrostDurablePoolTenantCounts<TAccess>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!

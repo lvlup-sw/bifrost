@@ -44,18 +44,26 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         var selection = new RetainedWorkSelection(query.Job, query.Scope, query.Generation, query.AdmittedFrom,
-            query.AdmittedBefore, query.Limit, query.State);
-        return await this.SearchVisibleWorkAsync(principal, selection, query.AfterWorkId, cancellationToken);
+            query.AdmittedBefore, query.Limit, query.State) { AllVersions = query.AllVersions };
+        return await this.SearchVisibleWorkAsync(principal, selection, query.AfterWorkId,
+            job => searchAccess!.AllowsAsync(principal, job, query.Scope, query.Generation, cancellationToken), cancellationToken);
     }
 
     private async ValueTask<WorkflowWorkSearchPage?> SearchVisibleWorkAsync(RemoteJobPrincipal principal,
-        RetainedWorkSelection selection, Guid? afterWorkId, CancellationToken cancellationToken)
+        RetainedWorkSelection selection, Guid? afterWorkId, Func<JobKeyV1, ValueTask<bool>> allows, CancellationToken cancellationToken)
     {
+        var granted = new Dictionary<long, bool> { [selection.Job.Version] = true };
         AllocationReceipt? cursor = null;
         if (afterWorkId is { } workId)
         {
-            var visit = await this.ResolveWorkAsync(principal, selection.Job, workId, cancellationToken);
-            var status = await this.ReadSearchStatusAsync(visit, selection, workId, cancellationToken);
+            var visit = await this.ResolveWorkAsync(principal, selection.Job, workId, cancellationToken, selection.AllVersions);
+            long cursorVersion = visit?.Visit.Intent.Job.Version ?? selection.Job.Version;
+            if (!granted.ContainsKey(cursorVersion))
+            {
+                granted[cursorVersion] = await allows(selection.Job with { Version = cursorVersion });
+            }
+
+            var status = granted[cursorVersion] ? await this.ReadSearchStatusAsync(visit, selection, workId, cancellationToken) : null;
             if (status is null)
             {
                 return null;
@@ -71,14 +79,27 @@ internal sealed partial class DurableRemoteJobAdmission
             var receipts = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken);
             foreach (var receipt in receipts)
             {
-                var visit = await this.ResolveLinkedVisitAsync(principal, selection.Job, receipt.WorkId, receipt.InvocationId, cancellationToken);
-                var status = await this.ReadSearchStatusAsync(visit, selection, receipt.WorkId, cancellationToken);
-                if (visit is null || status is null)
+                var visit = await this.ResolveLinkedVisitAsync(principal, selection.Job, receipt.WorkId, receipt.InvocationId, cancellationToken,
+                    selection.AllVersions);
+                if (visit is null)
                 {
                     continue;
                 }
 
-                var item = Status(status, Receipt(selection.Job, visit.Visit.Intent, status.Receipt));
+                var job = selection.Job with { Version = visit.Visit.Intent.Job.Version };
+                if (!granted.TryGetValue(job.Version, out bool allowed))
+                {
+                    allowed = await allows(job);
+                    granted[job.Version] = allowed;
+                }
+
+                var status = allowed ? await this.ReadSearchStatusAsync(visit, selection, receipt.WorkId, cancellationToken) : null;
+                if (status is null)
+                {
+                    continue;
+                }
+
+                var item = Status(status, Receipt(job, visit.Visit.Intent, status.Receipt));
                 if (selection.State is { } state && item.State != state)
                 {
                     continue;
@@ -133,6 +154,8 @@ internal sealed partial class DurableRemoteJobAdmission
     private sealed record RetainedWorkSelection(JobKeyV1 Job, string Key, long? Generation, DateTimeOffset AdmittedFrom,
         DateTimeOffset AdmittedBefore, int Limit, JobStateV1? State, WorkflowWorkClass? WorkClass = null)
     {
+        internal bool AllVersions { get; init; }
+
         internal bool Contains(WorkflowVisitDocument visit) => this.Generation is { } generation
             ? visit.Visit.Intent.Run.Scope == this.Key && visit.Visit.Intent.Run.Generation == generation
             : visit.Route.Pool == this.Key && (this.WorkClass is null || visit.Route.WorkClass == this.WorkClass);

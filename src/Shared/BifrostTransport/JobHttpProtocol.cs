@@ -18,6 +18,7 @@ internal static class JobHttpProtocol
     internal const string StandaloneReceipt = "/jobs/start/receipt";
     internal const string ReceiptLookup = "/receipts/lookup";
     internal const string TenantCountsPattern = "/jobs/tenant-counts/{service}/{job}/{version:long:min(1)}/{physicalPool}";
+    internal const string PoolTenantCountsPattern = "/jobs/tenant-counts/{service}/{physicalPool}";
     internal const string StatusLookup = "/jobs/status";
     internal const string ScopeSearch = "/jobs/search";
     internal const string PoolSearch = "/jobs/search/pool";
@@ -325,9 +326,11 @@ internal static class JobHttpProtocol
         Encoding.UTF8.GetByteCount(query.Scope) <= 512 && query.AdmittedFrom < query.AdmittedBefore &&
         query.AdmittedBefore - query.AdmittedFrom <= WorkSearchWindow.Maximum;
 
+    // A version-spanning page leaves out the versions the caller cannot read, so it can be short and still have a cursor.
     internal static bool Matches(JobScopeSearchV1 query, JobScopeSearchPageV1 page)
     {
-        if (page.Items is null || page.Items.Length > query.Limit || (page.Cursor is not null && page.Items.Length != query.Limit))
+        if (page.Items is null || page.Items.Length > query.Limit ||
+            (page.Cursor is not null && page.Items.Length != query.Limit && query.AllVersions != true))
         {
             return false;
         }
@@ -352,7 +355,7 @@ internal static class JobHttpProtocol
         ref ReceiptV1? previous)
     {
         if (item?.SchemaVersion != 1 || item.Receipt is not { } receipt || !Guid.TryParseExact(receipt.WorkId, "N", out Guid workId) ||
-            workId == Guid.Empty || !Matches(query.Job, workId, item) || receipt.TenantId != query.TenantId ||
+            workId == Guid.Empty || !Matches(query.Job, query.AllVersions == true, workId, item) || receipt.TenantId != query.TenantId ||
             receipt.Generation != query.Generation || receipt.AcceptedAt < query.AdmittedFrom ||
             receipt.AcceptedAt >= query.AdmittedBefore || (query.State is { } state && item.State != state) ||
             !seen.Add(receipt.WorkId) || (previous is not null && (receipt.AcceptedAt < previous.AcceptedAt ||
@@ -373,7 +376,7 @@ internal static class JobHttpProtocol
     internal static bool Matches(JobPoolSearchV1 query, JobPoolSearchPageV1 page)
     {
         if (page.PhysicalPool != query.PhysicalPool || page.Items is null || page.Items.Length > query.Limit ||
-            (page.Cursor is not null && page.Items.Length != query.Limit))
+            (page.Cursor is not null && page.Items.Length != query.Limit && query.AllVersions != true))
         {
             return false;
         }
@@ -398,7 +401,7 @@ internal static class JobHttpProtocol
         ref ReceiptV1? previous)
     {
         if (item?.SchemaVersion != 1 || item.Receipt is not { } receipt || !Guid.TryParseExact(receipt.WorkId, "N", out Guid workId) ||
-            workId == Guid.Empty || !Matches(query.Job, workId, item) || receipt.TenantId != query.TenantId ||
+            workId == Guid.Empty || !Matches(query.Job, query.AllVersions == true, workId, item) || receipt.TenantId != query.TenantId ||
             receipt.AcceptedAt < query.AdmittedFrom || receipt.AcceptedAt >= query.AdmittedBefore ||
             (query.State is { } state && item.State != state) || !seen.Add(receipt.WorkId) ||
             (previous is not null && (receipt.AcceptedAt > previous.AcceptedAt ||
@@ -410,6 +413,10 @@ internal static class JobHttpProtocol
         previous = receipt;
         return true;
     }
+
+    private static bool Matches(JobKeyV1 job, bool allVersions, Guid workId, JobStatusV1 status) =>
+        Matches(allVersions && status.Receipt?.Job is { } found && found.Service == job.Service && found.Job == job.Job ? found : job,
+            workId, status);
 
     private static bool Matches(JobKeyV1 job, Guid workId, ReceiptV1? receipt) =>
         receipt is not null && receipt.Job == job && receipt.WorkId == workId.ToString("N")

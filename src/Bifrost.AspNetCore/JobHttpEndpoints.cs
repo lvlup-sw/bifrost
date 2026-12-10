@@ -185,6 +185,12 @@ public static partial class JobHttpEndpoints
                 ReadTenantCountsAsync(context, new(service, job, version), physicalPool));
         }
 
+        if (registered?.IsService(typeof(IRemotePoolTenantCounts)) == true)
+        {
+            group.MapGet(JobHttpProtocol.PoolTenantCountsPattern, (HttpContext context, string service, string physicalPool) =>
+                ReadPoolTenantCountsAsync(context, service, physicalPool));
+        }
+
         return group;
     }
 
@@ -502,6 +508,14 @@ public static partial class JobHttpEndpoints
         }
 
         return CanReadRegisteredJob(context, principal, workId == Guid.Empty ? null : job) ? principal : null;
+    }
+
+    // A version-spanning search shows another version only when the host declares it and lets the caller read its status.
+    private static JobStatusV1[] ReadableVersions(HttpContext context, JobHttpPrincipal principal, JobKeyV1 named, IEnumerable<JobStatusV1> items)
+    {
+        var catalog = context.RequestServices.GetRequiredService<JobHttpCatalog>();
+        return [.. items.Where(item => item.Receipt.Job == named ||
+            catalog.Find(item.Receipt.Job)?.Authorize(principal, JobHttpOperation.Status) == true)];
     }
 
     private static bool CanReadRegisteredJob(HttpContext context, JobHttpPrincipal principal, JobKeyV1? job)

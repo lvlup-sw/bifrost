@@ -47,4 +47,40 @@ public static partial class JobHttpEndpoints
 
         await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(counts), context.RequestAborted);
     }
+
+    private static async Task ReadPoolTenantCountsAsync(HttpContext context, string service, string physicalPool)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (ResolvePrincipal(context) is not { } principal)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
+        try
+        {
+            _ = new OperationKey(service);
+            _ = new OperationKey(physicalPool);
+        }
+        catch (ArgumentException)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var counts = await context.RequestServices.GetRequiredService<IRemotePoolTenantCounts>()
+            .ReadAsync(new(principal.TenantId, principal.ActorId), service, physicalPool, context.RequestAborted);
+        if (counts is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
+        if (counts.TenantId != principal.TenantId || counts.Service != service || counts.PhysicalPool != physicalPool)
+        {
+            throw new InvalidOperationException("The pool census belongs to a different scope.");
+        }
+
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(counts), context.RequestAborted);
+    }
 }

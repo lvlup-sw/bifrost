@@ -33,6 +33,11 @@ public sealed record WorkflowPoolWorkSearchQuery(JobKeyV1 Job, string PhysicalPo
 
     /// <summary>Filters by the class recorded with the original visit when supplied.</summary>
     public WorkflowWorkClass? WorkClass { get; init; }
+
+    /// <summary>Finds work of every version of the job name, not only the named version.</summary>
+    /// <remarks>Each returned item carries its own job version. The access policy is asked once for each other version found,
+    /// and items of a refused version are left out.</remarks>
+    public bool AllVersions { get; init; }
 }
 
 /// <summary>An in-process continuation bound to the authenticated actor, tenant and complete pool query.</summary>
