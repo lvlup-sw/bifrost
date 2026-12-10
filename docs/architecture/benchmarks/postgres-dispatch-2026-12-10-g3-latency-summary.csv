@@ -1,0 +1,10 @@
+family,arm,offered_per_s,runs,saturated_runs,achieved_per_s_median,complete_p50_ms_median,complete_p90_ms_median,complete_p99_ms_median,complete_p999_ms_median,complete_max_ms_median,handler_p50_ms_median,handler_p99_ms_median
+BifrostServer,bifrost-server,100,5,0,100.008,5.681,7.929,9.508,16.989,23.018,5.327,8.868
+DBOS,dbos-latency,100,5,0,103.742,529.799,930.266,1040.266,1072.404,1080.408,,
+Restate,restate-latency,100,5,0,99.995,8.840,34.137,43.137,52.137,54.137,,
+BifrostServer,bifrost-server,1000,5,0,1000.241,11.563,17.142,23.809,31.622,41.716,11.133,23.018
+DBOS,dbos-latency,1000,5,0,1014.611,649.685,1000.012,1104.012,1137.012,1148.012,,
+Restate,restate-latency,1000,5,0,998.702,8.054,37.054,56.054,66.592,74.592,,
+BifrostServer,bifrost-server,4000,5,0,3999.748,15.148,19.388,24.059,35.069,46.819,14.541,23.050
+DBOS,dbos-latency,4000,5,3,2720.129,1288.012,7581.328,10600.078,10669.828,10677.578,,
+Restate,restate-latency,4000,5,0,3994.358,44.082,60.582,83.694,113.210,136.460,,
