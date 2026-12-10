@@ -42,9 +42,9 @@ internal sealed class QuartzWakeDataSource : IAsyncDisposable
 
 /// <summary>Gives Quartz connections from an <see cref="NpgsqlDataSource"/>, so the data source supplies the credential.</summary>
 /// <remarks>Quartz's own Npgsql description supplies the driver metadata and commands. Only connection creation differs.</remarks>
-internal sealed class QuartzDataSourceProvider(NpgsqlDataSource dataSource, string connectionString) : IDbProvider
+internal sealed class QuartzDataSourceProvider(NpgsqlDataSource dataSource) : IDbProvider
 {
-    private readonly DbProvider description = new("Npgsql", connectionString);
+    private readonly DbProvider description = new("Npgsql", dataSource.ConnectionString);
 
     /// <inheritdoc/>
     public DbMetadata Metadata => this.description.Metadata;
