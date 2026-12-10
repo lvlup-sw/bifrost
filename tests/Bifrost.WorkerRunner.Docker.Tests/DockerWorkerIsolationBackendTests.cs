@@ -18,6 +18,8 @@ public class DockerWorkerIsolationBackendTests
 {
     private static readonly Func<CancellationToken, ValueTask<bool>> Allow = _ => ValueTask.FromResult(true);
 
+    private static readonly TimeSpan CallBudget = TimeSpan.FromSeconds(30);
+
     /// <summary>The worker container has no network, no capabilities, no new privileges and a read-only root.</summary>
     /// <returns>A task.</returns>
     [Test]
@@ -27,10 +29,11 @@ public class DockerWorkerIsolationBackendTests
         string root = DockerFixture.NewDirectory();
         using var backend = new DockerWorkerIsolationBackend(DockerFixture.Options(root));
         var launch = Launch("wait");
-        var started = await backend.StartAsync(launch, Allow, CancellationToken.None);
-        await Assert.That(started.State).IsEqualTo(IsolatedWorkerState.Running);
         try
         {
+            using var budget = new CancellationTokenSource(CallBudget);
+            var started = await backend.StartAsync(launch, Allow, budget.Token);
+            await Assert.That(started.State).IsEqualTo(IsolatedWorkerState.Running);
             using var inspect = JsonDocument.Parse(DockerFixture.Docker("container", "inspect", backend.ContainerName(launch.Request.LaunchId)));
             var container = inspect.RootElement[0];
             var host = container.GetProperty("HostConfig");
@@ -45,7 +48,7 @@ public class DockerWorkerIsolationBackendTests
         }
         finally
         {
-            await backend.StopAsync(launch.Request.LaunchId, null, Allow, CancellationToken.None);
+            await StopAsync(backend, launch);
         }
     }
 
@@ -59,22 +62,30 @@ public class DockerWorkerIsolationBackendTests
         var options = DockerFixture.Options(root);
         using var backend = new DockerWorkerIsolationBackend(options);
         var launch = Launch("succeed");
-        await backend.StartAsync(launch, Allow, CancellationToken.None);
-        IsolatedWorkerObservation done;
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
-        do
+        try
         {
-            await Task.Delay(100);
-            done = await backend.LookupAsync(launch.Request.LaunchId, CancellationToken.None);
-        }
-        while (done.State == IsolatedWorkerState.Running && DateTimeOffset.UtcNow < deadline);
+            using var budget = new CancellationTokenSource(CallBudget);
+            await backend.StartAsync(launch, Allow, budget.Token);
+            IsolatedWorkerObservation done;
+            do
+            {
+                await Task.Delay(100, budget.Token);
+                done = await backend.LookupAsync(launch.Request.LaunchId, budget.Token);
+            }
+            while (done.State == IsolatedWorkerState.Running);
 
-        await Assert.That(done.State).IsEqualTo(IsolatedWorkerState.Succeeded);
-        var verifier = new FileWorkerArtifactVerifier(options.ArtifactDirectory);
-        await Assert.That(await verifier.VerifyAsync(launch.Request, done.Artifact!, done.Result, CancellationToken.None)).IsTrue();
-        var other = JsonSerializer.SerializeToElement(new { echo = "other" });
-        await Assert.That(await verifier.VerifyAsync(launch.Request, done.Artifact!, other, CancellationToken.None)).IsFalse();
-        await backend.StopAsync(launch.Request.LaunchId, null, Allow, CancellationToken.None);
+            await Assert.That(done.State).IsEqualTo(IsolatedWorkerState.Succeeded);
+            var verifier = new FileWorkerArtifactVerifier(options.ArtifactDirectory);
+            await Assert.That(await verifier.VerifyAsync(launch.Request, done.Artifact!, done.Result, budget.Token)).IsTrue();
+            var other = JsonSerializer.SerializeToElement(new { echo = "other" });
+            await Assert.That(await verifier.VerifyAsync(launch.Request, done.Artifact!, other, budget.Token)).IsFalse();
+            var otherLaunch = launch.Request with { LaunchId = Guid.NewGuid() };
+            await Assert.That(await verifier.VerifyAsync(otherLaunch, done.Artifact!, done.Result, budget.Token)).IsFalse();
+        }
+        finally
+        {
+            await StopAsync(backend, launch);
+        }
     }
 
     /// <summary>A stop with a recovery epoch is refused, because the backend does not verify epochs.</summary>
@@ -119,6 +130,48 @@ public class DockerWorkerIsolationBackendTests
         await Assert.That(acceptances).IsEqualTo(0);
     }
 
+    /// <summary>When the stop state cannot be read, a lookup and a start report Unknown and ask for no acceptance.</summary>
+    /// <returns>A task.</returns>
+    [Test]
+    public async Task StartAsync_UnreadableStopState_ReportsUnknown()
+    {
+        var options = DockerFixture.Options(DockerFixture.NewDirectory());
+        using var backend = new DockerWorkerIsolationBackend(options);
+        Directory.Delete(options.StateDirectory, recursive: true);
+        var launch = Launch("succeed", "unreachable.invalid/worker@sha256:" + new string('0', 64));
+        int acceptances = 0;
+        var started = await backend.StartAsync(launch, _ =>
+        {
+            acceptances++;
+            return ValueTask.FromResult(true);
+        }, CancellationToken.None);
+        var looked = await backend.LookupAsync(launch.Request.LaunchId, CancellationToken.None);
+        await Assert.That(started.State).IsEqualTo(IsolatedWorkerState.Unknown);
+        await Assert.That(looked.State).IsEqualTo(IsolatedWorkerState.Unknown);
+        await Assert.That(acceptances).IsEqualTo(0);
+    }
+
+    /// <summary>An endpoint that the Engine client cannot use is refused at construction and by options validation.</summary>
+    /// <returns>A task.</returns>
+    [Test]
+    public async Task AddBifrostDockerWorkerIsolation_UnsupportedEndpoint_FailsValidation()
+    {
+        var options = DockerFixture.Options(DockerFixture.NewDirectory());
+        options.Endpoint = new Uri("https://engine.example:2376");
+        await Assert.That(() => new DockerWorkerIsolationBackend(options)).Throws<ArgumentException>();
+
+        var services = new ServiceCollection();
+        services.AddBifrostDockerWorkerIsolation(configured =>
+        {
+            configured.StateDirectory = options.StateDirectory;
+            configured.ArtifactDirectory = options.ArtifactDirectory;
+            configured.Endpoint = new Uri("https://engine.example:2376");
+        });
+        await using var provider = services.BuildServiceProvider();
+        await Assert.That(() => provider.GetRequiredService<IOptions<DockerWorkerIsolationOptions>>().Value)
+            .Throws<OptionsValidationException>();
+    }
+
     /// <summary>The registration binds the options through the options pattern, so every configure call applies.</summary>
     /// <returns>A task.</returns>
     [Test]
@@ -151,6 +204,12 @@ public class DockerWorkerIsolationBackendTests
         await using var provider = services.BuildServiceProvider();
         await Assert.That(() => provider.GetRequiredService<IOptions<DockerWorkerIsolationOptions>>().Value)
             .Throws<OptionsValidationException>();
+    }
+
+    private static async Task StopAsync(DockerWorkerIsolationBackend backend, WorkerIsolationLaunch launch)
+    {
+        using var budget = new CancellationTokenSource(CallBudget);
+        await backend.StopAsync(launch.Request.LaunchId, null, Allow, budget.Token);
     }
 
     private static WorkerIsolationLaunch Launch(string behavior, string? image = null)

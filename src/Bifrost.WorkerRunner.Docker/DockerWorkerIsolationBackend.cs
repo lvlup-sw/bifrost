@@ -34,6 +34,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
     private readonly LaunchStateStore state;
     private readonly FileWorkerArtifactStore artifacts;
     private readonly TimeProvider time;
+    private readonly string containerPrefix;
     private const int GateCount = 64;
 
     private readonly SemaphoreSlim[] gates = CreateGates();
@@ -46,6 +47,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         this.options = options;
+        this.containerPrefix = options.ContainerPrefix;
         this.time = timeProvider ?? TimeProvider.System;
         this.engine = new DockerEngineClient(options.Endpoint);
         this.state = new LaunchStateStore(options.StateDirectory);
@@ -58,7 +60,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
     /// <summary>Returns the container name for a launch.</summary>
     /// <param name="launchId">The launch ID.</param>
     /// <returns>The deterministic container name.</returns>
-    public string ContainerName(Guid launchId) => this.options.ContainerPrefix + launchId.ToString("N");
+    public string ContainerName(Guid launchId) => this.containerPrefix + launchId.ToString("N");
 
     /// <inheritdoc/>
     public void Dispose()
@@ -131,14 +133,15 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
 
                 if (!await authorizeAcceptance(ct) || this.state.IsStopping(request.LaunchId))
                 {
-                    await this.engine.RemoveContainerAsync(name, CancellationToken.None);
+                    using var cleanup = new CancellationTokenSource(DockerEngineClient.RequestTimeout);
+                    await this.engine.RemoveContainerAsync(name, cleanup.Token);
                     return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
                 }
 
                 await this.engine.StartContainerAsync(name, ct);
                 return new IsolatedWorkerObservation(IsolatedWorkerState.Running) { ExternalReference = name };
             }
-            catch (DockerEngineException)
+            catch (Exception error) when (error is DockerEngineException or LaunchStateException)
             {
                 return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
             }
@@ -158,7 +161,17 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
                 return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
             }
 
-            if (await this.state.ReadTombstoneAsync(launchId, ct) is { } prior)
+            IsolatedWorkerObservation? prior;
+            try
+            {
+                prior = await this.state.ReadTombstoneAsync(launchId, ct);
+            }
+            catch (LaunchStateException)
+            {
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+            }
+
+            if (prior is not null)
             {
                 return prior;
             }
@@ -188,21 +201,22 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
         }, cancellationToken);
     }
 
-    private async Task<IsolatedWorkerObservation> ObserveAsync(Guid launchId, CancellationToken cancellationToken)
+    private async Task<IsolatedWorkerObservation> ObserveAsync(Guid launchId, CancellationToken cancellationToken,
+        bool afterKill = false)
     {
-        if (await this.state.ReadTombstoneAsync(launchId, cancellationToken) is { } tombstone)
-        {
-            return tombstone;
-        }
-
-        if (this.state.IsStopping(launchId))
-        {
-            return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
-        }
-
         string name = this.ContainerName(launchId);
         try
         {
+            if (await this.state.ReadTombstoneAsync(launchId, cancellationToken) is { } tombstone)
+            {
+                return tombstone;
+            }
+
+            if (this.state.IsStopping(launchId))
+            {
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+            }
+
             var container = await this.engine.InspectContainerAsync(name, cancellationToken);
             if (container is null || container.Status == "created")
             {
@@ -215,8 +229,14 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
                     DateTimeOffset.TryParse(deadlineText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var deadline) &&
                     this.time.GetUtcNow() >= deadline)
                 {
-                    await this.engine.KillContainerAsync(name, cancellationToken);
-                    return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = name };
+                    if (await this.engine.KillContainerAsync(name, cancellationToken))
+                    {
+                        return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = name };
+                    }
+
+                    return afterKill
+                        ? new IsolatedWorkerObservation(IsolatedWorkerState.Unknown)
+                        : await this.ObserveAsync(launchId, cancellationToken, afterKill: true);
                 }
 
                 return new IsolatedWorkerObservation(IsolatedWorkerState.Running) { ExternalReference = name };
@@ -249,14 +269,14 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
                 return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = name };
             }
 
-            var artifact = await this.artifacts.WriteAsync(bytes, cancellationToken);
+            var artifact = await this.artifacts.WriteAsync(launchId, bytes, cancellationToken);
             return new IsolatedWorkerObservation(IsolatedWorkerState.Succeeded, 0, artifact, result,
                 container.Labels.GetValueOrDefault(ActivationLabel), container.Labels.GetValueOrDefault(DigestLabel))
             {
                 ExternalReference = name,
             };
         }
-        catch (DockerEngineException)
+        catch (Exception error) when (error is DockerEngineException or LaunchStateException)
         {
             return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
         }
@@ -361,7 +381,7 @@ public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDis
     }
 }
 
-/// <summary>Writes result artifacts by SHA-256 to a directory.</summary>
+/// <summary>Writes result artifacts by SHA-256 to a directory, with a binding file from each launch to its artifact.</summary>
 internal sealed class FileWorkerArtifactStore(string directory)
 {
     internal const string MediaType = "application/json";
@@ -372,17 +392,26 @@ internal sealed class FileWorkerArtifactStore(string directory)
 
     internal string PathFor(string sha256) => Path.Combine(this.Directory, sha256 + ".json");
 
-    internal async Task<WorkerResultArtifact> WriteAsync(byte[] bytes, CancellationToken cancellationToken)
+    internal string BindingFor(Guid launchId) => Path.Combine(this.Directory, launchId.ToString("N") + ".launch");
+
+    internal async Task<WorkerResultArtifact> WriteAsync(Guid launchId, byte[] bytes, CancellationToken cancellationToken)
     {
         string sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
         string path = this.PathFor(sha256);
         if (!File.Exists(path))
         {
-            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            await File.WriteAllBytesAsync(temporary, bytes, cancellationToken);
-            File.Move(temporary, path, overwrite: true);
+            await WriteFileAsync(path, bytes, cancellationToken);
         }
 
+        await WriteFileAsync(this.BindingFor(launchId), System.Text.Encoding.ASCII.GetBytes(sha256), cancellationToken);
+
         return new WorkerResultArtifact(new ArtifactRefV1(1, Location(sha256), sha256, MediaType, bytes.Length), sha256);
+    }
+
+    private static async Task WriteFileAsync(string path, byte[] bytes, CancellationToken cancellationToken)
+    {
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        await File.WriteAllBytesAsync(temporary, bytes, cancellationToken);
+        File.Move(temporary, path, overwrite: true);
     }
 }
