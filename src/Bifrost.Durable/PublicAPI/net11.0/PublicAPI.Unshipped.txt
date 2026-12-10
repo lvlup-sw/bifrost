@@ -80,3 +80,11 @@ Bifrost.Durable.Workflow.IWorkflowRunCensusAccess
 Bifrost.Durable.Workflow.IWorkflowRunCensusAccess.AllowsAsync(Bifrost.Execution.RemoteJobPrincipal! principal, string! service, string? tenant, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
 static Bifrost.Durable.Workflow.DurableRemoteJobRegistration.AddBifrostDurablePoolTenantCounts<TAccess>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.DurableRemoteJobRegistration.AddBifrostWorkflowRunCensus<TAccess>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+Bifrost.Durable.Workflow.DurableOutcomeWriter.CompleteAsync(Npgsql.NpgsqlTransaction! transaction, Bifrost.Execution.Continuation.DispatchAddress! address, System.Guid workId, System.Guid leaseId, Bifrost.Durable.Allocation.AllocationOutcome! outcome, Bifrost.Durable.Workflow.DurableTypedResult? result = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.PostgresOutcomeCompletion!>!
+Bifrost.Durable.Workflow.PostgresOutcomeCompletion
+Bifrost.Durable.Workflow.PostgresOutcomeCompletion.Commit.get -> Bifrost.Durable.Workflow.CallerTransactionCommit!
+Bifrost.Durable.Workflow.PostgresOutcomeCompletion.Commit.init -> void
+Bifrost.Durable.Workflow.PostgresOutcomeCompletion.IsRecorded.get -> bool
+Bifrost.Durable.Workflow.PostgresOutcomeCompletion.Outcome.get -> Bifrost.Durable.Allocation.OutcomeResult
+Bifrost.Durable.Workflow.PostgresOutcomeCompletion.Outcome.init -> void
+Bifrost.Durable.Workflow.PostgresOutcomeCompletion.PostgresOutcomeCompletion(Bifrost.Durable.Allocation.OutcomeResult Outcome, Bifrost.Durable.Workflow.CallerTransactionCommit! Commit) -> void
