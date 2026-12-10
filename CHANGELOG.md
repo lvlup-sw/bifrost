@@ -9,6 +9,10 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Release tooling
+
+- The tag-push release job uses the changelog section of the tag as the GitHub release notes, and links its `docs/` pages at the tag.
+
 ### Local installations and worker isolation (#504)
 
 - `AddBifrostInstallation(name, new BifrostInstallationProjects { CoordinatorProjectPath = ..., RunnerProjectPath = ... }, configure)` in `LevelUp.Bifrost.Aspire` adds a coordinator host, a trusted worker runner host, a workload database and a runner ledger database in one call. It starts two PostgreSQL servers by default; `SharePostgresServer` puts both databases on one. The hosts read their role and connection names from `BifrostInstallationVariables`. `LevelUp.Bifrost.Aspire` now depends on `Aspire.Hosting.PostgreSQL` and `Aspire.Hosting.Dotnet`.
