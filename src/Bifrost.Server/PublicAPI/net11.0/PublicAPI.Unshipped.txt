@@ -27,6 +27,7 @@ Bifrost.Server.BifrostServerOptions.TenantHeaderName.get -> string!
 Bifrost.Server.BifrostServerOptions.TenantHeaderName.set -> void
 Bifrost.Server.BifrostServerRegistration
 Bifrost.Server.BifrostServerTelemetry
+Bifrost.Server.HandlerAttemptContextExtensions
 Bifrost.Server.HttpContextBifrostTenantContextAccessor
 Bifrost.Server.HttpContextBifrostTenantContextAccessor.HttpContextBifrostTenantContextAccessor(Microsoft.AspNetCore.Http.IHttpContextAccessor! httpContextAccessor, Bifrost.Server.BifrostServerOptions! options) -> void
 Bifrost.Server.HttpContextBifrostTenantContextAccessor.ResolveAuthorizedTenant() -> string?
@@ -54,6 +55,10 @@ Bifrost.Server.LeaseFenceStatus.Applied = 0 -> Bifrost.Server.LeaseFenceStatus
 Bifrost.Server.LeaseFenceStatus.Forbidden = 2 -> Bifrost.Server.LeaseFenceStatus
 Bifrost.Server.LeaseFenceStatus.StaleLease = 3 -> Bifrost.Server.LeaseFenceStatus
 Bifrost.Server.LeaseFenceStatus.Unauthorized = 1 -> Bifrost.Server.LeaseFenceStatus
+Bifrost.Server.RemoteExecutionAttemptStepMemoizer
+Bifrost.Server.RemoteExecutionAttemptStepMemoizer.RemoteExecutionAttemptStepMemoizer(Bifrost.Server.Sdk.IRemoteAttemptStepMemoizer! inner) -> void
+Bifrost.Server.RemoteExecutionAttemptStepMemoizer.StoreIfAbsentAsync(Bifrost.Execution.AttemptStepKey! key, System.Text.Json.JsonElement value, string? schemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement>
+Bifrost.Server.RemoteExecutionAttemptStepMemoizer.TryReadAsync(Bifrost.Execution.AttemptStepKey! key, string? expectedSchemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement?>
 Bifrost.Server.Rfc6901JsonPointer
 Bifrost.Server.ScopedLeaseTokenClaims
 Bifrost.Server.ScopedLeaseTokenClaims.ExpiresAtUtc.get -> System.DateTimeOffset
@@ -232,6 +237,7 @@ static Bifrost.Server.BifrostServerRegistration.AddBifrostServer(this Microsoft.
 static Bifrost.Server.BifrostServerRegistration.AddBifrostServer(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! connectionString, System.Action<Bifrost.Server.BifrostServerOptions!>? configure = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Server.BifrostServerRegistration.AddBifrostServer(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, System.Action<Bifrost.Server.BifrostServerOptions!>? configure = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Server.BifrostServerRegistration.MapBifrostServer(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! prefix = "/bifrost/v1") -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
+static Bifrost.Server.HandlerAttemptContextExtensions.ToJobAttemptContext(this Bifrost.Server.Sdk.HandlerAttemptContext! context) -> Bifrost.Execution.JobAttemptContext!
 static Bifrost.Server.HttpContextBifrostTenantContextAccessor.PushTenant(string! tenant) -> System.IDisposable!
 static Bifrost.Server.Rfc6901JsonPointer.TryEvaluate(System.Text.Json.JsonElement root, string! pointer, out System.Text.Json.JsonElement resolved) -> bool
 static Bifrost.Server.Rfc6901JsonPointer.TryExtractScalarKey(System.Text.Json.JsonElement root, string! pointer, out string? key) -> bool
