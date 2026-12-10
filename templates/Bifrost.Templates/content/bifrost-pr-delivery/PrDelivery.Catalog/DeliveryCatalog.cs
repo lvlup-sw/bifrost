@@ -162,6 +162,15 @@ public static partial class DeliveryCatalog
         return state with { Patch = patch };
     }
 
+    /// <summary>Records that the prepare-patch job waits for an operator review, so the run state shows the stop.</summary>
+    [Binding("delivery.await-review")]
+    public static DeliveryState AwaitReview(DeliveryState state, DispatchReviewRequired review)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(review);
+        return state with { PendingReview = review.Code };
+    }
+
     /// <summary>The runtime bindings and result readers of this activation.</summary>
     public sealed class RuntimeBindings : IActivatedContinuationBindings, IDurableResultReader
     {
@@ -172,10 +181,11 @@ public static partial class DeliveryCatalog
                 new("delivery.operation", [StateSchema], PlatformSchemas.OperationKey),
                 new("delivery.deadline", [StateSchema], PlatformSchemas.Instant),
                 new("delivery.attach-patch", [StateSchema, PatchSchema], StateSchema),
+                new("delivery.await-review", [StateSchema, PlatformSchemas.ReviewRequired], StateSchema),
                 new("delivery.emit-patch-ready", [StateSchema, TerminalEmission.ReceiptSchema], PatchReadySchema),
             ],
             [StateSchema, RequestSchema, PatchSchema, PatchReadySchema, PlatformSchemas.OperationKey, PlatformSchemas.Instant,
-                TerminalEmission.ReceiptSchema],
+                PlatformSchemas.ReviewRequired, TerminalEmission.ReceiptSchema],
             [TerminalEmission.Capability], []);
 
         private readonly DeliveryCatalogContinuationBindings generated = new(DeliveryJson.Options);

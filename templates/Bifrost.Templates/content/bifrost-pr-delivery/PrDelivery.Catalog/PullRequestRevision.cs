@@ -56,7 +56,9 @@ public sealed record Patch(PullRequestRevision Revision, ImmutableArray<FileEdit
 /// <param name="Files">The files at the revision head.</param>
 /// <param name="Deadline">The admission deadline of the worker job.</param>
 /// <param name="Patch">The verified patch, after the worker returns it.</param>
-public sealed record DeliveryState(PullRequestRevision Revision, ImmutableArray<SourceFile> Files, DateTimeOffset Deadline, Patch? Patch = null);
+/// <param name="PendingReview">The review code, while the prepare-patch job waits for an operator review.</param>
+public sealed record DeliveryState(PullRequestRevision Revision, ImmutableArray<SourceFile> Files, DateTimeOffset Deadline, Patch? Patch = null,
+    string? PendingReview = null);
 
 /// <summary>The terminal message of a run: the patch is ready to publish to its revision.</summary>
 /// <param name="EmissionId">The stable identity of this terminal occurrence.</param>
