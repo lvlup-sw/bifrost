@@ -1,0 +1,80 @@
+using Npgsql;
+
+using Bifrost.Durable.Workflow.Effects;
+
+namespace Bifrost.Durable.Workflow.Recovery;
+
+/// <inheritdoc cref="ManagedRecoveryRuntimeGate"/>
+public sealed partial class ManagedRecoveryRuntimeGate
+{
+    /// <summary>Records that the operator restored the workload database, moves the epoch and sets the restore mark.</summary>
+    /// <remarks>Use it when the restore keeps an epoch row that the high-water mark cannot tell from the current one.</remarks>
+    public async Task<RecoveryEpoch> RecordRestoreAsync(CancellationToken cancellationToken = default)
+    {
+        await using (var command = this.workload.CreateCommand("""
+            UPDATE bifrost_allocation.managed_epoch
+            SET epoch = GREATEST(epoch, $2) + 1, moved_at = clock_timestamp(), restored_at = clock_timestamp()
+            WHERE installation = $1
+            """))
+        {
+            command.Parameters.AddWithValue(this.options.Installation);
+            command.Parameters.AddWithValue(await this.highWater.ReadAsync(this.options.Installation, cancellationToken) ?? 0L);
+            if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
+            {
+                throw new RecoveryGateException("The managed recovery installation has no epoch row.");
+            }
+        }
+
+        await this.RenewAsync(preflight: false, cancellationToken);
+        return this.CurrentEpoch!;
+    }
+
+    /// <summary>Clears the restore mark after the operator confirmed that no rewound effect remains unobserved.</summary>
+    /// <returns>True when a restore mark was set.</returns>
+    public async Task<bool> ClearRestoreAsync(CancellationToken cancellationToken = default)
+    {
+        await using var command = this.workload.CreateCommand("""
+            UPDATE bifrost_allocation.managed_epoch SET restored_at = NULL
+            WHERE installation = $1 AND restored_at IS NOT NULL
+            """);
+        command.Parameters.AddWithValue(this.options.Installation);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    /// <summary>Gets the time of the restore mark, or null when no restore mark is set.</summary>
+    public async Task<DateTimeOffset?> ReadRestoreMarkAsync(CancellationToken cancellationToken = default)
+    {
+        await using var command = this.workload.CreateCommand(
+            "SELECT restored_at FROM bifrost_allocation.managed_epoch WHERE installation = $1");
+        command.Parameters.AddWithValue(this.options.Installation);
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime at
+            ? at.Kind == DateTimeKind.Local ? new DateTimeOffset(at) : new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc))
+            : null;
+    }
+
+    /// <summary>Checks the send epoch and, while the restore mark is set, observes the effect at its destination.</summary>
+    /// <returns>Null to release the send. Otherwise the observation that holds it back or releases it.</returns>
+    internal async Task<WorkflowEffectObservation?> AuthorizeSendAsync(RecoveryEpoch prepared, WorkflowEffectCase effect,
+        CancellationToken cancellationToken)
+    {
+        if (!await this.VerifySendAsync(prepared, cancellationToken))
+        {
+            return null;
+        }
+
+        if (this.options.Observer is not { } observer)
+        {
+            return new WorkflowEffectObservation.Unknown(
+                "The workload database was restored and no destination observer can show whether the effect was applied.");
+        }
+
+        try
+        {
+            return await observer.ObserveAsync(effect, cancellationToken);
+        }
+        catch (Exception error) when (error is not OperationCanceledException and not NpgsqlException)
+        {
+            return new WorkflowEffectObservation.Unknown("The destination observer failed after a restore: " + error.GetType().Name);
+        }
+    }
+}

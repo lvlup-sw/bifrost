@@ -20,7 +20,8 @@ public static class RuntimeRecoveryRegistration
         ArgumentNullException.ThrowIfNull(authority);
         if (services.Any(value => value.ServiceType == typeof(RecoveryRuntimeSession)))
         {
-            throw new InvalidOperationException("The host already has an issued recovery epoch.");
+            throw new InvalidOperationException(
+                "The host already has a recovery profile. Register either the managed or the protected recovery profile, not both.");
         }
 
         services.AddSingleton(provider => new PostgresRecoveryRuntimeGate(control, DurableWorkflowRegistration.DataSource(provider), authority));

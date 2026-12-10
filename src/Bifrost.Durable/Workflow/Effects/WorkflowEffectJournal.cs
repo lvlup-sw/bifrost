@@ -56,9 +56,11 @@ public sealed partial class WorkflowEffectJournal(
                 return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
             }
 
+            RecoveryEpoch? prepared = null;
             var result = await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
                 new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, cancellationToken) =>
             {
+                prepared = transactions.RecoveryEpoch;
                 var (owned, visit) = await this.OwnsAsync(context, claim, cancellationToken);
                 if (!owned)
                 {
@@ -86,12 +88,9 @@ public sealed partial class WorkflowEffectJournal(
                 return granted;
             }, cancellationToken);
 
-            if (result.Disposition == WorkflowEffectDisposition.SendAuthorized)
-            {
-                await transactions.RecordExternalEffectSendAsync(result.Case!, cancellationToken);
-            }
-
-            return result;
+            return result.Disposition == WorkflowEffectDisposition.SendAuthorized
+                ? await this.ReleaseSendAsync(result, prepared, cancellationToken)
+                : result;
         });
     }
 
