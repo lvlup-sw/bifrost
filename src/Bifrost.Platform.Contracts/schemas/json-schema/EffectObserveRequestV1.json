@@ -1,0 +1,78 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "EffectObserveRequestV1.json",
+    "type": "object",
+    "properties": {
+        "protocolVersion": {
+            "type": "string",
+            "const": "1.0",
+            "description": "Handler protocol revision (`1.0`)."
+        },
+        "tenant": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Tenant partition owning the visit."
+        },
+        "invocationId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Active invocation identifier."
+        },
+        "workId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Active allocator work identifier."
+        },
+        "effectScope": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Invariant visit effect scope."
+        },
+        "leaseToken": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Signed scoped lease token proving live ownership of the attempt."
+        },
+        "permitId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Permit identifier returned by `effects:authorize`."
+        },
+        "effectKey": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Stable effect key matching the permit."
+        },
+        "outcome": {
+            "$ref": "EffectObservationDispositionV1.json",
+            "description": "External execution disposition (`applied`, `aborted`, or `uncertain`)."
+        },
+        "observation": {
+            "description": "Optional external receipt or response payload to persist in `WorkflowEffectJournal`."
+        },
+        "reason": {
+            "type": "string",
+            "description": "Optional diagnostic detail when `outcome` is `\"aborted\"` or `\"uncertain\"`."
+        }
+    },
+    "required": [
+        "protocolVersion",
+        "tenant",
+        "invocationId",
+        "workId",
+        "effectScope",
+        "leaseToken",
+        "permitId",
+        "effectKey",
+        "outcome"
+    ],
+    "description": "Unary request body for `POST /bifrost/v1/effects:observe`.\nIf a worker disconnects after `effects:authorize` grants a permit and before\n`effects:observe` commits `\"applied\"` or `\"aborted\"`, the server quarantines\nthe visit in `ReviewRequired`.",
+    "additionalProperties": false
+}

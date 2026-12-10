@@ -1,0 +1,42 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "StepMemoFrameV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "memo",
+            "description": "Frame discriminator (`memo`)."
+        },
+        "stepKey": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Non-empty sub-step key unique within `(tenant, effectScope)`."
+        },
+        "schemaId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Optional portable schema identifier for `value`."
+        },
+        "digest": {
+            "type": "string",
+            "minLength": 71,
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "Canonical SHA-256 digest of `value` (`sha256:<64 lowercase hex>`)."
+        },
+        "value": {
+            "description": "Memoized JSON value."
+        }
+    },
+    "required": [
+        "kind",
+        "stepKey",
+        "digest",
+        "value"
+    ],
+    "description": "`kind: \"memo\"` NDJSON frame persisting a `JobAttemptContext.RunAsync<T>` sub-step\noutcome under the active attempt's `leaseToken` fence (`R5`).",
+    "additionalProperties": false
+}

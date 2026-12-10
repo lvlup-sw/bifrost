@@ -1,0 +1,66 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "HandlerDiscoveryManifestV1.json",
+    "type": "object",
+    "properties": {
+        "protocolVersion": {
+            "type": "string",
+            "const": "1.0",
+            "description": "Primary protocol version spoken by this worker (`1.0`)."
+        },
+        "supportedProtocolVersions": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "minItems": 1,
+            "description": "All handler protocol versions supported by this worker deployment."
+        },
+        "deploymentName": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Logical service or deployment name advertised by the worker."
+        },
+        "serviceDefinitionsJson": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "minItems": 1,
+            "description": "Portable `ServiceDefinition` JSON documents compiled via `ServiceCompiler.CompileJson` at registration."
+        },
+        "jobs": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Registered `name@version` catalog job handlers hosted by this worker."
+        },
+        "bindings": {
+            "type": "array",
+            "items": {
+                "$ref": "HandlerBindingDescriptorV1.json"
+            },
+            "description": "Exported pure binding descriptors, including optional `B3-lite` RFC 6901 pointers."
+        },
+        "upcasters": {
+            "type": "array",
+            "items": {
+                "$ref": "HandlerUpcasterDescriptorV1.json"
+            },
+            "description": "Registered `IWorkflowStateUpcaster` steps available for `resume --deployment` migrations."
+        }
+    },
+    "required": [
+        "protocolVersion",
+        "supportedProtocolVersions",
+        "deploymentName",
+        "serviceDefinitionsJson",
+        "jobs",
+        "bindings",
+        "upcasters"
+    ],
+    "description": "Discovery manifest returned by a Handler SDK worker (`GET /bifrost/v1/discovery`)\nwhen an immutable deployment is registered with `Bifrost.Server` (`B3`).",
+    "additionalProperties": false
+}

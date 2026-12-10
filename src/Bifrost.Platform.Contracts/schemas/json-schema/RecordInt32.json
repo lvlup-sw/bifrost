@@ -1,0 +1,11 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "RecordInt32.json",
+    "type": "object",
+    "properties": {},
+    "unevaluatedProperties": {
+        "type": "integer",
+        "minimum": -2147483648,
+        "maximum": 2147483647
+    }
+}

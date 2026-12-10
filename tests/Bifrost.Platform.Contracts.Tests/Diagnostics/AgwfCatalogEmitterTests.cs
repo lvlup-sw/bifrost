@@ -33,7 +33,7 @@ public sealed class AgwfCatalogEmitterTests
         "AGWF043",
         "AGWF044", "AGWF045",
         "AGWF046", "AGWF047", "AGWF048", "AGWF049", "AGWF050",
-        "AGWF051", "AGWF052",
+        "AGWF051", "AGWF052", "AGWF053",
     ];
 
     // GroundTruthCodes is already in ascending order; assert the emitted

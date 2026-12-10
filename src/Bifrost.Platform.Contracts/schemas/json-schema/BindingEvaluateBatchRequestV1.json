@@ -1,0 +1,41 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "BindingEvaluateBatchRequestV1.json",
+    "type": "object",
+    "properties": {
+        "protocolVersion": {
+            "type": "string",
+            "const": "1.0",
+            "description": "Handler protocol revision (`1.0`)."
+        },
+        "deploymentId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Target immutable deployment identifier."
+        },
+        "graphDigest": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Canonical 64-hex SHA-256 service-graph digest pinned on the deployment."
+        },
+        "items": {
+            "type": "array",
+            "items": {
+                "$ref": "BindingEvaluateItemV1.json"
+            },
+            "minItems": 1,
+            "description": "Non-empty batch of independent pure binding evaluations."
+        }
+    },
+    "required": [
+        "protocolVersion",
+        "deploymentId",
+        "graphDigest",
+        "items"
+    ],
+    "description": "Batched unary request body for `POST /bifrost/v1/bindings:evaluate` (`B2`).",
+    "additionalProperties": false
+}

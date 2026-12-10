@@ -1,0 +1,118 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "StepExecuteRequestV1.json",
+    "type": "object",
+    "properties": {
+        "protocolVersion": {
+            "type": "string",
+            "const": "1.0",
+            "description": "Handler protocol revision (`1.0`)."
+        },
+        "tenant": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Tenant partition owning the work item."
+        },
+        "invocationId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Unique invocation identifier for this workflow visit or standalone job."
+        },
+        "workId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Allocator work identifier backing the active lease."
+        },
+        "effectScope": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Invariant effect scope shared across retry attempts of the same logical visit."
+        },
+        "leaseToken": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Signed scoped lease token binding `(tenant, invocationId, workId, leaseId, generation, expiresAt)`."
+        },
+        "generation": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Fenced workflow or job generation (`>= 1`)."
+        },
+        "attempt": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "1-based attempt number for this work item."
+        },
+        "jobName": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Target catalog job name."
+        },
+        "jobVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Target catalog job version (`>= 1`)."
+        },
+        "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Idempotency operation key for external callers and deduplication."
+        },
+        "deadlineUtc": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "ISO-8601 UTC attempt deadline after which the lease expires."
+        },
+        "traceparent": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional W3C Trace Context `traceparent` header value for end-to-end distributed tracing."
+        },
+        "tracestate": {
+            "type": "string",
+            "description": "Optional W3C Trace Context `tracestate` header value."
+        },
+        "input": {
+            "description": "Projected job request payload (`TRequest`)."
+        },
+        "memoSnapshot": {
+            "type": "array",
+            "items": {
+                "$ref": "HandlerMemoEntryV1.json"
+            },
+            "description": "Inline prior sub-step memos populated when `attempt > 1`; omitted on first attempt."
+        },
+        "continuationContext": {
+            "$ref": "StepContinuationContextV1.json",
+            "description": "Optional workflow cursor context enabling `B1` speculative continuation evaluation."
+        }
+    },
+    "required": [
+        "protocolVersion",
+        "tenant",
+        "invocationId",
+        "workId",
+        "effectScope",
+        "leaseToken",
+        "generation",
+        "attempt",
+        "jobName",
+        "jobVersion",
+        "operationKey",
+        "deadlineUtc",
+        "input"
+    ],
+    "description": "Request body for `POST /bifrost/v1/steps:execute` over HTTP/2.\nServer-initiated cancellation resets the HTTP/2 stream (`RST_STREAM` `CANCEL`).",
+    "additionalProperties": false
+}

@@ -1,0 +1,19 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "StepStreamFrameV1.json",
+    "anyOf": [
+        {
+            "$ref": "StepHeartbeatFrameV1.json"
+        },
+        {
+            "$ref": "StepMemoFrameV1.json"
+        },
+        {
+            "$ref": "StepYieldFrameV1.json"
+        },
+        {
+            "$ref": "StepCompletedFrameV1.json"
+        }
+    ],
+    "description": "Closed NDJSON frame union streamed back from `POST /bifrost/v1/steps:execute`.\nA stream emits zero or more `heartbeat` and `memo` frames followed by exactly one\nterminal `yield` or `completed` frame."
+}

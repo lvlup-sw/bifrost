@@ -1,0 +1,11 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "EffectObservationDispositionV1.json",
+    "type": "string",
+    "enum": [
+        "applied",
+        "aborted",
+        "uncertain"
+    ],
+    "description": "Closed observation outcome reported to `POST /bifrost/v1/effects:observe`."
+}

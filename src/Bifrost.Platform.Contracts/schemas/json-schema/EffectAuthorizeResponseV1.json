@@ -1,0 +1,33 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "EffectAuthorizeResponseV1.json",
+    "type": "object",
+    "properties": {
+        "disposition": {
+            "$ref": "EffectPermitDispositionV1.json",
+            "description": "Whether the external mutation is newly permitted, already observed, or quarantined."
+        },
+        "permitId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Durable permit identifier linking `effects:authorize` to `effects:observe`."
+        },
+        "fenceRevision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Monotonic journal revision fencing the permit."
+        },
+        "recordedObservation": {
+            "description": "Previously recorded observation replayed when `disposition` is `\"already_observed\"`."
+        }
+    },
+    "required": [
+        "disposition",
+        "permitId",
+        "fenceRevision"
+    ],
+    "description": "Unary response body from `POST /bifrost/v1/effects:authorize`.",
+    "additionalProperties": false
+}

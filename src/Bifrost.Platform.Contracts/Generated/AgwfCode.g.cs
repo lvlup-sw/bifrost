@@ -205,6 +205,10 @@ public enum AgwfCode
     /// <summary>AGWF052 — Retry maxAttempts above limit.</summary>
     [JsonStringEnumMemberName("AGWF052")]
     RetryMaxAttemptsAboveLimit,
+
+    /// <summary>AGWF053 — Duplicate literal attempt stepKey in handler.</summary>
+    [JsonStringEnumMemberName("AGWF053")]
+    DuplicateAttemptStepKey,
 }
 
 public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
@@ -267,6 +271,7 @@ public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
             "AGWF050" => AgwfCode.ForkFrameConflict,
             "AGWF051" => AgwfCode.InvalidStepIdentifier,
             "AGWF052" => AgwfCode.RetryMaxAttemptsAboveLimit,
+            "AGWF053" => AgwfCode.DuplicateAttemptStepKey,
             _ => throw new JsonException("Unknown AgwfCode wire token."),
         };
     }
@@ -324,6 +329,7 @@ public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
             AgwfCode.ForkFrameConflict => "AGWF050",
             AgwfCode.InvalidStepIdentifier => "AGWF051",
             AgwfCode.RetryMaxAttemptsAboveLimit => "AGWF052",
+            AgwfCode.DuplicateAttemptStepKey => "AGWF053",
             _ => throw new JsonException("Unknown AgwfCode value."),
         };
 

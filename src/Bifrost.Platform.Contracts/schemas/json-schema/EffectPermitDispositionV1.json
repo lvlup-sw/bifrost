@@ -1,0 +1,11 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "EffectPermitDispositionV1.json",
+    "type": "string",
+    "enum": [
+        "granted",
+        "already_observed",
+        "quarantined_review_required"
+    ],
+    "description": "Closed permit disposition returned by `POST /bifrost/v1/effects:authorize`."
+}

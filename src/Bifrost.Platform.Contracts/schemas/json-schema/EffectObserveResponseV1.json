@@ -1,0 +1,28 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "EffectObserveResponseV1.json",
+    "type": "object",
+    "properties": {
+        "acknowledged": {
+            "type": "boolean",
+            "description": "True when the observation has been durably committed to `WorkflowEffectJournal`."
+        },
+        "quarantined": {
+            "type": "boolean",
+            "description": "True when an `\"uncertain\"` outcome moved the visit into `ReviewRequired` quarantine."
+        },
+        "recordedRevision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Committed effect journal revision (`>= 1`)."
+        }
+    },
+    "required": [
+        "acknowledged",
+        "quarantined",
+        "recordedRevision"
+    ],
+    "description": "Unary response body from `POST /bifrost/v1/effects:observe`.",
+    "additionalProperties": false
+}

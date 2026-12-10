@@ -1,0 +1,52 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "SpeculativeContinuationV1.json",
+    "type": "object",
+    "properties": {
+        "expectedRunRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Cursor revision against which this continuation was computed."
+        },
+        "nextState": {
+            "$ref": "StateEnvelopeV1.json",
+            "description": "Reduced post-transition `U-7` state snapshot."
+        },
+        "nextNode": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Next workflow node key, or omitted when the run reached a terminal `End` node."
+        },
+        "loopIterations": {
+            "$ref": "RecordInt32.json",
+            "description": "Updated loop iteration counters keyed by loop node identifier."
+        },
+        "nextDispatch": {
+            "$ref": "StagedDispatchIntentV1.json",
+            "description": "Successor dispatch staged when `nextNode` is a `Dispatch` node."
+        },
+        "sleepDurationMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Sleep duration in milliseconds when `nextNode` is a `Sleep` node."
+        },
+        "childStart": {
+            "$ref": "StagedChildStartV1.json",
+            "description": "Child workflow launch staged when `nextNode` is a `Child` node."
+        },
+        "terminalEmission": {
+            "$ref": "StagedTerminalEmissionV1.json",
+            "description": "Terminal emission staged when the transition reaches an emitting `End` node."
+        }
+    },
+    "required": [
+        "expectedRunRevision",
+        "nextState",
+        "loopIterations"
+    ],
+    "description": "Precomputed `B1` / `B2` workflow continuation transition.\n\nWhen returned on `StepCompletedFrameV1`, `Bifrost.Server` commits the step outcome\nunconditionally and applies this continuation in the same single-RTT SQL CTE if and\nonly if `workflow_run_cursor.revision == expectedRunRevision`.",
+    "additionalProperties": false
+}
