@@ -9,6 +9,8 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+## [4.1.0-rc.8] - 2026-12-10
+
 ### Local installations and worker isolation (#504)
 
 - `AddBifrostInstallation(name, new BifrostInstallationProjects { CoordinatorProjectPath = ..., RunnerProjectPath = ... }, configure)` in `LevelUp.Bifrost.Aspire` adds a coordinator host, a trusted worker runner host, a workload database and a runner ledger database in one call. It starts two PostgreSQL servers by default; `SharePostgresServer` puts both databases on one. The hosts read their role and connection names from `BifrostInstallationVariables`. `LevelUp.Bifrost.Aspire` now depends on `Aspire.Hosting.PostgreSQL` and `Aspire.Hosting.Dotnet`.
@@ -1871,7 +1873,8 @@ First stable release of the Bifrost library for building production-grade agenti
 - Transactional outbox pattern
 - Time-travel debugging via event replay
 
-[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.1.0-rc.7...HEAD
+[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.1.0-rc.8...HEAD
+[4.1.0-rc.8]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.8
 [4.1.0-rc.7]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.7
 [4.1.0-rc.6]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.6
 [4.1.0-rc.5]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.5

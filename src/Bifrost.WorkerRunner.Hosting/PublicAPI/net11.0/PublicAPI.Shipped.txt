@@ -1,1 +1,3 @@
 #nullable enable
+Bifrost.WorkerRunner.Hosting.TrustedWorkerRunnerEndpoints
+static Bifrost.WorkerRunner.Hosting.TrustedWorkerRunnerEndpoints.MapBifrostTrustedWorkerRunner(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! authorizationPolicy) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!

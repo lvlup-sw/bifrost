@@ -1,1 +1,38 @@
 #nullable enable
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationBackend
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationBackend.ContainerName(System.Guid launchId) -> string!
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationBackend.Dispose() -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationBackend.DockerWorkerIsolationBackend(Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions! options, System.TimeProvider? timeProvider = null) -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationBackend.EnforcesRecoveryEpoch.get -> bool
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationBackend.LookupAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationBackend.StartAsync(Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationLaunch! launch, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<bool>>! authorizeAcceptance, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationBackend.StopAsync(System.Guid launchId, Bifrost.Durable.Workflow.Recovery.RecoveryEpoch? epoch, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<bool>>! authorizeAcceptance, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.ArtifactDirectory.get -> string!
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.ArtifactDirectory.set -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.ContainerPrefix.get -> string!
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.ContainerPrefix.set -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.DockerWorkerIsolationOptions() -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.Endpoint.get -> System.Uri!
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.Endpoint.set -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.ImageRetryDelay.get -> System.TimeSpan
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.ImageRetryDelay.set -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.MaxResultBytes.get -> long
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.MaxResultBytes.set -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.MemoryBytes.get -> long
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.MemoryBytes.set -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.NanoCpus.get -> long
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.NanoCpus.set -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.NetworkMode.get -> string!
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.NetworkMode.set -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.PullMissingImages.get -> bool
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.PullMissingImages.set -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.StateDirectory.get -> string!
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.StateDirectory.set -> void
+Bifrost.WorkerRunner.Docker.DockerWorkerIsolationServiceCollectionExtensions
+Bifrost.WorkerRunner.Docker.FileWorkerArtifactVerifier
+Bifrost.WorkerRunner.Docker.FileWorkerArtifactVerifier.FileWorkerArtifactVerifier(string! artifactDirectory) -> void
+Bifrost.WorkerRunner.Docker.FileWorkerArtifactVerifier.VerifyAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest! request, Bifrost.Durable.Workflow.Supervisor.WorkerResultArtifact! artifact, System.Text.Json.JsonElement result, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
+const Bifrost.WorkerRunner.Docker.DockerWorkerIsolationBackend.LaunchLabel = "dev.bifrost.launch-id" -> string!
+static Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions.DefaultEndpoint.get -> System.Uri!
+static Bifrost.WorkerRunner.Docker.DockerWorkerIsolationServiceCollectionExtensions.AddBifrostDockerWorkerIsolation(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Bifrost.WorkerRunner.Docker.DockerWorkerIsolationOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
