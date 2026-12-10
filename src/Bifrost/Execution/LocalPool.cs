@@ -3191,7 +3191,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 }
                 catch (Exception error) when (retry is not null && this.AttemptCount < retry.MaximumAttempts &&
                     !abort.IsCancellationRequested && !cancellationToken.IsCancellationRequested && !budget.IsCancellationRequested &&
-                    error is not OperationCanceledException && retry.ShouldRetry(error))
+                    error is not (OperationCanceledException or JobDeferredException) && retry.ShouldRetry(error))
                 {
                     if (delay > TimeSpan.Zero)
                     {
