@@ -30,11 +30,13 @@ public sealed partial class BifrostClient
         this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
 
     /// <summary>Issues or replays a replacement under the original external effect identity and reviewed case revision.</summary>
-    public Task<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(JobKeyV1 job, Guid parentWorkId, Guid decisionId,
-        Guid caseId, long caseRevision, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default)
+    public Task<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(EffectReviewTarget target, long caseRevision,
+        JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(request);
-        return BifrostEffectFreeRerunClient.SendAsync(this.httpClient, job, parentWorkId, decisionId, request, caseId, caseRevision, cancellationToken);
+        return BifrostEffectFreeRerunClient.SendAsync(this.httpClient, target.Job, target.WorkId, target.DecisionId, request, target.CaseId,
+            caseRevision, cancellationToken);
     }
 
     /// <summary>Creates a portable request from an application value and its serializer metadata.</summary>

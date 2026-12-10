@@ -148,17 +148,13 @@ try
         new LocalWorkflowJobs().Bind(workflowJob, SupportEscalationJsonContext.Default.AgentTurnEnvelope, SupportEscalationJsonContext.Default.AgentTurnOutcome),
         fixtureClock);
     await workflowRunner.DeliverSignalAsync(
-        "contoso",
-        "ticket-101",
-        "support.customer-reply",
-        "signal-1",
-        SupportEscalationCatalog.ReplySchemaId,
+        new LocalWorkflowScope { Tenant = "contoso", Scope = "ticket-101" },
+        new WorkflowSignal { Name = "support.customer-reply", DeliveryKey = "signal-1", PayloadSchema = SupportEscalationCatalog.ReplySchemaId },
         "Please apply the credit.",
         SupportEscalationJsonContext.Default.String);
     var workflowOutcome = await workflowRunner.RunAsync(
         new VersionedKey("support-escalation", 1),
-        "contoso",
-        "ticket-101",
+        new LocalWorkflowScope { Tenant = "contoso", Scope = "ticket-101" },
         new SupportEscalationState("workflow-alice", "Order arrived damaged", null, null, null, fixtureClock.GetUtcNow().Add(SupportEscalationWorkflow.RunBudget)),
         SupportEscalationJsonContext.Default.SupportEscalationState,
         cancellationToken: stopping);

@@ -49,14 +49,15 @@ public sealed record RemoteJobEffectFreeRerun(RemoteJobEffectFreeRerunStatus Sta
 public interface IRemoteJobEffectFreeRerun
 {
     /// <summary>Issues or replays a request for the exact original work and review revision.</summary>
-    ValueTask<RemoteJobEffectFreeRerun> IssueEffectFreeRerunAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid parentWorkId,
-        Guid decisionId, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default);
+    ValueTask<RemoteJobEffectFreeRerun> IssueEffectFreeRerunAsync(RemoteJobPrincipal principal, EffectFreeRerunTarget target,
+        JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Requests a replacement after review of an exact retained external effect.</summary>
 public interface IRemoteJobExternalRerun
 {
     /// <summary>Consumes the verified exclusion for one case under a separate operator grant.</summary>
-    ValueTask<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid parentWorkId,
-        Guid decisionId, Guid caseId, long caseRevision, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default);
+    /// <remarks><see cref="EffectReviewTarget.WorkId"/> names the parent work that the replacement reruns.</remarks>
+    ValueTask<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(RemoteJobPrincipal principal, EffectReviewTarget target, long caseRevision,
+        JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default);
 }

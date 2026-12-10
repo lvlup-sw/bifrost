@@ -18,7 +18,7 @@ public static partial class JobHttpEndpoints
         var group = endpoints.MapGroup(JobHttpProtocol.Prefix).RequireAuthorization();
         group.MapMethods(JobHttpProtocol.EffectReviewPattern, [HttpMethods.Put, HttpMethods.Get],
             (HttpContext context, string service, string job, long version, Guid workId, Guid caseId, Guid decisionId) =>
-                ReviewEffectAsync(context, new(new(service, job, version), workId, caseId, decisionId)));
+                ReviewEffectAsync(context, new() { Job = new(service, job, version), WorkId = workId, CaseId = caseId, DecisionId = decisionId }));
         return group;
     }
 

@@ -121,8 +121,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
         var runner = new LocalWorkflowRunner(compiled, new TestContinuationBindings(), dispatcher, jobs);
         return await runner.RunAsync(
             new VersionedKey("deferring", 1),
-            "tenant-a",
-            "run-" + Guid.NewGuid().ToString("N"),
+            new LocalWorkflowScope { Tenant = "tenant-a", Scope = "run-" + Guid.NewGuid().ToString("N") },
             new SagaState(0, []),
             LocalCompJsonContext.Default.SagaState);
     }

@@ -25,6 +25,13 @@ public static class BifrostRegistration
         return services;
     }
 
+    /// <summary>Registers a producer for an installed store with the application's source-generated JSON metadata.</summary>
+    public static IServiceCollection AddBifrostJobClient(this IServiceCollection services, JsonSerializerContext serializers)
+    {
+        ArgumentNullException.ThrowIfNull(serializers);
+        return services.AddBifrostJobClient(serializers.Options);
+    }
+
     /// <summary>Uses the same compiled service graph and application JSON metadata for all producer bindings.</summary>
     public static BifrostServiceBuilder AddBifrost(this IServiceCollection services, CompiledService compiled, JsonSerializerOptions serializers)
     {

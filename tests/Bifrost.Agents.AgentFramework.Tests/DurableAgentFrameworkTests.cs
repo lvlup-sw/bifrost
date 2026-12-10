@@ -217,19 +217,15 @@ public sealed class DurableAgentFrameworkTests
 
         string workflowScope = "conv-alice-1";
         var buffered = await workflowRunner.DeliverSignalAsync(
-            "contoso",
-            workflowScope,
-            "support.user-reply",
-            "delivery-1",
-            SupportAgentTestService.ReplySchemaId,
+            new LocalWorkflowScope { Tenant = "contoso", Scope = workflowScope },
+            new WorkflowSignal { Name = "support.user-reply", DeliveryKey = "delivery-1", PayloadSchema = SupportAgentTestService.ReplySchemaId },
             "Can you void the second charge?",
             AgentFrameworkTestJsonContext.Default.String);
         await Assert.That(buffered.Disposition).IsEqualTo(LocalSignalDeliveryDisposition.Buffered);
 
         var completed = await workflowRunner.RunAsync(
             new VersionedKey("support-conversation", 1),
-            "contoso",
-            workflowScope,
+            new LocalWorkflowScope { Tenant = "contoso", Scope = workflowScope },
             new SupportConversationState(
                 SessionId: "alice-session",
                 LatestPrompt: "My invoice #404 is duplicated.",
@@ -304,8 +300,7 @@ public sealed class DurableAgentFrameworkTests
 
         var outcome = await workflowRunner.RunAsync(
             new VersionedKey("retrying-support-turn", 1),
-            "contoso",
-            "retry-scope-1",
+            new LocalWorkflowScope { Tenant = "contoso", Scope = "retry-scope-1" },
             new SupportConversationState("retry-session", "Check T-100", null, null, null, anchor.AddHours(1)),
             AgentFrameworkTestJsonContext.Default.SupportConversationState);
 

@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Contracts;
@@ -17,16 +18,24 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 public static class DurableWorkerRegistration
 {
     /// <summary>Registers typed invocation for launches accepted by the trusted isolation provider.</summary>
+    /// <remarks>Declare the worker capabilities, when the activation needs them, with <see cref="DurableWorkerHandlerBuilder.WithCapabilities"/>.</remarks>
     public static DurableWorkerHandlerBuilder AddBifrostDurableWorker(this IServiceCollection services, WorkerManifest role,
-        ActivationManifest activation, IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerOptions serializers,
-        IReadOnlySet<string>? capabilities = null)
+        ActivationManifest activation, IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerOptions serializers)
     {
-        var builder = new DurableWorkerHandlerBuilder(services, role, activation, deployed, serializers, capabilities);
+        var builder = new DurableWorkerHandlerBuilder(services, role, activation, deployed, serializers);
         services.AddSingleton(provider => builder.Build(
             provider.GetRequiredService<IServiceScopeFactory>(),
             provider.GetService<IAttemptStepMemoizer>()));
         services.AddHostedService<WorkerStartup>();
         return builder;
+    }
+
+    /// <summary>Registers typed invocation with the application's source-generated JSON metadata.</summary>
+    public static DurableWorkerHandlerBuilder AddBifrostDurableWorker(this IServiceCollection services, WorkerManifest role,
+        ActivationManifest activation, IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerContext serializers)
+    {
+        ArgumentNullException.ThrowIfNull(serializers);
+        return services.AddBifrostDurableWorker(role, activation, deployed, serializers.Options);
     }
 
     private sealed class WorkerStartup(IServiceProvider services) : IHostedService
@@ -53,16 +62,15 @@ public sealed class DurableWorkerHandlerBuilder
 {
     private readonly List<ServedActivation> activations = [];
     private readonly JsonSerializerOptions serializers;
-    private readonly IReadOnlySet<string>? capabilities;
+    private IReadOnlySet<string>? capabilities;
     private readonly Dictionary<VersionedKey, IHandlerBinding> registrations = [];
 
     internal DurableWorkerHandlerBuilder(IServiceCollection services, WorkerManifest role, ActivationManifest activation,
-        IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerOptions serializers, IReadOnlySet<string>? capabilities)
+        IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerOptions serializers)
     {
         this.Services = services;
         this.activations.Add(new(role, activation, deployed.ToArray()));
         this.serializers = serializers;
-        this.capabilities = capabilities;
     }
 
     /// <summary>Gets the worker host's service collection.</summary>
@@ -102,6 +110,15 @@ public sealed class DurableWorkerHandlerBuilder
         }
 
         this.activations.Add(new(role, activation, deployed.ToArray()));
+        return this;
+    }
+
+    /// <summary>Declares the capabilities that this worker host provides. A later call replaces an earlier one.</summary>
+    /// <remarks>The worker admits only launches whose activation requires capabilities from this set.</remarks>
+    public DurableWorkerHandlerBuilder WithCapabilities(IReadOnlySet<string> capabilities)
+    {
+        ArgumentNullException.ThrowIfNull(capabilities);
+        this.capabilities = capabilities;
         return this;
     }
 

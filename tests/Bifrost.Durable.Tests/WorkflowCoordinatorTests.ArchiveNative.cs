@@ -47,16 +47,16 @@ public sealed partial class WorkflowCoordinatorTests
         var rerun = client.Operations.Reruns;
         var replayId = Guid.NewGuid();
         var action = new JobEffectFreeRerunRequestV1(1, "original attempt was cancelled before execution");
-        var replacement = await rerun.IssueAsync(Invoice.Key, id, replayId, action);
+        var replacement = await rerun.IssueAsync(new EffectFreeRerunTarget { Job = Invoice.Key, WorkId = id, DecisionId = replayId }, action);
         await Assert.That(replacement.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
-        await Assert.That((await rerun.IssueAsync(Invoice.Key, id, replayId, action)).Receipt).IsEqualTo(replacement.Receipt);
-        await Assert.That((await rerun.IssueAsync(Invoice.Key, id, replayId, action with { Reason = "changed reason" })).Status)
+        await Assert.That((await rerun.IssueAsync(new EffectFreeRerunTarget { Job = Invoice.Key, WorkId = id, DecisionId = replayId }, action)).Receipt).IsEqualTo(replacement.Receipt);
+        await Assert.That((await rerun.IssueAsync(new EffectFreeRerunTarget { Job = Invoice.Key, WorkId = id, DecisionId = replayId }, action with { Reason = "changed reason" })).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
 
         var archivedAction = Guid.NewGuid();
-        await Assert.That((await rerun.IssueAsync(Invoice.Key, archived.WorkId, archivedAction, action)).Status)
+        await Assert.That((await rerun.IssueAsync(new EffectFreeRerunTarget { Job = Invoice.Key, WorkId = archived.WorkId, DecisionId = archivedAction }, action)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
-        await Assert.That((await rerun.IssueAsync(Invoice.Key, archived.WorkId, archivedAction, action)).Receipt).IsNull();
+        await Assert.That((await rerun.IssueAsync(new EffectFreeRerunTarget { Job = Invoice.Key, WorkId = archived.WorkId, DecisionId = archivedAction }, action)).Receipt).IsNull();
         var historical = (await client.Inspection.ReadArchivedHistoryAsync("tenant-test", archived))!;
         await Assert.That(historical.RerunUnavailableReason).Contains("verified native work receipt");
         await Assert.That(await client.Inspection.ReadArchivedActionAsync("tenant-test", archived, archivedAction)).IsNull();

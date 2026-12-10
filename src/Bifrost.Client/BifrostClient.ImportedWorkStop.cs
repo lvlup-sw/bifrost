@@ -11,9 +11,10 @@ namespace Bifrost.Client;
 public sealed partial class BifrostClient
 {
     /// <summary>Stops or recovers a native operator decision using its approved original ledger identity and both observed revisions.</summary>
-    public async Task<RemoteJobWorkStop> StopImportedWorkAsync(string tenant, RetainedBifrostWork work, long sourceRevision,
-        long nativeRevision, Guid decision, string reason, CancellationToken cancellationToken = default)
+    public async Task<RemoteJobWorkStop> StopImportedWorkAsync(string tenant, ImportedWorkStop stop, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(stop);
+        var (work, sourceRevision, nativeRevision, decision, reason) = (stop.Work, stop.SourceRevision, stop.NativeRevision, stop.Decision, stop.Reason);
         var resource = ArchivePath(tenant, work);
         if (sourceRevision is < 1 or > 9_007_199_254_740_991 || nativeRevision is < 0 or >= 9_007_199_254_740_991 ||
             decision == Guid.Empty || !WorkActionAuditHttpProtocol.IsValidStopReason(reason))
@@ -32,4 +33,23 @@ public sealed partial class BifrostClient
             throw new HttpRequestException("The work stop receipt differs from the original source or native decision.");
         return new(RemoteJobWorkStopStatus.Recorded, result.Audit);
     }
+}
+
+/// <summary>An approved stop of historical work, addressed by its original ledger identity and both observed revisions.</summary>
+public sealed record ImportedWorkStop
+{
+    /// <summary>Gets the retained work as the archive names it.</summary>
+    public required RetainedBifrostWork Work { get; init; }
+
+    /// <summary>Gets the revision that the operator observed in the source archive.</summary>
+    public required long SourceRevision { get; init; }
+
+    /// <summary>Gets the revision that the operator observed in the native ledger.</summary>
+    public required long NativeRevision { get; init; }
+
+    /// <summary>Gets the operator decision that makes a repeated stop a replay.</summary>
+    public required Guid Decision { get; init; }
+
+    /// <summary>Gets the bounded reason that the audit records.</summary>
+    public required string Reason { get; init; }
 }

@@ -57,10 +57,12 @@ internal sealed partial class LocalWorkManagement
         return ValueTask.FromResult<JobActionAuditV1?>(null);
     }
 
-    public ValueTask<RemoteJobEffectFreeRerun> IssueEffectFreeRerunAsync(RemoteJobPrincipal principal, JobKeyV1 job,
-        Guid parentWorkId, Guid decisionId, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default)
+    public ValueTask<RemoteJobEffectFreeRerun> IssueEffectFreeRerunAsync(RemoteJobPrincipal principal, EffectFreeRerunTarget target,
+        JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(request);
+        var (job, parentWorkId, decisionId) = (target.Job, target.WorkId, target.DecisionId);
         var hit = this.Find(principal, job, parentWorkId, LocalManagementOperation.Rerun, cancellationToken);
         if (hit is not { } found)
         {

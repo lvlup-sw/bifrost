@@ -34,12 +34,15 @@ public static partial class JobHttpEndpoints
 
     /// <summary>Maps the versioned job protocol beneath a host-selected path prefix.</summary>
     /// <param name="endpoints">The host route builder.</param>
-    /// <param name="maxBodyBytes">The maximum UTF-8 body size for a request envelope.</param>
+    /// <param name="configure">Changes the protocol options, such as the maximum body size. When null, the defaults apply.</param>
     /// <returns>The route group for host-specific authorization configuration.</returns>
-    public static RouteGroupBuilder MapBifrostJobHttp(this IEndpointRouteBuilder endpoints, int maxBodyBytes = 1_048_576)
+    public static RouteGroupBuilder MapBifrostJobHttp(this IEndpointRouteBuilder endpoints, Action<JobHttpOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBodyBytes);
+        var options = new JobHttpOptions();
+        configure?.Invoke(options);
+        var maxBodyBytes = options.MaxBodyBytes;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBodyBytes, nameof(JobHttpOptions.MaxBodyBytes));
         var group = endpoints.MapGroup(JobHttpProtocol.Prefix).RequireAuthorization();
         group.AddEndpointFilter(async (invocationContext, next) =>
         {
