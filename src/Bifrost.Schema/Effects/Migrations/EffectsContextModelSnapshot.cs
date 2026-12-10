@@ -65,6 +65,50 @@ namespace Bifrost.Schema.Effects.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Bifrost.Schema.Effects.AgentSessionRecord", b =>
+                {
+                    b.Property<string>("Tenant")
+                        .HasColumnType("text")
+                        .HasColumnName("tenant")
+                        .UseCollation("C");
+
+                    b.Property<string>("SessionId")
+                        .HasColumnType("text")
+                        .HasColumnName("session_id")
+                        .UseCollation("C");
+
+                    b.Property<DateTime?>("LeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("lease_expires_at");
+
+                    b.Property<Guid?>("LeaseToken")
+                        .HasColumnType("uuid")
+                        .HasColumnName("lease_token");
+
+                    b.Property<string>("Payload")
+                        .HasColumnType("json")
+                        .HasColumnName("payload");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("revision");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("clock_timestamp()");
+
+                    b.HasKey("Tenant", "SessionId")
+                        .HasName("agent_session_pkey");
+
+                    b.ToTable("agent_session", "bifrost_effects", t =>
+                        {
+                            t.HasCheckConstraint("agent_session_lease_check", "(lease_token IS NULL) = (lease_expires_at IS NULL)");
+                            t.HasCheckConstraint("agent_session_revision_check", "(revision = 0 AND payload IS NULL) OR (revision > 0 AND payload IS NOT NULL)");
+                        });
+                });
+
             modelBuilder.Entity("Bifrost.Schema.Effects.AttemptStepMemo", b =>
                 {
                     b.Property<string>("Tenant")

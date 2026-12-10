@@ -30,7 +30,8 @@ PARAMETERS
   package whose package license is this file, namely the Core Runtime and
   Compiler (LevelUp.Bifrost), Durable Dispatcher (LevelUp.Bifrost.Durable,
   .Durable.Redis, .Quartz, .Schema, .Schema.Tool and .Recovery.Tool), Agents
-  (LevelUp.Bifrost.Agents and .Agents.AgentFramework), Knowledge Ontology
+  (LevelUp.Bifrost.Agents, .Agents.AgentFramework and
+  .Agents.AgentFramework.Npgsql), Knowledge Ontology
   (LevelUp.Bifrost.Knowledge, .Knowledge.Embeddings and .Knowledge.Npgsql), MCP
   Server (LevelUp.Bifrost.Mcp), Inspector (LevelUp.Bifrost.Inspector), ASP.NET
   Core integration (LevelUp.Bifrost.AspNetCore), caching
