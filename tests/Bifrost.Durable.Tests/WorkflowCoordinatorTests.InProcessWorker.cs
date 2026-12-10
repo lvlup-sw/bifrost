@@ -114,6 +114,68 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     // The listener is process-wide, so it shares a constraint key with the tracing suite, which captures spans by name alone.
+    // A handler that cannot work now gives its attempt back: the launch reads as deferred, closes with every reservation
+    // released and no attempt spent, and the step runs again on attempt 1 under the same effect identity.
+    [Test]
+    public async Task InProcessHandlerDeferralReleasesTheLaunchAndSpendsNoAttempt()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = timeout.Token;
+        var log = new HandlerFaultLog();
+        var runs = new ConcurrentQueue<JobAttemptContext>();
+        var limits = NewSupervisorLimits();
+        await using var fixture = await Fixture.StartAsync(supervisedLimits: limits, terminalFirst: true, effects: true,
+            effectPlan: new FixtureRerunEffectPlan(), configureProducer: services => services.AddSingleton<ILoggerProvider>(log),
+            inProcessWorker: (_, attempt, _) =>
+            {
+                runs.Enqueue(attempt);
+                return runs.Count == 1
+                    ? throw new JobDeferredException(DateTimeOffset.UtcNow.AddMinutes(1), "classifier throttled")
+                    : ValueTask.FromResult(27);
+            });
+        var supervisor = fixture.Supervisor;
+        var claim = await StartSupervisedAsync(fixture);
+        var first = (await supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
+
+        var deferred = SupervisorDisposition.Waiting;
+        while (deferred == SupervisorDisposition.Waiting)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
+            deferred = (await supervisor.AdvanceAsync(claim, ct)).Disposition;
+        }
+
+        await Assert.That(deferred).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        var stored = await fixture.ReadSupervisorLaunchAsync(first);
+        await Assert.That(stored.GetProperty("Deferred").GetBoolean()).IsTrue();
+        await Assert.That(stored.GetProperty("WaitReason").GetString()).IsEqualTo("classifier throttled");
+        await Assert.That((await supervisor.ReadProviderOccupancyAsync(claim.Address.Tenant)).Total).IsEqualTo(0);
+        await using (var session = fixture.Documents.QuerySession())
+        {
+            var budget = (await session.LoadAsync<WorkflowSupervisorBudget>(limits.Budget, ct))!;
+            await Assert.That((budget.Cpu, budget.Providers, budget.Spend)).IsEqualTo((0, 0, 0L));
+        }
+
+        claim = await ReclaimDeferredAsync(fixture, supervisor, claim, first);
+        var second = (await supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
+        await Assert.That(second).IsNotEqualTo(first);
+        var disposition = SupervisorDisposition.Waiting;
+        while (disposition == SupervisorDisposition.Waiting)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
+            disposition = (await supervisor.AdvanceAsync(claim, ct)).Disposition;
+        }
+
+        await Assert.That(disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+            .IsEqualTo(AllocationOutcomeKind.Succeeded);
+        var relaunched = await fixture.ReadSupervisorLaunchAsync(second);
+        await Assert.That(relaunched.GetProperty("DeferredLaunches").GetInt32()).IsEqualTo(1);
+        var attempts = runs.ToArray();
+        await Assert.That(attempts.Length).IsEqualTo(2);
+        await Assert.That(attempts[1].EffectId).IsEqualTo(attempts[0].EffectId);
+        await Assert.That(log.Faults.Count(fault => fault.Id.Id == 1210)).IsEqualTo(0);
+    }
+
     [Test]
     [NotInParallel(nameof(DurableTracingTests))]
     public async Task InProcessHandlerFaultIsLoggedOnceAndRecordedOnTheLaunchSpan()
