@@ -1,3 +1,17 @@
 #nullable enable
 *REMOVED*const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps" -> string!
+Bifrost.Aspire.BifrostServerResource
+Bifrost.Aspire.BifrostServerResource.BifrostServerResource(string! name) -> void
+Bifrost.Aspire.BifrostServerResource.ConnectionStringExpression.get -> Aspire.Hosting.ApplicationModel.ReferenceExpression!
+Bifrost.Aspire.BifrostServerResource.Http2Endpoint.get -> Aspire.Hosting.ApplicationModel.EndpointReference!
 const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps,Bifrost.Server,Bifrost.Server.Sdk" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.DefaultServerImage = "ghcr.io/lvlup-sw/bifrost-server" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.DeploymentIdVariable = "BIFROST_DEPLOYMENT_ID" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.MigrateOnStartupVariable = "BIFROST_MIGRATE_ON_STARTUP" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.PostgresConnectionVariable = "BIFROST_POSTGRES_CONNECTION" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.ServerUrlVariable = "BIFROST_SERVER_URL" -> string!
+const Bifrost.Aspire.BifrostServerResource.PrimaryEndpointName = "http" -> string!
+static Bifrost.Aspire.BifrostAspireExtensions.AddBifrostServer(this Aspire.Hosting.IDistributedApplicationBuilder! builder, string! name, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.IResourceWithConnectionString!>! database, int? http2Port = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<Bifrost.Aspire.BifrostServerResource!>!
+static Bifrost.Aspire.BifrostAspireExtensions.AddBifrostServer<TProject>(this Aspire.Hosting.IDistributedApplicationBuilder! builder, string! name, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.IResourceWithConnectionString!>! database, int? http2Port = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.ProjectResource!>!
+static Bifrost.Aspire.BifrostAspireExtensions.WithBifrostServer<TDestination>(this Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>! builder, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.ProjectResource!>! server, string! endpointName = "http", string? deploymentId = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>!
+static Bifrost.Aspire.BifrostAspireExtensions.WithBifrostServer<TDestination>(this Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>! builder, Aspire.Hosting.ApplicationModel.IResourceBuilder<Bifrost.Aspire.BifrostServerResource!>! server, string? deploymentId = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>!

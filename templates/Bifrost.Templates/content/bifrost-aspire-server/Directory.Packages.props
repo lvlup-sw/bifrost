@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="Aspire.Hosting.AppHost" Version="13.6.5" />
+    <PackageVersion Include="Aspire.Hosting.PostgreSQL" Version="13.6.5" />
+    <PackageVersion Include="LevelUp.Bifrost" Version="4.2.0" />
+    <PackageVersion Include="LevelUp.Bifrost.Aspire" Version="4.2.0" />
+    <PackageVersion Include="LevelUp.Bifrost.Inspector" Version="4.2.0" />
+    <PackageVersion Include="LevelUp.Bifrost.Server" Version="4.2.0" />
+    <PackageVersion Include="LevelUp.Bifrost.Server.Sdk" Version="4.2.0" />
+  </ItemGroup>
+</Project>

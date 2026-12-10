@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Sdk Name="Aspire.AppHost.Sdk" Version="13.6.5" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" />
+    <PackageReference Include="Aspire.Hosting.PostgreSQL" />
+    <PackageReference Include="LevelUp.Bifrost.Aspire" />
+    <ProjectReference Include="../BifrostServerStarter.Server/BifrostServerStarter.Server.csproj" />
+    <ProjectReference Include="../BifrostServerStarter.Handler/BifrostServerStarter.Handler.csproj" />
+  </ItemGroup>
+</Project>
