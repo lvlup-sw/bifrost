@@ -214,7 +214,7 @@ public sealed class DurableDispatcher(
         return null;
     }
 
-    // Allocation migration 27 records a lease as supervised only while this transaction-local setting is on. Only the
+    // Allocation migration 28 records a lease as supervised only while this transaction-local setting is on. Only the
     // supervisor's batch grant turns it on, so a batch grant of the work dispatcher still marks its leases as foreign.
     private static async Task MarkSupervisedClaimsAsync(NpgsqlTransaction transaction, bool supervised, CancellationToken cancellationToken)
     {

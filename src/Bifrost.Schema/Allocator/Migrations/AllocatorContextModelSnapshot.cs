@@ -335,6 +335,70 @@ namespace Bifrost.Schema.Allocator.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Bifrost.Schema.Allocator.ManagedEpoch", b =>
+                {
+                    b.Property<string>("Installation")
+                        .HasColumnType("text")
+                        .HasColumnName("installation")
+                        .UseCollation("C");
+
+                    b.Property<short>("Acknowledgment")
+                        .HasColumnType("smallint")
+                        .HasColumnName("acknowledgment");
+
+                    b.Property<bool>("AutomaticFailover")
+                        .HasColumnType("boolean")
+                        .HasColumnName("automatic_failover");
+
+                    b.Property<string>("EndpointGeneration")
+                        .HasColumnType("text")
+                        .HasColumnName("endpoint_generation");
+
+                    b.Property<long>("Epoch")
+                        .HasColumnType("bigint")
+                        .HasColumnName("epoch");
+
+                    b.Property<DateTimeOffset>("MovedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("moved_at")
+                        .HasDefaultValueSql("clock_timestamp()");
+
+                    b.Property<TimeSpan?>("RecoveryWindow")
+                        .HasColumnType("interval")
+                        .HasColumnName("recovery_window");
+
+                    b.Property<bool>("RequireLosslessFailover")
+                        .HasColumnType("boolean")
+                        .HasColumnName("require_lossless_failover");
+
+                    b.Property<DateTimeOffset?>("RestoredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("restored_at");
+
+                    b.Property<string>("ServerAddress")
+                        .HasColumnType("text")
+                        .HasColumnName("server_address");
+
+                    b.Property<int?>("ServerPort")
+                        .HasColumnType("integer")
+                        .HasColumnName("server_port");
+
+                    b.Property<string>("SystemIdentifier")
+                        .HasColumnType("text")
+                        .HasColumnName("system_identifier");
+
+                    b.HasKey("Installation")
+                        .HasName("managed_epoch_pkey");
+
+                    b.ToTable("managed_epoch", "bifrost_allocation", t =>
+                        {
+                            t.HasCheckConstraint("managed_epoch_acknowledgment_check", "((acknowledgment >= 0) AND (acknowledgment <= 2))");
+
+                            t.HasCheckConstraint("managed_epoch_epoch_check", "(epoch > 0)");
+                        });
+                });
+
             modelBuilder.Entity("Bifrost.Schema.Allocator.Migration", b =>
                 {
                     b.Property<int>("Version")

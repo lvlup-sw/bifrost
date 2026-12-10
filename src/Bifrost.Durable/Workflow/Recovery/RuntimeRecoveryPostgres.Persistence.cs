@@ -128,7 +128,12 @@ public sealed partial class PostgresRecoveryRuntimeGate
     }
 
     internal static Task StageWorkloadReceiptAsync(NpgsqlTransaction transaction, IRecoveryMutationPermit? permit, CancellationToken cancellationToken) =>
-        permit is MutationPermit native ? native.StageWorkloadReceiptAsync(transaction, cancellationToken) : Task.CompletedTask;
+        permit switch
+        {
+            MutationPermit native => native.StageWorkloadReceiptAsync(transaction, cancellationToken),
+            ManagedRecoveryRuntimeGate.ManagedPermit managed => ManagedRecoveryRuntimeGate.StageAsync(transaction, managed.Epoch, cancellationToken),
+            _ => Task.CompletedTask,
+        };
 
     private sealed class MutationPermit(PostgresRecoveryRuntimeGate owner, RecoveryEpoch epoch, Guid id,
         RecoveryScope? scope, RecoveryMutation mutation, Guid operationId, bool workloadReceipt) : IRecoveryMutationPermit

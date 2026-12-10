@@ -31,6 +31,8 @@ internal partial class AllocatorContext : DbContext
 
     public virtual DbSet<WorkloadReceipt> WorkloadReceipts { get; set; }
 
+    public virtual DbSet<ManagedEpoch> ManagedEpochs { get; set; }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<WorkHistoryRecord>(entity =>
@@ -417,6 +419,30 @@ internal partial class AllocatorContext : DbContext
                 .HasForeignKey<WorkflowPending>(d => new { d.Tenant, d.InvocationId })
                 .OnDelete(DeleteBehavior.ClientSetNull)
                 .HasConstraintName("workflow_pending_tenant_invocation_id_fkey");
+        });
+
+        modelBuilder.Entity<ManagedEpoch>(entity =>
+        {
+            entity.HasKey(e => e.Installation).HasName("managed_epoch_pkey");
+
+            entity.ToTable("managed_epoch", "bifrost_allocation", table =>
+            {
+                table.HasCheckConstraint("managed_epoch_epoch_check", "(epoch > 0)");
+                table.HasCheckConstraint("managed_epoch_acknowledgment_check", "((acknowledgment >= 0) AND (acknowledgment <= 2))");
+            });
+
+            entity.Property(e => e.Installation).HasColumnName("installation").UseCollation("C");
+            entity.Property(e => e.Epoch).HasColumnName("epoch");
+            entity.Property(e => e.ServerAddress).HasColumnName("server_address");
+            entity.Property(e => e.ServerPort).HasColumnName("server_port");
+            entity.Property(e => e.SystemIdentifier).HasColumnName("system_identifier");
+            entity.Property(e => e.EndpointGeneration).HasColumnName("endpoint_generation");
+            entity.Property(e => e.Acknowledgment).HasColumnName("acknowledgment");
+            entity.Property(e => e.AutomaticFailover).HasColumnName("automatic_failover");
+            entity.Property(e => e.RecoveryWindow).HasColumnName("recovery_window");
+            entity.Property(e => e.RequireLosslessFailover).HasColumnName("require_lossless_failover");
+            entity.Property(e => e.MovedAt).HasColumnName("moved_at").HasDefaultValueSql("clock_timestamp()");
+            entity.Property(e => e.RestoredAt).HasColumnName("restored_at");
         });
 
         modelBuilder.Entity<WorkloadReceipt>(entity =>

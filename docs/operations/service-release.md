@@ -27,6 +27,12 @@ The repository cutover controller dispatches `operation=probe` on protected main
 6. Waits for the publish workflow and asks once before it approves the `bifrost-unified-publish` deployment.
 7. Waits for the publish run, for each package on the registries and for a published GitHub release with its assets.
 
+The command does not edit `CHANGELOG.md` or the release notes. For a product tag, do these steps by hand:
+
+- Before step 1, on main, move the `[Unreleased]` entries under a heading `## [X.Y.Z] - YYYY-MM-DD` for the tag, and add its link at the end of the file. A release candidate gets its own heading, such as `## [4.1.0-rc.7]`.
+- If an upgrade notice in `docs/handoffs/` is in the release, set its status to "Shipped in" the tag.
+- After step 7, replace the generated notes of the GitHub release with the changelog section of the tag.
+
 Each step reads the live state first, so run the same command again to resume. `--plan` does only steps 1 and 2 and changes nothing. `--yes` approves the deployment without the prompt, and `--timeout MINUTES` sets the wait limit (default 90). The command needs `git`, `gh`, `jq` and `curl`, and a `gh` login that can push a branch, comment and merge. Only an enrolled maintainer can start a build with `/bk`, and only a repository admin can approve with `/approve`.
 
 ### Consumer events

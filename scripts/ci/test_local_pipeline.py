@@ -167,6 +167,8 @@ steps:
 
 @unittest.skipUnless(HAS_YAML, 'PyYAML is not installed')
 class RepositoryPipelineTests(unittest.TestCase):
+    """The local-CI parity guard: every Buildkite PR step has a local twin that local.sh runs in the step's own image."""
+
     def test_every_step_resolves(self):
         text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
         steps = lp.plan(lp.parse(text, ['src/Bifrost/Bifrost.csproj']), run_all=True)
@@ -175,6 +177,27 @@ class RepositoryPipelineTests(unittest.TestCase):
             self.assertTrue(step['key'], f'step {step["label"]} needs a key so local.sh --step can name it')
             self.assertIn(step['queue'], ('pr-small', 'pr-large'), step['key'])
             self.assertTrue(step['image'].startswith('ghcr.io/lvlup-sw/ci-'), step['key'])
+            self.assertTrue(step['commands'], f'step {step["key"]} needs a command for local.sh to run')
+
+    def test_every_source_step_is_planned(self):
+        """Every executable step in the file reaches the plan. The planner drops steps without commands, so read the file itself."""
+        text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
+        structural = ('wait', 'block', 'input', 'trigger')
+        source = []
+
+        def visit(step):
+            if not isinstance(step, dict) or any(field in step for field in structural):
+                return
+            if 'group' in step:
+                for child in step.get('steps') or []:
+                    visit(child)
+                return
+            source.append(step.get('key') or step.get('label') or repr(step))
+
+        for step in lp.yaml_document(text).get('steps') or []:
+            visit(step)
+        planned = [step['key'] for step in lp.plan(lp.parse(text, []), run_all=True)]
+        self.assertEqual(sorted(source), sorted(planned))
 
 
 if __name__ == '__main__':
