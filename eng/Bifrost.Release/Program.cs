@@ -271,7 +271,7 @@ internal static partial class Program
     {
         var type = (string?)license?.Attribute("type");
         var value = (string?)license;
-        if (id is "LevelUp.Bifrost.Contracts" or "LevelUp.Bifrost.Client" or "LevelUp.Bifrost.Aspire")
+        if (id is "LevelUp.Bifrost.Contracts" or "LevelUp.Bifrost.Client" or "LevelUp.Bifrost.Aspire" or "LevelUp.Bifrost.Templates")
         {
             Require(type == "expression" && value == "Apache-2.0", $"Expected Apache-2.0 license expression for {id}.");
             return;

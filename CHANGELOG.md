@@ -9,6 +9,12 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Pull request delivery template (#505)
+
+- New template `bifrost-pr-delivery` in `LevelUp.Bifrost.Templates`: `dotnet new bifrost-pr-delivery -n Acme.Delivery` creates an Aspire solution with an intake that keys each delivery by the pull request head, a worker that runs in an isolated Docker container and returns a patch, and a publisher that applies the patch only if the head did not move. The publisher uses a local Git host. Implement `IPullRequestHost` for another forge.
+- `LevelUp.Bifrost.Templates` is now in the release roster and is published with the product packages. The pack sets the default `BifrostVersion` of each template to the release version.
+- `scripts/verify-pr-delivery-template.sh <feed>` installs the template from a package feed, creates a solution, builds it with warnings as errors, runs its tests and builds the worker image.
+
 ### Local installations and worker isolation (#504)
 
 - `AddBifrostInstallation(name, new BifrostInstallationProjects { CoordinatorProjectPath = ..., RunnerProjectPath = ... }, configure)` in `LevelUp.Bifrost.Aspire` adds a coordinator host, a trusted worker runner host, a workload database and a runner ledger database in one call. It starts two PostgreSQL servers by default; `SharePostgresServer` puts both databases on one. The hosts read their role and connection names from `BifrostInstallationVariables`. `LevelUp.Bifrost.Aspire` now depends on `Aspire.Hosting.PostgreSQL` and `Aspire.Hosting.Dotnet`.
