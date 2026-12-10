@@ -70,9 +70,15 @@ internal static class DockerFixture
         MemoryBytes = 64 * 1024 * 1024,
     };
 
+    /// <summary>Runs one Docker CLI command and returns its trimmed output.</summary>
+    /// <remarks>
+    /// The command uses the default builder. A builder with the docker-container driver keeps a build result in its cache only.
+    /// Then the Engine has no image, and the conformance target cannot find it.
+    /// </remarks>
     internal static string Docker(params string[] arguments)
     {
         var start = new ProcessStartInfo("docker") { RedirectStandardOutput = true, RedirectStandardError = true };
+        start.Environment["BUILDX_BUILDER"] = "default";
         foreach (string argument in arguments)
         {
             start.ArgumentList.Add(argument);
