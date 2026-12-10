@@ -103,7 +103,7 @@ internal static partial class AssuranceDefinition
     internal static DateTimeOffset Deadline(ReviewState state) => state.Deadline;
 
     [Services.Routes.Binding("assurance.select-evidence")]
-    internal static ReviewState SelectEvidence(ReviewState state, ArtifactRefV1 artifact) => state with { Evidence = artifact };
+    internal static ReviewState SelectEvidence(ReviewState state, ArtifactRefV1 artifact) => state with { Evidence = artifact, PendingReview = null };
 
     internal static string ImageDigest { get; } = Convert.ToHexStringLower(
         SHA256.HashData(File.ReadAllBytes(typeof(AssuranceDefinition).Assembly.Location)));

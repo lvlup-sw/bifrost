@@ -61,7 +61,6 @@ public sealed partial class ScheduleJournalTests
         }
         finally
         {
-            NpgsqlConnection.ClearAllPools();
             await using var bootstrap = new NpgsqlConnection(AllocationConnectionString);
             await bootstrap.OpenAsync(CancellationToken.None);
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {database} WITH (FORCE)", bootstrap);

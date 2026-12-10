@@ -22,13 +22,32 @@ public interface IWorkflowScheduleServiceDiscovery
 {
     /// <summary>Reads one bounded page in ordinal (tenant, key) order, after an exclusive (tenant, key) cursor.</summary>
     /// <param name="service">The schedule service.</param>
-    /// <param name="afterTenant">The tenant of the last listing read, or <see langword="null"/> for the first page.</param>
-    /// <param name="afterKey">The key of the last listing read. Set it exactly when <paramref name="afterTenant"/> is set.</param>
+    /// <param name="after">The position of the last listing read, or <see langword="null"/> for the first page.</param>
     /// <param name="limit">The page size, 1 to 100.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The page. A page shorter than <paramref name="limit"/> is the last one.</returns>
-    ValueTask<IReadOnlyList<ScheduleListing>> DiscoverServiceAsync(string service, string? afterTenant, string? afterKey, int limit,
+    ValueTask<IReadOnlyList<ScheduleListing>> DiscoverServiceAsync(string service, ScheduleListingCursor? after, int limit,
         CancellationToken cancellationToken = default);
+}
+
+/// <summary>The exclusive (tenant, key) position after the last calendar of a service-wide listing page.</summary>
+/// <remarks>The members are named, not positional: the tenant and the key are both strings, and a swap would still compile.</remarks>
+public sealed record ScheduleListingCursor
+{
+    /// <summary>Gets the tenant of the last listing read.</summary>
+    public required string Tenant { get; init; }
+
+    /// <summary>Gets the schedule key of the last listing read.</summary>
+    public required string Key { get; init; }
+
+    /// <summary>Returns the cursor that continues after <paramref name="listing"/>.</summary>
+    /// <param name="listing">The last listing read.</param>
+    /// <returns>The cursor for the next page.</returns>
+    public static ScheduleListingCursor After(ScheduleListing listing)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        return new() { Tenant = listing.Tenant, Key = listing.Descriptor.Name };
+    }
 }
 
 /// <summary>One live calendar of a service-wide listing.</summary>

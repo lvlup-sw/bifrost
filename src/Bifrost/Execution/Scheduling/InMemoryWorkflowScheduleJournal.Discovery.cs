@@ -12,9 +12,10 @@ namespace Bifrost.Execution.Scheduling;
 public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleDiscovery, IWorkflowScheduleServiceDiscovery
 {
     /// <inheritdoc />
-    public ValueTask<IReadOnlyList<ScheduleListing>> DiscoverServiceAsync(string service, string? afterTenant, string? afterKey, int limit,
+    public ValueTask<IReadOnlyList<ScheduleListing>> DiscoverServiceAsync(string service, ScheduleListingCursor? after, int limit,
         CancellationToken cancellationToken = default)
     {
+        var (afterTenant, afterKey) = (after?.Tenant, after?.Key);
         ScheduleServiceListing.ValidatePage(service, afterTenant, afterKey, limit);
         cancellationToken.ThrowIfCancellationRequested();
         lock (this.gate)

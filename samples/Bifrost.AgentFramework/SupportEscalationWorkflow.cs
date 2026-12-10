@@ -76,6 +76,7 @@ internal static class SupportEscalationBindings
         {
             InitialReply = outcome.ResponseText,
             SessionJson = outcome.SerializedSessionJson,
+            PendingReview = null,
         };
 
     [Binding("escalation.await-review")]
@@ -96,6 +97,7 @@ internal static class SupportEscalationBindings
         {
             FollowUpReply = outcome.ResponseText,
             SessionJson = outcome.SerializedSessionJson,
+            PendingReview = null,
         };
 }
 

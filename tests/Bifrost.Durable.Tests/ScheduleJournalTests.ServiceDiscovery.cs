@@ -44,23 +44,22 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await journal.RegisterAsync(EveryMinute(now, 1))).IsEqualTo(ScheduleRegistrationOutcome.Registered);
 
         var read = new List<(string Tenant, string Key)>();
-        string? afterTenant = null;
-        string? afterKey = null;
+        ScheduleListingCursor? after = null;
         while (true)
         {
-            var page = await listing.DiscoverServiceAsync(service, afterTenant, afterKey, 2);
+            var page = await listing.DiscoverServiceAsync(service, after, 2);
             read.AddRange(page.Select(entry => (entry.Tenant, entry.Descriptor.Name)));
             if (page.Count < 2)
             {
                 break;
             }
 
-            (afterTenant, afterKey) = (page[^1].Tenant, page[^1].Descriptor.Name);
+            after = ScheduleListingCursor.After(page[^1]);
         }
 
         await Assert.That(read).IsEquivalentTo(
             [("tenant-a", "every"), ("tenant-a", "second"), ("tenant-b", "every"), ("tenant-c", "every")], TUnit.Assertions.Enums.CollectionOrdering.Matching);
-        await Assert.That(async () => await listing.DiscoverServiceAsync(service, "tenant-a", null, 2)).Throws<ArgumentException>();
-        await Assert.That(async () => await listing.DiscoverServiceAsync(service, null, null, 101)).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(async () => await listing.DiscoverServiceAsync(service, new ScheduleListingCursor { Tenant = "tenant-a", Key = null! }, 2)).Throws<ArgumentException>();
+        await Assert.That(async () => await listing.DiscoverServiceAsync(service, null, 101)).Throws<ArgumentOutOfRangeException>();
     }
 }

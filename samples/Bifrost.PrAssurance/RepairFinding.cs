@@ -88,7 +88,7 @@ internal sealed class RepairFinding : Routes.WorkflowDefinition<RepairState>
     internal static RepairState AwaitReview(RepairState state, DispatchReviewRequired review) => state with { PendingReview = review.Code };
 
     [Binding("repair.attach-patch")]
-    internal static RepairState AttachPatch(RepairState state, Patch patch) => state with { Candidate = patch };
+    internal static RepairState AttachPatch(RepairState state, Patch patch) => state with { Candidate = patch, PendingReview = null };
 }
 
 internal sealed record RepairState(

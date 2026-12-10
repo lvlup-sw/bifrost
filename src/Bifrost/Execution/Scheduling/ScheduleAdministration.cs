@@ -58,8 +58,8 @@ public static class WorkflowScheduleInstallation
     /// <remarks>
     /// A higher stored generation comes from a newer release, for example before a rollback. When this graph can deliver
     /// it (same target kind, target key and input contract, and a cadence this host computes), the stored calendar is
-    /// rebound to this graph and keeps its definition, generation and cadence. Otherwise it is left alone and answers
-    /// <see cref="ScheduleRegistrationOutcome.Superseded"/>. Roll-forward rebinds it back, because the generation is the same.
+    /// rebound to this graph and keeps its definition, generation and cadence. Otherwise, or when the stored cadence is below
+    /// this host's minimum interval, it is left alone and answers <see cref="ScheduleRegistrationOutcome.Superseded"/>. Roll-forward rebinds it back, because the generation is the same.
     /// </remarks>
     /// <param name="store">The schedule store.</param>
     /// <param name="installation">The compiled schedules and their target.</param>
@@ -84,8 +84,8 @@ public static class WorkflowScheduleInstallation
             if (stored is not null && storedGeneration > generation && stored.Lifecycle != ScheduleLifecycle.Removed &&
                 CanDeliver(stored.Schedule.Definition, definition))
             {
-                installed.Add(new(definition.Key,
-                    await store.CreateAsync(stored.Schedule with { GraphDigest = installation.GraphDigest }, cancellationToken)));
+                installed.Add(new(definition.Key, await RebindAsync(store, stored.Schedule with { GraphDigest = installation.GraphDigest },
+                    cancellationToken)));
                 continue;
             }
 
@@ -109,6 +109,23 @@ public static class WorkflowScheduleInstallation
         }
 
         return installed;
+    }
+
+    /// <summary>
+    /// Rebinds a higher stored generation to this graph. A stored cadence below this host's minimum interval leaves the
+    /// calendar <see cref="ScheduleRegistrationOutcome.Superseded"/>, so the installation goes on to the next calendar.
+    /// </summary>
+    private static async ValueTask<ScheduleRegistrationOutcome> RebindAsync(
+        IWorkflowScheduleAdministration store, WorkflowSchedule schedule, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await store.CreateAsync(schedule, cancellationToken);
+        }
+        catch (ArgumentOutOfRangeException exception) when (exception.ParamName == "cadence")
+        {
+            return ScheduleRegistrationOutcome.Superseded;
+        }
     }
 
     /// <summary>

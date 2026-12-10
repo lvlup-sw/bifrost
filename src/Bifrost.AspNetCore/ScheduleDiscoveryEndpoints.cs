@@ -149,8 +149,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The configured schedule journal does not provide a service-wide listing.");
         var protector = context.RequestServices.GetRequiredService<IDataProtectionProvider>()
             .CreateProtector("Bifrost.ScheduleDiscovery.v1", "service", actor.ActorId, actor.TenantId, query.Service);
-        string? afterTenant = null;
-        string? afterKey = null;
+        ScheduleListingCursor? after = null;
         try
         {
             if (query.Cursor is not null)
@@ -162,7 +161,7 @@ public static partial class JobHttpEndpoints
                     return;
                 }
 
-                (afterTenant, afterKey) = (split[0], split[1]);
+                after = new() { Tenant = split[0], Key = split[1] };
             }
         }
         catch (CryptographicException)
@@ -180,11 +179,11 @@ public static partial class JobHttpEndpoints
         int scanned = 0;
         while (continuation is null)
         {
-            var rows = await store.DiscoverServiceAsync(query.Service, afterTenant, afterKey, batch, ct);
+            var rows = await store.DiscoverServiceAsync(query.Service, after, batch, ct);
             foreach (var row in rows)
             {
                 scanned++;
-                (afterTenant, afterKey) = (row.Tenant, row.Descriptor.Name);
+                after = ScheduleListingCursor.After(row);
                 var scope = new ScheduleScope(query.Service, row.Tenant, row.Descriptor.Name);
                 if (!await access.AllowsAsync(actor, scope,
                     new ScheduleOperatorRequestV1(1, query.Service, row.Tenant, row.Descriptor.Name, ScheduleOperatorActionV1.State), ct))
@@ -207,7 +206,7 @@ public static partial class JobHttpEndpoints
             if (rows.Count < batch) break;
             if (continuation is null && scanned >= ServiceListingScanLimit)
             {
-                continuation = protector.Protect(afterTenant + "\n" + afterKey);
+                continuation = protector.Protect(after!.Tenant + "\n" + after.Key);
             }
         }
 
