@@ -15,6 +15,19 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.29.0]
+
+This release adds the Bifrost Server v1 handler protocol (`bifrost.handler.v1`, #479) and the `AGWF053` duplicate `stepKey` diagnostic. Every change is additive.
+
+### Added
+
+- `HandlerProtocolSupportWindowV1` stating the `bifrost.handler.v1` (`1.0`) cross-release support window (`N-2` minor release overlap across major boundaries).
+- `StateEnvelopeV1` inline immutable state snapshot (`schemaId`, `schemaVersion`, `digest`, `encoding: "inline"`, `maxInlineBytes` capped at 262,144 bytes, and `payload`).
+- `StepExecuteRequestV1` and the `StepStreamFrameV1` NDJSON response stream union (`StepHeartbeatFrameV1`, `StepMemoFrameV1`, `StepYieldFrameV1`, and `StepCompletedFrameV1` carrying optional `WorkflowInferenceEvidenceV1` and `SpeculativeContinuationV1`), with server cancellation via HTTP/2 stream reset.
+- Unary external-effect journal contracts `EffectAuthorizeRequestV1` / `EffectAuthorizeResponseV1` and `EffectObserveRequestV1` / `EffectObserveResponseV1`.
+- Batched pure binding evaluation contracts `BindingEvaluateBatchRequestV1`, `BindingEvaluateItemV1`, `BindingEvaluateKindV1`, `BindingEvaluateBatchResponseV1`, and `BindingEvaluateResultV1`, plus `HandlerDiscoveryManifestV1`, `HandlerBindingDescriptorV1` (optional RFC 6901 `jsonPointer`), and `HandlerUpcasterDescriptorV1`.
+- `AGWF053` (`DuplicateAttemptStepKey`, severity `error`) for duplicate literal `JobAttemptContext.RunAsync` `stepKey` calls within a handler.
+
 ## [0.28.0]
 
 This release changes the .NET surface of the job client and the remote admission contracts. The JSON wire format and the schemas do not change (#449).

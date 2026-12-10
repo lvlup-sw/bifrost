@@ -1,0 +1,75 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "StepContinuationContextV1.json",
+    "type": "object",
+    "properties": {
+        "workflowName": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Portable workflow name."
+        },
+        "workflowVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Pinned workflow version (`>= 1`)."
+        },
+        "scope": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Logical workflow run scope within `tenant`."
+        },
+        "deploymentId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Pinned immutable deployment identifier."
+        },
+        "graphDigest": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Canonical service-graph digest (`64` lowercase hex characters)."
+        },
+        "currentNode": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Dispatch node key currently executing in the transition table."
+        },
+        "expectedRunRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Cursor revision observed when the step was staged; fences `B1` speculative continuation application."
+        },
+        "currentState": {
+            "$ref": "StateEnvelopeV1.json",
+            "description": "Current immutable `U-7` workflow state snapshot at `expectedRunRevision`."
+        },
+        "loopIterations": {
+            "$ref": "RecordInt32.json",
+            "description": "Active loop iteration counters keyed by loop node identifier."
+        },
+        "activationInputs": {
+            "$ref": "RecordUnknown.json",
+            "description": "Optional activation inputs bound when the run started."
+        }
+    },
+    "required": [
+        "workflowName",
+        "workflowVersion",
+        "scope",
+        "deploymentId",
+        "graphDigest",
+        "currentNode",
+        "expectedRunRevision",
+        "currentState",
+        "loopIterations"
+    ],
+    "description": "Pinned workflow cursor context attached to `StepExecuteRequestV1` so the Handler SDK\ncan pre-evaluate `B1` speculative continuations in-process with zero extra round trips.",
+    "additionalProperties": false
+}

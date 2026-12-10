@@ -1,0 +1,62 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "StagedDispatchIntentV1.json",
+    "type": "object",
+    "properties": {
+        "jobName": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Successor catalog job name."
+        },
+        "jobVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Successor catalog job version (`>= 1`)."
+        },
+        "request": {
+            "description": "Projected job input (`TRequest`)."
+        },
+        "requestSchemaId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Portable schema identifier for `request`."
+        },
+        "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Projected or generated operation key."
+        },
+        "deadlineUtc": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "ISO-8601 UTC deadline for the successor dispatch."
+        },
+        "fairnessKey": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Optional projected fairness key for keyed pool scheduling."
+        },
+        "pool": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Optional target worker pool override."
+        }
+    },
+    "required": [
+        "jobName",
+        "jobVersion",
+        "request",
+        "requestSchemaId",
+        "operationKey",
+        "deadlineUtc"
+    ],
+    "description": "Successor `Dispatch` intent pre-staged inside `SpeculativeContinuationV1` or `BindingEvaluateResultV1`.",
+    "additionalProperties": false
+}

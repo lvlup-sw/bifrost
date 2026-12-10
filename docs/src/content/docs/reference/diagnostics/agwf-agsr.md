@@ -39,6 +39,7 @@ The AGWF (workflow) and AGSR (state reducer) diagnostics are emitted by the Bifr
 | AGWF050 | Error | Concurrent fork paths declare conflicting action frames |
 | AGWF051 | Error | A step instance name or loop name is not a C# identifier |
 | AGWF052 | Error | A step's retry `maxAttempts` exceeds 32 |
+| AGWF053 | Error | A handler invokes `JobAttemptContext.RunAsync` with duplicate literal `stepKey` values |
 | AGSR001 | Error | `[Append]` can only be applied to collection types |
 | AGSR002 | Error | `[Merge]` can only be applied to dictionary types |
 | AGSR003 | Info | Prefer read-only or immutable collection (`IReadOnlyList<T>` / `ImmutableList<T>`) for `[Append]` |
