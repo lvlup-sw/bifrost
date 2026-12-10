@@ -430,7 +430,7 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
 
                 var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 this.waiters.Add((count, ready));
-                return ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                return ready.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
             }
         }
 

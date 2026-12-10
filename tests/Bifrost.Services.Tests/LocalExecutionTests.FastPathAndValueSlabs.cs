@@ -29,7 +29,7 @@ public sealed partial class LocalExecutionTests
         const int perProducer = 512;
         const int totalOps = producers * perProducer;
         const int tenantCount = 8;
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(20)));
         var ct = watchdog.Token;
 
         var serviceBuilder = Service.Create("fast-conservation");
@@ -151,7 +151,7 @@ public sealed partial class LocalExecutionTests
     {
         const int rounds = 12;
         const int perRound = 192;
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(20)));
         var ct = watchdog.Token;
 
         var serviceBuilder = Service.Create("fast-drain-race");
@@ -245,7 +245,7 @@ public sealed partial class LocalExecutionTests
     {
         const int rounds = 8;
         const int totalOps = 512;
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(20)));
         var ct = watchdog.Token;
 
         var serviceBuilder = Service.Create("fast-abort-race");
@@ -376,11 +376,11 @@ public sealed partial class LocalExecutionTests
                 else _ = dispatcher.TryDispatch(job, request);
             }).Throws<InvalidOperationException>();
             clock.ThrowOnRead = false;
-            await Task.Run(() => dispatcher.SetPoolConcurrencyTarget("work", 0)).WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Run(() => dispatcher.SetPoolConcurrencyTarget("work", 0)).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
         }
         finally
         {
-            await Task.Run(async () => await dispatcher.DisposeAsync()).WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Run(async () => await dispatcher.DisposeAsync()).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
         }
     }
 
@@ -396,7 +396,7 @@ public sealed partial class LocalExecutionTests
     [NotInParallel]
     public async Task PooledValueAttemptSlabsAchieveZeroProducerAllocationAndRejectStaleTokenReuseSafely()
     {
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
         var ct = watchdog.Token;
         var clock = new FakeTimeProvider(Start);
 
@@ -524,7 +524,7 @@ public sealed partial class LocalExecutionTests
     [NotInParallel]
     public async Task PooledValueAttemptRejectsPrematurePendingGetResultAndConcurrentDoubleConsumptionWithoutCorruption()
     {
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
         var ct = watchdog.Token;
 
         var serviceBuilder = Service.Create("value-premature-race");
@@ -635,7 +635,7 @@ public sealed partial class LocalExecutionTests
     [Arguments(PoolOrdering.TenantRotationRelaxedPriority)]
     public async Task SingleSlotDirectStartRollbackNeverStrandsConcurrentQueuedTicket(PoolOrdering ordering)
     {
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(20)));
         var ct = watchdog.Token;
 
         var serviceBuilder = Service.Create("direct-rollback-race");
@@ -713,7 +713,7 @@ public sealed partial class LocalExecutionTests
     public async Task UnkeyedFirstInFirstOutPreservesExactAdmissionOrderAcrossSingleAndMultipleTenants(int tenantCount, int perTenantConcurrency)
     {
         const int count = 256;
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
         var ct = watchdog.Token;
 
         var serviceBuilder = Service.Create("fifo-exact-order");
@@ -777,7 +777,7 @@ public sealed partial class LocalExecutionTests
     [NotInParallel]
     public async Task ConcurrentSharedCallerRelayCreationNeverMissesSynchronousCancel()
     {
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
         var ct = watchdog.Token;
 
         var serviceBuilder = Service.Create("relay-publish-race");
@@ -851,7 +851,7 @@ public sealed partial class LocalExecutionTests
     [NotInParallel]
     public async Task NoisyTenantAndBatchWatermarkBurstsNeverCausePhantomPoolFullForIsolatedCallers()
     {
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
         var ct = watchdog.Token;
 
         var serviceBuilder = Service.Create("isolation-guard");
@@ -943,7 +943,7 @@ public sealed partial class LocalExecutionTests
     [Arguments(PoolOrdering.TenantRotationRelaxedPriority)]
     public async Task FastEngineMaintainsExactBlockedTelemetryAndEvictsIdleTenantsUnderHighCardinalityChurn(PoolOrdering ordering)
     {
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(20)));
         var ct = watchdog.Token;
 
         var serviceBuilder = Service.Create("fast-telemetry-evict");
@@ -1045,7 +1045,7 @@ public sealed partial class LocalExecutionTests
     [Arguments(true, true)]
     public async Task WorkerReuseWindowClaimsDoNotCauseFalseFastRejectForPoolFullOrWatermarks(bool multiTenantWindow, bool usePriorityAdmission)
     {
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
         var ct = watchdog.Token;
 
         var serviceBuilder = Service.Create("worker-reuse-fast-reject");
@@ -1158,7 +1158,7 @@ public sealed partial class LocalExecutionTests
     [Arguments(PoolOrdering.TenantRotationRelaxedPriority)]
     public async Task ConcurrentHotTenantPublishAndDrainPreservesExactBlockedGaugeEvictionAndSiblingWakeups(PoolOrdering ordering)
     {
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(25)));
         var ct = watchdog.Token;
 
         var serviceBuilder = Service.Create("hot-tenant-publish-race");
@@ -1311,7 +1311,7 @@ public sealed partial class LocalExecutionTests
     [Arguments(2)]
     public async Task ConcurrentMultiThreadMultiStripeAndDynamicTenantFifoPreservesRealTimeLinearizability(int? perTenantConcurrency)
     {
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(25)));
         var ct = watchdog.Token;
 
         const int totalItems = 2_048;
@@ -1438,7 +1438,7 @@ public sealed partial class LocalExecutionTests
     public async Task ConcurrentQueuedCancellationSettlesEveryTicketBeforeWaitForIdleOrGracefulStopCompletes(
         PoolOrdering ordering, int perTenantConcurrency)
     {
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(25)));
         var ct = watchdog.Token;
         const int rounds = 24;
         const int batchSize = 64;
@@ -1594,7 +1594,7 @@ public sealed partial class LocalExecutionTests
     [NotInParallel]
     public async Task RapidMultiThreadedValueTaskGetResultSlabReuseConservesDependenciesAndNeverCorruptsState()
     {
-        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(25)));
         var ct = watchdog.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 

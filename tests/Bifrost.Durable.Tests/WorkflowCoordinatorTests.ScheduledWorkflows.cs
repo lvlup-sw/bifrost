@@ -23,7 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task WorkflowScheduleStartsOneDurableRunPerOccurrence()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(45)));
         var ct = timeout.Token;
         var service = Service.Create("scheduled-flow-" + Guid.NewGuid().ToString("N"));
         var number = new Schema<int>(Schema);

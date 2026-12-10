@@ -64,7 +64,7 @@ public sealed partial class WorkflowCoordinatorTests
         var committing = client.DecideEffectAsync(tenant, target, command);
         try
         {
-            await gate.GrantRead.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await gate.GrantRead.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
             var locked = await Assert.ThrowsAsync<PostgresException>(() => fixture.ExecuteEffectFixtureSqlAsync(
                 "SELECT decide FROM public.bifrost_fixture_review_grant WHERE work_id=$1 AND case_id=$2 FOR UPDATE NOWAIT",
                 claim.WorkId, effect.Id));

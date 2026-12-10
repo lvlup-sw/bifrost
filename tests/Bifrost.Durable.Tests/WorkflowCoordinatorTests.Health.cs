@@ -23,7 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var scope = notifier.AcquireScope();
         await notifier.WaitForWakeAsync("health", notifier.ReadEpoch("health"), TimeSpan.FromMilliseconds(1));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
         while (!notifier.IsListening)
         {
             await Task.Delay(20, timeout.Token);

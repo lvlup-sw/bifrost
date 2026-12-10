@@ -133,7 +133,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var consumer = await StartEmissionFixtureAsync(schema, consume: true);
         var type = new Envelope(new ProbePatchAuthorized(default, original.Run, 0, "", default, default, "", "", "")).MessageType!;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         while ((long)(await consumer.ExecuteEffectFixtureSqlAsync(
             $"SELECT count(*) FROM {schema}msg.wolverine_incoming_envelopes WHERE status = 'Handled' AND message_type = $1", type))! < expectedDeliveries)
         {

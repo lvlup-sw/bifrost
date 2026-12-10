@@ -257,7 +257,7 @@ public sealed class ScheduleExecutionTests
         await journal.RegisterAsync(new(scope, compiled.Dispatcher.Schedules.Single(), compiled.Digest, now.AddMinutes(-1),
             TimeSpan.Zero, TimeSpan.FromMinutes(1)));
         await host.StartAsync();
-        var delivery = await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var delivery = await completed.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
         await Assert.That(delivery.Input).IsEqualTo("daily");
         await Assert.That(delivery.Operation).IsEqualTo(ScheduleOccurrenceCalculator.OccurrenceId(scope, 1, now));
         await Assert.That(await journal.ClaimAsync(scope.Service, now, TimeSpan.FromSeconds(1))).IsNull();
@@ -310,7 +310,7 @@ public sealed class ScheduleExecutionTests
         await host.StartAsync();
         try
         {
-            await Assert.That(await completed.Task.WaitAsync(TimeSpan.FromSeconds(5))).IsEqualTo(id);
+            await Assert.That(await completed.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)))).IsEqualTo(id);
             var receipt = (await operations.ReadOccurrenceAsync(scope, id))!;
             await Assert.That(receipt.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
             await Assert.That(receipt.WorkId).IsNotNull();
@@ -327,7 +327,7 @@ public sealed class ScheduleExecutionTests
             await Assert.That(filler.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
             var second = await operations.TriggerAsync(scope, new(1, resumed.State!.Revision), "while-full", now);
             var health = host.Services.GetRequiredService<LocalScheduleHealth>();
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var limit = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
             while (health.Read().RecentOffers < 2)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(10), limit.Token);
@@ -379,7 +379,7 @@ public sealed class ScheduleExecutionTests
         var clock = new FakeTimeProvider(now);
         using var log = new LocalScheduleEventLog(4);
         var journal = new InMemoryWorkflowScheduleJournal(new(), null, clock, log);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
         var ct = timeout.Token;
         var foreign = spec.Scope with { Tenant = "foreign" };
         await using var reader = log.Observe(spec.Scope, cancellationToken: ct).GetAsyncEnumerator();
@@ -425,7 +425,7 @@ public sealed class ScheduleExecutionTests
         var spec = Spec(now, CadenceDefinition.Every(TimeSpan.FromSeconds(1)));
         using var log = new LocalScheduleEventLog(4);
         var journal = new InMemoryWorkflowScheduleJournal(new(), null, new FakeTimeProvider(now), log);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
         var ct = timeout.Token;
         await journal.RegisterAsync(spec, ct);
         var cursor = log.Read(spec.Scope).Through;

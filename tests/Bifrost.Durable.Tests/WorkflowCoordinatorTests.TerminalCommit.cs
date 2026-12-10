@@ -32,7 +32,7 @@ public sealed partial class WorkflowCoordinatorTests
         var catalog = services.GetRequiredService<WorkflowActivationCatalog>();
 
         var database = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(25)));
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var cut = new DropCommitReply(cursor);

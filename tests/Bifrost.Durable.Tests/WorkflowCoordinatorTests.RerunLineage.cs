@@ -25,7 +25,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task RerunLineageRequiresCurrentVisibilityOfTheChildParentAndRoot()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(55)));
         var ct = timeout.Token;
         var rights = new FixtureLineageAccess();
         var auditRights = new FixtureAuditAccess();

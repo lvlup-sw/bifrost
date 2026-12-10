@@ -23,7 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task WorkerLaunchHistoryReadsCommittedSupervisorRetriesThroughAuthorizedHttp()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ct = timeout.Token;
         var compiled = Compile(supervisedRetry: true);
         var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };

@@ -71,7 +71,7 @@ public sealed partial class PostgresAllocatorTests
         await using (var held = await blocker.BeginTransactionAsync())
         {
             await PostgresAllocator.LockGenerationAsync(held, first.Tenant, first.Scope, default);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(3)));
             var busy = await InTransactionAsync(connection, tx => this.allocator.GrantNextWorkflowAsync(tx, pool, limits,
                 (_, _) => throw new InvalidOperationException("A busy winning fence must defer the whole turn."), timeout.Token));
             await Assert.That(busy.Result.Status).IsEqualTo(AdmissionStatus.Full);
@@ -102,13 +102,14 @@ public sealed partial class PostgresAllocatorTests
         AllocationRequest Granted(AdmissionResult result) => requests.Single(r => r.InvocationId == result.Receipt!.InvocationId);
     }
 
+    // The setup connection stays open while eight attempts hold one connection each, so the pool needs nine.
     [Test]
     [Arguments(2, 8, 8, 2)]
     [Arguments(8, 2, 8, 2)]
     [Arguments(8, 8, 1, 1)]
     public async Task ConcurrentNextGrantsRespectEachActiveCap(int poolCap, int tenantCap, int keyCap, int expected)
     {
-        await using var database = await this.StartAsync();
+        await using var database = await this.StartAsync(minimumPoolSize: 9);
         await using var setup = await database.OpenConnectionAsync();
         var template = NewRequest() with { FairnessKey = "hot" };
         var limits = new AllocationLimits { Pool = poolCap, PerTenant = tenantCap, FairnessKey = new() { Pending = 8, Concurrency = keyCap }, RelaxedPriority = new(2, 2) };
@@ -125,7 +126,7 @@ public sealed partial class PostgresAllocatorTests
             return true;
         });
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
         int connected = 0;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var attempts = Enumerable.Range(0, 8).Select(_ => Attempt()).ToArray();

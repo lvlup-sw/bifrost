@@ -217,7 +217,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task ApprovalCommitsOneEligibleDecisionAndUsesTheOriginalTimeout()
     {
-        await using var fixture = await Fixture.StartAsync(approvalTimeout: TimeSpan.FromMilliseconds(900));
+        await using var fixture = await Fixture.StartAsync(approvalTimeout: TestTiming.Deadline(TimeSpan.FromMilliseconds(900)));
         var timely = fixture.NewRun();
         await fixture.Coordinator.StartAsync(timely, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
         var first = (await fixture.ReadRunAsync(timely))!;
@@ -661,7 +661,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<Guid> WaitForAsync(string hop, Func<Task<Guid?>> load)
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var limit = TestTiming.Deadline(TimeSpan.FromSeconds(15));
+            using var timeout = new CancellationTokenSource(limit);
             try
             {
                 while (true)
@@ -676,7 +677,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
             catch (OperationCanceledException exception) when (timeout.IsCancellationRequested)
             {
-                throw new TimeoutException($"The durable fixture did not observe {hop} within 15 seconds.", exception);
+                throw new TimeoutException($"The durable fixture did not observe {hop} within {limit.TotalSeconds:N0} seconds.", exception);
             }
         }
 
