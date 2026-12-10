@@ -46,6 +46,12 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - **Schema: allocator migration 29.** It changes the batch grant functions and the relaxed-priority key counters, and recounts those counters. Stop the hosts that write to the allocator, apply the migration, then start the updated hosts.
 - `NonRetryableJobException` (`Bifrost.Execution`) ends a supervised step Failed at once, with its message as the reason (at most 256 characters). `IsolatedWorkerObservation.FinalFailure(reason)` reports the same result from a routed launcher. The effect reconciler still decides first. Spans of the in-process step carry `bifrost.failure.final`.
 
+### rc.7 consumer gaps: deferral after a start (L5, L10, L11)
+
+- A launcher that starts its provider work in the background can report a refusal from `LookupAsync` as `IsolatedWorkerObservation.Deferred(retryAt, reason)`. The supervisor accepts it while the launch has no provider identity and is not in an external wait, with the same refunds as a deferred start, and spends no attempt. Before, a lookup deferral always read as `Unknown`.
+- `IIsolatedWorkerLauncher.CallTimeout` (default null) lets a launcher set its own call bound instead of `SupervisorLimits.LauncherCallTimeout`. It must be below half the heartbeat lease; the supervisor refuses a larger value at construction.
+- A job handler can defer its attempt with `throw new JobDeferredException(retryAt, reason)`. The in-process worker closes the launch with nothing held and no attempt spent, and the local workflow runner frees the pool place and runs the step again at `retryAt`. A retry at or past the step deadline fails the step with `DeferredPastDeadline`. An out-of-process worker's `IWorkerIsolationBackend` reports it as `Deferred(retryAt, reason)`; `TrustedWorkerRunner` and its HTTP contract carry it unchanged, including a timed start deferral that the backend returns before acceptance.
+
 ### Durable runtime
 
 Managed PostgreSQL recovery (#503):
