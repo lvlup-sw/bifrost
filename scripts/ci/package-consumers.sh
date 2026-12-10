@@ -5,7 +5,8 @@ source "$(dirname "$0")/lib.sh"
 full_history
 if (( $# == 0 )); then
   packages=$(mktemp -d)
-  dotnet pack bifrost.slnx -c Release -o "$packages"
+  # One shared version: the template package does not inherit MinVer, and its check needs the product version.
+  dotnet pack bifrost.slnx -c Release -p:MinVerVersionOverride="3.0.0-r3.g$(git rev-parse --short=12 HEAD)" -o "$packages"
 else
   packages=$1
 fi

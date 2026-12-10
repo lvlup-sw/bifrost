@@ -10,9 +10,10 @@ namespace Bifrost.Durable.Workflow.Scheduling;
 public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleDiscovery, IWorkflowScheduleServiceDiscovery
 {
     /// <inheritdoc />
-    public async ValueTask<IReadOnlyList<ScheduleListing>> DiscoverServiceAsync(string service, string? afterTenant, string? afterKey,
+    public async ValueTask<IReadOnlyList<ScheduleListing>> DiscoverServiceAsync(string service, ScheduleListingCursor? after,
         int limit, CancellationToken cancellationToken = default)
     {
+        var (afterTenant, afterKey) = (after?.Tenant, after?.Key);
         ScheduleServiceListing.ValidatePage(service, afterTenant, afterKey, limit);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var query = new NpgsqlCommand(DiscoveryQuery("""

@@ -645,7 +645,7 @@ public sealed class UnifiedFlowParityTests
             new RoleOptions(role));
         var result = driver.RunGeneratorsAndUpdateCompilation(compilation, out output, out var diagnostics)
             .GetRunResult();
-        if (diagnostics.IsEmpty)
+        if (!diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))
         {
             var errors = output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
             if (errors.Length > 0)

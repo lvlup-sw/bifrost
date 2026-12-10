@@ -59,8 +59,7 @@ public sealed class LocalGitPullRequestHost : IPullRequestHost
             return PublishOutcome.NoChange;
         }
 
-        var current = await git.RunAsync(["rev-parse", "--verify", "--quiet", branch], check: false, cancellationToken: cancellationToken);
-        if (current.ExitCode != 0 || current.Output.Trim() != revision.Head)
+        if (await HeadAsync(git, branch, cancellationToken) != revision.Head)
         {
             return PublishOutcome.Stale;
         }
@@ -98,14 +97,34 @@ public sealed class LocalGitPullRequestHost : IPullRequestHost
                 return PublishOutcome.Applied;
             }
 
-            return await this.AppliedAsync(git, branch, revision.Head, trailer, cancellationToken)
-                ? PublishOutcome.AlreadyApplied
-                : PublishOutcome.Stale;
+            if (await this.AppliedAsync(git, branch, revision.Head, trailer, cancellationToken))
+            {
+                return PublishOutcome.AlreadyApplied;
+            }
+
+            return await HeadAsync(git, branch, cancellationToken) != revision.Head
+                ? PublishOutcome.Stale
+                : throw new InvalidOperationException($"git update-ref {branch} failed while the branch was still at its head; retry the publish.");
         }
         finally
         {
             File.Delete(index);
         }
+    }
+
+    /// <summary>
+    /// Returns the commit the branch names, or <see langword="null"/> when the branch does not exist. Any other git failure, for
+    /// example a held ref lock or a missing repository, throws, so the durable queue retries the publish.
+    /// </summary>
+    private static async Task<string?> HeadAsync(Git git, string branch, CancellationToken cancellationToken)
+    {
+        var current = await git.RunAsync(["rev-parse", "--verify", "--quiet", branch], check: false, cancellationToken: cancellationToken);
+        return current.ExitCode switch
+        {
+            0 => current.Output.Trim(),
+            1 => null,
+            _ => throw new InvalidOperationException($"git rev-parse {branch} failed with exit code {current.ExitCode}."),
+        };
     }
 
     private async Task<bool> AppliedAsync(Git git, string branch, string head, string trailer, CancellationToken cancellationToken)
