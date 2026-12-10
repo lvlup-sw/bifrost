@@ -24,8 +24,8 @@ public sealed class DurableP22Tests
     }
 
     /// <summary>
-    /// Starts a missing binary, a short child and a child whose attach hook fails. The failing child sleeps longer than every
-    /// scaled exit wait, so only the launcher's cleanup can end it in time.
+    /// Starts a missing binary, a short child and a child whose attach hook fails. The failing child sleeps 1200 seconds, longer than every
+    /// scaled exit wait (at most 1000 seconds), so only the launcher's cleanup can end it in time.
     /// </summary>
     /// <returns>A task that completes after the checks.</returns>
     [Test]
@@ -73,7 +73,7 @@ public sealed class DurableP22Tests
             await Assert.That(output).IsEqualTo("ok-p22");
         }
 
-        var failingStart = new ProcessStartInfo("/bin/sh", ["-c", "sleep 600"])
+        var failingStart = new ProcessStartInfo("/bin/sh", ["-c", "sleep 1200"])
         {
             UseShellExecute = false,
         };
