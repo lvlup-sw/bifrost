@@ -76,6 +76,10 @@ Host configuration from the rc.7 consumer report (see the [design](docs/designs/
 - Contracts 0.25.0: `PoolTenantCountsV1`, `WorkflowActivationStandingV1`, `WorkflowRunCensusEntryV1`, `WorkflowRunCensusV1`, and the optional `allVersions` on `JobScopeSearchV1` and `JobPoolSearchV1`.
 - New guide: [Change a deployed workflow](docs/src/content/docs/guide/change-a-workflow.md).
 
+### Tests
+
+- Whole-suite `dotnet test` runs scale hang-guard deadlines to the host and carry their CI parallel limits, so they pass on 4-core and shared machines.
+
 ## [4.1.0-rc.7] - 2026-12-09
 
 PRs #451 and #491. Read the upgrade notices for the [rc.5 consumer gaps](docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md), the [schedules that start workflows](docs/handoffs/2026-12-09-schedule-workflow-targets-consumer-upgrade.md) and the [getting-started API audit](docs/handoffs/2026-12-09-api-audit-consumer-upgrade.md).
