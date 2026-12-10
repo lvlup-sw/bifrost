@@ -56,7 +56,7 @@ public sealed class PrDeliveryHostTests
     {
         var program = await File.ReadAllTextAsync(TemplatePaths.Content("PrDelivery.AppHost/Program.cs"));
 
-        await Assert.That(program).Contains("AddBifrostInstallation(\"delivery\", new BifrostInstallationProjects(");
+        await Assert.That(program).Contains("AddBifrostInstallation(\"delivery\", new BifrostInstallationProjects");
         await Assert.That(program).Contains("../PrDelivery.Coordinator/PrDelivery.Coordinator.csproj");
         await Assert.That(program).Contains("../PrDelivery.Runner/PrDelivery.Runner.csproj");
         await Assert.That(program).DoesNotContain("AddPostgres");

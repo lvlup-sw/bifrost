@@ -8,9 +8,11 @@ var deployments = Path.Combine(data, "deployments.json");
 var runnerToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
 var intakeToken = builder.AddParameter("intake-token", secret: true);
 
-var delivery = builder.AddBifrostInstallation("delivery", new BifrostInstallationProjects(
-    "../PrDelivery.Coordinator/PrDelivery.Coordinator.csproj",
-    "../PrDelivery.Runner/PrDelivery.Runner.csproj"));
+var delivery = builder.AddBifrostInstallation("delivery", new BifrostInstallationProjects
+{
+    CoordinatorProjectPath = "../PrDelivery.Coordinator/PrDelivery.Coordinator.csproj",
+    RunnerProjectPath = "../PrDelivery.Runner/PrDelivery.Runner.csproj",
+});
 
 delivery.Runner
     .WithEnvironment("DELIVERY_RUNNER_TOKEN", runnerToken)
