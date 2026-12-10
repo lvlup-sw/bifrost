@@ -1,0 +1,26 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "BindingEvaluateBatchResponseV1.json",
+    "type": "object",
+    "properties": {
+        "protocolVersion": {
+            "type": "string",
+            "const": "1.0",
+            "description": "Handler protocol revision (`1.0`)."
+        },
+        "results": {
+            "type": "array",
+            "items": {
+                "$ref": "BindingEvaluateResultV1.json"
+            },
+            "minItems": 1,
+            "description": "Per-item evaluation results ordered to match `items`."
+        }
+    },
+    "required": [
+        "protocolVersion",
+        "results"
+    ],
+    "description": "Batched unary response body from `POST /bifrost/v1/bindings:evaluate` (`B2`).",
+    "additionalProperties": false
+}

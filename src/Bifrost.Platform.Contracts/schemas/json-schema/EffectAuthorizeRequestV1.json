@@ -1,0 +1,74 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "EffectAuthorizeRequestV1.json",
+    "type": "object",
+    "properties": {
+        "protocolVersion": {
+            "type": "string",
+            "const": "1.0",
+            "description": "Handler protocol revision (`1.0`)."
+        },
+        "tenant": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Tenant partition owning the visit."
+        },
+        "invocationId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Active invocation identifier."
+        },
+        "workId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Active allocator work identifier."
+        },
+        "effectScope": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Invariant visit effect scope."
+        },
+        "leaseToken": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Signed scoped lease token proving live ownership of the attempt."
+        },
+        "effectKey": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Stable idempotency effect key within `(tenant, effectScope)`."
+        },
+        "resource": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "External target resource identifier (for example, `\"stripe:charges\"`)."
+        },
+        "payloadDigest": {
+            "type": "string",
+            "minLength": 71,
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "Canonical SHA-256 digest of the intended external request (`sha256:<64 lowercase hex>`)."
+        }
+    },
+    "required": [
+        "protocolVersion",
+        "tenant",
+        "invocationId",
+        "workId",
+        "effectScope",
+        "leaseToken",
+        "effectKey",
+        "resource",
+        "payloadDigest"
+    ],
+    "description": "Unary request body for `POST /bifrost/v1/effects:authorize`, acquiring a durable\n`WorkflowEffectJournal` permit before executing a non-idempotent external mutation (`R5`).",
+    "additionalProperties": false
+}

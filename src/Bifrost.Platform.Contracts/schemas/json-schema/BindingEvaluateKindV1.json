@@ -1,0 +1,21 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "BindingEvaluateKindV1.json",
+    "type": "string",
+    "enum": [
+        "workflow_start",
+        "step_continuation",
+        "signal_delivered",
+        "signal_timed_out",
+        "approval_decided",
+        "sleep_wake",
+        "child_completed",
+        "fork_join_merge",
+        "failure_or_compensation",
+        "prepare_compensation",
+        "upcast_and_prepare",
+        "standalone_submission",
+        "schedule_occurrence"
+    ],
+    "description": "Closed transition taxonomy handled by `POST /bifrost/v1/bindings:evaluate` (`B2`),\ncovering all eight non-step workflow transition classes, `B1` revision misses,\nand deployment state upcasting (#478)."
+}

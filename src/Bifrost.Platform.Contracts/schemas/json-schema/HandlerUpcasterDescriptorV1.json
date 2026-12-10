@@ -1,0 +1,32 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "HandlerUpcasterDescriptorV1.json",
+    "type": "object",
+    "properties": {
+        "schemaId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Portable state schema identifier (`StateEnvelopeV1.schemaId`)."
+        },
+        "fromVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Source schema version (`>= 1`)."
+        },
+        "toVersion": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 2147483647,
+            "description": "Target schema version (`> fromVersion`)."
+        }
+    },
+    "required": [
+        "schemaId",
+        "fromVersion",
+        "toVersion"
+    ],
+    "description": "Declared `IWorkflowStateUpcaster` step advertised during deployment discovery (`B3`, `B4`).",
+    "additionalProperties": false
+}

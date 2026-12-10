@@ -1,6 +1,6 @@
 {
   "name": "bifrost-platform-contract-codegen",
-  "version": "0.19.1",
+  "version": "0.20.0",
   "description": "Zod schemas and TypeScript types for the Bifrost workflow/ontology wire contract. Emitted from the TypeSpec sources that also produce the JSON Schema and the LevelUp.Bifrost.Contracts C# records, so all three arms agree by construction.",
   "type": "module",
   "license": "Apache-2.0",

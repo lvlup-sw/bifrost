@@ -1,0 +1,44 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "HandlerProtocolSupportWindowV1.json",
+    "type": "object",
+    "properties": {
+        "protocolId": {
+            "type": "string",
+            "const": "bifrost.handler.v1",
+            "description": "Wire protocol identifier (`bifrost.handler.v1`)."
+        },
+        "protocolVersion": {
+            "type": "string",
+            "const": "1.0",
+            "description": "Active protocol revision (`1.0`)."
+        },
+        "minimumSupportedVersion": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Minimum supported handler protocol version accepted by the server."
+        },
+        "maximumSupportedVersion": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Maximum supported handler protocol version accepted by the server."
+        },
+        "guaranteedMinorReleaseOverlap": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 2147483647,
+            "description": "Minimum number of server minor releases a protocol major stays supported after a successor ships."
+        }
+    },
+    "required": [
+        "protocolId",
+        "protocolVersion",
+        "minimumSupportedVersion",
+        "maximumSupportedVersion",
+        "guaranteedMinorReleaseOverlap"
+    ],
+    "description": "Bifrost Server v1 Handler Protocol (`bifrost.handler.v1`, #479 / S3).\n\nTransport and lifecycle contract:\n- Step execution uses `POST /bifrost/v1/steps:execute` over HTTP/2 with request\nbody `StepExecuteRequestV1` (`application/json`) and response body streamed as\nnewline-delimited JSON (`application/x-ndjson`), where each line validates\nagainst `StepStreamFrameV1` (`heartbeat`, `memo`, `yield`, `completed`).\n- Server-initiated cancellation resets the HTTP/2 stream (`RST_STREAM` with error\ncode `CANCEL`), tripping request cancellation in the handler immediately.\n- Pre-authorized non-idempotent external effects use unary HTTP/2 JSON endpoints\n`POST /bifrost/v1/effects:authorize` and `POST /bifrost/v1/effects:observe` so\neffect permits never deadlock behind request-buffering proxies or serverless\nresponse-streaming gateways.\n- Pure coordinator, dispatcher, schedule, and state-upcast projections use unary\n`POST /bifrost/v1/bindings:evaluate` (`BindingEvaluateBatchRequestV1`).\n\nSupport window across releases:\n- `Bifrost.Server` 4.x supports Handler SDK deployments speaking protocol `1.0`\nacross the entire `4.x` release line and at least two minor releases (`N-2`)\nand twelve months after any `2.0` handler protocol is introduced.\n- Within protocol `1.0`, new optional fields are additive; closed frame and\noutcome discriminators fail closed on unknown values.",
+    "additionalProperties": false
+}

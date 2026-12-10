@@ -1,0 +1,10 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "StepAttemptOutcomeKindV1.json",
+    "type": "string",
+    "enum": [
+        "succeeded",
+        "failed"
+    ],
+    "description": "Closed outcome disposition for a `completed` NDJSON stream frame."
+}
