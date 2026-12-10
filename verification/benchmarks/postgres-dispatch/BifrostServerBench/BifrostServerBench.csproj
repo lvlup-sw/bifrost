@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
+    <Compile Include="../Shared/BenchLatency.cs" Link="Shared/BenchLatency.cs" />
+    <ProjectReference Include="../../../../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Server/Bifrost.Server.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj" />
+  </ItemGroup>
+</Project>

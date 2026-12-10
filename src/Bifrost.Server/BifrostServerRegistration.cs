@@ -131,8 +131,11 @@ public static class BifrostServerRegistration
 
             try
             {
-                var receipt = await runtime.StartJobAsync(tenant, request, cancellationToken);
-                return Results.Json(receipt, WireOptions, statusCode: StatusCodes.Status202Accepted);
+                var (receipt, postDispatch) = await runtime.StartJobDeferredDispatchAsync(tenant, request, cancellationToken);
+                IResult jsonResult = Results.Json(receipt, WireOptions, statusCode: StatusCodes.Status202Accepted);
+                return postDispatch is not null
+                    ? new PostExecuteResult(jsonResult, postDispatch)
+                    : jsonResult;
             }
             catch (DeploymentConflictException conflict)
             {
@@ -825,9 +828,17 @@ public static class BifrostServerRegistration
 
         services.TryAddSingleton(_ => new BifrostServerSharedDatabaseAdmission(options.DefaultPool));
 
-        services.TryAddSingleton<IPoolWakeNotifier>(provider => new PostgresWakeNotifier(dataSourceResolver(provider)));
+        services.TryAddSingleton<IPoolWakeNotifier>(provider => PostgresWakeNotifier.SharedFor(dataSourceResolver(provider)));
 
         int cap = Math.Max(16, options.DefaultPoolCapacity);
+        ThreadPool.GetMinThreads(out int minWorkers, out int minIo);
+        int targetMinThreads = Math.Max(32, Math.Min(cap, 64));
+        if (minWorkers < targetMinThreads || minIo < targetMinThreads)
+        {
+            ThreadPool.SetMinThreads(Math.Max(minWorkers, targetMinThreads), Math.Max(minIo, targetMinThreads));
+        }
+
+        int workerCount = Math.Clamp(cap, 4, 64);
         services.AddBifrostPostgresWorkDispatcher(
             options.DefaultPool,
             new AllocationLimits { Pool = cap, PerTenant = cap, FirstInFirstOut = true },
@@ -835,11 +846,12 @@ public static class BifrostServerRegistration
                 provider.GetRequiredService<ServerWorkflowRuntime>().ExecuteDispatchedGrantAsync(grant, ct),
             dispatcherOptions =>
             {
-                dispatcherOptions.WorkerCount = Math.Clamp(cap, 4, 64);
-                dispatcherOptions.PrefetchPerWorker = Math.Max(1, cap / Math.Clamp(cap, 4, 64));
+                dispatcherOptions.WorkerCount = workerCount;
+                dispatcherOptions.PrefetchPerWorker = Math.Max(1, (cap / workerCount) - 1);
                 dispatcherOptions.LeaseDuration = options.StepLeaseDuration;
-                dispatcherOptions.PollDelay = TimeSpan.FromMilliseconds(25);
             });
+
+        services.AddSingleton(provider => new ServerDirectClaimSession(dataSourceResolver(provider)));
 
         services.AddSingleton(provider => new ServerWorkflowRuntime(
             dataSourceResolver(provider),
@@ -847,7 +859,8 @@ public static class BifrostServerRegistration
             provider.GetRequiredService<HttpStepExecutor>(),
             provider.GetRequiredService<HttpRemoteContinuationBindings>(),
             provider.GetRequiredKeyedService<PostgresWorkDispatcher>(options.DefaultPool),
-            provider.GetRequiredService<ServerDeploymentRegistry>()));
+            provider.GetRequiredService<ServerDeploymentRegistry>(),
+            provider.GetRequiredService<ServerDirectClaimSession>()));
 
         var existingInspection = services.FirstOrDefault(d => d.ServiceType == typeof(IWorkflowInspectionSource));
         if (existingInspection is not null)
@@ -990,6 +1003,7 @@ public static class BifrostServerRegistration
             var sockets = new SocketsHttpHandler
             {
                 EnableMultipleHttp2Connections = true,
+                MaxConnectionsPerServer = 256,
                 PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
                 KeepAlivePingDelay = TimeSpan.FromSeconds(30),
                 KeepAlivePingTimeout = TimeSpan.FromSeconds(15),
@@ -1041,6 +1055,21 @@ public static class BifrostServerRegistration
 
     private sealed record InnerInspectionHolder(IWorkflowInspectionSource Inner);
 
+    private sealed class PostExecuteResult(IResult inner, Action onExecuted) : IResult
+    {
+        public async Task ExecuteAsync(HttpContext httpContext)
+        {
+            try
+            {
+                await inner.ExecuteAsync(httpContext);
+            }
+            finally
+            {
+                onExecuted();
+            }
+        }
+    }
+
     private sealed class ServerSchemaInitializerHostedService(
         NpgsqlDataSource dataSource,
         BifrostServerOptions options,
@@ -1049,7 +1078,7 @@ public static class BifrostServerRegistration
         public async Task StartingAsync(CancellationToken cancellationToken)
         {
             int cap = Math.Max(16, options.DefaultPoolCapacity);
-            int pendingCap = Math.Max(65_536, cap * 64);
+            int pendingCap = Math.Max(131_072, cap * 1024);
             await ServerWorkflowRuntime.InitializeStorageAsync(
                 dataSource,
                 cancellationToken,

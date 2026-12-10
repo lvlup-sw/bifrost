@@ -11,6 +11,7 @@
     <ProjectReference Include="../../src/Bifrost/Bifrost.csproj" />
     <ProjectReference Include="../../src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj" />
     <ProjectReference Include="../../src/Bifrost.Client/Bifrost.Client.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
     <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
     <ProjectReference Include="../../src/Bifrost.Durable.Redis/Bifrost.Durable.Redis.csproj" />
     <ProjectReference Include="../../src/Bifrost.Quartz/Bifrost.Quartz.csproj" />

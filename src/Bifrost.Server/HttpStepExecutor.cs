@@ -151,11 +151,31 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// <param name="cancellationToken">Lease-bounded cancellation token; cancellation aborts the HTTP/2 stream.</param>
     /// <param name="hydratePriorMemos">When <see langword="true"/>, loads committed sub-step memos even on the first attempt of a resumed or restarted generation.</param>
     /// <returns>The terminal, yielded, or quarantined step execution outcome.</returns>
-    public async ValueTask<StepExecutionOutcome> ExecuteCoreAsync(
+    public ValueTask<StepExecutionOutcome> ExecuteCoreAsync(
         StepExecutionRequest request,
         int attemptNumber,
         string? deploymentId,
         StepContinuationContextV1? continuationContext,
+        CancellationToken cancellationToken = default,
+        bool hydratePriorMemos = false)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return this.ExecuteCoreInternalAsync(
+            request,
+            attemptNumber,
+            deploymentId,
+            continuationContext,
+            preParsedInput: null,
+            cancellationToken,
+            hydratePriorMemos);
+    }
+
+    internal async ValueTask<StepExecutionOutcome> ExecuteCoreInternalAsync(
+        StepExecutionRequest request,
+        int attemptNumber,
+        string? deploymentId,
+        StepContinuationContextV1? continuationContext,
+        JsonElement? preParsedInput,
         CancellationToken cancellationToken = default,
         bool hydratePriorMemos = false)
     {
@@ -189,8 +209,13 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         });
 
         JsonElement inputJson;
-        using (var doc = JsonDocument.Parse(request.InputUtf8))
+        if (preParsedInput is { } existingInput)
         {
+            inputJson = existingInput;
+        }
+        else
+        {
+            using var doc = JsonDocument.Parse(request.InputUtf8);
             inputJson = doc.RootElement.Clone();
         }
 
@@ -315,11 +340,13 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                         };
 
                     case StepCompletedFrameV1 completed:
-                        if (await this.stepStore.HasUnconfirmedExternalEffectsAsync(
-                            request.Address.Tenant,
-                            request.Address.InvocationId,
-                            request.WorkId,
-                            cancellationToken))
+                        if ((completed.Outcome != StepAttemptOutcomeKindV1.Succeeded ||
+                             this.stepStore.MayHaveUnconfirmedEffects(request.WorkId)) &&
+                            await this.stepStore.HasUnconfirmedExternalEffectsAsync(
+                                request.Address.Tenant,
+                                request.Address.InvocationId,
+                                request.WorkId,
+                                cancellationToken))
                         {
                             return new StepExecutionOutcome
                             {
@@ -339,7 +366,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
                         if (completed.Outcome == StepAttemptOutcomeKindV1.Succeeded)
                         {
-                            JsonElement resultJson = ToJsonElement(completed.Result);
+                            JsonElement resultJson = completed.Result is JsonElement existingResult
+                                ? existingResult
+                                : ToJsonElement(completed.Result);
                             return new StepExecutionOutcome
                             {
                                 Outcome = new AllocationOutcome(AllocationOutcomeKind.Succeeded),
