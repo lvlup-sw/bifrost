@@ -83,10 +83,74 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
         await Assert.That(new JobDeferredException(at, "r").Reason).IsEqualTo("r");
     }
 
+    [Test]
+    public async Task DeferralOfALongestOperationKeyDerivesAKeyWithinTheIdentifierLimit()
+    {
+        var keys = new ConcurrentQueue<string>();
+        var result = await RunDeferringAsync((attempt, input) =>
+        {
+            keys.Enqueue(attempt.Operation.Value);
+            return keys.Count == 1
+                ? throw new JobDeferredException(DateTimeOffset.UtcNow, "provider throttled")
+                : ValueTask.FromResult(input);
+        }, longOperation: true);
+
+        await Assert.That(result.Outcome).IsEqualTo(EdgeKind.Success);
+        var seen = keys.ToArray();
+        await Assert.That(seen.Length).IsEqualTo(2);
+        await Assert.That(seen[0].Length).IsEqualTo(128);
+        await Assert.That(seen[1].Length).IsLessThanOrEqualTo(128);
+        await Assert.That(seen[1]).EndsWith(":attempt-1:deferred-1");
+        await Assert.That(seen[1]).IsNotEqualTo(seen[0]);
+    }
+
+    [Test]
+    public async Task DeferralBeyondOneTimerIntervalWaitsInPartsAndRunsAgain()
+    {
+        var clock = new JumpingClock();
+        int runs = 0;
+        var result = await RunDeferringAsync((_, input) =>
+        {
+            return Interlocked.Increment(ref runs) == 1
+                ? throw new JobDeferredException(clock.GetUtcNow().AddDays(60), "provider throttled")
+                : ValueTask.FromResult(input);
+        }, farDeadline: true, clock: clock);
+
+        await Assert.That(result.Outcome).IsEqualTo(EdgeKind.Success);
+        await Assert.That(runs).IsEqualTo(2);
+        await Assert.That(clock.Timers).IsGreaterThanOrEqualTo(2);
+    }
+
+    private static DateTimeOffset FarDeadline(SagaState _) => DateTimeOffset.UtcNow.AddDays(90);
+
+    private static OperationKey LongOperation(SagaState _) => new(new string('k', 128));
+
+    // A clock whose timers fire at once and move the clock forward by their due time, so a wait of weeks takes no real time.
+    private sealed class JumpingClock : TimeProvider
+    {
+        private long ticks = DateTimeOffset.UtcNow.UtcTicks;
+        private int timers;
+
+        public int Timers => Volatile.Read(ref this.timers);
+
+        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref this.ticks), TimeSpan.Zero);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Interlocked.Increment(ref this.timers);
+            Interlocked.Add(ref this.ticks, dueTime.Ticks);
+            return System.CreateTimer(callback, state, TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+        }
+    }
+
     // One dispatch step whose deadline is ten minutes out and whose retry policy allows a single attempt, so any rerun after a
     // deferral is proof that the deferral did not count.
     private static async Task<LocalWorkflowRunResult<SagaState>> RunDeferringAsync(
-        Func<JobAttemptContext, int, ValueTask<int>> handler, LocalHandlerRetry? handlerRetry = null)
+        Func<JobAttemptContext, int, ValueTask<int>> handler,
+        LocalHandlerRetry? handlerRetry = null,
+        bool longOperation = false,
+        bool farDeadline = false,
+        TimeProvider? clock = null)
     {
         var svc = Service.Create("local-defer-svc");
         var pool = svc.Pool("main");
@@ -97,10 +161,23 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
             .Dispatch(
                 "reserve",
                 applyJob,
-                static d => d
-                    .Request("coord.req10", RequestTen)
-                    .Deadline("coord.dl", FutureDeadline)
-                    .OnSuccess("coord.add.reserve", ApplyReserve),
+                d =>
+                {
+                    d.Request("coord.req10", RequestTen).OnSuccess("coord.add.reserve", ApplyReserve);
+                    if (farDeadline)
+                    {
+                        d.Deadline("coord.dl.far", FarDeadline);
+                    }
+                    else
+                    {
+                        d.Deadline("coord.dl", FutureDeadline);
+                    }
+
+                    if (longOperation)
+                    {
+                        d.Operation("coord.op.long", LongOperation);
+                    }
+                },
                 static policy => policy.Retry(1, TimeSpan.Zero));
 
         var compiled = ServiceCompiler.Compile(svc.Build()).Service!;
@@ -118,7 +195,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
             });
         var jobs = new LocalWorkflowJobs()
             .Bind(typedApply, LocalCompJsonContext.Default.Int32, LocalCompJsonContext.Default.Int32);
-        var runner = new LocalWorkflowRunner(compiled, new TestContinuationBindings(), dispatcher, jobs);
+        var runner = new LocalWorkflowRunner(compiled, new TestContinuationBindings(), dispatcher, jobs, clock);
         return await runner.RunAsync(
             new VersionedKey("deferring", 1),
             new LocalWorkflowScope { Tenant = "tenant-a", Scope = "run-" + Guid.NewGuid().ToString("N") },

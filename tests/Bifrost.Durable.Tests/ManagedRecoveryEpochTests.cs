@@ -324,7 +324,8 @@ public sealed class ManagedRecoveryEpochTests
             await Assert.ThrowsAsync<RecoveryGateException>(() => gate.StartAsync());
             store.Release.Release();
             await store.Returned.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            await Task.Delay(TimeSpan.FromMilliseconds(500));
+            var late = gate.LastMove!;
+            await Assert.ThrowsAsync<OperationCanceledException>(() => late.WaitAsync(TimeSpan.FromSeconds(10)));
 
             await Assert.That(gate.CurrentEpoch).IsNull();
         }

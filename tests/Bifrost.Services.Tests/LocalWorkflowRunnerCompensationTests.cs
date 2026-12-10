@@ -306,6 +306,8 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
                 "coord.req5" => JsonSerializer.SerializeToElement(5, LocalCompJsonContext.Default.Int32),
                 "coord.req1" => JsonSerializer.SerializeToElement(1, LocalCompJsonContext.Default.Int32),
                 "coord.dl" => JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddMinutes(10)),
+                "coord.dl.far" => JsonSerializer.SerializeToElement(FarDeadline(default!)),
+                "coord.op.long" => JsonSerializer.SerializeToElement(LongOperation(default!).Value),
                 "coord.add.reserve" => JsonSerializer.SerializeToElement(
                     ApplyReserve(arguments[0].Deserialize(LocalCompJsonContext.Default.SagaState)!, arguments[1].GetInt32()),
                     LocalCompJsonContext.Default.SagaState),
