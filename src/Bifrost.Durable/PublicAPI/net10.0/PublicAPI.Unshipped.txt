@@ -1,1 +1,2 @@
 #nullable enable
+Bifrost.Durable.Workflow.Scheduling.PostgresScheduleBindings.PostgresScheduleBindings(Bifrost.Services.Compilation.DispatcherManifest! manifest, string! graphDigest, System.Collections.Generic.IEnumerable<Bifrost.Durable.Workflow.Scheduling.ScheduleProjection!>! projections) -> void
