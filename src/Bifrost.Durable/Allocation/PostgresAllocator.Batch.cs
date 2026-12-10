@@ -62,9 +62,144 @@ public sealed partial class PostgresAllocator
         FROM bifrost_allocation.grant_workflow_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         """;
 
+    internal const string LockWakeFifoSql = """
+        /* grant_workflow_batch */
+        WITH timing AS MATERIALIZED (
+            SELECT clock_timestamp() AS now
+        ),
+        pool_lock AS MATERIALIZED (
+            SELECT p.pool,
+                   greatest(0, least($2::integer, $3::integer - (
+                       SELECT count(*)::integer FROM (
+                           SELECT 1 FROM bifrost_allocation.intent AS oi
+                           WHERE oi.pool = p.pool AND oi.work_id IS NOT NULL AND oi.outcome_kind IS NULL
+                           LIMIT $3
+                       ) AS open_rows
+                   ))) AS room
+            FROM bifrost_allocation.pool AS p
+            WHERE p.pool = $1
+              AND coalesce(p.virtual_policy, '') = 'fifo:1'
+              AND p.relaxed_version = 0
+              AND coalesce(p.fairness_pending, 0) = 0
+              AND coalesce(p.fairness_concurrency, 0) = 0
+            FOR NO KEY UPDATE OF p
+        ),
+        locked AS MATERIALIZED (
+            SELECT wp.tenant, wp.invocation_id, wp.position, i.payload, t.now AS admitted
+            FROM pool_lock AS pl
+            CROSS JOIN timing AS t
+            JOIN bifrost_allocation.workflow_pending AS wp
+              ON wp.pool = pl.pool AND wp.dispatch_stripe = -2
+            JOIN bifrost_allocation.generation AS g
+              ON g.tenant = wp.tenant AND g.scope = wp.dispatch_scope AND g.generation = wp.dispatch_generation
+            JOIN bifrost_allocation.intent AS i
+              ON i.tenant = wp.tenant AND i.invocation_id = wp.invocation_id
+            WHERE pl.room > 0
+              AND wp.dispatch_deadline > t.now
+              AND i.work_id IS NULL
+              AND i.deadline > t.now
+              AND (i.first_grant_after IS NULL OR i.first_grant_after <= t.now)
+              AND i.external_recheck_at IS NULL
+            ORDER BY wp.position
+            LIMIT $2
+            FOR SHARE OF g SKIP LOCKED
+            FOR UPDATE OF i, wp SKIP LOCKED
+        )
+        SELECT numbered.tenant,
+               numbered.invocation_id,
+               bifrost_allocation.work_uuid_v7(numbered.admitted, numbered.ord) AS work_id,
+               numbered.admitted AS admitted_at,
+               bifrost_allocation.work_uuid_v7(numbered.admitted, 4096 + numbered.ord) AS lease_id,
+               numbered.payload,
+               numbered.admitted + $4::interval AS lease_expires_at
+        FROM (
+            SELECT l.tenant, l.invocation_id, l.payload, l.admitted,
+                   row_number() OVER (ORDER BY l.position) AS ord
+            FROM locked AS l
+        ) AS numbered
+        CROSS JOIN pool_lock AS pl
+        WHERE numbered.ord <= pl.room
+        ORDER BY numbered.ord
+        """;
+
+    internal const string FinalizeWakeFifoSucceededSql = """
+        /* complete_workflow_batch */
+        WITH timing AS (SELECT clock_timestamp() AS now),
+        retired AS (
+            DELETE FROM bifrost_allocation.workflow_pending AS wp
+            USING unnest($1::text[], $2::uuid[]) AS u(tn, inv)
+            WHERE wp.tenant = u.tn AND wp.invocation_id = u.inv
+        ),
+        upd AS (
+            UPDATE bifrost_allocation.intent AS i
+            SET work_id = u.wid,
+                admitted_at = u.adm,
+                fast_claim = true,
+                fast_lease_id = u.lid,
+                external_recheck_at = NULL,
+                outcome_kind = 1,
+                revision = 1,
+                lease_id = NULL,
+                lease_expires_at = NULL,
+                receipt_replay_until = CASE WHEN $7::interval > interval '0' THEN u.adm + $7::interval END
+            FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::uuid[], $5::timestamptz[], $6::text[])
+                AS u(tn, inv, wid, lid, adm, res), timing
+            WHERE i.tenant = u.tn AND i.invocation_id = u.inv AND i.work_id IS NULL
+            RETURNING i.tenant, i.work_id, i.revision, NULLIF(u.res, '') AS res, u.lid, timing.now
+        )
+        INSERT INTO bifrost_allocation.outcome
+            (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
+        SELECT tenant, work_id, revision, 1, res, NULL, lid, now
+        FROM upd
+        RETURNING tenant, work_id, revision, recorded_at
+        """;
+
+    internal const string FinalizeWakeFifoLeaseSql = """
+        WITH retired AS (
+            DELETE FROM bifrost_allocation.workflow_pending AS wp
+            USING unnest($1::text[], $2::uuid[]) AS u(tn, inv)
+            WHERE wp.tenant = u.tn AND wp.invocation_id = u.inv
+        )
+        UPDATE bifrost_allocation.intent AS i
+        SET work_id = u.wid,
+            admitted_at = u.adm,
+            ever_leased = true,
+            fast_claim = true,
+            fast_lease_id = u.lid,
+            external_recheck_at = NULL,
+            lease_id = u.lid,
+            lease_expires_at = u.exp,
+            receipt_replay_until = CASE WHEN $7::interval > interval '0' THEN u.adm + $7::interval END
+        FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::uuid[], $5::timestamptz[], $6::timestamptz[])
+            AS u(tn, inv, wid, lid, adm, exp)
+        WHERE i.tenant = u.tn AND i.invocation_id = u.inv AND i.work_id IS NULL
+        """;
+
     internal const string CompleteBatchSql = """
         SELECT tenant, work_id, revision, recorded_at
         FROM bifrost_allocation.complete_workflow_batch($1, $2, $3, $4, $5, $6)
+        """;
+
+    internal const string CompleteInlineClaimSql = """
+        /* complete_workflow_batch */
+        WITH timing AS (SELECT clock_timestamp() AS now),
+        upd AS (
+            UPDATE bifrost_allocation.intent AS i
+            SET external_recheck_at = NULL,
+                outcome_kind = u.kd,
+                revision = i.revision + 1,
+                lease_id = NULL,
+                lease_expires_at = NULL
+            FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::smallint[], $5::text[], $6::text[])
+                AS u(tn, wid, lid, kd, res, rsn), timing
+            WHERE i.tenant = u.tn AND i.work_id = u.wid AND i.lease_id = u.lid AND i.outcome_kind IS NULL
+            RETURNING i.tenant, i.work_id, i.revision, u.kd, NULLIF(u.res, '') AS res, NULLIF(u.rsn, '') AS rsn, u.lid, timing.now
+        )
+        INSERT INTO bifrost_allocation.outcome
+            (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
+        SELECT tenant, work_id, revision, kd, res, rsn, lid, now
+        FROM upd
+        RETURNING tenant, work_id, revision, recorded_at
         """;
 
     internal const string HandoffBatchSql = """

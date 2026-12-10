@@ -71,6 +71,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     private readonly int flushThreshold;
     private long completedCount;
     private WarmSessions? warmSessions;
+    private ActiveBatchRun? activeBatchRun;
 
     /// <summary>Gets the wake notifier this dispatcher waits through, if any.</summary>
     internal IPoolWakeNotifier? ActiveWakeNotifier => this.wakeNotifier;
@@ -138,6 +139,194 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     /// <returns>The number of outcomes durably recorded before shutdown.</returns>
     public Task<long> RunAsync(CancellationToken cancellationToken) =>
         this.RunCoreAsync(stopWhenDrained: false, expectedCompletions: null, cancellationToken);
+
+    /// <summary>
+    /// Admits co-located requests directly in leased state up to the running dispatcher's available local window and records
+    /// any overflow to <c>workflow_pending</c> with an in-transaction wake notification in the same commit.
+    /// </summary>
+    /// <param name="requests">Requests targeting this dispatcher's physical pool.</param>
+    /// <param name="pendingLimits">Pending queue capacity limits enforced on any request recorded to <c>workflow_pending</c>.</param>
+    /// <param name="cancellationToken">Cancellation for the admission transaction.</param>
+    /// <returns>The number of requests committed already leased and dispatched directly to local workers without a separate grant transaction.</returns>
+    public async Task<int> StartAndClaimAsync(
+        IReadOnlyList<AllocationRequest> requests,
+        WorkflowPendingLimits pendingLimits,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pendingLimits.Pool);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pendingLimits.PerTenant);
+        for (int i = 0; i < requests.Count; i++)
+        {
+            ArgumentNullException.ThrowIfNull(requests[i]);
+            if (!string.Equals(requests[i].Pool, this.pool, StringComparison.Ordinal))
+            {
+                throw new ArgumentException("Every co-located request must target this dispatcher's pool.", nameof(requests));
+            }
+        }
+
+        if (requests.Count == 0)
+        {
+            return 0;
+        }
+
+        var activeRun = Volatile.Read(ref this.activeBatchRun);
+        bool canLeaseDirect = activeRun is not null &&
+            Volatile.Read(ref activeRun.Accepting) != 0 &&
+            this.topology is null &&
+            this.limits.FairnessKey is null &&
+            this.limits.MaximumAdmissionWindow is null;
+
+        int reserved = 0;
+        if (canLeaseDirect)
+        {
+            while (Volatile.Read(ref activeRun!.Accepting) != 0)
+            {
+                int currentOut = Volatile.Read(ref activeRun.State.OutstandingLeases);
+                int windowFree = Math.Max(0, this.targetWindow - currentOut);
+                if (activeRun.ExpectedCompletions is { } cap)
+                {
+                    long remainingCap = cap - (Interlocked.Read(ref activeRun.State.RunApplied) + currentOut);
+                    windowFree = (int)Math.Clamp(remainingCap, 0L, windowFree);
+                }
+
+                int want = Math.Min(requests.Count, windowFree);
+                if (want <= 0)
+                {
+                    break;
+                }
+
+                if (Interlocked.CompareExchange(ref activeRun.State.OutstandingLeases, currentOut + want, currentOut) == currentOut)
+                {
+                    reserved = want;
+                    break;
+                }
+            }
+        }
+
+        var directGrants = new List<AllocatedWorkGrant>(reserved);
+        bool committed = false;
+        try
+        {
+            var allocator = new PostgresAllocator();
+            await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+            await using var tx = await conn.BeginTransactionAsync(cancellationToken);
+
+            HashSet<int>? leasedIndices = null;
+            if (reserved > 0)
+            {
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                var candidates = new List<DirectLeaseCandidate>(reserved);
+                var candidateRequestIndices = new List<int>(reserved);
+                for (int i = 0; i < requests.Count && candidates.Count < reserved; i++)
+                {
+                    var req = requests[i];
+                    if (req.FirstGrantAfter is { } deferUntil && deferUntil > now)
+                    {
+                        continue;
+                    }
+
+                    candidates.Add(new DirectLeaseCandidate(req, Guid.CreateVersion7(), Guid.CreateVersion7()));
+                    candidateRequestIndices.Add(i);
+                }
+
+                if (candidates.Count > 0)
+                {
+                    var leasedByOrd = await PostgresAllocator.TryRecordAndLeaseDirectBatchAsync(
+                        tx,
+                        this.pool,
+                        pendingLimits,
+                        this.limits,
+                        this.options.LeaseDuration,
+                        candidates,
+                        cancellationToken);
+                    if (leasedByOrd.Count > 0)
+                    {
+                        leasedIndices = new HashSet<int>(leasedByOrd.Count);
+                        foreach (var (ord, admittedAt) in leasedByOrd)
+                        {
+                            int reqIndex = candidateRequestIndices[ord];
+                            leasedIndices.Add(reqIndex);
+                            var candidate = candidates[ord];
+                            var req = candidate.Request;
+                            var lease = new AllocationLease(
+                                candidate.WorkId,
+                                candidate.LeaseId,
+                                admittedAt + this.options.LeaseDuration,
+                                req.Payload);
+                            directGrants.Add(new AllocatedWorkGrant(
+                                req.Tenant,
+                                req.InvocationId,
+                                candidate.WorkId,
+                                admittedAt,
+                                lease));
+                        }
+                    }
+                }
+            }
+
+            bool anyQueuedPending = false;
+            for (int i = 0; i < requests.Count; i++)
+            {
+                if (leasedIndices is not null && leasedIndices.Contains(i))
+                {
+                    continue;
+                }
+
+                var recorded = await allocator.RecordWorkflowIntentAsync(
+                    tx,
+                    requests[i],
+                    pendingLimits,
+                    priority: 0,
+                    this.limits,
+                    cancellationToken,
+                    adoptExisting: false,
+                    sharePool: true);
+                if (recorded == IntentStatus.Recorded)
+                {
+                    anyQueuedPending = true;
+                }
+            }
+
+            if (anyQueuedPending)
+            {
+                await PostgresWakeNotifier.NotifyInTransactionAsync(tx, this.pool, cancellationToken);
+            }
+
+            await tx.CommitAsync(cancellationToken);
+            committed = true;
+        }
+        finally
+        {
+            int unused = committed ? reserved - directGrants.Count : reserved;
+            if (unused > 0 && activeRun is not null)
+            {
+                Interlocked.Add(ref activeRun.State.OutstandingLeases, -unused);
+            }
+        }
+
+        int dispatched = 0;
+        if (directGrants.Count > 0 && activeRun is not null)
+        {
+            for (int i = 0; i < directGrants.Count; i++)
+            {
+                Interlocked.Increment(ref activeRun.State.QueuedForWorkers);
+                if (activeRun.WorkWriter.TryWrite(directGrants[i]))
+                {
+                    dispatched++;
+                }
+                else
+                {
+                    Interlocked.Decrement(ref activeRun.State.QueuedForWorkers);
+                    Interlocked.Decrement(ref activeRun.State.OutstandingLeases);
+                }
+            }
+
+            this.wakeNotifier?.PulseLocal(this.pool);
+        }
+
+        return dispatched;
+    }
 
     /// <summary>
     /// Opens and prepares the database sessions the next run uses, so that run starts without connection,
@@ -287,6 +476,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     /// <summary>Takes the warmed sessions, if any, so exactly one run uses them.</summary>
     private WarmSessions? TakeWarmSessions() => Interlocked.Exchange(ref this.warmSessions, null);
 
+    private TimeSpan GetEffectiveWakeDelay(IPoolWakeNotifier notifier) =>
+        notifier is PostgresWakeNotifier { IsListening: true } && this.options.PollDelay < TimeSpan.FromMilliseconds(50)
+            ? TimeSpan.FromMilliseconds(50)
+            : this.options.PollDelay;
+
     /// <summary>Runs the dispatch loop on the batch or sharded path until it drains, meets its target or is cancelled.</summary>
     /// <remarks>
     /// A grant that returns fewer leases than it asked for has no further eligible rows, so the loop
@@ -321,16 +515,24 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         });
 
         var state = new PumpState();
+        var activeRun = !stopWhenDrained ? new ActiveBatchRun(state, workChannel.Writer, expectedCompletions) : null;
+        if (activeRun is not null)
+        {
+            Interlocked.CompareExchange(ref this.activeBatchRun, activeRun, null);
+        }
+
         var workers = new Task[this.options.WorkerCount];
         for (int i = 0; i < workers.Length; i++)
         {
             workers[i] = this.RunWorkerAsync(workChannel.Reader, completionChannel.Writer, state);
         }
 
-        long runApplied = 0;
         var pendingCompletions = new List<AllocationCompletionItem>(this.options.CompletionBatchSize);
+        var inlineWakeCompletions = new List<AllocationCompletionItem>(this.options.WorkerCount);
+        var wakeAsyncTasks = new List<Task>();
         var grantBuffer = new List<AllocatedWorkGrant>(this.targetWindow);
         bool acceptingNewWork = true;
+        long shortProbeWakeEpoch = -1L;
 
         try
         {
@@ -341,13 +543,18 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     acceptingNewWork = false;
                 }
 
-                if (expectedCompletions is { } target && runApplied >= target)
+                if (expectedCompletions is { } target && Interlocked.Read(ref state.RunApplied) >= target)
                 {
                     acceptingNewWork = false;
                 }
 
+                if (!acceptingNewWork && activeRun is not null)
+                {
+                    Volatile.Write(ref activeRun.Accepting, 0);
+                }
+
                 bool targetCovered = expectedCompletions is { } coverageTarget &&
-                    runApplied + Volatile.Read(ref state.OutstandingLeases) >= coverageTarget;
+                    Interlocked.Read(ref state.RunApplied) + Volatile.Read(ref state.OutstandingLeases) >= coverageTarget;
 
                 while (pendingCompletions.Count < this.options.CompletionBatchSize &&
                        completionChannel.Reader.TryRead(out var readyItem))
@@ -362,6 +569,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
                 if (pendingCompletions.Count > 0)
                 {
+                    long preHandoffWakeEpoch = !stopWhenDrained && this.wakeNotifier is not null
+                        ? this.wakeNotifier.ReadEpoch(this.pool)
+                        : -1L;
                     int currentUncompleted = Volatile.Read(ref state.OutstandingLeases);
                     int finishedNow = pendingCompletions.Count;
                     int openAfterComplete = Math.Max(0, currentUncompleted - finishedNow);
@@ -370,7 +580,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         : 0;
                     if (expectedCompletions is { } remainingTarget && desiredGrants > 0)
                     {
-                        long stillNeeded = remainingTarget - (runApplied + currentUncompleted);
+                        long stillNeeded = remainingTarget - (Interlocked.Read(ref state.RunApplied) + currentUncompleted);
                         desiredGrants = (int)Math.Clamp(stillNeeded, 0L, desiredGrants);
                     }
 
@@ -395,8 +605,15 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     Interlocked.Add(ref state.OutstandingLeases, grantBuffer.Count - finishedNow);
                     if (appliedNow > 0)
                     {
-                        runApplied += appliedNow;
+                        Interlocked.Add(ref state.RunApplied, appliedNow);
                         Interlocked.Add(ref this.completedCount, appliedNow);
+                    }
+
+                    if (!stopWhenDrained && this.wakeNotifier is not null)
+                    {
+                        shortProbeWakeEpoch = desiredGrants > 0 && grantBuffer.Count < desiredGrants
+                            ? preHandoffWakeEpoch
+                            : -1L;
                     }
 
                     pendingCompletions.Clear();
@@ -433,50 +650,128 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 long wakeEpoch = !stopWhenDrained && this.wakeNotifier is not null
                     ? this.wakeNotifier.ReadEpoch(this.pool)
                     : 0L;
-                if (inFlight < this.targetWindow)
+                bool skipRedundantGrant = !stopWhenDrained &&
+                    this.wakeNotifier is not null &&
+                    shortProbeWakeEpoch >= 0 &&
+                    wakeEpoch == shortProbeWakeEpoch;
+                if (inFlight < this.targetWindow && !skipRedundantGrant)
                 {
                     int wanted = Math.Min(this.options.MaxGrantBatchSize, this.targetWindow - inFlight);
                     if (expectedCompletions is { } maxTotal)
                     {
-                        wanted = (int)Math.Clamp(maxTotal - (runApplied + inFlight), 0L, wanted);
+                        wanted = (int)Math.Clamp(maxTotal - (Interlocked.Read(ref state.RunApplied) + inFlight), 0L, wanted);
                     }
 
                     if (wanted > 0)
                     {
                         grantBuffer.Clear();
-                        await session.ExecuteGrantAsync(wanted, grantBuffer, cancellationToken);
-                        if (grantBuffer.Count > 0)
+                        if (!stopWhenDrained && inFlight == 0 && !this.options.AsynchronousGrantCommit)
                         {
-                            Interlocked.Add(ref state.OutstandingLeases, grantBuffer.Count);
-                            Interlocked.Add(ref state.QueuedForWorkers, grantBuffer.Count);
-                            foreach (var granted in CollectionsMarshal.AsSpan(grantBuffer))
+                            if (wakeAsyncTasks.Count > 0)
                             {
-                                workChannel.Writer.TryWrite(granted);
+                                wakeAsyncTasks.RemoveAll(static t => t.IsCompleted);
                             }
 
-                            if (grantBuffer.Count == wanted)
+                            var wakeClaim = await session.ExecuteWakeGrantAndCompleteAsync(
+                                wanted,
+                                this.options.WorkerCount,
+                                this.handler,
+                                grantBuffer,
+                                inlineWakeCompletions,
+                                completionChannel.Writer,
+                                state,
+                                wakeAsyncTasks,
+                                cancellationToken);
+                            if (this.wakeNotifier is not null)
+                            {
+                                shortProbeWakeEpoch = wakeClaim.ClaimedCount < wanted ? wakeEpoch : -1L;
+                            }
+
+                            if (wakeClaim.InlineApplied > 0)
+                            {
+                                Interlocked.Add(ref state.RunApplied, wakeClaim.InlineApplied);
+                                Interlocked.Add(ref this.completedCount, wakeClaim.InlineApplied);
+                            }
+
+                            if (wakeClaim.QueuedToWorkers > 0)
+                            {
+                                Interlocked.Add(ref state.OutstandingLeases, wakeClaim.QueuedToWorkers);
+                                Interlocked.Add(ref state.QueuedForWorkers, wakeClaim.QueuedToWorkers);
+                                foreach (var granted in CollectionsMarshal.AsSpan(grantBuffer))
+                                {
+                                    workChannel.Writer.TryWrite(granted);
+                                }
+                            }
+
+                            if (wakeClaim.InlineApplied > 0 || wakeClaim.ClaimedCount == wanted)
                             {
                                 continue;
                             }
                         }
-
-                        if (stopWhenDrained && Volatile.Read(ref state.OutstandingLeases) == 0)
+                        else
                         {
-                            break;
+                            await session.ExecuteGrantAsync(wanted, grantBuffer, cancellationToken);
+                            if (!stopWhenDrained && this.wakeNotifier is not null)
+                            {
+                                shortProbeWakeEpoch = grantBuffer.Count < wanted ? wakeEpoch : -1L;
+                            }
+
+                            if (grantBuffer.Count > 0)
+                            {
+                                Interlocked.Add(ref state.OutstandingLeases, grantBuffer.Count);
+                                Interlocked.Add(ref state.QueuedForWorkers, grantBuffer.Count);
+                                foreach (var granted in CollectionsMarshal.AsSpan(grantBuffer))
+                                {
+                                    workChannel.Writer.TryWrite(granted);
+                                }
+
+                                if (grantBuffer.Count == wanted)
+                                {
+                                    continue;
+                                }
+                            }
+
+                            if (stopWhenDrained && Volatile.Read(ref state.OutstandingLeases) == 0)
+                            {
+                                break;
+                            }
                         }
                     }
                 }
 
                 if (Volatile.Read(ref state.OutstandingLeases) > 0)
                 {
-                    var nextCompletion = await completionChannel.Reader.ReadAsync(cancellationToken);
-                    pendingCompletions.Add(nextCompletion);
+                    if (completionChannel.Reader.TryRead(out var readyCompletion))
+                    {
+                        pendingCompletions.Add(readyCompletion);
+                    }
+                    else if (!stopWhenDrained && this.wakeNotifier is { } liveNotifier)
+                    {
+                        using var waitLink = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        Task<bool> completionWait = completionChannel.Reader.WaitToReadAsync(waitLink.Token).AsTask();
+                        Task<bool> wakeWait = liveNotifier.WaitForWakeAsync(this.pool, wakeEpoch, this.GetEffectiveWakeDelay(liveNotifier), waitLink.Token).AsTask();
+                        Task finished = await Task.WhenAny(completionWait, wakeWait);
+                        await waitLink.CancelAsync();
+                        if (ReferenceEquals(finished, wakeWait) && (!wakeWait.IsCompletedSuccessfully || !await wakeWait))
+                        {
+                            shortProbeWakeEpoch = -1L;
+                        }
+                    }
+                    else
+                    {
+                        var nextCompletion = await completionChannel.Reader.ReadAsync(cancellationToken);
+                        pendingCompletions.Add(nextCompletion);
+                    }
                 }
                 else if (this.options.PollDelay > TimeSpan.Zero)
                 {
                     if (!stopWhenDrained && this.wakeNotifier is { } notifier)
                     {
-                        await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken);
+                        bool woken = await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.GetEffectiveWakeDelay(notifier), cancellationToken);
+                        if (!woken)
+                        {
+                            shortProbeWakeEpoch = -1L;
+                        }
                     }
                     else
                     {
@@ -494,8 +789,19 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         }
         finally
         {
+            if (activeRun is not null)
+            {
+                Volatile.Write(ref activeRun.Accepting, 0);
+                Interlocked.CompareExchange(ref this.activeBatchRun, null, activeRun);
+            }
+
             workChannel.Writer.TryComplete();
             await Task.WhenAll(workers);
+            if (wakeAsyncTasks.Count > 0)
+            {
+                await Task.WhenAll(wakeAsyncTasks);
+            }
+
             while (completionChannel.Reader.TryRead(out var leftover))
             {
                 pendingCompletions.Add(leftover);
@@ -504,7 +810,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     int flushed = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None);
                     if (flushed > 0)
                     {
-                        runApplied += flushed;
+                        Interlocked.Add(ref state.RunApplied, flushed);
                         Interlocked.Add(ref this.completedCount, flushed);
                     }
 
@@ -517,13 +823,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 int flushed = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None);
                 if (flushed > 0)
                 {
-                    runApplied += flushed;
+                    Interlocked.Add(ref state.RunApplied, flushed);
                     Interlocked.Add(ref this.completedCount, flushed);
                 }
             }
         }
 
-        return runApplied;
+        return Interlocked.Read(ref state.RunApplied);
     }
 
     private bool ShouldCoalesceMore(int bufferedCompletions, PumpState state)
@@ -1863,19 +2169,73 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         }
     }
 
-    private sealed class PumpState
+    internal sealed class PumpState
     {
         public int OutstandingLeases;
         public int QueuedForWorkers;
         public int ActiveWorkers;
+        public long RunApplied;
+    }
+
+    private sealed class ActiveBatchRun(
+        PumpState state,
+        ChannelWriter<AllocatedWorkGrant> workWriter,
+        long? expectedCompletions)
+    {
+        public PumpState State { get; } = state;
+
+        public ChannelWriter<AllocatedWorkGrant> WorkWriter { get; } = workWriter;
+
+        public long? ExpectedCompletions { get; } = expectedCompletions;
+
+        public int Accepting = 1;
+    }
+
+    internal readonly record struct WakeClaimOutcome(
+        int ClaimedCount,
+        int InlineApplied,
+        int QueuedToWorkers);
+
+    private static async Task ObserveWakeAsyncHandlerAsync(
+        AllocatedWorkGrant grant,
+        Func<ValueTask<AllocationOutcome>> pendingFactory,
+        ChannelWriter<AllocationCompletionItem> completionWriter,
+        PumpState state)
+    {
+        AllocationOutcome outcome;
+        try
+        {
+            outcome = await pendingFactory();
+        }
+        catch
+        {
+            outcome = DefaultFailureOutcome;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref state.ActiveWorkers);
+        }
+
+        completionWriter.TryWrite(new AllocationCompletionItem(
+            grant.Tenant,
+            grant.WorkId,
+            grant.Lease!.LeaseId,
+            outcome));
     }
 
     internal sealed class PreparedBatchSession : IAsyncDisposable
     {
+        private readonly NpgsqlConnection connection;
         private readonly NpgsqlCommand grantCommand;
         private readonly NpgsqlParameter<int> grantWantedParam;
+        private readonly NpgsqlCommand? fastWakeLockCommand;
+        private readonly NpgsqlParameter<int>? fastWakeWantedParam;
+        private readonly NpgsqlCommand? fastWakeFinalizeSucceededCommand;
+        private readonly NpgsqlCommand? fastWakeFinalizeLeaseCommand;
         private readonly NpgsqlCommand completeCommand;
         private readonly CompletionSegmentParameters completeParams;
+        private readonly NpgsqlCommand inlineCompleteCommand;
+        private readonly CompletionSegmentParameters inlineCompleteParams;
         private readonly NpgsqlCommand handoffCommand;
         private readonly CompletionSegmentParameters handoffCompletionParams;
         private readonly NpgsqlParameter<int> handoffMaxGrantsParam;
@@ -1883,20 +2243,34 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         private ReusableCompletionBuffers completionBuffers;
 
         private PreparedBatchSession(
+            NpgsqlConnection connection,
             NpgsqlCommand grantCommand,
             NpgsqlParameter<int> grantWantedParam,
+            NpgsqlCommand? fastWakeLockCommand,
+            NpgsqlParameter<int>? fastWakeWantedParam,
+            NpgsqlCommand? fastWakeFinalizeSucceededCommand,
+            NpgsqlCommand? fastWakeFinalizeLeaseCommand,
             NpgsqlCommand completeCommand,
             CompletionSegmentParameters completeParams,
+            NpgsqlCommand inlineCompleteCommand,
+            CompletionSegmentParameters inlineCompleteParams,
             NpgsqlCommand handoffCommand,
             CompletionSegmentParameters handoffCompletionParams,
             NpgsqlParameter<int> handoffMaxGrantsParam,
             NpgsqlParameter<bool> handoffReplaceAcceptedParam,
             int initialCompletionCapacity)
         {
+            this.connection = connection;
             this.grantCommand = grantCommand;
             this.grantWantedParam = grantWantedParam;
+            this.fastWakeLockCommand = fastWakeLockCommand;
+            this.fastWakeWantedParam = fastWakeWantedParam;
+            this.fastWakeFinalizeSucceededCommand = fastWakeFinalizeSucceededCommand;
+            this.fastWakeFinalizeLeaseCommand = fastWakeFinalizeLeaseCommand;
             this.completeCommand = completeCommand;
             this.completeParams = completeParams;
+            this.inlineCompleteCommand = inlineCompleteCommand;
+            this.inlineCompleteParams = inlineCompleteParams;
             this.handoffCommand = handoffCommand;
             this.handoffCompletionParams = handoffCompletionParams;
             this.handoffMaxGrantsParam = handoffMaxGrantsParam;
@@ -1922,8 +2296,48 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             grant.Parameters.Add(grantWanted);
             AddConstantPolicyParameters(grant, limits, topology, leaseDuration);
 
+            NpgsqlCommand? fastWakeLock = null;
+            NpgsqlParameter<int>? fastWakeWanted = null;
+            NpgsqlCommand? fastWakeSucceeded = null;
+            NpgsqlCommand? fastWakeLease = null;
+            TimeSpan retention = limits.ReceiptRetention ?? TimeSpan.Zero;
+            if (limits.FirstInFirstOut &&
+                limits.PerTenant >= limits.Pool &&
+                limits.FairnessKey is null &&
+                limits.MaximumAdmissionWindow is null &&
+                topology is null)
+            {
+                fastWakeLock = new NpgsqlCommand(PostgresAllocator.LockWakeFifoSql, connection);
+                fastWakeLock.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+                fastWakeWanted = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
+                fastWakeLock.Parameters.Add(fastWakeWanted);
+                fastWakeLock.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = limits.Pool });
+                fastWakeLock.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
+
+                fastWakeSucceeded = new NpgsqlCommand(PostgresAllocator.FinalizeWakeFifoSucceededSql, connection);
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [] });
+                fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
+
+                fastWakeLease = new NpgsqlCommand(PostgresAllocator.FinalizeWakeFifoLeaseSql, connection);
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [] });
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = [] });
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = [] });
+                fastWakeLease.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
+            }
+
             var complete = new NpgsqlCommand(PostgresAllocator.CompleteBatchSql, connection);
             var completeSegments = AddCompletionSegmentParameters(complete);
+
+            var inlineComplete = new NpgsqlCommand(PostgresAllocator.CompleteInlineClaimSql, connection);
+            var inlineCompleteSegments = AddCompletionSegmentParameters(inlineComplete);
 
             var handoff = new NpgsqlCommand(PostgresAllocator.HandoffBatchSql, connection);
             var handoffSegments = AddCompletionSegmentParameters(handoff);
@@ -1935,18 +2349,269 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             AddConstantPolicyParameters(handoff, limits, topology, leaseDuration);
 
             await grant.PrepareAsync(cancellationToken);
+            if (fastWakeLock is not null)
+            {
+                await fastWakeLock.PrepareAsync(cancellationToken);
+                await fastWakeSucceeded!.PrepareAsync(cancellationToken);
+                await fastWakeLease!.PrepareAsync(cancellationToken);
+            }
+
             await complete.PrepareAsync(cancellationToken);
+            await inlineComplete.PrepareAsync(cancellationToken);
             await handoff.PrepareAsync(cancellationToken);
             return new PreparedBatchSession(
+                connection,
                 grant,
                 grantWanted,
+                fastWakeLock,
+                fastWakeWanted,
+                fastWakeSucceeded,
+                fastWakeLease,
                 complete,
                 completeSegments,
+                inlineComplete,
+                inlineCompleteSegments,
                 handoff,
                 handoffSegments,
                 handoffMaxGrants,
                 handoffReplaceOnly,
                 initialCompletionCapacity);
+        }
+
+        public async Task<WakeClaimOutcome> ExecuteWakeGrantAndCompleteAsync(
+            int wanted,
+            int maxInlineHandlers,
+            Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler,
+            List<AllocatedWorkGrant> destination,
+            List<AllocationCompletionItem> inlineCompletions,
+            ChannelWriter<AllocationCompletionItem> completionWriter,
+            PumpState state,
+            List<Task> asyncTasksOut,
+            CancellationToken cancellationToken)
+        {
+            destination.Clear();
+            inlineCompletions.Clear();
+            await using var tx = await this.connection.BeginTransactionAsync(cancellationToken);
+            bool deferredLockOnly = this.fastWakeLockCommand is not null;
+            var activeGrantCmd = this.fastWakeLockCommand ?? this.grantCommand;
+            var activeWantedParam = this.fastWakeWantedParam ?? this.grantWantedParam;
+            activeWantedParam.TypedValue = wanted;
+            activeGrantCmd.Transaction = tx;
+            try
+            {
+                await using var reader = await activeGrantCmd.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    destination.Add(PostgresAllocator.ReadBatchGrantRow(reader, 0, hasLease: true));
+                }
+            }
+            catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.RaiseException)
+            {
+                throw new InvalidOperationException(exception.MessageText, exception);
+            }
+            finally
+            {
+                activeGrantCmd.Transaction = null;
+            }
+
+            int claimed = destination.Count;
+            if (claimed == 0)
+            {
+                if (deferredLockOnly)
+                {
+                    await tx.CommitAsync(CancellationToken.None);
+                }
+                else
+                {
+                    await tx.RollbackAsync(CancellationToken.None);
+                }
+
+                return new WakeClaimOutcome(0, 0, 0);
+            }
+
+            if (claimed > maxInlineHandlers)
+            {
+                if (deferredLockOnly)
+                {
+                    await this.MaterializeLockedFifoLeasesAsync(tx, destination);
+                }
+
+                await tx.CommitAsync(cancellationToken);
+                return new WakeClaimOutcome(claimed, 0, claimed);
+            }
+
+            List<(AllocatedWorkGrant Grant, Func<ValueTask<AllocationOutcome>> Continuation)>? pendingAsync = null;
+            bool allSucceededSync = true;
+            for (int i = 0; i < claimed; i++)
+            {
+                var grant = destination[i];
+                ValueTask<AllocationOutcome> vt;
+                try
+                {
+                    vt = handler(grant, CancellationToken.None);
+                }
+                catch
+                {
+                    vt = ValueTask.FromResult(DefaultFailureOutcome);
+                }
+
+                if (vt.IsCompleted)
+                {
+                    AllocationOutcome resolved;
+                    try
+                    {
+                        resolved = await vt;
+                    }
+                    catch
+                    {
+                        resolved = DefaultFailureOutcome;
+                    }
+
+                    if (resolved.Kind != AllocationOutcomeKind.Succeeded)
+                    {
+                        allSucceededSync = false;
+                    }
+
+                    inlineCompletions.Add(new AllocationCompletionItem(
+                        grant.Tenant,
+                        grant.WorkId,
+                        grant.Lease!.LeaseId,
+                        resolved));
+                }
+                else
+                {
+                    allSucceededSync = false;
+                    Task<AllocationOutcome> running = vt.AsTask();
+                    (pendingAsync ??= []).Add((grant, () => new ValueTask<AllocationOutcome>(running)));
+                }
+            }
+
+            int applied = 0;
+            if (deferredLockOnly && allSucceededSync && inlineCompletions.Count == claimed)
+            {
+                var finalizeCmd = this.fastWakeFinalizeSucceededCommand!;
+                string[] tenants = new string[claimed];
+                Guid[] invocations = new Guid[claimed];
+                Guid[] workIds = new Guid[claimed];
+                Guid[] leaseIds = new Guid[claimed];
+                DateTimeOffset[] admittedAts = new DateTimeOffset[claimed];
+                string[] results = new string[claimed];
+                for (int i = 0; i < claimed; i++)
+                {
+                    var g = destination[i];
+                    tenants[i] = g.Tenant;
+                    invocations[i] = g.InvocationId;
+                    workIds[i] = g.WorkId;
+                    leaseIds[i] = g.Lease!.LeaseId;
+                    admittedAts[i] = g.AdmittedAt;
+                    results[i] = inlineCompletions[i].Outcome.ResultReference ?? string.Empty;
+                }
+
+                ((NpgsqlParameter<string[]>)finalizeCmd.Parameters[0]).TypedValue = tenants;
+                ((NpgsqlParameter<Guid[]>)finalizeCmd.Parameters[1]).TypedValue = invocations;
+                ((NpgsqlParameter<Guid[]>)finalizeCmd.Parameters[2]).TypedValue = workIds;
+                ((NpgsqlParameter<Guid[]>)finalizeCmd.Parameters[3]).TypedValue = leaseIds;
+                ((NpgsqlParameter<DateTimeOffset[]>)finalizeCmd.Parameters[4]).TypedValue = admittedAts;
+                ((NpgsqlParameter<string[]>)finalizeCmd.Parameters[5]).TypedValue = results;
+                finalizeCmd.Transaction = tx;
+                try
+                {
+                    await using var completeReader = await finalizeCmd.ExecuteReaderAsync(CancellationToken.None);
+                    while (await completeReader.ReadAsync(CancellationToken.None))
+                    {
+                        applied++;
+                    }
+                }
+                finally
+                {
+                    finalizeCmd.Transaction = null;
+                    inlineCompletions.Clear();
+                }
+            }
+            else
+            {
+                if (deferredLockOnly)
+                {
+                    await this.MaterializeLockedFifoLeasesAsync(tx, destination);
+                }
+
+                if (inlineCompletions.Count > 0)
+                {
+                    this.inlineCompleteCommand.Transaction = tx;
+                    try
+                    {
+                        this.completionBuffers.Bind(inlineCompletions, in this.inlineCompleteParams);
+                        await using var completeReader = await this.inlineCompleteCommand.ExecuteReaderAsync(CancellationToken.None);
+                        while (await completeReader.ReadAsync(CancellationToken.None))
+                        {
+                            applied++;
+                        }
+                    }
+                    finally
+                    {
+                        this.inlineCompleteCommand.Transaction = null;
+                        inlineCompletions.Clear();
+                    }
+                }
+            }
+
+            if (pendingAsync is { Count: > 0 })
+            {
+                Interlocked.Add(ref state.OutstandingLeases, pendingAsync.Count);
+                Interlocked.Add(ref state.ActiveWorkers, pendingAsync.Count);
+            }
+
+            await tx.CommitAsync(CancellationToken.None);
+            destination.Clear();
+
+            if (pendingAsync is { Count: > 0 })
+            {
+                for (int i = 0; i < pendingAsync.Count; i++)
+                {
+                    var (grant, pendingTask) = pendingAsync[i];
+                    asyncTasksOut.Add(ObserveWakeAsyncHandlerAsync(grant, pendingTask, completionWriter, state));
+                }
+            }
+
+            return new WakeClaimOutcome(claimed, applied, 0);
+        }
+
+        private async Task MaterializeLockedFifoLeasesAsync(NpgsqlTransaction tx, List<AllocatedWorkGrant> grants)
+        {
+            int count = grants.Count;
+            string[] tenants = new string[count];
+            Guid[] invocations = new Guid[count];
+            Guid[] workIds = new Guid[count];
+            Guid[] leaseIds = new Guid[count];
+            DateTimeOffset[] admittedAts = new DateTimeOffset[count];
+            DateTimeOffset[] expiresAts = new DateTimeOffset[count];
+            for (int i = 0; i < count; i++)
+            {
+                var g = grants[i];
+                tenants[i] = g.Tenant;
+                invocations[i] = g.InvocationId;
+                workIds[i] = g.WorkId;
+                leaseIds[i] = g.Lease!.LeaseId;
+                admittedAts[i] = g.AdmittedAt;
+                expiresAts[i] = g.Lease.ExpiresAt;
+            }
+
+            var leaseCmd = this.fastWakeFinalizeLeaseCommand!;
+            ((NpgsqlParameter<string[]>)leaseCmd.Parameters[0]).TypedValue = tenants;
+            ((NpgsqlParameter<Guid[]>)leaseCmd.Parameters[1]).TypedValue = invocations;
+            ((NpgsqlParameter<Guid[]>)leaseCmd.Parameters[2]).TypedValue = workIds;
+            ((NpgsqlParameter<Guid[]>)leaseCmd.Parameters[3]).TypedValue = leaseIds;
+            ((NpgsqlParameter<DateTimeOffset[]>)leaseCmd.Parameters[4]).TypedValue = admittedAts;
+            ((NpgsqlParameter<DateTimeOffset[]>)leaseCmd.Parameters[5]).TypedValue = expiresAts;
+            leaseCmd.Transaction = tx;
+            try
+            {
+                await leaseCmd.ExecuteNonQueryAsync(CancellationToken.None);
+            }
+            finally
+            {
+                leaseCmd.Transaction = null;
+            }
         }
 
         public async Task ExecuteGrantAsync(
@@ -2033,7 +2698,15 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         {
             this.completionBuffers.ClearReferences();
             await this.grantCommand.DisposeAsync();
+            if (this.fastWakeLockCommand is not null)
+            {
+                await this.fastWakeLockCommand.DisposeAsync();
+                await this.fastWakeFinalizeSucceededCommand!.DisposeAsync();
+                await this.fastWakeFinalizeLeaseCommand!.DisposeAsync();
+            }
+
             await this.completeCommand.DisposeAsync();
+            await this.inlineCompleteCommand.DisposeAsync();
             await this.handoffCommand.DisposeAsync();
         }
 
