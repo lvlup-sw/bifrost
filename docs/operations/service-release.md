@@ -50,6 +50,16 @@ The job runs only on the tag ref, and only when `publish` and `release` pass. A 
 
 The job mints an installation token for the `lvlup-sw-pr-autoupdate` GitHub App with `contents: write` on the consumers only. It reads the app's client ID and private key from the repository secrets `PR_AUTOUPDATE_CLIENT_ID` and `PR_AUTOUPDATE_APP_KEY`.
 
+### Release rules
+
+These rules keep a release to one command and one tag (#434).
+
+- **Scope freezes at the declaring commit.** A release holds exactly the main commit that sets `eng/release/candidate.json` to its tag. A PR that merges after that commit goes into the next release, also when it fixes something for this one. To ship it, declare the next `rc.N`.
+- **Merge the release scope first.** Run `eng/release/release.sh` only when every PR planned for the tag is merged. The candidate PR is the last merge for that version.
+- **Never move or delete a tag.** If the candidate build fails before `release-tag`, no tag or version is spent: fix main and run the same command again. If a tag build fails after the tag exists, declare the next version.
+- **Every merge to main has a passing `buildkite/bifrost-pr`.** The `main` ruleset requires it, and the source proof needs the tested merge of the PR that made the commit.
+- **One `/bk` for each review round.** Validate locally first with `scripts/ci/fast-gates.sh` and `scripts/ci/local.sh`. Post `/bk` only when the PR is ready for review. Make all fixes from one review round, push once, then post `/bk` once. A new head needs a new `/bk`. On agent PRs the delivery steward posts `/bk` and `/approve`. `release.sh` posts them for its own candidate PR.
+
 ### Recheck a revision-two candidate
 
 For the original component-based release layout, use a separate clean checkout of that
