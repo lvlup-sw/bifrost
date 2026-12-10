@@ -297,6 +297,11 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 accepted = true;
                 return true;
             }, cancellationToken);
+            if (start && Volatile.Read(ref requested) == 0 && observed is { State: IsolatedWorkerState.Deferred, RecheckAt: not null })
+            {
+                return observed;
+            }
+
             if (!accepted || observed.RecoveryEpoch != this.recovery?.Epoch ||
                 (start ? observed.State is IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown : observed.State != IsolatedWorkerState.Stopped))
             {

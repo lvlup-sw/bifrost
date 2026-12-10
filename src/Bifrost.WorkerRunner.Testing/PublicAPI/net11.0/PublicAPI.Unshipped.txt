@@ -1,0 +1,24 @@
+#nullable enable
+abstract Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget.CreateBackend() -> Bifrost.Durable.Workflow.Supervisor.Runner.IWorkerIsolationBackend!
+abstract Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget.Deployment(Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior behavior, Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest! request) -> Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationDeployment!
+Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior
+Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior.Fail = 1 -> Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior
+Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior.Succeed = 0 -> Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior
+Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior.Wait = 2 -> Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior
+Bifrost.WorkerRunner.Testing.WorkerIsolationConformance
+Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase
+Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase.Description.get -> string!
+Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase.Name.get -> string!
+Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase.RunAsync(Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget! target, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceException
+Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceException.WorkerIsolationConformanceException() -> void
+Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceException.WorkerIsolationConformanceException(string! message) -> void
+Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceException.WorkerIsolationConformanceException(string! message, System.Exception! innerException) -> void
+Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget
+Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget.WorkerIsolationConformanceTarget() -> void
+override Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase.ToString() -> string!
+static Bifrost.WorkerRunner.Testing.WorkerIsolationConformance.Cases.get -> System.Collections.Generic.IReadOnlyList<Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase!>!
+static Bifrost.WorkerRunner.Testing.WorkerIsolationConformance.Find(string! name) -> Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase!
+virtual Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget.PollInterval.get -> System.TimeSpan
+virtual Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget.Timeout.get -> System.TimeSpan
+virtual Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget.TimeProvider.get -> System.TimeProvider!

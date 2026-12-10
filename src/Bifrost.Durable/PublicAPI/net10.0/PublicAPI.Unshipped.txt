@@ -2,5 +2,14 @@
 Bifrost.Durable.Allocation.WorkflowPendingLimits.TenantClassWatermarks.get -> Bifrost.Durable.Allocation.DurableClassWatermarks?
 Bifrost.Durable.Allocation.WorkflowPendingLimits.TenantClassWatermarks.init -> void
 Bifrost.Durable.Workflow.DurablePoolAdministration
+Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.OutputDirectory = "/bifrost/out" -> string!
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.RequestPath = "/bifrost/request.json" -> string!
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.RequestVariable = "BIFROST_REQUEST" -> string!
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.ResultPath = "/bifrost/out/result.json" -> string!
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.ResultVariable = "BIFROST_RESULT" -> string!
+const Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.WorkDirectory = "/bifrost" -> string!
 static Bifrost.Durable.Workflow.DurablePoolAdministration.ChangeBifrostPoolOrderingAsync(this System.IServiceProvider! services, string! pool, Bifrost.Durable.Allocation.DurableVirtualPriority! replacement, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Bifrost.Durable.Workflow.DurableWorkflowRegistration.ApplyBifrostDefaults(this Npgsql.NpgsqlDataSourceBuilder! builder) -> Npgsql.NpgsqlDataSourceBuilder!
+static Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.Observation.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>!
+static Bifrost.Durable.Workflow.Supervisor.Runner.WorkerIsolationProtocol.Request.get -> System.Text.Json.Serialization.Metadata.JsonTypeInfo<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest!>!
