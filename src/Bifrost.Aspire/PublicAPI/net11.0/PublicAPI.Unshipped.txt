@@ -1,1 +1,3 @@
 #nullable enable
+*REMOVED*const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps,Bifrost.Server" -> string!

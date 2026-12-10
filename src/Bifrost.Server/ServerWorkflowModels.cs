@@ -1,0 +1,272 @@
+// =============================================================================
+// <copyright file="ServerWorkflowModels.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Text.Json.Serialization;
+using Bifrost.Contracts.Generated;
+
+namespace Bifrost.Server;
+
+/// <summary>Lifecycle status of a workflow run managed by <c>Bifrost.Server</c>.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<ServerWorkflowRunStatus>))]
+public enum ServerWorkflowRunStatus
+{
+    /// <summary>The workflow run has an active or queued step in progress.</summary>
+    Running,
+
+    /// <summary>The workflow run is parked waiting on an external signal, sleep timer, or human approval.</summary>
+    Waiting,
+
+    /// <summary>The workflow run was paused by an operator under generation fencing.</summary>
+    Paused,
+
+    /// <summary>The workflow run reached a terminal success state.</summary>
+    Succeeded,
+
+    /// <summary>The workflow run terminated with an unrecovered failure.</summary>
+    Failed,
+
+    /// <summary>The workflow run is quarantined in <c>ReviewRequired</c> awaiting operator reconciliation.</summary>
+    ReviewRequired,
+
+    /// <summary>The workflow run was cancelled.</summary>
+    Cancelled,
+}
+
+/// <summary>Request body for <c>POST /bifrost/v1/jobs:start</c>.</summary>
+public sealed record ServerJobStartRequest
+{
+    /// <summary>Gets the target catalog job name.</summary>
+    [JsonPropertyName("jobName")]
+    public required string JobName { get; init; }
+
+    /// <summary>Gets the target catalog job version.</summary>
+    [JsonPropertyName("jobVersion")]
+    public int JobVersion { get; init; } = 1;
+
+    /// <summary>Gets the idempotent operation or delivery key.</summary>
+    [JsonPropertyName("operationKey")]
+    public required string OperationKey { get; init; }
+
+    /// <summary>Gets the serialized job request JSON value.</summary>
+    [JsonPropertyName("input")]
+    public object? Input { get; init; }
+
+    /// <summary>Gets an optional fairness key override when not extracted via <c>B3-lite</c> or <c>B2</c>.</summary>
+    [JsonPropertyName("fairnessKey")]
+    public string? FairnessKey { get; init; }
+
+    /// <summary>Gets an optional deployment identifier override.</summary>
+    [JsonPropertyName("deploymentId")]
+    public string? DeploymentId { get; init; }
+}
+
+/// <summary>Receipt returned from <c>POST /bifrost/v1/jobs:start</c> and <c>GET /bifrost/v1/jobs/{workId}</c>.</summary>
+public sealed record ServerJobStatusReceipt
+{
+    /// <summary>Gets the allocator work identifier.</summary>
+    [JsonPropertyName("workId")]
+    public required Guid WorkId { get; init; }
+
+    /// <summary>Gets the invocation identifier.</summary>
+    [JsonPropertyName("invocationId")]
+    public required Guid InvocationId { get; init; }
+
+    /// <summary>Gets the owning tenant identifier.</summary>
+    [JsonPropertyName("tenant")]
+    public required string Tenant { get; init; }
+
+    /// <summary>Gets the catalog job name.</summary>
+    [JsonPropertyName("jobName")]
+    public required string JobName { get; init; }
+
+    /// <summary>Gets the catalog job version.</summary>
+    [JsonPropertyName("jobVersion")]
+    public required int JobVersion { get; init; }
+
+    /// <summary>Gets the current status string (<c>Pending</c>, <c>Running</c>, <c>Succeeded</c>, <c>Failed</c>, <c>ReviewRequired</c>).</summary>
+    [JsonPropertyName("status")]
+    public required string Status { get; init; }
+
+    /// <summary>Gets the committed JSON result when <see cref="Status"/> is <c>Succeeded</c>.</summary>
+    [JsonPropertyName("result")]
+    public object? Result { get; init; }
+
+    /// <summary>Gets the optional failure or quarantine reason.</summary>
+    [JsonPropertyName("reason")]
+    public string? Reason { get; init; }
+}
+
+/// <summary>Request body for <c>POST /bifrost/v1/workflows:start</c>.</summary>
+public sealed record ServerWorkflowStartRequest
+{
+    /// <summary>Gets the workflow name.</summary>
+    [JsonPropertyName("workflowName")]
+    public required string WorkflowName { get; init; }
+
+    /// <summary>Gets the workflow version.</summary>
+    [JsonPropertyName("workflowVersion")]
+    public int WorkflowVersion { get; init; } = 1;
+
+    /// <summary>Gets the logical workflow run scope within the caller's tenant.</summary>
+    [JsonPropertyName("scope")]
+    public required string Scope { get; init; }
+
+    /// <summary>Gets the initial <c>U-7</c> state envelope.</summary>
+    [JsonPropertyName("initialState")]
+    public required StateEnvelopeV1 InitialState { get; init; }
+
+    /// <summary>Gets an optional idempotency delivery key.</summary>
+    [JsonPropertyName("operationKey")]
+    public string? OperationKey { get; init; }
+
+    /// <summary>Gets an optional target deployment identifier; defaults to the newest active deployment for the workflow.</summary>
+    [JsonPropertyName("deploymentId")]
+    public string? DeploymentId { get; init; }
+
+    /// <summary>Gets an optional client-precomputed initial continuation (<c>ExpectedRunRevision == 0</c>).</summary>
+    [JsonPropertyName("precomputedStart")]
+    public SpeculativeContinuationV1? PrecomputedStart { get; init; }
+}
+
+/// <summary>Request body for <c>POST /bifrost/v1/workflows/{workflowName}/{version}/{scope}:signal</c>.</summary>
+public sealed record ServerWorkflowSignalRequest
+{
+    /// <summary>Gets the signal name declared on the workflow graph.</summary>
+    [JsonPropertyName("signalName")]
+    public required string SignalName { get; init; }
+
+    /// <summary>Gets the idempotency key deduplicating repeated signal deliveries.</summary>
+    [JsonPropertyName("deduplicationId")]
+    public required string DeduplicationId { get; init; }
+
+    /// <summary>Gets the signal JSON payload.</summary>
+    [JsonPropertyName("payload")]
+    public object? Payload { get; init; }
+}
+
+/// <summary>Request body for atomic <c>POST /bifrost/v1/workflows:signal-with-start</c>.</summary>
+public sealed record ServerWorkflowSignalWithStartRequest
+{
+    /// <summary>Gets the workflow name.</summary>
+    [JsonPropertyName("workflowName")]
+    public required string WorkflowName { get; init; }
+
+    /// <summary>Gets the workflow version.</summary>
+    [JsonPropertyName("workflowVersion")]
+    public int WorkflowVersion { get; init; } = 1;
+
+    /// <summary>Gets the logical workflow run scope within the caller's tenant.</summary>
+    [JsonPropertyName("scope")]
+    public required string Scope { get; init; }
+
+    /// <summary>Gets the initial <c>U-7</c> state envelope used when the run does not yet exist.</summary>
+    [JsonPropertyName("initialState")]
+    public required StateEnvelopeV1 InitialState { get; init; }
+
+    /// <summary>Gets the signal name to deliver or buffer.</summary>
+    [JsonPropertyName("signalName")]
+    public required string SignalName { get; init; }
+
+    /// <summary>Gets the idempotency key deduplicating repeated signal deliveries.</summary>
+    [JsonPropertyName("signalDeduplicationId")]
+    public required string SignalDeduplicationId { get; init; }
+
+    /// <summary>Gets the signal JSON payload.</summary>
+    [JsonPropertyName("signalPayload")]
+    public object? SignalPayload { get; init; }
+
+    /// <summary>Gets an optional target deployment identifier when starting a new run.</summary>
+    [JsonPropertyName("deploymentId")]
+    public string? DeploymentId { get; init; }
+}
+
+/// <summary>Committed <c>U-7</c> workflow state snapshot returned by <c>Query</c>, <c>Start</c>, and durable <c>Attach</c>.</summary>
+public sealed record ServerWorkflowSnapshot
+{
+    /// <summary>Gets the durable run identifier.</summary>
+    [JsonPropertyName("runId")]
+    public required Guid RunId { get; init; }
+
+    /// <summary>Gets the owning tenant identifier.</summary>
+    [JsonPropertyName("tenant")]
+    public required string Tenant { get; init; }
+
+    /// <summary>Gets the workflow name.</summary>
+    [JsonPropertyName("workflowName")]
+    public required string WorkflowName { get; init; }
+
+    /// <summary>Gets the workflow version.</summary>
+    [JsonPropertyName("workflowVersion")]
+    public required int WorkflowVersion { get; init; }
+
+    /// <summary>Gets the workflow run scope.</summary>
+    [JsonPropertyName("scope")]
+    public required string Scope { get; init; }
+
+    /// <summary>Gets the pinned immutable deployment identifier.</summary>
+    [JsonPropertyName("deploymentId")]
+    public required string DeploymentId { get; init; }
+
+    /// <summary>Gets the 64-hex service graph digest.</summary>
+    [JsonPropertyName("graphDigest")]
+    public required string GraphDigest { get; init; }
+
+    /// <summary>Gets the current fenced generation.</summary>
+    [JsonPropertyName("generation")]
+    public required long Generation { get; init; }
+
+    /// <summary>Gets the current monotonic cursor revision.</summary>
+    [JsonPropertyName("revision")]
+    public required int Revision { get; init; }
+
+    /// <summary>Gets the current lifecycle status.</summary>
+    [JsonPropertyName("status")]
+    public required ServerWorkflowRunStatus Status { get; init; }
+
+    /// <summary>Gets the current workflow node key, or <see langword="null"/> when terminal.</summary>
+    [JsonPropertyName("currentNode")]
+    public string? CurrentNode { get; init; }
+
+    /// <summary>Gets the latest committed immutable <c>U-7</c> state envelope.</summary>
+    [JsonPropertyName("state")]
+    public required StateEnvelopeV1 State { get; init; }
+
+    /// <summary>Gets the UTC timestamp when the run started.</summary>
+    [JsonPropertyName("startedAtUtc")]
+    public required DateTimeOffset StartedAtUtc { get; init; }
+
+    /// <summary>Gets the UTC timestamp when the cursor last committed.</summary>
+    [JsonPropertyName("updatedAtUtc")]
+    public required DateTimeOffset UpdatedAtUtc { get; init; }
+}
+
+/// <summary>Sideband unary memo write request for <c>POST /bifrost/v1/memos:write</c>.</summary>
+public sealed record ServerMemoWriteRequest
+{
+    /// <summary>Gets the owning tenant.</summary>
+    [JsonPropertyName("tenant")]
+    public required string Tenant { get; init; }
+
+    /// <summary>Gets the invariant visit effect scope.</summary>
+    [JsonPropertyName("effectScope")]
+    public required string EffectScope { get; init; }
+
+    /// <summary>Gets the signed scoped lease token.</summary>
+    [JsonPropertyName("leaseToken")]
+    public required string LeaseToken { get; init; }
+
+    /// <summary>Gets the logical sub-step key.</summary>
+    [JsonPropertyName("stepKey")]
+    public required string StepKey { get; init; }
+
+    /// <summary>Gets an optional portable schema identifier.</summary>
+    [JsonPropertyName("schemaId")]
+    public string? SchemaId { get; init; }
+
+    /// <summary>Gets the JSON value to memoize.</summary>
+    [JsonPropertyName("value")]
+    public object? Value { get; init; }
+}
