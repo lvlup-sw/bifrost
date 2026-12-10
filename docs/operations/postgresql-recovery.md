@@ -196,14 +196,14 @@ Set `RequireLosslessFailover` only on a `Synchronous` provider. Startup refuses 
 3. Register the profile on every host of the installation, with the same `Installation`:
 
    ```csharp
-   services.AddBifrostManagedRecovery(new ManagedRecoveryOptions
+   services.AddBifrostManagedRecovery(options =>
    {
-       Installation = "delivery-production",
-       Acknowledgment = ManagedCommitAcknowledgment.Synchronous,
-       AutomaticFailover = true,
-       RecoveryWindow = TimeSpan.FromDays(7),
-       HighWater = sharedHighWater,
-       Observer = destinationObserver,
+       options.Installation = "delivery-production";
+       options.Acknowledgment = ManagedCommitAcknowledgment.Synchronous;
+       options.AutomaticFailover = true;
+       options.RecoveryWindow = TimeSpan.FromDays(7);
+       options.HighWater = sharedHighWater;
+       options.Observer = destinationObserver;
    });
    ```
 
