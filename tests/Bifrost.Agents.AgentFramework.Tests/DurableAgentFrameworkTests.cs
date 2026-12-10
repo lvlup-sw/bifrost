@@ -504,6 +504,141 @@ public sealed class DurableAgentFrameworkTests
         await Assert.That(spans.Any(a => a.OperationName == AgentFrameworkTelemetry.ToolActivityName)).IsTrue();
     }
 
+    [Test]
+    public async Task StreamedTurnKillAndRetryReplaysStreamedTurnsAndToolCallsWithZeroModelCallsOnRetry()
+    {
+        int toolExecutions = 0;
+        var lookupTool = AIFunctionFactory.Create(
+            (string ticketId) =>
+            {
+                int run = Interlocked.Increment(ref toolExecutions);
+                return $"ticket={ticketId};status=open;run={run.ToString(CultureInfo.InvariantCulture)}";
+            },
+            name: "lookup_ticket",
+            description: "Reads ticket status.");
+
+        var chat = new MultiChunkStreamingToolChatClient();
+        var agent = chat.CreateDurableAIAgent(
+            instructions: "Stream ticket answers.",
+            name: "streaming-ticket-agent",
+            tools: [lookupTool]);
+        var runner = new DurableAgentRunner(agent);
+        var memoizer = new InMemoryAttemptStepMemoizer();
+        Guid effectId = Guid.NewGuid();
+
+        var attempt1Chunks = new List<string>();
+        var attempt1 = CreateAttemptContext("contoso", effectId, memoizer);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await runner.RunStreamingTurnAsync(
+                attempt1,
+                new AgentTurnEnvelope("stream-session-1", "Check T-900"),
+                (update, _) =>
+                {
+                    if (!string.IsNullOrEmpty(update.Text))
+                    {
+                        attempt1Chunks.Add(update.Text);
+                    }
+
+                    return ValueTask.CompletedTask;
+                });
+            throw new InvalidOperationException("Simulated worker kill before step outcome commits.");
+        });
+
+        await Assert.That(chat.StreamingModelCalls).IsEqualTo(2);
+        await Assert.That(chat.NonStreamingModelCalls).IsEqualTo(0);
+        await Assert.That(toolExecutions).IsEqualTo(1);
+        await Assert.That(attempt1Chunks.Count).IsEqualTo(3);
+
+        var attempt2Chunks = new List<string>();
+        var attempt2 = CreateAttemptContext("contoso", effectId, memoizer);
+        var replayedOutcome = await runner.RunStreamingTurnAsync(
+            attempt2,
+            new AgentTurnEnvelope("stream-session-1", "Check T-900"),
+            (update, _) =>
+            {
+                if (!string.IsNullOrEmpty(update.Text))
+                {
+                    attempt2Chunks.Add(update.Text);
+                }
+
+                return ValueTask.CompletedTask;
+            });
+
+        await Assert.That(chat.StreamingModelCalls).IsEqualTo(2);
+        await Assert.That(chat.NonStreamingModelCalls).IsEqualTo(0);
+        await Assert.That(toolExecutions).IsEqualTo(1);
+        await Assert.That(replayedOutcome.ChatCallCount).IsEqualTo(2);
+        await Assert.That(replayedOutcome.ReplayedChatCallCount).IsEqualTo(2);
+        await Assert.That(replayedOutcome.ToolCallCount).IsEqualTo(1);
+        await Assert.That(replayedOutcome.ReplayedToolCallCount).IsEqualTo(1);
+        await Assert.That(replayedOutcome.ResponseText).IsEqualTo("Streamed summary: ticket=T-900;status=open;run=1 - done.");
+        await Assert.That(string.Concat(attempt2Chunks)).IsEqualTo("Streamed summary: ticket=T-900;status=open;run=1 - done.");
+    }
+
+    [Test]
+    public async Task StreamedTurnKilledMidToolReplaysFirstStreamedModelCallWithoutRebillingProvider()
+    {
+        int lookupCalls = 0;
+        int auditCalls = 0;
+        using var attempt1KillCts = new CancellationTokenSource();
+        var lookupTool = AIFunctionFactory.Create(
+            (string ticketId) =>
+            {
+                int run = Interlocked.Increment(ref lookupCalls);
+                return $"ticket={ticketId};run={run.ToString(CultureInfo.InvariantCulture)}";
+            },
+            name: "lookup_ticket",
+            description: "Reads ticket status.");
+        var auditTool = AIFunctionFactory.Create(
+            (string ticketId, CancellationToken ct) =>
+            {
+                if (Interlocked.Increment(ref auditCalls) == 1)
+                {
+                    attempt1KillCts.Cancel();
+                    ct.ThrowIfCancellationRequested();
+                }
+
+                return $"audited={ticketId}";
+            },
+            name: "audit_ticket",
+            description: "Audits ticket access.");
+
+        var chat = new TwoToolStreamingChatClient();
+        var agent = chat.CreateDurableAIAgent(
+            instructions: "Lookup and audit tickets.",
+            name: "two-tool-streaming-agent",
+            tools: [lookupTool, auditTool]);
+        var runner = new DurableAgentRunner(agent);
+        var memoizer = new InMemoryAttemptStepMemoizer();
+        Guid effectId = Guid.NewGuid();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+        {
+            await runner.RunStreamingTurnAsync(
+                CreateAttemptContext("contoso", effectId, memoizer),
+                new AgentTurnEnvelope("stream-session-2", "Inspect T-777"),
+                cancellationToken: attempt1KillCts.Token);
+        });
+
+        await Assert.That(chat.FirstTurnStreamingCalls).IsEqualTo(1);
+        await Assert.That(chat.SecondTurnStreamingCalls).IsEqualTo(0);
+        await Assert.That(lookupCalls).IsEqualTo(1);
+        await Assert.That(auditCalls).IsEqualTo(1);
+
+        var completed = await runner.RunStreamingTurnAsync(
+            CreateAttemptContext("contoso", effectId, memoizer),
+            new AgentTurnEnvelope("stream-session-2", "Inspect T-777"));
+
+        await Assert.That(chat.FirstTurnStreamingCalls).IsEqualTo(1);
+        await Assert.That(chat.SecondTurnStreamingCalls).IsEqualTo(1);
+        await Assert.That(lookupCalls).IsEqualTo(1);
+        await Assert.That(auditCalls).IsEqualTo(2);
+        await Assert.That(completed.ReplayedChatCallCount).IsEqualTo(1);
+        await Assert.That(completed.ReplayedToolCallCount).IsEqualTo(1);
+        await Assert.That(completed.ResponseText).IsEqualTo("Completed: ticket=T-777;run=1 | audited=T-777");
+    }
+
     private static JobAttemptContext CreateAttemptContext(string tenant, Guid effectId, IAttemptStepMemoizer memoizer)
     {
         Guid invocationId = Guid.NewGuid();
@@ -803,6 +938,118 @@ public sealed class DurableAgentFrameworkTests
         {
             sink.Enqueue(decision);
             return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class MultiChunkStreamingToolChatClient : IChatClient
+    {
+        private int streamingCalls;
+        private int nonStreamingCalls;
+
+        internal int StreamingModelCalls => Volatile.Read(ref this.streamingCalls);
+
+        internal int NonStreamingModelCalls => Volatile.Read(ref this.nonStreamingCalls);
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref this.nonStreamingCalls);
+            throw new InvalidOperationException("Streaming turn should not invoke GetResponseAsync.");
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref this.streamingCalls);
+            await Task.Yield();
+            var toolResult = messages
+                .SelectMany(m => m.Contents)
+                .OfType<FunctionResultContent>()
+                .LastOrDefault();
+            if (toolResult is null)
+            {
+                var call = new FunctionCallContent(
+                    "call-stream-1",
+                    "lookup_ticket",
+                    new Dictionary<string, object?> { ["ticketId"] = "T-900" });
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [call]) { ResponseId = "resp-1" };
+                yield break;
+            }
+
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "Streamed summary: ") { ResponseId = "resp-2" };
+            await Task.Yield();
+            yield return new ChatResponseUpdate(ChatRole.Assistant, $"{toolResult.Result}") { ResponseId = "resp-2" };
+            await Task.Yield();
+            yield return new ChatResponseUpdate(ChatRole.Assistant, " - done.") { ResponseId = "resp-2" };
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceKey is null && serviceType.IsInstanceOfType(this) ? this : null;
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class TwoToolStreamingChatClient : IChatClient
+    {
+        private int firstTurnCalls;
+        private int secondTurnCalls;
+
+        internal int FirstTurnStreamingCalls => Volatile.Read(ref this.firstTurnCalls);
+
+        internal int SecondTurnStreamingCalls => Volatile.Read(ref this.secondTurnCalls);
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Streaming turn should not invoke GetResponseAsync.");
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            var toolResults = messages
+                .SelectMany(m => m.Contents)
+                .OfType<FunctionResultContent>()
+                .ToArray();
+            if (toolResults.Length == 0)
+            {
+                Interlocked.Increment(ref this.firstTurnCalls);
+                var lookup = new FunctionCallContent(
+                    "call-lookup",
+                    "lookup_ticket",
+                    new Dictionary<string, object?> { ["ticketId"] = "T-777" });
+                var audit = new FunctionCallContent(
+                    "call-audit",
+                    "audit_ticket",
+                    new Dictionary<string, object?> { ["ticketId"] = "T-777" });
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [lookup, audit]) { ResponseId = "resp-tools" };
+                yield break;
+            }
+
+            Interlocked.Increment(ref this.secondTurnCalls);
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "Completed: ") { ResponseId = "resp-final" };
+            yield return new ChatResponseUpdate(
+                ChatRole.Assistant,
+                $"{toolResults[0].Result} | {toolResults[1].Result}")
+            {
+                ResponseId = "resp-final",
+            };
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceKey is null && serviceType.IsInstanceOfType(this) ? this : null;
+
+        public void Dispose()
+        {
         }
     }
 }
