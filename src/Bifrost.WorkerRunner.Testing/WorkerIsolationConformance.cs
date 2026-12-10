@@ -12,21 +12,58 @@ using Bifrost.Services.Compilation;
 namespace Bifrost.WorkerRunner.Testing;
 
 /// <summary>One named check of the isolation contract.</summary>
-/// <param name="Name">The stable case name, usable as a test display name.</param>
-/// <param name="Description">What the backend must do.</param>
-public sealed record WorkerIsolationConformanceCase(string Name, string Description)
+/// <remarks>The kit owns every case. Read them from <see cref="WorkerIsolationConformance.Cases"/>.</remarks>
+public sealed record WorkerIsolationConformanceCase
 {
+    internal WorkerIsolationConformanceCase(string name, string description)
+    {
+        this.Name = name;
+        this.Description = description;
+    }
+
+    /// <summary>Gets the stable case name, usable as a test display name.</summary>
+    public string Name { get; }
+
+    /// <summary>Gets what the backend must do.</summary>
+    public string Description { get; }
+
     internal Func<ConformanceRun, Task> Body { get; init; } = _ => Task.CompletedTask;
 
     /// <summary>Runs the case against a target and throws <see cref="WorkerIsolationConformanceException"/> on a breach.</summary>
+    /// <remarks>
+    /// The case has a budget of eight times <see cref="WorkerIsolationConformanceTarget.Timeout"/>, and each wait or stop has
+    /// one <see cref="WorkerIsolationConformanceTarget.Timeout"/>. A backend call that does not return in its budget fails the
+    /// case. After the case, the kit stops every launch it made, with a separate budget. A launch that does not stop fails a
+    /// case that otherwise passed.
+    /// </remarks>
     /// <param name="target">The backend under test.</param>
     /// <param name="cancellationToken">Cancels the case.</param>
     /// <returns>A task that completes when the case passes.</returns>
     public async Task RunAsync(WorkerIsolationConformanceTarget target, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(target);
-        await using var run = new ConformanceRun(this.Name, target, cancellationToken);
-        await this.Body(run);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(target.Timeout * 8);
+        var run = new ConformanceRun(this.Name, target, budget.Token);
+        IReadOnlyList<string> unresolved;
+        try
+        {
+            await this.Body(run);
+        }
+        catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new WorkerIsolationConformanceException(
+                $"{this.Name}: a backend call did not return within the case budget of {target.Timeout * 8}.", error);
+        }
+        finally
+        {
+            unresolved = await run.CleanUpAsync();
+        }
+
+        if (unresolved.Count > 0)
+        {
+            throw new WorkerIsolationConformanceException($"{this.Name}: the clean-up did not stop {string.Join("; ", unresolved)}.");
+        }
     }
 
     /// <inheritdoc/>
@@ -232,7 +269,8 @@ internal sealed class AcceptanceProbe
 }
 
 /// <summary>The state of one case run: its backends, launches and clean-up.</summary>
-internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarget target, CancellationToken token) : IAsyncDisposable
+/// <remarks>Each wait and stop has its own budget of <see cref="WorkerIsolationConformanceTarget.Timeout"/>.</remarks>
+internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarget target, CancellationToken token)
 {
     private readonly List<IWorkerIsolationBackend> backends = [];
     private readonly List<WorkerIsolationLaunch> launches = [];
@@ -296,10 +334,11 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
         IsolatedWorkerState expected)
     {
         var deadline = DateTimeOffset.UtcNow + this.Target.Timeout;
+        using var limit = this.Limit();
         IsolatedWorkerObservation observed;
         do
         {
-            observed = await backend.LookupAsync(launch.Request.LaunchId, this.Token);
+            observed = await this.BoundedAsync(limit, "a lookup", ct => backend.LookupAsync(launch.Request.LaunchId, ct));
             if (observed.State == expected)
             {
                 return observed;
@@ -311,7 +350,11 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
                 break;
             }
 
-            await Task.Delay(this.Target.PollInterval, this.Token);
+            await this.BoundedAsync(limit, "a wait", async ct =>
+            {
+                await Task.Delay(this.Target.PollInterval, ct);
+                return true;
+            });
         }
         while (DateTimeOffset.UtcNow < deadline);
 
@@ -321,51 +364,113 @@ internal sealed class ConformanceRun(string name, WorkerIsolationConformanceTarg
     internal async Task<IsolatedWorkerObservation> StopAsync(WorkerIsolationLaunch launch, IWorkerIsolationBackend? backend = null)
     {
         var deadline = DateTimeOffset.UtcNow + this.Target.Timeout;
+        var stopper = backend ?? this.Backend();
+        using var limit = this.Limit();
         IsolatedWorkerObservation stopped;
         do
         {
-            stopped = await (backend ?? this.Backend()).StopAsync(launch.Request.LaunchId, null, AcceptanceProbe.AllowAll, this.Token);
+            stopped = await this.BoundedAsync(limit, "a stop",
+                ct => stopper.StopAsync(launch.Request.LaunchId, null, AcceptanceProbe.AllowAll, ct));
             if (stopped.State == IsolatedWorkerState.Stopped)
             {
                 this.Expect(stopped.ActualSpend is not null, "the stop reported no actual spend");
                 return stopped;
             }
 
-            await Task.Delay(this.Target.PollInterval, this.Token);
+            await this.BoundedAsync(limit, "a wait", async ct =>
+            {
+                await Task.Delay(this.Target.PollInterval, ct);
+                return true;
+            });
         }
         while (DateTimeOffset.UtcNow < deadline);
 
         throw new WorkerIsolationConformanceException($"{name}: the stop reported {stopped.State}, not Stopped.");
     }
 
-    public async ValueTask DisposeAsync()
+    /// <summary>Stops every launch of the run with a separate budget, then disposes every backend.</summary>
+    /// <returns>A description of each launch that did not stop.</returns>
+    internal async Task<IReadOnlyList<string>> CleanUpAsync()
     {
-        if (this.backends.Count > 0)
+        var unresolved = new List<string>();
+        try
         {
-            var backend = this.backends[^1];
-            foreach (var launch in this.launches)
+            if (this.backends.Count > 0)
             {
-                try
+                var backend = this.backends[^1];
+                foreach (var launch in this.launches)
                 {
-                    await backend.StopAsync(launch.Request.LaunchId, null, AcceptanceProbe.AllowAll, CancellationToken.None);
+                    string? problem = await StopForCleanUpAsync(backend, launch.Request.LaunchId);
+                    if (problem is not null)
+                    {
+                        unresolved.Add($"launch {launch.Request.LaunchId:D} ({problem})");
+                    }
                 }
-                catch (Exception error) when (error is not OutOfMemoryException)
+            }
+        }
+        finally
+        {
+            foreach (var backend in this.backends)
+            {
+                if (backend is IAsyncDisposable asyncDisposable)
                 {
-                    _ = error;
+                    await asyncDisposable.DisposeAsync();
+                }
+                else if (backend is IDisposable disposable)
+                {
+                    disposable.Dispose();
                 }
             }
         }
 
-        foreach (var backend in this.backends)
+        return unresolved;
+
+        async Task<string?> StopForCleanUpAsync(IWorkerIsolationBackend backend, Guid launchId)
         {
-            if (backend is IAsyncDisposable asyncDisposable)
+            using var limit = new CancellationTokenSource(this.Target.Timeout);
+            IsolatedWorkerState state = IsolatedWorkerState.Unknown;
+            try
             {
-                await asyncDisposable.DisposeAsync();
+                while (!limit.IsCancellationRequested)
+                {
+                    state = (await backend.StopAsync(launchId, null, AcceptanceProbe.AllowAll, limit.Token)).State;
+                    if (state == IsolatedWorkerState.Stopped)
+                    {
+                        return null;
+                    }
+
+                    await Task.Delay(this.Target.PollInterval, limit.Token);
+                }
             }
-            else if (backend is IDisposable disposable)
+            catch (OperationCanceledException) when (limit.IsCancellationRequested)
             {
-                disposable.Dispose();
+                return $"no Stopped within {this.Target.Timeout}, last {state}";
             }
+            catch (Exception error) when (error is not (OutOfMemoryException or OperationCanceledException))
+            {
+                return $"{error.GetType().Name}: {error.Message}";
+            }
+
+            return $"no Stopped within {this.Target.Timeout}, last {state}";
+        }
+    }
+
+    private CancellationTokenSource Limit()
+    {
+        var limit = CancellationTokenSource.CreateLinkedTokenSource(this.Token);
+        limit.CancelAfter(this.Target.Timeout);
+        return limit;
+    }
+
+    private async Task<T> BoundedAsync<T>(CancellationTokenSource limit, string call, Func<CancellationToken, ValueTask<T>> action)
+    {
+        try
+        {
+            return await action(limit.Token);
+        }
+        catch (OperationCanceledException error) when (limit.IsCancellationRequested && !this.Token.IsCancellationRequested)
+        {
+            throw new WorkerIsolationConformanceException($"{name}: {call} did not return within {this.Target.Timeout}.", error);
         }
     }
 }
