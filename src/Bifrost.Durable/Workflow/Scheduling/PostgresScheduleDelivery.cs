@@ -159,10 +159,14 @@ public sealed class PostgresScheduleBindings
     /// <summary>Binds route-free bindings to the host's registered route table, and validates each job schedule's route there.</summary>
     internal PostgresScheduleBindings Bind(DurableDispatchRoutes registered) => this.routes is null ? new(this, registered) : this;
 
+    /// <remarks>
+    /// An occurrence of a higher generation resolves when its digest, target and input contract match: an older graph that
+    /// can deliver a newer calendar rebinds it on rollback, and the calendar keeps its generation.
+    /// </remarks>
     internal Binding? Resolve(WorkflowOccurrence occurrence) =>
         this.Service == occurrence.Scope.Service && this.GraphDigest == occurrence.GraphDigest &&
         this.bindings is not null && this.bindings.TryGetValue(occurrence.Scope.Key, out var binding) &&
-        binding.Schedule.Job == occurrence.Job && binding.Schedule.Generation == occurrence.Generation &&
+        binding.Schedule.Job == occurrence.Job && binding.Schedule.Generation <= occurrence.Generation &&
         binding.Schedule.Input is { } expected && expected.Id == occurrence.Input.Id &&
         expected.OutputSchema == occurrence.Input.OutputSchema &&
         expected.InputSchemas.SequenceEqual(occurrence.Input.InputSchemas, StringComparer.Ordinal)
