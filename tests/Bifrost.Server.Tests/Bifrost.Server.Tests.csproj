@@ -13,6 +13,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Bifrost.Inspector\Bifrost.Inspector.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Server\Bifrost.Server.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Platform.Contracts\Bifrost.Platform.Contracts.csproj" />
   </ItemGroup>
