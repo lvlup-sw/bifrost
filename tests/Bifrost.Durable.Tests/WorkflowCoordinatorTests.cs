@@ -903,7 +903,10 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 await host.StartAsync();
-                return new Fixture(host, host.Services.CreateAsyncScope(), NpgsqlDataSource.Create(connection), compiled.Digest, pool, fault, schema + "doc");
+                return new Fixture(host, host.Services.CreateAsyncScope(), NpgsqlDataSource.Create(connection), compiled.Digest, pool, fault, schema + "doc")
+                {
+                    OwnedSchema = providerSchema is null ? schema : null,
+                };
             }
             catch
             {
@@ -929,11 +932,25 @@ public sealed partial class WorkflowCoordinatorTests
             return await command.ExecuteScalarAsync();
         }
 
+        /// <summary>Gets the schema prefix that this fixture generated and drops on dispose, or null when a test shares its schema.</summary>
+        /// <remarks>
+        /// Each fixture creates three schemas. Left behind, they grow the catalog by hundreds of schemas a run,
+        /// and every later run on the same database migrates and queries more slowly.
+        /// </remarks>
+        public string? OwnedSchema { get; init; }
+
         public async ValueTask DisposeAsync()
         {
             await scope.DisposeAsync();
             await host.StopAsync();
             host.Dispose();
+            if (this.OwnedSchema is { } owned)
+            {
+                await using var drop = inspector.CreateCommand(
+                    $"DROP SCHEMA IF EXISTS \"{owned}doc\", \"{owned}msg\", \"{owned}queue\" CASCADE");
+                await drop.ExecuteNonQueryAsync();
+            }
+
             await inspector.DisposeAsync();
         }
 
