@@ -7,12 +7,16 @@ namespace Bifrost.Durable.Workflow.Recovery;
 /// <inheritdoc cref="ManagedRecoveryRuntimeGate"/>
 public sealed partial class ManagedRecoveryRuntimeGate
 {
-    private const string PrivilegeQuery =
-        "SELECT pg_catalog.has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE')";
+    private const string PrivilegeQuery = """
+        SELECT pg_catalog.has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE')
+           AND pg_catalog.has_function_privilege('pg_catalog.pg_control_checkpoint()', 'EXECUTE')
+        """;
 
     private const string ReadableIdentityQuery = """
         SELECT pg_catalog.host(pg_catalog.inet_server_addr()), pg_catalog.inet_server_port(),
-               (SELECT system_identifier::text FROM pg_catalog.pg_control_system()), pg_catalog.pg_is_in_recovery()
+               (SELECT s.system_identifier::text || '/' || c.timeline_id::text
+                FROM pg_catalog.pg_control_system() s, pg_catalog.pg_control_checkpoint() c),
+               pg_catalog.pg_is_in_recovery()
         """;
 
     private const string LimitedIdentityQuery = """
@@ -55,10 +59,15 @@ public sealed partial class ManagedRecoveryRuntimeGate
         return reader.GetInt64(0) == epoch.Value && recorded.SameServer(server) ? null : server;
     }
 
-    private async Task<RecoveryGateException> RefuseStaleAsync(CancellationToken cancellationToken)
+    /// <summary>Refuses a stale mutation. Renews the epoch only when no renewal moved it past the epoch the caller observed.</summary>
+    private async Task<RecoveryGateException> RefuseStaleAsync(RecoveryEpoch observed, CancellationToken cancellationToken)
     {
         Refusals.Add(1);
-        await this.RenewAsync(preflight: false, cancellationToken);
+        if (this.CurrentEpoch == observed)
+        {
+            await this.RenewAsync(preflight: false, cancellationToken);
+        }
+
         return new RecoveryGateException("The managed recovery epoch moved. Retry under the renewed epoch.");
     }
 
@@ -131,6 +140,12 @@ public sealed partial class ManagedRecoveryRuntimeGate
         var mark = await this.highWater.ReadAsync(installation, cancellationToken);
         await using var connection = await this.workload.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var timeout = new NpgsqlCommand(
+            $"SET LOCAL lock_timeout = {(long)Math.Max(1000, this.options.DrainTimeout.TotalMilliseconds)}", connection, transaction))
+        {
+            await timeout.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await using (var privilege = new NpgsqlCommand(PrivilegeQuery, connection, transaction))
         {
             this.systemReadable = await privilege.ExecuteScalarAsync(cancellationToken) is true;
@@ -157,7 +172,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
             """, connection, transaction))
         {
             locked.Parameters.AddWithValue(installation);
-            await using var reader = await locked.ExecuteReaderAsync(cancellationToken);
+            await using var reader = await ReadLockedAsync(locked, cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
                 prior = reader.GetInt64(0);
@@ -222,14 +237,27 @@ public sealed partial class ManagedRecoveryRuntimeGate
             LogRestoreDetected(this.logger, installation, prior ?? 0, mark ?? 0, next);
         }
 
-        if (previous is not null && previous.Value != next)
+        if ((previous?.Value ?? prior) is { } from && from != next)
         {
             Interlocked.Increment(ref this.renewalCount);
             Renewals.Add(1);
-            LogRenewed(this.logger, installation, previous.Value, next, moved);
+            LogRenewed(this.logger, installation, from, next, moved);
         }
 
         return true;
+    }
+
+    private static async Task<NpgsqlDataReader> ReadLockedAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await command.ExecuteReaderAsync(cancellationToken);
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.LockNotAvailable)
+        {
+            throw new RecoveryGateException(
+                "The epoch renewal waited longer than the drain timeout for a transaction that holds the epoch row. Retry the mutation.");
+        }
     }
 
     private async ValueTask<string?> ReadGenerationAsync(CancellationToken cancellationToken) =>
@@ -258,6 +286,10 @@ public sealed partial class ManagedRecoveryRuntimeGate
     [LoggerMessage(EventId = 1604, Level = LogLevel.Warning,
         Message = "Managed recovery installation {Installation}: {InFlight} permits were still in flight when the drain timed out.")]
     private static partial void LogDrainTimeout(ILogger logger, string installation, long inFlight);
+
+    [LoggerMessage(EventId = 1605, Level = LogLevel.Warning,
+        Message = "Managed recovery installation {Installation} keeps its restore high-water mark in a per-host file under {Directory}. A host that loses the file cannot detect a restore. Supply a shared IManagedRecoveryHighWater.")]
+    private static partial void LogPerHostHighWater(ILogger logger, string installation, string directory);
 
     private sealed record ServerState(string? Address, int? Port, string? SystemIdentifier, string? Generation, bool InRecovery = false)
     {

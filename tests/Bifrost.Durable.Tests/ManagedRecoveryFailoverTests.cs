@@ -12,7 +12,7 @@ namespace Bifrost.Durable.Tests;
 public sealed class ManagedRecoveryFailoverTests
 {
     [Test]
-    public async Task Failover_DuringARun_RenewsInProcessRefusesStaleSendsAndSendsNoEffectTwiceDifferently()
+    public async Task Failover_DuringARun_RenewsInProcessRefusesEverySendPreparedUnderTheOldEpoch()
     {
         var name = $"managed_{Guid.NewGuid():N}";
         var primary = await CreateDatabaseAsync(Primary, name: name);
@@ -28,19 +28,20 @@ public sealed class ManagedRecoveryFailoverTests
             await follower.StartAsync();
             await CopyEpochRowAsync(primary, standby);
 
-            var destination = new ConcurrentDictionary<int, ConcurrentBag<string>>();
+            var destination = new ConcurrentDictionary<int, ConcurrentBag<long>>();
+            var staleAttempts = 0;
             var refused = 0;
-            using var switched = new SemaphoreSlim(0);
 
-            async Task SendAsync(int effect)
+            async Task SendAsync(int effect, RecoveryEpoch? prepared)
             {
-                while (true)
+                for (int attempt = 0; attempt < 50; attempt++)
                 {
-                    var epoch = session.Epoch;
+                    var epoch = prepared ?? session.Epoch;
+                    prepared = null;
                     try
                     {
                         await host.VerifySendAsync(epoch, CancellationToken.None);
-                        destination.GetOrAdd(effect, _ => []).Add($"payload-{effect}");
+                        destination.GetOrAdd(effect, _ => []).Add(epoch.Value);
                         return;
                     }
                     catch (RecoveryGateException)
@@ -49,30 +50,28 @@ public sealed class ManagedRecoveryFailoverTests
                     }
                     catch (NpgsqlException)
                     {
+                        await Task.Delay(TimeSpan.FromMilliseconds(20));
                     }
                 }
+
+                throw new InvalidOperationException($"Effect {effect} was not sent after 50 attempts.");
             }
 
-            var senders = Enumerable.Range(0, 40).Select(async effect =>
-            {
-                if (effect == 20)
-                {
-                    await switched.WaitAsync();
-                    switched.Release();
-                }
-
-                await SendAsync(effect);
-            }).ToList();
-            await Task.WhenAll(senders.Take(20));
+            await Task.WhenAll(Enumerable.Range(0, 20).Select(effect => SendAsync(effect, null)));
             route.SwitchTo(standby);
-            switched.Release();
-            await Task.WhenAll(senders);
+            await Task.WhenAll(Enumerable.Range(20, 20).Select(effect =>
+            {
+                Interlocked.Increment(ref staleAttempts);
+                return SendAsync(effect, before);
+            }));
 
             await Assert.That(session.Epoch.Value).IsGreaterThan(before.Value);
             await Assert.That(host.RenewalCount).IsEqualTo(1L);
-            await Assert.That(refused).IsGreaterThanOrEqualTo(1);
+            await Assert.That(refused).IsGreaterThanOrEqualTo(staleAttempts);
             await Assert.That(destination.Count).IsEqualTo(40);
-            await Assert.That(destination.Values.All(payloads => payloads.Distinct().Count() == 1)).IsTrue();
+            await Assert.That(destination.Values.All(sends => sends.Count == 1)).IsTrue();
+            await Assert.That(Enumerable.Range(0, 20).All(effect => destination[effect].Single() == before.Value)).IsTrue();
+            await Assert.That(Enumerable.Range(20, 20).All(effect => destination[effect].Single() == session.Epoch.Value)).IsTrue();
             await Assert.That(await ScalarAsync(standby, "SELECT epoch FROM bifrost_allocation.managed_epoch")).IsEqualTo(session.Epoch.Value);
 
             await Assert.ThrowsAsync<RecoveryGateException>(() => follower.VerifySendAsync(before, CancellationToken.None));
@@ -104,7 +103,7 @@ public sealed class ManagedRecoveryFailoverTests
 
             var renewal = Task.Run(async () =>
             {
-                while (true)
+                for (int attempt = 0; attempt < 200; attempt++)
                 {
                     try
                     {
@@ -116,8 +115,11 @@ public sealed class ManagedRecoveryFailoverTests
                     }
                     catch (NpgsqlException)
                     {
+                        await Task.Delay(TimeSpan.FromMilliseconds(20));
                     }
                 }
+
+                throw new InvalidOperationException("The stale send was never refused.");
             });
             await Task.Delay(TimeSpan.FromMilliseconds(200));
             await Assert.That(renewal.IsCompleted).IsFalse();

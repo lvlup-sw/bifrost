@@ -44,6 +44,10 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         this.options = options;
         this.highWater = options.HighWater ?? new FileManagedRecoveryHighWater(options.HighWaterDirectory ?? AppContext.BaseDirectory);
         this.logger = (ILogger?)logger ?? NullLogger.Instance;
+        if (options.HighWater is null)
+        {
+            LogPerHostHighWater(this.logger, options.Installation, options.HighWaterDirectory ?? AppContext.BaseDirectory);
+        }
     }
 
     /// <summary>Gets the epoch this host follows, or null before <see cref="StartAsync"/> completes.</summary>
@@ -96,7 +100,7 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         }
 
         permit.Release();
-        throw await this.RefuseStaleAsync(cancellationToken);
+        throw await this.RefuseStaleAsync(epoch, cancellationToken);
     }
 
     /// <summary>Checks that an external send prepared under the epoch may go out now.</summary>
@@ -116,7 +120,7 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
 
         if (stale is not null)
         {
-            throw await this.RefuseStaleAsync(cancellationToken);
+            throw await this.RefuseStaleAsync(epoch, cancellationToken);
         }
     }
 
@@ -181,7 +185,18 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
             """, transaction.Connection, transaction);
         command.Parameters.AddWithValue(epoch.Installation);
         command.Parameters.AddWithValue(epoch.Value);
-        if (await command.ExecuteScalarAsync(cancellationToken) is not 1)
+        object? row;
+        try
+        {
+            row = await command.ExecuteScalarAsync(cancellationToken);
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.ReadOnlySqlTransaction)
+        {
+            Refusals.Add(1);
+            throw new RecoveryGateException($"The managed workload server is read-only ({error.SqlState}). The mutation is refused.");
+        }
+
+        if (row is not 1)
         {
             Refusals.Add(1);
             throw new RecoveryGateException("The managed recovery epoch moved before the mutation committed.");

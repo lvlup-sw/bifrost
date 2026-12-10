@@ -11,7 +11,8 @@ public static class ManagedRecoveryRegistration
     /// <summary>Registers the managed epoch gate and joins the installation epoch before the host starts listeners.</summary>
     /// <remarks>
     /// The epoch row lives in the workload database. Migrate the allocator store before the host starts. A host takes either
-    /// this profile or <see cref="RuntimeRecoveryRegistration.AddBifrostRecoveryRuntime"/>, never both.
+    /// this profile or <see cref="RuntimeRecoveryRegistration.AddBifrostRecoveryRuntime"/>, never both. A high-water store or an effect observer left unset in the options
+    /// is resolved from the container when one is registered there. A second call does nothing.
     /// </remarks>
     public static IServiceCollection AddBifrostManagedRecovery(this IServiceCollection services, Action<ManagedRecoveryOptions> configure)
     {
@@ -24,14 +25,24 @@ public static class ManagedRecoveryRegistration
             throw new ArgumentException("Set ManagedRecoveryOptions.Installation to the identity that every host of this workload shares.", nameof(configure));
         }
 
+        if (services.Any(value => value.ServiceType == typeof(ManagedRecoveryRuntimeGate)))
+        {
+            return services;
+        }
+
         if (services.Any(value => value.ServiceType == typeof(RecoveryRuntimeSession)))
         {
             throw new InvalidOperationException(
                 "The host already has a recovery profile. Register either the managed or the protected recovery profile, not both.");
         }
 
-        services.AddSingleton(provider => new ManagedRecoveryRuntimeGate(DurableWorkflowRegistration.DataSource(provider), options,
-            provider.GetService<ILogger<ManagedRecoveryRuntimeGate>>()));
+        services.AddSingleton(provider =>
+        {
+            options.HighWater ??= provider.GetService<IManagedRecoveryHighWater>();
+            options.Observer ??= provider.GetService<IEffectDestinationObserver>();
+            return new ManagedRecoveryRuntimeGate(DurableWorkflowRegistration.DataSource(provider), options,
+                provider.GetService<ILogger<ManagedRecoveryRuntimeGate>>());
+        });
         services.AddSingleton(provider => new RecoveryRuntimeSession(provider.GetRequiredService<ManagedRecoveryRuntimeGate>(),
             new RecoveryEpoch(options.Installation, 1)));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ManagedRecoveryStartup>());

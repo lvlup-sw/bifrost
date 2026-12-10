@@ -43,6 +43,17 @@ public sealed class ManagedRecoveryEpochTests
     }
 
     [Test]
+    public async Task AddBifrostManagedRecovery_CalledTwice_RegistersOneGate()
+    {
+        var services = new ServiceCollection()
+            .AddBifrostManagedRecovery(options => options.Installation = "twice")
+            .AddBifrostManagedRecovery(options => options.Installation = "twice");
+
+        await Assert.That(services.Count(value => value.ServiceType == typeof(ManagedRecoveryRuntimeGate))).IsEqualTo(1);
+        await Assert.That(services.Count(value => value.ServiceType == typeof(RecoveryRuntimeSession))).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task EnterAsync_BeforeStart_Refused()
     {
         await using var workload = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1");
