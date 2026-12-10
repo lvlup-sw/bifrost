@@ -568,6 +568,7 @@ export interface ScheduleDescriptorV1 {
   readonly revision: NonnegativeInteger;
   readonly lastFiredAt?: UtcInstant;
   readonly nextFireAt?: UtcInstant;
+  readonly tenant?: string;
 }
 
 export interface ScheduleDiscoveryPageV1 {
@@ -585,6 +586,7 @@ export interface ScheduleDiscoveryQueryV1 {
   readonly name?: string;
   readonly limit?: SequenceNumber;
   readonly cursor?: string;
+  readonly allTenants?: boolean;
 }
 
 export type ScheduleOccurrenceStatusV1 = "pending" | "delivered" | "needsReview" | "superseded" | "rejected" | "throttled";
@@ -3082,6 +3084,10 @@ export const schemaDocuments = {
       },
       "nextFireAt": {
         "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "tenant": {
+        "type": "string",
+        "description": "The tenant that owns the calendar. Set only in a page that lists every tenant of the service."
       }
     },
     "required": [
@@ -3153,6 +3159,10 @@ export const schemaDocuments = {
       },
       "cursor": {
         "type": "string"
+      },
+      "allTenants": {
+        "type": "boolean",
+        "description": "List the service's calendars in every tenant, in (tenant, name) order. Needs a service-wide listing grant and no name. The tenant field names the caller's own tenant."
       }
     },
     "required": [

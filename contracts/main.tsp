@@ -804,6 +804,8 @@ model ScheduleDescriptorV1 {
   revision: NonnegativeInteger;
   lastFiredAt?: UtcInstant;
   nextFireAt?: UtcInstant;
+  @doc("The tenant that owns the calendar. Set only in a page that lists every tenant of the service.")
+  tenant?: string;
 }
 
 @doc("Select one named calendar or request a bounded ordinal page in the approved tenant and service.")
@@ -814,6 +816,8 @@ model ScheduleDiscoveryQueryV1 {
   name?: string;
   limit?: SequenceNumber;
   cursor?: string;
+  @doc("List the service's calendars in every tenant, in (tenant, name) order. Needs a service-wide listing grant and no name. The tenant field names the caller's own tenant.")
+  allTenants?: boolean;
 }
 
 @doc("A bounded page of authorized calendar descriptors. The opaque continuation is exclusive.")

@@ -21,6 +21,10 @@
     },
     "cursor": {
       "type": "string"
+    },
+    "allTenants": {
+      "type": "boolean",
+      "description": "List the service's calendars in every tenant, in (tenant, name) order. Needs a service-wide listing grant and no name. The tenant field names the caller's own tenant."
     }
   },
   "required": [

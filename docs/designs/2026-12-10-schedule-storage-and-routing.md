@@ -18,7 +18,7 @@ A durable host that runs schedules on rc.7 needs host code for six things that B
 - **U-1.** Durable delivery and storage stay in `Bifrost.Durable`. `Bifrost.Quartz` adds its own migration step through an internal hook, so `Bifrost.Durable` takes no Quartz dependency.
 - **U-6, U-7.** New types are sealed records or sealed classes.
 - **U-9.** Each new public member is in the PublicAPI baselines. `PostgresScheduleBindings` loses no constructor. No `[Obsolete]` shim.
-- **Contracts.** No wire change. `contracts/` and `<ContractsVersion>` stay as they are.
+- **Contracts.** One additive wire change (DR-5): `contracts/main.tsp`, regenerated outputs, version 0.26.0.
 
 ## Design & Rationale
 
@@ -56,11 +56,14 @@ When the installed `poll` trigger is a simple trigger for this service's wake jo
 
 ### DR-5 A trusted, in-process service-wide calendar listing (S8)
 
-A new interface `IWorkflowScheduleServiceDiscovery` reads the live calendars of one service in all tenants, in ordinal (tenant, key) order, one bounded page after an exclusive `(tenant, key)` cursor. Each entry is a new sealed record `ScheduleListing(string Tenant, ScheduleDescriptorV1 Descriptor)`. The PostgreSQL and in-memory journals implement it, and `AddBifrostPostgresSchedules` registers it. The page limits are the same as for `IWorkflowScheduleDiscovery`. It is an in-process API for trusted host code. The operator HTTP route does not expose it (D-1).
+A new interface `IWorkflowScheduleServiceDiscovery` reads the live calendars of one service in all tenants, in ordinal (tenant, key) order, one bounded page after an exclusive `(tenant, key)` cursor. Each entry is a new sealed record `ScheduleListing(string Tenant, ScheduleDescriptorV1 Descriptor)`. The PostgreSQL and in-memory journals implement it, and `AddBifrostPostgresSchedules` registers it. The page limits are the same as for `IWorkflowScheduleDiscovery`.
+
+The operator discovery route serves it too (D-1). `ScheduleDiscoveryQueryV1` gains `allTenants`, and `ScheduleDescriptorV1` gains `tenant`, which only an all-tenants page sets. `IScheduleOperatorAccess` gains `AllowsServiceListingAsync(actor, service)`, which refuses by default. Each returned calendar also needs its state-read grant, checked with that calendar's own tenant. The continuation is a protected (tenant, name) cursor under its own data protection purpose. The change is additive and moves `LevelUp.Bifrost.Contracts` to 0.26.0, after the 0.24.0 and 0.25.0 that two other changes in flight take.
 
 **Acceptance criteria:**
 - Given live calendars in three tenants of one service and one in another service, when the host pages the service with limit 2, then it reads each calendar of the service exactly once, in (tenant, key) order, and never the other service's calendar.
 - Given a removed calendar, when the host pages the service, then the page leaves it out.
+- Given an operator with the service-wide grant, when it posts `allTenants` to `/discover`, then it pages every readable calendar of the service with its tenant, and an actor without the grant gets a 404.
 
 ### DR-6 An older host rebinds a higher generation that it can deliver (S13)
 
@@ -88,7 +91,7 @@ A new interface `IWorkflowScheduleServiceDiscovery` reads the live calendars of 
 
 ## Integration points
 
-`Bifrost` core (installer, discovery interface, in-memory journal, local delivery), `Bifrost.Durable` (migration, bindings, journal listing, visit issuer), `Bifrost.Quartz` (options, poll registration, migration hook), PublicAPI baselines, `CHANGELOG.md`, `docs/handoffs/`.
+`Bifrost` core (installer, discovery interface, in-memory journal, local delivery), `Bifrost.Durable` (migration, bindings, journal listing), `Bifrost.Quartz` (options, poll registration, migration hook), `Bifrost.AspNetCore` and `Bifrost.Client` (all-tenants discovery), `contracts/` (wire), PublicAPI baselines, `CHANGELOG.md`, `docs/handoffs/`.
 
 ## Decomposition
 
@@ -141,16 +144,16 @@ A new interface `IWorkflowScheduleServiceDiscovery` reads the live calendars of 
     },
     {
       "id": "T-4",
-      "title": "List a service's calendars across tenants",
+      "title": "List a service's calendars across tenants, in process and on the operator route",
       "implements": ["DR-5"],
       "blockedBy": ["T-3"],
-      "files": ["src/Bifrost/Execution/Scheduling/ScheduleDiscovery.cs", "src/Bifrost/Execution/Scheduling/InMemoryWorkflowScheduleJournal.Discovery.cs", "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Discovery.cs", "src/Bifrost.Durable/Workflow/Scheduling/PostgresScheduleDelivery.cs", "src/Bifrost/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost/PublicAPI/net11.0/PublicAPI.Unshipped.txt", "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt"],
-      "testFiles": ["tests/Bifrost.Durable.Tests/ScheduleJournalTests.ServiceDiscovery.cs"],
+      "files": ["src/Bifrost/Execution/Scheduling/ScheduleDiscovery.cs", "src/Bifrost/Execution/Scheduling/InMemoryWorkflowScheduleJournal.Discovery.cs", "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Discovery.cs", "src/Bifrost.Durable/Workflow/Scheduling/PostgresScheduleDelivery.cs", "src/Bifrost/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost/PublicAPI/net11.0/PublicAPI.Unshipped.txt", "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt", "contracts/main.tsp", "contracts/ScheduleOperatorRules.cs", "contracts/Generated/WireContracts.g.cs", "contracts/Generated/WireValidators.g.cs", "contracts/schemas/ScheduleDescriptorV1.json", "contracts/schemas/ScheduleDiscoveryPageV1.json", "contracts/schemas/ScheduleDiscoveryQueryV1.json", "contracts/typescript/generated.ts", "contracts/Bifrost.Contracts.csproj", "contracts/package.json", "contracts/package-lock.json", "src/Bifrost.Platform.Contracts/CHANGELOG.md", "src/Bifrost.AspNetCore/ScheduleDiscoveryEndpoints.cs", "src/Bifrost.AspNetCore/ScheduleOperatorEndpoints.cs", "src/Bifrost.AspNetCore/PublicAPI/net10.0/PublicAPI.Unshipped.txt", "src/Bifrost.AspNetCore/PublicAPI/net11.0/PublicAPI.Unshipped.txt", "src/Bifrost.Client/BifrostClient.ScheduleOperator.cs"],
+      "testFiles": ["tests/Bifrost.Durable.Tests/ScheduleJournalTests.ServiceDiscovery.cs", "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.ScheduleServiceListing.cs"],
       "riskTier": "medium",
       "boundaryTouching": true,
       "testLayer": "integration",
-      "acceptance": ["Paging a service with limit 2 reads each live calendar of the service once in (tenant, key) order, leaves out removed calendars and other services, for the in-memory and PostgreSQL journals."],
-      "instructions": "Run the new tests for both journals with the tree-node filter.",
+      "acceptance": ["Paging a service with limit 2 reads each live calendar of the service once in (tenant, key) order, leaves out removed calendars and other services, for the in-memory and PostgreSQL journals.", "An operator with the service-wide grant pages every readable calendar of the service through /discover with allTenants, with each calendar tenant, and an actor without the grant gets nothing."],
+      "instructions": "Run the new tests for both journals with the tree-node filter, the WorkflowCoordinatorTests discovery tests, and npm test in contracts/.",
       "parallelizable": false
     },
     {
@@ -183,8 +186,8 @@ A new interface `IWorkflowScheduleServiceDiscovery` reads the live calendars of 
     }
   ],
   "decisions": [
-    { "id": "D-1", "question": "Service-wide listing (S8): an in-process API only, or also a service-wide action on the operator HTTP route?", "default": "In-process API only. No wire or contracts change.", "status": "delegated", "tier": "fork", "contrast": { "input": { "service": "flightdeck", "tenants": ["flightdeck-host", "ws-1"] }, "optionA": "Host code calls IWorkflowScheduleServiceDiscovery in process and reads both calendars; the HTTP route is unchanged.", "optionB": "The operator /discover route also lists both calendars when IScheduleOperatorAccess grants a new service-wide listing; contracts version bumps.", "frame": "Per-tenant discovery behaves as before." }, "appliesTo": ["DR-5"], "round": 1 },
-    { "id": "D-2", "question": "Rollback across a generation (S13): rebind the higher stored generation to the older graph when that graph has the same target and input contract, or leave it Superseded and only hold its occurrences pending until roll-forward?", "default": "Rebind when the older graph can deliver the stored definition; otherwise Superseded.", "status": "delegated", "tier": "fork", "contrast": { "input": { "stored": { "generation": 2, "graph": "B", "job": "dri-daily@1" }, "installing": { "generation": 1, "graph": "A", "job": "dri-daily@1" } }, "optionA": "Rebound: the calendar keeps generation 2 and its cadence and graph A delivers its occurrences.", "optionB": "Superseded: nothing is delivered, and due occurrences stay pending until graph B returns.", "frame": "A stored generation whose target graph A cannot deliver answers Superseded in both options." }, "appliesTo": ["DR-6"], "round": 1 },
+    { "id": "D-1", "question": "Service-wide listing (S8): an in-process API only, or also a service-wide action on the operator HTTP route?", "default": "In-process API only. No wire or contracts change.", "status": "answered", "answer": "Also on the operator HTTP route: /discover lists every tenant behind a new service-wide access grant, and the contracts version bumps.", "tier": "fork", "contrast": { "input": { "service": "flightdeck", "tenants": ["flightdeck-host", "ws-1"] }, "optionA": "Host code calls IWorkflowScheduleServiceDiscovery in process and reads both calendars; the HTTP route is unchanged.", "optionB": "The operator /discover route also lists both calendars when IScheduleOperatorAccess grants a new service-wide listing; contracts version bumps.", "frame": "Per-tenant discovery behaves as before." }, "appliesTo": ["DR-5"], "round": 1 },
+    { "id": "D-2", "question": "Rollback across a generation (S13): rebind the higher stored generation to the older graph when that graph has the same target and input contract, or leave it Superseded and only hold its occurrences pending until roll-forward?", "default": "Rebind when the older graph can deliver the stored definition; otherwise Superseded.", "status": "answered", "answer": "Rebind when the older graph can deliver the stored definition; otherwise Superseded.", "tier": "fork", "contrast": { "input": { "stored": { "generation": 2, "graph": "B", "job": "dri-daily@1" }, "installing": { "generation": 1, "graph": "A", "job": "dri-daily@1" } }, "optionA": "Rebound: the calendar keeps generation 2 and its cadence and graph A delivers its occurrences.", "optionB": "Superseded: nothing is delivered, and due occurrences stay pending until graph B returns.", "frame": "A stored generation whose target graph A cannot deliver answers Superseded in both options." }, "appliesTo": ["DR-6"], "round": 1 },
     { "id": "D-3", "question": "Quartz migration (S10): create only the PostgreSQL schema of TablePrefix, or also the Quartz tables?", "default": "Only the schema, and only with ProvisionQuartzSchema on. Quartz creates its tables at start.", "status": "approved", "tier": "recommended", "appliesTo": ["DR-1", "T-2"], "round": 1 },
     { "id": "D-4", "question": "Wake interval change (S9): reschedule unconditionally (last host to start wins), or only when no other scheduler instance is checked in?", "default": "Reschedule unconditionally.", "status": "approved", "tier": "recommended", "appliesTo": ["DR-4"], "round": 1 },
     { "id": "D-5", "question": "Route-free bindings (S11): where the late binding happens (registration factory or a bind method) and the shape of internal helpers.", "default": "The builder decides.", "status": "delegated", "appliesTo": ["T-3"], "round": 1 }
