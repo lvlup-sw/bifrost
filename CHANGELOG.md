@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LevelUp.Bifrost.Agents.Mcp` and `LevelUp.Bifrost.Ontology.MCP.Hosting` no longer override Microsoft.Extensions.AI.Abstractions to 10.8.3.
 - An MCP peer that reports no server information is refused as unavailable. ModelContextProtocol 2.4 makes `McpClient.ServerInfo` nullable.
 
+### rc.7 consumer report: retries and final failures
+
+- **Behavior change: a scheduled retry frees its tenant place.** A supervised step that waits for a retry no longer counts toward `PerTenant` or its fairness-key limit, so other work of the tenant can start. A due retry counts again and starts only when its tenant and key have a place; until then the poll ends throttled and spends no attempt, token or permit. The pool limit still counts a waiting retry. The flow-delay workaround is no longer needed.
+- **Schema: allocator migration 28.** It changes the batch grant functions and the relaxed-priority key counters, and recounts those counters. Stop the hosts that write to the allocator, apply the migration, then start the updated hosts.
+- `NonRetryableJobException` (`Bifrost.Execution`) ends a supervised step Failed at once, with its message as the reason (at most 256 characters). `IsolatedWorkerObservation.FinalFailure(reason)` reports the same result from a routed launcher. The effect reconciler still decides first. Spans of the in-process step carry `bifrost.failure.final`.
+
 ### rc.5 consumer gaps (see the [upgrade notice](docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md))
 
 - **Breaking: the isolated worker launcher takes the stored launch.** `IIsolatedWorkerLauncher.LookupAsync`, `StartAsync` and `StopAsync` receive an `IsolatedWorkerLaunch` (the stored `IsolatedWorkerRequest` and the provider's external reference), and a stop receives an `IsolatedWorkerStop` that says whether it carries live authority, a recovery epoch, or is a retirement. A launcher no longer needs its own map from launch ID to request. `ExternalReference` is null until a start or lookup returns one, for example after a start that timed out. If the provider cannot find a job by its launch ID, keep the launcher's map from launch ID to provider job ID.
