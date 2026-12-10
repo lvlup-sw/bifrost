@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Data;
 using System.Security.Cryptography;
 using System.Text;
@@ -112,6 +113,7 @@ public sealed class ServerStepStore
     private readonly NpgsqlDataSource dataSource;
     private readonly ServerLeaseTokenCodec tokenCodec;
     private readonly TimeProvider clock;
+    private readonly ConcurrentDictionary<Guid, int> activePermitsByWorkId = new();
 
     /// <summary>Initializes a new instance of the <see cref="ServerStepStore"/> class.</summary>
     /// <param name="dataSource">The workload PostgreSQL data source.</param>
@@ -334,6 +336,7 @@ public sealed class ServerStepStore
 
             await AppendEffectEventAsync(tx, claims.Tenant, caseId, 1, claims.LeaseId, observation: null, proofRevision: null, "{\"event\":\"authorized\"}", cancellationToken);
             await tx.CommitAsync(cancellationToken);
+            this.TrackPendingPermit(claims.WorkId);
             return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
             {
                 Disposition = EffectPermitDispositionV1.Granted,
@@ -345,6 +348,7 @@ public sealed class ServerStepStore
         if (!string.Equals(storedDigest, request.PayloadDigest, StringComparison.Ordinal))
         {
             await tx.CommitAsync(cancellationToken);
+            this.TrackPendingPermit(claims.WorkId);
             return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
             {
                 Disposition = EffectPermitDispositionV1.QuarantinedReviewRequired,
@@ -398,6 +402,7 @@ public sealed class ServerStepStore
 
             await AppendEffectEventAsync(tx, claims.Tenant, caseId, nextRev, claims.LeaseId, observation: null, proofRevision: null, "{\"event\":\"reauthorized\"}", cancellationToken);
             await tx.CommitAsync(cancellationToken);
+            this.TrackPendingPermit(claims.WorkId);
             return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
             {
                 Disposition = EffectPermitDispositionV1.Granted,
@@ -407,6 +412,7 @@ public sealed class ServerStepStore
         }
 
         await tx.CommitAsync(cancellationToken);
+        this.TrackPendingPermit(claims.WorkId);
         return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
         {
             Disposition = EffectPermitDispositionV1.QuarantinedReviewRequired,
@@ -496,12 +502,41 @@ public sealed class ServerStepStore
 
         await AppendEffectEventAsync(tx, claims.Tenant, caseId, newRevision, claims.LeaseId, obsCode, proofRevision, evidenceJson, cancellationToken);
         await tx.CommitAsync(cancellationToken);
+        if (obsCode is ObservationApplied or ObservationAborted)
+        {
+            this.ReleasePendingPermit(claims.WorkId);
+        }
+
         return (LeaseFenceStatus.Applied, new EffectObserveResponseV1
         {
             Acknowledged = true,
             Quarantined = obsCode == ObservationUncertain,
             RecordedRevision = (int)Math.Clamp(newRevision, 1, int.MaxValue),
         });
+    }
+
+    internal bool MayHaveUnconfirmedEffects(Guid workId) =>
+        this.activePermitsByWorkId.ContainsKey(workId);
+
+    private void TrackPendingPermit(Guid workId) =>
+        this.activePermitsByWorkId.AddOrUpdate(workId, 1, static (_, count) => count + 1);
+
+    private void ReleasePendingPermit(Guid workId)
+    {
+        while (this.activePermitsByWorkId.TryGetValue(workId, out int current))
+        {
+            if (current <= 1)
+            {
+                if (this.activePermitsByWorkId.TryRemove(new KeyValuePair<Guid, int>(workId, current)))
+                {
+                    return;
+                }
+            }
+            else if (this.activePermitsByWorkId.TryUpdate(workId, current - 1, current))
+            {
+                return;
+            }
+        }
     }
 
     /// <summary>
