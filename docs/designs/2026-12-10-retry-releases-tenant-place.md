@@ -43,7 +43,7 @@ When a retry comes due, the supervisor reserves the next launch only if the tena
 
 Source: report A3 and ask 1, part 2; `RetryPolicy` in `WorkflowDefinition.cs:158`; `SupervisorStore.CloseAsync` retry decision.
 
-A handler or launcher can report that a failure is final. An in-process `IJobHandler` throws a new sealed exception type from `Bifrost.Durable` (name chosen in review, for example `FinalStepFailureException`) whose message becomes the bounded outcome reason. An isolated launcher returns a failed `IsolatedWorkerObservation` marked final. The supervisor then closes the launch `Failed` with no `RetryAt`, whatever attempts remain and whatever the effect reconciler would allow, and the step's failure edge runs. A final failure does not bypass effect reconciliation: when the reconciler does not answer `SafeToRetry`, the work still goes to review. Event 1210 and the launch span record that the failure was final. `RetryPolicy` and the compiled graph do not change.
+A handler or launcher can report that a failure is final. An in-process `IJobHandler` throws a new sealed exception type (name chosen in review, for example `FinalStepFailureException`) whose message becomes the bounded outcome reason. The type lives in `Bifrost.Execution` in the core package, because step libraries reference only `LevelUp.Bifrost`; it has no Wolverine or Marten dependency (U-1), and only `Bifrost.Durable` acts on it. An isolated launcher returns a failed `IsolatedWorkerObservation` marked final. The supervisor then closes the launch `Failed` with no `RetryAt`, whatever attempts remain and whatever the effect reconciler would allow, and the step's failure edge runs. A final failure does not bypass effect reconciliation: when the reconciler does not answer `SafeToRetry`, the work still goes to review. Event 1210 and the launch span record that the failure was final. `RetryPolicy` and the compiled graph do not change.
 
 **Acceptance criteria:**
 - Given a step with `RetryPolicy(5, 1 minute)` whose in-process handler throws the final failure exception on attempt 1, when the supervisor closes the launch, then the work ends `Failed` with the exception message as reason, no retry is scheduled, and the Flow follows the failure edge.
@@ -65,7 +65,7 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
 - `PostgresAllocator`: one internal SQL fragment, for example `HoldsTenantPlace(alias)`, that reads `outcome_kind IS NULL AND (supervisor_retry_at IS NULL OR supervisor_retry_at <= clock_timestamp())`. Every `activity` CTE and every tenant or key capacity count uses it. Pool-wide counts keep `outcome_kind IS NULL`. The existing index on allocated intents covers the extra column read; the build measures the grant query plans in the allocator tests.
 - `SupervisorStore.BeginAsync`: before it reserves a launch for a due retry (`last.RetryAt <= now`), it reads the tenant and key activity with the same predicate under the claim's transaction and returns `SupervisorDisposition.Waiting` when the tenant is over its limit. The route's `AllocationLimits` are available from the visit's route.
 - `IsolatedWorkerObservation` gains a final-failure marker on the failed state. `InProcessWorkerLauncher` maps the new exception to that observation. `AttemptSupervisor` carries the marker to `SupervisorStore.CloseAsync`, which sets `RetryAt` to null when the reconciler allows a retry and the failure is final.
-- PublicAPI baselines record the new exception type and the observation member.
+- PublicAPI baselines of `Bifrost` record the new exception type, and those of `Bifrost.Durable` record the observation member.
 
 ### Integration Points
 
@@ -162,7 +162,9 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
         "src/Bifrost.Durable/Workflow/Supervisor/InProcessWorkerLauncher.cs",
         "src/Bifrost.Durable/Workflow/Supervisor/AttemptSupervisor.cs",
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
-        "src/Bifrost.Durable/PublicAPI.Unshipped.txt"
+        "src/Bifrost/Execution/FinalStepFailureException.cs",
+        "src/Bifrost/PublicAPI/",
+        "src/Bifrost.Durable/PublicAPI/"
       ],
       "testFiles": [
         "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.FinalFailure.cs"
@@ -176,7 +178,7 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
         "A final failure whose reconciler answers Occurred goes to review.",
         "Any other exception retries as before."
       ],
-      "instructions": "Add a sealed exception type and a final marker on the failed observation, carry it to the close decision, and record it on event 1210 and the launch span. Track the new public surface in PublicAPI.Unshipped.txt.",
+      "instructions": "Add a sealed exception type in Bifrost.Execution (core package) and a final marker on the failed observation, carry it to the close decision, and record it on event 1210 and the launch span. Track the new public surface in the PublicAPI.Unshipped.txt files of both packages, for each target framework.",
       "parallelizable": true
     },
     {
