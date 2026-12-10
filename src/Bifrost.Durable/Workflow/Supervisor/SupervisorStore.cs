@@ -169,7 +169,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 if (last is not null)
                 {
-                    await RecordSupervisorStateAsync(context.Transaction, last, cancellationToken);
+                    await RecordSupervisorStateAsync(context.Transaction, last.RetryAt <= now ? last with { RetryAt = null } : last, cancellationToken);
                 }
 
                 bool resume = last is { Phase: SupervisorLaunchPhase.ExternalWait, YieldedLease: not null };
@@ -189,6 +189,13 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     }
 
                     return new(SupervisorDisposition.Waiting, last) { Now = now };
+                }
+
+                if (!resume && last is { RetryAt: not null } &&
+                    !await PostgresAllocator.DueRetryHasPlaceAsync(context.Transaction, visit.Route.Pool, address.Tenant, claim.WorkId,
+                        visit.FairnessKey, visit.Route.Limits, cancellationToken))
+                {
+                    return new(SupervisorDisposition.Throttled, last);
                 }
 
                 if (resume)

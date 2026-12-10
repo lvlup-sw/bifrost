@@ -113,6 +113,38 @@ public sealed partial class PostgresAllocator
     /// <summary>The same test as <see cref="HoldsTenantPlace"/> for an intent row aliased as <c>i</c>.</summary>
     internal const string HoldsTenantPlaceOfI = "(i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= clock_timestamp())";
 
+    private const string DueRetryHasPlaceSql = $"""
+        SELECT count(*) FILTER (WHERE {HoldsTenantPlace}) < $4
+               AND ($5::text IS NULL OR count(*) FILTER (WHERE fairness_key = $5 AND {HoldsTenantPlace}) < $6)
+        FROM bifrost_allocation.intent
+        WHERE pool = $1 AND tenant = $2 AND work_id IS NOT NULL AND outcome_kind IS NULL AND work_id <> $3
+        """;
+
+    /// <summary>
+    /// Tells if a due supervised retry has a place in its tenant's and key's running limits. The count leaves out the
+    /// retry itself, so the retry fits when the other active work of the tenant is below the limit.
+    /// </summary>
+    /// <param name="transaction">The supervisor transaction that cleared the retry mark of the work.</param>
+    /// <param name="pool">The physical pool of the work.</param>
+    /// <param name="tenant">The tenant of the work.</param>
+    /// <param name="workId">The work that waits to retry.</param>
+    /// <param name="fairnessKey">The fairness key of the work, or null.</param>
+    /// <param name="limits">The route limits of the work.</param>
+    /// <param name="cancellationToken">Cancellation for the read.</param>
+    /// <returns>True when the retry can start.</returns>
+    internal static async Task<bool> DueRetryHasPlaceAsync(NpgsqlTransaction transaction, string pool, string tenant, Guid workId,
+        string? fairnessKey, AllocationLimits limits, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(DueRetryHasPlaceSql, transaction.Connection, transaction);
+        command.Parameters.AddWithValue(pool);
+        command.Parameters.AddWithValue(tenant);
+        command.Parameters.AddWithValue(workId);
+        command.Parameters.AddWithValue(limits.PerTenant);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, limits.FairnessKey is null ? DBNull.Value : (object?)fairnessKey ?? DBNull.Value);
+        command.Parameters.AddWithValue(limits.FairnessKey?.Concurrency ?? 0);
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
     private const string ReadTenantPendingSql =
         "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1 AND tenant = $2";
 
