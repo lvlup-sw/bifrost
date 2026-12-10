@@ -36,7 +36,12 @@ internal sealed class QuartzStorageMigration(QuartzWakeOptions options) : IDurab
             ? services.GetRequiredService<QuartzWakeDataSource>().Value.CreateConnection()
             : new NpgsqlConnection(options.ConnectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var create = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS \"{schema}\"", connection);
+        await using var create = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS {QuoteIdentifier(schema)}", connection);
         await create.ExecuteNonQueryAsync(cancellationToken);
     }
+
+    /// <summary>Quotes a PostgreSQL identifier and doubles each embedded quote.</summary>
+    /// <param name="value">The identifier.</param>
+    /// <returns>The quoted identifier.</returns>
+    internal static string QuoteIdentifier(string value) => $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 }
