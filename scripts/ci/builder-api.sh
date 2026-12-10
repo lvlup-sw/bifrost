@@ -18,6 +18,7 @@ bash scripts/check-builder-api-stability.sh src/Bifrost/Bifrost.csproj \
   src/Bifrost.Agents.AgentFramework.Npgsql/Bifrost.Agents.AgentFramework.Npgsql.csproj \
   src/Bifrost.Quartz/Bifrost.Quartz.csproj \
   src/Bifrost.Schema/Bifrost.Schema.csproj \
+  src/Bifrost.Server/Bifrost.Server.csproj \
   src/Bifrost.Testing/Bifrost.Testing.csproj \
   src/Bifrost.Caching.Fusion/Bifrost.Caching.Fusion.csproj
 bash scripts/check-unshipped-against-tag.sh

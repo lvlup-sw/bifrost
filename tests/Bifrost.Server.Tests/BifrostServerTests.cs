@@ -1,0 +1,767 @@
+// =============================================================================
+// <copyright file="BifrostServerTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
+using Bifrost.Inspector;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+
+namespace Bifrost.Server.Tests;
+
+public sealed class BifrostServerTests
+{
+    private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
+    {
+        WriteIndented = false,
+    };
+
+    [Test]
+    public async Task ServerExecutesTwoStepWorkflowSignalsQueriesAndAttachesOverHttp2()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        int bindingBatchRequests = 0;
+        int stepCalls = 0;
+
+        await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
+        {
+            endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
+            {
+                Interlocked.Increment(ref bindingBatchRequests);
+                var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var results = new List<BindingEvaluateResultV1>(batch.Items.Count);
+                foreach (var item in batch.Items)
+                {
+                    if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
+                    {
+                        var initState = item.CurrentState!;
+                        results.Add(new BindingEvaluateResultV1
+                        {
+                            ItemId = item.ItemId,
+                            Succeeded = true,
+                            Continuation = new SpeculativeContinuationV1
+                            {
+                                ExpectedRunRevision = 0,
+                                NextState = initState,
+                                NextNode = "enrich",
+                                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                NextDispatch = new StagedDispatchIntentV1
+                                {
+                                    JobName = "enrich-order",
+                                    JobVersion = 1,
+                                    Request = new { step = 1 },
+                                    RequestSchemaId = "orders.enrich",
+                                    OperationKey = "op-step-1-" + Guid.NewGuid().ToString("N"),
+                                    DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
+                                },
+                            },
+                        });
+                    }
+                    else if (item.EvaluateKind == BindingEvaluateKindV1.SignalDelivered)
+                    {
+                        var nextPayload = JsonSerializer.SerializeToElement(new { stage = "signaled-and-done", count = 3 });
+                        results.Add(new BindingEvaluateResultV1
+                        {
+                            ItemId = item.ItemId,
+                            Succeeded = true,
+                            Continuation = new SpeculativeContinuationV1
+                            {
+                                ExpectedRunRevision = item.ExpectedRunRevision ?? 2,
+                                NextState = MakeStateEnvelope(nextPayload),
+                                NextNode = null,
+                                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            },
+                        });
+                    }
+                }
+
+                return Results.Json(
+                    new BindingEvaluateBatchResponseV1
+                    {
+                        ProtocolVersion = "1.0",
+                        Results = results,
+                    },
+                    WireOptions);
+            });
+
+            endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
+            {
+                Interlocked.Increment(ref stepCalls);
+                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                http.Response.StatusCode = StatusCodes.Status200OK;
+                http.Response.ContentType = "application/x-ndjson";
+
+                await WriteNdjsonFrameAsync(http.Response, new StepHeartbeatFrameV1
+                {
+                    ObservedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    ProgressDetail = "running",
+                }, http.RequestAborted);
+
+                JsonElement memoVal = JsonSerializer.SerializeToElement(new { cached = true });
+                await WriteNdjsonFrameAsync(http.Response, new StepMemoFrameV1
+                {
+                    StepKey = "substep-1",
+                    SchemaId = "orders.memo",
+                    Digest = ServerStepStore.ComputePrefixedSha256(memoVal),
+                    Value = memoVal,
+                }, http.RequestAborted);
+
+                if (string.Equals(req.JobName, "enrich-order", StringComparison.Ordinal))
+                {
+                    JsonElement resVal = JsonSerializer.SerializeToElement(new { enriched = true });
+                    JsonElement state2 = JsonSerializer.SerializeToElement(new { stage = "awaiting-webhook", count = 2 });
+                    await WriteNdjsonFrameAsync(http.Response, new StepCompletedFrameV1
+                    {
+                        Outcome = StepAttemptOutcomeKindV1.Succeeded,
+                        Result = resVal,
+                        ResultSchemaId = "orders.enrich-result",
+                        ResultDigest = ServerStepStore.ComputePrefixedSha256(resVal),
+                        SpeculativeContinuation = new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = req.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeStateEnvelope(state2),
+                            NextNode = "await-webhook",
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        },
+                    }, http.RequestAborted);
+                }
+            });
+        });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterWorkflowRoute("dep-1", new string('a', 64), "checkout", 1);
+
+        using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-alpha");
+        var initialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { stage = "created", count = 1 }));
+
+        var startResp = await client.PostAsync(
+            "/bifrost/v1/workflows:start",
+            JsonContent(new ServerWorkflowStartRequest
+            {
+                WorkflowName = "checkout",
+                WorkflowVersion = 1,
+                Scope = "order-101",
+                InitialState = initialState,
+                DeploymentId = "dep-1",
+            }));
+        await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        ServerWorkflowSnapshot? waitingSnapshot = null;
+        for (int i = 0; i < 100; i++)
+        {
+            var queryResp = await client.GetAsync("/bifrost/v1/workflows/checkout/1/order-101:query");
+            await Assert.That(queryResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            waitingSnapshot = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
+                await queryResp.Content.ReadAsStreamAsync(),
+                WireOptions);
+            if (waitingSnapshot?.Status == ServerWorkflowRunStatus.Waiting)
+            {
+                break;
+            }
+
+            await Task.Delay(25);
+        }
+
+        await Assert.That(waitingSnapshot).IsNotNull();
+        await Assert.That(waitingSnapshot!.Status).IsEqualTo(ServerWorkflowRunStatus.Waiting);
+        await Assert.That(waitingSnapshot.CurrentNode).IsEqualTo("await-webhook");
+        await Assert.That(waitingSnapshot.Revision).IsEqualTo(2);
+
+        var attachTask = client.GetAsync("/bifrost/v1/workflows/checkout/1/order-101:attach");
+        var signalResp = await client.PostAsync(
+            "/bifrost/v1/workflows/checkout/1/order-101:signal",
+            JsonContent(new ServerWorkflowSignalRequest
+            {
+                SignalName = "payment-captured",
+                DeduplicationId = "sig-1",
+                Payload = new { captured = true },
+            }));
+        await Assert.That(signalResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        var attachResp = await attachTask;
+        await Assert.That(attachResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var settled = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
+            await attachResp.Content.ReadAsStreamAsync(),
+            WireOptions);
+        await Assert.That(settled).IsNotNull();
+        await Assert.That(settled!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(settled.Revision).IsEqualTo(3);
+        await Assert.That(stepCalls).IsEqualTo(1);
+        await Assert.That(bindingBatchRequests).IsEqualTo(2);
+
+        var swsResp = await client.PostAsync(
+            "/bifrost/v1/workflows:signal-with-start",
+            JsonContent(new ServerWorkflowSignalWithStartRequest
+            {
+                WorkflowName = "checkout",
+                WorkflowVersion = 1,
+                Scope = "order-202",
+                InitialState = initialState,
+                SignalName = "payment-captured",
+                SignalDeduplicationId = "sig-sws-1",
+                SignalPayload = new { captured = true },
+                DeploymentId = "dep-1",
+            }));
+        await Assert.That(swsResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        var swsAttach = await client.GetAsync("/bifrost/v1/workflows/checkout/1/order-202:attach");
+        var swsSettled = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
+            await swsAttach.Content.ReadAsStreamAsync(),
+            WireOptions);
+        await Assert.That(swsSettled!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+    }
+
+    [Test]
+    public async Task BatchedBindingsCoalesceAndPointerHintsAvoidRemoteCallsAndTracesSpanEndToEnd()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var recordedActivities = new ConcurrentBag<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == BifrostServerTelemetry.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity => recordedActivities.Add(activity),
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        int maxObservedBatchSize = 0;
+        int remoteBindingHttpCalls = 0;
+        string? observedWorkerTraceParent = null;
+
+        Uri serverBaseUri = null!;
+        await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
+        {
+            endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
+            {
+                Interlocked.Increment(ref remoteBindingHttpCalls);
+                var req = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                int count = req.Items.Count;
+                int prev;
+                do
+                {
+                    prev = Volatile.Read(ref maxObservedBatchSize);
+                }
+                while (count > prev && Interlocked.CompareExchange(ref maxObservedBatchSize, count, prev) != prev);
+
+                await Task.Delay(15, http.RequestAborted);
+                return Results.Json(
+                    new BindingEvaluateBatchResponseV1
+                    {
+                        ProtocolVersion = "1.0",
+                        Results = req.Items.Select(i => new BindingEvaluateResultV1
+                        {
+                            ItemId = i.ItemId,
+                            Succeeded = true,
+                            FairnessKey = "fallback-" + i.ItemId,
+                        }).ToArray(),
+                    },
+                    WireOptions);
+            });
+
+            endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
+            {
+                observedWorkerTraceParent = http.Request.Headers.TraceParent.ToString();
+                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+
+                using var callbackClient = CreateHttp2Client(serverBaseUri, req.Tenant);
+                if (!string.IsNullOrWhiteSpace(observedWorkerTraceParent))
+                {
+                    callbackClient.DefaultRequestHeaders.TryAddWithoutValidation("traceparent", observedWorkerTraceParent);
+                }
+
+                JsonElement effectPayload = JsonSerializer.SerializeToElement(new { charge = 500 });
+                var authResp = await callbackClient.PostAsync(
+                    "/bifrost/v1/effects:authorize",
+                    JsonContent(new EffectAuthorizeRequestV1
+                    {
+                        ProtocolVersion = "1.0",
+                        Tenant = req.Tenant,
+                        InvocationId = req.InvocationId,
+                        WorkId = req.WorkId,
+                        EffectScope = req.EffectScope,
+                        LeaseToken = req.LeaseToken,
+                        EffectKey = "stripe:charge:1",
+                        Resource = "stripe.charges",
+                        PayloadDigest = ServerStepStore.ComputePrefixedSha256(effectPayload),
+                    }),
+                    http.RequestAborted);
+                authResp.EnsureSuccessStatusCode();
+                var permit = (await JsonSerializer.DeserializeAsync<EffectAuthorizeResponseV1>(
+                    await authResp.Content.ReadAsStreamAsync(http.RequestAborted),
+                    WireOptions,
+                    http.RequestAborted))!;
+
+                var obsResp = await callbackClient.PostAsync(
+                    "/bifrost/v1/effects:observe",
+                    JsonContent(new EffectObserveRequestV1
+                    {
+                        ProtocolVersion = "1.0",
+                        Tenant = req.Tenant,
+                        InvocationId = req.InvocationId,
+                        WorkId = req.WorkId,
+                        EffectScope = req.EffectScope,
+                        LeaseToken = req.LeaseToken,
+                        PermitId = permit.PermitId,
+                        EffectKey = "stripe:charge:1",
+                        Outcome = EffectObservationDispositionV1.Applied,
+                        Observation = new { chargeId = "ch_ok" },
+                    }),
+                    http.RequestAborted);
+                obsResp.EnsureSuccessStatusCode();
+
+                http.Response.StatusCode = StatusCodes.Status200OK;
+                http.Response.ContentType = "application/x-ndjson";
+                JsonElement resVal = JsonSerializer.SerializeToElement(new { ok = true });
+                await WriteNdjsonFrameAsync(http.Response, new StepCompletedFrameV1
+                {
+                    Outcome = StepAttemptOutcomeKindV1.Succeeded,
+                    Result = resVal,
+                    ResultSchemaId = "billing.charge-result",
+                    ResultDigest = ServerStepStore.ComputePrefixedSha256(resVal),
+                }, http.RequestAborted);
+            });
+        });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        serverBaseUri = serverApp.BaseUri;
+
+        var bindings = serverApp.App.Services.GetRequiredService<HttpRemoteContinuationBindings>();
+        string digest = new('c', 64);
+        bindings.RegisterJsonPointerHint("dep-pointer", "fairness.tier", "/customer/tier");
+
+        JsonElement samplePayload = JsonSerializer.SerializeToElement(new { customer = new { tier = "gold" } });
+        var (fastKey, usedFastPath) = await bindings.EvaluateKeyOrPointerAsync(
+            "dep-pointer",
+            digest,
+            "fairness.tier",
+            samplePayload,
+            DateTimeOffset.UtcNow);
+        await Assert.That(usedFastPath).IsTrue();
+        await Assert.That(fastKey).IsEqualTo("gold");
+        await Assert.That(remoteBindingHttpCalls).IsEqualTo(0);
+
+        var concurrentTasks = Enumerable.Range(0, 8)
+            .Select(i => bindings.EvaluateItemAsync(
+                "dep-batch",
+                digest,
+                new BindingEvaluateItemV1
+                {
+                    ItemId = $"item-{i}",
+                    EvaluateKind = BindingEvaluateKindV1.StandaloneSubmission,
+                    Arguments = [],
+                    EvaluatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                }).AsTask())
+            .ToArray();
+        var batchResults = await Task.WhenAll(concurrentTasks);
+        await Assert.That(batchResults.Length).IsEqualTo(8);
+        await Assert.That(remoteBindingHttpCalls).IsLessThan(8);
+
+        using var rootActivity = new Activity("test.caller.root");
+        rootActivity.SetIdFormat(ActivityIdFormat.W3C);
+        rootActivity.Start();
+
+        using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-trace");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("traceparent", rootActivity.Id);
+        var startJob = await client.PostAsync(
+            "/bifrost/v1/jobs:start",
+            JsonContent(new ServerJobStartRequest
+            {
+                JobName = "charge-job",
+                JobVersion = 1,
+                OperationKey = "op-trace-1",
+                Input = new { amount = 500 },
+            }));
+        await Assert.That(startJob.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
+        var receipt = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
+            await startJob.Content.ReadAsStreamAsync(),
+            WireOptions))!;
+
+        ServerJobStatusReceipt? done = null;
+        for (int i = 0; i < 100; i++)
+        {
+            var poll = await client.GetAsync($"/bifrost/v1/jobs/{receipt.InvocationId}");
+            await Assert.That(poll.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            done = await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(await poll.Content.ReadAsStreamAsync(), WireOptions);
+            if (done?.Status == "Succeeded")
+            {
+                break;
+            }
+
+            await Task.Delay(25);
+        }
+
+        rootActivity.Stop();
+        await Assert.That(done?.Status).IsEqualTo("Succeeded");
+        await Assert.That(observedWorkerTraceParent).IsNotNull();
+        await Assert.That(recordedActivities.Any(a => a.OperationName == "bifrost.server.step.execute")).IsTrue();
+        await Assert.That(recordedActivities.Any(a => a.OperationName == "bifrost.server.effect.authorize")).IsTrue();
+        await Assert.That(recordedActivities.Any(a => a.OperationName == "bifrost.server.effect.observe")).IsTrue();
+    }
+
+    [Test]
+    public async Task TenantScopedInspectionIsolatesWorkflowRunsAndPoolSlicesBehindDurableInspector()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
+        {
+            endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
+            {
+                var req = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                return Results.Json(
+                    new BindingEvaluateBatchResponseV1
+                    {
+                        ProtocolVersion = "1.0",
+                        Results = req.Items.Select(i => new BindingEvaluateResultV1
+                        {
+                            ItemId = i.ItemId,
+                            Succeeded = true,
+                            Continuation = new SpeculativeContinuationV1
+                            {
+                                ExpectedRunRevision = 0,
+                                NextState = i.CurrentState!,
+                                NextNode = "park",
+                                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            },
+                        }).ToArray(),
+                    },
+                    WireOptions);
+            });
+        });
+
+        var compilation = ServiceCompiler.Compile(new ServiceDefinition(
+            ServiceKey: "orders",
+            FormatVersion: ServiceCompiler.FormatVersion,
+            Pools: [new PoolDefinition("default", PoolOrdering.FirstInFirstOut, 16, 16, 1, 16)],
+            Jobs: [],
+            Workflows:
+            [
+                new WorkflowDefinition(
+                    new VersionedKey("inspect-flow", 1),
+                    "orders.state",
+                    "park",
+                    [
+                        new NodeDefinition(
+                            "park",
+                            NodeKind.Step,
+                            [new EdgeDefinition(EdgeKind.Next, "next", "done")],
+                            Function: new BindingReference("orders.park", ["orders.state"], "orders.state")),
+                        new NodeDefinition("done", NodeKind.End, []),
+                    ]),
+            ],
+            Schedules: [],
+            RequiredCapabilities: [],
+            RoleContracts: [],
+            Imports: [])
+        {
+            NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
+        });
+        await Assert.That(compilation.IsSuccess).IsTrue();
+        var compiled = compilation.Service!;
+        string serviceJson = compiled.PortableJson;
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, services =>
+        {
+            services.AddBifrostDurableInspector(compiled);
+        });
+
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterPortableServiceJson("dep-inspect", serviceJson);
+
+        var state = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { ok = true }));
+        await runtime.StartWorkflowAsync("tenant-a", new ServerWorkflowStartRequest
+        {
+            WorkflowName = "inspect-flow",
+            WorkflowVersion = 1,
+            Scope = "run-a",
+            InitialState = state,
+            DeploymentId = "dep-inspect",
+        });
+        await runtime.StartWorkflowAsync("tenant-b", new ServerWorkflowStartRequest
+        {
+            WorkflowName = "inspect-flow",
+            WorkflowVersion = 1,
+            Scope = "run-b",
+            InitialState = state,
+            DeploymentId = "dep-inspect",
+        });
+
+        var inspector = serverApp.App.Services.GetRequiredService<IBifrostInspectorStateProvider>();
+        using (HttpContextBifrostTenantContextAccessor.PushTenant("tenant-a"))
+        {
+            var snapA = await inspector.GetWorkflowRuntimeAsync(new VersionedKey("inspect-flow", 1));
+            await Assert.That(snapA.ActiveRuns.Count).IsEqualTo(1);
+            await Assert.That(snapA.ActiveRuns[0].Tenant).IsEqualTo("tenant-a");
+            await Assert.That(snapA.ActiveRuns[0].Scope).IsEqualTo("run-a");
+        }
+
+        using (HttpContextBifrostTenantContextAccessor.PushTenant("tenant-b"))
+        {
+            var snapB = await inspector.GetWorkflowRuntimeAsync(new VersionedKey("inspect-flow", 1));
+            await Assert.That(snapB.ActiveRuns.Count).IsEqualTo(1);
+            await Assert.That(snapB.ActiveRuns[0].Tenant).IsEqualTo("tenant-b");
+            await Assert.That(snapB.ActiveRuns[0].Scope).IsEqualTo("run-b");
+        }
+    }
+
+    [Test]
+    public async Task CancellingStepExecutionResetsHttp2StreamAndAbortsWorkerRequest()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var workerStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workerAborted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
+        {
+            endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
+            {
+                _ = await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted);
+                http.Response.StatusCode = StatusCodes.Status200OK;
+                http.Response.ContentType = "application/x-ndjson";
+                await WriteNdjsonFrameAsync(http.Response, new StepHeartbeatFrameV1
+                {
+                    ObservedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                }, http.RequestAborted);
+                workerStarted.TrySetResult(true);
+
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30), http.RequestAborted);
+                }
+                catch (OperationCanceledException)
+                {
+                    workerAborted.TrySetResult(true);
+                }
+            });
+        });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        var executor = serverApp.App.Services.GetRequiredService<HttpStepExecutor>();
+
+        using var cts = new CancellationTokenSource();
+        Guid invocationId = Guid.CreateVersion7();
+        Guid workId = Guid.CreateVersion7();
+        var execTask = executor.ExecuteAsync(
+            new Bifrost.Durable.Workflow.StepExecutionRequest
+            {
+                Address = new Bifrost.Execution.Continuation.DispatchAddress("tenant-cancel", "scope-1", 1, invocationId),
+                WorkId = workId,
+                LeaseId = Guid.CreateVersion7(),
+                AttemptId = Guid.CreateVersion7(),
+                EffectId = invocationId,
+                ActivationId = "dep-cancel",
+                GraphDigest = new string('d', 64),
+                Executable = new ActivatedJobExecutable(
+                    new VersionedKey("long-job", 1),
+                    "long-job",
+                    new string('d', 64),
+                    new string('d', 64),
+                    new string('d', 64),
+                    new string('d', 64)),
+                OperationKey = "op-cancel",
+                InputSchema = "bifrost.json",
+                InputUtf8 = Encoding.UTF8.GetBytes("{}"),
+                ResultSchema = "bifrost.json",
+                ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(5),
+            },
+            cts.Token).AsTask();
+
+        await workerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cts.CancelAsync();
+
+        bool threwCanceled = false;
+        try
+        {
+            await execTask;
+        }
+        catch (OperationCanceledException)
+        {
+            threwCanceled = true;
+        }
+
+        await Assert.That(threwCanceled).IsTrue();
+        bool aborted = await workerAborted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(aborted).IsTrue();
+    }
+
+    private static string? GetBaseConnectionString() =>
+        Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is { Length: > 0 } conn ? conn : null;
+
+    private static StateEnvelopeV1 MakeStateEnvelope(JsonElement payload) =>
+        new()
+        {
+            SchemaId = "orders.state",
+            SchemaVersion = 1,
+            Digest = ServerStepStore.ComputePrefixedSha256(payload),
+            Encoding = "inline",
+            MaxInlineBytes = 262_144,
+            Payload = payload,
+        };
+
+    private static ByteArrayContent JsonContent<T>(T value)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value, WireOptions);
+        var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        return content;
+    }
+
+    private static async Task WriteNdjsonFrameAsync(HttpResponse response, StepStreamFrameV1 frame, CancellationToken cancellationToken)
+    {
+        string line = JsonSerializer.Serialize<StepStreamFrameV1>(frame, WireOptions) + "\n";
+        await response.WriteAsync(line, Encoding.UTF8, cancellationToken);
+        await response.Body.FlushAsync(cancellationToken);
+    }
+
+    private static HttpClient CreateHttp2Client(Uri baseUri, string tenant)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            EnableMultipleHttp2Connections = true,
+        };
+        var client = new HttpClient(handler, disposeHandler: true)
+        {
+            BaseAddress = baseUri,
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+        client.DefaultRequestHeaders.Add("X-Bifrost-Tenant", tenant);
+        return client;
+    }
+
+    private static async Task<RunningApp> StartLoopbackHttp2AppAsync(Action<WebApplication> mapRoutes)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen =>
+            {
+                listen.Protocols = HttpProtocols.Http2;
+            });
+        });
+
+        var app = builder.Build();
+        mapRoutes(app);
+        await app.StartAsync();
+        string address = app.Urls.First();
+        return new RunningApp(app, new Uri(address));
+    }
+
+    private static async Task<RunningApp> StartServerHostAsync(
+        string connectionString,
+        Uri workerBaseUri,
+        Action<IServiceCollection>? extraServices = null)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen =>
+            {
+                listen.Protocols = HttpProtocols.Http2;
+            });
+        });
+
+        builder.Services.AddBifrostServer(connectionString, opts =>
+        {
+            opts.DefaultHandlerBaseUri = workerBaseUri;
+            opts.DefaultPoolCapacity = 32;
+            opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
+        });
+        extraServices?.Invoke(builder.Services);
+
+        var app = builder.Build();
+        app.MapBifrostServer();
+        await app.StartAsync();
+        return new RunningApp(app, new Uri(app.Urls.First()));
+    }
+
+    private sealed record RunningApp(WebApplication App, Uri BaseUri) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await this.App.StopAsync();
+            await this.App.DisposeAsync();
+        }
+    }
+
+    private sealed class PrivateDatabase : IAsyncDisposable
+    {
+        private readonly string adminConnectionString;
+        private readonly string dbName;
+
+        private PrivateDatabase(string adminConnectionString, string dbName, string connectionString)
+        {
+            this.adminConnectionString = adminConnectionString;
+            this.dbName = dbName;
+            this.ConnectionString = connectionString;
+        }
+
+        public string ConnectionString { get; }
+
+        public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
+        {
+            string dbName = $"bifrost_srv_{Guid.NewGuid():N}";
+            await using (var conn = new NpgsqlConnection(baseConnectionString))
+            {
+                await conn.OpenAsync();
+                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            var builder = new NpgsqlConnectionStringBuilder(baseConnectionString)
+            {
+                Database = dbName,
+            };
+            return new PrivateDatabase(baseConnectionString, dbName, builder.ConnectionString);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            NpgsqlConnection.ClearAllPools();
+            await using var conn = new NpgsqlConnection(this.adminConnectionString);
+            await conn.OpenAsync();
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+}

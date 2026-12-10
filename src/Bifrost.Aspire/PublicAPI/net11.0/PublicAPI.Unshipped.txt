@@ -30,3 +30,5 @@ const Bifrost.Aspire.BifrostInstallationVariables.RunnerRole = "runner" -> strin
 const Bifrost.Aspire.BifrostInstallationVariables.WorkerRunner = "BIFROST_WORKER_RUNNER" -> string!
 const Bifrost.Aspire.BifrostInstallationVariables.WorkloadConnection = "BIFROST_WORKLOAD_CONNECTION" -> string!
 static Bifrost.Aspire.BifrostInstallationExtensions.AddBifrostInstallation(this Aspire.Hosting.IDistributedApplicationBuilder! builder, string! name, Bifrost.Aspire.BifrostInstallationProjects! projects, System.Action<Bifrost.Aspire.BifrostInstallationOptions!>? configure = null) -> Bifrost.Aspire.BifrostInstallation!
+*REMOVED*const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps" -> string!
+const Bifrost.Aspire.BifrostAspireExtensions.ActivitySourceNames = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps,Bifrost.Server" -> string!

@@ -1,0 +1,353 @@
+// =============================================================================
+// <copyright file="BifrostServerOptions.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Buffers.Text;
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Bifrost.Server;
+
+/// <summary>
+/// Configures <c>LevelUp.Bifrost.Server</c> ingress, remote HTTP/2 handler execution, lease-token signing,
+/// and tenant claim resolution.
+/// </summary>
+public sealed class BifrostServerOptions
+{
+    private byte[] leaseSigningKey = RandomNumberGenerator.GetBytes(32);
+    private int maxInlineStateBytes = 262_144;
+    private int maxBindingBatchSize = 128;
+    private TimeSpan stepLeaseDuration = TimeSpan.FromSeconds(30);
+    private TimeSpan attachPollInterval = TimeSpan.FromMilliseconds(20);
+    private string defaultPool = "default";
+    private int defaultPoolCapacity = 128;
+    private string tenantClaimType = "tenant";
+    private string tenantHeaderName = "X-Bifrost-Tenant";
+
+    /// <summary>Initializes a new instance of the <see cref="BifrostServerOptions"/> class.</summary>
+    public BifrostServerOptions()
+    {
+    }
+
+    /// <summary>Gets or sets the default handler base URI used when a job or deployment has no specific endpoint override.</summary>
+    public Uri? DefaultHandlerBaseUri { get; set; }
+
+    /// <summary>Gets or sets the 32+-byte HMAC-SHA256 key used to sign scoped step lease tokens.</summary>
+    public ReadOnlyMemory<byte> LeaseSigningKey
+    {
+        get => this.leaseSigningKey;
+        set
+        {
+            if (value.Length < 32)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), "LeaseSigningKey must be at least 32 bytes.");
+            }
+
+            this.leaseSigningKey = value.ToArray();
+        }
+    }
+
+    /// <summary>Gets or sets the maximum inline UTF-8 state snapshot size in bytes (at most 262,144 bytes in v1).</summary>
+    public int MaxInlineStateBytes
+    {
+        get => this.maxInlineStateBytes;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1, nameof(value));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, 262_144, nameof(value));
+            this.maxInlineStateBytes = value;
+        }
+    }
+
+    /// <summary>Gets or sets the maximum number of items coalesced into one <c>bindings:evaluate</c> HTTP/2 request.</summary>
+    public int MaxBindingBatchSize
+    {
+        get => this.maxBindingBatchSize;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1, nameof(value));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, 128, nameof(value));
+            this.maxBindingBatchSize = value;
+        }
+    }
+
+    /// <summary>Gets or sets the step lease duration granted to remote HTTP/2 handler attempts.</summary>
+    public TimeSpan StepLeaseDuration
+    {
+        get => this.stepLeaseDuration;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.FromMilliseconds(200), nameof(value));
+            this.stepLeaseDuration = value;
+        }
+    }
+
+    /// <summary>Gets or sets the fallback PostgreSQL cursor check cadence for durable <c>attach</c> waiters.</summary>
+    public TimeSpan AttachPollInterval
+    {
+        get => this.attachPollInterval;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.FromMilliseconds(5), nameof(value));
+            this.attachPollInterval = value;
+        }
+    }
+
+    /// <summary>Gets or sets the default allocator pool name used by server-hosted jobs and workflow steps.</summary>
+    public string DefaultPool
+    {
+        get => this.defaultPool;
+        set
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            this.defaultPool = value;
+        }
+    }
+
+    /// <summary>Gets or sets the concurrency capacity provisioned on <see cref="DefaultPool"/> during server initialization.</summary>
+    public int DefaultPoolCapacity
+    {
+        get => this.defaultPoolCapacity;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1, nameof(value));
+            this.defaultPoolCapacity = value;
+        }
+    }
+
+    /// <summary>Gets or sets the claim type inspected on authenticated <c>ClaimsPrincipal</c> callers for tenant isolation.</summary>
+    public string TenantClaimType
+    {
+        get => this.tenantClaimType;
+        set
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            this.tenantClaimType = value;
+        }
+    }
+
+    /// <summary>Gets or sets the fallback HTTP header read in Development or trusted internal gateways when no tenant claim is present.</summary>
+    public string TenantHeaderName
+    {
+        get => this.tenantHeaderName;
+        set
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            this.tenantHeaderName = value;
+        }
+    }
+
+    /// <summary>Gets or sets a value indicating whether unauthenticated tenant header resolution is permitted (defaults to <see langword="true"/> for local/Development paved-path startup; disable with strict auth policies).</summary>
+    public bool AllowTenantHeaderFallback { get; set; } = true;
+
+    /// <summary>Gets or sets an optional custom HTTP message handler factory used by server-to-handler HTTP/2 clients (for example, in-memory test servers or custom mTLS certificates).</summary>
+    public Func<HttpMessageHandler>? HandlerHttpMessageHandlerFactory { get; set; }
+}
+
+/// <summary>Resolves the HTTP/2 base URI of the Handler SDK worker serving a deployment or catalog job.</summary>
+public interface IServerHandlerEndpointResolver
+{
+    /// <summary>Resolves the base URI for <paramref name="deploymentId"/> or <paramref name="jobKey"/>.</summary>
+    /// <param name="deploymentId">Optional pinned deployment identifier.</param>
+    /// <param name="jobKey">Optional <c>name@version</c> job key.</param>
+    /// <returns>The worker base URI.</returns>
+    Uri ResolveEndpoint(string? deploymentId, string? jobKey = null);
+}
+
+/// <summary>Thread-safe registry mapping deployment identifiers and <c>name@version</c> job keys to Handler SDK HTTP/2 base URIs.</summary>
+public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolver
+{
+    private readonly ConcurrentDictionary<string, Uri> byDeployment = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Uri> byJob = new(StringComparer.Ordinal);
+    private Uri? defaultUri;
+
+    /// <summary>Initializes a new instance of the <see cref="ServerHandlerEndpointRegistry"/> class.</summary>
+    /// <param name="defaultUri">Optional default handler worker base URI.</param>
+    public ServerHandlerEndpointRegistry(Uri? defaultUri = null)
+    {
+        this.defaultUri = defaultUri;
+    }
+
+    /// <summary>Sets or updates the default handler base URI.</summary>
+    /// <param name="baseUri">The default worker base URI.</param>
+    public void SetDefault(Uri baseUri)
+    {
+        ArgumentNullException.ThrowIfNull(baseUri);
+        this.defaultUri = baseUri;
+    }
+
+    /// <summary>Registers <paramref name="baseUri"/> for an immutable <paramref name="deploymentId"/>.</summary>
+    /// <param name="deploymentId">The deployment identifier.</param>
+    /// <param name="baseUri">The worker base URI.</param>
+    public void RegisterDeployment(string deploymentId, Uri baseUri)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
+        ArgumentNullException.ThrowIfNull(baseUri);
+        this.byDeployment[deploymentId] = baseUri;
+    }
+
+    /// <summary>Registers <paramref name="baseUri"/> for a <c>name@version</c> job key.</summary>
+    /// <param name="jobKey">The <c>name@version</c> job identifier.</param>
+    /// <param name="baseUri">The worker base URI.</param>
+    public void RegisterJob(string jobKey, Uri baseUri)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobKey);
+        ArgumentNullException.ThrowIfNull(baseUri);
+        this.byJob[jobKey] = baseUri;
+    }
+
+    /// <inheritdoc/>
+    public Uri ResolveEndpoint(string? deploymentId, string? jobKey = null)
+    {
+        if (!string.IsNullOrWhiteSpace(deploymentId) && this.byDeployment.TryGetValue(deploymentId, out var depUri))
+        {
+            return depUri;
+        }
+
+        if (!string.IsNullOrWhiteSpace(jobKey) && this.byJob.TryGetValue(jobKey, out var jobUri))
+        {
+            return jobUri;
+        }
+
+        if (this.defaultUri is not null)
+        {
+            return this.defaultUri;
+        }
+
+        throw new InvalidOperationException(
+            $"No Handler SDK endpoint is registered for deployment '{deploymentId ?? "(none)"}' or job '{jobKey ?? "(none)"}'.");
+    }
+}
+
+/// <summary>Immutable claims bound inside a signed scoped step lease token.</summary>
+public sealed record ScopedLeaseTokenClaims
+{
+    /// <summary>Gets the owning tenant identifier.</summary>
+    [JsonPropertyName("t")]
+    public required string Tenant { get; init; }
+
+    /// <summary>Gets the workflow or standalone scope.</summary>
+    [JsonPropertyName("s")]
+    public required string Scope { get; init; }
+
+    /// <summary>Gets the invocation identifier.</summary>
+    [JsonPropertyName("i")]
+    public required Guid InvocationId { get; init; }
+
+    /// <summary>Gets the allocator work identifier.</summary>
+    [JsonPropertyName("w")]
+    public required Guid WorkId { get; init; }
+
+    /// <summary>Gets the active allocator lease identifier.</summary>
+    [JsonPropertyName("l")]
+    public required Guid LeaseId { get; init; }
+
+    /// <summary>Gets the fenced workflow or job generation.</summary>
+    [JsonPropertyName("g")]
+    public required long Generation { get; init; }
+
+    /// <summary>Gets the UTC expiration timestamp of the token.</summary>
+    [JsonPropertyName("e")]
+    public required DateTimeOffset ExpiresAtUtc { get; init; }
+}
+
+/// <summary>Mints and verifies HMAC-SHA256 signed lease tokens bound to <see cref="ScopedLeaseTokenClaims"/>.</summary>
+public sealed class ServerLeaseTokenCodec
+{
+    private const string Prefix = "blt1.";
+    private readonly byte[] key;
+
+    /// <summary>Initializes a new instance of the <see cref="ServerLeaseTokenCodec"/> class.</summary>
+    /// <param name="signingKey">A 32+-byte HMAC-SHA256 signing key.</param>
+    public ServerLeaseTokenCodec(ReadOnlyMemory<byte> signingKey)
+    {
+        if (signingKey.Length < 32)
+        {
+            throw new ArgumentOutOfRangeException(nameof(signingKey), "Signing key must be at least 32 bytes.");
+        }
+
+        this.key = signingKey.ToArray();
+    }
+
+    /// <summary>Signs <paramref name="claims"/> into a compact URL-safe token.</summary>
+    /// <param name="claims">The lease claims to bind.</param>
+    /// <returns>The signed lease token string.</returns>
+    public string Mint(ScopedLeaseTokenClaims claims)
+    {
+        ArgumentNullException.ThrowIfNull(claims);
+        byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(claims);
+        byte[] mac = HMACSHA256.HashData(this.key, payloadBytes);
+        return string.Concat(Prefix, Base64Url.EncodeToString(payloadBytes), ".", Base64Url.EncodeToString(mac));
+    }
+
+    /// <summary>Verifies <paramref name="token"/> signature and expiration against <paramref name="nowUtc"/>.</summary>
+    /// <param name="token">The candidate lease token.</param>
+    /// <param name="nowUtc">The current UTC timestamp.</param>
+    /// <param name="claims">The verified claims when valid.</param>
+    /// <param name="expired">Set to <see langword="true"/> when the signature is valid but <see cref="ScopedLeaseTokenClaims.ExpiresAtUtc"/> has elapsed.</param>
+    /// <returns><see langword="true"/> if authentic and unexpired; otherwise <see langword="false"/>.</returns>
+    public bool TryValidate(string? token, DateTimeOffset nowUtc, out ScopedLeaseTokenClaims? claims, out bool expired)
+    {
+        claims = null;
+        expired = false;
+        if (string.IsNullOrWhiteSpace(token) || !token.StartsWith(Prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> body = token.AsSpan(Prefix.Length);
+        int dot = body.IndexOf('.');
+        if (dot <= 0 || dot == body.Length - 1)
+        {
+            return false;
+        }
+
+        byte[] payloadBytes;
+        byte[] signatureBytes;
+        try
+        {
+            payloadBytes = Base64Url.DecodeFromChars(body[..dot]);
+            signatureBytes = Base64Url.DecodeFromChars(body[(dot + 1)..]);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        byte[] expectedMac = HMACSHA256.HashData(this.key, payloadBytes);
+        if (!CryptographicOperations.FixedTimeEquals(signatureBytes, expectedMac))
+        {
+            return false;
+        }
+
+        ScopedLeaseTokenClaims? parsed;
+        try
+        {
+            parsed = JsonSerializer.Deserialize<ScopedLeaseTokenClaims>(payloadBytes);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        if (parsed is null || string.IsNullOrWhiteSpace(parsed.Tenant) || parsed.Generation < 1)
+        {
+            return false;
+        }
+
+        if (parsed.ExpiresAtUtc <= nowUtc)
+        {
+            claims = parsed;
+            expired = true;
+            return false;
+        }
+
+        claims = parsed;
+        return true;
+    }
+}
