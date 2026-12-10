@@ -1,0 +1,456 @@
+// =============================================================================
+// <copyright file="BifrostClient.ServerWorkflows.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Buffers.Text;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
+
+namespace Bifrost.Client;
+
+/// <summary>
+/// Typed correlation handle representing an external callback token projected onto a named workflow signal edge.
+/// </summary>
+/// <typeparam name="TPayload">The typed payload expected when resolving this awakeable.</typeparam>
+public sealed record Awakeable<TPayload>
+{
+    /// <summary>Gets the HMAC-authenticated URL-safe awakeable identifier (<c>baw1.&lt;claims&gt;.&lt;sig&gt;</c>).</summary>
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    /// <summary>Gets the target workflow signal name.</summary>
+    [JsonPropertyName("signalName")]
+    public required string SignalName { get; init; }
+
+    /// <summary>Gets the deterministic correlation and deduplication identifier.</summary>
+    [JsonPropertyName("correlationId")]
+    public required string CorrelationId { get; init; }
+}
+
+/// <summary>Immutable claims bound inside a signed <see cref="Awakeable{TPayload}"/> token.</summary>
+public sealed record AwakeableClaims
+{
+    /// <summary>Gets the owning tenant identifier.</summary>
+    [JsonPropertyName("t")]
+    public required string Tenant { get; init; }
+
+    /// <summary>Gets the target workflow name.</summary>
+    [JsonPropertyName("w")]
+    public required string WorkflowName { get; init; }
+
+    /// <summary>Gets the target workflow version.</summary>
+    [JsonPropertyName("v")]
+    public required int WorkflowVersion { get; init; }
+
+    /// <summary>Gets the workflow run scope.</summary>
+    [JsonPropertyName("s")]
+    public required string Scope { get; init; }
+
+    /// <summary>Gets the fenced workflow generation under which the awakeable was minted.</summary>
+    [JsonPropertyName("g")]
+    public required long Generation { get; init; }
+
+    /// <summary>Gets the named workflow signal.</summary>
+    [JsonPropertyName("n")]
+    public required string SignalName { get; init; }
+
+    /// <summary>Gets the deterministic deduplication correlation identifier.</summary>
+    [JsonPropertyName("c")]
+    public required string CorrelationId { get; init; }
+}
+
+/// <summary>Mints and verifies HMAC-SHA256 authenticated <see cref="Awakeable{TPayload}"/> tokens.</summary>
+public sealed class AwakeableTokenCodec
+{
+    private const string Prefix = "baw1.";
+    private readonly byte[] key;
+
+    /// <summary>Initializes a new instance of the <see cref="AwakeableTokenCodec"/> class.</summary>
+    /// <param name="signingKey">A 32+-byte HMAC-SHA256 signing key.</param>
+    public AwakeableTokenCodec(ReadOnlyMemory<byte> signingKey)
+    {
+        if (signingKey.Length < 32)
+        {
+            throw new ArgumentOutOfRangeException(nameof(signingKey), "Signing key must be at least 32 bytes.");
+        }
+
+        this.key = signingKey.ToArray();
+    }
+
+    /// <summary>Derives a deterministic correlation ID from <paramref name="effectScope"/> and <paramref name="signalName"/>.</summary>
+    /// <param name="effectScope">The invariant visit effect scope.</param>
+    /// <param name="signalName">The named workflow signal.</param>
+    /// <returns>A 32-character hex correlation identifier.</returns>
+    public static string DeriveCorrelationId(string effectScope, string signalName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(effectScope);
+        ArgumentException.ThrowIfNullOrWhiteSpace(signalName);
+        byte[] bytes = Encoding.UTF8.GetBytes($"awakeable\0{effectScope}\0{signalName}");
+        byte[] hash = SHA256.HashData(bytes);
+        return Convert.ToHexStringLower(hash)[..32];
+    }
+
+    /// <summary>Mints a URL-safe HMAC-SHA256 authenticated awakeable identifier for <paramref name="claims"/>.</summary>
+    /// <param name="claims">The claims to bind.</param>
+    /// <returns>The signed awakeable token string.</returns>
+    public string Mint(AwakeableClaims claims)
+    {
+        ArgumentNullException.ThrowIfNull(claims);
+        byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes(claims);
+        string encodedClaims = Base64Url.EncodeToString(jsonBytes);
+        byte[] mac = HMACSHA256.HashData(this.key, Encoding.ASCII.GetBytes(encodedClaims));
+        string encodedSig = Base64Url.EncodeToString(mac);
+        return string.Concat(Prefix, encodedClaims, ".", encodedSig);
+    }
+
+    /// <summary>Verifies the HMAC-SHA256 signature on <paramref name="awakeableId"/> and decodes its claims.</summary>
+    /// <param name="awakeableId">The candidate awakeable token.</param>
+    /// <param name="claims">The decoded claims when valid.</param>
+    /// <returns><see langword="true"/> if the token signature is authentic and well-formed.</returns>
+    public bool TryValidate(string? awakeableId, out AwakeableClaims? claims)
+    {
+        claims = null;
+        if (string.IsNullOrWhiteSpace(awakeableId) || !awakeableId.StartsWith(Prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> body = awakeableId.AsSpan(Prefix.Length);
+        int dot = body.IndexOf('.');
+        if (dot <= 0 || dot >= body.Length - 1)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> payloadPart = body[..dot];
+        ReadOnlySpan<char> sigPart = body[(dot + 1)..];
+
+        byte[] providedSig;
+        byte[] payloadBytes;
+        try
+        {
+            providedSig = Base64Url.DecodeFromChars(sigPart);
+            payloadBytes = Base64Url.DecodeFromChars(payloadPart);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        byte[] expectedMac = HMACSHA256.HashData(this.key, Encoding.ASCII.GetBytes(payloadPart.ToString()));
+        if (!CryptographicOperations.FixedTimeEquals(expectedMac, providedSig))
+        {
+            return false;
+        }
+
+        try
+        {
+            claims = JsonSerializer.Deserialize<AwakeableClaims>(payloadBytes);
+            return claims is not null;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+}
+
+/// <summary>Client request payload for <see cref="BifrostClient.SignalWithStartWorkflowAsync"/>.</summary>
+public sealed record ClientSignalWithStartRequest
+{
+    /// <summary>Gets the workflow name.</summary>
+    [JsonPropertyName("workflowName")]
+    public required string WorkflowName { get; init; }
+
+    /// <summary>Gets the workflow version.</summary>
+    [JsonPropertyName("workflowVersion")]
+    public int WorkflowVersion { get; init; } = 1;
+
+    /// <summary>Gets the workflow run scope.</summary>
+    [JsonPropertyName("scope")]
+    public required string Scope { get; init; }
+
+    /// <summary>Gets the initial <c>U-7</c> state envelope used when the run does not yet exist.</summary>
+    [JsonPropertyName("initialState")]
+    public required StateEnvelopeV1 InitialState { get; init; }
+
+    /// <summary>Gets the signal name to deliver or buffer.</summary>
+    [JsonPropertyName("signalName")]
+    public required string SignalName { get; init; }
+
+    /// <summary>Gets the signal deduplication key.</summary>
+    [JsonPropertyName("signalDeduplicationId")]
+    public required string SignalDeduplicationId { get; init; }
+
+    /// <summary>Gets the signal payload.</summary>
+    [JsonPropertyName("signalPayload")]
+    public object? SignalPayload { get; init; }
+
+    /// <summary>Gets an optional target deployment identifier when starting a new run.</summary>
+    [JsonPropertyName("deploymentId")]
+    public string? DeploymentId { get; init; }
+}
+
+/// <summary>Client request payload for <see cref="BifrostClient.PauseWorkflowAsync"/>.</summary>
+public sealed record ClientWorkflowPauseRequest
+{
+    /// <summary>Gets an optional expected generation fence.</summary>
+    [JsonPropertyName("expectedGeneration")]
+    public long? ExpectedGeneration { get; init; }
+
+    /// <summary>Gets the operator reason recorded in the audit trail.</summary>
+    [JsonPropertyName("reason")]
+    public string? Reason { get; init; }
+
+    /// <summary>Gets the operator actor identity.</summary>
+    [JsonPropertyName("actor")]
+    public string? Actor { get; init; }
+}
+
+/// <summary>Client request payload for <see cref="BifrostClient.ResumeWorkflowAsync"/>.</summary>
+public sealed record ClientWorkflowResumeRequest
+{
+    /// <summary>Gets an optional expected generation fence.</summary>
+    [JsonPropertyName("expectedGeneration")]
+    public long? ExpectedGeneration { get; init; }
+
+    /// <summary>Gets an optional target deployment identifier to migrate and upcast onto.</summary>
+    [JsonPropertyName("targetDeploymentId")]
+    public string? TargetDeploymentId { get; init; }
+
+    /// <summary>Gets the operator reason recorded in the audit trail.</summary>
+    [JsonPropertyName("reason")]
+    public string? Reason { get; init; }
+
+    /// <summary>Gets the operator actor identity.</summary>
+    [JsonPropertyName("actor")]
+    public string? Actor { get; init; }
+}
+
+/// <summary>Client request payload for <see cref="BifrostClient.RestartWorkflowAsync"/>.</summary>
+public sealed record ClientWorkflowRestartRequest
+{
+    /// <summary>Gets the historical workflow node key whose <c>U-7</c> pre-step snapshot should be restored.</summary>
+    [JsonPropertyName("fromNode")]
+    public required string FromNode { get; init; }
+
+    /// <summary>Gets a value indicating whether sub-step memos recorded at <see cref="FromNode"/> should be cleared (defaults to <see langword="false"/>).</summary>
+    [JsonPropertyName("clearMemos")]
+    public bool ClearMemos { get; init; }
+
+    /// <summary>Gets an optional expected generation fence.</summary>
+    [JsonPropertyName("expectedGeneration")]
+    public long? ExpectedGeneration { get; init; }
+
+    /// <summary>Gets an optional target deployment identifier to migrate and upcast onto.</summary>
+    [JsonPropertyName("targetDeploymentId")]
+    public string? TargetDeploymentId { get; init; }
+
+    /// <summary>Gets the operator reason recorded in the audit trail.</summary>
+    [JsonPropertyName("reason")]
+    public string? Reason { get; init; }
+
+    /// <summary>Gets the operator actor identity.</summary>
+    [JsonPropertyName("actor")]
+    public string? Actor { get; init; }
+}
+
+/// <summary>Committed <c>Bifrost.Server</c> workflow snapshot returned by operator and awakeable client verbs.</summary>
+public sealed record ClientWorkflowSnapshot
+{
+    /// <summary>Gets the durable run identifier.</summary>
+    [JsonPropertyName("runId")]
+    public required Guid RunId { get; init; }
+
+    /// <summary>Gets the owning tenant identifier.</summary>
+    [JsonPropertyName("tenant")]
+    public required string Tenant { get; init; }
+
+    /// <summary>Gets the workflow name.</summary>
+    [JsonPropertyName("workflowName")]
+    public required string WorkflowName { get; init; }
+
+    /// <summary>Gets the workflow version.</summary>
+    [JsonPropertyName("workflowVersion")]
+    public required int WorkflowVersion { get; init; }
+
+    /// <summary>Gets the workflow run scope.</summary>
+    [JsonPropertyName("scope")]
+    public required string Scope { get; init; }
+
+    /// <summary>Gets the pinned deployment identifier.</summary>
+    [JsonPropertyName("deploymentId")]
+    public required string DeploymentId { get; init; }
+
+    /// <summary>Gets the 64-hex service graph digest.</summary>
+    [JsonPropertyName("graphDigest")]
+    public required string GraphDigest { get; init; }
+
+    /// <summary>Gets the current fenced generation.</summary>
+    [JsonPropertyName("generation")]
+    public required long Generation { get; init; }
+
+    /// <summary>Gets the current monotonic cursor revision.</summary>
+    [JsonPropertyName("revision")]
+    public required int Revision { get; init; }
+
+    /// <summary>Gets the lifecycle status string.</summary>
+    [JsonPropertyName("status")]
+    public required string Status { get; init; }
+
+    /// <summary>Gets the current workflow node key, or <see langword="null"/> when terminal.</summary>
+    [JsonPropertyName("currentNode")]
+    public string? CurrentNode { get; init; }
+
+    /// <summary>Gets the latest committed <c>U-7</c> state envelope.</summary>
+    [JsonPropertyName("state")]
+    public required StateEnvelopeV1 State { get; init; }
+}
+
+public sealed partial class BifrostClient
+{
+    private static readonly JsonSerializerOptions ServerWireOptions = new(ContractsJson.Options)
+    {
+        WriteIndented = false,
+    };
+
+    /// <summary>Atomically starts or signals a workflow run on <c>Bifrost.Server</c> (<c>POST /bifrost/v1/workflows:signal-with-start</c>).</summary>
+    /// <param name="request">The atomic signal-with-start request.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The committed workflow snapshot.</returns>
+    public Task<ClientWorkflowSnapshot> SignalWithStartWorkflowAsync(
+        ClientSignalWithStartRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return this.PostServerWorkflowVerbAsync("/bifrost/v1/workflows:signal-with-start", request, cancellationToken);
+    }
+
+    /// <summary>Resolves an external <see cref="Awakeable{TPayload}"/> token with <paramref name="payload"/> (<c>POST /bifrost/v1/awakeables:resolve</c>).</summary>
+    /// <typeparam name="TPayload">The typed resolution payload.</typeparam>
+    /// <param name="awakeableId">The HMAC-signed awakeable identifier.</param>
+    /// <param name="payload">The resolution payload.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The updated workflow snapshot.</returns>
+    public Task<ClientWorkflowSnapshot> ResolveAwakeableAsync<TPayload>(
+        string awakeableId,
+        TPayload payload,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(awakeableId);
+        return this.PostServerWorkflowVerbAsync(
+            "/bifrost/v1/awakeables:resolve",
+            new { awakeableId, payload },
+            cancellationToken);
+    }
+
+    /// <summary>Rejects an external <see cref="Awakeable{TPayload}"/> token (<c>POST /bifrost/v1/awakeables:reject</c>).</summary>
+    /// <param name="awakeableId">The HMAC-signed awakeable identifier.</param>
+    /// <param name="errorCode">The machine-readable rejection error code.</param>
+    /// <param name="reason">The diagnostic rejection reason.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The updated workflow snapshot.</returns>
+    public Task<ClientWorkflowSnapshot> RejectAwakeableAsync(
+        string awakeableId,
+        string errorCode,
+        string reason,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(awakeableId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(errorCode);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        return this.PostServerWorkflowVerbAsync(
+            "/bifrost/v1/awakeables:reject",
+            new { awakeableId, errorCode, reason },
+            cancellationToken);
+    }
+
+    /// <summary>Pauses an active workflow run under generation fencing (<c>POST /bifrost/v1/workflows/{workflowName}/{workflowVersion}/{scope}:pause</c>).</summary>
+    /// <param name="workflowName">The workflow name.</param>
+    /// <param name="workflowVersion">The workflow version.</param>
+    /// <param name="scope">The workflow run scope.</param>
+    /// <param name="request">Optional expected generation and audit details.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The paused workflow snapshot.</returns>
+    public Task<ClientWorkflowSnapshot> PauseWorkflowAsync(
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        ClientWorkflowPauseRequest? request = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        string path = $"/bifrost/v1/workflows/{Uri.EscapeDataString(workflowName)}/{workflowVersion}/{Uri.EscapeDataString(scope)}:pause";
+        return this.PostServerWorkflowVerbAsync(path, request ?? new ClientWorkflowPauseRequest(), cancellationToken);
+    }
+
+    /// <summary>Resumes a paused workflow run, optionally migrating and upcasting onto <c>TargetDeploymentId</c>.</summary>
+    /// <param name="workflowName">The workflow name.</param>
+    /// <param name="workflowVersion">The workflow version.</param>
+    /// <param name="scope">The workflow run scope.</param>
+    /// <param name="request">Optional target deployment, expected generation, and audit details.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The resumed workflow snapshot.</returns>
+    public Task<ClientWorkflowSnapshot> ResumeWorkflowAsync(
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        ClientWorkflowResumeRequest? request = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        string path = $"/bifrost/v1/workflows/{Uri.EscapeDataString(workflowName)}/{workflowVersion}/{Uri.EscapeDataString(scope)}:resume";
+        return this.PostServerWorkflowVerbAsync(path, request ?? new ClientWorkflowResumeRequest(), cancellationToken);
+    }
+
+    /// <summary>Restarts a workflow run from a historical node's <c>U-7</c> pre-step snapshot without replaying upstream code.</summary>
+    /// <param name="workflowName">The workflow name.</param>
+    /// <param name="workflowVersion">The workflow version.</param>
+    /// <param name="scope">The workflow run scope.</param>
+    /// <param name="request">The restart node, memo retention policy, and optional deployment target.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The restarted workflow snapshot.</returns>
+    public Task<ClientWorkflowSnapshot> RestartWorkflowAsync(
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        ClientWorkflowRestartRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        ArgumentNullException.ThrowIfNull(request);
+        string path = $"/bifrost/v1/workflows/{Uri.EscapeDataString(workflowName)}/{workflowVersion}/{Uri.EscapeDataString(scope)}:restart";
+        return this.PostServerWorkflowVerbAsync(path, request, cancellationToken);
+    }
+
+    private async Task<ClientWorkflowSnapshot> PostServerWorkflowVerbAsync<TBody>(
+        string relativePath,
+        TBody body,
+        CancellationToken cancellationToken)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(body, ServerWireOptions);
+        using var req = new HttpRequestMessage(HttpMethod.Post, relativePath)
+        {
+            Version = this.httpClient.DefaultRequestVersion,
+            VersionPolicy = this.httpClient.DefaultVersionPolicy,
+            Content = new ByteArrayContent(bytes),
+        };
+        req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        using var resp = await this.httpClient.SendAsync(req, cancellationToken);
+        resp.EnsureSuccessStatusCode();
+        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
+        return await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireOptions, cancellationToken)
+            ?? throw new HttpRequestException("Server returned an empty workflow snapshot response.");
+    }
+}

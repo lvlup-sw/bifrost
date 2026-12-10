@@ -26,3 +26,107 @@ Bifrost.Client.ImportedWorkStop.Work.init -> void
 *REMOVED*Bifrost.Client.IBifrostOperations.StopImportedWorkAsync(string! tenant, Bifrost.Durable.Workflow.RetainedBifrostWork! work, long sourceRevision, long nativeRevision, System.Guid decision, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.RemoteJobWorkStop!>!
 Bifrost.Client.BifrostEffectFreeRerunClient.IssueAsync(Bifrost.Execution.EffectFreeRerunTarget! target, Bifrost.Execution.JobEffectFreeRerunRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.RemoteJobEffectFreeRerun!>!
 *REMOVED*Bifrost.Client.BifrostEffectFreeRerunClient.IssueAsync(Bifrost.Contracts.JobKeyV1! job, System.Guid parentWorkId, System.Guid decisionId, Bifrost.Execution.JobEffectFreeRerunRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Execution.RemoteJobEffectFreeRerun!>!
+Bifrost.Client.Awakeable<TPayload>
+Bifrost.Client.Awakeable<TPayload>.CorrelationId.get -> string!
+Bifrost.Client.Awakeable<TPayload>.CorrelationId.init -> void
+Bifrost.Client.Awakeable<TPayload>.Id.get -> string!
+Bifrost.Client.Awakeable<TPayload>.Id.init -> void
+Bifrost.Client.Awakeable<TPayload>.SignalName.get -> string!
+Bifrost.Client.Awakeable<TPayload>.SignalName.init -> void
+Bifrost.Client.AwakeableClaims
+Bifrost.Client.AwakeableClaims.CorrelationId.get -> string!
+Bifrost.Client.AwakeableClaims.CorrelationId.init -> void
+Bifrost.Client.AwakeableClaims.Generation.get -> long
+Bifrost.Client.AwakeableClaims.Generation.init -> void
+Bifrost.Client.AwakeableClaims.Scope.get -> string!
+Bifrost.Client.AwakeableClaims.Scope.init -> void
+Bifrost.Client.AwakeableClaims.SignalName.get -> string!
+Bifrost.Client.AwakeableClaims.SignalName.init -> void
+Bifrost.Client.AwakeableClaims.Tenant.get -> string!
+Bifrost.Client.AwakeableClaims.Tenant.init -> void
+Bifrost.Client.AwakeableClaims.WorkflowName.get -> string!
+Bifrost.Client.AwakeableClaims.WorkflowName.init -> void
+Bifrost.Client.AwakeableClaims.WorkflowVersion.get -> int
+Bifrost.Client.AwakeableClaims.WorkflowVersion.init -> void
+Bifrost.Client.AwakeableTokenCodec
+Bifrost.Client.AwakeableTokenCodec.AwakeableTokenCodec(System.ReadOnlyMemory<byte> signingKey) -> void
+Bifrost.Client.AwakeableTokenCodec.Mint(Bifrost.Client.AwakeableClaims! claims) -> string!
+Bifrost.Client.AwakeableTokenCodec.TryValidate(string? awakeableId, out Bifrost.Client.AwakeableClaims? claims) -> bool
+Bifrost.Client.BifrostClient.PauseWorkflowAsync(string! workflowName, int workflowVersion, string! scope, Bifrost.Client.ClientWorkflowPauseRequest? request = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot!>!
+Bifrost.Client.BifrostClient.RejectAwakeableAsync(string! awakeableId, string! errorCode, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot!>!
+Bifrost.Client.BifrostClient.ResolveAwakeableAsync<TPayload>(string! awakeableId, TPayload payload, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot!>!
+Bifrost.Client.BifrostClient.RestartWorkflowAsync(string! workflowName, int workflowVersion, string! scope, Bifrost.Client.ClientWorkflowRestartRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot!>!
+Bifrost.Client.BifrostClient.ResumeWorkflowAsync(string! workflowName, int workflowVersion, string! scope, Bifrost.Client.ClientWorkflowResumeRequest? request = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot!>!
+Bifrost.Client.BifrostClient.SignalWithStartWorkflowAsync(Bifrost.Client.ClientSignalWithStartRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot!>!
+Bifrost.Client.ClientSignalWithStartRequest
+Bifrost.Client.ClientSignalWithStartRequest.DeploymentId.get -> string?
+Bifrost.Client.ClientSignalWithStartRequest.DeploymentId.init -> void
+Bifrost.Client.ClientSignalWithStartRequest.InitialState.get -> Bifrost.Contracts.Generated.StateEnvelopeV1!
+Bifrost.Client.ClientSignalWithStartRequest.InitialState.init -> void
+Bifrost.Client.ClientSignalWithStartRequest.Scope.get -> string!
+Bifrost.Client.ClientSignalWithStartRequest.Scope.init -> void
+Bifrost.Client.ClientSignalWithStartRequest.SignalDeduplicationId.get -> string!
+Bifrost.Client.ClientSignalWithStartRequest.SignalDeduplicationId.init -> void
+Bifrost.Client.ClientSignalWithStartRequest.SignalName.get -> string!
+Bifrost.Client.ClientSignalWithStartRequest.SignalName.init -> void
+Bifrost.Client.ClientSignalWithStartRequest.SignalPayload.get -> object?
+Bifrost.Client.ClientSignalWithStartRequest.SignalPayload.init -> void
+Bifrost.Client.ClientSignalWithStartRequest.WorkflowName.get -> string!
+Bifrost.Client.ClientSignalWithStartRequest.WorkflowName.init -> void
+Bifrost.Client.ClientSignalWithStartRequest.WorkflowVersion.get -> int
+Bifrost.Client.ClientSignalWithStartRequest.WorkflowVersion.init -> void
+Bifrost.Client.ClientWorkflowPauseRequest
+Bifrost.Client.ClientWorkflowPauseRequest.Actor.get -> string?
+Bifrost.Client.ClientWorkflowPauseRequest.Actor.init -> void
+Bifrost.Client.ClientWorkflowPauseRequest.ExpectedGeneration.get -> long?
+Bifrost.Client.ClientWorkflowPauseRequest.ExpectedGeneration.init -> void
+Bifrost.Client.ClientWorkflowPauseRequest.Reason.get -> string?
+Bifrost.Client.ClientWorkflowPauseRequest.Reason.init -> void
+Bifrost.Client.ClientWorkflowRestartRequest
+Bifrost.Client.ClientWorkflowRestartRequest.Actor.get -> string?
+Bifrost.Client.ClientWorkflowRestartRequest.Actor.init -> void
+Bifrost.Client.ClientWorkflowRestartRequest.ClearMemos.get -> bool
+Bifrost.Client.ClientWorkflowRestartRequest.ClearMemos.init -> void
+Bifrost.Client.ClientWorkflowRestartRequest.ExpectedGeneration.get -> long?
+Bifrost.Client.ClientWorkflowRestartRequest.ExpectedGeneration.init -> void
+Bifrost.Client.ClientWorkflowRestartRequest.FromNode.get -> string!
+Bifrost.Client.ClientWorkflowRestartRequest.FromNode.init -> void
+Bifrost.Client.ClientWorkflowRestartRequest.Reason.get -> string?
+Bifrost.Client.ClientWorkflowRestartRequest.Reason.init -> void
+Bifrost.Client.ClientWorkflowRestartRequest.TargetDeploymentId.get -> string?
+Bifrost.Client.ClientWorkflowRestartRequest.TargetDeploymentId.init -> void
+Bifrost.Client.ClientWorkflowResumeRequest
+Bifrost.Client.ClientWorkflowResumeRequest.Actor.get -> string?
+Bifrost.Client.ClientWorkflowResumeRequest.Actor.init -> void
+Bifrost.Client.ClientWorkflowResumeRequest.ExpectedGeneration.get -> long?
+Bifrost.Client.ClientWorkflowResumeRequest.ExpectedGeneration.init -> void
+Bifrost.Client.ClientWorkflowResumeRequest.Reason.get -> string?
+Bifrost.Client.ClientWorkflowResumeRequest.Reason.init -> void
+Bifrost.Client.ClientWorkflowResumeRequest.TargetDeploymentId.get -> string?
+Bifrost.Client.ClientWorkflowResumeRequest.TargetDeploymentId.init -> void
+Bifrost.Client.ClientWorkflowSnapshot
+Bifrost.Client.ClientWorkflowSnapshot.CurrentNode.get -> string?
+Bifrost.Client.ClientWorkflowSnapshot.CurrentNode.init -> void
+Bifrost.Client.ClientWorkflowSnapshot.DeploymentId.get -> string!
+Bifrost.Client.ClientWorkflowSnapshot.DeploymentId.init -> void
+Bifrost.Client.ClientWorkflowSnapshot.Generation.get -> long
+Bifrost.Client.ClientWorkflowSnapshot.Generation.init -> void
+Bifrost.Client.ClientWorkflowSnapshot.GraphDigest.get -> string!
+Bifrost.Client.ClientWorkflowSnapshot.GraphDigest.init -> void
+Bifrost.Client.ClientWorkflowSnapshot.Revision.get -> int
+Bifrost.Client.ClientWorkflowSnapshot.Revision.init -> void
+Bifrost.Client.ClientWorkflowSnapshot.RunId.get -> System.Guid
+Bifrost.Client.ClientWorkflowSnapshot.RunId.init -> void
+Bifrost.Client.ClientWorkflowSnapshot.Scope.get -> string!
+Bifrost.Client.ClientWorkflowSnapshot.Scope.init -> void
+Bifrost.Client.ClientWorkflowSnapshot.State.get -> Bifrost.Contracts.Generated.StateEnvelopeV1!
+Bifrost.Client.ClientWorkflowSnapshot.State.init -> void
+Bifrost.Client.ClientWorkflowSnapshot.Status.get -> string!
+Bifrost.Client.ClientWorkflowSnapshot.Status.init -> void
+Bifrost.Client.ClientWorkflowSnapshot.Tenant.get -> string!
+Bifrost.Client.ClientWorkflowSnapshot.Tenant.init -> void
+Bifrost.Client.ClientWorkflowSnapshot.WorkflowName.get -> string!
+Bifrost.Client.ClientWorkflowSnapshot.WorkflowName.init -> void
+Bifrost.Client.ClientWorkflowSnapshot.WorkflowVersion.get -> int
+Bifrost.Client.ClientWorkflowSnapshot.WorkflowVersion.init -> void
+static Bifrost.Client.AwakeableTokenCodec.DeriveCorrelationId(string! effectScope, string! signalName) -> string!
