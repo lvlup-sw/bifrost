@@ -22,7 +22,7 @@ public sealed partial class ScheduleJournalTests
     [Arguments(true)]
     public async Task RegisteredScheduleHistoryKeepsScopedReceiptsAcrossReplacementAndRemoval(bool postgres)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ct = timeout.Token;
         var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow.AddMinutes(10));
         var scope = new ScheduleScope($"history-{Guid.NewGuid():N}", "tenant-a", "report");

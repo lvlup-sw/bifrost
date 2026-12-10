@@ -104,7 +104,7 @@ public sealed class DurableP22Tests
 
         using (candidate)
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(10)));
             try
             {
                 await candidate.WaitForExitAsync(timeout.Token);

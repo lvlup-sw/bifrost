@@ -443,7 +443,7 @@ public sealed class DurableFusionOptimizationTests
                 WakeNotifier = notifier,
             }))
         {
-            using var wakeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var wakeTimeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(10)));
             var runTask = dispatcher.RunUntilCompletedAsync(1, wakeTimeout.Token);
             await server.WaitForIdleGrantAsync();
             await server.WaitForListenerRegistrationAsync();
@@ -865,6 +865,8 @@ public sealed class DurableFusionOptimizationTests
 
     /// <summary>Verifies <see cref="PostgresWakeNotifier"/> and <see cref="PostgresWorkDispatcher"/> wake in real PostgreSQL before <c>PollDelay</c> expires when a database connection is configured.</summary>
     /// <returns>The asynchronous test.</returns>
+    // A notification sent before the listener holds LISTEN is lost, and the dispatcher then wakes only
+    // at the long poll. So the test waits for the listener, not for a fixed time.
     [Test]
     [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
     public async Task LivePostgresWorkDispatcherWakesOnPgNotifyBeforeLongPollDelay()
@@ -898,7 +900,13 @@ public sealed class DurableFusionOptimizationTests
             });
 
         var runTask = dispatcher.RunUntilCompletedAsync(1);
-        await Task.Delay(150);
+        using (var listening = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(5))))
+        {
+            while (!notifier.IsListening)
+            {
+                await Task.Delay(10, listening.Token);
+            }
+        }
 
         long wakeStart = Stopwatch.GetTimestamp();
         await using (var conn = await dataSource.OpenConnectionAsync())
@@ -921,7 +929,7 @@ public sealed class DurableFusionOptimizationTests
 
         long completed = await runTask;
         await Assert.That(completed).IsEqualTo(1L);
-        await Assert.That(Stopwatch.GetElapsedTime(wakeStart)).IsLessThan(TimeSpan.FromSeconds(2));
+        await Assert.That(Stopwatch.GetElapsedTime(wakeStart)).IsLessThan(TimeSpan.FromSeconds(Math.Min(2 * TestTiming.Scale, 5)));
     }
 
     private static CompiledService CompileTwoStepService()
@@ -1431,9 +1439,9 @@ public sealed class DurableFusionOptimizationTests
         public void PrepareIdleGrantGate() =>
             this.idleGrantTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public Task WaitForIdleGrantAsync() => this.idleGrantTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        public Task WaitForIdleGrantAsync() => this.idleGrantTcs.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
 
-        public Task WaitForListenerRegistrationAsync() => this.listenerRegisteredTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        public Task WaitForListenerRegistrationAsync() => this.listenerRegisteredTcs.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
 
         public Guid AssignLease(Guid workId)
         {

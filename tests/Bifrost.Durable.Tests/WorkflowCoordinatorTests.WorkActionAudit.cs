@@ -24,7 +24,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task WorkActionAuditRequiresCurrentOperatorAuthorityAndExactCommittedDecision()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(25)));
         var ct = timeout.Token;
         var operatorAccess = new FixtureAuditAccess();
         var compiled = Compile();

@@ -25,7 +25,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task AuthorizedEffectFreeRerunIssuesExactChildAndKeepsRootAcrossReviews()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(40)));
         var ct = timeout.Token;
         var runner = new SupervisorRunner { LoseResponse = false };
         var policy = new FixtureRerunAccess();
@@ -124,7 +124,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(true)]
     public async Task RerunRequiresHistoricalAndCurrentEffectFreeEvidence(bool recordPriorSendGrant)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ct = timeout.Token;
         var runner = new SupervisorRunner { LoseResponse = false };
         var plan = new FixtureRerunEffectPlan { AllowEffectFree = recordPriorSendGrant };
@@ -161,7 +161,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task StoppedRunningEffectFreeStepCanBeRerunOnceItsStopIsConfirmed()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(40)));
         var ct = timeout.Token;
         var runner = new SupervisorRunner { LoseResponse = false };
         await using var fixture = await Fixture.StartAsync(
@@ -203,7 +203,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task ReviewedForkArmRerunReplacesTheArmAndReachesTheJoin()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
         var ct = timeout.Token;
         var runner = new SupervisorRunner { LoseResponse = false };
         await using var fixture = await Fixture.StartAsync(
@@ -264,7 +264,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task ReviewedExternalRerunRetainsCaseAndRejectsASecondSendWithoutFreshProof()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(40)));
         var ct = timeout.Token;
         var runner = new SupervisorRunner { LoseResponse = false };
         var compiled = Compile(terminalFirst: true);
@@ -347,7 +347,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(true, true)]
     public async Task RegisteredRerunPolicyDecidesWhetherAClosedEffectFreeLaunchIsReplaced(bool remote, bool effectFree)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(40)));
         var ct = timeout.Token;
         var runner = new SupervisorRunner { LoseResponse = false };
         var policy = new FixtureRerunAccess();

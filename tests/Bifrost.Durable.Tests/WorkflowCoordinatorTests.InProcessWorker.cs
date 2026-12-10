@@ -17,7 +17,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task InProcessWorkerRunsSupervisedStepsBesideTheSupervisor()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(40)));
         var ct = timeout.Token;
         var seen = new TaskCompletionSource<JobAttemptContext>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var fixture = await Fixture.StartAsync(supervisedLimits: NewSupervisorLimits(), terminalFirst: true, effects: true,
@@ -48,7 +48,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task InProcessWorkerCancelsAStoppedStepAndReportsItStopped()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(40)));
         var ct = timeout.Token;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -82,7 +82,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task InProcessWorkerOutputSurvivesARestartWithoutRunningTheHandlerAgain()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(40)));
         var ct = timeout.Token;
         int invocations = 0;
         await using var fixture = await Fixture.StartAsync(supervisedLimits: NewSupervisorLimits(), terminalFirst: true, effects: true,
@@ -118,7 +118,7 @@ public sealed partial class WorkflowCoordinatorTests
     [NotInParallel(nameof(DurableTracingTests))]
     public async Task InProcessHandlerFaultIsLoggedOnceAndRecordedOnTheLaunchSpan()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(40)));
         var ct = timeout.Token;
         var marker = "handler fault " + Guid.NewGuid().ToString("N");
         var log = new HandlerFaultLog();

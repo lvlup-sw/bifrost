@@ -125,7 +125,7 @@ public sealed partial class WorkflowCoordinatorTests
             SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))
             """);
         waiting.Parameters.AddWithValue(connection.ProcessID);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(3)));
         while (await waiting.ExecuteScalarAsync(timeout.Token) is not true)
         {
             await Task.Delay(25, timeout.Token);

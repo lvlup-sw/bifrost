@@ -102,7 +102,7 @@ public sealed class LocalPoolP15Tests
 
         try
         {
-            await blockingHandlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await blockingHandlerEntered.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
 
             var p1 = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>("busy-t", Guid.NewGuid(), new("op-p1"), deadline, 1));
             var p2 = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>("busy-t", Guid.NewGuid(), new("op-p2"), deadline, 2));

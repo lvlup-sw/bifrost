@@ -40,7 +40,7 @@ public sealed partial class ScheduleJournalTests
     {
         await using var source = DataSource();
         await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var deadline = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ct = deadline.Token;
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var epoch = await gate.InitializeAsync($"schedule-retention-{Guid.NewGuid():N}", ct);

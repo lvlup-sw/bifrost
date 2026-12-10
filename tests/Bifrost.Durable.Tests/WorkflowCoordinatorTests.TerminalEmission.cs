@@ -85,7 +85,7 @@ public sealed partial class WorkflowCoordinatorTests
         await bus.SendAsync(message);
         await bus.SendAsync(message);
         var messageType = new Envelope(message).MessageType!;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
         while (await CountAsync("msg.wolverine_incoming_envelopes", "status = 'Handled' AND message_type = $1", messageType) < 3 ||
                await CountAsync("doc.mt_doc_probepublisherdelivery") == 0)
         {
@@ -272,7 +272,7 @@ public sealed partial class WorkflowCoordinatorTests
         using var child = Process.Start(start)!;
         var output = child.StandardOutput.ReadToEndAsync();
         var errors = child.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(90)));
         try
         {
             await child.WaitForExitAsync(timeout.Token);

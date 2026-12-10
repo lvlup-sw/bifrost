@@ -52,7 +52,7 @@ public sealed class RecoveryRuntimeTests
             "LOCK TABLE bifrost_recovery_control.permit IN ACCESS SHARE MODE", reader, snapshot);
         await readPermit.ExecuteNonQueryAsync();
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(10)));
         await Assert.That(await gate.InitializeAsync(epoch.Installation, timeout.Token)).IsEqualTo(epoch);
     }
 
