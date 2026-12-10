@@ -1582,6 +1582,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     continue;
                 }
 
+                if (outcome.Kind == AllocationOutcomeKind.None)
+                {
+                    Interlocked.Decrement(ref state.OutstandingLeases);
+                    state.PumpWake.Pulse();
+                    continue;
+                }
+
                 var (doneWorkId, doneLeaseId) = grant.ActiveLeaseOverride ?? (grant.WorkId, grant.Lease!.LeaseId);
                 completionWriter.TryWrite(new AllocationCompletionItem(
                     grant.Tenant,
@@ -2570,6 +2577,16 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 var grant = item.Grant;
                 if (grant.CompletedInline)
                 {
+                    Interlocked.Decrement(ref state.ActiveWorkers);
+                    continue;
+                }
+
+                if (outcome.Kind == AllocationOutcomeKind.None)
+                {
+                    Interlocked.Decrement(ref state.ShardOutstanding[item.AssignedShard]);
+                    Interlocked.Decrement(ref state.TotalOutstandingLeases);
+                    state.PumpWakes[item.AssignedShard].Pulse();
+                    Interlocked.Decrement(ref state.ActiveWorkers);
                     continue;
                 }
 
@@ -3136,6 +3153,18 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         {
             Interlocked.Decrement(ref state.ActiveWorkers);
             state.HandlerSlots.Release();
+        }
+
+        if (grant.CompletedInline)
+        {
+            return;
+        }
+
+        if (outcome.Kind == AllocationOutcomeKind.None)
+        {
+            Interlocked.Decrement(ref state.OutstandingLeases);
+            state.PumpWake.Pulse();
+            return;
         }
 
         var (doneWorkId, doneLeaseId) = grant.ActiveLeaseOverride ?? (grant.WorkId, grant.Lease!.LeaseId);

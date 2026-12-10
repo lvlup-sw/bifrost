@@ -192,15 +192,47 @@ internal static partial class RecoveryPostgresSnapshot
 
     private static async Task VerifyResultReceiptsAsync(NpgsqlTransaction tx, List<ResultReceipt> receipts, CancellationToken cancellationToken)
     {
-        bool hasOutcomeReader;
-        await using (var probe = Command(tx, "SELECT to_regprocedure('bifrost_allocation.read_work_outcomes(text,uuid)') IS NOT NULL"))
+        if (receipts.Count == 0)
         {
-            hasOutcomeReader = await probe.ExecuteScalarAsync(cancellationToken) is true;
+            return;
         }
 
-        string outcomeSource = hasOutcomeReader
-            ? "CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(expected.tenant, expected.work_id) AS outcome"
-            : "JOIN bifrost_allocation.outcome AS outcome ON outcome.tenant = expected.tenant AND outcome.work_id = expected.work_id";
+        bool hasVirtualOutcomeReader;
+        await using (var probe = Command(tx, """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_proc AS p
+                JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'bifrost_allocation' AND p.proname = 'read_work_outcomes'
+            )
+            """))
+        {
+            hasVirtualOutcomeReader = await probe.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        string verifySql = hasVirtualOutcomeReader
+            ? """
+              SELECT count(*)
+              FROM unnest($1::text[], $2::uuid[], $3::bigint[], $4::text[], $5::text[], $6::bigint[], $7::uuid[])
+                   AS expected(tenant, work_id, revision, digest, scope, generation, invocation_id)
+              CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(expected.tenant, expected.work_id) AS outcome
+              JOIN bifrost_allocation.intent AS intent
+                ON intent.tenant = expected.tenant AND intent.work_id = expected.work_id AND intent.scope = expected.scope
+               AND intent.generation = expected.generation AND intent.invocation_id = expected.invocation_id
+              WHERE outcome.revision = expected.revision AND outcome.result_reference = expected.digest AND outcome.outcome_kind = $8
+              """
+            : """
+              SELECT count(*)
+              FROM unnest($1::text[], $2::uuid[], $3::bigint[], $4::text[], $5::text[], $6::bigint[], $7::uuid[])
+                   AS expected(tenant, work_id, revision, digest, scope, generation, invocation_id)
+              JOIN bifrost_allocation.outcome AS outcome
+                ON outcome.tenant = expected.tenant AND outcome.work_id = expected.work_id
+              JOIN bifrost_allocation.intent AS intent
+                ON intent.tenant = expected.tenant AND intent.work_id = expected.work_id AND intent.scope = expected.scope
+               AND intent.generation = expected.generation AND intent.invocation_id = expected.invocation_id
+              WHERE outcome.revision = expected.revision AND outcome.result_reference = expected.digest AND outcome.outcome_kind = $8
+              """;
+
         for (int offset = 0; offset < receipts.Count; offset += 512)
         {
             int count = Math.Min(512, receipts.Count - offset);
@@ -223,16 +255,7 @@ internal static partial class RecoveryPostgresSnapshot
                 invocationIds[i] = row.Address.InvocationId;
             }
 
-            await using var command = Command(tx, $"""
-                SELECT count(*)
-                FROM unnest($1::text[], $2::uuid[], $3::bigint[], $4::text[], $5::text[], $6::bigint[], $7::uuid[])
-                     AS expected(tenant, work_id, revision, digest, scope, generation, invocation_id)
-                {outcomeSource}
-                JOIN bifrost_allocation.intent AS intent
-                  ON intent.tenant = expected.tenant AND intent.work_id = expected.work_id AND intent.scope = expected.scope
-                 AND intent.generation = expected.generation AND intent.invocation_id = expected.invocation_id
-                WHERE outcome.revision = expected.revision AND outcome.result_reference = expected.digest AND outcome.outcome_kind = $8
-                """);
+            await using var command = Command(tx, verifySql);
             command.Parameters.AddWithValue(tenants);
             command.Parameters.AddWithValue(workIds);
             command.Parameters.AddWithValue(revisions);
