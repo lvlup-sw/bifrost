@@ -17,7 +17,6 @@ Bifrost.Aspire.BifrostInstallationOptions.PersistData.set -> void
 Bifrost.Aspire.BifrostInstallationOptions.SharePostgresServer.get -> bool
 Bifrost.Aspire.BifrostInstallationOptions.SharePostgresServer.set -> void
 Bifrost.Aspire.BifrostInstallationProjects
-Bifrost.Aspire.BifrostInstallationProjects.BifrostInstallationProjects(string! CoordinatorProjectPath, string! RunnerProjectPath) -> void
 Bifrost.Aspire.BifrostInstallationProjects.CoordinatorProjectPath.get -> string!
 Bifrost.Aspire.BifrostInstallationProjects.CoordinatorProjectPath.init -> void
 Bifrost.Aspire.BifrostInstallationProjects.RunnerProjectPath.get -> string!

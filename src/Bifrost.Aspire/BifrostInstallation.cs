@@ -38,9 +38,15 @@ public static class BifrostInstallationVariables
 }
 
 /// <summary>The two host projects of a Bifrost installation.</summary>
-/// <param name="CoordinatorProjectPath">The path of the coordinator project file, relative to the AppHost.</param>
-/// <param name="RunnerProjectPath">The path of the trusted worker runner project file, relative to the AppHost.</param>
-public sealed record BifrostInstallationProjects(string CoordinatorProjectPath, string RunnerProjectPath);
+/// <remarks>The paths are named properties, so a caller cannot swap the two roles by argument order.</remarks>
+public sealed record BifrostInstallationProjects
+{
+    /// <summary>Gets the path of the coordinator project file, relative to the AppHost.</summary>
+    public required string CoordinatorProjectPath { get; init; }
+
+    /// <summary>Gets the path of the trusted worker runner project file, relative to the AppHost.</summary>
+    public required string RunnerProjectPath { get; init; }
+}
 
 /// <summary>Configures <see cref="BifrostInstallationExtensions.AddBifrostInstallation"/>.</summary>
 public sealed class BifrostInstallationOptions
@@ -101,8 +107,8 @@ public static class BifrostInstallationExtensions
     /// <remarks>
     /// The resources are <c>{name}-coordinator</c>, <c>{name}-runner</c>, the databases <c>{name}-workload</c> and
     /// <c>{name}-runner-ledger</c>, and their servers. The coordinator references the workload database and the runner, and
-    /// carries the Inspector link, the telemetry hints and the operator commands. A project with no HTTP endpoint in its launch
-    /// profile gets an HTTPS endpoint named <c>https</c>. The runner references both databases. Both
+    /// carries the Inspector link, the telemetry hints and the operator commands. A project with no HTTPS endpoint in its launch
+    /// profile gets an HTTPS endpoint named <c>https</c>, also when the profile has an HTTP endpoint. The runner references both databases. Both
     /// hosts receive the <see cref="BifrostInstallationVariables"/> and wait for their databases.
     /// </remarks>
     /// <param name="builder">The AppHost builder.</param>
@@ -155,7 +161,7 @@ public static class BifrostInstallationExtensions
     }
 
     private static IResourceBuilder<DotnetProjectResource> WithHttps(IResourceBuilder<DotnetProjectResource> project) =>
-        project.Resource.Annotations.OfType<EndpointAnnotation>().Any(endpoint => endpoint.UriScheme is "https" or "http")
+        project.Resource.Annotations.OfType<EndpointAnnotation>().Any(endpoint => endpoint.UriScheme == "https")
             ? project
             : project.WithHttpsEndpoint(name: "https");
 

@@ -21,22 +21,31 @@ internal static class DockerFixture
 {
     private static readonly Lazy<string> ImageId = new(BuildImage);
 
+    /// <summary>Gets whether an Engine answers at the default endpoint of the backend: a Unix socket or a named pipe.</summary>
     internal static bool EngineAvailable
     {
         get
         {
-            if (!File.Exists("/var/run/docker.sock"))
-            {
-                return false;
-            }
-
+            var endpoint = DockerWorkerIsolationOptions.DefaultEndpoint;
             try
             {
+                if (endpoint.Scheme == "npipe")
+                {
+                    using var pipe = new System.IO.Pipes.NamedPipeClientStream(".", endpoint.Segments[^1], System.IO.Pipes.PipeDirection.InOut);
+                    pipe.Connect(2000);
+                    return true;
+                }
+
+                if (!File.Exists(endpoint.AbsolutePath))
+                {
+                    return false;
+                }
+
                 using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-                socket.Connect(new UnixDomainSocketEndPoint("/var/run/docker.sock"));
+                socket.Connect(new UnixDomainSocketEndPoint(endpoint.AbsolutePath));
                 return true;
             }
-            catch (SocketException)
+            catch (Exception error) when (error is SocketException or IOException or TimeoutException)
             {
                 return false;
             }
@@ -90,6 +99,7 @@ internal static class DockerFixture
 }
 
 /// <summary>The Docker backend as a conformance target.</summary>
+/// <remarks>The kit bounds every backend call and the clean-up with <see cref="Timeout"/>. The backend bounds each Engine call.</remarks>
 internal sealed class DockerConformanceTarget : WorkerIsolationConformanceTarget
 {
     private readonly string root = DockerFixture.NewDirectory();

@@ -8,11 +8,8 @@ Bifrost.WorkerRunner.Testing.WorkerConformanceBehavior.Wait = 2 -> Bifrost.Worke
 Bifrost.WorkerRunner.Testing.WorkerIsolationConformance
 Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase
 Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase.Description.get -> string!
-Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase.Description.init -> void
 Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase.Name.get -> string!
-Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase.Name.init -> void
 Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase.RunAsync(Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceTarget! target, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceCase.WorkerIsolationConformanceCase(string! Name, string! Description) -> void
 Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceException
 Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceException.WorkerIsolationConformanceException() -> void
 Bifrost.WorkerRunner.Testing.WorkerIsolationConformanceException.WorkerIsolationConformanceException(string! message) -> void

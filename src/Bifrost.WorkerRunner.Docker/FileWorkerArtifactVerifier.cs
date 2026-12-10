@@ -6,7 +6,11 @@ using Bifrost.Durable.Workflow.Supervisor;
 namespace Bifrost.WorkerRunner.Docker;
 
 /// <summary>Verifies a result artifact that <see cref="DockerWorkerIsolationBackend"/> wrote to a shared directory.</summary>
-/// <remarks>The verifier reads the bytes again, checks their SHA-256, length and location, and compares them with the result.</remarks>
+/// <remarks>
+/// The verifier checks that the backend bound the artifact to the requested launch. Then it reads the bytes again, checks
+/// their SHA-256, length and location, and compares them with the result. An I/O failure throws
+/// <see cref="WorkerLaunchUncertainException"/>, so the supervisor tries again later. An access failure fails the verification.
+/// </remarks>
 public sealed class FileWorkerArtifactVerifier : IWorkerArtifactVerifier
 {
     private readonly FileWorkerArtifactStore store;
@@ -33,13 +37,28 @@ public sealed class FileWorkerArtifactVerifier : IWorkerArtifactVerifier
             return false;
         }
 
-        string path = this.store.PathFor(reference.Sha256);
-        if (!File.Exists(path))
+        byte[] bytes;
+        try
+        {
+            string binding = this.store.BindingFor(request.LaunchId);
+            string path = this.store.PathFor(reference.Sha256);
+            if (!File.Exists(binding) || !File.Exists(path) ||
+                await File.ReadAllTextAsync(binding, cancellationToken) != reference.Sha256)
+            {
+                return false;
+            }
+
+            bytes = await File.ReadAllBytesAsync(path, cancellationToken);
+        }
+        catch (UnauthorizedAccessException)
         {
             return false;
         }
+        catch (IOException error)
+        {
+            throw new WorkerLaunchUncertainException("The result artifact cannot be read now.", error);
+        }
 
-        byte[] bytes = await File.ReadAllBytesAsync(path, cancellationToken);
         if (bytes.Length != reference.Length || Convert.ToHexStringLower(SHA256.HashData(bytes)) != reference.Sha256)
         {
             return false;
