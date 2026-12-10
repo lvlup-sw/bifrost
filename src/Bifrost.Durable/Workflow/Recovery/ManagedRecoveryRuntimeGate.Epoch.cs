@@ -168,7 +168,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
                 LogDrainTimeout(this.logger, this.options.Installation, Interlocked.Read(ref this.inFlight));
             }
 
-            for (int attempt = 1; !await this.MoveAsync(preflight, deadline.Token).WaitAsync(deadline.Token); attempt++)
+            for (int attempt = 1; !await (this.LastMove = this.MoveAsync(preflight, deadline.Token)).WaitAsync(deadline.Token); attempt++)
             {
                 if (attempt == 3)
                 {
@@ -181,6 +181,9 @@ public sealed partial class ManagedRecoveryRuntimeGate
             throw new RecoveryGateException("The managed recovery epoch renewal did not finish in time. The mutation is refused.");
         }
     }
+
+    /// <summary>The last epoch move that a start ran, which can go on after the start gave up at its deadline.</summary>
+    internal Task<bool>? LastMove { get; private set; }
 
     private async Task<bool> MoveAsync(bool preflight, CancellationToken cancellationToken)
     {

@@ -28,6 +28,91 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
+    [NotInParallel]
+    [ManagedRecoveryFixture.TwoClustersRequired]
+    public async Task AcceptedStartDeferralWithoutAProviderIdentityRecordsAKnownRefusal()
+    {
+        var primary = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        await using var workload = NpgsqlDataSource.Create(primary);
+        var installation = $"deferred-runner-{Guid.NewGuid():N}";
+        var gate = ManagedRecoveryFixture.Gate(workload, installation, ManagedRecoveryFixture.HighWaterDirectory());
+        var recovery = new RecoveryRuntimeSession(gate, new RecoveryEpoch(installation, 1));
+        var ledgerConnection = await ManagedRecoveryFixture.CreateDatabaseAsync(ManagedRecoveryFixture.Standby);
+        try
+        {
+            var capture = new SupervisorRunner { CaptureOnly = true, ExpectedRecoveryEpoch = new RecoveryEpoch(installation, 1) };
+            await using var fixture = await Fixture.StartAsync(supervisedRunner: capture, supervisedLimits: NewSupervisorLimits(),
+                recovery: recovery);
+            var epoch = await gate.StartAsync();
+            capture.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+            var claim = await StartSupervisedAsync(fixture);
+            await fixture.Supervisor.AdvanceAsync(claim);
+            var request = capture.CapturedRequest!;
+
+            await using var ledger = NpgsqlDataSource.Create(ledgerConnection);
+            await TrustedWorkerRunner.MigrateAsync(ledger);
+            var permits = new RecordingRecoveryGate(gate);
+            var backend = new RunnerIsolationBackend(ledger, epoch, loseResponses: false)
+            {
+                AcceptedAnswer = _ => IsolatedWorkerObservation.Deferred(DateTimeOffset.UtcNow.AddMinutes(2), "container quota") with
+                {
+                    RecoveryEpoch = epoch,
+                },
+            };
+            var runner = fixture.NewTrustedRunner(ledger, new RunnerDeployments(), backend, new RecoveryRuntimeSession(permits, epoch));
+
+            var deferred = await runner.StartAsync(request, claim, CancellationToken.None);
+
+            await Assert.That(deferred.State).IsEqualTo(IsolatedWorkerState.Deferred);
+            await Assert.That(permits.Entered).IsEqualTo(1);
+            await Assert.That(permits.NoMutation).IsEqualTo(1);
+            await Assert.That(permits.Committed).IsEqualTo(0);
+        }
+        finally
+        {
+            await ManagedRecoveryFixture.DropDatabaseAsync(ledgerConnection);
+        }
+    }
+
+    // Counts how the runner settles each recovery permit it takes, and passes every call to the real gate.
+    private sealed class RecordingRecoveryGate(IRecoveryRuntimeGate inner) : IRecoveryRuntimeGate
+    {
+        private int entered;
+        private int noMutation;
+        private int committed;
+
+        public int Entered => Volatile.Read(ref this.entered);
+
+        public int NoMutation => Volatile.Read(ref this.noMutation);
+
+        public int Committed => Volatile.Read(ref this.committed);
+
+        public async ValueTask<IRecoveryMutationPermit> EnterAsync(RecoveryEpoch epoch, RecoveryScope? scope, RecoveryMutation mutation,
+            Guid operationId, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref this.entered);
+            return new Permit(this, await inner.EnterAsync(epoch, scope, mutation, operationId, cancellationToken));
+        }
+
+        private sealed class Permit(RecordingRecoveryGate owner, IRecoveryMutationPermit inner) : IRecoveryMutationPermit
+        {
+            public ValueTask RecordCommittedAsync(CancellationToken cancellationToken = default)
+            {
+                Interlocked.Increment(ref owner.committed);
+                return inner.RecordCommittedAsync(cancellationToken);
+            }
+
+            public ValueTask RecordNoMutationAsync(CancellationToken cancellationToken = default)
+            {
+                Interlocked.Increment(ref owner.noMutation);
+                return inner.RecordNoMutationAsync(cancellationToken);
+            }
+
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+    }
+
+    [Test]
     public async Task TrustedRunnerHttpPersistsTheLaunchAndTombstonesAcrossLostResponses()
     {
         const string controlPolicy = "runner-control";
@@ -388,6 +473,9 @@ public sealed partial class WorkflowCoordinatorTests
         // Answers a start before the backend asks for acceptance, as a provider that refuses to create the container does.
         public Func<Guid, IsolatedWorkerObservation?>? StartAnswer { get; set; }
 
+        // Answers a start after the backend accepted it, as a provider that accepts and then defers does.
+        public Func<Guid, IsolatedWorkerObservation?>? AcceptedAnswer { get; set; }
+
         // Replaces what the backend reports for a launch, as the worker's handler outcome would.
         public void Report(Guid launchId, IsolatedWorkerObservation observation) => this.observations[launchId] = observation;
 
@@ -413,6 +501,11 @@ public sealed partial class WorkflowCoordinatorTests
             if (this.RefuseStart || launch.Request.RecoveryEpoch != expectedEpoch || !await authorizeAcceptance(cancellationToken))
             {
                 return new(IsolatedWorkerState.Unknown);
+            }
+
+            if (this.AcceptedAnswer?.Invoke(launch.Request.LaunchId) is { } accepted)
+            {
+                return accepted;
             }
 
             this.WorkerIdentity = launch.Deployment.WorkerIdentity;

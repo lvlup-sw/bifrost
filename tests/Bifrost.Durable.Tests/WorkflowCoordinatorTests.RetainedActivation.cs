@@ -45,6 +45,31 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    public async Task RetainedWorkerBindsTheSameJobVersionWithOtherSchemasSeparately()
+    {
+        const string legacy = "durable.value.v0";
+        var older = Compile(terminalFirst: true);
+        var current = Compile(terminalFirst: true, supervisedRetry: true);
+        var job = older.Worker.Jobs[0];
+        var olderRole = older.Worker with
+        {
+            Jobs = [job with { InputSchema = legacy, ResultSchema = legacy, Handler = job.Handler with { InputSchemas = [legacy], OutputSchema = legacy } }],
+        };
+        var (olderActivation, currentActivation) = (WorkerActivation(older), WorkerActivation(current));
+        var legacyHandle = new JobHandle<int, int>(ExecuteHandle(current).Key, legacy, legacy);
+        var handlers = BuildRetainedWorker(current, currentActivation, workers => workers
+            .Retain(olderRole, olderActivation, olderActivation.Workers)
+            .Bind(ExecuteHandle(current), (_, input, _, _) => ValueTask.FromResult(input + 1))
+            .Bind(legacyHandle, (_, input, _, _) => ValueTask.FromResult(input * 10)));
+
+        var fromOlder = await handlers.InvokeAsync(WorkerRequest(older, olderActivation) with { InputSchema = legacy, ResultSchema = legacy });
+        var fromCurrent = await handlers.InvokeAsync(WorkerRequest(current, currentActivation));
+
+        await Assert.That(fromOlder.GetInt32()).IsEqualTo(20);
+        await Assert.That(fromCurrent.GetInt32()).IsEqualTo(3);
+    }
+
+    [Test]
     public async Task RetainedWorkerRefusesAnActivationItDoesNotServe()
     {
         var older = Compile(terminalFirst: true);

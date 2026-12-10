@@ -81,6 +81,37 @@ public sealed class LocalWorkflowJobs
     private const string DeferredPastDeadline = "DeferredPastDeadline";
     private readonly Dictionary<VersionedKey, IJobAdapter> adapters = [];
 
+    /// <summary>The longest single timer interval that <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/> accepts.</summary>
+    private static readonly TimeSpan MaximumDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
+    /// <summary>
+    /// Derives the operation key of a retry or a deferred attempt. A key that would pass the 128-character identifier limit
+    /// keeps a prefix of the original key, a digest of the whole original key and the attempt suffix, so it stays unique.
+    /// </summary>
+    private static OperationKey DeriveOperation(OperationKey operation, int attempt, int deferrals)
+    {
+        string suffix = deferrals == 0
+            ? string.Create(CultureInfo.InvariantCulture, $":attempt-{attempt}")
+            : string.Create(CultureInfo.InvariantCulture, $":attempt-{attempt}:deferred-{deferrals}");
+        if (operation.Value.Length + suffix.Length <= 128)
+        {
+            return new OperationKey(operation.Value + suffix);
+        }
+
+        string digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(operation.Value)))[..32];
+        int keep = 128 - suffix.Length - digest.Length - 1;
+        return new OperationKey(string.Concat(operation.Value.AsSpan(0, keep), ":", digest, suffix));
+    }
+
+    /// <summary>Waits until <paramref name="until"/> on <paramref name="clock"/>, in intervals that a single timer accepts.</summary>
+    private static async Task WaitUntilAsync(DateTimeOffset until, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        for (var wait = until - clock.GetUtcNow(); wait > TimeSpan.Zero; wait = until - clock.GetUtcNow())
+        {
+            await Task.Delay(wait < MaximumDelay ? wait : MaximumDelay, clock, cancellationToken);
+        }
+    }
+
     /// <summary>Registers a typed job handle and its JSON metadata for workflow dispatch.</summary>
     public LocalWorkflowJobs Bind<TRequest, TResult>(
         TypedJob<TRequest, TResult> job,
@@ -191,9 +222,7 @@ public sealed class LocalWorkflowJobs
             {
                 bool first = attempt == 1 && deferrals == 0;
                 Guid attemptInvocation = first ? invocationId : Guid.NewGuid();
-                OperationKey attemptOperation = first
-                    ? operation
-                    : new OperationKey(deferrals == 0 ? $"{operation.Value}:attempt-{attempt}" : $"{operation.Value}:attempt-{attempt}:deferred-{deferrals}");
+                OperationKey attemptOperation = first ? operation : DeriveOperation(operation, attempt, deferrals);
                 var request = new LocalDispatchRequest<TRequest>(
                     tenant,
                     attemptInvocation,
@@ -232,13 +261,9 @@ public sealed class LocalWorkflowJobs
                         return (EdgeKind.Failure, lastWorkId, default, DeferredPastDeadline);
                     }
 
-                    var wait = deferred.RetryAt - clock.GetUtcNow();
                     try
                     {
-                        if (wait > TimeSpan.Zero)
-                        {
-                            await Task.Delay(wait, clock, cancellationToken);
-                        }
+                        await WaitUntilAsync(deferred.RetryAt, clock, cancellationToken);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
