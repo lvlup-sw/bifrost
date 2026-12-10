@@ -130,16 +130,15 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
     /// <summary>Serializes and delivers an authenticated typed external signal to a target workflow run within the caller's tenant.</summary>
     public async ValueTask<DurableSignalDeliveryResult> SendSignalAsync<TPayload>(
         WorkflowRunIdentity run,
-        string signalName,
-        string payloadSchema,
+        WorkflowSignal signal,
         TPayload payload,
-        string deliveryKey,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
-        ArgumentException.ThrowIfNullOrWhiteSpace(signalName);
-        ArgumentException.ThrowIfNullOrWhiteSpace(payloadSchema);
-        ArgumentException.ThrowIfNullOrWhiteSpace(deliveryKey);
+        ArgumentNullException.ThrowIfNull(signal);
+        ArgumentException.ThrowIfNullOrWhiteSpace(signal.Name, nameof(signal));
+        ArgumentException.ThrowIfNullOrWhiteSpace(signal.PayloadSchema, nameof(signal));
+        ArgumentException.ThrowIfNullOrWhiteSpace(signal.DeliveryKey, nameof(signal));
         if (string.IsNullOrWhiteSpace(principal.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId))
         {
             throw new UnauthorizedAccessException("Signal delivery requires an authenticated principal with tenant and actor identities.");
@@ -151,14 +150,7 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
         }
 
         var payloadJson = JsonSerializer.SerializeToElement(payload, serializers);
-        return await coordinator.DeliverSignalAsync(
-            run,
-            signalName,
-            deliveryKey,
-            payloadSchema,
-            payloadJson,
-            principal.ActorId,
-            cancellationToken);
+        return await coordinator.DeliverSignalAsync(run, signal, payloadJson, principal.ActorId, cancellationToken);
     }
 }
 

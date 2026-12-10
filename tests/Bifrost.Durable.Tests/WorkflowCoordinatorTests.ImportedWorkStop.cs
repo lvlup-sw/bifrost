@@ -106,8 +106,10 @@ public sealed partial class WorkflowCoordinatorTests
         await using var disabled = await StartHandoffApiAsync(null);
         using var disabledHttp = new HttpClient { BaseAddress = new Uri(disabled.Urls.Single()) };
         disabledHttp.DefaultRequestHeaders.Authorization = new("Bearer", "other-actor-fixture");
-        var missingPort = await new BifrostClient(disabledHttp).Operations.StopImportedWorkAsync("tenant-test", historical[0].Work,
-            1, 0, Guid.NewGuid(), "Disabled.", ct);
+        var missingPort = await new BifrostClient(disabledHttp).Operations.StopImportedWorkAsync(
+            "tenant-test",
+            new ImportedWorkStop { Work = historical[0].Work, SourceRevision = 1, NativeRevision = 0, Decision = Guid.NewGuid(), Reason = "Disabled." },
+            ct);
         await Assert.That(missingPort.Status).IsEqualTo(RemoteJobWorkStopStatus.NotFound);
         var decision = Guid.NewGuid();
         const string reason = "Stop transferred invoice.";
@@ -115,8 +117,10 @@ public sealed partial class WorkflowCoordinatorTests
         {
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
                 who.TenantId == actor.TenantId ? "other-actor-fixture" : "other-tenant-fixture");
-            return client.Operations.StopImportedWorkAsync(historical[index].Tenant, historical[index].Work,
-                sourceRevision, nativeRevision, decision, reason, ct);
+            return client.Operations.StopImportedWorkAsync(
+                historical[index].Tenant,
+                new ImportedWorkStop { Work = historical[index].Work, SourceRevision = sourceRevision, NativeRevision = nativeRevision, Decision = decision, Reason = reason },
+                ct);
         }
 
         await Assert.That((await Stop(0, actor with { TenantId = "other" })).Status).IsEqualTo(RemoteJobWorkStopStatus.NotFound);

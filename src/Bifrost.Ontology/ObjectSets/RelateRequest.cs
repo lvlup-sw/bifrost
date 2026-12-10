@@ -3,7 +3,7 @@ namespace Bifrost.Ontology.ObjectSets;
 /// <summary>
 /// One pure-link relate operation in a <see cref="IObjectSetWriter.RelateBatchAsync"/>
 /// batch (DR-13/R6): the same five operands the single-pair
-/// <see cref="IObjectSetWriter.RelateAsync(string, string, string, string, string, System.Threading.CancellationToken)"/>
+/// <see cref="IObjectSetWriter.RelateAsync(RelateRequest, System.Threading.CancellationToken)"/>
 /// takes, bundled so bulk edge ingestion (#115) can submit many relations in one
 /// call without a round-trip per edge.
 /// </summary>

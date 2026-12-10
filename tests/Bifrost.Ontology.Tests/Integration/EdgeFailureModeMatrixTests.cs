@@ -96,7 +96,7 @@ public class EdgeFailureModeMatrixTests
         IObjectSetWriter writer = provider;
 
         await Assert.That(async () =>
-                await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "ghost"))
+                await writer.RelateAsync(new RelateRequest { SourceDescriptor = NodeDescriptor, SourceId = "a", LinkName = LinkName, TargetDescriptor = NodeDescriptor, TargetId = "ghost" }))
             .Throws<RelationEndpointNotFoundException>();
 
         var rows = provider.GetRelations(NodeDescriptor, "a", LinkName);
@@ -119,7 +119,7 @@ public class EdgeFailureModeMatrixTests
         IObjectSetWriter writer = provider;
 
         await Assert.That(async () =>
-                await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "a"))
+                await writer.RelateAsync(new RelateRequest { SourceDescriptor = NodeDescriptor, SourceId = "a", LinkName = LinkName, TargetDescriptor = NodeDescriptor, TargetId = "a" }))
             .Throws<SelfLoopNotAllowedException>();
 
         var rows = provider.GetRelations(NodeDescriptor, "a", LinkName);
@@ -134,7 +134,7 @@ public class EdgeFailureModeMatrixTests
         var provider = SelfLoopAllowedProvider("a");
         IObjectSetWriter writer = provider;
 
-        await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "a");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = NodeDescriptor, SourceId = "a", LinkName = LinkName, TargetDescriptor = NodeDescriptor, TargetId = "a" });
 
         var rows = provider.GetRelations(NodeDescriptor, "a", LinkName);
         await Assert.That(rows).HasCount().EqualTo(1);
@@ -153,7 +153,7 @@ public class EdgeFailureModeMatrixTests
     {
         var provider = SeededProvider("a", "b", "c");
         IObjectSetWriter writer = provider;
-        await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "b");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = NodeDescriptor, SourceId = "a", LinkName = LinkName, TargetDescriptor = NodeDescriptor, TargetId = "b" });
 
         var traverse = TraverseFrom("c");
         var result = await provider.ExecuteAsync<MatrixNode>(traverse);

@@ -72,7 +72,7 @@ public class EdgeFailureModeMatrixTests
         IObjectSetWriter writer = inMemory;
 
         await Assert.That(async () =>
-                await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "ghost"))
+                await writer.RelateAsync(new RelateRequest { SourceDescriptor = NodeDescriptor, SourceId = "a", LinkName = LinkName, TargetDescriptor = NodeDescriptor, TargetId = "ghost" }))
             .Throws<RelationEndpointNotFoundException>();
         await Assert.That(inMemory.GetRelations(NodeDescriptor, "a", LinkName)).IsEmpty();
 

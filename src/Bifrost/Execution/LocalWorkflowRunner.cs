@@ -320,29 +320,25 @@ public sealed class LocalWorkflowRunner
     /// <summary>Executes a typed workflow to completion or rollback, dispatching its jobs as batch work.</summary>
     public Task<LocalWorkflowRunResult<TState>> RunAsync<TState>(
         VersionedKey workflow,
-        string tenant,
-        string scope,
+        LocalWorkflowScope scope,
         TState initialState,
         JsonTypeInfo<TState> stateTypeInfo,
-        long generation = 1,
         CancellationToken cancellationToken = default) =>
-        this.RunAsync(workflow, tenant, scope, initialState, stateTypeInfo, PoolWorkClass.Batch, generation, cancellationToken);
+        this.RunAsync(workflow, scope, initialState, stateTypeInfo, PoolWorkClass.Batch, cancellationToken);
 
     /// <summary>Executes a typed workflow to completion or rollback, dispatching its jobs and fork arms in the given work class.</summary>
     /// <remarks>Compensating jobs run as batch work, as they do on the durable runtime.</remarks>
     public async Task<LocalWorkflowRunResult<TState>> RunAsync<TState>(
         VersionedKey workflow,
-        string tenant,
-        string scope,
+        LocalWorkflowScope scope,
         TState initialState,
         JsonTypeInfo<TState> stateTypeInfo,
         PoolWorkClass workClass,
-        long generation = 1,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stateTypeInfo);
         JsonElement initialJson = JsonSerializer.SerializeToElement(initialState, stateTypeInfo);
-        var jsonResult = await this.RunJsonAsync(workflow, tenant, scope, initialJson, workClass, generation, cancellationToken);
+        var jsonResult = await this.RunJsonAsync(workflow, scope, initialJson, workClass, cancellationToken);
         TState finalState = jsonResult.State.Deserialize(stateTypeInfo)
             ?? throw new InvalidOperationException("The final workflow state deserialized to null.");
         return new LocalWorkflowRunResult<TState>(
@@ -355,32 +351,30 @@ public sealed class LocalWorkflowRunner
     /// <summary>Executes a JSON-projected workflow to completion or rollback, dispatching its jobs as batch work.</summary>
     public Task<LocalWorkflowJsonResult> RunJsonAsync(
         VersionedKey workflow,
-        string tenant,
-        string scope,
+        LocalWorkflowScope scope,
         JsonElement initialState,
-        long generation = 1,
         CancellationToken cancellationToken = default) =>
-        this.RunJsonAsync(workflow, tenant, scope, initialState, PoolWorkClass.Batch, generation, cancellationToken);
+        this.RunJsonAsync(workflow, scope, initialState, PoolWorkClass.Batch, cancellationToken);
 
     /// <summary>Executes a JSON-projected workflow to completion or rollback, dispatching its jobs and fork arms in the given work class.</summary>
     /// <remarks>Compensating jobs run as batch work, as they do on the durable runtime.</remarks>
     public async Task<LocalWorkflowJsonResult> RunJsonAsync(
         VersionedKey workflow,
-        string tenant,
-        string scope,
+        LocalWorkflowScope scope,
         JsonElement initialState,
         PoolWorkClass workClass,
-        long generation = 1,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workflow);
+        ArgumentNullException.ThrowIfNull(scope);
         if (workClass is not (PoolWorkClass.Batch or PoolWorkClass.Interactive or PoolWorkClass.Default))
         {
             throw new ArgumentOutOfRangeException(nameof(workClass), workClass, "Unknown pool work class.");
         }
 
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
-        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope.Tenant, nameof(scope));
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope.Scope, nameof(scope));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(scope.Generation, nameof(scope));
         if (initialState.ValueKind == JsonValueKind.Undefined)
         {
             throw new ArgumentException("Initial workflow state must be a defined JSON value.", nameof(initialState));
@@ -392,43 +386,39 @@ public sealed class LocalWorkflowRunner
         }
 
         var tracker = new VisitTracker(workClass);
-        return await this.ExecuteTableAsync(table, tenant, scope, generation, initialState.Clone(), tracker, isChild: false, cancellationToken);
+        return await this.ExecuteTableAsync(table, scope.Tenant, scope.Scope, scope.Generation, initialState.Clone(), tracker, isChild: false, cancellationToken);
     }
 
     /// <summary>Delivers a typed external signal to a local workflow scope, consuming an active waiter or buffering early arrivals in FIFO order.</summary>
     public ValueTask<LocalSignalDeliveryResult> DeliverSignalAsync<TPayload>(
-        string tenant,
-        string scope,
-        string signalName,
-        string deliveryId,
-        string payloadSchema,
+        LocalWorkflowScope scope,
+        WorkflowSignal signal,
         TPayload payload,
         JsonTypeInfo<TPayload> payloadTypeInfo,
-        long generation = 1,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(payloadTypeInfo);
         JsonElement json = JsonSerializer.SerializeToElement(payload, payloadTypeInfo);
-        return this.DeliverSignalJsonAsync(tenant, scope, signalName, deliveryId, payloadSchema, json, generation, cancellationToken);
+        return this.DeliverSignalJsonAsync(scope, signal, json, cancellationToken);
     }
 
     /// <summary>Delivers a JSON-projected external signal to a local workflow scope, consuming an active waiter or buffering early arrivals in FIFO order.</summary>
     public ValueTask<LocalSignalDeliveryResult> DeliverSignalJsonAsync(
-        string tenant,
-        string scope,
-        string signalName,
-        string deliveryId,
-        string payloadSchema,
+        LocalWorkflowScope scope,
+        WorkflowSignal signal,
         JsonElement payload,
-        long generation = 1,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
-        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
-        ArgumentException.ThrowIfNullOrWhiteSpace(signalName);
-        ArgumentException.ThrowIfNullOrWhiteSpace(deliveryId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(payloadSchema);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(generation);
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(signal);
+        var (tenant, scopeKey, generation) = (scope.Tenant, scope.Scope, scope.Generation);
+        var (signalName, deliveryId, payloadSchema) = (signal.Name, signal.DeliveryKey, signal.PayloadSchema);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant, nameof(scope));
+        ArgumentException.ThrowIfNullOrWhiteSpace(scopeKey, nameof(scope));
+        ArgumentException.ThrowIfNullOrWhiteSpace(signalName, nameof(signal));
+        ArgumentException.ThrowIfNullOrWhiteSpace(deliveryId, nameof(signal));
+        ArgumentException.ThrowIfNullOrWhiteSpace(payloadSchema, nameof(signal));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(generation, nameof(scope));
         if (payload.ValueKind == JsonValueKind.Undefined)
         {
             throw new ArgumentException("Signal payload must be a defined JSON value.", nameof(payload));
@@ -442,7 +432,7 @@ public sealed class LocalWorkflowRunner
                 $"No workflow in this service declares signal '{signalName}' with payload schema '{payloadSchema}'.");
         }
 
-        var mailbox = this.GetMailbox(tenant, scope, generation, signalName);
+        var mailbox = this.GetMailbox(tenant, scopeKey, generation, signalName);
         var disposition = mailbox.Deliver(deliveryId, payloadSchema, payload.Clone());
         return ValueTask.FromResult(new LocalSignalDeliveryResult(disposition, signalName, deliveryId));
     }

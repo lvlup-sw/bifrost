@@ -34,6 +34,10 @@ public sealed partial class LocalExecutionTests
         await Assert.That(job.Result.Id).IsEqualTo("text.v1");
     }
 
+    /// <summary>
+    /// Verifies that each binding applies its work class before admission and ranking.
+    /// The normal job names no class, so it runs in the Default class and is not held by the batch limit.
+    /// </summary>
     [Test]
     public async Task StandaloneAndCalendarBindingsApplyTheTrustedClassBeforeAdmissionAndRanking()
     {
@@ -64,7 +68,7 @@ public sealed partial class LocalExecutionTests
             options.ConfigurePool("shared", _ => limits["shared"]);
         });
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Task.FromResult(bindings.Bind(highId, (PoolWorkClass)99, Run)));
-        bindings.Bind(batchId, PoolWorkClass.Batch, Run).Bind(normalId, PoolWorkClass.Default, Run)
+        bindings.Bind(batchId, PoolWorkClass.Batch, Run).Bind(normalId, Run)
             .BindPipeline(highId, PoolWorkClass.Interactive, Run, []);
         using var host = app.Build();
         await host.StartAsync();

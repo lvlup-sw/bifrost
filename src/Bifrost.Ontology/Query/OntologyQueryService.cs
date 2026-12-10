@@ -179,11 +179,13 @@ internal sealed class OntologyQueryService : IOntologyQuery
             BuildCandidateEvaluationsFor(FindObjectType(objectType), facts ?? ActionFacts.Empty));
 
     public IReadOnlyList<ActionCandidateEvaluation> GetCandidateActions(
-        string domain,
-        string objectType,
-        ActionFacts? facts) =>
-        RetainDiscoverableCandidates(
-            BuildCandidateEvaluationsFor(graph.GetObjectType(domain, objectType), facts ?? ActionFacts.Empty));
+        OntologyNodeRef type,
+        ActionFacts? facts)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        return RetainDiscoverableCandidates(
+            BuildCandidateEvaluationsFor(graph.GetObjectType(type.Domain, type.ObjectTypeName), facts ?? ActionFacts.Empty));
+    }
 
     public IReadOnlyList<ActionDescriptor> GetValidActions(
         string objectType,
@@ -195,17 +197,13 @@ internal sealed class OntologyQueryService : IOntologyQuery
 
     public async Task<IReadOnlyList<ActionDescriptor>> GetValidActionsAsync(
         ActionPrincipal principal,
-        string domain,
-        string objectType,
-        string objectId,
+        OntologyNodeRef target,
         ActionFacts? facts = null,
         CancellationToken cancellationToken = default)
     {
         var candidates = await GetCandidateActionsAsync(
             principal,
-            domain,
-            objectType,
-            objectId,
+            target,
             facts,
             cancellationToken);
 
@@ -217,16 +215,16 @@ internal sealed class OntologyQueryService : IOntologyQuery
 
     public async Task<IReadOnlyList<ActionCandidateEvaluation>> GetCandidateActionsAsync(
         ActionPrincipal principal,
-        string domain,
-        string objectType,
-        string objectId,
+        OntologyNodeRef target,
         ActionFacts? facts = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(principal);
-        ArgumentException.ThrowIfNullOrWhiteSpace(domain);
-        ArgumentException.ThrowIfNullOrWhiteSpace(objectType);
-        ArgumentException.ThrowIfNullOrWhiteSpace(objectId);
+        ArgumentNullException.ThrowIfNull(target);
+        var (domain, objectType, objectId) = (target.Domain, target.ObjectTypeName, target.Key);
+        ArgumentException.ThrowIfNullOrWhiteSpace(domain, nameof(target));
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectType, nameof(target));
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectId, nameof(target));
 
         var descriptor = graph.GetObjectType(domain, objectType);
         if (descriptor is null)
@@ -268,10 +266,12 @@ internal sealed class OntologyQueryService : IOntologyQuery
         BuildConstraintReportsFor(FindObjectType(objectType), facts ?? ActionFacts.Empty);
 
     public IReadOnlyList<ActionConstraintReport> GetActionConstraintReport(
-        string domain,
-        string objectType,
-        ActionFacts? facts) =>
-        BuildConstraintReportsFor(graph.GetObjectType(domain, objectType), facts ?? ActionFacts.Empty);
+        OntologyNodeRef type,
+        ActionFacts? facts)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        return BuildConstraintReportsFor(graph.GetObjectType(type.Domain, type.ObjectTypeName), facts ?? ActionFacts.Empty);
+    }
 
     private IReadOnlyList<ActionCandidateEvaluation> BuildCandidateEvaluationsFor(
         ObjectTypeDescriptor? ot,
@@ -606,7 +606,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
         {
             for (var i = 0; i < ot.Links.Count; i++)
             {
-                var neighbor = new OntologyNodeRef(ot.DomainName, ot.Links[i].TargetTypeName);
+                var neighbor = new OntologyNodeRef { Domain = ot.DomainName, ObjectTypeName = ot.Links[i].TargetTypeName };
                 if (seen.Add(neighbor))
                 {
                     (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(neighbor);
@@ -631,7 +631,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
                         continue;
                     }
 
-                    var derivedNeighbor = new OntologyNodeRef(src.ExternalDomain, src.ExternalObjectType);
+                    var derivedNeighbor = new OntologyNodeRef { Domain = src.ExternalDomain, ObjectTypeName = src.ExternalObjectType };
                     if (seen.Add(derivedNeighbor))
                     {
                         (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(derivedNeighbor);
@@ -640,7 +640,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
                             (crossHops ??= new List<CrossDomainHop>()).Add(new CrossDomainHop(
                                 FromDomain: current.Domain,
                                 ToDomain: src.ExternalDomain,
-                                SourceNode: new OntologyNodeRef(current.Domain, current.ObjectTypeName),
+                                SourceNode: new OntologyNodeRef { Domain = current.Domain, ObjectTypeName = current.ObjectTypeName },
                                 TargetNode: derivedNeighbor));
                         }
 
@@ -660,7 +660,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
                         continue;
                     }
 
-                    var neighbor = new OntologyNodeRef(ot.DomainName, targetTypeName);
+                    var neighbor = new OntologyNodeRef { Domain = ot.DomainName, ObjectTypeName = targetTypeName };
                     if (seen.Add(neighbor))
                     {
                         (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(neighbor);
@@ -676,14 +676,14 @@ internal sealed class OntologyQueryService : IOntologyQuery
             if (link.SourceDomain == current.Domain
                 && link.SourceObjectType.Name == current.ObjectTypeName)
             {
-                var target = new OntologyNodeRef(link.TargetDomain, link.TargetObjectType.Name);
+                var target = new OntologyNodeRef { Domain = link.TargetDomain, ObjectTypeName = link.TargetObjectType.Name };
                 if (seen.Add(target))
                 {
                     (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(target);
                     (crossHops ??= new List<CrossDomainHop>()).Add(new CrossDomainHop(
                         FromDomain: link.SourceDomain,
                         ToDomain: link.TargetDomain,
-                        SourceNode: new OntologyNodeRef(link.SourceDomain, link.SourceObjectType.Name),
+                        SourceNode: new OntologyNodeRef { Domain = link.SourceDomain, ObjectTypeName = link.SourceObjectType.Name },
                         TargetNode: target));
                     frontier.Enqueue((target, nextDepth));
                 }
@@ -692,14 +692,14 @@ internal sealed class OntologyQueryService : IOntologyQuery
             if (link.TargetDomain == current.Domain
                 && link.TargetObjectType.Name == current.ObjectTypeName)
             {
-                var source = new OntologyNodeRef(link.SourceDomain, link.SourceObjectType.Name);
+                var source = new OntologyNodeRef { Domain = link.SourceDomain, ObjectTypeName = link.SourceObjectType.Name };
                 if (seen.Add(source))
                 {
                     (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(source);
                     (crossHops ??= new List<CrossDomainHop>()).Add(new CrossDomainHop(
                         FromDomain: link.TargetDomain,
                         ToDomain: link.SourceDomain,
-                        SourceNode: new OntologyNodeRef(link.TargetDomain, link.TargetObjectType.Name),
+                        SourceNode: new OntologyNodeRef { Domain = link.TargetDomain, ObjectTypeName = link.TargetObjectType.Name },
                         TargetNode: source));
                     frontier.Enqueue((source, nextDepth));
                 }
@@ -1393,7 +1393,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
                     yield return new PatternViolation(
                         PatternName: "Lifecycle.UnreachableInitial",
                         Description: $"Lifecycle '{ot.Name}' declares initial state '{initial.Name}' but no transition produces it.",
-                        Subject: new OntologyNodeRef(ot.DomainName, ot.Name),
+                        Subject: new OntologyNodeRef { Domain = ot.DomainName, ObjectTypeName = ot.Name },
                         Severity: ViolationSeverity.Warning);
                 }
             }

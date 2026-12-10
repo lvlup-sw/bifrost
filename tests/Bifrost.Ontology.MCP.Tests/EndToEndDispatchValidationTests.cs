@@ -155,8 +155,8 @@ public class EndToEndDispatchValidationTests
     {
         var tool = new OntologyValidateTool(_query);
 
-        var positionRef = new OntologyNodeRef("e2e-trading", "E2EPosition", "pos-1");
-        var orderRef = new OntologyNodeRef("e2e-trading", "E2EOrder", "ord-1");
+        var positionRef = new OntologyNodeRef { Domain = "e2e-trading", ObjectTypeName = "E2EPosition", Key = "pos-1" };
+        var orderRef = new OntologyNodeRef { Domain = "e2e-trading", ObjectTypeName = "E2EOrder", Key = "ord-1" };
         var intent = new DesignIntent(
             AffectedNodes: [positionRef, orderRef],
             Actions: [new ProposedAction("get_position", positionRef, null)],
@@ -180,8 +180,8 @@ public class EndToEndDispatchValidationTests
     {
         var tool = new OntologyValidateTool(_query);
 
-        var positionRef = new OntologyNodeRef("e2e-trading", "E2EPosition", "pos-1");
-        var riskRef = new OntologyNodeRef("e2e-risk", "E2ERiskLimits", "limit-1");
+        var positionRef = new OntologyNodeRef { Domain = "e2e-trading", ObjectTypeName = "E2EPosition", Key = "pos-1" };
+        var riskRef = new OntologyNodeRef { Domain = "e2e-risk", ObjectTypeName = "E2ERiskLimits", Key = "limit-1" };
         var intent = new DesignIntent(
             AffectedNodes: [positionRef, riskRef],
             Actions: [new ProposedAction("get_position", positionRef, null)],

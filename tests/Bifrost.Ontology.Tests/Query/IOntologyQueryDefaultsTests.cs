@@ -13,7 +13,7 @@ public class IOntologyQueryDefaultsTests
         IOntologyQuery query = new MinimalOntologyQueryStub();
         var touchedNodes = new List<OntologyNodeRef>
         {
-            new("trading", "Order", "ord-1"),
+            new() { Domain = "trading", ObjectTypeName = "Order", Key = "ord-1" },
         };
 
         await Assert.That(() => query.EstimateBlastRadius(touchedNodes))
@@ -29,7 +29,7 @@ public class IOntologyQueryDefaultsTests
     public async Task DetectPatternViolations_OnNonImplementingQuery_ThrowsNotSupported()
     {
         IOntologyQuery query = new MinimalOntologyQueryStub();
-        var node = new OntologyNodeRef("trading", "Order", "ord-1");
+        var node = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Order", Key = "ord-1" };
         var intent = new DesignIntent(
             AffectedNodes: [node],
             Actions: [],

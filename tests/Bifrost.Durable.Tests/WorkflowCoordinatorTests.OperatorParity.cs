@@ -45,7 +45,7 @@ public sealed partial class WorkflowCoordinatorTests
         var occupying = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(7), window))!;
         var occupyingWork = (await fixture.Dispatcher.AdmitAsync(new(occupying.Address))).Receipt!.WorkId;
         var issuer = new BifrostEffectFreeRerunClient(authorized);
-        var full = await issuer.IssueAsync(job, firstId, Guid.NewGuid(), new(1, "capacity checked"));
+        var full = await issuer.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = firstId, DecisionId = Guid.NewGuid() }, new(1, "capacity checked"));
         await Assert.That(full.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Full);
         await Assert.That((await fixture.ReadVisitAsync(first.InvocationId))!.IssuedRerun).IsNull();
         await new BifrostWorkStopClient(authorized).RequestStopAsync(job, occupyingWork, Guid.NewGuid(), "release capacity");
@@ -63,7 +63,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(lease).IsNotNull();
         var stop = await new BifrostWorkStopClient(authorized).RequestStopAsync(job, lastId, Guid.NewGuid(), "prior worker");
         await Assert.That(stop.Audit!.Outcome).IsEqualTo(OutcomeKindV1.ReviewRequired);
-        var ineligible = await new BifrostEffectFreeRerunClient(authorized).IssueAsync(job, lastId, Guid.NewGuid(), new(1, "unknown outcome"));
+        var ineligible = await new BifrostEffectFreeRerunClient(authorized).IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = lastId, DecisionId = Guid.NewGuid() }, new(1, "unknown outcome"));
         await Assert.That(ineligible.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);
 
         HttpClient Connect(string token) => new()
@@ -90,14 +90,14 @@ public sealed partial class WorkflowCoordinatorTests
         var request = new JobEffectFreeRerunRequestV1(1, "replace");
         var action = Guid.NewGuid();
         var reruns = fixture.EffectFreeReruns!;
-        await Assert.That((await reruns.IssueEffectFreeRerunAsync(actor, job, work, action, request)).Status)
+        await Assert.That((await reruns.IssueEffectFreeRerunAsync(actor, new EffectFreeRerunTarget { Job = job, WorkId = work, DecisionId = action }, request)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);
         var successor = (await fixture.Coordinator.ResumeAsync(new(first.Address, work, 1))).Mutation!.NextIntent!;
-        await Assert.That((await reruns.IssueEffectFreeRerunAsync(actor, job, work, action, request)).Status)
+        await Assert.That((await reruns.IssueEffectFreeRerunAsync(actor, new EffectFreeRerunTarget { Job = job, WorkId = work, DecisionId = action }, request)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);
         await Assert.That((await fixture.ReadRunAsync(run))!.CurrentInvocation).IsEqualTo(successor.InvocationId);
         await fixture.Coordinator.StartAsync(run with { Generation = 2 }, Json(4), window);
-        await Assert.That((await reruns.IssueEffectFreeRerunAsync(actor, job, work, action, request)).Status)
+        await Assert.That((await reruns.IssueEffectFreeRerunAsync(actor, new EffectFreeRerunTarget { Job = job, WorkId = work, DecisionId = action }, request)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
         await Assert.That((await fixture.ReadVisitAsync(first.InvocationId))!.IssuedRerun).IsNull();
     }

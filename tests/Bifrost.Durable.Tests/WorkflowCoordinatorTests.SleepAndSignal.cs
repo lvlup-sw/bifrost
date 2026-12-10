@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 using Marten;
 
@@ -91,26 +92,20 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             fixture.Coordinator.DeliverSignalAsync(
                 openBufferedRun.Run,
-                "payment.captured",
-                "sig-early-bad",
-                Schema,
+                new WorkflowSignal { Name = "payment.captured", DeliveryKey = "sig-early-bad", PayloadSchema = Schema },
                 JsonSerializer.SerializeToElement("not-an-integer"),
                 actor: "webhook-gateway"));
 
         var earlyBuffered = await fixture.Coordinator.DeliverSignalAsync(
             openBufferedRun.Run,
-            "payment.captured",
-            "sig-early-1",
-            Schema,
+            new WorkflowSignal { Name = "payment.captured", DeliveryKey = "sig-early-1", PayloadSchema = Schema },
             Json(25),
             actor: "webhook-gateway");
         await Assert.That(earlyBuffered.Status).IsEqualTo(DurableSignalDeliveryStatus.Buffered);
 
         var duplicateBuffered = await fixture.Coordinator.DeliverSignalAsync(
             openBufferedRun.Run,
-            "payment.captured",
-            "sig-early-1",
-            Schema,
+            new WorkflowSignal { Name = "payment.captured", DeliveryKey = "sig-early-1", PayloadSchema = Schema },
             Json(25),
             actor: "webhook-gateway");
         await Assert.That(duplicateBuffered.Status).IsEqualTo(DurableSignalDeliveryStatus.Duplicate);
@@ -118,9 +113,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             fixture.Coordinator.DeliverSignalAsync(
                 openBufferedRun.Run,
-                "payment.captured",
-                "sig-early-1",
-                Schema,
+                new WorkflowSignal { Name = "payment.captured", DeliveryKey = "sig-early-1", PayloadSchema = Schema },
                 Json(999),
                 actor: "webhook-gateway"));
 
@@ -132,7 +125,10 @@ public sealed partial class WorkflowCoordinatorTests
         var midState = (await fixture.ReadRunAsync(bufferedRun))!;
         await Assert.That(midState.State.GetInt32()).IsEqualTo(40);
         var replayedBuffered = await fixture.Coordinator.DeliverSignalAsync(
-            openBufferedRun.Run, "payment.captured", "sig-early-1", Schema, Json(25), actor: "webhook-gateway");
+            openBufferedRun.Run,
+            new WorkflowSignal { Name = "payment.captured", DeliveryKey = "sig-early-1", PayloadSchema = Schema },
+            Json(25),
+            actor: "webhook-gateway");
         await Assert.That(replayedBuffered.Status).IsEqualTo(DurableSignalDeliveryStatus.Duplicate);
         await Assert.That(replayedBuffered.CursorReceipt!.Outcome).IsEqualTo(DurableSignalOutcome.Signaled);
         await Assert.That(replayedBuffered.NextIntent!.InvocationId).IsEqualTo(settleAfterBuffered.InvocationId);
@@ -156,14 +152,12 @@ public sealed partial class WorkflowCoordinatorTests
 
         fixture.Fault.Cut(ExecutionTransaction.Resume);
         await Assert.ThrowsAsync<FixtureFault>(() =>
-            fixture.Coordinator.DeliverSignalAsync(waitingDoc.Run, "payment.captured", "sig-live-1", Schema, Json(50), "webhook-gateway"));
+            fixture.Coordinator.DeliverSignalAsync(waitingDoc.Run, new WorkflowSignal { Name = "payment.captured", DeliveryKey = "sig-live-1", PayloadSchema = Schema }, Json(50), "webhook-gateway"));
         await Assert.That((await ReadSignalCursorAsync(fixture, signalCursorId))!.Outcome).IsNull();
 
         var consumed = await fixture.Coordinator.DeliverSignalAsync(
             waitingDoc.Run,
-            "payment.captured",
-            "sig-live-1",
-            Schema,
+            new WorkflowSignal { Name = "payment.captured", DeliveryKey = "sig-live-1", PayloadSchema = Schema },
             Json(50),
             "webhook-gateway");
         await Assert.That(consumed.Status).IsEqualTo(DurableSignalDeliveryStatus.Consumed);
@@ -172,9 +166,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         var duplicateConsumed = await fixture.Coordinator.DeliverSignalAsync(
             waitingDoc.Run,
-            "payment.captured",
-            "sig-live-1",
-            Schema,
+            new WorkflowSignal { Name = "payment.captured", DeliveryKey = "sig-live-1", PayloadSchema = Schema },
             Json(50),
             "webhook-gateway");
         await Assert.That(duplicateConsumed.Status).IsEqualTo(DurableSignalDeliveryStatus.Duplicate);
@@ -214,7 +206,7 @@ public sealed partial class WorkflowCoordinatorTests
         var oneBuffered = fixture.NewRun("tenant-one-buffered");
         var prepare = (await fixture.Coordinator.StartAsync(oneBuffered, Json(1), inputs))!;
         var open = (await fixture.ReadRunAsync(oneBuffered))!;
-        var first = await fixture.Coordinator.DeliverSignalAsync(open.Run, "payment.captured", "sig-a", Schema, Json(10));
+        var first = await fixture.Coordinator.DeliverSignalAsync(open.Run, new WorkflowSignal { Name = "payment.captured", DeliveryKey = "sig-a", PayloadSchema = Schema }, Json(10));
         await Assert.That(first.Status).IsEqualTo(DurableSignalDeliveryStatus.Buffered);
 
         await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, prepare, succeeded: true, resultValue: 0));
@@ -225,8 +217,8 @@ public sealed partial class WorkflowCoordinatorTests
         var twoBuffered = fixture.NewRun("tenant-two-buffered");
         var prepareTwo = (await fixture.Coordinator.StartAsync(twoBuffered, Json(1), inputs))!;
         var openTwo = (await fixture.ReadRunAsync(twoBuffered))!;
-        await fixture.Coordinator.DeliverSignalAsync(openTwo.Run, "payment.captured", "sig-a", Schema, Json(10));
-        await fixture.Coordinator.DeliverSignalAsync(openTwo.Run, "payment.captured", "sig-b", Schema, Json(100));
+        await fixture.Coordinator.DeliverSignalAsync(openTwo.Run, new WorkflowSignal { Name = "payment.captured", DeliveryKey = "sig-a", PayloadSchema = Schema }, Json(10));
+        await fixture.Coordinator.DeliverSignalAsync(openTwo.Run, new WorkflowSignal { Name = "payment.captured", DeliveryKey = "sig-b", PayloadSchema = Schema }, Json(100));
 
         var resumed = await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, prepareTwo, succeeded: true, resultValue: 0));
         await Assert.That(resumed.Mutation!.NextIntent!.Node).IsEqualTo("settle");
@@ -272,12 +264,12 @@ public sealed partial class WorkflowCoordinatorTests
         var outsider = new DurableWorkflowClient(
             fixture.Coordinator, new ProducerPolicy(), new RemoteJobPrincipal { TenantId = "tenant-other", ActorId = "intruder" }, FixtureFairnessJson.Default.Options);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
-            await outsider.SendSignalAsync(open.Run, "payment.captured", Schema, 5, "client-sig-1"));
+            await outsider.SendSignalAsync(open.Run, new WorkflowSignal { Name = "payment.captured", DeliveryKey = "client-sig-1", PayloadSchema = Schema }, 5));
         await Assert.That(await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, deliveryId)).IsNull();
 
         var insider = new DurableWorkflowClient(
             fixture.Coordinator, new ProducerPolicy(), new RemoteJobPrincipal { TenantId = "tenant-client", ActorId = "webhook-gateway" }, FixtureFairnessJson.Default.Options);
-        var delivered = await insider.SendSignalAsync(open.Run, "payment.captured", Schema, 5, "client-sig-1");
+        var delivered = await insider.SendSignalAsync(open.Run, new WorkflowSignal { Name = "payment.captured", DeliveryKey = "client-sig-1", PayloadSchema = Schema }, 5);
         await Assert.That(delivered.Status).IsEqualTo(DurableSignalDeliveryStatus.Buffered);
         var recorded = await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, deliveryId);
         await Assert.That(recorded!.Actor).IsEqualTo("webhook-gateway");
@@ -510,6 +502,62 @@ public sealed partial class WorkflowCoordinatorTests
             "ss.duration" => JsonSerializer.SerializeToElement(TimeSpan.FromMilliseconds(120).ToString("c", CultureInfo.InvariantCulture)),
             _ => throw new InvalidOperationException($"Unknown sleep/signal fixture binding '{binding.Id}'."),
         };
+
+    /// <summary>
+    /// Verifies that the context overload registers the worker and that the host declares capabilities with the builder.
+    /// </summary>
+    [Test]
+    public async Task DurableWorkerWithContextAdmitsOnlyDeclaredCapabilities()
+    {
+        var compiled = Compile();
+        var workerJob = compiled.Worker.Jobs.Single();
+        var bindings = new FixtureBindings(compiled.Coordinator);
+        var executable = new ActivatedJobExecutable(
+            workerJob.Key, workerJob.Handler.Id, Digest("worker"), Digest("handler"), Digest("input"), Digest(Schema));
+        var activation = ActivationManifest.Create(
+            compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest, bindings.Bindings, bindings.Readers, [executable],
+            JsonSerializer.SerializeToElement(new { }));
+        var role = compiled.Worker with { Header = compiled.Worker.Header with { RequiredCapabilities = ["gpu"] } };
+
+        var undeclared = new ServiceCollection();
+        undeclared.AddBifrostDurableWorker(role, activation, [executable], FixtureFairnessJson.Default);
+        await using (var provider = undeclared.BuildServiceProvider())
+        {
+            await Assert.That(() => provider.GetRequiredService<DurableWorkerHandlers>()).Throws<NotSupportedException>();
+        }
+
+        var declared = new ServiceCollection();
+        var builder = declared.AddBifrostDurableWorker(role, activation, [executable], FixtureFairnessJson.Default);
+        var handle = new JobHandle<int, int>(
+            new JobKeyV1(compiled.Graph.ServiceKey, workerJob.Key.Name, workerJob.Key.Version), workerJob.InputSchema, workerJob.ResultSchema);
+        builder.Bind(handle, static (_, input, _, _) => ValueTask.FromResult(input));
+        await Assert.That(builder.WithCapabilities(new HashSet<string>(StringComparer.Ordinal) { "gpu" })).IsSameReferenceAs(builder);
+        await using (var provider = declared.BuildServiceProvider())
+        {
+            await Assert.That(provider.GetRequiredService<DurableWorkerHandlers>()).IsNotNull();
+        }
+
+        await Assert.That(() => builder.WithCapabilities(null!)).Throws<ArgumentNullException>();
+        await Assert.That(() => new ServiceCollection().AddBifrostDurableWorker(role, activation, [executable], (JsonSerializerContext)null!))
+            .Throws<ArgumentNullException>();
+    }
+
+    /// <summary>
+    /// Verifies that the context overloads for producers register the same clients as the options overloads.
+    /// </summary>
+    [Test]
+    public async Task ProducerContextOverloadsRegisterTheClients()
+    {
+        var starts = new ServiceCollection().AddDurableWorkflowStarts(FixtureFairnessJson.Default);
+        await Assert.That(starts.Any(descriptor => descriptor.ServiceType == typeof(IWorkflowClient))).IsTrue();
+        var jobs = new ServiceCollection().AddBifrostJobClient(FixtureFairnessJson.Default);
+        await Assert.That(jobs.Any(descriptor => descriptor.ServiceType == typeof(IJobClient))).IsTrue();
+
+        await Assert.That(() => new ServiceCollection().AddDurableWorkflowStarts((JsonSerializerContext)null!))
+            .Throws<ArgumentNullException>();
+        await Assert.That(() => new ServiceCollection().AddBifrostJobClient((JsonSerializerContext)null!))
+            .Throws<ArgumentNullException>();
+    }
 
     private static async Task StoreDocumentAsync<T>(Fixture fixture, T document)
         where T : notnull

@@ -444,7 +444,7 @@ var facts = new ActionFacts(
         KeyValuePair.Create("Orders", false),
     ]);
 
-var candidates = query.GetCandidateActions("Trading", "Position", facts);
+var candidates = query.GetCandidateActions(new OntologyNodeRef { Domain = "Trading", ObjectTypeName = "Position" }, facts);
 ```
 
 `GetCandidateActions*` returns actions whose availability is `Available` or

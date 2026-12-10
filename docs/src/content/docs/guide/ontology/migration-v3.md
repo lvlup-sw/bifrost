@@ -281,7 +281,7 @@ await positions.ApplyAsync(principal, "Activate", request,
 
 // IOntologyQuery: principal-aware, instance-scoped discovery.
 var candidates = await query.GetCandidateActionsAsync(
-    principal, "Trading", "Position", positionId, facts, ct);
+    principal, new OntologyNodeRef { Domain = "Trading", ObjectTypeName = "Position", Key = positionId }, facts, ct);
 ```
 
 `GetValidActionsAsync` and `GetCandidateActionsAsync` are the principal-aware
@@ -672,7 +672,7 @@ indeterminate action:
 requirement was proven false.
 
 ```csharp
-var candidates = query.GetCandidateActions("Trading", "Position", facts);
+var candidates = query.GetCandidateActions(new OntologyNodeRef { Domain = "Trading", ObjectTypeName = "Position" }, facts);
 
 foreach (var candidate in candidates)
 {

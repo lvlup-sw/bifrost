@@ -398,7 +398,7 @@ public sealed partial class ProviderBoundDispatchTests
             OrderId = "rank-visible", Tenant = "north", Owner = "reviewer", SearchText = "endpoint",
             Embedding = [0.8f, 0.6f, 0],
         });
-        await rows.RelateAsync(nameof(TestPosition), "rank-source", "Orders", nameof(TestOrder), "rank-visible");
+        await rows.RelateAsync(new RelateRequest { SourceDescriptor = nameof(TestPosition), SourceId = "rank-source", LinkName = "Orders", TargetDescriptor = nameof(TestOrder), TargetId = "rank-visible" });
 
         foreach (var (id, source, tenant, actor) in new[]
         {
@@ -412,7 +412,7 @@ public sealed partial class ProviderBoundDispatchTests
             {
                 OrderId = id, Tenant = tenant, Owner = actor, SearchText = "endpoint endpoint", Embedding = [1, 0, 0],
             });
-            await rows.RelateAsync(nameof(TestPosition), source, "Orders", nameof(TestOrder), id);
+            await rows.RelateAsync(new RelateRequest { SourceDescriptor = nameof(TestPosition), SourceId = source, LinkName = "Orders", TargetDescriptor = nameof(TestOrder), TargetId = id });
         }
 
         var grants = new LiveGrants();
@@ -501,18 +501,18 @@ public sealed partial class ProviderBoundDispatchTests
             { OrderId = "ORDER-WRONG-ACTOR", Amount = 100m, Tenant = "north", Owner = "second" });
         await rows.StoreAsync("TestOrder", new TestOrder
             { OrderId = "ORDER-WRONG-ROOT", Tenant = "north", Owner = "reviewer" });
-        await rows.RelateAsync("TestPosition", "P-1", "Orders", "TestOrder", "ORDER-WRONG-ACTOR");
-        await rows.RelateAsync("TestPosition", "P-1", "Orders", "TestOrder", "ORDER-ALLOWED");
-        await rows.RelateAsync("TestPosition", "P-3", "Orders", "TestOrder", "ORDER-WRONG-ROOT");
+        await rows.RelateAsync(new RelateRequest { SourceDescriptor = "TestPosition", SourceId = "P-1", LinkName = "Orders", TargetDescriptor = "TestOrder", TargetId = "ORDER-WRONG-ACTOR" });
+        await rows.RelateAsync(new RelateRequest { SourceDescriptor = "TestPosition", SourceId = "P-1", LinkName = "Orders", TargetDescriptor = "TestOrder", TargetId = "ORDER-ALLOWED" });
+        await rows.RelateAsync(new RelateRequest { SourceDescriptor = "TestPosition", SourceId = "P-3", LinkName = "Orders", TargetDescriptor = "TestOrder", TargetId = "ORDER-WRONG-ROOT" });
 
         await rows.StoreAsync("TestOrder", new TestOrder
             { OrderId = "ORDER-WRONG-TENANT", Amount = 100m, Tenant = "south", Owner = "reviewer" });
-        await rows.RelateAsync("TestPosition", "P-1", "Orders", "TestOrder", "ORDER-WRONG-TENANT");
+        await rows.RelateAsync(new RelateRequest { SourceDescriptor = "TestPosition", SourceId = "P-1", LinkName = "Orders", TargetDescriptor = "TestOrder", TargetId = "ORDER-WRONG-TENANT" });
         for (int index = 0; index < 11; index++)
         {
             var id = $"ORDER-LINKED-{index:D2}";
             await rows.StoreAsync("TestOrder", new TestOrder { OrderId = id, Tenant = "north", Owner = "reviewer" });
-            await rows.RelateAsync("TestPosition", "P-4", "Orders", "TestOrder", id);
+            await rows.RelateAsync(new RelateRequest { SourceDescriptor = "TestPosition", SourceId = "P-4", LinkName = "Orders", TargetDescriptor = "TestOrder", TargetId = id });
         }
 
         var documents = Enumerable.Range(0, 105)
@@ -526,22 +526,22 @@ public sealed partial class ProviderBoundDispatchTests
         await rows.StoreBatchAsync("PageDocument", documents);
         foreach (var document in documents)
         {
-            await rows.RelateAsync("TestPosition", "P-4", "Documents", "PageDocument", document.Id);
-            await rows.RelateAsync("TestOrder", "ORDER-ALLOWED", "Documents", "PageDocument", document.Id);
+            await rows.RelateAsync(new RelateRequest { SourceDescriptor = "TestPosition", SourceId = "P-4", LinkName = "Documents", TargetDescriptor = "PageDocument", TargetId = document.Id });
+            await rows.RelateAsync(new RelateRequest { SourceDescriptor = "TestOrder", SourceId = "ORDER-ALLOWED", LinkName = "Documents", TargetDescriptor = "PageDocument", TargetId = document.Id });
         }
 
-        await rows.RelateAsync("TestOrder", "ORDER-LINKED-00", "Documents", "PageDocument", "page-000");
+        await rows.RelateAsync(new RelateRequest { SourceDescriptor = "TestOrder", SourceId = "ORDER-LINKED-00", LinkName = "Documents", TargetDescriptor = "PageDocument", TargetId = "page-000" });
         await rows.StoreAsync("PageDocument", new PageDocument("page-only-hidden-order", "north", "reviewer", "private branch"));
-        await rows.RelateAsync("TestOrder", "ORDER-WRONG-ACTOR", "Documents", "PageDocument", "page-only-hidden-order");
+        await rows.RelateAsync(new RelateRequest { SourceDescriptor = "TestOrder", SourceId = "ORDER-WRONG-ACTOR", LinkName = "Documents", TargetDescriptor = "PageDocument", TargetId = "page-only-hidden-order" });
 
         var notes = Enumerable.Range(0, 105).Select(i => new PageNote($"note-{i:D3}", "north", "reviewer", "visible")).ToArray();
         await rows.StoreBatchAsync("PageNote", notes);
         for (int i = 0; i < notes.Length; i++)
         {
-            await rows.RelateAsync("PageDocument", $"page-{i:D3}", "Notes", "PageNote", notes[i].Id);
+            await rows.RelateAsync(new RelateRequest { SourceDescriptor = "PageDocument", SourceId = $"page-{i:D3}", LinkName = "Notes", TargetDescriptor = "PageNote", TargetId = notes[i].Id });
         }
 
-        await rows.RelateAsync("PageDocument", "page-001", "Notes", "PageNote", "note-000");
+        await rows.RelateAsync(new RelateRequest { SourceDescriptor = "PageDocument", SourceId = "page-001", LinkName = "Notes", TargetDescriptor = "PageNote", TargetId = "note-000" });
         await StoreNoteAsync("page-!other-actor", new PageNote("note-!hidden-branch", "north", "reviewer", "visible"));
         await StoreNoteAsync("page-000", new PageNote("note-!other-tenant", "south", "reviewer", "visible"));
         await StoreNoteAsync("page-000", new PageNote("note-!other-actor", "north", "second", "visible"));
@@ -551,7 +551,7 @@ public sealed partial class ProviderBoundDispatchTests
         async Task StoreNoteAsync(string document, PageNote note)
         {
             await rows.StoreAsync("PageNote", note);
-            await rows.RelateAsync("PageDocument", document, "Notes", "PageNote", note.Id);
+            await rows.RelateAsync(new RelateRequest { SourceDescriptor = "PageDocument", SourceId = document, LinkName = "Notes", TargetDescriptor = "PageNote", TargetId = note.Id });
         }
     }
 
@@ -577,7 +577,7 @@ public sealed partial class ProviderBoundDispatchTests
         await LinkAsync("relay-private", "terminal-private-branch");
         await LinkAsync("relay-000", "terminal-south");
 
-        Task LinkAsync(string origin, string target) => rows.RelateAsync("PageNote", origin, "FollowUp", "PageNote", target);
+        Task LinkAsync(string origin, string target) => rows.RelateAsync(new RelateRequest { SourceDescriptor = "PageNote", SourceId = origin, LinkName = "FollowUp", TargetDescriptor = "PageNote", TargetId = target });
     }
 
     private static async Task VerifyScopedCatalogAsync(

@@ -109,8 +109,7 @@ public sealed class ConstraintReportingActionDispatcher : IActionDispatcher
         try
         {
             reports = _queryAccessor().GetActionConstraintReport(
-                context.Domain,
-                context.ObjectType,
+                new OntologyNodeRef { Domain = context.Domain, ObjectTypeName = context.ObjectType },
                 facts: null);
         }
         catch (Exception ex)

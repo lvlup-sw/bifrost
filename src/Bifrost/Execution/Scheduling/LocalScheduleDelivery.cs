@@ -133,7 +133,7 @@ internal sealed class LocalScheduleTargets(LocalDispatcher dispatcher, LocalWork
         }
 
         var scope = $"schedule-{occurrence.Scope.Key}-{occurrence.Id}";
-        var run = Task.Run(() => workflows.RunJsonAsync(workflow, occurrence.Scope.Tenant, scope, initial, PoolWorkClass.Batch, 1));
+        var run = Task.Run(() => workflows.RunJsonAsync(workflow, new LocalWorkflowScope { Tenant = occurrence.Scope.Tenant, Scope = scope }, initial, PoolWorkClass.Batch));
         this.runs.TryAdd(run, 0);
         _ = run.ContinueWith(finished => this.runs.TryRemove(finished, out _), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);

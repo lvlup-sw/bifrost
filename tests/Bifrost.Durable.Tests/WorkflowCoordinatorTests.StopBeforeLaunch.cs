@@ -39,7 +39,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         var rerun = await fixture.EffectFreeReruns!.IssueEffectFreeRerunAsync(
             actor,
-            job, live.WorkId, Guid.NewGuid(),
+            new EffectFreeRerunTarget { Job = job, WorkId = live.WorkId, DecisionId = Guid.NewGuid() },
             new(stopped.Audit.CommittedRevision, "Run the withdrawn step again."),
             ct);
         await Assert.That(rerun.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);

@@ -80,8 +80,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
         var runner = new LocalWorkflowRunner(compiled, new TestContinuationBindings(), dispatcher, jobs);
         var result = await runner.RunAsync(
             new VersionedKey("class-saga", 1),
-            "tenant-a",
-            "run-class-1",
+            new LocalWorkflowScope { Tenant = "tenant-a", Scope = "run-class-1" },
             new SagaState(0, []),
             LocalCompJsonContext.Default.SagaState,
             PoolWorkClass.Interactive);
@@ -131,8 +130,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
 
         await Assert.That(async () => await runner.RunAsync(
                 new VersionedKey("one", 1),
-                "tenant-a",
-                "run-refused",
+                new LocalWorkflowScope { Tenant = "tenant-a", Scope = "run-refused" },
                 new SagaState(0, []),
                 LocalCompJsonContext.Default.SagaState,
                 (PoolWorkClass)99))

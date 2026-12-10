@@ -28,7 +28,7 @@ public sealed partial class WorkflowCoordinatorTests
                 tenant text, actor text, work_id uuid, case_id uuid, decide boolean, audit boolean,
                 PRIMARY KEY(tenant, actor, work_id, case_id))
             """);
-        var target = new EffectReviewTarget(ToWire(intent).Job, claim.WorkId, effect.Id, Guid.NewGuid());
+        var target = new EffectReviewTarget { Job = ToWire(intent).Job, WorkId = claim.WorkId, CaseId = effect.Id, DecisionId = Guid.NewGuid() };
         var command = new EffectReviewCommandV1(1, effect.Revision, "checked original receipt",
             new(EffectObservationKindV1.Applied, Applied(effect).Receipt),
             new(EffectReviewResolutionV1.ConfirmResult, review.Receipt.Revision, Schema, Json(33)));

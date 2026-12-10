@@ -15,6 +15,17 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.28.0]
+
+This release changes the .NET surface of the job client and the remote admission contracts. The JSON wire format and the schemas do not change (#449).
+
+### Changed
+
+- **Breaking:** `RemoteJobPrincipal` has required `TenantId` and `ActorId` init properties. The positional constructor is removed.
+- **Breaking:** `IJobClient.StartJobAsync` and `RecoverAsync` return `JobStartResult<TResult>`. Its `Accepted` case carries the typed `JobTicket<TResult>`, the receipt and `Replayed`. The `Rejected` case carries the failure and the optional retry delay.
+- **Breaking:** `EffectReviewTarget` has required `Job`, `WorkId`, `CaseId` and `DecisionId` init properties. `IRemoteJobExternalRerun.IssueExternalRerunAsync` takes the principal, the `EffectReviewTarget`, the case revision and the request.
+- **Breaking:** `IRemoteJobEffectFreeRerun.IssueEffectFreeRerunAsync` takes the principal, a new `EffectFreeRerunTarget` (`Job`, `WorkId`, `DecisionId`) and the request.
+
 ## [0.26.0]
 
 This release adds a service-wide calendar listing to schedule discovery. Every change is additive. The minor follows 0.24.0 and 0.25.0, which other changes in flight take.

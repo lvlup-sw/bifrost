@@ -304,7 +304,8 @@ public sealed partial class WorkflowCoordinatorTests
         var decisionId = Guid.NewGuid();
         var request = new JobEffectFreeRerunRequestV1(1, "Original send excluded.");
         Task<RemoteJobEffectFreeRerun> IssueAsync(long revision) =>
-            client.IssueExternalRerunAsync(job, parent.WorkId, decisionId, original.Id, revision, request, ct);
+            client.IssueExternalRerunAsync(
+                new EffectReviewTarget { Job = job, WorkId = parent.WorkId, CaseId = original.Id, DecisionId = decisionId }, revision, request, ct);
 
         await Assert.That((await IssueAsync(original.Revision)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);
         var proof = await fixture.Effects.DecideAsync(parent.Address, original.Id, Decision(original, Exclude(original)), cancellationToken: ct);
@@ -379,7 +380,10 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var reruns = scope.ServiceProvider.GetRequiredService<IRemoteJobEffectFreeRerun>();
             var result = await reruns.IssueEffectFreeRerunAsync(
-                principal, ToWire(original).Job, claim.WorkId, action.DecisionId, new(1, action.Reason), ct);
+                principal,
+                new EffectFreeRerunTarget { Job = ToWire(original).Job, WorkId = claim.WorkId, DecisionId = action.DecisionId },
+                new(1, action.Reason),
+                ct);
             await Assert.That(result.Status)
                 .IsEqualTo(effectFree ? RemoteJobEffectFreeRerunStatus.Recorded : RemoteJobEffectFreeRerunStatus.Ineligible);
         }
