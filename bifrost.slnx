@@ -31,11 +31,13 @@
     <Project Path="src/Bifrost.Client/Bifrost.Client.csproj" />
     <Project Path="src/Bifrost.Inspector/Bifrost.Inspector.csproj" />
     <Project Path="src/Bifrost.Server/Bifrost.Server.csproj" />
+    <Project Path="src/Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj" />
     <Project Path="src/Bifrost.WorkerRunner.Hosting/Bifrost.WorkerRunner.Hosting.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Bifrost.Inspector.Tests/Bifrost.Inspector.Tests.csproj" />
     <Project Path="tests/Bifrost.Server.Tests/Bifrost.Server.Tests.csproj" />
+    <Project Path="tests/Bifrost.Server.Sdk.Tests/Bifrost.Server.Sdk.Tests.csproj" />
     <Project Path="tests/Bifrost.SampleCatalogs.Tests/Bifrost.SampleCatalogs.Tests.csproj" />
     <Project Path="tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj" />
     <Project Path="tests/Bifrost.Transport.Tests/Bifrost.Transport.Tests.csproj" />

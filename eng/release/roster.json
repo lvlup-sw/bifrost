@@ -161,6 +161,14 @@
       "kind": "symbols"
     },
     {
+      "id": "LevelUp.Bifrost.Server.Sdk",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Server.Sdk",
+      "kind": "symbols"
+    },
+    {
       "id": "LevelUp.Bifrost.Testing",
       "kind": "nuget"
     },
