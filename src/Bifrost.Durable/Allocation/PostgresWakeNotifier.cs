@@ -33,6 +33,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
     private bool listenerStartedForCurrentGeneration;
     private volatile bool listening;
     private volatile bool listenerDisabled;
+    private TaskCompletionSource<bool> readySignal = CreateSignal();
     private bool disposed;
     private long notificationCount;
     private long sentNotifyCommandCount;
@@ -337,7 +338,24 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             this.activeScopeCount++;
         }
 
+        this.EnsureListenerRunning();
         return new ListenerScope(this);
+    }
+
+    internal async Task WaitUntilListeningOrDisabledAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        if (this.listening || this.listenerDisabled || timeout <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        this.EnsureListenerRunning();
+        if (this.listening || this.listenerDisabled)
+        {
+            return;
+        }
+
+        await AwaitSignalOrFallbackAsync(Volatile.Read(ref this.readySignal).Task, timeout, cancellationToken);
     }
 
     private static async Task<bool> AwaitSignalOrFallbackAsync(
@@ -433,6 +451,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         if (csBuilder.Pooling && csBuilder.MaxPoolSize is > 0 and <= 2)
         {
             this.listenerDisabled = true;
+            Volatile.Read(ref this.readySignal).TrySetResult(true);
             return;
         }
 
@@ -455,6 +474,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
                     }
 
                     this.listening = true;
+                    Volatile.Read(ref this.readySignal).TrySetResult(true);
                     this.PulseAllPools();
                     while (!listenerCt.IsCancellationRequested)
                     {
@@ -464,6 +484,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
                 finally
                 {
                     this.listening = false;
+                    Interlocked.Exchange(ref this.readySignal, CreateSignal());
                     connection.Notification -= this.OnNotification;
                     if (!hasDedicatedSource)
                     {

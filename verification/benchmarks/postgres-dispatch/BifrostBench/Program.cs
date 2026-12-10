@@ -117,7 +117,7 @@ internal static partial class Program
         await RecreateDatabaseAsync(monitorConn, dbName);
         try
         {
-            string benchConn = $"{host};Database={dbName};Application Name=bifrost-worker;Max Auto Prepare=64;Auto Prepare Min Usages=2";
+            string benchConn = $"{host};Database={dbName};Application Name=bifrost-worker;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
             string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag}";
 
             bool cold = mode == "cold";

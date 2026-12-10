@@ -3,6 +3,7 @@
 *REMOVED*Bifrost.Durable.Allocation.DurableClassWatermarks.DurableClassWatermarks(double Batch = 0.9, double Default = 0.95, double Interactive = 1) -> void
 *REMOVED*Bifrost.Durable.Allocation.DurableFairnessLimits.DurableFairnessLimits(int Pending, int Concurrency) -> void
 *REMOVED*Bifrost.Durable.Allocation.WorkflowPendingLimits.WorkflowPendingLimits(int Pool, int PerTenant) -> void
+Bifrost.Durable.Allocation.PostgresWorkDispatcher.StartAndClaimAsync(System.Collections.Generic.IReadOnlyList<Bifrost.Durable.Allocation.AllocationRequest!>! requests, Bifrost.Durable.Allocation.WorkflowPendingLimits pendingLimits, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int>!
 Bifrost.Durable.Hosting.PostgresScheduleHealthChecks
 Bifrost.Durable.WorkerScalingPolicy.Cooldown.init -> void
 Bifrost.Durable.WorkerScalingPolicy.IdleAfter.init -> void
