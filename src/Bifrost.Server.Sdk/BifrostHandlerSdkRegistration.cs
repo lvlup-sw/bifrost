@@ -512,6 +512,11 @@ public static class BifrostHandlerSdkRegistration
             }
             catch (Exception error)
             {
+                if (http.RequestAborted.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 terminalFrame = new StepCompletedFrameV1
                 {
                     Outcome = StepAttemptOutcomeKindV1.Failed,

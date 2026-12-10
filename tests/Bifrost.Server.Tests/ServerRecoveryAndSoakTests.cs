@@ -1,0 +1,1087 @@
+// =============================================================================
+// <copyright file="ServerRecoveryAndSoakTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
+using Bifrost.Server.Sdk;
+using Bifrost.Testing;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+
+namespace Bifrost.Server.Tests;
+
+/// <summary>
+/// End-to-end fault-injection, zombie-lease fencing, and heap/B-tree page-stability soak verification
+/// for <c>LevelUp.Bifrost.Server</c> (<c>I-1</c> through <c>I-5</c>, <c>#489</c>).
+/// </summary>
+public sealed class ServerRecoveryAndSoakTests
+{
+    private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
+    {
+        WriteIndented = false,
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+    };
+
+    [Test]
+    public async Task MidStepStreamAbortReclaimsLeaseHydratesInlineMemoSnapshotAndCompletesWithoutDuplicateSubstepOrForkedCursor()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var harness = new ServerLeaseFaultHarness();
+        var barrier = harness.StopAt(ServerLeaseCheckpoint.AfterMemoWrite, attempt: 1);
+
+        int step1Runs = 0;
+        int step2MemoExecutions = 0;
+        int step2ReplayedMemosOnRetry = 0;
+        int step3Runs = 0;
+
+        Uri serverUri = null!;
+        await using var workerApp = await StartSdkWorkerAsync(
+            configureOptions: opts =>
+            {
+                opts.DeploymentName = "dep-recovery-memo";
+                opts.HeartbeatInterval = TimeSpan.FromMilliseconds(100);
+            },
+            configureServices: services => services.AddHttpContextAccessor(),
+            configureHandlers: (registry, sp) =>
+            {
+                registry
+                    .AddWorkflowEvaluator("three-step-recovery", 1, "recovery.state", 1, (item, _) =>
+                    {
+                        if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
+                        {
+                            int seed = ToJsonElement(item.CurrentState!.Payload).GetProperty("value").GetInt32();
+                            return ValueTask.FromResult(new BindingEvaluateResultV1
+                            {
+                                ItemId = item.ItemId,
+                                Succeeded = true,
+                                Continuation = new SpeculativeContinuationV1
+                                {
+                                    ExpectedRunRevision = 0,
+                                    NextState = item.CurrentState,
+                                    NextNode = "step-1",
+                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                    NextDispatch = MakeDispatch("recovery-step-1", new StepValue(seed), "op-s1"),
+                                },
+                            });
+                        }
+
+                        return ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false });
+                    })
+                    .AddJobHandler<StepValue, StepValue>("recovery-step-1", 1, (ctx, input, _) =>
+                    {
+                        Interlocked.Increment(ref step1Runs);
+                        int v1 = input.Value + 10;
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = v1 }, WireOptions)),
+                            NextNode = "step-2",
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            NextDispatch = MakeDispatch("recovery-step-2", new StepValue(v1), "op-s2"),
+                        });
+                        return ValueTask.FromResult(new StepValue(v1));
+                    })
+                    .AddJobHandler<StepValue, StepValue>("recovery-step-2", 1, async (ctx, input, ct) =>
+                    {
+                        var httpAccessor = sp().GetRequiredService<IHttpContextAccessor>();
+                        int memoVal = await ctx.RunAsync(
+                            "llm-draft-substep",
+                            _ =>
+                            {
+                                Interlocked.Increment(ref step2MemoExecutions);
+                                return ValueTask.FromResult(input.Value * 2);
+                            },
+                            schemaId: "recovery.memo",
+                            cancellationToken: ct);
+
+                        var creds = CaptureCredentials(ctx);
+                        await harness.ReachAsync(
+                            ServerLeaseCheckpoint.AfterMemoWrite,
+                            creds,
+                            onInterruptAbort: () => httpAccessor.HttpContext?.Abort(),
+                            cancellationToken: ct);
+
+                        if (ctx.Attempt > 1)
+                        {
+                            Interlocked.Exchange(ref step2ReplayedMemosOnRetry, ctx.StepMemoizer.ReplayedMemoCount);
+                        }
+
+                        int v2 = memoVal + 3;
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = v2 }, WireOptions)),
+                            NextNode = "step-3",
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            NextDispatch = MakeDispatch("recovery-step-3", new StepValue(v2), "op-s3"),
+                        });
+                        return new StepValue(v2);
+                    })
+                    .AddJobHandler<StepValue, StepValue>("recovery-step-3", 1, (ctx, input, _) =>
+                    {
+                        Interlocked.Increment(ref step3Runs);
+                        int v3 = input.Value + 7;
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = v3 }, WireOptions)),
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        });
+                        return ValueTask.FromResult(new StepValue(v3));
+                    });
+            });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        serverUri = serverApp.BaseUri;
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverUri;
+
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterWorkflowRoute("dep-recovery-memo", new string('1', 64), "three-step-recovery", 1);
+
+        using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-r5");
+        var startResp = await client.PostAsync(
+            "/bifrost/v1/workflows:start",
+            JsonContent(new ServerWorkflowStartRequest
+            {
+                WorkflowName = "three-step-recovery",
+                WorkflowVersion = 1,
+                Scope = "run-midstep-kill-1",
+                DeploymentId = "dep-recovery-memo",
+                InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 5 }, WireOptions)),
+            }));
+        await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        var parked = await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(parked.Attempt).IsEqualTo(1);
+        barrier.Interrupt();
+
+        var attachResp = await client.GetAsync("/bifrost/v1/workflows/three-step-recovery/1/run-midstep-kill-1:attach");
+        await Assert.That(attachResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
+            await attachResp.Content.ReadAsStreamAsync(),
+            WireOptions))!;
+
+        await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(settled.Revision).IsEqualTo(4);
+        await Assert.That(ToJsonElement(settled.State.Payload).GetProperty("value").GetInt32()).IsEqualTo((((5 + 10) * 2) + 3) + 7);
+        await Assert.That(step1Runs).IsEqualTo(1);
+        await Assert.That(step2MemoExecutions).IsEqualTo(1);
+        await Assert.That(step2ReplayedMemosOnRetry).IsEqualTo(1);
+        await Assert.That(step3Runs).IsEqualTo(1);
+
+        string[] visited = await ReadVisitedNodesAsync(db.ConnectionString, "tenant-r5", "three-step-recovery", 1, "run-midstep-kill-1");
+        await Assert.That(visited.SequenceEqual(["step-1", "step-2", "step-3"])).IsTrue();
+    }
+
+    [Test]
+    public async Task StreamKillBetweenEffectPermitAndObservationQuarantinesWorkflowInReviewRequiredWithZeroDuplicateExternalCalls()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var harness = new ServerLeaseFaultHarness();
+        var barrier = harness.StopAt(ServerLeaseCheckpoint.AfterEffectPermit, attempt: 1);
+        int externalChargeAttempts = 0;
+
+        await using var workerApp = await StartSdkWorkerAsync(
+            configureOptions: opts => opts.DeploymentName = "dep-effect-kill",
+            configureServices: services => services.AddHttpContextAccessor(),
+            configureHandlers: (registry, sp) =>
+            {
+                registry
+                    .AddWorkflowEvaluator("effect-kill-flow", 1, "recovery.state", 1, (item, _) =>
+                    {
+                        if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
+                        {
+                            return ValueTask.FromResult(new BindingEvaluateResultV1
+                            {
+                                ItemId = item.ItemId,
+                                Succeeded = true,
+                                Continuation = new SpeculativeContinuationV1
+                                {
+                                    ExpectedRunRevision = 0,
+                                    NextState = item.CurrentState!,
+                                    NextNode = "charge-node",
+                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                    NextDispatch = MakeDispatch("charge-with-stream-abort", new StepValue(250), "op-charge-1"),
+                                },
+                            });
+                        }
+
+                        return ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false });
+                    })
+                    .AddJobHandler<StepValue, StepValue>("charge-with-stream-abort", 1, async (ctx, input, ct) =>
+                    {
+                        var httpAccessor = sp().GetRequiredService<IHttpContextAccessor>();
+                        return await ctx.ExecuteExternalEffectAsync<StepValue>(
+                            "stripe:charge:midkill",
+                            "stripe.charges",
+                            input,
+                            async effectCt =>
+                            {
+                                Interlocked.Increment(ref externalChargeAttempts);
+                                await harness.ReachAsync(
+                                    ServerLeaseCheckpoint.AfterEffectPermit,
+                                    CaptureCredentials(ctx),
+                                    onInterruptAbort: () => httpAccessor.HttpContext?.Abort(),
+                                    cancellationToken: effectCt);
+                                return new StepValue(input.Value);
+                            },
+                            ct);
+                    });
+            });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
+
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterWorkflowRoute("dep-effect-kill", new string('2', 64), "effect-kill-flow", 1);
+
+        using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-i4");
+        var startResp = await client.PostAsync(
+            "/bifrost/v1/workflows:start",
+            JsonContent(new ServerWorkflowStartRequest
+            {
+                WorkflowName = "effect-kill-flow",
+                WorkflowVersion = 1,
+                Scope = "charge-kill-1",
+                DeploymentId = "dep-effect-kill",
+                InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 250 }, WireOptions)),
+            }));
+        await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        var parked = await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(parked.Attempt).IsEqualTo(1);
+        barrier.Interrupt();
+
+        var attachResp = await client.GetAsync("/bifrost/v1/workflows/effect-kill-flow/1/charge-kill-1:attach");
+        await Assert.That(attachResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
+            await attachResp.Content.ReadAsStreamAsync(),
+            WireOptions))!;
+
+        await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.ReviewRequired);
+        await Assert.That(externalChargeAttempts).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task DelayedZombieLeaseCallbacksFailClosedWithConflictAcrossMemosEffectsAndAwakeablesAfterLeaseRotation()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var harness = new ServerLeaseFaultHarness();
+        var barrier = harness.StopAt(ServerLeaseCheckpoint.BeforeMemoWrite, attempt: 1);
+
+        await using var workerApp = await StartSdkWorkerAsync(
+            configureOptions: opts => opts.DeploymentName = "dep-zombie",
+            configureServices: services => services.AddHttpContextAccessor(),
+            configureHandlers: (registry, sp) =>
+            {
+                registry
+                    .AddWorkflowEvaluator("zombie-fence-flow", 1, "recovery.state", 1, (item, _) =>
+                    {
+                        if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
+                        {
+                            return ValueTask.FromResult(new BindingEvaluateResultV1
+                            {
+                                ItemId = item.ItemId,
+                                Succeeded = true,
+                                Continuation = new SpeculativeContinuationV1
+                                {
+                                    ExpectedRunRevision = 0,
+                                    NextState = item.CurrentState!,
+                                    NextNode = "fenced-step",
+                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                    NextDispatch = MakeDispatch("fenced-step-job", new StepValue(12), "op-zombie-1"),
+                                },
+                            });
+                        }
+
+                        return ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false });
+                    })
+                    .AddJobHandler<StepValue, StepValue>("fenced-step-job", 1, async (ctx, input, ct) =>
+                    {
+                        var httpAccessor = sp().GetRequiredService<IHttpContextAccessor>();
+                        await harness.ReachAsync(
+                            ServerLeaseCheckpoint.BeforeMemoWrite,
+                            CaptureCredentials(ctx),
+                            onInterruptAbort: () => httpAccessor.HttpContext?.Abort(),
+                            cancellationToken: ct);
+
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = input.Value + 1 }, WireOptions)),
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        });
+                        return new StepValue(input.Value + 1);
+                    });
+            });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
+
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterWorkflowRoute("dep-zombie", new string('3', 64), "zombie-fence-flow", 1);
+
+        using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-i1");
+        var startResp = await client.PostAsync(
+            "/bifrost/v1/workflows:start",
+            JsonContent(new ServerWorkflowStartRequest
+            {
+                WorkflowName = "zombie-fence-flow",
+                WorkflowVersion = 1,
+                Scope = "zombie-run-1",
+                DeploymentId = "dep-zombie",
+                InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 12 }, WireOptions)),
+            }));
+        await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        var attemptOnePoint = await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(10));
+        var zombie = attemptOnePoint.Credentials;
+        barrier.Interrupt();
+
+        var settledResp = await client.GetAsync("/bifrost/v1/workflows/zombie-fence-flow/1/zombie-run-1:attach");
+        var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
+            await settledResp.Content.ReadAsStreamAsync(),
+            WireOptions))!;
+        await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+
+        var memoResp = await client.PostAsync(
+            "/bifrost/v1/memos:write",
+            JsonContent(new ServerMemoWriteRequest
+            {
+                Tenant = zombie.Tenant,
+                InvocationId = Guid.Parse(zombie.InvocationId),
+                WorkId = Guid.Parse(zombie.WorkId),
+                EffectScope = zombie.EffectScope,
+                LeaseToken = zombie.LeaseToken,
+                StepKey = "zombie-memo",
+                SchemaId = "zombie.schema",
+                Value = new { corrupted = true },
+            }));
+        await Assert.That(memoResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+
+        JsonElement zombiePayload = JsonSerializer.SerializeToElement(new { amount = 999 }, WireOptions);
+        var authResp = await client.PostAsync(
+            "/bifrost/v1/effects:authorize",
+            JsonContent(new EffectAuthorizeRequestV1
+            {
+                ProtocolVersion = "1.0",
+                Tenant = zombie.Tenant,
+                InvocationId = zombie.InvocationId,
+                WorkId = zombie.WorkId,
+                EffectScope = zombie.EffectScope,
+                LeaseToken = zombie.LeaseToken,
+                EffectKey = "zombie:charge",
+                Resource = "stripe.charges",
+                PayloadDigest = ServerStepStore.ComputePrefixedSha256(zombiePayload),
+            }));
+        await Assert.That(authResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+
+        var obsResp = await client.PostAsync(
+            "/bifrost/v1/effects:observe",
+            JsonContent(new EffectObserveRequestV1
+            {
+                ProtocolVersion = "1.0",
+                Tenant = zombie.Tenant,
+                InvocationId = zombie.InvocationId,
+                WorkId = zombie.WorkId,
+                EffectScope = zombie.EffectScope,
+                LeaseToken = zombie.LeaseToken,
+                PermitId = Guid.NewGuid().ToString("N"),
+                EffectKey = "zombie:charge",
+                Outcome = EffectObservationDispositionV1.Applied,
+                Observation = new { forged = true },
+            }));
+        await Assert.That(obsResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+
+        var awakeResp = await client.PostAsync(
+            "/bifrost/v1/awakeables:create",
+            JsonContent(new ServerAwakeableCreateRequest
+            {
+                Tenant = zombie.Tenant,
+                WorkflowName = "zombie-fence-flow",
+                WorkflowVersion = 1,
+                Scope = zombie.Scope,
+                EffectScope = zombie.EffectScope,
+                LeaseToken = zombie.LeaseToken,
+                SignalName = "zombie-signal",
+            }));
+        await Assert.That(awakeResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+
+        await using var conn = new NpgsqlConnection(db.ConnectionString);
+        await conn.OpenAsync();
+        await using var verifyCmd = new NpgsqlCommand(
+            """
+            SELECT
+                (SELECT count(*) FROM bifrost_effects.attempt_step_memo WHERE tenant = $1 AND step_key = 'zombie-memo'),
+                (SELECT count(*) FROM bifrost_effects.review_case WHERE tenant = $1 AND item_key = 'zombie:charge'),
+                (SELECT count(*) FROM bifrost_server.workflow_signal WHERE tenant = $1 AND scope = $2)
+            """,
+            conn);
+        verifyCmd.Parameters.AddWithValue(zombie.Tenant);
+        verifyCmd.Parameters.AddWithValue(zombie.Scope);
+        await using var reader = await verifyCmd.ExecuteReaderAsync();
+        await Assert.That(await reader.ReadAsync()).IsTrue();
+        await Assert.That(reader.GetInt64(0)).IsEqualTo(0L);
+        await Assert.That(reader.GetInt64(1)).IsEqualTo(0L);
+        await Assert.That(reader.GetInt64(2)).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task ContinuousWorkflowSoakSustainsZeroForkedCursorsZeroLostStepsAndFlatHeapAndBTreePageCounts()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        TimeSpan totalDuration = ResolveSoakDuration();
+        const int windowCount = 6;
+        TimeSpan windowDuration = TimeSpan.FromMilliseconds(Math.Max(1500.0, totalDuration.TotalMilliseconds / windowCount));
+        const int concurrency = 12;
+
+        await using var workerApp = await StartSdkWorkerAsync(
+            configureOptions: opts => opts.DeploymentName = "dep-soak",
+            configureServices: null,
+            configureHandlers: (registry, _) =>
+            {
+                registry
+                    .AddWorkflowEvaluator("soak-three-step", 1, "soak.state", 1, (item, _) =>
+                    {
+                        if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
+                        {
+                            int seed = ToJsonElement(item.CurrentState!.Payload).GetProperty("count").GetInt32();
+                            return ValueTask.FromResult(new BindingEvaluateResultV1
+                            {
+                                ItemId = item.ItemId,
+                                Succeeded = true,
+                                Continuation = new SpeculativeContinuationV1
+                                {
+                                    ExpectedRunRevision = 0,
+                                    NextState = item.CurrentState,
+                                    NextNode = "step-1",
+                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                    NextDispatch = MakeDispatch("soak-step-1", new StepValue(seed), "op-soak-1"),
+                                },
+                            });
+                        }
+
+                        return ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false });
+                    })
+                    .AddJobHandler<StepValue, StepValue>("soak-step-1", 1, (ctx, input, _) =>
+                    {
+                        int next = input.Value + 1;
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeSoakEnvelope(next),
+                            NextNode = "step-2",
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            NextDispatch = MakeDispatch("soak-step-2", new StepValue(next), "op-soak-2"),
+                        });
+                        return ValueTask.FromResult(new StepValue(next));
+                    })
+                    .AddJobHandler<StepValue, StepValue>("soak-step-2", 1, (ctx, input, _) =>
+                    {
+                        int next = input.Value + 1;
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeSoakEnvelope(next),
+                            NextNode = "step-3",
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            NextDispatch = MakeDispatch("soak-step-3", new StepValue(next), "op-soak-3"),
+                        });
+                        return ValueTask.FromResult(new StepValue(next));
+                    })
+                    .AddJobHandler<StepValue, StepValue>("soak-step-3", 1, (ctx, input, _) =>
+                    {
+                        int next = input.Value + 1;
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeSoakEnvelope(next),
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        });
+                        return ValueTask.FromResult(new StepValue(next));
+                    });
+            });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
+
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterWorkflowRoute("dep-soak", new string('4', 64), "soak-three-step", 1);
+
+        long totalCompletedRuns = 0;
+        long runCounter = 0;
+        var heapPagesByWindow = new List<long>(windowCount);
+        var btreePagesByWindow = new List<long>(windowCount);
+
+        for (int window = 0; window < windowCount; window++)
+        {
+            var windowSw = Stopwatch.StartNew();
+            var workers = new Task<long>[concurrency];
+            for (int w = 0; w < concurrency; w++)
+            {
+                int currentWindow = window;
+                workers[w] = Task.Run(async () =>
+                {
+                    long localCompleted = 0;
+                    while (windowSw.Elapsed < windowDuration || localCompleted < 2)
+                    {
+                        long seq = Interlocked.Increment(ref runCounter);
+                        string scope = string.Create(CultureInfo.InvariantCulture, $"soak-w{currentWindow}-r{seq}");
+                        await runtime.StartWorkflowAsync(
+                            "tenant-soak",
+                            new ServerWorkflowStartRequest
+                            {
+                                WorkflowName = "soak-three-step",
+                                WorkflowVersion = 1,
+                                Scope = scope,
+                                DeploymentId = "dep-soak",
+                                InitialState = MakeSoakEnvelope(0),
+                            });
+
+                        var settled = await runtime.AttachWorkflowAsync("tenant-soak", "soak-three-step", 1, scope);
+                        if (settled is null ||
+                            settled.Status != ServerWorkflowRunStatus.Succeeded ||
+                            settled.Revision != 4 ||
+                            ToJsonElement(settled.State.Payload).GetProperty("count").GetInt32() != 3)
+                        {
+                            throw new InvalidOperationException($"Soak workflow '{scope}' settled with unexpected cursor state.");
+                        }
+
+                        localCompleted++;
+                    }
+
+                    return localCompleted;
+                });
+            }
+
+            long[] counts = await Task.WhenAll(workers);
+            totalCompletedRuns += counts.Sum();
+
+            await VerifyNoForkedOrIncompleteRunsAsync(db.ConnectionString, "tenant-soak", totalCompletedRuns, window);
+            var (heapPages, btreePages) = await PrunePriorWindowAndMeasurePagesAsync(db.ConnectionString, "tenant-soak");
+            heapPagesByWindow.Add(heapPages);
+            btreePagesByWindow.Add(btreePages);
+        }
+
+        await Assert.That(totalCompletedRuns).IsGreaterThanOrEqualTo(concurrency * windowCount * 2L);
+
+        long warmupHeapCeiling = Math.Max(heapPagesByWindow[1], heapPagesByWindow[2]);
+        long warmupBtreeCeiling = Math.Max(btreePagesByWindow[1], btreePagesByWindow[2]);
+        long finalHeap = heapPagesByWindow[^1];
+        long finalBtree = btreePagesByWindow[^1];
+
+        long allowedHeapMax = Math.Max(warmupHeapCeiling + 24, (long)Math.Ceiling(warmupHeapCeiling * 1.25));
+        long allowedBtreeMax = Math.Max(warmupBtreeCeiling + 24, (long)Math.Ceiling(warmupBtreeCeiling * 1.25));
+
+        await Assert.That(finalHeap).IsLessThanOrEqualTo(allowedHeapMax);
+        await Assert.That(finalBtree).IsLessThanOrEqualTo(allowedBtreeMax);
+    }
+
+    [Test]
+    public async Task ExpiredInFlightWorkflowLeaseRecoversAcrossServerRestartWithInlineMemoReplay()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var harness = new ServerLeaseFaultHarness();
+        int step1Runs = 0;
+        int step2MemoRuns = 0;
+
+        await using var workerApp = await StartSdkWorkerAsync(
+            configureOptions: opts =>
+            {
+                opts.DeploymentName = "dep-restart-rec";
+                opts.HeartbeatInterval = TimeSpan.FromMilliseconds(80);
+            },
+            configureServices: null,
+            configureHandlers: (registry, _) =>
+            {
+                registry
+                    .AddWorkflowEvaluator("restart-rec-flow", 1, "recovery.state", 1, (item, _) =>
+                    {
+                        if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
+                        {
+                            int seed = ToJsonElement(item.CurrentState!.Payload).GetProperty("value").GetInt32();
+                            return ValueTask.FromResult(new BindingEvaluateResultV1
+                            {
+                                ItemId = item.ItemId,
+                                Succeeded = true,
+                                Continuation = new SpeculativeContinuationV1
+                                {
+                                    ExpectedRunRevision = 0,
+                                    NextState = item.CurrentState,
+                                    NextNode = "step-1",
+                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                    NextDispatch = MakeDispatch("restart-step-1", new StepValue(seed), "op-rs1"),
+                                },
+                            });
+                        }
+
+                        return ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false });
+                    })
+                    .AddJobHandler<StepValue, StepValue>("restart-step-1", 1, (ctx, input, _) =>
+                    {
+                        Interlocked.Increment(ref step1Runs);
+                        int next = input.Value + 5;
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = next }, WireOptions)),
+                            NextNode = "step-2",
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            NextDispatch = MakeDispatch("restart-step-2", new StepValue(next), "op-rs2"),
+                        });
+                        return ValueTask.FromResult(new StepValue(next));
+                    })
+                    .AddJobHandler<StepValue, StepValue>("restart-step-2", 1, async (ctx, input, ct) =>
+                    {
+                        int memo = await ctx.RunAsync(
+                            "step2-memo",
+                            _ =>
+                            {
+                                Interlocked.Increment(ref step2MemoRuns);
+                                return ValueTask.FromResult(input.Value * 3);
+                            },
+                            schemaId: "recovery.memo",
+                            cancellationToken: ct);
+                        await harness.ReachAsync(ServerLeaseCheckpoint.AfterMemoWrite, CaptureCredentials(ctx), cancellationToken: ct);
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = memo }, WireOptions)),
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        });
+                        return new StepValue(memo);
+                    });
+            });
+
+        var barrier = harness.StopAt(ServerLeaseCheckpoint.AfterMemoWrite, attempt: 1);
+        var serverOne = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverOne.BaseUri;
+        var runtimeOne = serverOne.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtimeOne.RegisterWorkflowRoute("dep-restart-rec", new string('7', 64), "restart-rec-flow", 1);
+
+        await runtimeOne.StartWorkflowAsync(
+            "tenant-restart",
+            new ServerWorkflowStartRequest
+            {
+                WorkflowName = "restart-rec-flow",
+                WorkflowVersion = 1,
+                Scope = "orphan-run-1",
+                DeploymentId = "dep-restart-rec",
+                InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 20 }, WireOptions)),
+            });
+
+        await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(step2MemoRuns).IsEqualTo(1);
+
+        await using (var forceExpireConn = new NpgsqlConnection(db.ConnectionString))
+        {
+            await forceExpireConn.OpenAsync();
+            await using var expireCmd = new NpgsqlCommand(
+                "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = 'tenant-restart' AND outcome_kind IS NULL",
+                forceExpireConn);
+            await expireCmd.ExecuteNonQueryAsync();
+        }
+
+        await using var serverTwo = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverTwo.BaseUri;
+        var runtimeTwo = serverTwo.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtimeTwo.RegisterWorkflowRoute("dep-restart-rec", new string('7', 64), "restart-rec-flow", 1);
+
+        var recovered = await runtimeTwo.AttachWorkflowAsync("tenant-restart", "restart-rec-flow", 1, "orphan-run-1")
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(recovered).IsNotNull();
+        await Assert.That(recovered!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(recovered.Revision).IsEqualTo(3);
+        await Assert.That(ToJsonElement(recovered.State.Payload).GetProperty("value").GetInt32()).IsEqualTo((20 + 5) * 3);
+        await Assert.That(step1Runs).IsEqualTo(1);
+        await Assert.That(step2MemoRuns).IsEqualTo(1);
+
+        barrier.Interrupt();
+        await serverOne.DisposeAsync();
+    }
+
+    private static TimeSpan ResolveSoakDuration()
+    {
+        string? raw = Environment.GetEnvironmentVariable("BIFROST_SOAK_DURATION");
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return TimeSpan.FromSeconds(9);
+        }
+
+        string trimmed = raw.Trim();
+        if (trimmed.EndsWith("ms", StringComparison.OrdinalIgnoreCase) &&
+            double.TryParse(trimmed[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out double ms))
+        {
+            return TimeSpan.FromMilliseconds(Math.Max(1000.0, ms));
+        }
+
+        if (trimmed.EndsWith('s') &&
+            double.TryParse(trimmed[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out double secs))
+        {
+            return TimeSpan.FromSeconds(Math.Max(1.0, secs));
+        }
+
+        if (trimmed.EndsWith('m') &&
+            double.TryParse(trimmed[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out double mins))
+        {
+            return TimeSpan.FromMinutes(Math.Max(0.1, mins));
+        }
+
+        if (trimmed.EndsWith('h') &&
+            double.TryParse(trimmed[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out double hours))
+        {
+            return TimeSpan.FromHours(Math.Max(0.05, hours));
+        }
+
+        if (TimeSpan.TryParse(trimmed, CultureInfo.InvariantCulture, out var parsed) && parsed > TimeSpan.Zero)
+        {
+            return parsed;
+        }
+
+        throw new InvalidOperationException($"Unsupported BIFROST_SOAK_DURATION value '{raw}'.");
+    }
+
+    private static async Task VerifyNoForkedOrIncompleteRunsAsync(
+        string connectionString,
+        string tenant,
+        long expectedCumulativeRuns,
+        int windowIndex)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync();
+        await using var checkCmd = new NpgsqlCommand(
+            """
+            SELECT
+                count(*) FILTER (WHERE status <> 'Succeeded' OR revision <> 4 OR visited_nodes <> '["step-1", "step-2", "step-3"]'::jsonb),
+                count(*)
+            FROM bifrost_server.workflow_run
+            WHERE tenant = $1
+            """,
+            conn);
+        checkCmd.Parameters.AddWithValue(tenant);
+        await using var reader = await checkCmd.ExecuteReaderAsync();
+        await Assert.That(await reader.ReadAsync()).IsTrue();
+        long anomalous = reader.GetInt64(0);
+        long presentInWindow = reader.GetInt64(1);
+        await Assert.That(anomalous).IsEqualTo(0L);
+        await Assert.That(presentInWindow).IsGreaterThan(0L);
+        _ = expectedCumulativeRuns;
+        _ = windowIndex;
+    }
+
+    private static async Task<(long HeapPages, long BTreePages)> PrunePriorWindowAndMeasurePagesAsync(
+        string connectionString,
+        string tenant)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync();
+
+        for (int spin = 0; spin < 100; spin++)
+        {
+            await using var openCmd = new NpgsqlCommand(
+                "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND outcome_kind IS NULL",
+                conn);
+            openCmd.Parameters.AddWithValue(tenant);
+            long openCount = (long)(await openCmd.ExecuteScalarAsync())!;
+            if (openCount == 0L)
+            {
+                break;
+            }
+
+            await Task.Delay(10);
+        }
+
+        string[] pruneStatements =
+        [
+            "DELETE FROM bifrost_server.workflow_checkpoint WHERE tenant = $1",
+            "DELETE FROM bifrost_server.workflow_run WHERE tenant = $1 AND status = 'Succeeded'",
+            "DELETE FROM bifrost_allocation.outcome WHERE tenant = $1",
+            "DELETE FROM bifrost_allocation.open_work WHERE tenant = $1",
+            "DELETE FROM bifrost_allocation.intent WHERE tenant = $1 AND outcome_kind IS NOT NULL",
+            "DELETE FROM bifrost_allocation.generation AS g WHERE g.tenant = $1 AND g.scope LIKE 'soak-%' AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i WHERE i.tenant = g.tenant AND i.scope = g.scope)",
+        ];
+        foreach (string sql in pruneStatements)
+        {
+            await using var pruneCmd = new NpgsqlCommand(sql, conn);
+            pruneCmd.Parameters.AddWithValue(tenant);
+            await pruneCmd.ExecuteNonQueryAsync();
+        }
+
+        string[] tables =
+        [
+            "bifrost_server.workflow_run",
+            "bifrost_server.workflow_checkpoint",
+            "bifrost_allocation.intent",
+            "bifrost_allocation.outcome",
+            "bifrost_allocation.open_work",
+            "bifrost_allocation.workflow_pending",
+            "bifrost_allocation.generation",
+        ];
+        foreach (string table in tables)
+        {
+            await using var vac = new NpgsqlCommand($"VACUUM (ANALYZE) {table}", conn);
+            await vac.ExecuteNonQueryAsync();
+        }
+
+        await using var pagesCmd = new NpgsqlCommand(
+            """
+            SELECT
+                COALESCE(SUM(c.relpages) FILTER (WHERE c.relkind = 'r'), 0)::bigint,
+                COALESCE(SUM(c.relpages) FILTER (WHERE c.relkind = 'i'), 0)::bigint
+            FROM pg_class AS c
+            JOIN pg_namespace AS n ON n.oid = c.relnamespace
+            WHERE n.nspname IN ('bifrost_server', 'bifrost_allocation')
+              AND c.relkind IN ('r', 'i')
+            """,
+            conn);
+        await using var reader = await pagesCmd.ExecuteReaderAsync();
+        await Assert.That(await reader.ReadAsync()).IsTrue();
+        return (reader.GetInt64(0), reader.GetInt64(1));
+    }
+
+    private static async Task<string[]> ReadVisitedNodesAsync(
+        string connectionString,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT visited_nodes::text
+            FROM bifrost_server.workflow_run
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(workflowName);
+        cmd.Parameters.AddWithValue(workflowVersion);
+        cmd.Parameters.AddWithValue(scope);
+        string raw = (string)(await cmd.ExecuteScalarAsync())!;
+        using var doc = JsonDocument.Parse(raw);
+        return doc.RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray();
+    }
+
+    private static CapturedLeaseCredentials CaptureCredentials(HandlerAttemptContext ctx) =>
+        new(
+            ctx.Tenant,
+            ctx.ContinuationContext?.Scope ?? "job-scope",
+            ctx.InvocationId,
+            ctx.WorkId,
+            ctx.EffectScope,
+            ctx.LeaseToken,
+            ctx.Generation,
+            ctx.Attempt);
+
+    private static StagedDispatchIntentV1 MakeDispatch(string jobName, StepValue payload, string opPrefix) =>
+        new()
+        {
+            JobName = jobName,
+            JobVersion = 1,
+            Request = payload,
+            RequestSchemaId = "recovery.step",
+            OperationKey = opPrefix,
+            DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
+        };
+
+    private static StateEnvelopeV1 MakeStateEnvelope(JsonElement payload) =>
+        new()
+        {
+            SchemaId = "recovery.state",
+            SchemaVersion = 1,
+            Digest = ServerStepStore.ComputePrefixedSha256(payload),
+            Encoding = "inline",
+            MaxInlineBytes = 262_144,
+            Payload = payload,
+        };
+
+    private static StateEnvelopeV1 MakeSoakEnvelope(int count)
+    {
+        JsonElement payload = JsonSerializer.SerializeToElement(new { count }, WireOptions);
+        return new StateEnvelopeV1
+        {
+            SchemaId = "soak.state",
+            SchemaVersion = 1,
+            Digest = ServerStepStore.ComputePrefixedSha256(payload),
+            Encoding = "inline",
+            MaxInlineBytes = 262_144,
+            Payload = payload,
+        };
+    }
+
+    private static JsonElement ToJsonElement(object? raw) =>
+        raw is JsonElement el ? el : JsonSerializer.SerializeToElement(raw, WireOptions);
+
+    private static string? GetBaseConnectionString() =>
+        Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is { Length: > 0 } conn ? conn : null;
+
+    private static ByteArrayContent JsonContent<T>(T value)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value, WireOptions);
+        var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        return content;
+    }
+
+    private static HttpClient CreateHttp2Client(Uri baseUri, string tenant)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            EnableMultipleHttp2Connections = true,
+        };
+        var client = new HttpClient(handler, disposeHandler: true)
+        {
+            BaseAddress = baseUri,
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+        client.DefaultRequestHeaders.Add("X-Bifrost-Tenant", tenant);
+        return client;
+    }
+
+    private static async Task<RunningApp> StartSdkWorkerAsync(
+        Action<BifrostHandlerSdkOptions> configureOptions,
+        Action<IServiceCollection>? configureServices,
+        Action<BifrostHandlerRegistry, Func<IServiceProvider>> configureHandlers)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+        });
+
+        WebApplication app = null!;
+        configureServices?.Invoke(builder.Services);
+        builder.Services.AddBifrostHandlerSdk(
+            configureOptions,
+            registry => configureHandlers(registry, () => app.Services));
+
+        app = builder.Build();
+        app.MapBifrostHandlerSdk();
+        await app.StartAsync();
+        return new RunningApp(app, new Uri(app.Urls.First()));
+    }
+
+    private static async Task<RunningApp> StartServerHostAsync(string connectionString, Uri workerBaseUri)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+        });
+
+        builder.Services.AddBifrostServer(connectionString, opts =>
+        {
+            opts.DefaultHandlerBaseUri = workerBaseUri;
+            opts.DefaultPoolCapacity = 32;
+            opts.StepLeaseDuration = TimeSpan.FromMilliseconds(350);
+            opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
+        });
+
+        var app = builder.Build();
+        app.MapBifrostServer();
+        await app.StartAsync();
+        return new RunningApp(app, new Uri(app.Urls.First()));
+    }
+
+    private sealed record StepValue(int Value);
+
+    private sealed record RunningApp(WebApplication App, Uri BaseUri) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await this.App.StopAsync();
+            await this.App.DisposeAsync();
+        }
+    }
+
+    private sealed class PrivateDatabase : IAsyncDisposable
+    {
+        private readonly string adminConnectionString;
+        private readonly string dbName;
+
+        private PrivateDatabase(string adminConnectionString, string dbName, string connectionString)
+        {
+            this.adminConnectionString = adminConnectionString;
+            this.dbName = dbName;
+            this.ConnectionString = connectionString;
+        }
+
+        public string ConnectionString { get; }
+
+        public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
+        {
+            string dbName = $"bifrost_rec_{Guid.NewGuid():N}";
+            await using (var conn = new NpgsqlConnection(baseConnectionString))
+            {
+                await conn.OpenAsync();
+                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            var builder = new NpgsqlConnectionStringBuilder(baseConnectionString)
+            {
+                Database = dbName,
+            };
+            return new PrivateDatabase(baseConnectionString, dbName, builder.ConnectionString);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            NpgsqlConnection.ClearAllPools();
+            await using var conn = new NpgsqlConnection(this.adminConnectionString);
+            await conn.OpenAsync();
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+}
