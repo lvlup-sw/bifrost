@@ -1,0 +1,388 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+using Bifrost.Contracts;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Durable.Workflow.Supervisor.Runner;
+
+namespace Bifrost.WorkerRunner.Docker;
+
+/// <summary>Runs each isolated worker launch as one local Docker container named by its launch ID.</summary>
+/// <remarks>
+/// <para>The container name is the idempotency key: the Engine refuses a second container with the same name. The worker
+/// reads and writes the files of <see cref="WorkerIsolationProtocol"/>. Exit code 0
+/// with a result file is a success, and any other exit is a failure. The container has no network by default, no added
+/// capabilities, <c>no-new-privileges</c> and a read-only root file system.</para>
+/// <para>A stop writes a stop marker before it kills the container and a tombstone after. Both are flushed files in
+/// <see cref="DockerWorkerIsolationOptions.StateDirectory"/>, so a start after a stop runs nothing, also after a restart.
+/// The backend does not verify a recovery epoch, so it is for local and unprotected installations only.</para>
+/// </remarks>
+public sealed class DockerWorkerIsolationBackend : IWorkerIsolationBackend, IDisposable
+{
+    /// <summary>The container label that carries the launch ID.</summary>
+    public const string LaunchLabel = "dev.bifrost.launch-id";
+
+    private const string ActivationLabel = "dev.bifrost.activation-id";
+    private const string DigestLabel = "dev.bifrost.executable-digest";
+    private const string DeadlineLabel = "dev.bifrost.execution-deadline";
+
+    private readonly DockerWorkerIsolationOptions options;
+    private readonly DockerEngineClient engine;
+    private readonly LaunchStateStore state;
+    private readonly FileWorkerArtifactStore artifacts;
+    private readonly TimeProvider time;
+    private const int GateCount = 64;
+
+    private readonly SemaphoreSlim[] gates = CreateGates();
+
+    /// <summary>Creates a backend over the configured Engine and state directory.</summary>
+    /// <param name="options">The backend configuration.</param>
+    /// <param name="timeProvider">The clock for deadlines, or null for the system clock.</param>
+    public DockerWorkerIsolationBackend(DockerWorkerIsolationOptions options, TimeProvider? timeProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        this.options = options;
+        this.time = timeProvider ?? TimeProvider.System;
+        this.engine = new DockerEngineClient(options.Endpoint);
+        this.state = new LaunchStateStore(options.StateDirectory);
+        this.artifacts = new FileWorkerArtifactStore(options.ArtifactDirectory);
+    }
+
+    /// <inheritdoc/>
+    public bool EnforcesRecoveryEpoch => false;
+
+    /// <summary>Returns the container name for a launch.</summary>
+    /// <param name="launchId">The launch ID.</param>
+    /// <returns>The deterministic container name.</returns>
+    public string ContainerName(Guid launchId) => this.options.ContainerPrefix + launchId.ToString("N");
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        this.engine.Dispose();
+        foreach (var gate in this.gates)
+        {
+            gate.Dispose();
+        }
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
+        return await this.LockedAsync(launchId, ct => this.ObserveAsync(launchId, ct), cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<IsolatedWorkerObservation> StartAsync(WorkerIsolationLaunch launch,
+        Func<CancellationToken, ValueTask<bool>> authorizeAcceptance, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        ArgumentNullException.ThrowIfNull(authorizeAcceptance);
+        var request = launch.Request;
+        ArgumentOutOfRangeException.ThrowIfEqual(request.LaunchId, Guid.Empty);
+        return await this.LockedAsync(request.LaunchId, async ct =>
+        {
+            var prior = await this.ObserveAsync(request.LaunchId, ct);
+            if (prior.State != IsolatedWorkerState.Missing)
+            {
+                return prior;
+            }
+
+            if (this.time.GetUtcNow() >= request.ExecutionDeadline)
+            {
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Missing);
+            }
+
+            string name = this.ContainerName(request.LaunchId);
+            try
+            {
+                var existing = await this.engine.InspectContainerAsync(name, ct);
+                if (existing is null)
+                {
+                    string? image = await this.ResolveImageAsync(launch.Deployment.Image, ct);
+                    if (image is null)
+                    {
+                        return IsolatedWorkerObservation.Deferred(this.time.GetUtcNow() + this.options.ImageRetryDelay,
+                            "The Docker Engine cannot get the worker image.");
+                    }
+
+                    if (!await this.engine.CreateContainerAsync(name, this.Specification(launch, image), ct))
+                    {
+                        existing = await this.engine.InspectContainerAsync(name, ct);
+                    }
+                }
+
+                if (existing is not null && existing.Status != "created")
+                {
+                    return await this.ObserveAsync(request.LaunchId, ct);
+                }
+
+                await this.engine.PutFilesAsync(name, WorkerIsolationProtocol.WorkDirectory,
+                    new Dictionary<string, byte[]>
+                    {
+                        ["request.json"] = JsonSerializer.SerializeToUtf8Bytes(request, WorkerIsolationProtocol.Request),
+                    },
+                    ["out"], ct);
+
+                if (!await authorizeAcceptance(ct) || this.state.IsStopping(request.LaunchId))
+                {
+                    await this.engine.RemoveContainerAsync(name, CancellationToken.None);
+                    return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+                }
+
+                await this.engine.StartContainerAsync(name, ct);
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Running) { ExternalReference = name };
+            }
+            catch (DockerEngineException)
+            {
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+            }
+        }, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<IsolatedWorkerObservation> StopAsync(Guid launchId, RecoveryEpoch? epoch,
+        Func<CancellationToken, ValueTask<bool>> authorizeAcceptance, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
+        ArgumentNullException.ThrowIfNull(authorizeAcceptance);
+        return await this.LockedAsync(launchId, async ct =>
+        {
+            if (epoch is not null)
+            {
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+            }
+
+            if (await this.state.ReadTombstoneAsync(launchId, ct) is { } prior)
+            {
+                return prior;
+            }
+
+            if (!await authorizeAcceptance(ct))
+            {
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+            }
+
+            this.state.MarkStopping(launchId);
+            try
+            {
+                await this.engine.RemoveContainerAsync(this.ContainerName(launchId), ct);
+                if (await this.engine.InspectContainerAsync(this.ContainerName(launchId), ct) is not null)
+                {
+                    return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+                }
+            }
+            catch (DockerEngineException)
+            {
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+            }
+
+            var tombstone = new IsolatedWorkerObservation(IsolatedWorkerState.Stopped, ActualSpend: 0);
+            this.state.WriteTombstone(launchId, tombstone);
+            return tombstone;
+        }, cancellationToken);
+    }
+
+    private async Task<IsolatedWorkerObservation> ObserveAsync(Guid launchId, CancellationToken cancellationToken)
+    {
+        if (await this.state.ReadTombstoneAsync(launchId, cancellationToken) is { } tombstone)
+        {
+            return tombstone;
+        }
+
+        if (this.state.IsStopping(launchId))
+        {
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+        }
+
+        string name = this.ContainerName(launchId);
+        try
+        {
+            var container = await this.engine.InspectContainerAsync(name, cancellationToken);
+            if (container is null || container.Status == "created")
+            {
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Missing);
+            }
+
+            if (container.Status is "running" or "restarting" or "paused")
+            {
+                if (container.Labels.TryGetValue(DeadlineLabel, out string? deadlineText) &&
+                    DateTimeOffset.TryParse(deadlineText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var deadline) &&
+                    this.time.GetUtcNow() >= deadline)
+                {
+                    await this.engine.KillContainerAsync(name, cancellationToken);
+                    return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = name };
+                }
+
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Running) { ExternalReference = name };
+            }
+
+            if (container.Status is not ("exited" or "dead"))
+            {
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+            }
+
+            if (container.ExitCode != 0)
+            {
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = name };
+            }
+
+            byte[]? bytes = await this.engine.GetFileAsync(name, WorkerIsolationProtocol.ResultPath, this.options.MaxResultBytes, cancellationToken);
+            JsonElement result;
+            try
+            {
+                result = bytes is null ? default : JsonSerializer.Deserialize<JsonElement>(bytes);
+            }
+            catch (JsonException)
+            {
+                bytes = null;
+                result = default;
+            }
+
+            if (bytes is null)
+            {
+                return new IsolatedWorkerObservation(IsolatedWorkerState.Failed, ActualSpend: 0) { ExternalReference = name };
+            }
+
+            var artifact = await this.artifacts.WriteAsync(bytes, cancellationToken);
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Succeeded, 0, artifact, result,
+                container.Labels.GetValueOrDefault(ActivationLabel), container.Labels.GetValueOrDefault(DigestLabel))
+            {
+                ExternalReference = name,
+            };
+        }
+        catch (DockerEngineException)
+        {
+            return new IsolatedWorkerObservation(IsolatedWorkerState.Unknown);
+        }
+    }
+
+    private async Task<string?> ResolveImageAsync(string reference, CancellationToken cancellationToken)
+    {
+        if (await this.engine.InspectImageAsync(reference, cancellationToken) is { } byReference)
+        {
+            return byReference;
+        }
+
+        int separator = reference.IndexOf("@sha256:", StringComparison.Ordinal);
+        if (separator > 0 && await this.engine.InspectImageAsync(reference[(separator + 1)..], cancellationToken) is { } byId)
+        {
+            return byId;
+        }
+
+        if (!this.options.PullMissingImages || !await this.engine.PullImageAsync(reference, cancellationToken))
+        {
+            return null;
+        }
+
+        return await this.engine.InspectImageAsync(reference, cancellationToken);
+    }
+
+    private JsonObject Specification(WorkerIsolationLaunch launch, string image)
+    {
+        var request = launch.Request;
+        var host = new JsonObject
+        {
+            ["NetworkMode"] = this.options.NetworkMode,
+            ["ReadonlyRootfs"] = true,
+            ["CapDrop"] = new JsonArray("ALL"),
+            ["SecurityOpt"] = new JsonArray("no-new-privileges"),
+            ["Tmpfs"] = new JsonObject { ["/tmp"] = "rw,noexec,nosuid,size=64m" },
+        };
+        if (this.options.MemoryBytes > 0)
+        {
+            host["Memory"] = this.options.MemoryBytes;
+        }
+
+        if (this.options.NanoCpus > 0)
+        {
+            host["NanoCpus"] = this.options.NanoCpus;
+        }
+
+        var specification = new JsonObject
+        {
+            ["Image"] = image,
+            ["Labels"] = new JsonObject
+            {
+                [LaunchLabel] = request.LaunchId.ToString("D"),
+                [ActivationLabel] = request.ActivationId,
+                [DigestLabel] = request.Executable.ArtifactDigest,
+                [DeadlineLabel] = request.ExecutionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                ["dev.bifrost.worker-identity"] = launch.Deployment.WorkerIdentity,
+            },
+            ["Env"] = new JsonArray($"{WorkerIsolationProtocol.RequestVariable}={WorkerIsolationProtocol.RequestPath}",
+                $"{WorkerIsolationProtocol.ResultVariable}={WorkerIsolationProtocol.ResultPath}"),
+            ["Volumes"] = new JsonObject { [WorkerIsolationProtocol.WorkDirectory] = new JsonObject() },
+            ["NetworkDisabled"] = this.options.NetworkMode == "none",
+            ["HostConfig"] = host,
+        };
+        if (IsNumericUser(launch.Deployment.WorkerIdentity))
+        {
+            specification["User"] = launch.Deployment.WorkerIdentity;
+        }
+
+        return specification;
+    }
+
+    private static bool IsNumericUser(string identity)
+    {
+        string[] parts = identity.Split(':');
+        return parts.Length is 1 or 2 && parts.All(part => part.Length is > 0 and <= 10 && part.All(char.IsAsciiDigit));
+    }
+
+    private async Task<T> LockedAsync<T>(Guid launchId, Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken)
+    {
+        var gate = this.gates[(launchId.GetHashCode() & int.MaxValue) % GateCount];
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            return await action(cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static SemaphoreSlim[] CreateGates()
+    {
+        var gates = new SemaphoreSlim[GateCount];
+        for (int i = 0; i < gates.Length; i++)
+        {
+            gates[i] = new SemaphoreSlim(1, 1);
+        }
+
+        return gates;
+    }
+}
+
+/// <summary>Writes result artifacts by SHA-256 to a directory.</summary>
+internal sealed class FileWorkerArtifactStore(string directory)
+{
+    internal const string MediaType = "application/json";
+
+    internal string Directory { get; } = System.IO.Directory.CreateDirectory(Path.GetFullPath(directory)).FullName;
+
+    internal static string Location(string sha256) => "bifrost-artifact:sha256:" + sha256;
+
+    internal string PathFor(string sha256) => Path.Combine(this.Directory, sha256 + ".json");
+
+    internal async Task<WorkerResultArtifact> WriteAsync(byte[] bytes, CancellationToken cancellationToken)
+    {
+        string sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        string path = this.PathFor(sha256);
+        if (!File.Exists(path))
+        {
+            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            await File.WriteAllBytesAsync(temporary, bytes, cancellationToken);
+            File.Move(temporary, path, overwrite: true);
+        }
+
+        return new WorkerResultArtifact(new ArtifactRefV1(1, Location(sha256), sha256, MediaType, bytes.Length), sha256);
+    }
+}

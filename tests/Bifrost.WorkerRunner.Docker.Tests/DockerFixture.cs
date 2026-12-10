@@ -1,0 +1,103 @@
+using System.Diagnostics;
+using System.Net.Sockets;
+
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Durable.Workflow.Supervisor.Runner;
+using Bifrost.WorkerRunner.Testing;
+
+using TUnit.Core;
+
+namespace Bifrost.WorkerRunner.Docker.Tests;
+
+/// <summary>Skips a test when no local Docker Engine answers, unless <c>BIFROST_DOCKER_TESTS=required</c>.</summary>
+internal sealed class SkipIfNoDockerAttribute() : SkipAttribute("Requires a local Docker Engine.")
+{
+    public override Task<bool> ShouldSkip(TestRegisteredContext context) =>
+        Task.FromResult(!DockerFixture.EngineAvailable && Environment.GetEnvironmentVariable("BIFROST_DOCKER_TESTS") != "required");
+}
+
+/// <summary>Builds the conformance worker image once and creates backends over one state directory.</summary>
+internal static class DockerFixture
+{
+    private static readonly Lazy<string> ImageId = new(BuildImage);
+
+    internal static bool EngineAvailable
+    {
+        get
+        {
+            if (!File.Exists("/var/run/docker.sock"))
+            {
+                return false;
+            }
+
+            try
+            {
+                using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                socket.Connect(new UnixDomainSocketEndPoint("/var/run/docker.sock"));
+                return true;
+            }
+            catch (SocketException)
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>The pinned reference of the conformance worker image, by its local image ID.</summary>
+    internal static string Image => "bifrost-conformance-worker@" + ImageId.Value;
+
+    internal static string NewDirectory()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "bifrost-docker-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    internal static DockerWorkerIsolationOptions Options(string root) => new()
+    {
+        StateDirectory = Path.Combine(root, "state"),
+        ArtifactDirectory = Path.Combine(root, "artifacts"),
+        PullMissingImages = false,
+        MemoryBytes = 64 * 1024 * 1024,
+    };
+
+    internal static string Docker(params string[] arguments)
+    {
+        var start = new ProcessStartInfo("docker") { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (string argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using var process = Process.Start(start)!;
+        string output = process.StandardOutput.ReadToEnd();
+        string error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"docker {string.Join(' ', arguments)} failed: {error}");
+        }
+
+        return output.Trim();
+    }
+
+    private static string BuildImage()
+    {
+        string context = Path.Combine(AppContext.BaseDirectory, "ConformanceWorker");
+        Docker("build", "--quiet", "--tag", "bifrost-conformance-worker:test", context);
+        return Docker("image", "inspect", "--format", "{{.Id}}", "bifrost-conformance-worker:test");
+    }
+}
+
+/// <summary>The Docker backend as a conformance target.</summary>
+internal sealed class DockerConformanceTarget : WorkerIsolationConformanceTarget
+{
+    private readonly string root = DockerFixture.NewDirectory();
+
+    public override TimeSpan Timeout => TimeSpan.FromSeconds(30);
+
+    public override IWorkerIsolationBackend CreateBackend() => new DockerWorkerIsolationBackend(DockerFixture.Options(this.root));
+
+    public override WorkerIsolationDeployment Deployment(WorkerConformanceBehavior behavior, IsolatedWorkerRequest request) =>
+        new(request.Executable.ArtifactDigest, DockerFixture.Image, "65534:65534");
+}
