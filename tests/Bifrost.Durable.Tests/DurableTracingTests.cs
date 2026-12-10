@@ -53,9 +53,9 @@ public sealed class DurableTracingTests
 
         var spans = capture.All(DurableTracing.Claim);
         await Assert.That(spans.Count).IsEqualTo(2);
-        await Assert.That(spans[0].GetTagItem(DurableTracing.ClaimedTag)).IsEqualTo(true);
+        await Assert.That(spans[0].GetTagItem(DurableTracing.ClaimedTag) is true).IsTrue();
         await Assert.That(spans[0].GetTagItem(DurableTracing.LeaseIdTag)).IsEqualTo(lease.ToString("D"));
-        await Assert.That(spans[1].GetTagItem(DurableTracing.ClaimedTag)).IsEqualTo(false);
+        await Assert.That(spans[1].GetTagItem(DurableTracing.ClaimedTag) is false).IsTrue();
         await Assert.That(spans[1].GetTagItem(DurableTracing.LeaseIdTag)).IsNull();
     }
 

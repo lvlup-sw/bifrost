@@ -1,6 +1,6 @@
 # BifrostStarter (.NET Aspire + Bifrost Inspector)
 
-Starter solution demonstrating Bifrost's compiled `[Service]` declarations, `KeyedRelaxed` tenant/key fairness dispatch, approval gates, and the Fluent v5 **Bifrost Inspector** inside `.NET Aspire` 13.6.5.
+Starter solution demonstrating Bifrost's compiled `[Service]` declarations, `KeyedRelaxed` tenant/key fairness dispatch, approval gates, and the Fluent v5 **Bifrost Inspector** inside `.NET Aspire` 17.0.1.
 
 ## Projects
 

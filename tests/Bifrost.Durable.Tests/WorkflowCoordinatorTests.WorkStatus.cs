@@ -66,7 +66,7 @@ public sealed partial class WorkflowCoordinatorTests
             using var response = await http.GetAsync($"bifrost/v1/jobs/by-work/{job.Service}/{job.Job}/{job.Version}/{work:N}/status", ct);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
             await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
         }
     }
 }

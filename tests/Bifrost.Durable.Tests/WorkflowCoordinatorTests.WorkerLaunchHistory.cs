@@ -102,7 +102,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         using var malformed = await http.GetAsync($"bifrost/v1/jobs/by-work/{job.Service}/{job.Job}/{job.Version}/{workId:N}/launches?after=1&after=2", ct);
         await Assert.That(malformed.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-        await Assert.That(malformed.Headers.CacheControl?.NoStore).IsEqualTo(true);
+        await Assert.That(malformed.Headers.CacheControl?.NoStore).IsTrue();
         await Assert.That(await fixture.PruneReceiptAsync(claim.Address.Tenant, workId)).IsTrue();
         await Assert.That(await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, cancellationToken: ct)).IsNull();
 

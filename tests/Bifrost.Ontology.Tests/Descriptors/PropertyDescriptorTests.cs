@@ -24,7 +24,7 @@ public class PropertyDescriptorTests
     {
         var descriptor = new PropertyDescriptor("Symbol", typeof(string));
 
-        await Assert.That(descriptor.IsRequired).IsEqualTo(false);
+        await Assert.That(descriptor.IsRequired).IsFalse();
     }
 
     // Arrange & Act
@@ -35,7 +35,7 @@ public class PropertyDescriptorTests
     {
         var descriptor = new PropertyDescriptor("Symbol", typeof(string));
 
-        await Assert.That(descriptor.IsComputed).IsEqualTo(false);
+        await Assert.That(descriptor.IsComputed).IsFalse();
     }
 
     // Arrange & Act

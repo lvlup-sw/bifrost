@@ -127,7 +127,7 @@ public sealed partial class WorkflowCoordinatorTests
             using var response = await http.GetAsync(PathFor(id, v2), ct);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
             await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
         }
     }
 }

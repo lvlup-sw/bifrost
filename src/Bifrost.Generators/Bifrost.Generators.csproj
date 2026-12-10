@@ -85,7 +85,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="System.Text.Json" PrivateAssets="all" />
+    <!-- The generator runs inside the consumer's compiler, which supplies its own System.Text.Json.
+         A .NET 10 SDK compiler cannot load an 11.x System.Text.Json, so the generator stays on 10.x. -->
+    <PackageReference Include="System.Text.Json" VersionOverride="10.0.16" PrivateAssets="all" />
     <PackageReference Include="Cronos" PrivateAssets="all" />
     <Compile Include="../Bifrost/Definitions/WorkflowActionReference.cs" Link="ServiceModel/WorkflowActionReference.cs" />
     <Compile Include="../Bifrost/Models/ApprovalDecision.cs" Link="ServiceModel/ApprovalDecision.cs" />
@@ -112,11 +114,19 @@
                     Or '%(RuntimeCopyLocalItems.NuGetPackageId)' == 'System.Text.Json'
                     Or '%(RuntimeCopyLocalItems.NuGetPackageId)' == 'System.Threading.Tasks.Extensions'"
             Link="%(Filename)%(Extension)"
-            CopyToOutputDirectory="PreserveNewest"
             Pack="true"
             PackagePath="analyzers/dotnet/cs"
-            Visible="false" />
+            Visible="false"
+            BifrostAnalyzerDependency="true" />
     </ItemGroup>
+  </Target>
+  <!-- Copy the dependencies beside the generator with a target, not CopyToOutputDirectory, so they
+       do not flow into the output of a project that references the generator and overwrite its own copies. -->
+  <Target Name="CopyServiceCompilerAnalyzerDependencies" AfterTargets="CopyFilesToOutputDirectory">
+    <ItemGroup>
+      <_BifrostAnalyzerDependency Include="@(None->WithMetadataValue('BifrostAnalyzerDependency', 'true'))" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_BifrostAnalyzerDependency)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
   <PropertyGroup>
     <_BifrostAnalyzerDependsOn Condition="'$(NoBuild)' != 'true'">Build</_BifrostAnalyzerDependsOn>

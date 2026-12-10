@@ -3,38 +3,39 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
-    <PackageVersion Include="Aspire.Hosting" Version="13.6.5" />
-    <PackageVersion Include="Aspire.Hosting.AppHost" Version="13.6.5" />
+    <PackageVersion Include="Aspire.Hosting" Version="17.0.1" />
+    <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.1" />
+    <PackageVersion Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
     <!-- Build tooling -->
     <PackageVersion Include="Lvlup.Build" Version="2.0.1" />
-    <PackageVersion Include="System.IO.Hashing" Version="10.0.13" />
-    <PackageVersion Include="System.Numerics.Tensors" Version="10.0.13" />
-    <PackageVersion Include="System.Text.Json" Version="10.0.8" />
+    <PackageVersion Include="System.IO.Hashing" Version="11.0.1" />
+    <PackageVersion Include="System.Numerics.Tensors" Version="11.0.1" />
+    <PackageVersion Include="System.Text.Json" Version="11.0.1" />
     <PackageVersion Include="Cronos" Version="0.13.0" />
-    <PackageVersion Include="Quartz" Version="4.8.1" />
+    <PackageVersion Include="Quartz" Version="4.9.2" />
 
-    <PackageVersion Include="Microsoft.Extensions.Caching.Hybrid" Version="10.11.0" />
-    <PackageVersion Include="Microsoft.Extensions.Caching.Memory" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="10.0.15" />
-    <PackageVersion Include="StackExchange.Redis" Version="3.4.31" />
-    <PackageVersion Include="ZiggyCreatures.FusionCache" Version="2.9.0" />
-    <PackageVersion Include="ZiggyCreatures.FusionCache.Backplane.StackExchangeRedis" Version="2.9.0" />
-    <PackageVersion Include="ZiggyCreatures.FusionCache.Locking.Distributed.Redis" Version="2.9.0" />
-    <PackageVersion Include="ZiggyCreatures.FusionCache.Serialization.SystemTextJson" Version="2.9.0" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="10.0.8" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.8" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.8" />
-    <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.8" />
-    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="10.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.1.0" />
-    <PackageVersion Include="Microsoft.Extensions.AI" Version="10.5.2" />
-    <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="10.5.2" />
-    <PackageVersion Include="Microsoft.Agents.AI" Version="1.28.0" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.Hybrid" Version="11.1.0" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.Memory" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="11.0.1" />
+    <PackageVersion Include="StackExchange.Redis" Version="3.5.0" />
+    <PackageVersion Include="ZiggyCreatures.FusionCache" Version="2.10.0" />
+    <PackageVersion Include="ZiggyCreatures.FusionCache.Backplane.StackExchangeRedis" Version="2.10.0" />
+    <PackageVersion Include="ZiggyCreatures.FusionCache.Locking.Distributed.Redis" Version="2.10.0" />
+    <PackageVersion Include="ZiggyCreatures.FusionCache.Serialization.SystemTextJson" Version="2.10.0" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="11.1.0" />
+    <PackageVersion Include="Microsoft.Extensions.Logging" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Options" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
+    <PackageVersion Include="Microsoft.Extensions.AI" Version="11.1.0" />
+    <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="11.1.0" />
+    <PackageVersion Include="Microsoft.Agents.AI" Version="1.29.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="4.14.0" />
     <!-- #51 builder API-stability gate. NOTE: the canonical package id is
@@ -42,14 +43,14 @@
          "Microsoft.DotNet.PublicApiAnalyzers" id does not exist on NuGet).
          Tracks the 7 Bifrost.Builders interfaces via scoped <AdditionalFiles>. -->
     <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="3.3.4" />
-    <PackageVersion Include="MinVer" Version="6.0.0" />
-    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.401" />
+    <PackageVersion Include="MinVer" Version="8.0.0" />
+    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.101" />
     <!-- Analyzers provided by Lvlup.Build -->
-    <PackageVersion Include="TUnit" Version="1.2.11" />
+    <PackageVersion Include="TUnit" Version="1.90.6" />
     <!-- Contracts C# emitter: NJsonSchema parses emitted JSON Schema; records are
          emitted from a template tuned to INV-6/INV-7 (sealed record + init + IReadOnlyList). -->
-    <PackageVersion Include="NJsonSchema" Version="11.6.1" />
-    <PackageVersion Include="NSubstitute" Version="5.3.0" />
+    <PackageVersion Include="NJsonSchema" Version="11.6.2" />
+    <PackageVersion Include="NSubstitute" Version="6.2.0" />
     <PackageVersion Include="Verify.SourceGenerators" Version="2.5.0" />
     <!-- PostgreSQL / pgvector.
          The pgvector SERVER extension must be >= 0.8.0 at runtime: DR-13/R8's
@@ -58,32 +59,32 @@
          package version cannot express — the `Pgvector` NuGet (the type-mapping
          client) tops out at 0.3.x and is unrelated to the server extension's
          version line. -->
-    <PackageVersion Include="Npgsql" Version="10.0.3" />
-    <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.4" />
+    <PackageVersion Include="Npgsql" Version="10.0.4" />
+    <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.15" />
     <PackageVersion Include="Pgvector" Version="0.3.2" />
     <!-- Benchmark packages -->
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
     <PackageVersion Include="BenchmarkDotNet.Diagnostics.Windows" Version="0.15.8" />
-    <PackageVersion Include="MemoryPack" Version="1.21.3" />
-    <PackageVersion Include="BitFaster.Caching" Version="2.5.2" />
-    <PackageVersion Include="CommunityToolkit.HighPerformance" Version="8.4.0" />
+    <PackageVersion Include="MemoryPack" Version="1.22.0" />
+    <PackageVersion Include="BitFaster.Caching" Version="2.6.1" />
+    <PackageVersion Include="CommunityToolkit.HighPerformance" Version="8.4.2" />
     <!-- Model Context Protocol -->
-    <PackageVersion Include="ModelContextProtocol" Version="2.2.0" />
+    <PackageVersion Include="ModelContextProtocol" Version="2.4.1" />
     <!-- Keep production durable workflow messaging and the saga behavioral hosts on
-         the same Wolverine family. The transaction boundary uses the 6.64 inbox
+         the same Wolverine family. The transaction boundary uses the 6.64+ inbox
          API to acknowledge a message in the caller's PostgreSQL transaction.
-         WolverineFx.Marten 6.64.0 requires Marten 9.58.0. -->
-    <PackageVersion Include="WolverineFx" Version="6.64.0" />
-    <PackageVersion Include="WolverineFx.Marten" Version="6.64.0" />
-    <PackageVersion Include="WolverineFx.Postgresql" Version="6.64.0" />
+         WolverineFx.Marten 6.68.1 requires Marten 9.58.0 or later. -->
+    <PackageVersion Include="WolverineFx" Version="6.68.1" />
+    <PackageVersion Include="WolverineFx.Marten" Version="6.68.1" />
+    <PackageVersion Include="WolverineFx.Postgresql" Version="6.68.1" />
     <!-- WolverineFx 6.x dropped the in-box runtime (Roslyn) compiler; the
          generated saga/handler glue is compiled at runtime in the behavioral
          host fixture. RuntimeCompilation auto-registers the IAssemblyGenerator
          so the host can start in TypeLoadMode.Dynamic. -->
-    <PackageVersion Include="WolverineFx.RuntimeCompilation" Version="6.64.0" />
-    <PackageVersion Include="Marten" Version="9.58.0" />
+    <PackageVersion Include="WolverineFx.RuntimeCompilation" Version="6.68.1" />
+    <PackageVersion Include="Marten" Version="9.64.0" />
     <!-- 4.14.0 lifts transitive SSH.NET to the CVE-2026-48798-patched 2026.0.0 release. -->
-    <PackageVersion Include="Testcontainers.PostgreSql" Version="4.14.0" />
+    <PackageVersion Include="Testcontainers.PostgreSql" Version="4.17.0" />
   </ItemGroup>
 </Project>

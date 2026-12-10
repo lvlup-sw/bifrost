@@ -298,7 +298,7 @@ public sealed partial class WorkflowCoordinatorTests
             SELECT pg_catalog.to_regclass('bifrost_effects.attempt_step_memo') IS NOT NULL
                 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relname = 'bifrost_attempt_step_memo')
             """, connection);
-        await Assert.That(await placement.ExecuteScalarAsync()).IsEqualTo(true);
+        await Assert.That(await placement.ExecuteScalarAsync() is true).IsTrue();
     }
 
     [Test]

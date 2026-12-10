@@ -126,7 +126,7 @@ public sealed partial class WorkflowCoordinatorTests
         using (var response = await operatorHttp.GetAsync($"pools/invoice-v2/work/{childClaim.WorkId:D}/actions/{decision:D}", ct))
         {
             response.EnsureSuccessStatusCode();
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             var audited = WireJson.Deserialize<LegacyWorkRerunAudit>(await response.Content.ReadAsByteArrayAsync(ct));
             await Assert.That(audited).IsEqualTo(new LegacyWorkRerunAudit("different-actor",
                 new(decision.ToString("D"), "Rerun", reviewed.Reason, reviewed.ExpectedRevision), new("Applied", 2, "Failed", workId.ToString("D"))));
@@ -195,7 +195,7 @@ public sealed partial class WorkflowCoordinatorTests
         using (var response = await operatorHttp.GetAsync(Path(job, workId), ct))
         {
             response.EnsureSuccessStatusCode();
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             var bytes = await response.Content.ReadAsByteArrayAsync(ct);
             var payload = WireJson.Deserialize<JobRerunLineageWireV1>(bytes);
             await Assert.That(payload.WorkId).IsEqualTo(workId.ToString("D"));
@@ -277,7 +277,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             using var response = await http.GetAsync($"pools/{alias}/work/{work:D}/actions/{action:D}", ct);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
         }
 
@@ -285,7 +285,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             using var response = await http.GetAsync($"pools/invoice-v2/work/{work:D}/status/v2", ct);
             response.EnsureSuccessStatusCode();
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             return WireJson.Deserialize<LegacyWorkStatusV2>(await response.Content.ReadAsByteArrayAsync(ct));
         }
 
@@ -293,7 +293,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             using var response = await http.GetAsync($"pools/{alias}/work/{work:D}/status/v2", ct);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
         }
 
@@ -325,7 +325,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             using var response = await http.GetAsync(Path(key, work), ct);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
         }
 

@@ -2,10 +2,10 @@ using Bifrost.Aspire;
 
 var builder = DistributedApplication.CreateBuilder(args);
 
-var worker = builder.AddProject<Projects.BifrostStarter_Worker>("order-worker")
+var worker = builder.AddDotnetProject("order-worker", "../BifrostStarter.Worker/BifrostStarter.Worker.csproj")
     .WithBifrostTelemetry();
 
-var api = builder.AddProject<Projects.BifrostStarter_Api>("order-api")
+var api = builder.AddDotnetProject("order-api", "../BifrostStarter.Api/BifrostStarter.Api.csproj")
     .WithHttpEndpoint()
     .WithExternalHttpEndpoints()
     .WithBifrostInspector()

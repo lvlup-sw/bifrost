@@ -89,7 +89,7 @@ public sealed partial class WorkflowCoordinatorTests
         using (var refused = await operatorHttp.PostAsync(AuditPath(job, pending, pendingDecision) + "/stop", malformed, ct))
         {
             await Assert.That(refused.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-            await Assert.That(refused.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(refused.Headers.CacheControl?.NoStore).IsTrue();
         }
 
         var duplicatePair = await Task.WhenAll(op.RequestStopAsync(job, pending, pendingDecision, reason, ct),
@@ -185,7 +185,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             using var response = await operatorHttp.GetAsync($"pools/invoice-v2/work/{work:D}/actions/{decision:D}", ct);
             response.EnsureSuccessStatusCode();
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             return WireJson.Deserialize<LegacyWorkStopAudit>(await response.Content.ReadAsByteArrayAsync(ct));
         }
 
@@ -193,7 +193,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             using var response = await http.GetAsync($"pools/{alias}/work/{work:D}/actions/{decision:D}", ct);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
         }
 
@@ -209,7 +209,7 @@ public sealed partial class WorkflowCoordinatorTests
             using var body = new StringContent("\"Refused stop.\"", Encoding.UTF8, "application/json");
             using var response = await http.PostAsync(AuditPath(job, work, decision) + "/stop", body, ct);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsTrue();
             await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
         }
     }

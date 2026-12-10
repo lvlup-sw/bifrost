@@ -30,7 +30,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await replacement.AdvanceAsync(takeover)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
 
         var calls = runner.ReceivedReferences.ToArray();
-        await Assert.That(calls.Skip(1).Select(call => call.Reference)).All().Satisfy(reference => reference.IsEqualTo("provider-job-17"));
+        await Assert.That(calls.Skip(1).Select(call => call.Reference!)).All().Satisfy(reference => reference.IsEqualTo("provider-job-17"));
         await Assert.That(calls.Select(call => call.Call)).Contains("stop");
         var issued = runner.RequestFor(started.LaunchId.Value);
         var handed = runner.Received.Where(call => call.Call is "lookup" or "stop").ToArray();

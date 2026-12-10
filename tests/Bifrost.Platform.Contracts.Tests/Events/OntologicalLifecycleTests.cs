@@ -85,7 +85,7 @@ public class OntologicalLifecycleTests
         await Assert.That(names).Contains("Completed");
 
         var policyType = asm.GetTypes().FirstOrDefault(t => t.Name == "DelegationPolicy");
-        await Assert.That(policyType?.IsEnum).IsEqualTo(true)
+        await Assert.That(policyType?.IsEnum).IsTrue()
             .Because("DelegationPolicy must be a generated C# enum.");
 
         var ontoRecordType = asm.GetTypes().FirstOrDefault(t => t.Name == "OntologicalRecordData");

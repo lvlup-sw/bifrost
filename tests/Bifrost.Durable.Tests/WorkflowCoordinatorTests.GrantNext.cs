@@ -75,7 +75,7 @@ public sealed partial class WorkflowCoordinatorTests
                     (work_id=ANY($1) AND outcome_kind IS NULL AND lease_id IS NOT NULL) OR
                     (invocation_id=ANY($2) AND work_id IS NULL)
                 """, work.ToArray(), replacements.ToArray());
-            await Assert.That(rolledBack).IsEqualTo(true);
+            await Assert.That(rolledBack is true).IsTrue();
             barrier.ResetForReplay();
             first = finish[0]();
             await barrier.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -90,7 +90,7 @@ public sealed partial class WorkflowCoordinatorTests
             WHERE (work_id=ANY($1) AND outcome_kind IS NOT NULL)
                 OR (invocation_id=ANY($2) AND work_id IS NOT NULL AND outcome_kind IS NULL)
             """, work.ToArray(), replacements.ToArray());
-        await Assert.That(singleCommit).IsEqualTo(true);
+        await Assert.That(singleCommit is true).IsTrue();
     }
 
     private sealed class CompletionBarrier(string? crashSignals) : ITransactionObserver

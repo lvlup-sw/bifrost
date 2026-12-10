@@ -2,7 +2,7 @@ using Microsoft.Extensions.Configuration;
 
 var builder = DistributedApplication.CreateBuilder(args);
 
-var viewer = builder.AddProject<Projects.Bifrost_PrAssurance>("pr-assurance-viewer")
+var viewer = builder.AddDotnetProject("pr-assurance-viewer", "../Bifrost.PrAssurance/Bifrost.PrAssurance.csproj")
     .WithArgs("--viewer")
     .WithHttpEndpoint(port: builder.Configuration.GetValue("BIFROST_ASSURANCE_VIEWER_PORT", 5088),
         env: "BIFROST_ASSURANCE_VIEWER_PORT")
