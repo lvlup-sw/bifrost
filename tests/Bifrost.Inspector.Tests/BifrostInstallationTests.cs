@@ -6,9 +6,11 @@ namespace Bifrost.Inspector.Tests;
 
 public sealed class BifrostInstallationTests
 {
-    private static readonly BifrostInstallationProjects Projects = new(
-        Project("samples/Bifrost.PrAssurance/Bifrost.PrAssurance.csproj"),
-        Project("samples/Bifrost.ManagedWork/Bifrost.ManagedWork.csproj"));
+    private static readonly BifrostInstallationProjects Projects = new()
+    {
+        CoordinatorProjectPath = Project("samples/Bifrost.PrAssurance/Bifrost.PrAssurance.csproj"),
+        RunnerProjectPath = Project("samples/Bifrost.ManagedWork/Bifrost.ManagedWork.csproj"),
+    };
 
     [Test]
     public async Task AddBifrostInstallation_Default_AddsTwoHostsTwoServersAndTwoDatabases()
@@ -78,6 +80,32 @@ public sealed class BifrostInstallationTests
         await Assert.That(WaitsFor(installation.Runner.Resource).Order(StringComparer.Ordinal))
             .IsEquivalentTo(new[] { "delivery-postgres", "delivery-runner-ledger", "delivery-runner-postgres", "delivery-workload" });
         await Assert.That(installation.Runner.Resource.Annotations.OfType<BifrostInspectorAnnotation>()).IsEmpty();
+    }
+
+    [Test]
+    public async Task AddBifrostInstallation_HttpOnlyLaunchProfile_AddsHttpsEndpoint()
+    {
+        string directory = Directory.CreateTempSubdirectory("bifrost-installation-").FullName;
+        try
+        {
+            string project = Path.Combine(directory, "Http.Only.csproj");
+            await File.WriteAllTextAsync(project, "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />");
+            Directory.CreateDirectory(Path.Combine(directory, "Properties"));
+            await File.WriteAllTextAsync(Path.Combine(directory, "Properties", "launchSettings.json"),
+                """{ "profiles": { "http": { "commandName": "Project", "applicationUrl": "http://localhost:5080" } } }""");
+            var builder = DistributedApplication.CreateBuilder();
+
+            var installation = builder.AddBifrostInstallation("delivery",
+                new BifrostInstallationProjects { CoordinatorProjectPath = project, RunnerProjectPath = project });
+
+            string[] schemes = installation.Runner.Resource.Annotations.OfType<EndpointAnnotation>()
+                .Select(endpoint => endpoint.UriScheme).Order(StringComparer.Ordinal).ToArray();
+            await Assert.That(schemes).IsEquivalentTo(new[] { "http", "https" });
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Test]
