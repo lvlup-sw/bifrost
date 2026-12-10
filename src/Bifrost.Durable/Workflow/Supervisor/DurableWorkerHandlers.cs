@@ -251,6 +251,10 @@ public sealed class DurableWorkerHandlers
     }
 
     /// <summary>Validates the issued execution identity and schemas and serializes the typed result for the trusted provider.</summary>
+    /// <remarks>
+    /// A handler that defers its attempt throws <see cref="JobDeferredException"/> out of this call. The provider reports it as
+    /// <see cref="IsolatedWorkerObservation.Deferred"/> with the exception's time and reason, not as a failure.
+    /// </remarks>
     public ValueTask<JsonElement> InvokeAsync(IsolatedWorkerRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);

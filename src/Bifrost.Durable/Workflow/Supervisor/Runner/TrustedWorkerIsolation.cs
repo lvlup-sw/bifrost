@@ -39,6 +39,12 @@ public interface IWorkerIsolationBackend
     bool EnforcesRecoveryEpoch { get; }
 
     /// <summary>Reads the existing external launch by its exact deterministic identity.</summary>
+    /// <remarks>
+    /// When the worker's handler threw <see cref="Execution.JobDeferredException"/>, which <c>DurableWorkerHandlers.InvokeAsync</c>
+    /// passes through, report <see cref="IsolatedWorkerObservation.Deferred"/> with the exception's <c>RetryAt</c> and
+    /// <c>Reason</c>, the current recovery epoch, and no external reference. The supervisor then closes the launch with nothing
+    /// held and no attempt spent. Report a refused container start the same way from <see cref="StartAsync"/>.
+    /// </remarks>
     ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken);
 
     /// <summary>Creates the container once under the supplied immutable image and restricted identity.</summary>
