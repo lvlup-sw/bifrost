@@ -533,6 +533,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         var grantBuffer = new List<AllocatedWorkGrant>(this.targetWindow);
         bool acceptingNewWork = true;
         long shortProbeWakeEpoch = -1L;
+        long lastClaimTimestamp = 0L;
+        TimeSpan lastClaimGap = TimeSpan.MaxValue;
+        int lastClaimedBatchSize = 0;
+        bool preferBatchGrantOnWake = false;
 
         try
         {
@@ -562,9 +566,25 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     pendingCompletions.Add(readyItem);
                 }
 
-                if (pendingCompletions.Count > 0 && this.ShouldCoalesceMore(pendingCompletions.Count, state))
+                bool liveArrivals = !stopWhenDrained &&
+                    acceptingNewWork &&
+                    !targetCovered &&
+                    lastClaimTimestamp > 0 &&
+                    (lastClaimedBatchSize > 2 || lastClaimGap <= TimeSpan.FromMilliseconds(4)) &&
+                    Stopwatch.GetElapsedTime(lastClaimTimestamp) <= TimeSpan.FromMilliseconds(15);
+                long preCoalesceWakeEpoch = !stopWhenDrained && this.wakeNotifier is not null
+                    ? this.wakeNotifier.ReadEpoch(this.pool)
+                    : -1L;
+
+                if (pendingCompletions.Count > 0 && this.ShouldCoalesceMore(pendingCompletions.Count, state, liveArrivals))
                 {
-                    await this.CoalesceCompletionsAsync(completionChannel.Reader, pendingCompletions, state, cancellationToken);
+                    await this.CoalesceCompletionsAsync(
+                        completionChannel.Reader,
+                        pendingCompletions,
+                        state,
+                        liveArrivals,
+                        preCoalesceWakeEpoch,
+                        cancellationToken);
                 }
 
                 if (pendingCompletions.Count > 0)
@@ -619,6 +639,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     pendingCompletions.Clear();
                     if (grantBuffer.Count > 0)
                     {
+                        long nowTs = Stopwatch.GetTimestamp();
+                        lastClaimGap = lastClaimTimestamp > 0 ? Stopwatch.GetElapsedTime(lastClaimTimestamp, nowTs) : TimeSpan.MaxValue;
+                        lastClaimTimestamp = nowTs;
+                        lastClaimedBatchSize = grantBuffer.Count;
                         Interlocked.Add(ref state.QueuedForWorkers, grantBuffer.Count);
                         foreach (var granted in CollectionsMarshal.AsSpan(grantBuffer))
                         {
@@ -665,7 +689,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     if (wanted > 0)
                     {
                         grantBuffer.Clear();
-                        if (!stopWhenDrained && inFlight == 0 && !this.options.AsynchronousGrantCommit)
+                        if (!stopWhenDrained &&
+                            inFlight == 0 &&
+                            !this.options.AsynchronousGrantCommit &&
+                            !(preferBatchGrantOnWake && liveArrivals))
                         {
                             if (wakeAsyncTasks.Count > 0)
                             {
@@ -685,6 +712,15 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                             if (this.wakeNotifier is not null)
                             {
                                 shortProbeWakeEpoch = wakeClaim.ClaimedCount < wanted ? wakeEpoch : -1L;
+                            }
+
+                            if (wakeClaim.ClaimedCount > 0)
+                            {
+                                long nowTs = Stopwatch.GetTimestamp();
+                                lastClaimGap = lastClaimTimestamp > 0 ? Stopwatch.GetElapsedTime(lastClaimTimestamp, nowTs) : TimeSpan.MaxValue;
+                                lastClaimTimestamp = nowTs;
+                                lastClaimedBatchSize = wakeClaim.ClaimedCount;
+                                preferBatchGrantOnWake = wakeClaim.InlineApplied < wakeClaim.ClaimedCount;
                             }
 
                             if (wakeClaim.InlineApplied > 0)
@@ -718,6 +754,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
                             if (grantBuffer.Count > 0)
                             {
+                                long nowTs = Stopwatch.GetTimestamp();
+                                lastClaimGap = lastClaimTimestamp > 0 ? Stopwatch.GetElapsedTime(lastClaimTimestamp, nowTs) : TimeSpan.MaxValue;
+                                lastClaimTimestamp = nowTs;
+                                lastClaimedBatchSize = grantBuffer.Count;
                                 Interlocked.Add(ref state.OutstandingLeases, grantBuffer.Count);
                                 Interlocked.Add(ref state.QueuedForWorkers, grantBuffer.Count);
                                 foreach (var granted in CollectionsMarshal.AsSpan(grantBuffer))
@@ -848,7 +888,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         return Interlocked.Read(ref state.RunApplied);
     }
 
-    private bool ShouldCoalesceMore(int bufferedCompletions, PumpState state)
+    private bool ShouldCoalesceMore(int bufferedCompletions, PumpState state, bool liveArrivals)
     {
         if (bufferedCompletions >= this.flushThreshold || bufferedCompletions >= this.options.CompletionBatchSize)
         {
@@ -858,7 +898,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         int uncompleted = Volatile.Read(ref state.OutstandingLeases);
         if (uncompleted - bufferedCompletions <= 0)
         {
-            return false;
+            return liveArrivals && this.options.CompletionFlushInterval > TimeSpan.Zero;
         }
 
         if (this.options.PrefetchPerWorker == 0)
@@ -873,11 +913,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         ChannelReader<AllocationCompletionItem> reader,
         List<AllocationCompletionItem> buffer,
         PumpState state,
+        bool liveArrivals,
+        long observedWakeEpoch,
         CancellationToken cancellationToken)
     {
         if (this.options.PrefetchPerWorker == 0)
         {
-            for (int spin = 0; spin < 3 && this.ShouldCoalesceMore(buffer.Count, state); spin++)
+            for (int spin = 0; spin < 3 && this.ShouldCoalesceMore(buffer.Count, state, liveArrivals: false); spin++)
             {
                 await Task.Yield();
                 while (buffer.Count < this.options.CompletionBatchSize && reader.TryRead(out var item))
@@ -889,12 +931,36 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             return;
         }
 
+        TimeSpan liveCap = TimeSpan.FromTicks(Math.Min(TimeSpan.FromMicroseconds(1500).Ticks, this.options.CompletionFlushInterval.Ticks));
         long startTimestamp = Stopwatch.GetTimestamp();
-        while (this.ShouldCoalesceMore(buffer.Count, state))
+        while (this.ShouldCoalesceMore(buffer.Count, state, liveArrivals))
         {
-            var remaining = this.options.CompletionFlushInterval - Stopwatch.GetElapsedTime(startTimestamp);
+            bool waitingForArrivalOnly = Volatile.Read(ref state.OutstandingLeases) - buffer.Count <= 0;
+            TimeSpan budget = waitingForArrivalOnly ? liveCap : this.options.CompletionFlushInterval;
+            var remaining = budget - Stopwatch.GetElapsedTime(startTimestamp);
             if (remaining <= TimeSpan.Zero)
             {
+                break;
+            }
+
+            if (waitingForArrivalOnly)
+            {
+                if (this.wakeNotifier is null || observedWakeEpoch < 0)
+                {
+                    break;
+                }
+
+                if (this.wakeNotifier.ReadEpoch(this.pool) != observedWakeEpoch)
+                {
+                    break;
+                }
+
+                await this.wakeNotifier.WaitForWakeAsync(this.pool, observedWakeEpoch, remaining, cancellationToken);
+                while (buffer.Count < this.options.CompletionBatchSize && reader.TryRead(out var trailingAfterWake))
+                {
+                    buffer.Add(trailingAfterWake);
+                }
+
                 break;
             }
 
@@ -2461,6 +2527,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         private readonly CompletionSegmentParameters handoffCompletionParams;
         private readonly NpgsqlParameter<int> handoffMaxGrantsParam;
         private readonly NpgsqlParameter<bool> handoffReplaceAcceptedParam;
+        private readonly int completionBuffersCapacity;
         private ReusableCompletionBuffers completionBuffers;
 
         private PreparedBatchSession(
@@ -2496,6 +2563,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             this.handoffCompletionParams = handoffCompletionParams;
             this.handoffMaxGrantsParam = handoffMaxGrantsParam;
             this.handoffReplaceAcceptedParam = handoffReplaceAcceptedParam;
+            this.completionBuffersCapacity = Math.Max(16, initialCompletionCapacity);
             this.completionBuffers = new ReusableCompletionBuffers(initialCompletionCapacity);
         }
 
@@ -2650,22 +2718,22 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 return new WakeClaimOutcome(0, 0, 0);
             }
 
-            if (claimed > maxInlineHandlers)
-            {
-                if (deferredLockOnly)
-                {
-                    await this.MaterializeLockedFifoLeasesAsync(tx, destination);
-                }
-
-                await tx.CommitAsync(cancellationToken);
-                return new WakeClaimOutcome(claimed, 0, claimed);
-            }
-
+            long inlineStart = Stopwatch.GetTimestamp();
+            long inlineTimeBudgetTicks = Math.Max(1L, Stopwatch.Frequency / 2000);
+            int maxInlineBatch = Math.Max(maxInlineHandlers, Math.Min(claimed, this.completionBuffersCapacity));
             List<(AllocatedWorkGrant Grant, Func<ValueTask<AllocationOutcome>> Continuation)>? pendingAsync = null;
             bool allSucceededSync = true;
-            for (int i = 0; i < claimed; i++)
+            int nextIndex = 0;
+            for (; nextIndex < claimed && nextIndex < maxInlineBatch; nextIndex++)
             {
-                var grant = destination[i];
+                if ((pendingAsync is not null && pendingAsync.Count >= maxInlineHandlers) ||
+                    (nextIndex > 0 && (Stopwatch.GetTimestamp() - inlineStart) >= inlineTimeBudgetTicks))
+                {
+                    allSucceededSync = false;
+                    break;
+                }
+
+                var grant = destination[nextIndex];
                 ValueTask<AllocationOutcome> vt;
                 try
                 {
@@ -2707,8 +2775,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
             }
 
+            if (nextIndex < claimed)
+            {
+                allSucceededSync = false;
+            }
+
             int applied = 0;
-            if (deferredLockOnly && allSucceededSync && inlineCompletions.Count == claimed)
+            if (deferredLockOnly && allSucceededSync && nextIndex == claimed && inlineCompletions.Count == claimed)
             {
                 var finalizeCmd = this.fastWakeFinalizeSucceededCommand!;
                 string[] tenants = new string[claimed];
@@ -2783,8 +2856,16 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             }
 
             await tx.CommitAsync(CancellationToken.None);
-            destination.Clear();
+            if (nextIndex >= claimed)
+            {
+                destination.Clear();
+            }
+            else if (nextIndex > 0)
+            {
+                destination.RemoveRange(0, nextIndex);
+            }
 
+            int queuedToWorkers = destination.Count;
             if (pendingAsync is { Count: > 0 })
             {
                 for (int i = 0; i < pendingAsync.Count; i++)
@@ -2794,7 +2875,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
             }
 
-            return new WakeClaimOutcome(claimed, applied, 0);
+            return new WakeClaimOutcome(claimed, applied, queuedToWorkers);
         }
 
         private async Task MaterializeLockedFifoLeasesAsync(NpgsqlTransaction tx, List<AllocatedWorkGrant> grants)
