@@ -1,4 +1,9 @@
 #nullable enable
+Bifrost.Execution.JobDeferredException
+Bifrost.Execution.JobDeferredException.JobDeferredException(System.DateTimeOffset retryAt, string! reason) -> void
+Bifrost.Execution.JobDeferredException.Reason.get -> string!
+Bifrost.Execution.JobDeferredException.RetryAt.get -> System.DateTimeOffset
+const Bifrost.Execution.JobDeferredException.MaxReasonLength = 256 -> int
 Bifrost.Execution.Scheduling.IWorkflowScheduleServiceDiscovery
 Bifrost.Execution.Scheduling.IWorkflowScheduleServiceDiscovery.DiscoverServiceAsync(string! service, string? afterTenant, string? afterKey, int limit, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Bifrost.Execution.Scheduling.ScheduleListing!>!>
 Bifrost.Execution.Scheduling.InMemoryWorkflowScheduleJournal.DiscoverServiceAsync(string! service, string? afterTenant, string? afterKey, int limit, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Bifrost.Execution.Scheduling.ScheduleListing!>!>

@@ -295,6 +295,8 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         }, cancellationToken);
     }
 
+    // A timed start deferral without a provider identity passes even when the backend never asked for acceptance: the provider ran
+    // nothing, so no recovery permit is committed for it. Every other answer needs acceptance and the current epoch.
     private async ValueTask<IsolatedWorkerObservation> InvokeAsync(WorkflowSupervisorLaunch launch, SupervisedClaim? claim,
         bool start, RecoveryScope? retirement,
         Func<Func<CancellationToken, ValueTask<bool>>, CancellationToken, ValueTask<IsolatedWorkerObservation>> invoke,
@@ -327,7 +329,9 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 accepted = true;
                 return true;
             }, cancellationToken);
-            if (start && Volatile.Read(ref requested) == 0 && observed is { State: IsolatedWorkerState.Deferred, RecheckAt: not null })
+            if (start && observed is { State: IsolatedWorkerState.Deferred, RecheckAt: not null } &&
+                (Volatile.Read(ref requested) == 0 ||
+                    (observed.ExternalReference is null && observed.RecoveryEpoch == this.recovery?.Epoch)))
             {
                 return observed;
             }

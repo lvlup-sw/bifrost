@@ -700,6 +700,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public bool LoseResponse { get; init; } = true;
 
+        public TimeSpan? CallTimeout { get; init; }
+
         public bool ConfirmStop { get; set; } = true;
 
         public bool CaptureOnly { get; init; }
@@ -820,6 +822,8 @@ public sealed partial class WorkflowCoordinatorTests
         public void Fail(Guid launchId) => this.Observe(launchId, new(IsolatedWorkerState.Failed));
 
         public void Defer(Guid launchId, DateTimeOffset retryAt) => this.Observe(launchId, IsolatedWorkerObservation.Deferred(retryAt));
+
+        public void DeferWithoutATime(Guid launchId) => this.Observe(launchId, new(IsolatedWorkerState.Deferred));
 
         public void Unknown(Guid launchId, DateTimeOffset? recheckAt = null) =>
             this.Observe(launchId, new IsolatedWorkerObservation(IsolatedWorkerState.Unknown) { RecheckAt = recheckAt });

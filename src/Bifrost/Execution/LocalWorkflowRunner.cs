@@ -78,6 +78,7 @@ public sealed record LocalWorkflowJsonResult(
 /// <summary>Registers trim-safe JSON adapters for dispatching compiled jobs through a <see cref="LocalDispatcher"/>.</summary>
 public sealed class LocalWorkflowJobs
 {
+    private const string DeferredPastDeadline = "DeferredPastDeadline";
     private readonly Dictionary<VersionedKey, IJobAdapter> adapters = [];
 
     /// <summary>Registers a typed job handle and its JSON metadata for workflow dispatch.</summary>
@@ -184,13 +185,15 @@ public sealed class LocalWorkflowJobs
             CancellationToken cancellationToken)
         {
             Guid lastWorkId = Guid.Empty;
+            int deferrals = 0;
 
             for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                Guid attemptInvocation = attempt == 1 ? invocationId : Guid.NewGuid();
-                OperationKey attemptOperation = attempt == 1
+                bool first = attempt == 1 && deferrals == 0;
+                Guid attemptInvocation = first ? invocationId : Guid.NewGuid();
+                OperationKey attemptOperation = first
                     ? operation
-                    : new OperationKey($"{operation.Value}:attempt-{attempt}");
+                    : new OperationKey(deferrals == 0 ? $"{operation.Value}:attempt-{attempt}" : $"{operation.Value}:attempt-{attempt}:deferred-{deferrals}");
                 var request = new LocalDispatchRequest<TRequest>(
                     tenant,
                     attemptInvocation,
@@ -221,6 +224,29 @@ public sealed class LocalWorkflowJobs
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     return (EdgeKind.Cancelled, lastWorkId, default, "Cancelled by caller.");
+                }
+                catch (JobDeferredException deferred)
+                {
+                    if (deferred.RetryAt >= deadline)
+                    {
+                        return (EdgeKind.Failure, lastWorkId, default, DeferredPastDeadline);
+                    }
+
+                    var wait = deferred.RetryAt - clock.GetUtcNow();
+                    try
+                    {
+                        if (wait > TimeSpan.Zero)
+                        {
+                            await Task.Delay(wait, clock, cancellationToken);
+                        }
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        return (EdgeKind.Cancelled, lastWorkId, default, "Cancelled by caller.");
+                    }
+
+                    deferrals++;
+                    attempt--;
                 }
                 catch (Exception ex)
                 {
