@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Bifrost.Client;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 
@@ -377,6 +378,64 @@ public sealed class HandlerAttemptContext
     {
         ArgumentNullException.ThrowIfNull(continuation);
         this.speculativeContinuation = continuation;
+    }
+
+    /// <summary>
+    /// Mints a deterministic HMAC-authenticated <see cref="Awakeable{TPayload}"/> token fenced by <see cref="LeaseToken"/>
+    /// (<c>POST /bifrost/v1/awakeables:create</c>) so an external system can resolve or reject the named workflow signal.
+    /// </summary>
+    /// <typeparam name="TPayload">The typed payload expected when resolving the awakeable.</typeparam>
+    /// <param name="signalName">The named workflow signal declared on the downstream signal wait node.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The signed <see cref="Awakeable{TPayload}"/> handle.</returns>
+    public async ValueTask<Awakeable<TPayload>> CreateAwakeableAsync<TPayload>(
+        string signalName,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(signalName);
+        if (this.ContinuationContext is null)
+        {
+            throw new InvalidOperationException("Awakeables can only be minted inside a workflow step with a ContinuationContext.");
+        }
+
+        if (this.serverClient is null || this.serverBaseUri is null)
+        {
+            throw new InvalidOperationException("BifrostHandlerSdkOptions.ServerBaseUri must be configured to mint signed awakeables.");
+        }
+
+        Uri targetUri = new(this.serverBaseUri, "/bifrost/v1/awakeables:create");
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, targetUri)
+        {
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(
+            new
+            {
+                tenant = this.Tenant,
+                workflowName = this.ContinuationContext.WorkflowName,
+                workflowVersion = this.ContinuationContext.WorkflowVersion,
+                scope = this.ContinuationContext.Scope,
+                effectScope = this.EffectScope,
+                leaseToken = this.LeaseToken,
+                signalName,
+            },
+            WireOptions);
+        httpRequest.Content = new ByteArrayContent(bytes);
+        httpRequest.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+
+        using var response = await this.serverClient.SendAsync(httpRequest, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            throw new BifrostLeaseLostException(
+                response.StatusCode,
+                $"Awakeable creation for signal '{signalName}' was rejected with HTTP {(int)response.StatusCode}.");
+        }
+
+        response.EnsureSuccessStatusCode();
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        return await JsonSerializer.DeserializeAsync<Awakeable<TPayload>>(stream, WireOptions, cancellationToken)
+            ?? throw new InvalidOperationException("Server returned an empty awakeables:create response.");
     }
 
     private static T DeserializeValue<T>(JsonElement element)

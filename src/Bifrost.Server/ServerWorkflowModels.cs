@@ -270,3 +270,152 @@ public sealed record ServerMemoWriteRequest
     [JsonPropertyName("value")]
     public object? Value { get; init; }
 }
+
+/// <summary>Thrown when an operator verb or awakeable callback conflicts with run lifecycle state or generation fencing.</summary>
+public sealed class WorkflowOperatorConflictException : InvalidOperationException
+{
+    /// <summary>Initializes a new instance of the <see cref="WorkflowOperatorConflictException"/> class.</summary>
+    public WorkflowOperatorConflictException()
+        : base("Workflow operator mutation conflicted with the current run state or generation.")
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="WorkflowOperatorConflictException"/> class.</summary>
+    /// <param name="message">The conflict description.</param>
+    public WorkflowOperatorConflictException(string message)
+        : base(message)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="WorkflowOperatorConflictException"/> class.</summary>
+    /// <param name="message">The conflict description.</param>
+    /// <param name="innerException">The underlying exception.</param>
+    public WorkflowOperatorConflictException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
+
+/// <summary>Request body for <c>POST /bifrost/v1/workflows/{workflowName}/{version}/{scope}:pause</c>.</summary>
+public sealed record ServerWorkflowPauseRequest
+{
+    /// <summary>Gets an optional expected generation fence.</summary>
+    [JsonPropertyName("expectedGeneration")]
+    public long? ExpectedGeneration { get; init; }
+
+    /// <summary>Gets an optional operator reason recorded in the audit trail.</summary>
+    [JsonPropertyName("reason")]
+    public string? Reason { get; init; }
+
+    /// <summary>Gets an optional operator actor identity.</summary>
+    [JsonPropertyName("actor")]
+    public string? Actor { get; init; }
+}
+
+/// <summary>Request body for <c>POST /bifrost/v1/workflows/{workflowName}/{version}/{scope}:resume</c>.</summary>
+public sealed record ServerWorkflowResumeRequest
+{
+    /// <summary>Gets an optional expected generation fence.</summary>
+    [JsonPropertyName("expectedGeneration")]
+    public long? ExpectedGeneration { get; init; }
+
+    /// <summary>Gets an optional target deployment identifier to migrate and upcast onto.</summary>
+    [JsonPropertyName("targetDeploymentId")]
+    public string? TargetDeploymentId { get; init; }
+
+    /// <summary>Gets an optional operator reason recorded in the audit trail.</summary>
+    [JsonPropertyName("reason")]
+    public string? Reason { get; init; }
+
+    /// <summary>Gets an optional operator actor identity.</summary>
+    [JsonPropertyName("actor")]
+    public string? Actor { get; init; }
+}
+
+/// <summary>Request body for <c>POST /bifrost/v1/workflows/{workflowName}/{version}/{scope}:restart</c>.</summary>
+public sealed record ServerWorkflowRestartRequest
+{
+    /// <summary>Gets the historical workflow node key whose <c>U-7</c> pre-step snapshot should be restored.</summary>
+    [JsonPropertyName("fromNode")]
+    public required string FromNode { get; init; }
+
+    /// <summary>Gets a value indicating whether sub-step memos recorded at <see cref="FromNode"/> should be cleared.</summary>
+    [JsonPropertyName("clearMemos")]
+    public bool ClearMemos { get; init; }
+
+    /// <summary>Gets an optional expected generation fence.</summary>
+    [JsonPropertyName("expectedGeneration")]
+    public long? ExpectedGeneration { get; init; }
+
+    /// <summary>Gets an optional target deployment identifier to migrate and upcast onto.</summary>
+    [JsonPropertyName("targetDeploymentId")]
+    public string? TargetDeploymentId { get; init; }
+
+    /// <summary>Gets an optional operator reason recorded in the audit trail.</summary>
+    [JsonPropertyName("reason")]
+    public string? Reason { get; init; }
+
+    /// <summary>Gets an optional operator actor identity.</summary>
+    [JsonPropertyName("actor")]
+    public string? Actor { get; init; }
+}
+
+/// <summary>Request body for <c>POST /bifrost/v1/awakeables:create</c>.</summary>
+public sealed record ServerAwakeableCreateRequest
+{
+    /// <summary>Gets the owning tenant.</summary>
+    [JsonPropertyName("tenant")]
+    public required string Tenant { get; init; }
+
+    /// <summary>Gets the target workflow name.</summary>
+    [JsonPropertyName("workflowName")]
+    public required string WorkflowName { get; init; }
+
+    /// <summary>Gets the target workflow version.</summary>
+    [JsonPropertyName("workflowVersion")]
+    public int WorkflowVersion { get; init; } = 1;
+
+    /// <summary>Gets the workflow run scope.</summary>
+    [JsonPropertyName("scope")]
+    public required string Scope { get; init; }
+
+    /// <summary>Gets the invariant visit effect scope.</summary>
+    [JsonPropertyName("effectScope")]
+    public required string EffectScope { get; init; }
+
+    /// <summary>Gets the active step attempt's scoped lease token.</summary>
+    [JsonPropertyName("leaseToken")]
+    public required string LeaseToken { get; init; }
+
+    /// <summary>Gets the named workflow signal.</summary>
+    [JsonPropertyName("signalName")]
+    public required string SignalName { get; init; }
+}
+
+/// <summary>Request body for <c>POST /bifrost/v1/awakeables:resolve</c>.</summary>
+public sealed record ServerAwakeableResolveRequest
+{
+    /// <summary>Gets the HMAC-authenticated awakeable identifier.</summary>
+    [JsonPropertyName("awakeableId")]
+    public required string AwakeableId { get; init; }
+
+    /// <summary>Gets the typed resolution payload.</summary>
+    [JsonPropertyName("payload")]
+    public object? Payload { get; init; }
+}
+
+/// <summary>Request body for <c>POST /bifrost/v1/awakeables:reject</c>.</summary>
+public sealed record ServerAwakeableRejectRequest
+{
+    /// <summary>Gets the HMAC-authenticated awakeable identifier.</summary>
+    [JsonPropertyName("awakeableId")]
+    public required string AwakeableId { get; init; }
+
+    /// <summary>Gets the machine-readable rejection error code.</summary>
+    [JsonPropertyName("errorCode")]
+    public required string ErrorCode { get; init; }
+
+    /// <summary>Gets the diagnostic rejection reason.</summary>
+    [JsonPropertyName("reason")]
+    public required string Reason { get; init; }
+}
