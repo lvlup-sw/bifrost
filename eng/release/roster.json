@@ -153,6 +153,10 @@
       "kind": "symbols"
     },
     {
+      "id": "LevelUp.Bifrost.Templates",
+      "kind": "nuget"
+    },
+    {
       "id": "LevelUp.Bifrost.WorkerRunner.Docker",
       "kind": "nuget"
     },

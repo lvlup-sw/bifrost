@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="PrDelivery.AppHost/PrDelivery.AppHost.csproj" />
+  <Project Path="PrDelivery.Catalog/PrDelivery.Catalog.csproj" />
+  <Project Path="PrDelivery.Coordinator/PrDelivery.Coordinator.csproj" />
+  <Project Path="PrDelivery.Runner/PrDelivery.Runner.csproj" />
+  <Project Path="PrDelivery.Worker/PrDelivery.Worker.csproj" />
+  <Project Path="PrDelivery.Tests/PrDelivery.Tests.csproj" />
+</Solution>
