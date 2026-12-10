@@ -35,6 +35,17 @@ internal static class WorkflowActivationStore
     internal static bool IsCursorTableReady(IDocumentStore? store) =>
         store is not null && ReadyDocumentStores.TryGetValue(store, out _);
 
+    internal static void MarkCursorTableReady(NpgsqlDataSource dataSource, IDocumentStore? store, string schema)
+    {
+        CursorTablesReady
+            .GetValue(dataSource, static _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal))
+            .TryAdd(schema, 1);
+        if (store is not null)
+        {
+            ReadyDocumentStores.GetValue(store, static _ => new object());
+        }
+    }
+
     internal static async ValueTask EnsureActivationRecordedAsync(
         WorkflowTransactionContext context,
         NpgsqlDataSource dataSource,
