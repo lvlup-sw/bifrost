@@ -18,6 +18,8 @@ internal sealed class ReviewGeneration : Services.Routes.WorkflowDefinition<Revi
         OperationKey = AssuranceDefinition.Operation,
         AdmissionDeadline = AssuranceDefinition.Deadline,
         OnSuccess = AssuranceDefinition.SelectEvidence,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
         OnReviewRequired = AwaitReview,
     };
 
@@ -29,6 +31,14 @@ internal sealed class ReviewGeneration : Services.Routes.WorkflowDefinition<Revi
 
     [Binding("assurance.await-review")]
     internal static ReviewState AwaitReview(ReviewState state, DispatchReviewRequired review) => state with { PendingReview = review.Code };
+
+    /// <summary>Clears the review code when the review job fails, so a failed run shows no pending review.</summary>
+    [Binding("assurance.review-failed")]
+    internal static ReviewState EndAfterFailure(ReviewState state, DispatchFailure failure) => state with { PendingReview = null };
+
+    /// <summary>Clears the review code when the review job is cancelled.</summary>
+    [Binding("assurance.review-cancelled")]
+    internal static ReviewState EndAfterCancellation(ReviewState state, DispatchCancellation cancellation) => state with { PendingReview = null };
 
     [Binding("assurance.emit-review-assessed")]
     internal static ReviewAssessed Assess(ReviewState state, CompletionReceipt receipt) =>
