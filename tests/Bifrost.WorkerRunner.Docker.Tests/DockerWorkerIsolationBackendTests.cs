@@ -106,7 +106,7 @@ public class DockerWorkerIsolationBackendTests
         options.Endpoint = new Uri("unix://" + Path.Combine(DockerFixture.NewDirectory(), "missing.sock"));
         options.PullMissingImages = false;
         using var backend = new DockerWorkerIsolationBackend(options);
-        var launch = Launch("succeed");
+        var launch = Launch("succeed", "unreachable.invalid/worker@sha256:" + new string('0', 64));
         int acceptances = 0;
         var started = await backend.StartAsync(launch, _ =>
         {
@@ -153,13 +153,13 @@ public class DockerWorkerIsolationBackendTests
             .Throws<OptionsValidationException>();
     }
 
-    private static WorkerIsolationLaunch Launch(string behavior)
+    private static WorkerIsolationLaunch Launch(string behavior, string? image = null)
     {
         var input = JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["conformance"] = behavior, ["nonce"] = "abc123" });
         string digest = new('a', 64);
         var request = new IsolatedWorkerRequest(Guid.NewGuid(), new DispatchAddress("t", "s", 1, Guid.NewGuid()), Guid.NewGuid(),
             "activation", new ActivatedJobExecutable(new VersionedKey("job", 1), "handler", digest, digest, digest, digest),
             "in/v1", "out/v1", input, DateTimeOffset.UtcNow.AddMinutes(5), 10);
-        return new WorkerIsolationLaunch(request, new WorkerIsolationDeployment(digest, DockerFixture.Image, "65534:65534"));
+        return new WorkerIsolationLaunch(request, new WorkerIsolationDeployment(digest, image ?? DockerFixture.Image, "65534:65534"));
     }
 }
