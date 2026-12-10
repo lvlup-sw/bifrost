@@ -109,12 +109,17 @@ def apply_if_changed(steps, changed):
             apply_if_changed(step.get('steps') or [], changed)
 
 
-def parse(pipeline_text, changed):
+def yaml_document(pipeline_text):
     import yaml  # only the fallback parser needs it
 
     document = yaml.safe_load(pipeline_text)
     if not isinstance(document, dict) or not isinstance(document.get('steps'), list):
         raise ValueError('the pipeline file has no top-level steps list')
+    return document
+
+
+def parse(pipeline_text, changed):
+    document = yaml_document(pipeline_text)
     apply_if_changed(document['steps'], changed)
     return document
 

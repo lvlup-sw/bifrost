@@ -151,6 +151,30 @@
     {
       "id": "LevelUp.Bifrost.Testing",
       "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.WorkerRunner.Docker",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.WorkerRunner.Docker",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.WorkerRunner.Hosting",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.WorkerRunner.Hosting",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.WorkerRunner.Testing",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.WorkerRunner.Testing",
+      "kind": "symbols"
     }
   ],
   "bifrost-contracts": [
