@@ -56,6 +56,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000004_WorkerOccurrence", "23d6a08be87d6daa947022d571613f5e5e07bcf136d491f477e03062765c9510"),
                 ("20261204000005_AttemptStepMemo", "9870459c9be65424b8ed005439bec14ce11d6f54c60c622dcc143db940c7525b"),
                 ("20261204000006_AgentBelief", "d61cf5f0bb5f4335cb0f3345c5b6902bd65974a7a6d554683acbb4801971d8fb"),
+                ("20261204000007_DurableAgentSessions", "86140174abb852ce88982d25c3f0a688681a3074ef8c49d399c5a468b151a21e"),
             ]),
         "scheduler" => new("scheduler", "bifrost_schedule", "811573072998744127", true,
             connection => new Scheduler.SchedulerContext(new DbContextOptionsBuilder<Scheduler.SchedulerContext>()

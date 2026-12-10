@@ -15,6 +15,8 @@ internal partial class EffectsContext : DbContext
 
     public virtual DbSet<AgentBelief> AgentBeliefs { get; set; }
 
+    public virtual DbSet<AgentSessionRecord> AgentSessions { get; set; }
+
     public virtual DbSet<AttemptStepMemo> AttemptStepMemos { get; set; }
 
     public virtual DbSet<Decision> Decisions { get; set; }
@@ -49,6 +51,33 @@ internal partial class EffectsContext : DbContext
             entity.Property(e => e.Alpha).HasColumnName("alpha");
             entity.Property(e => e.Beta).HasColumnName("beta");
             entity.Property(e => e.ObservationCount).HasColumnName("observation_count");
+            entity.Property(e => e.UpdatedAt)
+                .HasDefaultValueSql("clock_timestamp()")
+                .HasColumnName("updated_at");
+        });
+
+        modelBuilder.Entity<AgentSessionRecord>(entity =>
+        {
+            entity.HasKey(e => new { e.Tenant, e.SessionId }).HasName("agent_session_pkey");
+
+            entity.ToTable("agent_session", "bifrost_effects", table =>
+            {
+                table.HasCheckConstraint("agent_session_revision_check", "(revision = 0 AND payload IS NULL) OR (revision > 0 AND payload IS NOT NULL)");
+                table.HasCheckConstraint("agent_session_lease_check", "(lease_token IS NULL) = (lease_expires_at IS NULL)");
+            });
+
+            entity.Property(e => e.Tenant)
+                .UseCollation("C")
+                .HasColumnName("tenant");
+            entity.Property(e => e.SessionId)
+                .UseCollation("C")
+                .HasColumnName("session_id");
+            entity.Property(e => e.Revision).HasColumnName("revision");
+            entity.Property(e => e.Payload)
+                .HasColumnType("json")
+                .HasColumnName("payload");
+            entity.Property(e => e.LeaseToken).HasColumnName("lease_token");
+            entity.Property(e => e.LeaseExpiresAt).HasColumnName("lease_expires_at");
             entity.Property(e => e.UpdatedAt)
                 .HasDefaultValueSql("clock_timestamp()")
                 .HasColumnName("updated_at");
