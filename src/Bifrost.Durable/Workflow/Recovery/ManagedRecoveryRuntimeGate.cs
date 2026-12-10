@@ -14,7 +14,7 @@ namespace Bifrost.Durable.Workflow.Recovery;
 /// </remarks>
 public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
 {
-    private static readonly Meter Meter = new("Bifrost.Durable.Recovery");
+    private static readonly Meter Meter = new("Bifrost.Durable");
     private static readonly Counter<long> Renewals = Meter.CreateCounter<long>("bifrost.recovery.managed.renewals", "{renewal}");
     private static readonly Counter<long> Refusals = Meter.CreateCounter<long>("bifrost.recovery.managed.refusals", "{mutation}");
 
