@@ -208,7 +208,7 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
             {
                 await leftStarted.Task.WaitAsync(ct);
                 events.Enqueue("right-failing");
-                releaseLeft.TrySetResult();
+                _ = ReleaseAfterFailureAsync(releaseLeft);
                 throw new InvalidOperationException("Right arm failed");
             })
             .Bind(typedUndo, "worker.undo", (_, input, _) =>
@@ -253,6 +253,20 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
         int undoIdx = Array.IndexOf(recorded, "undo:10");
         await Assert.That(slowDoneIdx).IsGreaterThanOrEqualTo(0);
         await Assert.That(undoIdx).IsGreaterThan(slowDoneIdx);
+    }
+
+    /// <summary>Releases the in-flight left arm after the right arm's failure has reached the runner.</summary>
+    /// <remarks>
+    /// The runner stops a fork arm only before its next node. If the left arm completes before the runner
+    /// records the right arm's failure, the left arm legally starts its next node, and the test sees two slow
+    /// invocations. The right handler therefore throws first, and this release waits a scaled grace period.
+    /// </remarks>
+    /// <param name="releaseLeft">The left arm's release signal.</param>
+    /// <returns>The release task.</returns>
+    private static async Task ReleaseAfterFailureAsync(TaskCompletionSource releaseLeft)
+    {
+        await Task.Delay(TestTiming.Deadline(TimeSpan.FromMilliseconds(200)));
+        releaseLeft.TrySetResult();
     }
 
     private static int RequestTen(SagaState _) => 10;
