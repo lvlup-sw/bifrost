@@ -190,9 +190,10 @@ public sealed partial class ManagedRecoveryRuntimeGate
             }
         }
 
-        bool restored = mark is { } high && (prior is null || prior < high);
+        long floor = Math.Max(mark ?? 0, this.CurrentEpoch?.Value ?? 0);
+        bool restored = prior is null ? mark is not null : prior < floor;
         bool moved = prior is null || restored || !recorded!.SameServer(server);
-        long next = moved ? Math.Max(prior ?? 0, mark ?? 0) + 1 : prior!.Value;
+        long next = moved ? Math.Max(prior ?? 0, floor) + 1 : prior!.Value;
         await using (var write = new NpgsqlCommand("""
             INSERT INTO bifrost_allocation.managed_epoch AS e
                 (installation, epoch, server_address, server_port, system_identifier, endpoint_generation,
@@ -232,8 +233,8 @@ public sealed partial class ManagedRecoveryRuntimeGate
 
         await transaction.CommitAsync(cancellationToken);
         var epoch = new RecoveryEpoch(installation, next);
-        var previous = Interlocked.Exchange(ref this.current, epoch);
         await this.highWater.WriteAsync(epoch, cancellationToken);
+        var previous = Interlocked.Exchange(ref this.current, epoch);
         if (preflight && !server.HasSystemIdentifier)
         {
             LogSystemIdentifierUnavailable(this.logger, installation);
@@ -241,7 +242,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
 
         if (restored)
         {
-            LogRestoreDetected(this.logger, installation, prior ?? 0, mark ?? 0, next);
+            LogRestoreDetected(this.logger, installation, prior ?? 0, floor, next);
         }
 
         if ((previous?.Value ?? prior) is { } from && from != next)
@@ -293,15 +294,15 @@ public sealed partial class ManagedRecoveryRuntimeGate
             };
         }
 
-        if ((mark is { } high && row < high) || !recorded.SameServer(server))
+        if (row < Math.Max(mark ?? 0, this.CurrentEpoch?.Value ?? 0) || !recorded.SameServer(server))
         {
             return false;
         }
 
         await transaction.CommitAsync(cancellationToken);
         var epoch = new RecoveryEpoch(this.options.Installation, row);
-        var previous = Interlocked.Exchange(ref this.current, epoch);
         await this.highWater.WriteAsync(epoch, cancellationToken);
+        var previous = Interlocked.Exchange(ref this.current, epoch);
         if (previous is not null && previous.Value != row)
         {
             Interlocked.Increment(ref this.renewalCount);

@@ -145,6 +145,59 @@ public sealed class ManagedRecoveryEpochTests
 
     [Test]
     [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+    public async Task VerifySendAsync_TimelineChangedOnTheSameServer_RenewsTheEpoch()
+    {
+        var connection = await CreateDatabaseAsync(Primary);
+        try
+        {
+            await using var workload = NpgsqlDataSource.Create(connection);
+            var gate = Gate(workload, "timeline", HighWaterDirectory());
+            var prepared = await gate.StartAsync();
+            await ScalarAsync(connection,
+                "UPDATE bifrost_allocation.managed_epoch SET system_identifier = split_part(system_identifier, '/', 1) || '/FFFFFFFF'");
+
+            await Assert.ThrowsAsync<RecoveryGateException>(() => gate.VerifySendAsync(prepared, CancellationToken.None));
+            await Assert.That(gate.CurrentEpoch!.Value).IsEqualTo(prepared.Value + 1);
+            await Assert.That(gate.RenewalCount).IsEqualTo(1L);
+            await gate.VerifySendAsync(gate.CurrentEpoch, CancellationToken.None);
+        }
+        finally
+        {
+            await DropDatabaseAsync(connection);
+        }
+    }
+
+    [Test]
+    [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+    public async Task VerifySendAsync_RowBelowTheHostEpochWithoutAMark_DetectsARestore()
+    {
+        var connection = await CreateDatabaseAsync(Primary);
+        var directory = HighWaterDirectory();
+        try
+        {
+            await using var workload = NpgsqlDataSource.Create(connection);
+            var gate = Gate(workload, "rewound", directory);
+            var started = await gate.StartAsync();
+            await ScalarAsync(connection, "UPDATE bifrost_allocation.managed_epoch SET epoch = 5");
+            await Assert.ThrowsAsync<RecoveryGateException>(() => gate.VerifySendAsync(started, CancellationToken.None));
+            await Assert.That(gate.CurrentEpoch!.Value).IsEqualTo(5L);
+            Directory.Delete(directory, recursive: true);
+            await ScalarAsync(connection, "UPDATE bifrost_allocation.managed_epoch SET epoch = 3");
+
+            await Assert.ThrowsAsync<RecoveryGateException>(() => gate.VerifySendAsync(gate.CurrentEpoch, CancellationToken.None));
+            await Assert.That(gate.CurrentEpoch!.Value).IsEqualTo(6L);
+            var marked = (bool)(await ScalarAsync(connection,
+                "SELECT restored_at IS NOT NULL FROM bifrost_allocation.managed_epoch WHERE installation = 'rewound'"))!;
+            await Assert.That(marked).IsTrue();
+        }
+        finally
+        {
+            await DropDatabaseAsync(connection);
+        }
+    }
+
+    [Test]
+    [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
     public async Task StageWorkloadReceiptAsync_EpochMovedBeforeCommit_RefusesTheWrite()
     {
         var connection = await CreateDatabaseAsync(Primary);

@@ -35,6 +35,7 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
         ArgumentNullException.ThrowIfNull(options);
         ValidateId(options.Installation, nameof(options));
         ArgumentOutOfRangeException.ThrowIfLessThan(options.DrainTimeout, TimeSpan.Zero, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.DrainTimeout, TimeSpan.FromMilliseconds(int.MaxValue), nameof(options));
         if (options.Acknowledgment is < ManagedCommitAcknowledgment.Unknown or > ManagedCommitAcknowledgment.Asynchronous)
         {
             throw new ArgumentOutOfRangeException(nameof(options), "The commit acknowledgment is not a defined value.");
