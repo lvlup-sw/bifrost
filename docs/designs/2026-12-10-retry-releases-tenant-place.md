@@ -103,11 +103,13 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
         "src/Bifrost.Durable/Allocation/PostgresAllocator.cs",
         "src/Bifrost.Durable/Allocation/PostgresAllocator.Batch.cs",
         "src/Bifrost.Durable/Allocation/PostgresWorkDispatcher.cs",
-        "src/Bifrost.Schema/Allocator/Migrations/",
-        "src/Bifrost.Schema/Allocator/AllocatorContext.cs"
+        "src/Bifrost.Durable/Allocation/PostgresAllocator.Fairness.cs",
+        "src/Bifrost.Schema/Allocator/Migrations/20261204000028_ScheduledRetryFreesTenantPlace.cs",
+        "src/Bifrost.Schema/StoreDefinition.cs"
       ],
       "testFiles": [
-        "tests/Bifrost.Durable.Tests/PostgresAllocatorTests.RetryPlace.cs"
+        "tests/Bifrost.Durable.Tests/PostgresAllocatorTests.RetryPlace.cs",
+        "tests/Bifrost.Durable.Tests/StoreMigrationModelTests.cs"
       ],
       "riskTier": "high",
       "boundaryTouching": true,
@@ -119,7 +121,7 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
         "A check fails when a grant path counts tenant or key activity without the shared predicate.",
         "In a relaxed-priority pool, a parked retry frees its tenant and key counter place, and the counter is restored when the supervisor clears the mark of a due retry."
       ],
-      "instructions": "Add one internal SQL predicate for holding a tenant place and use it in every activity CTE and tenant or key capacity count. Keep pool-wide counts unchanged. Test against PostgreSQL with each dispatch mode the allocator supports (FIFO, rank, rotated exact, rotated relaxed, and the batch path). Add one allocator migration (numbered after any migration already on main at merge) that re-declares the batch grant and handoff functions and log_admitted_work with the predicate and recounts pool_shard_key.active_count.",
+      "instructions": "Add one internal SQL predicate for holding a tenant place and use it in every activity CTE and tenant or key capacity count. Keep pool-wide counts unchanged. Test against PostgreSQL with each dispatch mode the allocator supports (FIFO, rank, rotated exact, rotated relaxed, and the batch path). Add allocator migration 28 (27 belongs to a parallel branch; renumber at merge if needed) that re-declares the batch grant and handoff functions and log_admitted_work with the predicate and recounts pool_shard_key.active_count.",
       "parallelizable": true
     },
     {
@@ -133,7 +135,8 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
       ],
       "files": [
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
-        "src/Bifrost.Durable/Workflow/Supervisor/AttemptSupervisor.cs"
+        "src/Bifrost.Durable/Workflow/Supervisor/AttemptSupervisor.cs",
+        "src/Bifrost.Durable/Allocation/PostgresAllocator.WorkflowPending.cs"
       ],
       "testFiles": [
         "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.RetryPlace.cs"
@@ -158,16 +161,21 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
       ],
       "blockedBy": [],
       "files": [
+        "src/Bifrost/Execution/NonRetryableJobException.cs",
+        "src/Bifrost/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.Durable/Workflow/DurableTracing.cs",
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorContracts.cs",
+        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorDocuments.cs",
         "src/Bifrost.Durable/Workflow/Supervisor/InProcessWorkerLauncher.cs",
         "src/Bifrost.Durable/Workflow/Supervisor/AttemptSupervisor.cs",
-        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
-        "src/Bifrost/Execution/FinalStepFailureException.cs",
-        "src/Bifrost/PublicAPI/",
-        "src/Bifrost.Durable/PublicAPI/"
+        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs"
       ],
       "testFiles": [
-        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.FinalFailure.cs"
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.FinalFailure.cs",
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Supervisor.cs"
       ],
       "riskTier": "high",
       "boundaryTouching": true,
@@ -193,7 +201,7 @@ Source: report ask 1, and N5 (consumers read source to learn what an rc holds).
       ],
       "files": [
         "CHANGELOG.md",
-        "docs/src/content/docs/"
+        "docs/src/content/docs/guide/dispatch-policy.md"
       ],
       "testFiles": [],
       "riskTier": "low",
