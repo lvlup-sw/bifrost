@@ -739,7 +739,10 @@ public static class BifrostServerRegistration
 
         services.AddSingleton<IHostedService>(provider => new ServerSchemaInitializerHostedService(
             dataSourceResolver(provider),
+            options,
             provider.GetRequiredService<ServerDeploymentRegistry>()));
+
+        services.TryAddSingleton(_ => new BifrostServerSharedDatabaseAdmission(options.DefaultPool));
 
         services.TryAddSingleton<IPoolWakeNotifier>(provider => new PostgresWakeNotifier(dataSourceResolver(provider)));
 
@@ -842,11 +845,19 @@ public static class BifrostServerRegistration
 
     private sealed class ServerSchemaInitializerHostedService(
         NpgsqlDataSource dataSource,
+        BifrostServerOptions options,
         ServerDeploymentRegistry deploymentRegistry) : IHostedLifecycleService
     {
         public async Task StartingAsync(CancellationToken cancellationToken)
         {
-            await ServerWorkflowRuntime.InitializeStorageAsync(dataSource, cancellationToken);
+            int cap = Math.Max(16, options.DefaultPoolCapacity);
+            int pendingCap = Math.Max(65_536, cap * 64);
+            await ServerWorkflowRuntime.InitializeStorageAsync(
+                dataSource,
+                cancellationToken,
+                options.DefaultPool,
+                pendingCap,
+                pendingCap);
             await deploymentRegistry.HydrateFromDatabaseAsync(cancellationToken);
         }
 
