@@ -50,7 +50,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await AdvanceUntilSettledAsync(fixture, other, ct)).IsEqualTo(SupervisorDisposition.Committed);
 
         var late = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-test"), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
-        await Task.Delay(TimeSpan.FromSeconds(1), ct);
+        var refused = await fixture.Dispatcher.DispatchNextAsync(new(late.Address), null, ct);
+        await Assert.That(refused.Receipt).IsNull();
         await Assert.That((await fixture.ReadVisitAsync(late.InvocationId))?.Visit.WorkId).IsNull();
 
         var retried = await fixture.Supervisor.AdvanceAsync(parked, ct);

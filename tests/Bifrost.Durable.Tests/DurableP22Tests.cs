@@ -23,6 +23,11 @@ public sealed class DurableP22Tests
 #endif
     }
 
+    /// <summary>
+    /// Starts a missing binary, a short child and a child whose attach hook fails. The failing child sleeps longer than every
+    /// scaled exit wait, so only the launcher's cleanup can end it in time.
+    /// </summary>
+    /// <returns>A task that completes after the checks.</returns>
     [Test]
     public async Task SuspendedProcessLauncher_TryStart_HandlesMissingExecutableAndHookLifecycle()
     {
@@ -68,7 +73,7 @@ public sealed class DurableP22Tests
             await Assert.That(output).IsEqualTo("ok-p22");
         }
 
-        var failingStart = new ProcessStartInfo("/bin/sh", ["-c", "sleep 30"])
+        var failingStart = new ProcessStartInfo("/bin/sh", ["-c", "sleep 600"])
         {
             UseShellExecute = false,
         };
@@ -87,7 +92,29 @@ public sealed class DurableP22Tests
         });
 
         await Assert.That(failedPid).IsNotEqualTo(0);
-        await Assert.That(await HasExitedAsync(failedPid)).IsTrue();
+        try
+        {
+            await Assert.That(await HasExitedAsync(failedPid)).IsTrue();
+        }
+        finally
+        {
+            KillIfRunning(failedPid);
+        }
+    }
+
+    private static void KillIfRunning(int pid)
+    {
+        try
+        {
+            using var survivor = Process.GetProcessById(pid);
+            survivor.Kill(entireProcessTree: true);
+        }
+        catch (ArgumentException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
     }
 
     private static async Task<bool> HasExitedAsync(int pid)
