@@ -156,3 +156,72 @@ The assembly verifies each stored result against its exact dispatch address, act
 Use `FindLatestAsync` or the provider controller's `observe-catalog` operation to select a point at or before a requested timeline and LSN. Alarm on missing, stale or expiring points with `bifrost-recovery health` and protect the catalog independently.
 
 The assembly fixture compares a protected database and physical restore against a separate PostgreSQL catalog. The deployment supplies its durable provider witnesses, real object and key storage, application reference readers and ingress reconciliation authority. Verify those adapters and the candidate worker credential fence before opening ingress. Record deployment-equivalent proof in [Bifrost #218](https://github.com/lvlup-sw/bifrost-legacy/issues/218).
+
+## Managed PostgreSQL
+
+Use the managed profile when a provider runs the WAL archive, the replicas and the failover. The protected profile above needs controls that a managed provider does not give: a named synchronous standby, an independent control cluster and an external controller that fences the former writer. A host takes one profile. A host that registers both fails at startup.
+
+### What the managed profile does
+
+- The writer epoch is one row in `bifrost_allocation.managed_epoch`, in the workload database. Every host of an installation follows that row.
+- Each workload mutation locks the row `FOR SHARE` in its own transaction. The mutation commits only under its own epoch.
+- Each check compares the server identity with the identity on the row: `inet_server_addr()`, `inet_server_port()`, the system identifier when the role can read `pg_control_system()`, and an optional endpoint generation from the host. A server in recovery refuses the mutation.
+- When the identity changes, the host renews the epoch in process. It stops granting permits, drains the permits in flight for at most `DrainTimeout` (30 seconds by default), moves the epoch with compare-and-swap, and continues. The call that found the change is refused, and the caller retries under the new epoch. `RecoveryRuntimeSession.Epoch` follows the renewal, so a launch, stop or worker callback from the old epoch is refused, and the supervisor re-runs that attempt.
+- After each epoch move, the host writes a high-water mark outside the database. When a database holds an epoch row below that mark, the host detects a restore. It moves the epoch past the mark and sets the restore mark on the row.
+- While the restore mark is set, each external send asks `IEffectDestinationObserver` for the state of the effect at its destination before the send goes out. `Applied` records the receipt and does not send. `ProvenNotApplied` for the current send revision releases the send under the original case identity. `Unknown`, or no observer, records `Unknown` on the effect case, which sends it to review.
+- The trusted worker runner accepts a ledger on the workload cluster, in its own database, or on a second managed cluster.
+
+### Provider guarantees
+
+Set `ManagedRecoveryOptions` from the provider's own statement. The table shows the common providers on 2026-12-10. Check the provider's current documentation for your plan and region before you set the values.
+
+| Provider and deployment | `Acknowledgment` | `AutomaticFailover` | Point-in-time recovery |
+|---|---|---|---|
+| Amazon RDS for PostgreSQL, Multi-AZ DB instance | `Synchronous` (one standby) | Yes | Up to 35 days |
+| Amazon RDS for PostgreSQL, Multi-AZ DB cluster | `Synchronous` (semisynchronous: one reader acknowledges) | Yes | Up to 35 days |
+| Amazon Aurora PostgreSQL | `Synchronous` (storage quorum across three zones) | Yes | Up to 35 days |
+| Azure Database for PostgreSQL flexible server, high availability on | `Synchronous` | Yes | Up to 35 days |
+| Google Cloud SQL for PostgreSQL, high availability on | `Synchronous` (regional disk) | Yes | Set by the log retention of the edition |
+| Neon | `Synchronous` (safekeeper quorum) | Yes (a new compute attaches) | The project's history window |
+| Supabase | `Unknown` (one primary; read replicas are asynchronous) | No | PITR add-on, 7, 14 or 28 days |
+| PlanetScale for Postgres | `Unknown` until the provider states that a commit waits for a replica | Yes | The configured backup retention |
+| A provider without high availability, or a single-zone instance | `Asynchronous` or `Unknown` | No | The provider's backup window |
+
+Set `RequireLosslessFailover` only on a `Synchronous` provider. Startup refuses it with `Asynchronous` or `Unknown`.
+
+### Setup
+
+1. Migrate the allocator store to `20261204000027_ManagedRecovery` with the operator credential, as for any allocator migration.
+2. Grant the workload role `SELECT`, `INSERT` and `UPDATE` on `bifrost_allocation.managed_epoch`. The managed profile needs no superuser, replication or `pg_monitor` role. Without `EXECUTE` on `pg_control_system()`, the host starts and records that the system identifier is unavailable.
+3. Register the profile on every host of the installation, with the same `Installation`:
+
+   ```csharp
+   services.AddBifrostManagedRecovery(new ManagedRecoveryOptions
+   {
+       Installation = "delivery-production",
+       Acknowledgment = ManagedCommitAcknowledgment.Synchronous,
+       AutomaticFailover = true,
+       RecoveryWindow = TimeSpan.FromDays(7),
+       HighWater = sharedHighWater,
+       Observer = destinationObserver,
+   });
+   ```
+
+4. Give the hosts one shared `IManagedRecoveryHighWater`, for example in the provider's object store. The default `FileManagedRecoveryHighWater` keeps one file per host, under `HighWaterDirectory`, so only a host that kept its file detects a restore.
+5. Supply an `IEffectDestinationObserver` for each destination that can look up an effect by its case identity. Without one, every send after a restore goes to review.
+6. If the provider exposes an endpoint or failover generation, return it from `EndpointGeneration`. It detects a failover that keeps the address and port.
+
+### Restore
+
+1. Restore the database with the provider's point-in-time recovery, and point the hosts at it.
+2. If the restore kept an epoch row at or above the high-water mark, for example because the hosts lost their high-water files, call `ManagedRecoveryRuntimeGate.RecordRestoreAsync` once. It moves the epoch and sets the restore mark.
+3. Work through the review cases that the observer could not resolve.
+4. When every rewound effect is observed or reviewed, call `ClearRestoreAsync`. Sends then go out without an observation. `ReadRestoreMarkAsync` shows whether the mark is set.
+
+### Guarantees that the managed profile does not give
+
+- **No witnessed recovery drill.** The provider runs failover and restore. The profile cannot observe or record them as the protected drill does.
+- **No fence of a former writer that the provider did not demote.** The profile relies on the provider to stop the old primary. A server that reports `pg_is_in_recovery()` is refused, but a split-brain writer that still answers as a primary is not detected.
+- **No lossless failover on an asynchronous provider.** A failover can lose commits that the provider acknowledged. The epoch fences the work that follows, but it cannot bring lost commits back.
+- **No independent journal of external sends.** A restore rewinds the effect journal with the rest of the database. The destination observer and review replace the protected profile's independent send journal.
+- **No protected Quartz recovery fence.** `PostgresQuartzRecoveryFence` stays protected-only.

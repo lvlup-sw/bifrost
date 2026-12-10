@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Managed PostgreSQL recovery (#503)
+
+- `AddBifrostManagedRecovery` adds a recovery profile for managed PostgreSQL providers (RDS, Aurora, Azure, Cloud SQL, Neon, Supabase, PlanetScale). The writer epoch lives in `bifrost_allocation.managed_epoch` (allocator migration 27). Every host follows it. A failover renews it in process, and a send, launch, stop or callback under the old epoch is refused.
+- `ManagedRecoveryOptions` records the provider's stated guarantees. Startup refuses `RequireLosslessFailover` on a provider with `Asynchronous` or `Unknown` commit acknowledgment.
+- A restore is detected from an independent high-water mark (`IManagedRecoveryHighWater`), or recorded with `RecordRestoreAsync`. Until `ClearRestoreAsync`, each external send asks `IEffectDestinationObserver` first, and an unproven effect goes to review.
+- `RecoveryRuntimeSession.Epoch` follows the renewal on a managed gate. On the protected gate it is still the issued epoch.
+- The trusted worker runner accepts a ledger on the workload cluster under the managed profile. The attempt supervisor needs no worker artifact registrar under the managed profile.
+- See "Managed PostgreSQL" in `docs/operations/postgresql-recovery.md`.
+
 ### Dependencies
 
 - MemoryPack is 1.22.0, for its security fix.
