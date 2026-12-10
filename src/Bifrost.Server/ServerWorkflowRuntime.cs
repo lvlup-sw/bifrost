@@ -64,6 +64,10 @@ public sealed partial class ServerWorkflowRuntime
         CREATE INDEX IF NOT EXISTS workflow_run_by_workflow_idx
             ON bifrost_server.workflow_run (workflow_name, workflow_version, updated_at DESC);
 
+        CREATE INDEX IF NOT EXISTS workflow_run_running_idx
+            ON bifrost_server.workflow_run (tenant, workflow_name, workflow_version, scope)
+            WHERE status = 'Running';
+
         CREATE TABLE IF NOT EXISTS bifrost_server.workflow_checkpoint (
             tenant text COLLATE "C" NOT NULL,
             workflow_name text COLLATE "C" NOT NULL,
@@ -970,9 +974,31 @@ public sealed partial class ServerWorkflowRuntime
                 cancellationToken,
                 hydratePriorMemos: currentPayload.HydratePriorMemos);
 
+            bool retryableTransportDrop = this.stepExecutor.TryTakeTransportDropRetryable(currentGrant.WorkId);
+
             if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Superseded)
             {
                 return stepOutcome.Outcome;
+            }
+
+            if (retryableTransportDrop &&
+                stepOutcome.Outcome.Kind == AllocationOutcomeKind.Failed &&
+                attemptNumber < 4)
+            {
+                var rotatedLease = await this.TryRotateStepLeaseForRetryAsync(
+                    currentGrant.Tenant,
+                    currentGrant.WorkId,
+                    currentLease.LeaseId,
+                    currentLease.Payload,
+                    cancellationToken);
+                if (rotatedLease is not null)
+                {
+                    grant.ActiveLeaseOverride = (currentGrant.WorkId, rotatedLease.LeaseId);
+                    currentLease = rotatedLease;
+                    currentPayload = currentPayload with { HydratePriorMemos = true };
+                    await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
+                    continue;
+                }
             }
 
             if (stepOutcome.YieldRecheckAt is { } recheckAt)

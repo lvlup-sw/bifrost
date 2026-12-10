@@ -39,6 +39,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     private readonly ConcurrentDictionary<Guid, WorkflowInferenceEvidenceV1> inferenceEvidence = new();
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> latestHeartbeats = new();
     private readonly ConcurrentDictionary<Guid, ActiveStreamEntry> activeStreams = new();
+    private readonly ConcurrentDictionary<Guid, bool> transportDropRetryable = new();
 
     /// <summary>Initializes a new instance of the <see cref="HttpStepExecutor"/> class.</summary>
     /// <param name="httpClient">The HTTP/2 client used to invoke Handler SDK endpoints.</param>
@@ -85,6 +86,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// <returns><see langword="true"/> if inference evidence was captured for <paramref name="workId"/>.</returns>
     public bool TryTakeInferenceEvidence(Guid workId, out WorkflowInferenceEvidenceV1? evidence) =>
         this.inferenceEvidence.TryRemove(workId, out evidence);
+
+    internal ServerStepStore StepStore => this.stepStore;
+
+    internal bool TryTakeTransportDropRetryable(Guid workId) =>
+        this.transportDropRetryable.TryRemove(workId, out bool retryable) && retryable;
 
     /// <summary>Reads the most recent heartbeat timestamp observed on an active stream for <paramref name="workId"/>.</summary>
     /// <param name="workId">The active allocator work identifier.</param>
@@ -181,6 +187,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(attemptNumber, 1);
+        this.transportDropRetryable.TryRemove(request.WorkId, out _);
 
         string jobKey = string.Create(CultureInfo.InvariantCulture, $"{request.Executable.Job.Name}@{request.Executable.Job.Version}");
         Uri baseUri = this.endpointResolver.ResolveEndpoint(deploymentId, jobKey);
@@ -274,10 +281,13 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 streamToken);
             if (!response.IsSuccessStatusCode)
             {
+                int statusCode = (int)response.StatusCode;
+                bool retryableStatus = statusCode is 408 or 429 or >= 500;
                 return await this.QuarantineOrFailAsync(
                     request,
-                    $"HandlerHttpStatus{(int)response.StatusCode}",
-                    streamToken);
+                    $"HandlerHttpStatus{statusCode}",
+                    streamToken,
+                    retryableStatus);
             }
 
             await using var stream = await response.Content.ReadAsStreamAsync(streamToken);
@@ -453,7 +463,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     private async ValueTask<StepExecutionOutcome> QuarantineOrFailAsync(
         StepExecutionRequest request,
         string fallbackReason,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool retryableTransportLoss = true)
     {
         bool unconfirmed = await this.stepStore.HasUnconfirmedExternalEffectsAsync(
             request.Address.Tenant,
@@ -466,6 +477,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             {
                 Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
             };
+        }
+
+        if (retryableTransportLoss)
+        {
+            this.transportDropRetryable[request.WorkId] = true;
         }
 
         return new StepExecutionOutcome

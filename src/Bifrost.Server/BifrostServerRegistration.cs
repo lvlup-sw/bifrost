@@ -862,6 +862,10 @@ public static class BifrostServerRegistration
             provider.GetRequiredService<ServerDeploymentRegistry>(),
             provider.GetRequiredService<ServerDirectClaimSession>()));
 
+        services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
+            provider.GetRequiredService<ServerWorkflowRuntime>(),
+            options));
+
         var existingInspection = services.FirstOrDefault(d => d.ServiceType == typeof(IWorkflowInspectionSource));
         if (existingInspection is not null)
         {
@@ -1097,5 +1101,48 @@ public static class BifrostServerRegistration
         public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
         public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class ServerRecoverySweeperHostedService(
+        ServerWorkflowRuntime runtime,
+        BifrostServerOptions options) : BackgroundService
+    {
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            TimeSpan cadence = TimeSpan.FromMilliseconds(Math.Clamp(options.StepLeaseDuration.TotalMilliseconds / 2.0, 50.0, 500.0));
+            try
+            {
+                await Task.Delay(cadence, stoppingToken);
+                using var timer = new PeriodicTimer(cadence);
+                while (!stoppingToken.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await runtime.RecoverInFlightWorkflowsAsync(stoppingToken);
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                    catch (NpgsqlException ex) when (ex is not PostgresException)
+                    {
+                    }
+
+                    if (!await timer.WaitForNextTickAsync(stoppingToken))
+                    {
+                        break;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+            }
+        }
+
+        public override async Task StopAsync(CancellationToken cancellationToken)
+        {
+            await base.StopAsync(cancellationToken);
+            await runtime.WaitForRecoveredTasksAsync(cancellationToken);
+        }
     }
 }

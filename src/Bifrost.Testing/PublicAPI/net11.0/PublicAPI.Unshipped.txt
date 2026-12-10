@@ -1,1 +1,46 @@
 #nullable enable
+Bifrost.Testing.CapturedLeaseCredentials
+Bifrost.Testing.CapturedLeaseCredentials.Attempt.get -> int
+Bifrost.Testing.CapturedLeaseCredentials.Attempt.init -> void
+Bifrost.Testing.CapturedLeaseCredentials.CapturedLeaseCredentials(string! Tenant, string! Scope, string! InvocationId, string! WorkId, string! EffectScope, string! LeaseToken, int Generation, int Attempt) -> void
+Bifrost.Testing.CapturedLeaseCredentials.EffectScope.get -> string!
+Bifrost.Testing.CapturedLeaseCredentials.EffectScope.init -> void
+Bifrost.Testing.CapturedLeaseCredentials.Generation.get -> int
+Bifrost.Testing.CapturedLeaseCredentials.Generation.init -> void
+Bifrost.Testing.CapturedLeaseCredentials.InvocationId.get -> string!
+Bifrost.Testing.CapturedLeaseCredentials.InvocationId.init -> void
+Bifrost.Testing.CapturedLeaseCredentials.LeaseToken.get -> string!
+Bifrost.Testing.CapturedLeaseCredentials.LeaseToken.init -> void
+Bifrost.Testing.CapturedLeaseCredentials.Scope.get -> string!
+Bifrost.Testing.CapturedLeaseCredentials.Scope.init -> void
+Bifrost.Testing.CapturedLeaseCredentials.Tenant.get -> string!
+Bifrost.Testing.CapturedLeaseCredentials.Tenant.init -> void
+Bifrost.Testing.CapturedLeaseCredentials.WorkId.get -> string!
+Bifrost.Testing.CapturedLeaseCredentials.WorkId.init -> void
+Bifrost.Testing.ServerLeaseAttemptPoint
+Bifrost.Testing.ServerLeaseAttemptPoint.Attempt.get -> int
+Bifrost.Testing.ServerLeaseAttemptPoint.Attempt.init -> void
+Bifrost.Testing.ServerLeaseAttemptPoint.Checkpoint.get -> Bifrost.Testing.ServerLeaseCheckpoint
+Bifrost.Testing.ServerLeaseAttemptPoint.Checkpoint.init -> void
+Bifrost.Testing.ServerLeaseAttemptPoint.Credentials.get -> Bifrost.Testing.CapturedLeaseCredentials!
+Bifrost.Testing.ServerLeaseAttemptPoint.Credentials.init -> void
+Bifrost.Testing.ServerLeaseAttemptPoint.ServerLeaseAttemptPoint(Bifrost.Testing.ServerLeaseCheckpoint Checkpoint, int Attempt, Bifrost.Testing.CapturedLeaseCredentials! Credentials) -> void
+Bifrost.Testing.ServerLeaseBarrier
+Bifrost.Testing.ServerLeaseBarrier.Continue() -> void
+Bifrost.Testing.ServerLeaseBarrier.Interrupt() -> void
+Bifrost.Testing.ServerLeaseBarrier.Reached.get -> System.Threading.Tasks.Task<Bifrost.Testing.ServerLeaseAttemptPoint!>!
+Bifrost.Testing.ServerLeaseCheckpoint
+Bifrost.Testing.ServerLeaseCheckpoint.AfterEffectPermit = 2 -> Bifrost.Testing.ServerLeaseCheckpoint
+Bifrost.Testing.ServerLeaseCheckpoint.AfterMemoWrite = 1 -> Bifrost.Testing.ServerLeaseCheckpoint
+Bifrost.Testing.ServerLeaseCheckpoint.BeforeEffectObserve = 3 -> Bifrost.Testing.ServerLeaseCheckpoint
+Bifrost.Testing.ServerLeaseCheckpoint.BeforeMemoWrite = 0 -> Bifrost.Testing.ServerLeaseCheckpoint
+Bifrost.Testing.ServerLeaseCheckpoint.BeforeStepComplete = 4 -> Bifrost.Testing.ServerLeaseCheckpoint
+Bifrost.Testing.ServerLeaseFaultHarness
+Bifrost.Testing.ServerLeaseFaultHarness.CapturedLeases.get -> System.Collections.Generic.IReadOnlyCollection<Bifrost.Testing.CapturedLeaseCredentials!>!
+Bifrost.Testing.ServerLeaseFaultHarness.ReachAsync(Bifrost.Testing.ServerLeaseCheckpoint checkpoint, Bifrost.Testing.CapturedLeaseCredentials! credentials, System.Action? onInterruptAbort = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Bifrost.Testing.ServerLeaseFaultHarness.ServerLeaseFaultHarness() -> void
+Bifrost.Testing.ServerLeaseFaultHarness.StopAt(Bifrost.Testing.ServerLeaseCheckpoint checkpoint, int attempt = 1) -> Bifrost.Testing.ServerLeaseBarrier!
+Bifrost.Testing.ServerLeaseInterruptedException
+Bifrost.Testing.ServerLeaseInterruptedException.Attempt.get -> int
+Bifrost.Testing.ServerLeaseInterruptedException.Checkpoint.get -> Bifrost.Testing.ServerLeaseCheckpoint
+Bifrost.Testing.ServerLeaseInterruptedException.ServerLeaseInterruptedException(Bifrost.Testing.ServerLeaseCheckpoint checkpoint, int attempt) -> void

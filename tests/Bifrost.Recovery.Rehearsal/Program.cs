@@ -176,6 +176,7 @@ internal static class Program
 
         await WriterRehearsal.VerifyAsync();
         await InventoryRehearsal.VerifyAsync();
+        await ServerRecoveryRehearsal.VerifyAsync();
     }
 
     private static string[] RestoreOptions(string timeline, string lsn, string point, string digest) =>
