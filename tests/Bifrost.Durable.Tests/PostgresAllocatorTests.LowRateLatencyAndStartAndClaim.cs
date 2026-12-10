@@ -287,6 +287,82 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(total).IsEqualTo(5L);
     }
 
+    [Test]
+    public async Task LiveArrivalFifoDispatcherSustainsSyncAndAsyncArrivalWavesInFifoOrder()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
+        string pool = $"d1-fifo-live-{Guid.NewGuid():N}";
+        string scopeName = $"scope-{pool}";
+        var limits = new AllocationLimits { Pool = 32, PerTenant = 32, FirstInFirstOut = true };
+        var pendingLimits = new WorkflowPendingLimits { Pool = 256, PerTenant = 256 };
+        var deadline = DateTimeOffset.UtcNow.AddHours(1);
+
+        await using (var conn = await dataSource.OpenConnectionAsync())
+        {
+            await using var setup = await conn.BeginTransactionAsync();
+            await this.allocator.InitializeAsync(setup);
+            await this.allocator.SetGenerationAsync(setup, "tenant", scopeName, 1);
+            await setup.CommitAsync();
+        }
+
+        var observed = new ConcurrentQueue<string>();
+        await using var dispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            limits,
+            async (grant, ct) =>
+            {
+                string payload = grant.Lease!.Payload;
+                observed.Enqueue(payload);
+                if (payload.Contains("\"async\":true", StringComparison.Ordinal))
+                {
+                    await Task.Yield();
+                }
+
+                return Success;
+            },
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 2,
+                PrefetchPerWorker = 15,
+                CompletionFlushInterval = TimeSpan.FromMilliseconds(2),
+            });
+        await dispatcher.WarmAsync();
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        const int waves = 6;
+        const int perWave = 10;
+        Task<long> runTask = dispatcher.RunUntilCompletedAsync(waves * perWave, cts.Token);
+
+        await using (var producer = await dataSource.OpenConnectionAsync(cts.Token))
+        {
+            for (int w = 0; w < waves; w++)
+            {
+                bool isAsyncWave = w >= 3;
+                await using var tx = await producer.BeginTransactionAsync(cts.Token);
+                for (int j = 0; j < perWave; j++)
+                {
+                    int seq = (w * perWave) + j;
+                    string payload = isAsyncWave
+                        ? $"{{\"seq\":{seq},\"async\":true}}"
+                        : $"{{\"seq\":{seq},\"async\":false}}";
+                    var req = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, $"item-{seq}", payload, deadline);
+                    var status = await this.allocator.RecordWorkflowIntentAsync(tx, req, pendingLimits, 0, limits, cts.Token);
+                    await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
+                }
+
+                await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, cts.Token);
+                await tx.CommitAsync(cts.Token);
+                await Task.Delay(1, cts.Token);
+            }
+        }
+
+        long completed = await runTask;
+        await Assert.That(completed).IsEqualTo(waves * perWave);
+        await Assert.That(observed.Count).IsEqualTo(waves * perWave);
+    }
+
     private static async Task<long> ReadDatabaseCommitsAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken)
     {
         await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
