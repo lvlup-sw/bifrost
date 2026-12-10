@@ -5,53 +5,68 @@ outline: deep
 
 # Framework Comparison
 
-:::caution[Written for the retired typed step plans]
-This page shows typed step plans (`StepPlan<TState>`) or generated Wolverine sagas, which have been removed. Workflows are now `[Service]` catalogs compiled into service graphs that run on `LocalWorkflowRunner` or `DurableCoordinator`. See [workflow routes](/bifrost/guide/workflow-routes/) for the current declaration.
-:::
+Bifrost spans three categories that teams often assemble from separate tools: **tenant-fair background job pacing**, **durable multi-step workflow execution**, and **governed AI agent orchestration**. It ships two deployment modes over the same compiled `[Service]` catalog (`U-1`) and the same PostgreSQL 16+ database:
 
-Bifrost spans three categories that teams usually stitch together from separate tools: **tenant-fair background job pacing**, **durable multi-step workflow execution**, and **governed AI agent orchestration**. This guide compares Bifrost honestly against durable execution engines (**Restate.dev**, **DBOS**, **Temporal**), .NET background schedulers (**TickerQ**), and AI agent workflow frameworks (**Microsoft Agent Framework Workflows**, **LangGraph**).
+- **Embedded .NET (`LevelUp.Bifrost.Durable`)** — in-process `PostgresWorkDispatcher` and supervisor-free workflow execution with zero extra processes.
+- **Stateless HTTP/2 server (`LevelUp.Bifrost.Server` + `LevelUp.Bifrost.Server.Sdk`)** — push HTTP/2 NDJSON handler streaming, lease-token-fenced sub-step memos, external-effect permits, versioned shared-database transactional admission (`admit_remote_v1`), and operator lifecycle controls (`pause`, `resume`, `cancel`, `restart`, `migrate`).
+
+This guide compares Bifrost against durable execution engines (**Restate.dev**, **DBOS**, **Temporal**), .NET background schedulers (**TickerQ**), and AI agent workflow frameworks (**Microsoft Agent Framework Workflows**, **LangGraph**).
 
 ## Quick Comparison
 
-| Capability | Bifrost | Restate 1.8.1 | DBOS | TickerQ (10.3 / 10.5+) | Temporal | MAF Workflows | LangGraph |
+| Capability | Bifrost (Embedded & Server) | Restate 1.8.1 | DBOS 1.10.0 | TickerQ (10.3 / 10.5+) | Temporal | MAF Workflows | LangGraph |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **.NET 10 / 11 native** | :white_check_mark: Core | Community SDK (`0.5`) | Community alpha | :white_check_mark: Core | :white_check_mark: Official SDK (`1.22`) | :white_check_mark: Azure / Temporal | |
-| **Python / TS native** | TS contracts | :white_check_mark: | :white_check_mark: | | :white_check_mark: | :white_check_mark: (Python) | :white_check_mark: |
-| **Extra servers beyond Postgres** | **0** (Postgres or RAM) | `restate-server` (Rust Raft + RocksDB) | **0** (Postgres / SQLite) | **0** (Postgres / EF Core) | Temporal cluster | Azure Functions + DTS (or Temporal) | Python host + Postgres/Redis |
-| **20k single-job drain (2-vCPU store, 4w)**[^bench] | **14,086.5/s** (`Relaxed`) | 6,693.4/s (`default`) | — | 591.9/s (`strict4`) / 312.9/s (`default` 32w) | — | — | — |
-| **20k 8-tenant keyed fairness**[^bench] | **13,038.2/s** (`KeyedRelaxed`) | 2,452.7/s (`keyed-rules`) / 668.0/s (`virtual-object`) | — | Not supported | — | — | — |
-| **Durable execution model** | Cursor + visit checkpoints & set-based SQL leases | Journaled RPC over Raft + RocksDB | Decorator step checkpoints in Postgres | Row status updates (`Idle → DueDone`) | Deterministic event-history replay | BSP superstep checkpoints | Graph state checkpoints |
-| **Tenant-fair pacing & backpressure** | :white_check_mark: Bounded pools, quotas & keyed turns | VQueues concurrency / single-writer actors | Queue concurrency & rate limits | Worker cap + job priority | Multi-queue priority & fairness keys | Superstep barriers | |
-| **Compile-time verification** | :white_check_mark: Roslyn (`BF*`, `AGWF*`, `AONT*`) | | | Source-gen job registration | | | |
-| **Saga compensation** | :white_check_mark: Declarative inverse compensation | Manual list in handler | Manual step logic | | :white_check_mark: `Saga` | Manual edges | Manual catch |
-| **Human-in-the-loop approvals** | :white_check_mark: | :white_check_mark: Awakeables | :white_check_mark: `recv` | | :white_check_mark: Signals / Updates | :white_check_mark: | :white_check_mark: Interrupts |
-| **AI audit trail, confidence routing & Thompson Sampling** | :white_check_mark: Built-in | `@restatedev/harness` (TS) | Agent SDK wrappers | | Official MAF / OpenAI / LangGraph integrations | Multi-agent patterns | Multi-agent graphs |
-| **License & runtime key policy** | **BSL 1.1** core and `Inspector` + **Apache-2.0** (`Contracts`, `Client`, `Aspire`) (**no keys**) | **BSL 1.1** server + **Apache-2.0** official SDKs (**no keys**) | **MIT** core + paid Conductor | `10.3`: MIT; **`10.4` / `10.5+`: mandatory `.tqlicense` runtime gate** | **MIT** Server & SDKs | **MIT** SDK (proprietary Azure DTS) | **MIT** library + commercial platform |
+| **.NET 10 / 11 native** | :white_check_mark: Core + HTTP/2 SDK | Community SDK (`0.5`) | Community alpha | :white_check_mark: Core | :white_check_mark: Official SDK (`1.22`) | :white_check_mark: Azure / Temporal | |
+| **Python / TS / Go native** | TS contracts + HTTP/2 protocol | :white_check_mark: | :white_check_mark: | | :white_check_mark: | :white_check_mark: (Python) | :white_check_mark: |
+| **Stateful stores beyond Postgres** | **0** (PostgreSQL 16+ or RAM) | `restate-server` (Rust Raft + RocksDB) | **0** (PostgreSQL / SQLite) | **0** (PostgreSQL / EF Core) | Temporal cluster + DB | Azure Functions + DTS (or Temporal) | Python host + Postgres/Redis |
+| **20k drain — HTTP/2 loopback**[^g3] | **14,347.2/s** (`Bifrost.Server`) | 6,224.7/s (`restate-default`) | 4,458.7/s (in-process Go) | — | — | — | — |
+| **20k drain — embedded .NET**[^p1] | **24,064.5/s** (`Fifo`) / **20,267.5/s** (`Relaxed`) | — | — | 2,972/s (`live`) / 948/s (`strict4`)[^breadth] | — | — | — |
+| **20k 8-key capped fairness**[^p1][^g3] | **17,208.7/s** (embedded `KeyedRelaxed`) | 1,934.7/s (HTTP/2 `keyed-rules`) | 2,849/s (`keyed-poll10`)[^breadth] | Not supported | — | — | — |
+| **3-step workflow (2,048 runs)**[^g3][^p1] | **1,590.2 runs/s** (`4,770.6 steps/s`, HTTP/2 `Bifrost.Server`) · **1,004.0 runs/s** (`3,011.9 steps/s`, embedded .NET) | **5,682.6 runs/s** (**17,047.7 steps/s**, HTTP/2 RocksDB) | 1,231.0 runs/s (3,693.0 steps/s, in-process Go) | Not supported | — | — | — |
+| **Single-store Postgres PITR & atomic business tx handoff** | :white_check_mark: Physical PITR + `admit_remote_v1` | Separate Raft/RocksDB snapshot boundary | :white_check_mark: Postgres | :white_check_mark: Postgres | Separate cluster store | Separate DTS store | App-managed |
+| **Compile-time verification** | :white_check_mark: Roslyn (`AGWF*`, `AONT*`) | | | Source-gen job registration | | | |
+| **Human-in-the-loop approvals & awakeables** | :white_check_mark: Typed gates + awakeables | :white_check_mark: Awakeables | :white_check_mark: `recv` | | :white_check_mark: Signals / Updates | :white_check_mark: | :white_check_mark: Interrupts |
+| **AI audit trail, confidence routing & Thompson Sampling** | :white_check_mark: Built-in + Postgres session store | `@restatedev/harness` (TS) | Agent SDK wrappers | | Official MAF / OpenAI / LangGraph integrations | Multi-agent patterns | Multi-agent graphs |
+| **License & runtime key policy** | **BSL 1.1** core, `Server` (self-host grant) & `Inspector` + **Apache-2.0** (`Contracts`, `Client`, `Server.Sdk`, `Aspire`) (**no keys**) | **BSL 1.1** server + **Apache-2.0** official SDKs (**no keys**) | **MIT** core + paid Conductor | `10.3`: MIT; **`10.4` / `10.5+`: mandatory `.tqlicense` runtime gate** | **MIT** Server & SDKs | **MIT** SDK (proprietary Azure DTS) | **MIT** library + commercial platform |
 
-[^bench]: Empirical single-job dispatch numbers come from the [5-Engine Postgres Dispatch Benchmark](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-comparison.md) draining 20,000 preloaded durable jobs on Linux x64 (`--cpus=2 --memory=4g` single-node storage/server container, `DOTNET_PROCESSOR_COUNT=4` .NET 10 worker host, `fsync=on` / synchronous WAL). Note scope and transport differences: Bifrost exercises `PostgresWorkDispatcher` in-process (`CompletionBatchSize = 128`), whereas Restate dispatches over loopback HTTP/2 to an ASP.NET Core worker using community `Restate.Sdk 0.5.0`; multi-step durable workflow latency and throughput are not measured by this single-job drain harness. Cells marked `—` were not part of the harness.
+[^g3]: Symmetric HTTP/2 server session recorded on 2026-12-10 at commit `e9d5dd90f9150188a48677b206b167391c530c72` (`v4.1.0-rc.7-27-ge9d5dd90`), median of five interleaved rounds on a pinned 4-vCPU Linux host (`--store-cpus 0,1` with 4 GiB RAM, `--worker-cpus 2,3` with `DOTNET_PROCESSOR_COUNT=2` / `GOMAXPROCS=2`, PostgreSQL 16 `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `pg_test_fsync` `fdatasync = 538 µs`). Raw tables: [`postgres-dispatch-2026-12-10-g3-summary.csv`](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-2026-12-10-g3-summary.csv) and [`postgres-dispatch-2026-12-10-g3-latency-summary.csv`](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-2026-12-10-g3-latency-summary.csv).
+[^p1]: Phase 1 embedded `.NET` session recorded on 2026-12-10 at the same commit `e9d5dd90f9150188a48677b206b167391c530c72` (`v4.1.0-rc.7-27-ge9d5dd90`), median of five interleaved rounds under the same 4-vCPU pinning (`pg_test_fsync` `fdatasync = 447 µs`), against the calibrated `v4.1.0-rc.7` baseline at commit `0617cf5e44ddee2bfa64f4076528824f9d00b6f6`. Raw tables: [`postgres-dispatch-2026-12-10-phase1-summary.csv`](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-2026-12-10-phase1-summary.csv) and [`postgres-dispatch-2026-12-10-phase1-latency-summary.csv`](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-2026-12-10-phase1-latency-summary.csv).
+[^breadth]: Six-engine breadth session recorded on 2026-12-09 at merge commit `6abf46f528e460a4192a2e6e23365b9c3af27c6b` (4-vCPU Xeon, `--store-cpus 0,1`, `--worker-cpus 2,3`, `fsync=on`). Full tables: [Postgres Dispatch Comparison](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-comparison.md).
 
 ---
 
-## Empirical 20,000-Job Durable Dispatch Summary
+## Verified Benchmark Summary (Commit `e9d5dd90f9150188a48677b206b167391c530c72`)
 
-Before comparing APIs, consider what happens under `fsync=on` and `synchronous_commit=on` when a 20,000-job backlog hits a 2-vCPU storage container:
+Every claim below separates **symmetric HTTP/2 loopback** (`LevelUp.Bifrost.Server` vs `Restate 1.8.1`) from **embedded in-process execution** (`LevelUp.Bifrost.Durable` in-process .NET and `DBOS 1.10.0` in-process Go), measured across five interleaved rounds per cell with `fsync=on`:
 
-| Engine & Mode | 64 jobs (/s) | 2,048 jobs (/s) | 20,000 jobs (/s) | Commits (Syncs) / Job | WAL KB / Job |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **Bifrost `Relaxed`** (`default`, 4w, 2 shards) | 2,287.5 | 11,490.3 | **14,086.5** | **0.0168** | 5.68 |
-| **Bifrost `KeyedRelaxed`** (8 keys + per-key cap) | 1,337.9 | 13,149.9 | **13,038.2** | **0.0167** | 5.95 |
-| **Bifrost `Exact`** (`default`, 4w) | 1,154.8 | 10,216.9 | **9,113.2** | **0.0082** | 7.93 |
-| **Bifrost `Fifo`** (`default`, 4w) | 2,155.5 | 7,392.9 | **7,736.9** | **0.0083** | 8.37 |
-| **Restate 1.8.1 `default`** (preloaded drain) | 2,673.6 | **13,415.6** | 6,693.4 | 0.0641 | **0.79** |
-| **TickerQ 10.3.0 `unpaced64`** (live `AddBatchAsync(500)`) | 251.5 | 2,200.8 | 4,973.1 | 2.1665 | 1.41 |
-| **Restate 1.8.1 `live-send`** (HTTP/2 send + drain) | 773.7 | 3,873.3 | 3,358.9 | 0.0673 | 1.84 |
-| **Restate 1.8.1 `keyed-rules`** (8 keys, `128` pool / `32` key) | **6,208.1** | 12,446.6 | 2,452.7 | 0.1524 | 0.81 |
-| **Restate 1.8.1 `virtual-object`** (8 single-writer actor keys) | 1,721.2 | 1,290.6 | 668.0 | 1.1260 | 0.88 |
-| **TickerQ 10.3.0 `strict4`** (preload drain, 4w) | 187.6 | 542.8 | 591.9 | 6.2799 | 1.40 |
-| **Hangfire 1.8.25 `w32`** (preload drain, 32w) | 222.1 | 343.4 | 423.6 | 21.0988 | 4.57 |
-| **TickerQ 10.3.0 `default`** (out-of-the-box, 32w) | 217.6 | 494.6 | 312.9 | 6.5321 | 1.41 |
+### 1. Symmetric HTTP/2 Server & Postgres Engines (Gate G3)
 
-Under synchronous durability, `XLogFlush` / WAL sync frequency dominates wall-clock throughput. Bifrost claims and completes up to 128 jobs per single-CTE SQL statement (`0.008–0.017` commits/job), sustaining **14,086.5 jobs/s** on stock PostgreSQL 16 without a sidecar server.
+| Workload | Engine & arm | Transport arm | Median throughput / latency | WAL syncs | WAL bytes | Store + worker CPU |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 20k job drain | **`LevelUp.Bifrost.Server`** (`bifrost-server`) | HTTP/2 loopback | **14,347.2 jobs/s** | **0.0069 / job** | 1,525.4 / job | **0.046 + 0.039 ms** |
+| 20k job drain | Restate 1.8.1 (`restate-default`) | HTTP/2 loopback | 6,224.7 jobs/s | 0.0563 / job | **800.9 / job** | 0.142 + 0.093 ms |
+| 20k job drain | DBOS 1.10.0 (`dbos-default`) | In-process Go | 4,458.7 jobs/s | 0.0242 / job | 1,656.7 / job | 0.335 + 0.046 ms |
+| 3-step workflow (2,048 runs) | Restate 1.8.1 (`restate-workflow`) | HTTP/2 loopback | **5,682.6 runs/s (17,047.7 steps/s)** | 0.0444 / run | **2,813.4 / run** | **0.283 + 0.068 ms** |
+| 3-step workflow (2,048 runs) | **`LevelUp.Bifrost.Server`** (`bifrost-server-workflow`) | HTTP/2 loopback | **1,590.2 runs/s (4,770.6 steps/s)** | 0.3945 / run | 12,992.6 / run | 0.836 + 0.703 ms |
+| 3-step workflow (2,048 runs) | DBOS 1.10.0 (`dbos-workflow`) | In-process Go | 1,231.0 runs/s (3,693.0 steps/s) | 0.1279 / run | 3,251.4 / run | 0.790 + 0.202 ms |
+| Open-loop latency `100/s` | **`LevelUp.Bifrost.Server`** (`bifrost-server`) | HTTP/2 loopback | **p50 5.68 ms · p99 9.51 ms** (`0/5` sat.) | — | — | — |
+| Open-loop latency `100/s` | Restate 1.8.1 (`restate-latency`) | HTTP/2 loopback | p50 8.84 ms · p99 43.14 ms (`0/5` sat.) | — | — | — |
+| Open-loop latency `1,000/s` | Restate 1.8.1 (`restate-latency`) | HTTP/2 loopback | **p50 8.05 ms** · p99 56.05 ms (`0/5` sat.) | — | — | — |
+| Open-loop latency `1,000/s` | **`LevelUp.Bifrost.Server`** (`bifrost-server`) | HTTP/2 loopback | p50 11.56 ms · **p99 23.81 ms** (`0/5` sat.) | — | — | — |
+| Open-loop latency `4,000/s` | **`LevelUp.Bifrost.Server`** (`bifrost-server`) | HTTP/2 loopback | **p50 15.15 ms · p99 24.06 ms** (`0/5` sat.) | — | — | — |
+| Open-loop latency `4,000/s` | Restate 1.8.1 (`restate-latency`) | HTTP/2 loopback | p50 44.08 ms · p99 83.69 ms (`0/5` sat.) | — | — | — |
+
+### 2. Embedded In-Process .NET (`LevelUp.Bifrost.Durable`, Gates G1, W4, D1–D6)
+
+| Workload | Bifrost arm (embedded in-process .NET) | Baseline `v4.1.0-rc.7` (`0617cf5e`) | Verified `e9d5dd90` | Gain / result |
+| --- | --- | ---: | ---: | --- |
+| 3-step workflow (2,048 runs, `G1`) | `bifrost-workflow` | 19.3 runs/s (58.0 steps/s) | **1,004.0 runs/s (3,011.9 steps/s)** | **51.9×** throughput; `0.111` commits/step |
+| 20k job drain (`D2`, `D5`) | `Bifrost Fifo` (`hosted`) | 10,837.3 jobs/s (`default`) | **24,064.5 jobs/s** | `969.3 B` WAL/job; `0.0162` commits/job |
+| 20k job drain (`D2`, `D5`) | `Bifrost Relaxed` (`hosted` / `default`) | 14,050.9 / 12,990.4 jobs/s | **20,267.5 / 19,323.7 jobs/s** | Non-bimodal (`spread 1.37`); `1,288 / 1,690 B` WAL/job |
+| 20k 8-key capped drain (`D4`) | `Bifrost KeyedRelaxed` (`hosted`) | 7,890.5 jobs/s (`default`) | **17,208.7 jobs/s** | **0.0954 ms** store CPU/job (resident key turns) |
+| 20k strict 4-slot cap (`D3`) | `Bifrost Fifo` (`strict4`) | 1,180.8 jobs/s | **1,715.3 jobs/s** | Inline 1-round-trip claim-on-complete |
+| Cold first-handler latency (`D6`) | `Bifrost Relaxed` (`cold`, 64 jobs) | ~38 ms (2026-12-09) | **5.9 ms** | Pre-warmed connections and prepared plans |
+| Open-loop `100/s` & `4,000/s` (`W4`, `D1`) | `Bifrost Fifo` (`hosted`) | Saturated `5/5` at `4,000/s` | **p50 5.28 ms** (`100/s`) · **p99 10.33 ms** (`4,000/s`, `0/5` sat.) | Direct listen wake + micro-batched claim |
 
 ---
 
@@ -59,310 +74,165 @@ Under synchronous durability, `XLogFlush` / WAL sync frequency dominates wall-cl
 
 ### Restate.dev (1.8.1)
 
-[Restate](https://restate.dev/) is a durable execution engine written in Rust that journals RPC invocations, promises ("awakeables"), and keyed Virtual Object state in its own Raft log and RocksDB storage engine, calling polyglot worker services over HTTP/2 (official SDKs for TypeScript, Java/Kotlin, Go, Python, and Rust; .NET support is provided via the third-party community `Restate.Sdk` package).
+[Restate](https://restate.dev/) is a durable execution engine written in Rust that journals RPC invocations, awakeables, and keyed Virtual Object state in its own Raft log and RocksDB storage engine, calling worker services over HTTP/2 (official SDKs for TypeScript, Java/Kotlin, Go, Python, and Rust; .NET support via community `Restate.Sdk`).
 
-**Strengths:**
-- **Compact storage engine & strong burst throughput:** Because Restate writes to an embedded Rust Raft log + RocksDB LSM-tree without 8 KB SQL B-tree full-page images, it writes only **`0.79 KB/job`** on drain (`1.84 KB/job` full send + drain) and leads at moderate preloaded depths (`6,208.1/s` at 64 jobs; **`13,415.6/s`** at 2,048 jobs).
-- **Polyglot RPC model:** One `restate-server` cluster can coordinate TypeScript, Java, Go, Python, Rust, and C# handlers.
-- **Clean BSL 1.1 licensing:** Like Bifrost, Restate licenses its server under **BSL 1.1** (converting to Apache-2.0 after 4 years, no runtime license keys for internal/embedded use) and its SDKs under **Apache-2.0**.
+**Where Restate leads:**
+- **Sub-kilobyte per-job write volume:** Restate writes to an embedded Rust Raft log + RocksDB LSM-tree without 8 KiB SQL page images, recording **`800.9 B/job`** on 20k single-job drain (vs `969.3–1,690.3 B/job` for embedded Bifrost and `1,525.4 B/job` for `Bifrost.Server` on PostgreSQL 16).
+- **Raw HTTP/2 multi-step workflow rate:** Because Restate journals all three steps of a sequential workflow inside one local RocksDB partition log, `restate-workflow` reaches **`5,682.6 runs/s` (`17,047.7 steps/s`)** at 2,048 runs versus **`1,590.2 runs/s` (`4,770.6 steps/s`)** for `LevelUp.Bifrost.Server` over PostgreSQL 16.
+- **`1,000/s` median HTTP/2 latency & official polyglot SDKs:** At `1,000/s` offered HTTP/2 load, Restate leads on `p50` (`8.05 ms` vs `Bifrost.Server` `11.56 ms`), and ships official SDKs across TypeScript, Java/Kotlin, Go, Python, and Rust.
 
-**Limitations:**
-- **Requires operating a separate stateful distributed system:** If your .NET application already runs on PostgreSQL, Restate adds a stateful Rust Raft + RocksDB cluster to deploy, back up, monitor, and reconcile alongside your relational transactions.
-- **Deep-backlog & flow-control overhead:** Every Restate invocation runs over its own HTTP/2 stream and partition state machine. At **20,000** preloaded jobs on 2 vCPUs, RocksDB L0 flushes and partition scheduling settle Restate `default` to **`6,693.4/s`** (`3,358.9/s` `live-send`). Turning on Restate 1.8's scoped concurrency/keyed fairness rules (`keyed-rules`, 8 keys) doubles WAL syncs/job (`0.064 → 0.152`) and drops throughput to **`2,452.7/s`**—whereas **Bifrost `KeyedRelaxed` reaches `13,038.2/s` (`5.32×`)** on PostgreSQL 16. Restate Virtual Objects serialize one active writer per key (`668.0/s` across 8 keys).
-- **No compile-time workflow verification or AI governance:** Workflow structure is imperative C# code checked only at runtime, with no Roslyn `AGWF*`/`AONT*` diagnostics, Thompson Sampling bandit selection, or typed ontology MCP server.
+**Where Bifrost leads:**
+- **Single-store PostgreSQL ownership, PITR, and atomic business handoff:** Bifrost stores jobs, workflow cursors, sub-step memos, external-effect permits, and agent sessions in PostgreSQL alone. One physical PostgreSQL base backup + WAL archive (`pg_create_restore_point` / `pg_promote`) recovers business tables and workflow state to the exact same LSN, and `bifrost_allocation.admit_remote_v1` admits workflows inside the caller's own `NpgsqlTransaction`. Restate requires operating and backing up a separate stateful Raft + RocksDB cluster whose snapshots sit outside PostgreSQL PITR.
+- **Higher HTTP/2 drain throughput, keyed fairness, and `4,000/s` tail latency:** Over symmetric HTTP/2 loopback (`e9d5dd90f9150188a48677b206b167391c530c72`), `LevelUp.Bifrost.Server` drains 20,000 jobs at **`14,347.2/s`** (**2.30×** Restate `6,224.7/s`), leads `100/s` latency (**p50 `5.68 ms`, p99 `9.51 ms`** vs Restate `8.84 ms` / `43.14 ms`), leads `1,000/s` `p99` (**`23.81 ms`** vs `56.05 ms`), and sustains `4,000/s` at **p50 `15.15 ms`, p99 `24.06 ms`** (**3.48× lower `p99`** than Restate's `44.08 ms` / `83.69 ms`). Under 8 capped tenant keys, embedded `Bifrost KeyedRelaxed` drains **`17,208.7/s`** versus **`1,934.7/s`** for Restate `keyed-rules`.
+- **Compile-time graph verification and AI governance:** Bifrost validates `[Service]` workflow graphs, handler purity (`AGWF053`), and domain ontologies (`AONT*`) during `dotnet build`, and includes event-sourced LLM audit trails and Thompson Sampling agent selection.
 
 **Choose Restate when:**
-- You run polyglot microservices that share durable RPCs across TypeScript, Rust, Java, and .NET
-- Sub-kilobyte WAL amplification and `< 2,048`-job burst latency matter more than avoiding a second stateful server
+- You coordinate polyglot microservices across TypeScript, Rust, Java, Go, and Python and accept operating a dedicated Raft + RocksDB cluster alongside your database
+- Sub-kilobyte log volume or `> 5,000 steps/s` single-partition workflow journaling matters more than unified PostgreSQL PITR
 
 **Choose Bifrost when:**
-- You want **zero extra servers** beyond the PostgreSQL 16 database your .NET 10 app already runs
-- You need high-throughput tenant-fair queues under deep backlogs (`13,038.2/s` `KeyedRelaxed`)
-- You want compile-time verified `StepPlan<TState>` workflows, ontology analyzers, and AI agent governance
+- You want **PostgreSQL as your sole system of record**—either embedded in-process (`LevelUp.Bifrost.Durable`) or as a stateless HTTP/2 coordinator (`LevelUp.Bifrost.Server` + Apache-2.0 `LevelUp.Bifrost.Server.Sdk`)
+- You need atomic SQL transaction-to-workflow handoff (`admit_remote_v1`), unified physical PITR, high-throughput tenant-keyed fairness, compile-time Roslyn verification, and governed .NET AI agents
 
 ---
 
-### DBOS
+### DBOS (1.10.0)
 
-[DBOS](https://www.dbos.dev/) (Database-Oriented Operating System) provides open-source (`MIT`) durable execution libraries for TypeScript, Python, and Go that checkpoint workflow and step completions directly inside PostgreSQL—sharing Bifrost's core conviction that **PostgreSQL alone is enough for durable execution**.
+[DBOS](https://www.dbos.dev/) provides `MIT`-licensed durable execution libraries for TypeScript, Python, and Go that checkpoint workflow and step state directly inside PostgreSQL—sharing Bifrost's conviction that **PostgreSQL alone is enough for durable execution**.
 
 **Strengths:**
-- **Zero extra infrastructure:** Like Bifrost, DBOS runs inside your application process against standard PostgreSQL with no external coordinator cluster.
-- **Low-friction decorator API:** Annotating Python or TypeScript functions with `@DBOS.workflow()` and `@DBOS.step()` persists step outputs for replay on crash recovery.
-- **Permissive MIT core:** Core libraries are MIT-licensed (commercialized via DBOS Cloud / DBOS Pro operational tooling).
+- **Zero extra infrastructure:** Runs directly against standard PostgreSQL with no external coordinator cluster.
+- **Low-friction decorator API & MIT license:** `@DBOS.workflow()` and `@DBOS.step()` decorators in Python/TypeScript (and Go functions) persist step outputs under an MIT core license.
 
 **Limitations:**
-- **No native .NET 10 runtime:** DBOS targets Python, TypeScript, and Go. .NET 10 services would have to bridge out of process over HTTP.
-- **Per-step checkpoint model vs. set-based pacing & event-sourced sagas:** DBOS records step checkpoints for crash recovery, rather than combining stripe-sharded set-based batch pacing (`128` jobs/CTE), keyed tenant turn-taking with per-key concurrency caps, and immutable event-sourced agent audit streams.
-- **No compile-time graph or ontology analysis:** Decorator wiring is validated at runtime, with no Roslyn analyzer equivalent (`AGWF*`/`AONT*`), declarative LIFO `StepCompensation`, or Thompson Sampling agent selection.
+- **No production .NET 10 runtime or HTTP/2 server coordinator:** DBOS targets Python, TypeScript, and Go.
+- **Throughput and queue-polling latency floor:** On the identical 4-vCPU PostgreSQL 16 host (`e9d5dd90f9150188a48677b206b167391c530c72`), DBOS Go drains 20,000 jobs at `4,458.7/s` (vs `14,347.2/s` for HTTP/2 `Bifrost.Server` and `20,267.5–24,064.5/s` for embedded Bifrost), completes 2,048 three-step workflows at `1,231.0 runs/s` (`3,693.0 steps/s` vs `1,590.2 runs/s` / `4,770.6 steps/s` for `Bifrost.Server`), and exhibits a `529.8 ms` `p50` latency at `100/s` due to its 1-second queue poll interval (`3/5` runs saturate at `4,000/s`).
 
 **Choose DBOS when:**
-- Your stack is Python, TypeScript, or Go and you want lightweight Postgres-backed durable functions under an MIT license
+- Your stack is Python, TypeScript, or Go and you want embedded PostgreSQL-backed durable functions under an MIT license
 
 **Choose Bifrost when:**
-- You build on **.NET 10** and want Postgres-native durable execution, high-throughput tenant-fair workload pacing, compile-time verified workflows, and governed AI agents in one cohesive runtime
+- You build on **.NET 10 / 11** (embedded or HTTP/2 server mode) and need sub-6 ms low-rate latency, `14k–24k jobs/s` set-based pacing, tenant-keyed fairness, compile-time verified routes, and governed AI agents
 
 ---
 
 ### TickerQ (10.3 / 10.5+)
 
-[TickerQ](https://tickerq.net/) is a .NET background job and cron scheduler that uses C# source generators to avoid runtime reflection and persists time/cron tickers via EF Core (including PostgreSQL).
+[TickerQ](https://tickerq.net/) is a .NET background job and cron scheduler using C# source generators and EF Core persistence.
 
 **Strengths:**
-- **Familiar .NET job ergonomics:** Simple `[TickerFunction]` attributes for fire-and-forget time tickers and cron jobs, plus an optional dashboard package.
-- **Reflection-free dispatch:** Source-generated delegate registration keeps startup fast for basic scheduled tasks.
+- **Simple .NET cron/time job ergonomics:** `[TickerFunction]` attributes for scheduled tasks without runtime reflection.
 
 **Technical & Licensing Comparison:**
-- **Job scheduler vs. unified durable workflow & agent engine:** TickerQ schedules individual jobs and parent-child triggers. It does not provide durable multi-step sagas with declarative LIFO compensation, durable human-in-the-loop approval gates, compile-time workflow/ontology verification (`AGWF*`/`AONT*`), event-sourced LLM decision histories, or tenant-keyed fair queuing.
-- **20,000-job PostgreSQL throughput (`23.8×` gap on 4-worker preload drain):** Under PostgreSQL 16 with `fsync=on`, TickerQ's preloaded backlog path executes multiple per-row status updates (`Idle → Queued/LockHolder → InProgress → DueDone`, **`6.28–6.53` commits/job**). At 20,000 jobs on 2 PostgreSQL vCPUs, TickerQ `10.3.0` drains **`591.9/s`** at 4 workers and *degrades* under lock/commit contention at higher concurrency (**`312.9/s`** at its out-of-the-box 32-worker default; **`240.8/s`** at 64 workers; **`4,973.1/s`** in unpaced live `AddBatchAsync(500)` mode). Bifrost's set-based batch handoff commits **`0.008–0.017` times/job** and drains **`14,086.5/s`** (`Relaxed`) on the identical 4-worker, 2-vCPU hardware.
-- **Critical 10.3 → 10.4 / 10.5+ licensing shift (runtime license-key gate):** TickerQ `10.3.0` was the final MIT-licensed release. Starting in `10.4.0` and continuing in `10.5+`, TickerQ switched to a commercial/restricted license enforced at runtime by `TickerQLicenseHostedService`, which checks for a cryptographically signed `tickerq.tqlicense` file and **disables job execution** when the license file is absent or invalid. By contrast, Bifrost's `BSL 1.1` core is **free in production forever inside your commercial or internal apps with zero license keys and zero runtime kill switches**, and converts automatically to `Apache-2.0` after 4 years.
-
-**Choose TickerQ when:**
-- You only need low-rate cron/time tickers (`< 500/s`), accept managing `.tqlicense` files in `10.5+` (or pinning `10.3.0`), and do not need tenant fairness or durable multi-step workflows
-
-**Choose Bifrost when:**
-- You refuse runtime license-key gates in your production execution path
-- You need bounded backpressure, tenant-keyed fairness, receipt recovery, and `10,000+` durable jobs/s on PostgreSQL
-- Your roadmap grows from background jobs into human approvals, sagas, and AI agents
+- **Job scheduler vs. durable workflow & agent runtime:** TickerQ schedules individual jobs; it does not provide multi-step durable workflows, human approval gates, awakeables, tenant-keyed fair turns, or LLM decision governance.
+- **PostgreSQL commit amplification:** Under PostgreSQL 16 `fsync=on` (`6abf46f528e460a4192a2e6e23365b9c3af27c6b`), TickerQ `10.3.0` drains 20,000 preloaded jobs at `917–1,001/s` (`3.12–3.63` commits/job; `2,972/s` in `tickerq-live` `AddBatchAsync`), whereas embedded Bifrost drains `19,324–24,065/s` (`0.016–0.033` commits/job at `e9d5dd90f9150188a48677b206b167391c530c72`).
+- **10.4+ runtime license-key gate:** TickerQ `10.3.0` was the final MIT release; `10.4+` / `10.5+` enforce a signed `tickerq.tqlicense` check at startup. Bifrost has **zero runtime license keys or execution gates**.
 
 ---
 
 ### LangGraph
 
-[LangGraph](https://www.langchain.com/langgraph) is part of the LangChain ecosystem, providing a graph-based approach to building agent workflows in Python (and JavaScript).
+[LangGraph](https://www.langchain.com/langgraph) provides Python and TypeScript graph orchestration for LangChain agents (`MIT` library, commercial LangGraph Platform).
 
-**Strengths:**
-- Rich ecosystem of LangChain integrations
-- Active community and comprehensive documentation
-- Flexible graph-based composition
-- Three checkpointing modes (`exit`, `async`, `sync`) for different durability trade-offs
-- `MIT`-licensed open-source library
-
-**Technical Details:**
-
-| Mode | Behavior | Trade-off |
-| --- | --- | --- |
-| `exit` | Persist only on completion/error/interrupt | Best performance, no mid-execution recovery |
-| `async` | Persist asynchronously while next step runs | Good balance, small crash-during-write risk |
-| `sync` | Persist synchronously before each step | Highest durability, per-step write latency |
-
-**Limitations:**
-- **No .NET support** — Python and JavaScript/TypeScript only
-- **No compensation/rollback** — Must implement manually in exception handlers
-- **State checkpoints, not decision event sourcing** — Checkpoints capture current state, not full immutable prompt/decision provenance
-- **No tenant-paced work pools or Thompson Sampling** — Manual routing or static model selection only
-
-**Definition Style:**
-```python
-from langgraph.graph import StateGraph, END
-
-builder = StateGraph(AgentState)
-builder.add_node("agent", call_model)
-builder.add_conditional_edges("agent", should_continue, {
-    "continue": "agent",
-    "end": END,
-})
-graph = builder.compile(checkpointer=PostgresSaver(...))
-```
-
-**Choose LangGraph when:**
-- Your team is Python-native and standardized on LangChain
-- Rapid agent prototyping matters more than compile-time safety or regulated audit trails
-
-**Choose Bifrost when:**
-- You are building in .NET 10
-- You need complete event-sourced audit trails ("what exact context did the agent see?")
-- You want compile-time validation, declarative compensation, and Thompson Sampling agent selection
+- **Choose LangGraph when:** Your team is Python/TypeScript-native and standardized on LangChain.
+- **Choose Bifrost when:** You build in .NET 10 / 11 and need compile-time graph & ontology analyzers (`AGWF*`, `AONT*`), bounded tenant-fair pools, PostgreSQL-persisted `Microsoft.Extensions.AI` agent sessions, and event-sourced decision provenance.
 
 ---
 
 ### Microsoft Agent Framework Workflows
 
-[Microsoft Agent Framework Workflows](https://learn.microsoft.com/en-us/agent-framework/user-guide/workflows/overview) is Microsoft's graph-based orchestration system for AI agent applications, running on Azure Functions with the Durable Task Scheduler (DTS).
+[Microsoft Agent Framework Workflows](https://learn.microsoft.com/en-us/agent-framework/user-guide/workflows/overview) orchestrates multi-agent graphs using Bulk Synchronous Parallel superstep barriers on Azure Functions + Durable Task Scheduler (DTS).
 
-**Strengths:**
-- **5 built-in multi-agent patterns:** Sequential, Concurrent, Group Chat, Handoff, Magentic
-- **DTS Dashboard:** Visual debugging UI showing agent interactions, conversation history, and tool calls
-- **Serverless economics:** Scale-to-zero during long human-in-the-loop waits on Azure Functions
-- **BSP execution model:** Bulk Synchronous Parallel superstep barriers (`Superstep N → BARRIER → Checkpoint → Superstep N+1`)
-
-**Limitations:**
-- **Azure DTS coupling for native MAF Workflows** — Out-of-the-box Azure serverless durability relies on Azure Functions + proprietary Azure Durable Task Scheduler (though MAF agents can also run on Temporal via Temporal's official MAF integration or on Bifrost's PostgreSQL runtime)
-- **Slowest-branch barrier** — BSP supersteps block until all parallel executors in the superstep finish
-- **No declarative compensation, compile-time graph checks, or Thompson Sampling**
-
-**Definition Style:**
-```csharp
-var builder = new WorkflowBuilder();
-builder.AddNode<TriageExecutor>("triage");
-builder.AddNode<BillingExecutor>("billing");
-builder.AddConditionalEdge("triage", "billing", msg => msg.Type == "billing");
-var workflow = builder.Build();
-```
-
-::: tip Deep Dive
-For a comprehensive architectural walkthrough, see [MAF Workflows Deep Dive](/learn/maf-deep-dive).
-:::
-
-**Choose MAF Workflows when:**
-- You are all-in on Azure Functions + DTS and want pre-built Group Chat / Handoff patterns with serverless scale-to-zero
-
-**Choose Bifrost when:**
-- You need cloud-agnostic portability on any PostgreSQL 16 host
-- You need bounded workload pacing, event-sourced audit trails, compile-time validation, and DSL compensation
+- **Choose MAF Workflows when:** You are standardized on Azure Functions + proprietary Azure DTS and want serverless scale-to-zero Group Chat / Handoff templates.
+- **Choose Bifrost when:** You want cloud-agnostic portability on any PostgreSQL 16+ instance (including hosting `Microsoft.Agents.AI` sessions and memoized streaming `IChatClient` turns directly in PostgreSQL via `LevelUp.Bifrost.Agents.AgentFramework.Npgsql`).
 
 ---
 
 ### Temporal
 
-[Temporal](https://temporal.io/) is a battle-tested distributed workflow orchestration platform (`MIT`-licensed Server and SDKs) used at massive scale for mission-critical microservice orchestration.
+[Temporal](https://temporal.io/) is a mature `MIT`-licensed polyglot workflow platform with deterministic event-history replay and official SDKs across Go, Java, TypeScript, Python, and .NET (`Temporalio`).
 
-**Strengths:**
-- **Proven multi-language maturity** — Production-hardened across Go, Java, TypeScript, Python, and .NET (`Temporalio` 1.22), including official integrations for Microsoft Agent Framework (.NET and Python), OpenAI Agents SDK, and LangGraph
-- **First-class saga compensation** — `Saga` helper with LIFO execution
-- **Deterministic event-history replay**, Worker Versioning, Data Converter payload encryption, and built-in Web UI
-
-**Limitations:**
-- **Operational footprint** — Self-hosting requires operating a multi-service Temporal cluster (Frontend, History, Matching, Worker services + persistence/visibility stores) or paying per-action for Temporal Cloud, versus pointing Bifrost at your existing PostgreSQL database
-- **Determinism pitfalls in workflow code** — Replay rules forbid non-deterministic calls directly in workflow methods
-- **No built-in tenant-fair priority pools or AI-native primitives** — Confidence routing, prompt/decision audit events, domain ontology MCP tools, and Thompson Sampling must be hand-built
-
-**Definition Style:**
-```csharp
-public class OrderWorkflow : IOrderWorkflow
-{
-    public async Task<OrderResult> ProcessOrder(OrderInput input)
-    {
-        await activities.ValidateOrder(input);
-        await activities.ProcessPayment(input);
-        return await activities.FulfillOrder(input);
-    }
-}
-```
-
-**Choose Temporal when:**
-- You already operate Temporal Server or Temporal Cloud across polyglot teams for general microservice sagas
-
-**Choose Bifrost when:**
-- You want Postgres-only deployment simplicity in .NET 10 with `14k+/s` paced job dispatch, compile-time verified `StepPlan<TState>` sagas, and first-class AI agent governance
+- **Choose Temporal when:** You already operate Temporal Server or Temporal Cloud across polyglot teams for large-scale microservice sagas.
+- **Choose Bifrost when:** You want PostgreSQL-only operational simplicity (embedded or stateless `LevelUp.Bifrost.Server`), atomic relational-to-workflow admission, bounded tenant-keyed job pools, and built-in .NET compile-time verification and AI governance.
 
 ---
 
-## Compensation & Licensing Summary
+## Workflow Authoring & Licensing Summary
 
-### Saga Compensation
+### Compile-Time Verified Service Routes
 
-| System | Compensation Support | Mechanism |
-| --- | --- | --- |
-| **Bifrost** | `StepCompensation<TState, TStep>` | Declarative property in `StepPlan<TState>`, compile-time checked, automatic reverse-order (LIFO) rollback |
-| **Temporal** | `Saga.addCompensation()` | Imperative runtime registration, LIFO execution |
-| **Restate 1.8.1** | Manual list of undo actions | User code appends lambdas and iterates in `catch` |
-| **DBOS** | Manual compensation steps | User code catches errors and invokes `@DBOS.step()` undo functions |
-| **TickerQ** | None | Single-job / trigger scheduler |
-| **MAF Workflows / LangGraph** | None | Manual rollback via conditional edges or exception handlers |
+Bifrost compiles property-authored `[Service]` catalogs and `WorkflowDefinition<TState>` routes into portable deterministic transition graphs verified by Roslyn analyzers (`AGWF*`) at build time:
 
 ```csharp
-[Workflow("process-order")]
-public static partial class ProcessOrderWorkflow
+using Bifrost.Services;
+using R = Bifrost.Services.Routes;
+
+[R.Workflow("process-order", 1, "orders.state.v1")]
+internal sealed class ProcessOrder : R.WorkflowDefinition<OrderState>
 {
-    public static StepPlan<OrderState> Plan => new()
+    public override void Define(R.WorkflowRoute<OrderState> flow) =>
+        flow.StartWith(ChargePayment)
+            .Then(AwaitComplianceApproval)
+            .IfRejectedOrTimedOut(RefundAndClose)
+            .FinishWith(Fulfilled);
+
+    [R.Node("charge-payment")]
+    public R.Dispatch<OrderState, ChargeRequest, ChargeReceipt> ChargePayment { get; } = new()
     {
-        Steps =
-        [
-            new RunStep<OrderState, ValidateOrder>(),
-            new RunStep<OrderState, ChargePayment> { Options = new() { Compensation = new StepCompensation<OrderState, RefundPayment>() } },
-            new RunStep<OrderState, ReserveInventory> { Options = new() { Compensation = new StepCompensation<OrderState, ReleaseInventory>() } },
-            new RunStep<OrderState, ShipOrder>(),
-            new RunStep<OrderState, Confirm>(),
-        ],
+        Job = Orders.Charge,
+        Request = OrderBindings.BuildChargeRequest,
+        OperationKey = OrderBindings.ChargeKey,
+        AdmissionDeadline = OrderBindings.ChargeDeadline,
+        OnSuccess = OrderBindings.RecordCharge,
+    };
+
+    [R.Node("await-compliance")]
+    public R.Approval AwaitComplianceApproval { get; } = new()
+    {
+        RequiredGrant = "orders.compliance.approve",
+        Timeout = TimeSpan.FromHours(24),
+    };
+
+    [R.Node("refund-and-close")]
+    public R.End<OrderState, OrderCancelled> RefundAndClose { get; } = new("orders.cancelled.v1", 1)
+    {
+        Emit = OrderBindings.EmitCancelled,
+    };
+
+    [R.Node("fulfilled")]
+    public R.End<OrderState, OrderFulfilled> Fulfilled { get; } = new("orders.fulfilled.v1", 1)
+    {
+        Emit = OrderBindings.EmitFulfilled,
     };
 }
 ```
 
 ### Licensing Comparison
 
-| System | Core License | Wire / Client / Tooling License | Runtime License Key Required? | Production Embedded App Cost |
+| System | Core / Server License | Wire / Handler SDK License | Runtime License Key Required? | Self-Hosted Production Cost |
 | --- | --- | --- | :---: | --- |
-| **Bifrost (4.0+)** | **BSL 1.1** → Apache-2.0 after 4 yrs | **Apache-2.0** (`Contracts`, `Client`, `Aspire`) | **Never** | **$0 forever** for embedded apps & internal NuGet consumption (commercial license required only for standalone redistribution, or offering Bifrost to third parties as a hosted or managed workflow, scheduling, or agent orchestration service) |
-| **Restate 1.8.1** | **BSL 1.1** → Apache-2.0 after 4 yrs | **Apache-2.0** (official non-.NET SDKs; community `Restate.Sdk` for .NET) | **Never** | **$0** (prohibits competing managed service) |
-| **DBOS** | **MIT** | **MIT** | No | **$0** self-hosted |
+| **Bifrost (4.2+)** | **BSL 1.1** → Apache-2.0 after 4 yrs (includes explicit self-hosting grant for `LevelUp.Bifrost.Server`) | **Apache-2.0** (`Contracts`, `Client`, `Server.Sdk`, `Aspire`) | **Never** | **Free forever** for embedded apps and self-hosted `LevelUp.Bifrost.Server` powering internal or customer-facing products (commercial license required only for standalone framework redistribution or offering Bifrost to third parties as a managed workflow service) |
+| **Restate 1.8.1** | **BSL 1.1** → Apache-2.0 after 4 yrs | **Apache-2.0** (official non-.NET SDKs; community `Restate.Sdk` for .NET) | **Never** | **Free** self-hosted (prohibits competing managed service) |
+| **DBOS 1.10.0** | **MIT** | **MIT** | No | **Free** self-hosted |
 | **TickerQ 10.3 / 10.5+** | `10.3`: MIT · **`10.4` / `10.5+`: Proprietary/Restricted** | Same as core | **Yes in `10.4+` / `10.5+`** (`tickerq.tqlicense`) | Execution disabled at startup in `10.4+` without valid signed license file |
-| **Temporal** | **MIT** | **MIT** | No | **$0** self-hosted (or Temporal Cloud usage pricing) |
+| **Temporal** | **MIT** | **MIT** | No | **Free** self-hosted (or Temporal Cloud usage pricing) |
 | **MAF Workflows** | **MIT** SDK | **MIT** | Azure subscription | Azure Functions + Durable Task Scheduler consumption billing |
-| **LangGraph** | **MIT** library | **MIT** | No (self-hosted) | **$0** self-hosted (commercial LangGraph Platform for managed hosting) |
-
----
-
-## Unique Bifrost Capabilities
-
-### Event-Sourced Decision Audit Trail
-
-Unlike row-status schedulers or state-only checkpointers, Bifrost records every agent decision as an immutable event:
-
-```csharp
-AgentDecisionEvent {
-    WorkflowId = "order-123",
-    StepName = "AssessClaim",
-    InputContext = "Full prompt sent to model...",
-    OutputDecision = "Claim approved with conditions...",
-    ModelVersion = "gpt-4o-2024-05-13",
-    Confidence = 0.87m,
-    TokensUsed = 1247,
-    Timestamp = "2026-04-15T10:30:00Z"
-}
-```
-
-### Thompson Sampling Agent Selection
-
-[Thompson Sampling](https://en.wikipedia.org/wiki/Thompson_sampling) is a contextual multi-armed bandit algorithm built into `LevelUp.Bifrost.Agents` that balances **exploitation** (routing to proven models/agents) and **exploration** (evaluating alternatives) automatically per task category:
-
-```csharp
-var selector = services.GetRequiredService<IAgentSelector>();
-var selection = await selector.SelectAgentAsync(new AgentSelectionContext
-{
-    AvailableAgentIds = ["analyst-a", "analyst-b", "analyst-c"],
-    TaskDescription = "Analyze the quarterly sales data"
-});
-
-await selector.RecordOutcomeAsync(
-    selection.SelectedAgentId,
-    selection.TaskCategory,
-    AgentOutcome.Succeeded(confidenceScore: 0.92));
-```
-
-### Compile-Time Validation (`AGWF*` & `AONT*`)
-
-Roslyn source generators and analyzers validate workflow definitions and domain ontologies during `dotnet build`—turning missing terminal steps, unmatched `Fork`/`Join` pairs, duplicate step names, or invalid ontology preconditions into immediate build diagnostics (`AGWF001`–`AGWF014+`, `AONT*`) rather than production exceptions.
-
-### Confidence-Based Routing
-
-Low-confidence model outputs route to human review declaratively without custom branching boilerplate:
-
-```csharp
-new RunStep<DocumentState, ClassifyDocument>
-{
-    Options = new()
-    {
-        RequiredConfidence = 0.9,
-        OnLowConfidence = [new RunStep<DocumentState, RequestManualClassification>()],
-    },
-}
-```
+| **LangGraph** | **MIT** library | **MIT** | No (self-hosted) | **Free** self-hosted (commercial LangGraph Platform for managed hosting) |
 
 ---
 
 ## Decision Guide
 
 **Choose Bifrost when:**
-- :white_check_mark: You build on **.NET 10** and want **PostgreSQL-native** durable execution and workload pacing with **zero extra servers**
-- :white_check_mark: You need **10,000+ durable jobs/sec** with bounded backpressure and tenant-keyed fairness (`KeyedRelaxed` / `KeyedExact`)
-- :white_check_mark: You refuse runtime license-key kill switches in your job or workflow engine
-- :white_check_mark: You want compile-time verified workflows (`AGWF*`), declarative compensation, human approvals, and governed AI agents (`LevelUp.Bifrost.Agents`, `Knowledge`, `Mcp`) on one foundation
+- :white_check_mark: You build on **.NET 10 / 11** and want **PostgreSQL 16+ as your sole durable store**—either embedded in-process (`LevelUp.Bifrost.Durable`) or over HTTP/2 (`LevelUp.Bifrost.Server` + Apache-2.0 `LevelUp.Bifrost.Server.Sdk`)
+- :white_check_mark: You need **14,300+ HTTP/2 jobs/s** or **20,000+ embedded jobs/s**, sub-6 ms `100/s` `p50` latency, `24 ms` `4,000/s` `p99` tail latency, and `17,200+/s` tenant-keyed fairness
+- :white_check_mark: You need unified physical PostgreSQL PITR (`pg_create_restore_point`), synchronous `pg_promote` failover recovery, and atomic domain-transaction admission (`admit_remote_v1`)
+- :white_check_mark: You want compile-time verified workflows (`AGWF*`), ontology analyzers (`AONT*`), human approvals, and governed AI agents without runtime license keys
 
 **Consider alternatives when:**
-- You coordinate polyglot non-.NET RPC services and accept running a dedicated Rust cluster → **Restate.dev**
-- Your stack is Python, TypeScript, or Go and you want Postgres-only durable decorators → **DBOS**
-- You already operate a multi-team **Temporal** cluster for non-AI microservice sagas → **Temporal**
+- You coordinate polyglot non-.NET RPC services, prioritize sub-kilobyte RocksDB log writes or `17k steps/s` single-partition workflow throughput, and accept operating a separate Rust cluster → **Restate.dev**
+- Your stack is Python, TypeScript, or Go and you want lightweight Postgres-backed durable decorators → **DBOS**
+- You already operate a multi-team **Temporal** cluster for polyglot microservice sagas → **Temporal**
 - You are Python-only and prototyping inside the LangChain ecosystem → **LangGraph**
 - You are standardized on Azure Functions + Azure Durable Task Scheduler → **MAF Workflows**
 
@@ -370,4 +240,4 @@ new RunStep<DocumentState, ClassifyDocument>
 
 ## What's Next
 
-Ready to get started? Head to the [installation guide](/guide/installation) to add Bifrost to your project, or explore [complete examples](/examples/) of jobs, workflows, and agents in action.
+Head to the [installation guide](/guide/installation) to add Bifrost to your project, or explore [complete examples](/examples/) of jobs, workflows, and agents in action.
