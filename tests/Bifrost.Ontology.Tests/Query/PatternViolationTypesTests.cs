@@ -9,7 +9,7 @@ public class PatternViolationTypesTests
     [Test]
     public async Task PatternViolation_Construction_PreservesAllFields()
     {
-        var subject = new OntologyNodeRef(Domain: "trading", ObjectTypeName: "Order", Key: "ord-99");
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "Order", Key = "ord-99" };
 
         var warning = new PatternViolation(
             PatternName: "RequiresApproval",

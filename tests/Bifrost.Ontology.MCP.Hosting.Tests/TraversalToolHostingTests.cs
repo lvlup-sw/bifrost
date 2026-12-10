@@ -66,8 +66,9 @@ public sealed class TraversalToolHostingTests
             var farId = $"y{i}";
             provider.Seed(new TravNode(farId), farId, nameof(TravNode));
             writer.RelateAsync(
-                nameof(TravNode), "x", "link", nameof(TravNode), farId,
-                "TravEdge", new TravEdge($"e{i}", new TravNode("x"), new TravNode(farId), "active"))
+                new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = farId },
+                "TravEdge",
+                new TravEdge($"e{i}", new TravNode("x"), new TravNode(farId), "active"))
                 .GetAwaiter().GetResult();
         }
 

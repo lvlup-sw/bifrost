@@ -82,7 +82,9 @@ public sealed partial class ProviderBoundDispatchTests
         await AddPeerAsync("P-4", "P-1", "visible-final");
         await AddPeerAsync("P-1", "P-2", "hidden-intermediate");
         await AddPeerAsync("P-2", "P-4", "hidden-final");
-        await rows.RelateAsync("TestPosition", "P-4", "AlternatePeerEdges", "TestPosition", "P-1", "AlternatePositionPeer",
+        await rows.RelateAsync(
+            new RelateRequest { SourceDescriptor = "TestPosition", SourceId = "P-4", LinkName = "AlternatePeerEdges", TargetDescriptor = "TestPosition", TargetId = "P-1" },
+            "AlternatePositionPeer",
             new AlternatePositionPeer("visible-first", new TestPosition { Id = "P-4" }, new TestPosition { Id = "P-1" }));
         for (var i = 0; i < 101; i++)
         {
@@ -93,11 +95,15 @@ public sealed partial class ProviderBoundDispatchTests
         await AddAsync("P-4", await AddTargetAsync("PAGE-HIDDEN-EDGE"), "hidden-page-edge", "south", "reviewer");
 
         Task AddAsync(string source, string target, string note, string tenant, string actor) =>
-            rows.RelateAsync("TestPosition", source, "PositionOrderEdges", "TestOrder", target, "TestPositionOrder",
+            rows.RelateAsync(
+                new RelateRequest { SourceDescriptor = "TestPosition", SourceId = source, LinkName = "PositionOrderEdges", TargetDescriptor = "TestOrder", TargetId = target },
+                "TestPositionOrder",
                 new TestPositionOrder(note, tenant, actor, new TestPosition { Id = source }, new TestOrder { OrderId = target }, note));
 
         Task AddPeerAsync(string source, string target, string note) =>
-            rows.RelateAsync("TestPosition", source, "PeerEdges", "TestPosition", target, "TestPositionPeer",
+            rows.RelateAsync(
+                new RelateRequest { SourceDescriptor = "TestPosition", SourceId = source, LinkName = "PeerEdges", TargetDescriptor = "TestPosition", TargetId = target },
+                "TestPositionPeer",
                 new TestPositionPeer(note, "north", "reviewer", new TestPosition { Id = source }, new TestPosition { Id = target }, note));
 
         async Task<string> AddTargetAsync(string id)
