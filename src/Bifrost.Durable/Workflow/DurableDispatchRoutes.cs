@@ -205,6 +205,7 @@ public sealed class DurableDispatchRoutes
             }
 
             route.Pending.ClassWatermarks?.Validate();
+            route.Pending.TenantClassWatermarks?.Validate();
 
             var binding = bindings.GetValueOrDefault((route.GraphDigest, job.Pool));
             if ((pool.FairnessKey is null) != (route.Limits.FairnessKey is null) ||
@@ -313,6 +314,9 @@ public sealed class DurableDispatchRoutes
             .GroupBy(route => route.Pool, StringComparer.Ordinal)
             .ToFrozenDictionary(group => group.Key, group => group.Max(route => route.Limits.Pool), StringComparer.Ordinal);
     }
+
+    internal IEnumerable<AllocationLimits> LimitsInPool(string physicalPool) =>
+        this.routes.Values.Where(route => route.Pool == physicalPool).Select(route => route.Limits);
 
     internal int? GetPoolCeiling(string physicalPool) =>
         this.poolCeilings.TryGetValue(physicalPool, out int ceiling) ? ceiling : null;
