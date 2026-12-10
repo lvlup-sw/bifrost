@@ -687,7 +687,7 @@ public sealed partial class WorkflowCoordinatorTests
         return (await fixture.Supervisor.ClaimAsync(intent.Address, work, timeout.Token))!;
     }
 
-    private sealed class SupervisorRunner : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler, IIsolatedInferenceArtifactStore
+    private sealed partial class SupervisorRunner : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler, IIsolatedInferenceArtifactStore
     {
         private readonly ConcurrentDictionary<Guid, (IsolatedWorkerRequest Request, IsolatedWorkerObservation Observation)> launches = new();
         private readonly ConcurrentDictionary<Guid, (WorkerResultArtifact Artifact, byte[] Bytes)> inference = new();
