@@ -118,7 +118,7 @@ internal static partial class Program
         try
         {
             string benchConn = $"{host};Database={dbName};Application Name=bifrost-worker;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
-            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag}";
+            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
 
             bool cold = mode == "cold";
             bool hosted = mode == "hosted";
@@ -554,6 +554,7 @@ internal static partial class Program
             await bulk.ExecuteNonQueryAsync();
         }
 
+        await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool);
         if (onCommit is not null)
         {
             await using (var analyze = new NpgsqlCommand(

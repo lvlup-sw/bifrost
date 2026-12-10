@@ -477,8 +477,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     private WarmSessions? TakeWarmSessions() => Interlocked.Exchange(ref this.warmSessions, null);
 
     private TimeSpan GetEffectiveWakeDelay(IPoolWakeNotifier notifier) =>
-        notifier is PostgresWakeNotifier { IsListening: true } && this.options.PollDelay < TimeSpan.FromMilliseconds(50)
-            ? TimeSpan.FromMilliseconds(50)
+        notifier is PostgresWakeNotifier { IsListening: true } && this.options.PollDelay < TimeSpan.FromMilliseconds(500)
+            ? TimeSpan.FromMilliseconds(500)
             : this.options.PollDelay;
 
     /// <summary>Runs the dispatch loop on the batch or sharded path until it drains, meets its target or is cancelled.</summary>
@@ -741,18 +741,34 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
                 if (Volatile.Read(ref state.OutstandingLeases) > 0)
                 {
+                    long pumpTicket = state.PumpWake.PrepareWait();
                     if (completionChannel.Reader.TryRead(out var readyCompletion))
                     {
                         pendingCompletions.Add(readyCompletion);
                     }
+                    else if (!stopWhenDrained && this.wakeNotifier is PostgresWakeNotifier { IsListening: true } pgLive)
+                    {
+                        Task<bool> wakeSignal = pgLive.GetWakeSignal(this.pool, wakeEpoch);
+                        if (!wakeSignal.IsCompleted)
+                        {
+                            _ = wakeSignal.ContinueWith(
+                                static (_, target) => ((ResettableWakeSignal)target!).Pulse(),
+                                state.PumpWake,
+                                CancellationToken.None,
+                                TaskContinuationOptions.ExecuteSynchronously,
+                                TaskScheduler.Default);
+                            await state.PumpWake.WaitAsync(pumpTicket, cancellationToken);
+                        }
+                    }
                     else if (!stopWhenDrained && this.wakeNotifier is { } liveNotifier)
                     {
-                        using var waitLink = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                        Task<bool> completionWait = completionChannel.Reader.WaitToReadAsync(waitLink.Token).AsTask();
-                        Task<bool> wakeWait = liveNotifier.WaitForWakeAsync(this.pool, wakeEpoch, this.GetEffectiveWakeDelay(liveNotifier), waitLink.Token).AsTask();
-                        Task finished = await Task.WhenAny(completionWait, wakeWait);
-                        await waitLink.CancelAsync();
-                        if (ReferenceEquals(finished, wakeWait) && (!wakeWait.IsCompletedSuccessfully || !await wakeWait))
+                        bool wakeTimedOut = await this.WaitForShardPumpOrWakeAsync(
+                            state.PumpWake,
+                            pumpTicket,
+                            liveNotifier,
+                            wakeEpoch,
+                            cancellationToken);
+                        if (wakeTimedOut)
                         {
                             shortProbeWakeEpoch = -1L;
                         }
@@ -940,6 +956,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     grant.WorkId,
                     grant.Lease!.LeaseId,
                     outcome));
+                state.PumpWake.Pulse();
             }
         }
     }
@@ -989,7 +1006,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     {
                         if (this.wakeNotifier is { } notifier)
                         {
-                            await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken);
+                            await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.GetEffectiveWakeDelay(notifier), cancellationToken);
                         }
                         else
                         {
@@ -1210,7 +1227,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         var grantBuffer = new List<ShardedWorkItem>(shardWindow);
         bool acceptingNewWork = true;
 
-        long shortProbeEpoch = -1;
+        long shortProbeEpoch = -1L;
+        long shortProbeWakeEpoch = -1L;
+        bool forceFallbackProbe = false;
 
         while (true)
         {
@@ -1256,6 +1275,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
             if (pendingCompletions.Count > 0)
             {
+                forceFallbackProbe = false;
+                long preHandoffWakeEpoch = !stopWhenDrained && this.wakeNotifier is not null
+                    ? this.wakeNotifier.ReadEpoch(this.pool)
+                    : -1L;
                 int shardOpen = Volatile.Read(ref state.ShardOutstanding[shardIndex]);
                 int finishedNow = pendingCompletions.Count;
                 int openAfterComplete = Math.Max(0, shardOpen - finishedNow);
@@ -1265,43 +1288,62 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 int reservedBudget = desiredGrants > 0
                     ? ReserveGrantBudget(state, expectedCompletions, desiredGrants)
                     : 0;
+                long budgetAfterReserve = expectedCompletions is not null
+                    ? Interlocked.Read(ref state.BudgetClaimed)
+                    : 0L;
 
                 grantBuffer.Clear();
                 int appliedNow;
-
-                if (reservedBudget > 0)
+                Interlocked.Increment(ref state.ActiveGrantCalls);
+                try
                 {
-                    try
+                    if (reservedBudget > 0)
                     {
-                        appliedNow = await session.ExecuteHandoffAsync(
-                            pendingCompletions,
-                            reservedBudget,
-                            grantBuffer,
-                            acceptingNewWork ? cancellationToken : CancellationToken.None);
+                        try
+                        {
+                            appliedNow = await session.ExecuteHandoffAsync(
+                                pendingCompletions,
+                                reservedBudget,
+                                grantBuffer,
+                                acceptingNewWork ? cancellationToken : CancellationToken.None);
+                        }
+                        catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
+                        {
+                            Interlocked.Add(ref state.BudgetClaimed, -reservedBudget);
+                            acceptingNewWork = false;
+                            appliedNow = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None);
+                            reservedBudget = 0;
+                        }
                     }
-                    catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
+                    else
                     {
-                        Interlocked.Add(ref state.BudgetClaimed, -reservedBudget);
-                        acceptingNewWork = false;
                         appliedNow = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None);
-                        reservedBudget = 0;
                     }
                 }
-                else
+                finally
                 {
-                    appliedNow = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None);
+                    Interlocked.Decrement(ref state.ActiveGrantCalls);
                 }
 
                 if (reservedBudget > grantBuffer.Count)
                 {
                     Interlocked.Add(ref state.BudgetClaimed, -(reservedBudget - grantBuffer.Count));
-                    state.PulsePumps();
+                    if (expectedCompletions is { } budgetTarget && budgetAfterReserve >= budgetTarget)
+                    {
+                        state.PulseOtherPumps(shardIndex);
+                    }
                 }
 
                 if (appliedNow < finishedNow)
                 {
+                    long budgetBeforeCompleteRefund = expectedCompletions is not null
+                        ? Interlocked.Read(ref state.BudgetClaimed)
+                        : 0L;
                     Interlocked.Add(ref state.BudgetClaimed, -(finishedNow - appliedNow));
-                    state.PulsePumps();
+                    if (expectedCompletions is { } completeTarget && budgetBeforeCompleteRefund >= completeTarget)
+                    {
+                        state.PulseOtherPumps(shardIndex);
+                    }
                 }
 
                 Interlocked.Add(ref state.ShardOutstanding[shardIndex], -finishedNow);
@@ -1320,7 +1362,20 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     Interlocked.Add(ref this.completedCount, appliedNow);
                 }
 
-                shortProbeEpoch = stopWhenDrained && exhaustedHandoff ? epochAfterHandoff : -1;
+                shortProbeEpoch = exhaustedHandoff ? epochAfterHandoff : -1L;
+                shortProbeWakeEpoch = !stopWhenDrained && exhaustedHandoff && this.wakeNotifier is not null
+                    ? preHandoffWakeEpoch
+                    : -1L;
+                if (!stopWhenDrained &&
+                    reservedBudget > 0 &&
+                    handoffGranted.Length == 0 &&
+                    remainingTotal == 0 &&
+                    Volatile.Read(ref state.ActiveGrantCalls) == 0)
+                {
+                    Volatile.Write(ref state.PoolExhaustedWakeEpoch, preHandoffWakeEpoch);
+                    Volatile.Write(ref state.PoolExhaustedActivityEpoch, epochAfterHandoff);
+                }
+
                 bool checkQuietEnd = stopWhenDrained &&
                     Volatile.Read(ref state.DrainedStop) == 0 &&
                     exhaustedHandoff &&
@@ -1341,7 +1396,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
                 if (remainingTotal == 0)
                 {
-                    state.PulsePumps();
+                    state.PulseOtherPumps(shardIndex);
+                }
+                else if (appliedNow > 0 && (reservedBudget == 0 || handoffGranted.Length > 0))
+                {
+                    state.PulseOtherPumps(shardIndex);
                 }
 
                 if (checkQuietEnd && await this.TryEndQuietDrainAsync(session, state))
@@ -1390,12 +1449,23 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             long wakeEpoch = !stopWhenDrained && this.wakeNotifier is not null
                 ? this.wakeNotifier.ReadEpoch(this.pool)
                 : 0L;
+            long currentActivityEpoch = Interlocked.Read(ref state.ActivityEpoch);
             int currentShardOpen = Volatile.Read(ref state.ShardOutstanding[shardIndex]);
-            bool repeatsShortProbe = shortProbeEpoch >= 0 &&
-                Interlocked.Read(ref state.ActivityEpoch) == shortProbeEpoch &&
-                Volatile.Read(ref state.TotalOutstandingLeases) > 0;
+            int currentTotalOpen = Volatile.Read(ref state.TotalOutstandingLeases);
+            bool sameShortWake = stopWhenDrained ||
+                (this.wakeNotifier is null ? !forceFallbackProbe : (!forceFallbackProbe && wakeEpoch == shortProbeWakeEpoch));
+            bool poolExhaustedAtEpoch = !stopWhenDrained &&
+                !forceFallbackProbe &&
+                Volatile.Read(ref state.PoolExhaustedActivityEpoch) == currentActivityEpoch &&
+                (this.wakeNotifier is null || Volatile.Read(ref state.PoolExhaustedWakeEpoch) == wakeEpoch);
+            bool repeatsShortProbe = (shortProbeEpoch >= 0 &&
+                currentActivityEpoch == shortProbeEpoch &&
+                sameShortWake &&
+                (currentTotalOpen > 0 || !stopWhenDrained)) ||
+                poolExhaustedAtEpoch;
             if (currentShardOpen < shardWindow && !repeatsShortProbe)
             {
+                forceFallbackProbe = false;
                 int wanted = Math.Min(this.options.MaxGrantBatchSize, shardWindow - currentShardOpen);
                 if (stopWhenDrained &&
                     shortProbeEpoch >= 0 &&
@@ -1409,6 +1479,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 int reserved = ReserveGrantBudget(state, expectedCompletions, wanted);
                 if (reserved > 0)
                 {
+                    long budgetAfterGrantReserve = expectedCompletions is not null
+                        ? Interlocked.Read(ref state.BudgetClaimed)
+                        : 0L;
                     Interlocked.Increment(ref state.ActiveGrantCalls);
                     int totalBefore = Volatile.Read(ref state.TotalOutstandingLeases);
                     long epochBefore = Interlocked.Read(ref state.ActivityEpoch);
@@ -1434,7 +1507,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     if (reserved > grantBuffer.Count)
                     {
                         Interlocked.Add(ref state.BudgetClaimed, -(reserved - grantBuffer.Count));
-                        state.PulsePumps();
+                        if (expectedCompletions is { } grantBudgetTarget && budgetAfterGrantReserve >= grantBudgetTarget)
+                        {
+                            state.PulseOtherPumps(shardIndex);
+                        }
                     }
 
                     if (grantBuffer.Count > 0)
@@ -1446,7 +1522,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         }
 
                         long epochAfterGrant = Interlocked.Increment(ref state.ActivityEpoch);
-                        shortProbeEpoch = stopWhenDrained && grantedItems.Length < reserved ? epochAfterGrant : -1;
+                        bool shortGrant = grantedItems.Length < reserved;
+                        shortProbeEpoch = shortGrant ? epochAfterGrant : -1L;
+                        shortProbeWakeEpoch = !stopWhenDrained && shortGrant && this.wakeNotifier is not null
+                            ? wakeEpoch
+                            : -1L;
                         Interlocked.Add(ref state.TotalOutstandingLeases, grantedItems.Length);
                         Interlocked.Decrement(ref state.ActiveGrantCalls);
                         for (int i = 0; i < grantedItems.Length; i++)
@@ -1460,8 +1540,18 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         continue;
                     }
 
-                    shortProbeEpoch = stopWhenDrained ? epochBefore : -1;
+                    shortProbeEpoch = epochBefore;
+                    shortProbeWakeEpoch = !stopWhenDrained && this.wakeNotifier is not null ? wakeEpoch : -1L;
                     int remainingGrants = Interlocked.Decrement(ref state.ActiveGrantCalls);
+                    if (!stopWhenDrained &&
+                        remainingGrants == 0 &&
+                        Volatile.Read(ref state.TotalOutstandingLeases) == 0 &&
+                        Interlocked.Read(ref state.ActivityEpoch) == epochBefore)
+                    {
+                        Volatile.Write(ref state.PoolExhaustedWakeEpoch, this.wakeNotifier is not null ? wakeEpoch : -1L);
+                        Volatile.Write(ref state.PoolExhaustedActivityEpoch, epochBefore);
+                    }
+
                     if (stopWhenDrained &&
                         totalBefore == 0 &&
                         remainingGrants == 0 &&
@@ -1493,18 +1583,63 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 if (Volatile.Read(ref state.TotalOutstandingLeases) > 0 ||
                     Volatile.Read(ref state.ActiveGrantCalls) > 0)
                 {
-                    await state.PumpWakes[shardIndex].WaitAsync(pumpTicket, cancellationToken);
-                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!stopWhenDrained && currentShardOpen < shardWindow && this.wakeNotifier is PostgresWakeNotifier { IsListening: true } pgWake)
+                    {
+                        Task<bool> wakeSignal = pgWake.GetWakeSignal(this.pool, wakeEpoch);
+                        if (!wakeSignal.IsCompleted)
+                        {
+                            _ = wakeSignal.ContinueWith(
+                                static (_, target) => ((ResettableWakeSignal)target!).Pulse(),
+                                state.PumpWakes[shardIndex],
+                                CancellationToken.None,
+                                TaskContinuationOptions.ExecuteSynchronously,
+                                TaskScheduler.Default);
+                            await state.PumpWakes[shardIndex].WaitAsync(pumpTicket, cancellationToken);
+                            cancellationToken.ThrowIfCancellationRequested();
+                        }
+                    }
+                    else if (!stopWhenDrained && currentShardOpen < shardWindow && this.wakeNotifier is { } liveNotifier)
+                    {
+                        bool wakeTimedOut = await this.WaitForShardPumpOrWakeAsync(
+                            state.PumpWakes[shardIndex],
+                            pumpTicket,
+                            liveNotifier,
+                            wakeEpoch,
+                            cancellationToken);
+                        if (wakeTimedOut &&
+                            await this.HasPendingOnIdleFallbackAsync(session, state, currentActivityEpoch, wakeEpoch, cancellationToken))
+                        {
+                            forceFallbackProbe = true;
+                        }
+                    }
+                    else
+                    {
+                        await state.PumpWakes[shardIndex].WaitAsync(pumpTicket, cancellationToken);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
                 }
                 else if (this.options.PollDelay > TimeSpan.Zero && !stopWhenDrained)
                 {
                     if (this.wakeNotifier is { } notifier)
                     {
-                        await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken);
+                        bool woken = await notifier.WaitForWakeAsync(
+                            this.pool,
+                            wakeEpoch,
+                            this.GetEffectiveWakeDelay(notifier),
+                            cancellationToken);
+                        if (!woken &&
+                            await this.HasPendingOnIdleFallbackAsync(session, state, currentActivityEpoch, wakeEpoch, cancellationToken))
+                        {
+                            forceFallbackProbe = true;
+                        }
                     }
                     else
                     {
                         await Task.Delay(this.options.PollDelay, cancellationToken);
+                        if (await session.PoolHasPendingAsync(cancellationToken))
+                        {
+                            forceFallbackProbe = true;
+                        }
                     }
                 }
                 else
@@ -1542,6 +1677,74 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 return take;
             }
         }
+    }
+
+    private async Task<bool> WaitForShardPumpOrWakeAsync(
+        ResettableWakeSignal pumpWake,
+        long pumpTicket,
+        IPoolWakeNotifier notifier,
+        long wakeEpoch,
+        CancellationToken cancellationToken)
+    {
+        using var waitLink = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task pumpWait = pumpWake.WaitAsync(pumpTicket, waitLink.Token).AsTask();
+        Task<bool> wakeWait = notifier.WaitForWakeAsync(
+            this.pool,
+            wakeEpoch,
+            this.GetEffectiveWakeDelay(notifier),
+            waitLink.Token).AsTask();
+        Task finished = await Task.WhenAny(pumpWait, wakeWait);
+        await waitLink.CancelAsync();
+        try
+        {
+            await pumpWait;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+
+        bool wakeTimedOut = false;
+        try
+        {
+            bool woken = await wakeWait;
+            wakeTimedOut = ReferenceEquals(finished, wakeWait) && !woken;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return wakeTimedOut;
+    }
+
+    private async ValueTask<bool> HasPendingOnIdleFallbackAsync(
+        PreparedShardSession session,
+        ShardedPumpState state,
+        long activityEpoch,
+        long wakeEpoch,
+        CancellationToken cancellationToken)
+    {
+        long bucket = Stopwatch.GetTimestamp() / Math.Max(1L, Stopwatch.Frequency / 4);
+        if (Volatile.Read(ref state.ConfirmedEmptyBucket) == bucket &&
+            Volatile.Read(ref state.ConfirmedEmptyActivityEpoch) == activityEpoch &&
+            Volatile.Read(ref state.ConfirmedEmptyWakeEpoch) == wakeEpoch)
+        {
+            return false;
+        }
+
+        if (await session.PoolHasPendingAsync(cancellationToken))
+        {
+            return true;
+        }
+
+        if (Interlocked.Read(ref state.ActivityEpoch) == activityEpoch)
+        {
+            Volatile.Write(ref state.ConfirmedEmptyWakeEpoch, wakeEpoch);
+            Volatile.Write(ref state.ConfirmedEmptyActivityEpoch, activityEpoch);
+            Volatile.Write(ref state.ConfirmedEmptyBucket, bucket);
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -1878,6 +2081,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         public long ActivityEpoch;
         public long RunApplied;
         public long BudgetClaimed;
+        public long PoolExhaustedActivityEpoch = -1L;
+        public long PoolExhaustedWakeEpoch = -1L;
+        public long ConfirmedEmptyActivityEpoch = -1L;
+        public long ConfirmedEmptyWakeEpoch = -1L;
+        public long ConfirmedEmptyBucket = -1L;
 
         public ShardedPumpState(int shardCount, int workerCount)
         {
@@ -1908,6 +2116,17 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             for (int i = 0; i < this.PumpWakes.Length; i++)
             {
                 this.PumpWakes[i].Pulse();
+            }
+        }
+
+        public void PulseOtherPumps(int callerShard)
+        {
+            for (int i = 0; i < this.PumpWakes.Length; i++)
+            {
+                if (i != callerShard)
+                {
+                    this.PumpWakes[i].Pulse();
+                }
             }
         }
     }
@@ -2171,6 +2390,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
     internal sealed class PumpState
     {
+        public readonly ResettableWakeSignal PumpWake = new();
         public int OutstandingLeases;
         public int QueuedForWorkers;
         public int ActiveWorkers;
@@ -2221,6 +2441,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             grant.WorkId,
             grant.Lease!.LeaseId,
             outcome));
+        state.PumpWake.Pulse();
     }
 
     internal sealed class PreparedBatchSession : IAsyncDisposable
