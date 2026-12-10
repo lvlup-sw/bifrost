@@ -43,7 +43,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.Supervisor.AdvanceAsync(parked, ct)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
         await Assert.That(await LaunchCountAsync(fixture, parked, ct)).IsEqualTo(1);
         await Assert.That(Volatile.Read(ref invocations)).IsEqualTo(1);
-        await Assert.That(await RetryMarkAsync(fixture, parked, ct)).IsNull();
+        await Assert.That(await RetryMarkAsync(fixture, parked, ct)).IsNotNull();
 
         Volatile.Write(ref failing, 0);
         await fixture.Supervisor.AdvanceAsync(other, ct);
@@ -57,6 +57,38 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(retried.LaunchId).IsNotEqualTo(firstLaunch);
         await Assert.That(await AdvanceUntilSettledAsync(fixture, parked, ct)).IsEqualTo(SupervisorDisposition.Committed);
         await Assert.That(await LaunchCountAsync(fixture, parked, ct)).IsEqualTo(2);
+    }
+
+    /// <summary>Two due retries of a tenant with one place start one after another in due-time order.</summary>
+    [Test]
+    public async Task DueRetriesOfOneTenantStartInTurnAndNeverBlockEachOther()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        int failures = 2;
+        await using var fixture = await Fixture.StartAsync(supervisedLimits: NewSupervisorLimits(), terminalFirst: true, effects: true,
+            service: Compile(supervisedRetry: true, terminalFirst: true, retryDelay: TimeSpan.FromMinutes(5)),
+            effectPlan: new FixtureRerunEffectPlan(), allocationLimits: OnePlacePerTenant,
+            inProcessWorker: (input, _, _) => Interlocked.Decrement(ref failures) >= 0
+                ? throw new InvalidOperationException("provider unavailable")
+                : ValueTask.FromResult(input));
+        var first = await StartSupervisedAsync(fixture);
+        var firstLaunch = (await fixture.Supervisor.AdvanceAsync(first, ct)).LaunchId!.Value;
+        await ReadClosedRetryAsync(fixture, first, firstLaunch, ct);
+        var second = await StartSupervisedAsync(fixture);
+        var secondLaunch = (await fixture.Supervisor.AdvanceAsync(second, ct)).LaunchId!.Value;
+        await ReadClosedRetryAsync(fixture, second, secondLaunch, ct);
+        await MakeRetryDueAsync(fixture, firstLaunch, ct, TimeSpan.FromSeconds(-2));
+        await MakeRetryDueAsync(fixture, secondLaunch, ct, TimeSpan.FromSeconds(-1));
+
+        await Assert.That((await fixture.Supervisor.AdvanceAsync(second, ct)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
+        var retried = await fixture.Supervisor.AdvanceAsync(first, ct);
+        await Assert.That(retried.LaunchId).IsNotEqualTo(firstLaunch);
+        await Assert.That((await fixture.Supervisor.AdvanceAsync(second, ct)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
+        await Assert.That(await AdvanceUntilSettledAsync(fixture, first, ct)).IsEqualTo(SupervisorDisposition.Committed);
+
+        await Assert.That((await fixture.Supervisor.AdvanceAsync(second, ct)).LaunchId).IsNotEqualTo(secondLaunch);
+        await Assert.That(await AdvanceUntilSettledAsync(fixture, second, ct)).IsEqualTo(SupervisorDisposition.Committed);
     }
 
     /// <summary>A due retry whose tenant has a free place launches at once.</summary>
@@ -101,12 +133,19 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
-    private static async Task MakeRetryDueAsync(Fixture fixture, Guid launchId, CancellationToken ct)
+    private static async Task MakeRetryDueAsync(Fixture fixture, Guid launchId, CancellationToken ct, TimeSpan? ago = null)
     {
         await using var session = fixture.Documents.LightweightSession();
         var launch = (await session.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct))!;
-        session.Store(launch with { RetryAt = DateTimeOffset.UtcNow.AddSeconds(-1) });
+        var due = DateTimeOffset.UtcNow + (ago ?? TimeSpan.FromSeconds(-1));
+        session.Store(launch with { RetryAt = due });
         await session.SaveChangesAsync(ct);
+        await using var command = fixture.Database.CreateCommand(
+            "UPDATE bifrost_allocation.intent SET supervisor_retry_at = $3 WHERE tenant = $1 AND work_id = $2");
+        command.Parameters.AddWithValue(launch.Request.Address.Tenant);
+        command.Parameters.AddWithValue(launch.WorkId);
+        command.Parameters.AddWithValue(due);
+        await command.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task<int> LaunchCountAsync(Fixture fixture, SupervisedClaim claim, CancellationToken ct)

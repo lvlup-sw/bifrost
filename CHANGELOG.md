@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### rc.7 consumer report: retries and final failures
 
-- **Behavior change: a scheduled retry frees its tenant place.** A supervised step that waits for a retry no longer counts toward `PerTenant` or its fairness-key limit, so other work of the tenant can start. A due retry counts again and starts only when its tenant and key have a place; until then the poll ends throttled and spends no attempt, token or permit. The pool limit still counts a waiting retry. The flow-delay workaround is no longer needed.
+- **Behavior change: a scheduled retry frees its tenant place.** A supervised step that waits for a retry no longer counts toward `PerTenant` or its fairness-key limit, so other work of the tenant can start. A due retry counts again and starts only when its tenant and key have a place, in due-time order with other due retries of the tenant. Until then the poll ends throttled and spends no attempt, token or permit. A deferred launch with a start time follows the same rules. The pool limit still counts a waiting retry. The flow-delay workaround is no longer needed.
 - **Schema: allocator migration 28.** It changes the batch grant functions and the relaxed-priority key counters, and recounts those counters. Stop the hosts that write to the allocator, apply the migration, then start the updated hosts.
 - `NonRetryableJobException` (`Bifrost.Execution`) ends a supervised step Failed at once, with its message as the reason (at most 256 characters). `IsolatedWorkerObservation.FinalFailure(reason)` reports the same result from a routed launcher. The effect reconciler still decides first. Spans of the in-process step carry `bifrost.failure.final`.
 

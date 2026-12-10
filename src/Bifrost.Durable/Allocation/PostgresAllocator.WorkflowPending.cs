@@ -113,18 +113,26 @@ public sealed partial class PostgresAllocator
     /// <summary>The same test as <see cref="HoldsTenantPlace"/> for an intent row aliased as <c>i</c>.</summary>
     internal const string HoldsTenantPlaceOfI = "(i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= clock_timestamp())";
 
-    private const string DueRetryHasPlaceSql = $"""
-        SELECT count(*) FILTER (WHERE {HoldsTenantPlace}) < $4
-               AND ($5::text IS NULL OR count(*) FILTER (WHERE fairness_key = $5 AND {HoldsTenantPlace}) < $6)
-        FROM bifrost_allocation.intent
-        WHERE pool = $1 AND tenant = $2 AND work_id IS NOT NULL AND outcome_kind IS NULL AND work_id <> $3
+    private const string DueRetryHasPlaceSql = """
+        WITH me AS (
+            SELECT coalesce(supervisor_retry_at, '-infinity'::timestamptz) AS due
+            FROM bifrost_allocation.intent WHERE tenant = $2 AND work_id = $3
+        ), ahead AS (
+            SELECT i.fairness_key
+            FROM bifrost_allocation.intent AS i CROSS JOIN me
+            WHERE i.pool = $1 AND i.tenant = $2 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL AND i.work_id <> $3
+                AND (i.supervisor_retry_at IS NULL OR (i.supervisor_retry_at, i.work_id) < (me.due, $3))
+        )
+        SELECT count(*) < $4 AND ($5::text IS NULL OR count(*) FILTER (WHERE fairness_key = $5) < $6)
+        FROM ahead
         """;
 
     /// <summary>
-    /// Tells if a due supervised retry has a place in its tenant's and key's running limits. The count leaves out the
-    /// retry itself, so the retry fits when the other active work of the tenant is below the limit.
+    /// Tells if a due supervised retry has a place in its tenant's and key's running limits. The count holds the work
+    /// with no retry mark and the due retries before this retry in due-time order. A later retry does not count, so
+    /// due retries of one tenant start one after another and never block each other.
     /// </summary>
-    /// <param name="transaction">The supervisor transaction that cleared the retry mark of the work.</param>
+    /// <param name="transaction">The supervisor transaction that holds the claim of the work.</param>
     /// <param name="pool">The physical pool of the work.</param>
     /// <param name="tenant">The tenant of the work.</param>
     /// <param name="workId">The work that waits to retry.</param>
@@ -135,14 +143,19 @@ public sealed partial class PostgresAllocator
     internal static async Task<bool> DueRetryHasPlaceAsync(NpgsqlTransaction transaction, string pool, string tenant, Guid workId,
         string? fairnessKey, AllocationLimits limits, CancellationToken cancellationToken)
     {
+        string? key = limits.FairnessKey is null ? null : fairnessKey;
         await using var command = new NpgsqlCommand(DueRetryHasPlaceSql, transaction.Connection, transaction);
-        command.Parameters.AddWithValue(pool);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(workId);
-        command.Parameters.AddWithValue(limits.PerTenant);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, limits.FairnessKey is null ? DBNull.Value : (object?)fairnessKey ?? DBNull.Value);
-        command.Parameters.AddWithValue(limits.FairnessKey?.Concurrency ?? 0);
-        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pool });
+        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = tenant });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = workId });
+        command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = limits.PerTenant });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)key ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter<int>
+        {
+            NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer,
+            TypedValue = limits.FairnessKey?.Concurrency ?? 0,
+        });
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     private const string ReadTenantPendingSql =
