@@ -468,7 +468,11 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 AND i.scope = l.data->'Request'->'Address'->>'Scope'
                 AND i.invocation_id = (l.data->'Request'->'Address'->>'InvocationId')::uuid
             JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope
-            LEFT JOIN bifrost_allocation.outcome o ON o.tenant = i.tenant AND o.work_id = i.work_id AND o.revision = i.revision
+            LEFT JOIN LATERAL (
+                SELECT ro.outcome_kind
+                FROM bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS ro
+                WHERE ro.revision = i.revision
+            ) o ON i.revision > 0
             WHERE l.data->>'Budget' = $1 AND (l.data->>'Phase')::int <> 2
                 AND i.work_id = (l.data->>'WorkId')::uuid
                 AND i.generation = (l.data->'Request'->'Address'->>'Generation')::bigint

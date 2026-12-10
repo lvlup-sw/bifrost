@@ -71,8 +71,8 @@ public sealed partial class PostgresAllocator
             SELECT p.pool,
                    greatest(0, least($2::integer, $3::integer - (
                        SELECT count(*)::integer FROM (
-                           SELECT 1 FROM bifrost_allocation.intent AS oi
-                           WHERE oi.pool = p.pool AND oi.work_id IS NOT NULL AND oi.outcome_kind IS NULL
+                           SELECT 1 FROM bifrost_allocation.open_work AS oi
+                           WHERE oi.pool = p.pool
                            LIMIT $3
                        ) AS open_rows
                    ))) AS room
@@ -141,19 +141,19 @@ public sealed partial class PostgresAllocator
                 external_recheck_at = NULL,
                 outcome_kind = 1,
                 revision = 1,
+                completed_at = timing.now,
+                result_reference = NULLIF(u.res, ''),
+                outcome_reason = NULL,
                 lease_id = NULL,
                 lease_expires_at = NULL,
                 receipt_replay_until = CASE WHEN $7::interval > interval '0' THEN u.adm + $7::interval END
             FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::uuid[], $5::timestamptz[], $6::text[])
                 AS u(tn, inv, wid, lid, adm, res), timing
             WHERE i.tenant = u.tn AND i.invocation_id = u.inv AND i.work_id IS NULL
-            RETURNING i.tenant, i.work_id, i.revision, NULLIF(u.res, '') AS res, u.lid, timing.now
+            RETURNING i.tenant, i.work_id, i.revision, timing.now AS recorded_at
         )
-        INSERT INTO bifrost_allocation.outcome
-            (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
-        SELECT tenant, work_id, revision, 1, res, NULL, lid, now
+        SELECT tenant, work_id, revision, recorded_at
         FROM upd
-        RETURNING tenant, work_id, revision, recorded_at
         """;
 
     internal const string FinalizeWakeFifoLeaseSql = """
@@ -185,23 +185,30 @@ public sealed partial class PostgresAllocator
     internal const string CompleteInlineClaimSql = """
         /* complete_workflow_batch */
         WITH timing AS (SELECT clock_timestamp() AS now),
-        upd AS (
+        upd AS MATERIALIZED (
             UPDATE bifrost_allocation.intent AS i
             SET external_recheck_at = NULL,
                 outcome_kind = u.kd,
                 revision = i.revision + 1,
                 lease_id = NULL,
-                lease_expires_at = NULL
+                lease_expires_at = NULL,
+                completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN timing.now ELSE i.completed_at END,
+                result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(u.res, '') ELSE i.result_reference END,
+                outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(u.rsn, '') ELSE i.outcome_reason END
             FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::smallint[], $5::text[], $6::text[])
                 AS u(tn, wid, lid, kd, res, rsn), timing
             WHERE i.tenant = u.tn AND i.work_id = u.wid AND i.lease_id = u.lid AND i.outcome_kind IS NULL
-            RETURNING i.tenant, i.work_id, i.revision, u.kd, NULLIF(u.res, '') AS res, NULLIF(u.rsn, '') AS rsn, u.lid, timing.now
+            RETURNING i.tenant, i.work_id, i.revision, u.kd, NULLIF(u.res, '') AS res, NULLIF(u.rsn, '') AS rsn, u.lid, timing.now, i.fast_claim, i.fast_lease_id
+        ),
+        written AS (
+            INSERT INTO bifrost_allocation.outcome
+                (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
+            SELECT tenant, work_id, revision, kd, res, rsn, lid, now
+            FROM upd
+            WHERE NOT (fast_claim AND fast_lease_id IS NOT NULL AND revision = 1)
         )
-        INSERT INTO bifrost_allocation.outcome
-            (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
-        SELECT tenant, work_id, revision, kd, res, rsn, lid, now
+        SELECT tenant, work_id, revision, now AS recorded_at
         FROM upd
-        RETURNING tenant, work_id, revision, recorded_at
         """;
 
     internal const string HandoffBatchSql = """
@@ -270,8 +277,8 @@ public sealed partial class PostgresAllocator
                         $10::integer - greatest(
                             0,
                             (SELECT count(*)::integer FROM (
-                                SELECT 1 FROM bifrost_allocation.intent AS oi
-                                WHERE oi.pool = $7 AND oi.work_id IS NOT NULL AND oi.outcome_kind IS NULL
+                                SELECT 1 FROM bifrost_allocation.open_work AS oi
+                                WHERE oi.pool = $7
                                 LIMIT ($10::integer + 128)
                             ) AS open_rows) - (SELECT count(*)::integer FROM comp_prior))))
             END::integer AS room
@@ -369,26 +376,25 @@ public sealed partial class PostgresAllocator
                 revision = CASE WHEN d.op_complete THEN i.revision + 1 ELSE i.revision END,
                 lease_id = CASE WHEN d.op_complete THEN NULL ELSE d.lid END,
                 fast_lease_id = CASE WHEN d.op_complete THEN i.fast_lease_id ELSE d.lid END,
-                lease_expires_at = CASE WHEN d.op_complete THEN NULL ELSE t.now + $12::interval END
+                lease_expires_at = CASE WHEN d.op_complete THEN NULL ELSE t.now + $12::interval END,
+                completed_at = CASE WHEN d.op_complete AND i.revision = 0 AND d.fast_claim AND i.fast_lease_id IS NOT NULL THEN t.now ELSE i.completed_at END,
+                result_reference = CASE WHEN d.op_complete AND i.revision = 0 AND d.fast_claim AND i.fast_lease_id IS NOT NULL THEN d.result_ref ELSE i.result_reference END,
+                outcome_reason = CASE WHEN d.op_complete AND i.revision = 0 AND d.fast_claim AND i.fast_lease_id IS NOT NULL THEN d.reason ELSE i.outcome_reason END
             FROM delta AS d
             CROSS JOIN timing AS t
             WHERE i.ctid = d.intent_tid
               AND ((d.op_complete AND i.outcome_kind IS NULL) OR (NOT d.op_complete AND i.work_id IS NULL))
             RETURNING d.op_complete, d.pending_tid, i.tenant, i.invocation_id, i.work_id, i.revision,
                       d.kind, d.result_ref, d.reason, d.lid, i.payload, i.lease_expires_at,
-                      d.fast_claim, d.fast_lease_id, d.ord
+                      d.fast_claim, i.fast_lease_id, d.ord
         ),
-        written_outcomes AS MATERIALIZED (
+        written_outcomes AS (
             INSERT INTO bifrost_allocation.outcome
                 (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
             SELECT u.tenant, u.work_id, u.revision, u.kind, u.result_ref, u.reason, u.lid, t.now
             FROM all_updated AS u
             CROSS JOIN timing AS t
-            WHERE u.op_complete
-            RETURNING bifrost_allocation.outcome.tenant,
-                      bifrost_allocation.outcome.work_id,
-                      bifrost_allocation.outcome.revision,
-                      bifrost_allocation.outcome.recorded_at
+            WHERE u.op_complete AND NOT (u.fast_claim AND u.fast_lease_id IS NOT NULL AND u.revision = 1)
         ),
         all_journal AS (
             INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint, outcome_revision)
@@ -414,9 +420,11 @@ public sealed partial class PostgresAllocator
             USING all_updated AS u
             WHERE NOT u.op_complete AND q.ctid = u.pending_tid
         )
-        SELECT true AS finished, w.tenant, NULL::uuid AS invocation_id, w.work_id, w.revision, w.recorded_at AS timestamp_utc,
+        SELECT true AS finished, u.tenant, NULL::uuid AS invocation_id, u.work_id, u.revision, t.now AS timestamp_utc,
                NULL::uuid AS lease_id, NULL::text AS payload, NULL::timestamptz AS lease_expires_at
-        FROM written_outcomes AS w
+        FROM all_updated AS u
+        CROSS JOIN timing AS t
+        WHERE u.op_complete
         UNION ALL
         SELECT false AS finished, g.tenant, g.invocation_id, g.work_id, 0::bigint AS revision, t.now AS timestamp_utc,
                g.lid AS lease_id, g.payload, g.lease_expires_at

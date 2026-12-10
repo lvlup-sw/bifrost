@@ -17,18 +17,23 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                     data->>'DependencyKey' AS key, coalesce((data->>'DependencyHeld')::boolean, false) AS held,
                     (data->>'DependencyWakeUntil')::timestamptz AS wake_until
                 FROM "{documentSchema}".mt_doc_workflowsupervisorlaunch WHERE (data->>'Phase')::int <> 2
+            ), candidates AS MATERIALIZED (
+                SELECT tenant, invocation_id FROM bifrost_allocation.open_work WHERE pool = $1
+                UNION
+                SELECT tenant, invocation_id FROM bifrost_allocation.workflow_pending WHERE pool = $1
             ), eligible AS MATERIALIZED (
                 SELECT i.tenant, coalesce(i.lease_expires_at > statement_timestamp(), false) AS active,
                     CASE WHEN l.work_id IS NOT NULL AND (l.key IS NULL OR (l.held AND
                         (l.wake_until IS NULL OR l.wake_until > statement_timestamp()))) THEN NULL
                         ELSE v.data->'Route'->>'Dependency' END AS key, v.data->'Route'->'DependencyQuota' AS declared
-                FROM bifrost_allocation.intent i JOIN bifrost_allocation.generation g USING (tenant, scope, generation)
+                FROM candidates AS cand
+                JOIN bifrost_allocation.intent i ON i.tenant = cand.tenant AND i.invocation_id = cand.invocation_id
+                JOIN bifrost_allocation.generation g USING (tenant, scope, generation)
                 JOIN "{documentSchema}".mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
                 LEFT JOIN launched l ON l.work_id=i.work_id
                 WHERE i.pool=$1 AND i.outcome_kind IS NULL
                     AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= statement_timestamp())
-                    AND (i.work_id IS NOT NULL OR (i.deadline > statement_timestamp() AND EXISTS (
-                        SELECT 1 FROM bifrost_allocation.workflow_pending p WHERE p.tenant=i.tenant AND p.invocation_id=i.invocation_id)))
+                    AND (i.work_id IS NOT NULL OR i.deadline > statement_timestamp())
                     AND (i.lease_expires_at > statement_timestamp() OR (
                         (i.external_recheck_at IS NULL OR i.external_recheck_at <= statement_timestamp()) AND
                         (i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= statement_timestamp())))

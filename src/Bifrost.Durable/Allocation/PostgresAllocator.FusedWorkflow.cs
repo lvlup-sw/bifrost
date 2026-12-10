@@ -67,7 +67,8 @@ public sealed partial class PostgresAllocator
                    i.outcome_kind AS existing_kind,
                    i.lease_id AS active_lease_id,
                    i.lease_expires_at,
-                   i.fast_claim AS was_fast_claim
+                   i.fast_claim AS was_fast_claim,
+                   i.fast_lease_id
             FROM input AS inp
             LEFT JOIN locked_gen AS lg ON lg.tenant = inp.tenant AND lg.scope = inp.scope
             LEFT JOIN bifrost_allocation.intent AS i ON i.tenant = inp.tenant AND i.invocation_id = inp.invocation_id
@@ -83,16 +84,19 @@ public sealed partial class PostgresAllocator
               AND ci.active_lease_id = ci.lease_id
               AND ci.lease_expires_at > t.now
         ),
-        revised AS (
+        revised AS MATERIALIZED (
             UPDATE bifrost_allocation.intent AS i
             SET external_recheck_at = NULL,
                 outcome_kind = e.outcome_kind,
                 revision = i.revision + 1,
                 lease_id = NULL,
-                lease_expires_at = NULL
+                lease_expires_at = NULL,
+                completed_at = CASE WHEN i.revision = 0 AND e.was_fast_claim AND e.fast_lease_id IS NOT NULL THEN e.now ELSE i.completed_at END,
+                result_reference = CASE WHEN i.revision = 0 AND e.was_fast_claim AND e.fast_lease_id IS NOT NULL THEN NULLIF(e.result_ref, '') ELSE i.result_reference END,
+                outcome_reason = CASE WHEN i.revision = 0 AND e.was_fast_claim AND e.fast_lease_id IS NOT NULL THEN NULLIF(e.reason, '') ELSE i.outcome_reason END
             FROM eligible AS e
             WHERE i.tenant = e.tenant AND i.work_id = e.work_id
-            RETURNING e.ord, i.tenant, i.work_id, i.revision, e.outcome_kind, e.result_ref, e.reason, e.lease_id, e.now, e.was_fast_claim
+            RETURNING e.ord, i.tenant, i.work_id, i.revision, e.outcome_kind, e.result_ref, e.reason, e.lease_id, e.now, e.was_fast_claim, e.fast_lease_id
         ),
         written AS (
             INSERT INTO bifrost_allocation.outcome (
@@ -100,6 +104,7 @@ public sealed partial class PostgresAllocator
             SELECT r.tenant, r.work_id, r.revision, r.outcome_kind,
                    NULLIF(r.result_ref, ''), NULLIF(r.reason, ''), r.lease_id, r.now
             FROM revised AS r
+            WHERE NOT (r.was_fast_claim AND r.fast_lease_id IS NOT NULL AND r.revision = 1)
             RETURNING tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at
         ),
         finished AS (
@@ -132,8 +137,8 @@ public sealed partial class PostgresAllocator
         WITH pool_state AS MATERIALIZED (
             SELECT p.pool,
                    (SELECT count(*)::int FROM (
-                       SELECT 1 FROM bifrost_allocation.intent AS oi
-                       WHERE oi.pool = p.pool AND oi.work_id IS NOT NULL AND oi.outcome_kind IS NULL
+                       SELECT 1 FROM bifrost_allocation.open_work AS oi
+                       WHERE oi.pool = p.pool
                        LIMIT $12) AS po) AS open_pool
             FROM bifrost_allocation.pool AS p
             WHERE p.pool = $1
@@ -162,8 +167,8 @@ public sealed partial class PostgresAllocator
             SELECT dt.tenant,
                    CASE WHEN $13 >= $12 THEN 0 ELSE (
                        SELECT count(*)::int FROM (
-                           SELECT 1 FROM bifrost_allocation.intent AS ti
-                           WHERE ti.pool = $1 AND ti.tenant = dt.tenant AND ti.work_id IS NOT NULL AND ti.outcome_kind IS NULL
+                           SELECT 1 FROM bifrost_allocation.open_work AS ti
+                           WHERE ti.pool = $1 AND ti.tenant = dt.tenant
                            LIMIT $13) AS trows
                    ) END AS open_cnt
             FROM (SELECT DISTINCT tenant FROM candidates) AS dt

@@ -92,6 +92,11 @@ public sealed partial class WorkflowEffectJournal
             var grant = await ReserveAsync(context, address, anchor.Outcome.WorkId, null, intent, Publication, cancellationToken);
             if (existing is null && grant.Disposition == WorkflowEffectDisposition.SendAuthorized)
             {
+                await using (var mat = Command(tx, "SELECT bifrost_allocation.materialize_virtual_outcome($1, $2)", address.Tenant, anchor.Outcome.WorkId))
+                {
+                    await mat.ExecuteScalarAsync(cancellationToken);
+                }
+
                 await using var insert = Command(tx, """
                     INSERT INTO bifrost_effects.publication_anchor
                         (tenant, case_id, workflow_id, workflow_revision, workflow_name, workflow_version,

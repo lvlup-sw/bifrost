@@ -29,6 +29,11 @@ public sealed partial class WorkflowEffectJournal
             return await ReadBoundAppliedCaseAsync(tx, outcome, cancellationToken) == id;
         }
 
+        await using (var mat = Command(tx, "SELECT bifrost_allocation.materialize_virtual_outcome($1, $2)", address.Tenant, work))
+        {
+            await mat.ExecuteScalarAsync(cancellationToken);
+        }
+
         await using var bind = Command(tx, """
             INSERT INTO bifrost_effects.outcome_effect
                 (tenant, scope, generation, invocation_id, work_id, outcome_revision, case_id, case_revision)

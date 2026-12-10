@@ -21,21 +21,53 @@ internal sealed class PostgresWorkflowInspectionSource(
     IServiceScopeFactory scopes) : IWorkflowInspectionSource
 {
     private const string PoolSlicesSql = """
+        WITH slices AS (
+            SELECT
+                ow.pool,
+                ow.tenant,
+                COALESCE(ow.fairness_key, '(unkeyed)') AS fairness_key,
+                CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp() THEN 1 ELSE 0 END AS active_cnt,
+                CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
+                0::bigint AS completed_cnt,
+                0::bigint AS failed_cnt
+            FROM bifrost_allocation.open_work ow
+            JOIN bifrost_allocation.intent i ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
+            WHERE i.outcome_kind IS NULL AND i.pruned_at IS NULL
+            UNION ALL
+            SELECT
+                q.pool,
+                q.tenant,
+                CASE WHEN q.dispatch_key = '' THEN '(unkeyed)' ELSE q.dispatch_key END AS fairness_key,
+                0 AS active_cnt,
+                1 AS pending_cnt,
+                0::bigint AS completed_cnt,
+                0::bigint AS failed_cnt
+            FROM bifrost_allocation.workflow_pending q
+            JOIN bifrost_allocation.intent i ON i.tenant = q.tenant AND i.invocation_id = q.invocation_id
+            WHERE i.work_id IS NULL AND i.outcome_kind IS NULL AND i.pruned_at IS NULL
+            UNION ALL
+            SELECT
+                i.pool,
+                i.tenant,
+                COALESCE(i.fairness_key, '(unkeyed)') AS fairness_key,
+                0 AS active_cnt,
+                0 AS pending_cnt,
+                CASE WHEN i.outcome_kind = 1 THEN 1::bigint ELSE 0::bigint END AS completed_cnt,
+                CASE WHEN i.outcome_kind IN (2, 4, 5) THEN 1::bigint ELSE 0::bigint END AS failed_cnt
+            FROM bifrost_allocation.intent i
+            WHERE i.work_id IS NOT NULL AND i.outcome_kind IS NOT NULL AND i.pruned_at IS NULL
+        )
         SELECT
-            i.pool,
-            i.tenant,
-            COALESCE(i.fairness_key, '(unkeyed)') AS fairness_key,
-            COUNT(*) FILTER (WHERE i.work_id IS NOT NULL AND i.outcome_kind IS NULL AND i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp())::integer AS active_count,
-            COUNT(*) FILTER (WHERE i.outcome_kind IS NULL AND (
-                (i.work_id IS NOT NULL AND (i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp()))
-                OR (i.work_id IS NULL AND q.invocation_id IS NOT NULL)))::integer AS pending_count,
-            COUNT(*) FILTER (WHERE i.outcome_kind = 1)::bigint AS completed_count,
-            COUNT(*) FILTER (WHERE i.outcome_kind IN (2, 4, 5))::bigint AS failed_count
-        FROM bifrost_allocation.intent i
-        LEFT JOIN bifrost_allocation.workflow_pending q ON q.tenant = i.tenant AND q.invocation_id = i.invocation_id
-        WHERE i.pruned_at IS NULL
-        GROUP BY i.pool, i.tenant, COALESCE(i.fairness_key, '(unkeyed)')
-        ORDER BY i.pool, i.tenant, COALESCE(i.fairness_key, '(unkeyed)');
+            s.pool,
+            s.tenant,
+            s.fairness_key,
+            SUM(s.active_cnt)::integer AS active_count,
+            SUM(s.pending_cnt)::integer AS pending_count,
+            SUM(s.completed_cnt)::bigint AS completed_count,
+            SUM(s.failed_cnt)::bigint AS failed_count
+        FROM slices s
+        GROUP BY s.pool, s.tenant, s.fairness_key
+        ORDER BY s.pool, s.tenant, s.fairness_key;
         """;
 
     private const string PoolConfigSql = """

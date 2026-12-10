@@ -578,9 +578,9 @@ internal static partial class Program
         await conn.OpenAsync();
         string sql = CommentPrefix + """
             SELECT count(*), coalesce(extract(epoch FROM max(o.recorded_at) - min(o.recorded_at))::float8, 0)
-            FROM bifrost_allocation.outcome AS o
-            JOIN bifrost_allocation.intent AS i USING (tenant, work_id)
-            WHERE i.pool = $1 AND i.operation_key NOT LIKE 'warm-%'
+            FROM bifrost_allocation.intent AS i
+            CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
+            WHERE i.pool = $1 AND i.operation_key NOT LIKE 'warm-%' AND i.work_id IS NOT NULL
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue(pool);
