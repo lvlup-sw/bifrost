@@ -38,6 +38,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     private readonly ConcurrentDictionary<Guid, SpeculativeContinuationV1> speculativeContinuations = new();
     private readonly ConcurrentDictionary<Guid, WorkflowInferenceEvidenceV1> inferenceEvidence = new();
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> latestHeartbeats = new();
+    private readonly ConcurrentDictionary<Guid, ActiveStreamEntry> activeStreams = new();
 
     /// <summary>Initializes a new instance of the <see cref="HttpStepExecutor"/> class.</summary>
     /// <param name="httpClient">The HTTP/2 client used to invoke Handler SDK endpoints.</param>
@@ -92,6 +93,41 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     public bool TryGetLatestHeartbeat(Guid workId, out DateTimeOffset observedAtUtc) =>
         this.latestHeartbeats.TryGetValue(workId, out observedAtUtc);
 
+    /// <summary>
+    /// Resets (<c>RST_STREAM CANCEL</c>) all in-flight HTTP/2 <c>steps:execute</c> streams for <c>(tenant, scope)</c>
+    /// whose generation is less than or equal to <paramref name="maxSupersededGeneration"/>.
+    /// </summary>
+    /// <param name="tenant">The owning tenant.</param>
+    /// <param name="scope">The workflow or job scope.</param>
+    /// <param name="maxSupersededGeneration">The highest generation superseded by an operator mutation.</param>
+    /// <returns>The number of active HTTP/2 streams cancelled.</returns>
+    public int CancelActiveStreams(string tenant, string scope, long maxSupersededGeneration)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+
+        int cancelled = 0;
+        foreach (var pair in this.activeStreams)
+        {
+            var entry = pair.Value;
+            if (string.Equals(entry.Tenant, tenant, StringComparison.Ordinal) &&
+                string.Equals(entry.Scope, scope, StringComparison.Ordinal) &&
+                entry.Generation <= maxSupersededGeneration)
+            {
+                try
+                {
+                    entry.Cts.Cancel();
+                    cancelled++;
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        }
+
+        return cancelled;
+    }
+
     /// <inheritdoc/>
     public ValueTask<StepExecutionOutcome> ExecuteAsync(
         StepExecutionRequest request,
@@ -101,7 +137,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             attemptNumber: 1,
             deploymentId: null,
             continuationContext: null,
-            cancellationToken);
+            cancellationToken,
+            hydratePriorMemos: false);
 
     /// <summary>
     /// Executes <paramref name="request"/> with explicit attempt ordinal, deployment pinning, and optional
@@ -112,13 +149,15 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// <param name="deploymentId">Optional pinned deployment identifier.</param>
     /// <param name="continuationContext">Optional workflow cursor context for <c>B1</c> speculative continuation evaluation.</param>
     /// <param name="cancellationToken">Lease-bounded cancellation token; cancellation aborts the HTTP/2 stream.</param>
+    /// <param name="hydratePriorMemos">When <see langword="true"/>, loads committed sub-step memos even on the first attempt of a resumed or restarted generation.</param>
     /// <returns>The terminal, yielded, or quarantined step execution outcome.</returns>
     public async ValueTask<StepExecutionOutcome> ExecuteCoreAsync(
         StepExecutionRequest request,
         int attemptNumber,
         string? deploymentId,
         StepContinuationContextV1? continuationContext,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool hydratePriorMemos = false)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(attemptNumber, 1);
@@ -129,7 +168,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
         string effectScope = request.EffectId.ToString("N");
         IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot = null;
-        if (attemptNumber > 1)
+        if (attemptNumber > 1 || hydratePriorMemos)
         {
             var loaded = await this.stepStore.LoadMemoSnapshotAsync(request.Address.Tenant, effectScope, cancellationToken);
             if (loaded.Count > 0)
@@ -194,27 +233,35 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         httpRequest.Content = new ByteArrayContent(utf8Body);
         httpRequest.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
+        using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var streamToken = streamCts.Token;
+        this.activeStreams[request.WorkId] = new ActiveStreamEntry(
+            request.Address.Tenant,
+            request.Address.Scope,
+            request.Address.Generation,
+            streamCts);
+
         try
         {
             using var response = await this.httpClient.SendAsync(
                 httpRequest,
                 HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken);
+                streamToken);
             if (!response.IsSuccessStatusCode)
             {
                 return await this.QuarantineOrFailAsync(
                     request,
                     $"HandlerHttpStatus{(int)response.StatusCode}",
-                    cancellationToken);
+                    streamToken);
             }
 
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            using var cancellationRegistration = cancellationToken.Register(static s => ((Stream)s!).Close(), stream);
+            await using var stream = await response.Content.ReadAsStreamAsync(streamToken);
+            using var cancellationRegistration = streamToken.Register(static s => ((Stream)s!).Close(), stream);
             using var reader = new StreamReader(stream, Encoding.UTF8);
 
             while (true)
             {
-                string? line = await reader.ReadLineAsync(cancellationToken);
+                string? line = await reader.ReadLineAsync(streamToken);
                 if (line is null)
                 {
                     break;
@@ -315,16 +362,38 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         {
             throw;
         }
+        catch (OperationCanceledException) when (streamToken.IsCancellationRequested)
+        {
+            return new StepExecutionOutcome
+            {
+                Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+            };
+        }
         catch (Exception error)
         {
+            if (streamToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                return new StepExecutionOutcome
+                {
+                    Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                };
+            }
+
             activity?.SetStatus(ActivityStatusCode.Error, error.Message);
             return await this.QuarantineOrFailAsync(request, error.GetType().Name, CancellationToken.None);
         }
         finally
         {
+            this.activeStreams.TryRemove(request.WorkId, out _);
             this.latestHeartbeats.TryRemove(request.WorkId, out _);
         }
     }
+
+    private sealed record ActiveStreamEntry(
+        string Tenant,
+        string Scope,
+        long Generation,
+        CancellationTokenSource Cts);
 
     /// <inheritdoc/>
     public void Dispose()

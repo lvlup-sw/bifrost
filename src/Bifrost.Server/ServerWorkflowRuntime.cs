@@ -30,7 +30,7 @@ namespace Bifrost.Server;
 /// driving standalone jobs and multi-step workflows over <see cref="PostgresWorkDispatcher"/>,
 /// <see cref="HttpStepExecutor"/>, and <see cref="HttpRemoteContinuationBindings"/>.
 /// </summary>
-public sealed class ServerWorkflowRuntime
+public sealed partial class ServerWorkflowRuntime
 {
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
     {
@@ -75,8 +75,29 @@ public sealed class ServerWorkflowRuntime
             effect_scope text COLLATE "C" NOT NULL,
             state_envelope jsonb NOT NULL,
             loop_iterations jsonb NOT NULL,
+            staged_dispatch jsonb NULL,
             recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             PRIMARY KEY (tenant, workflow_name, workflow_version, scope, revision)
+        );
+
+        ALTER TABLE bifrost_server.workflow_checkpoint
+            ADD COLUMN IF NOT EXISTS staged_dispatch jsonb NULL;
+
+        CREATE TABLE IF NOT EXISTS bifrost_server.workflow_operator_event (
+            event_id bigserial PRIMARY KEY,
+            tenant text COLLATE "C" NOT NULL,
+            workflow_name text COLLATE "C" NOT NULL,
+            workflow_version integer NOT NULL,
+            scope text COLLATE "C" NOT NULL,
+            action text COLLATE "C" NOT NULL,
+            actor text COLLATE "C" NULL,
+            reason text COLLATE "C" NULL,
+            prior_generation bigint NOT NULL,
+            new_generation bigint NOT NULL,
+            revision integer NOT NULL,
+            target_node text COLLATE "C" NULL,
+            target_deployment_id text COLLATE "C" NULL,
+            recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
         );
 
         CREATE TABLE IF NOT EXISTS bifrost_server.workflow_signal (
@@ -846,7 +867,13 @@ public sealed class ServerWorkflowRuntime
             attemptNumber,
             payload.DeploymentId,
             payload.ContinuationContext,
-            cancellationToken);
+            cancellationToken,
+            hydratePriorMemos: payload.HydratePriorMemos);
+
+        if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Superseded)
+        {
+            return stepOutcome.Outcome;
+        }
 
         if (stepOutcome.YieldRecheckAt is { } recheckAt)
         {
@@ -1132,6 +1159,7 @@ public sealed class ServerWorkflowRuntime
                     initialEffectScope.ToString("N"),
                     stateJson,
                     loopsJson,
+                    continuation.NextDispatch,
                     cancellationToken);
             }
 
@@ -1484,6 +1512,7 @@ public sealed class ServerWorkflowRuntime
                 nextEffectScope.ToString("N"),
                 stateJson,
                 loopsJson,
+                continuation.NextDispatch,
                 cancellationToken);
         }
 
@@ -1571,14 +1600,24 @@ public sealed class ServerWorkflowRuntime
         string effectScope,
         string stateJson,
         string loopsJson,
+        StagedDispatchIntentV1? stagedDispatch,
         CancellationToken cancellationToken)
     {
+        string? stagedJson = stagedDispatch is not null
+            ? JsonSerializer.Serialize(stagedDispatch, WireOptions)
+            : null;
         await using var cmd = new NpgsqlCommand(
             """
             INSERT INTO bifrost_server.workflow_checkpoint
-                (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb)
-            ON CONFLICT (tenant, workflow_name, workflow_version, scope, revision) DO NOTHING
+                (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb)
+            ON CONFLICT (tenant, workflow_name, workflow_version, scope, revision) DO UPDATE
+            SET generation = EXCLUDED.generation,
+                node_key = EXCLUDED.node_key,
+                effect_scope = EXCLUDED.effect_scope,
+                state_envelope = EXCLUDED.state_envelope,
+                loop_iterations = EXCLUDED.loop_iterations,
+                staged_dispatch = EXCLUDED.staged_dispatch
             """,
             tx.Connection,
             tx);
@@ -1592,6 +1631,7 @@ public sealed class ServerWorkflowRuntime
         cmd.Parameters.AddWithValue(effectScope);
         cmd.Parameters.AddWithValue(stateJson);
         cmd.Parameters.AddWithValue(loopsJson);
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = (object?)stagedJson ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -1609,7 +1649,8 @@ public sealed class ServerWorkflowRuntime
         StateEnvelopeV1 currentState,
         IReadOnlyDictionary<string, int> loopIterations,
         StagedDispatchIntentV1 staged,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool hydratePriorMemos = false)
     {
         Guid invocationId = Guid.CreateVersion7();
         DateTimeOffset deadline = DateTimeOffset.TryParse(staged.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDeadline)
@@ -1630,6 +1671,7 @@ public sealed class ServerWorkflowRuntime
             OperationKey = staged.OperationKey,
             RequestSchemaId = staged.RequestSchemaId,
             EffectScope = effectScope,
+            HydratePriorMemos = hydratePriorMemos,
             Input = ToJsonElement(staged.Request),
             ContinuationContext = new StepContinuationContextV1
             {
@@ -1645,13 +1687,17 @@ public sealed class ServerWorkflowRuntime
             },
         };
 
+        string allocatorOperationKey = generation > 1
+            ? string.Create(CultureInfo.InvariantCulture, $"{staged.OperationKey}:g{generation}")
+            : staged.OperationKey;
+
         var allocation = new AllocationRequest(
             Tenant: tenant,
             Scope: scope,
             Generation: generation,
             InvocationId: invocationId,
             Pool: this.options.DefaultPool,
-            OperationKey: staged.OperationKey,
+            OperationKey: allocatorOperationKey,
             Payload: JsonSerializer.Serialize(grantPayload, WireOptions),
             Deadline: deadline)
         {
@@ -1703,6 +1749,9 @@ public sealed class ServerWorkflowRuntime
 
         [JsonPropertyName("effectScope")]
         public required string EffectScope { get; init; }
+
+        [JsonPropertyName("hydratePriorMemos")]
+        public bool HydratePriorMemos { get; init; }
 
         [JsonPropertyName("input")]
         public required JsonElement Input { get; init; }

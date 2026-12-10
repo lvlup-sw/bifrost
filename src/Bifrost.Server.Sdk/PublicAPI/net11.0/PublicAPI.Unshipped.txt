@@ -33,6 +33,7 @@ Bifrost.Server.Sdk.BifrostLeaseLostException.StatusCode.get -> System.Net.HttpSt
 Bifrost.Server.Sdk.HandlerAttemptContext
 Bifrost.Server.Sdk.HandlerAttemptContext.Attempt.get -> int
 Bifrost.Server.Sdk.HandlerAttemptContext.ContinuationContext.get -> Bifrost.Contracts.Generated.StepContinuationContextV1?
+Bifrost.Server.Sdk.HandlerAttemptContext.CreateAwakeableAsync<TPayload>(string! signalName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Client.Awakeable<TPayload>!>
 Bifrost.Server.Sdk.HandlerAttemptContext.DeadlineUtc.get -> System.DateTimeOffset
 Bifrost.Server.Sdk.HandlerAttemptContext.EffectScope.get -> string!
 Bifrost.Server.Sdk.HandlerAttemptContext.ExecuteExternalEffectAsync<T>(string! effectKey, string! resource, object? requestPayload, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<T>>! externalAction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T>
