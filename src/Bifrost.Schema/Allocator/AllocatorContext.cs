@@ -378,7 +378,7 @@ internal partial class AllocatorContext : DbContext
                 .IncludeProperties(e => new { e.Tenant, e.DispatchKey, e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
             entity.HasIndex(e => new { e.Pool, e.Tenant, e.DispatchKey, e.Position }, "dispatch_key_position")
                 .HasFilter("((dispatch_stripe >= 0) AND (dispatch_key <> ''::text))")
-                .IncludeProperties(e => new { e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
+                .IncludeProperties(e => new { e.DispatchStripe, e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
             entity.HasIndex(e => new { e.Pool, e.Tenant, e.DispatchKey, e.DispatchStripe, e.DispatchRank, e.Position }, "workflow_pending_lane_stripe_rank")
                 .HasFilter("(dispatch_stripe >= 0)")
                 .IncludeProperties(e => new { e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
