@@ -80,6 +80,16 @@ When the run ends, the terminal message `PatchReady` carries the revision and th
 - `scripts/verify-pr-delivery-template.sh` packs the Bifrost packages and the template to a local feed, installs the template, instantiates it, builds the result, and runs `PrDelivery.Tests`.
 - `LevelUp.Bifrost.Templates` lists `bifrost-pr-delivery` in its README.
 
+### DR-7: The templates package ships with the product release
+
+Reed chose to publish `LevelUp.Bifrost.Templates` (decision D-1).
+
+**Acceptance criteria:**
+- `LevelUp.Bifrost.Templates` is a `nuget` row of the `product` profile in `eng/release/roster.json`, and `dotnet pack bifrost.slnx` produces it at the release version.
+- It carries the repository URL and commit and the Apache-2.0 expression, as the other Apache packages do. A template package has no build output, so it has no symbols row.
+- Each template's `BifrostVersion` parameter defaults to the version of the package that carries it.
+- The release verifier, its verification fixture and the license check accept the packed archive set.
+
 ### Technical Design
 
 **Catalog.** `DeliverPullRequest : WorkflowDefinition<DeliveryState>` is `StartWith(PreparePatch).FinishWith(PatchReady)`. `PreparePatch` is a `Dispatch<DeliveryState, PatchRequest, Patch>` on `prepare-patch` with an idempotent recovery, an operation key from the revision digest and an admission deadline from intake. `PatchReady` is an `End` that emits `PatchReady(EmissionId, Revision, Patch)` through the durable terminal route, as the sample's `PatchAuthorized` does. The graph has no approval gate: the source design puts no person after the PR opens, and a user adds `Approval` where they need one.
@@ -121,7 +131,8 @@ When the run ends, the terminal message `PatchReady` carries the revision and th
     "DR-3",
     "DR-4",
     "DR-5",
-    "DR-6"
+    "DR-6",
+    "DR-7"
   ],
   "tasks": [
     {
@@ -244,8 +255,7 @@ When the run ends, the terminal message `PatchReady` carries the revision and th
         "templates/Bifrost.Templates/content/bifrost-pr-delivery/README.md",
         "templates/Bifrost.Templates/README.md",
         "scripts/verify-pr-delivery-template.sh",
-        "CHANGELOG.md",
-        "eng/release/roster.json"
+        "CHANGELOG.md"
       ],
       "testFiles": [
         "tests/Bifrost.Templates.Tests/PrDeliveryTemplateTests.cs"
@@ -260,6 +270,37 @@ When the run ends, the terminal message `PatchReady` carries the revision and th
       ],
       "instructions": "Model the script on verify-basileus-smoke.sh and pack-to-local-feed.sh.",
       "parallelizable": false
+    },
+    {
+      "id": "T-05",
+      "title": "Publish LevelUp.Bifrost.Templates with the product release",
+      "implements": [
+        "DR-7"
+      ],
+      "blockedBy": [
+        "T-04"
+      ],
+      "files": [
+        "eng/release/roster.json",
+        "templates/Bifrost.Templates/Bifrost.Templates.csproj",
+        "templates/Bifrost.Templates/content/bifrost-aspire/.template.config/template.json",
+        "eng/Bifrost.Release/Program.cs",
+        "tests/Bifrost.Release.Verification/Program.cs",
+        "scripts/check-licenses.py"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Architecture.Tests/ReleaseRosterTests.cs"
+      ],
+      "riskTier": "high",
+      "boundaryTouching": true,
+      "testLayer": "integration",
+      "acceptance": [
+        "dotnet pack bifrost.slnx with MinVerVersionOverride produces LevelUp.Bifrost.Templates at that version, with the repository URL and commit, under Apache-2.0, and with no symbols package.",
+        "In the packed templates, each BifrostVersion parameter defaults to the package's own version.",
+        "The roster test passes with the template package as a nuget row with no symbols row, and the release verifier and license check accept the packed archive set."
+      ],
+      "instructions": "Allow a symbols-free row only for a package of type Template. Run eng/Bifrost.Release against a pack directory to prove the archive set.",
+      "parallelizable": false
     }
   ],
   "decisions": [
@@ -269,7 +310,7 @@ When the run ends, the terminal message `PatchReady` carries the revision and th
       "default": "Yes: add it to eng/release/roster.json.",
       "status": "answered",
       "tier": "fork",
-      "answer": "PENDING",
+      "answer": "Yes. Add LevelUp.Bifrost.Templates to eng/release/roster.json so it publishes with the next release.",
       "contrast": {
         "input": {
           "command": "dotnet new install LevelUp.Bifrost.Templates"
@@ -279,7 +320,7 @@ When the run ends, the terminal message `PatchReady` carries the revision and th
         "frame": "The template content is the same."
       },
       "appliesTo": [
-        "DR-6"
+        "DR-7"
       ],
       "round": 1
     },
@@ -289,7 +330,7 @@ When the run ends, the terminal message `PatchReady` carries the revision and th
       "default": "Only LocalGitPullRequestHost: credential-free and runnable end to end. Users write their own GitHub host on IPullRequestHost.",
       "status": "answered",
       "tier": "fork",
-      "answer": "PENDING",
+      "answer": "Local Git host only. Users write a GitHub host on IPullRequestHost.",
       "contrast": {
         "input": {
           "PatchReady": "revision at head H with one edit"
@@ -345,6 +386,17 @@ When the run ends, the terminal message `PatchReady` carries the revision and th
       "tier": "delegated",
       "appliesTo": [
         "T-02"
+      ],
+      "round": 1
+    },
+    {
+      "id": "D-7",
+      "question": "What package version does a generated solution reference by default?",
+      "default": "The pack writes the template package's own version into each BifrostVersion default, so the template and the packages it references ship together.",
+      "status": "delegated",
+      "tier": "delegated",
+      "appliesTo": [
+        "T-05"
       ],
       "round": 1
     }
