@@ -13,6 +13,7 @@ python3 scripts/check-licenses.py all "$packages"
 bash scripts/verify-generator-consumer-build.sh "$packages"
 bash scripts/verify-step-plan-consumer.sh "$packages"
 bash scripts/verify-basileus-smoke.sh "$packages"
+bash scripts/verify-pr-delivery-template.sh "$packages"
 if (( $# == 0 )); then
   bash scripts/verify-bifrost-role-packages.sh "$packages"
   dotnet run -c Release --project tests/Bifrost.Release.Verification

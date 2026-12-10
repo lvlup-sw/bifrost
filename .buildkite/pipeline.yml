@@ -160,6 +160,7 @@ steps:
       - "tests/bifrost-*/**"
       - "tests/installed-*/**"
       - "tests/package-consumers/**"
+      - "templates/**"
       - "Directory.*"
       - "global.json"
       - "bifrost.slnx"
