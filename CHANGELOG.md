@@ -86,6 +86,7 @@ Host configuration from the rc.7 consumer report (see the [design](docs/designs/
 ### Tests
 
 - Whole-suite `dotnet test` runs scale hang-guard deadlines to the host and carry their CI parallel limits, so they pass on 4-core and shared machines.
+- Durable test fixtures drop their PostgreSQL schemas, so a reused test database does not slow later runs.
 
 ## [4.1.0-rc.7] - 2026-12-09
 
