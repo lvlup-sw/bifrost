@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Threading.Channels;
 using Bifrost.Client;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
@@ -284,7 +285,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         int step3LlmMemoSubstepRuns = 0;
         int step3TotalRuns = 0;
         bool failStep3Downstream = true;
-        var mintedAwakeableTcs = new TaskCompletionSource<Awakeable<WebhookPayload>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var mintedAwakeables = Channel.CreateUnbounded<Awakeable<WebhookPayload>>();
 
         await using var worker = await StartSdkWorkerAsync("four-step-worker", registry =>
         {
@@ -412,8 +413,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
                     }
 
                     var awakeable = await ctx.CreateAwakeableAsync<WebhookPayload>("external-webhook", ct);
-                    mintedAwakeableTcs = Interlocked.Exchange(ref mintedAwakeableTcs, mintedAwakeableTcs);
-                    mintedAwakeableTcs.TrySetResult(awakeable);
+                    mintedAwakeables.Writer.TryWrite(awakeable);
 
                     var s3State = MakeEnvelope(
                         "four.state",
@@ -504,10 +504,22 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
             });
         await Assert.That(restarted.Generation).IsEqualTo(2);
 
-        var firstAwakeable = await mintedAwakeableTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var firstAwakeable = await mintedAwakeables.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.That(step1Runs).IsEqualTo(1);
         await Assert.That(step3LlmMemoSubstepRuns).IsEqualTo(1);
         await Assert.That(step3TotalRuns).IsEqualTo(2);
+
+        for (int i = 0; i < 100; i++)
+        {
+            var q = await http.GetAsync("/bifrost/v1/workflows/four-step-flow/1/run-restart-1:query");
+            var snap = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(await q.Content.ReadAsStreamAsync(), WireOptions);
+            if (snap?.CurrentNode == "await-awakeable" && snap.Status == ServerWorkflowRunStatus.Waiting)
+            {
+                break;
+            }
+
+            await Task.Delay(20);
+        }
 
         using var forgedHttp = CreateHttp2Client(server.BaseUri, "tenant-restart");
         var forgedResp = await forgedHttp.PostAsync(
@@ -521,7 +533,6 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
             JsonContent(new { awakeableId = firstAwakeable.Id, payload = new { txId = "intruder" } }));
         await Assert.That(crossTenantResp.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
 
-        mintedAwakeableTcs = new TaskCompletionSource<Awakeable<WebhookPayload>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var restartedClearMemos = await bifrostClient.RestartWorkflowAsync(
             "four-step-flow",
             1,
@@ -535,7 +546,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
             });
         await Assert.That(restartedClearMemos.Generation).IsEqualTo(3);
 
-        var secondAwakeable = await mintedAwakeableTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var secondAwakeable = await mintedAwakeables.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.That(step1Runs).IsEqualTo(1);
         await Assert.That(step3LlmMemoSubstepRuns).IsEqualTo(2);
 
