@@ -1,10 +1,10 @@
 # rc.5 consumer gaps: consumer-upgrade notice
 
 **Date:** 2026-12-09
-**Status:** Prepared for the next release candidate after 4.1.0-rc.6.
+**Status:** Shipped in 4.1.0-rc.7.
 **Source:** the 4.1.0-rc.5 consumer gap register; design [2026-12-09-rc5-consumer-gaps](../designs/2026-12-09-rc5-consumer-gaps.md).
 
-This release closes the consumer gaps that were still open on main. One change breaks source: the isolated worker launcher contract. One change breaks binaries only: the `InProcessWorkerLauncher` constructor gains an optional logger, so rebuild any code that constructs it. Everything else is new surface or a behavior change that is listed under "Behavior to check". Workflow schedule targets (S1), the schedule `Occurrences` operator action (S6) and generated schedule bindings (S7) are not in this release; they follow in their own change. This notice replaces the launcher section of the [4.0.0 follow-up notice](2026-12-07-rc-after-4.0.0-consumer-upgrade.md).
+This release closes the consumer gaps that were still open on main. One change breaks source: the isolated worker launcher contract. One change breaks binaries only: the `InProcessWorkerLauncher` constructor gains an optional logger, so rebuild any code that constructs it. Everything else is new surface or a behavior change that is listed under "Behavior to check". Workflow schedule targets (S1), the schedule `occurrences` operator action (S6) and generated schedule bindings (S7) are also in this release. The [schedules notice](2026-12-09-schedule-workflow-targets-consumer-upgrade.md) covers them. This notice replaces the launcher section of the [4.0.0 follow-up notice](2026-12-07-rc-after-4.0.0-consumer-upgrade.md).
 
 ## Replace each call
 

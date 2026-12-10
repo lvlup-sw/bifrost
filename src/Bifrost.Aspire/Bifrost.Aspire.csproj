@@ -12,6 +12,8 @@
     <None Remove="README.md" />
     <None Include="README.md" Pack="true" PackagePath="/" />
     <PackageReference Include="Aspire.Hosting" />
+    <PackageReference Include="Aspire.Hosting.PostgreSQL" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" />
     <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
   </ItemGroup>
 

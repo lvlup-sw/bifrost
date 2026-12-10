@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <ProjectReference Include="..\..\src\Bifrost.WorkerRunner.Testing\Bifrost.WorkerRunner.Testing.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost.WorkerRunner.Docker\Bifrost.WorkerRunner.Docker.csproj" />
+    <None Include="ConformanceWorker/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -31,7 +31,7 @@ namespace Bifrost.Schema.Allocator.Migrations;
 /// </para>
 /// </remarks>
 [DbContext(typeof(AllocatorContext))]
-[Migration("20261204000028_ScheduledRetryFreesTenantPlace")]
+[Migration("20261204000029_ScheduledRetryFreesTenantPlace")]
 internal sealed class ScheduledRetryFreesTenantPlace : Microsoft.EntityFrameworkCore.Migrations.Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -197,7 +197,7 @@ internal sealed class ScheduledRetryFreesTenantPlace : Microsoft.EntityFramework
             """);
 
         migrationBuilder.InsertData(
-            table: "migration", column: "version", columnType: "integer", value: 28, schema: "bifrost_allocation");
+            table: "migration", column: "version", columnType: "integer", value: 29, schema: "bifrost_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

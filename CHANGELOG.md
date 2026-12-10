@@ -5,7 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+Each release candidate has its own section. `[Unreleased]` holds the changes on `main` since the newest tag. The PR that declares a tag moves them under a heading for that tag, and the GitHub release notes copy that section.
+
 ## [Unreleased]
+
+### Local installations and worker isolation (#504)
+
+- `AddBifrostInstallation(name, new BifrostInstallationProjects { CoordinatorProjectPath = ..., RunnerProjectPath = ... }, configure)` in `LevelUp.Bifrost.Aspire` adds a coordinator host, a trusted worker runner host, a workload database and a runner ledger database in one call. It starts two PostgreSQL servers by default; `SharePostgresServer` puts both databases on one. The hosts read their role and connection names from `BifrostInstallationVariables`. `LevelUp.Bifrost.Aspire` now depends on `Aspire.Hosting.PostgreSQL` and `Aspire.Hosting.Dotnet`.
+- New package `LevelUp.Bifrost.WorkerRunner.Docker`: `DockerWorkerIsolationBackend` runs each launch as one container named by its launch ID, with durable stop tombstones, and `FileWorkerArtifactVerifier` checks its results on the dispatcher. It is for local and unprotected installations.
+- New package `LevelUp.Bifrost.WorkerRunner.Testing`: a conformance kit of 11 cases that any `IWorkerIsolationBackend` runs from any test framework.
+- `WorkerIsolationProtocol` in `LevelUp.Bifrost.Durable` states the paths and the JSON contract between a backend and its worker image, so one image runs on every backend.
+- `LevelUp.Bifrost.WorkerRunner.Hosting` (`MapBifrostTrustedWorkerRunner`) is published for the first time.
 
 ### Dependencies
 
@@ -20,8 +30,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### rc.7 consumer report: retries and final failures
 
 - **Behavior change: a scheduled retry frees its tenant place.** A supervised step that waits for a retry no longer counts toward `PerTenant` or its fairness-key limit, so other work of the tenant can start. A due retry counts again and starts only when its tenant and key have a place, in due-time order with other due retries of the tenant. Until then the poll ends throttled and spends no attempt, token or permit. A deferred launch with a start time follows the same rules. The pool limit still counts a waiting retry. The flow-delay workaround is no longer needed.
-- **Schema: allocator migration 28.** It changes the batch grant functions and the relaxed-priority key counters, and recounts those counters. Stop the hosts that write to the allocator, apply the migration, then start the updated hosts.
+- **Schema: allocator migration 29.** It changes the batch grant functions and the relaxed-priority key counters, and recounts those counters. Stop the hosts that write to the allocator, apply the migration, then start the updated hosts.
 - `NonRetryableJobException` (`Bifrost.Execution`) ends a supervised step Failed at once, with its message as the reason (at most 256 characters). `IsolatedWorkerObservation.FinalFailure(reason)` reports the same result from a routed launcher. The effect reconciler still decides first. Spans of the in-process step carry `bifrost.failure.final`.
+
+### Durable runtime
+
+Managed PostgreSQL recovery (#503):
+
+- `AddBifrostManagedRecovery` adds a recovery profile for managed PostgreSQL providers (RDS, Aurora, Azure, Cloud SQL, Neon, Supabase, PlanetScale). The writer epoch lives in `bifrost_allocation.managed_epoch` (allocator migration 27). Every host follows it. A failover renews it in process, and a send, launch, stop or callback under the old epoch is refused.
+- `ManagedRecoveryOptions` records the provider's stated guarantees. Startup refuses `RequireLosslessFailover` on a provider with `Asynchronous` or `Unknown` commit acknowledgment.
+- A restore is detected from an independent high-water mark (`IManagedRecoveryHighWater`), or recorded with `RecordRestoreAsync`. Until `ClearRestoreAsync`, each external send asks `IEffectDestinationObserver` first, and an unproven effect goes to review.
+- `RecoveryRuntimeSession.Epoch` follows the renewal on a managed gate. On the protected gate it is still the issued epoch.
+- The trusted worker runner accepts a ledger on the workload cluster under the managed profile. The attempt supervisor needs no worker artifact registrar under the managed profile.
+- See "Managed PostgreSQL" in `docs/operations/postgresql-recovery.md`.
+
+Host configuration from the rc.7 consumer report (see the [design](docs/designs/2026-12-10-host-configuration-asks.md)):
+
+- `NpgsqlDataSourceBuilder.ApplyBifrostDefaults()` applies the Npgsql defaults that Bifrost uses on the data sources it builds (auto-prepare 64 statements after 2 uses, unless the connection string sets them or sets `NoResetOnClose`). Call it on a data source that the host builds and passes to the factory overload.
+- `ChangeBifrostPoolOrderingAsync(pool, replacement)` changes the `DurableVirtualPriority` offsets stored for a physical pool. The calling host must declare the replacement on every route of the pool. Only `InteractiveBoost` and `BatchPenalty` can change; FIFO, absolute-priority and `PoolWide` changes are refused. Pending reservations keep their virtual time, and hosts that still declare the old offsets refuse admission to the pool until they are replaced.
+- A gracefully stopping supervisor gives its claims back. It cancels its in-process launches, waits up to five seconds for them, and expires its owned leases so another replica reclaims them on its next poll instead of after the heartbeat lease. If an in-process handler is still running, the leases are kept and lapse as before.
+- `WorkflowPendingLimits.TenantClassWatermarks` applies class fractions to a tenant's pending ceiling. A start whose class is over its fraction of `PerTenant` returns `Rejected(Full)`. Like `ClassWatermarks`, the fractions are not stored, so every dispatcher of a pool must use the same values.
+- The Aspire README shows how a resource without an environment passes the telemetry names as parameters. `WithBifrostTelemetry` keeps its constraint.
+
+## [4.1.0-rc.7] - 2026-12-09
+
+PRs #451 and #491. Read the upgrade notices for the [rc.5 consumer gaps](docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md), the [schedules that start workflows](docs/handoffs/2026-12-09-schedule-workflow-targets-consumer-upgrade.md) and the [getting-started API audit](docs/handoffs/2026-12-09-api-audit-consumer-upgrade.md).
 
 ### rc.5 consumer gaps (see the [upgrade notice](docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md))
 
@@ -40,10 +73,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AddBifrostPostgresScheduleHealth` reports Degraded, naming the schedule, when due work of an active calendar waits longer than `maxLag`.
 - Tenant counts (`IRemoteTenantCounts`) are a pool-wide census of the physical pool. To count one job alone, route it to its own physical pool.
 
+### Getting-started API audit (#441)
+
+Each package now has a compiled getting-started scenario in `tests/Bifrost.Scenarios`, and every README code block marked `<!-- snippet: name -->` must equal it. The review checklist follows the Framework Design Guidelines chapters, the stock CA Design and Naming categories and RS0026/RS0027 are on, and checks 9.9 to 9.11 catch caller-info parameters, positional configuration types and adjacent same-typed parameters on extension methods. The fixes are clean breaks with no `[Obsolete]` shims. The [consumer notice](docs/handoffs/2026-12-09-api-audit-consumer-upgrade.md) has each replacement.
+
+- **Jobs declare a key and a version.** `new Job<TRequest, TResult>("render", 1) { Pool = Renders }` replaces the positional schema and handler strings. `InputSchema`, `ResultSchema` and `HandlerKey` default to `render.input.v1`, `render.result.v1` and `render`; set them as init properties to adopt an existing contract.
+- **`For(job).Use<T>()` registers `T`** as scoped unless the application already registered it, in the local and durable worker builders.
+- **`UseLocalExecution(Action<LocalExecutionOptions>)`** replaces the optional receipt, schedule, capability and source parameters and the string-keyed pool-limits dictionary. Tune a pool with `options.ConfigurePool(Catalog.Pool, limits => limits with { Concurrency = 4 })`; unconfigured pools use defaults derived from the compiled pool. `LocalReceiptOptions` is internal.
+- **No public caller-info parameters.** `AddBifrostLocalExecution`, `AddBifrostKeyedLocalExecution` and `AddBifrostHostProfile` take an optional `HostConfigurationSource` instead of `[CallerFilePath]` and `[CallerLineNumber]`.
+- **Configuration types use required init properties.** `LocalPoolLimits`, `PendingCapacity`, `LocalPriorityAdmissionPolicy`, `LocalAutoscalingPolicy`, `LocalFairnessKeyLimits`, `LocalPoolObservationOptions`, `AllocationLimits`, `WorkflowPendingLimits`, `DurableFairnessLimits`, `DurableClassWatermarks`, `PortableScheduleSourceSettings`, `WorkerScalingPolicy`, `SupervisorLimits`, `SupervisorPollingPolicy` and `AgentLimits` lose their positional constructors: `new LocalPoolLimits { Pending = 64, PendingPerTenant = 16, Concurrency = 4 }`. Cross-field rules, such as `MinWorkers` not above `MaxWorkers`, are checked where the value is registered. The unused `LocalAutoscalingPolicy.AutoscalingMinimum` is removed (the health snapshot keeps its own).
+- **`AddBifrost(service, JsonSerializerContext)`** and **`BifrostClient.Jobs(JsonSerializerContext)`** take the application's source-generated metadata directly.
+- **In-process producers need no policy.** Until the application registers its own `RemoteJobPrincipal` and `IJobStartPolicy`, local execution allows the in-process caller and denies every remote one. A host that registers its own principal, or maps `AddBifrostJobHttp`, without an `IJobStartPolicy` fails at startup.
+- **`Bind` without a work class uses `PoolWorkClass.Default`** instead of `Batch`.
+- **Job reads take a `JobTicket<TResult>`.** `job.Ticket(receipt)` parses the receipt's work ID once and checks its job; `job.Ticket(workId)` names scheduled or recovered work. `IJobClient.GetStatusAsync(ticket)` and `GetResultAsync(ticket)` replace the reads that took the handle again, a `Guid`, and an unused `TRequest`. `GetResultAsync` works on every transport that starts work (`IJobResultTransport` and `IStandaloneJobResults` are merged into `IJobStartTransport` and `IStandaloneJobStore`). This is `LevelUp.Bifrost.Contracts` 0.22.0.
+- **Durable storage takes `DurableWorkflowSchemas`.** `UseBifrostDurableWorkflow` and `UseBifrostWorkflowPostgresql` take `new DurableWorkflowSchemas { Documents = "documents", Messages = "messages", Queues = "queues" }` in place of three adjacent schema strings.
+
+### Schedules (rc.5 gaps S1, S6, S7; see the [upgrade notice](docs/handoffs/2026-12-09-schedule-workflow-targets-consumer-upgrade.md))
+
+- **A schedule can start a workflow.** Set `Target = new WorkflowTarget<TWorkflow, TState>()` on a catalog schedule, or call `Schedule(key, generation, workflow, cadence)` on the service builder, to start one run of an included workflow per occurrence. The input projection returns the workflow's initial state. A target that is not included, or a projection whose schema is not the workflow's state schema, fails the catalog with the new `BF112`. Each run starts under the schedule's principal with no start facts and does not consult `IDurableWorkflowStartPolicy`. On PostgreSQL the start is staged in the transaction that settles the occurrence, so a redelivery replays the same run; the delivery host refuses to start without a durable coordinator. Locally the occurrence is `Delivered` when its run starts. Graphs whose schedules all target jobs keep their digests.
+- **Breaking:** `CatalogSchedule.Job` is renamed `Target`, and `IScheduledJob<TRequest>` is renamed `IScheduleTarget<TRequest>`. `ScheduleDefinition` gains `Target` (`ScheduleTargetKind.Job` or `Workflow`); for a workflow, `Job` holds the workflow's key.
+- **Generated local schedule bindings.** The generator emits `{Catalog}ScheduleBindings.CreateLocal(compiled, serializers)` and registers it, so `UseLocalExecution` builds the local schedule bindings itself. Passing `LocalScheduleBindings` still overrides them. `LocalScheduleDelivery` takes an optional `LocalWorkflowRunner`, and a catalog with a workflow schedule needs one registered.
+- **Occurrence history on the operator route.** The schedule operator route has an `occurrences` action that pages one schedule's occurrences newest first, with an optional status filter and an opaque cursor (`LevelUp.Bifrost.Contracts` 0.23.0). `IWorkflowScheduleHistory.ReadHistoryAsync` takes a `WorkflowOccurrenceHistoryOrder`, and a cursor is valid only for the order that produced it.
+- A `Delivered` occurrence records its delivery time even when the delivery has no job work id, so retention and archive also cover workflow deliveries.
+
+### Corrections
+
+- The rc.2 entry for the workflow work class said that interactive runs are granted ahead of batch runs. The class always selects the pending watermark and `RoutePerTenant` ceiling. It changes grant order only on a pool whose `AllocationLimits.VirtualPriority` is set. The rc.2 entry below now says this.
+
+## [4.1.0-rc.6] - 2026-12-09
+
+PRs #433, #435 and #436: public API tracking, the idiomatic API fixes and the remaining #423 decisions.
+
 ### Cross-product breaking changes
 
-- **4.0 workflow authoring.** Replace `Workflow<TState>.Create(...)` and the typed step plans with a `[Service]` property catalog whose workflows derive from `Routes.WorkflowDefinition<TState>` or `Workflow<TState>`. The public workflow builders, the step-plan form and the generated Wolverine sagas are retired; workflows run on `LocalWorkflowRunner` or `DurableCoordinator`.
-- Runtime composition uses the generated catalog or `ServiceCompiler.Compile(ServiceDefinition)` for portable services. Keep the original keys, versions, schemas, and ordered routes when migrating persisted runs.
 - `ScheduleJsonContext` (core) and `SupervisorWireContext` (Durable) are internal. Their members are source-generated, and generated code is no longer part of the public surface (U-9).
 
 ### Public API tracking
@@ -66,28 +128,80 @@ Every packable library now builds with a stock analyzer profile (`eng/analyzers/
 - `Result<T>` implements `IEquatable<Result<T>>`.
 - Public methods guard their arguments with the `ArgumentNullException.ThrowIfNull` family.
 
-### Getting-started API audit (#441)
+### Durable runtime
 
-Each package now has a compiled getting-started scenario in `tests/Bifrost.Scenarios`, and every README code block marked `<!-- snippet: name -->` must equal it. The review checklist follows the Framework Design Guidelines chapters, the stock CA Design and Naming categories and RS0026/RS0027 are on, and checks 9.9 to 9.11 catch caller-info parameters, positional configuration types and adjacent same-typed parameters on extension methods. The fixes are clean breaks with no `[Obsolete]` shims. The [consumer notice](docs/handoffs/2026-12-09-api-audit-consumer-upgrade.md) has each replacement.
+- Host preflight checks a durable dispatcher against the logical resources its configured routes require: each routed job's pool and, when the job uses one, its dependency. Schedules are not checked per host, because schedule delivery is a per-host opt-in that another dispatcher of the service may run. `UseBifrostWorkflowPostgresql` supplies them through the new `IHostResourceSource`, so a host no longer copies them into `HostRegistration.Resources`, and a route that names a pool or dependency the host does not configure fails preflight with BF205 instead of at the first dispatch (#423).
+- `InProcessWorkerLauncher` stores each completed launch's output in Marten before it reports it, and keeps it for the launch deadline plus one day. After a host restart the supervisor reads the stored output instead of running the handler again. The constructor takes an optional `IDocumentStore` and `TimeProvider`. Run `MigrateBifrostWorkflowStorageAsync` to add the `InProcessLaunchOutputDocument` table before you deploy (#423).
+- A reviewed rerun can replace a fork arm that is awaiting review. The rerun keeps the arm's label, updates the fork frame, and the arm rejoins its join when it finishes. An arm cancelled before its first lease still refuses a rerun; cancel and restart the parent run for that case (#423).
+- Service graph normalization version 3 (`ServiceOptions.NormalizationVersion = 3`, now `ServiceCompiler.CurrentNormalizationVersion`) replaces CRLF and CR line endings in custom cadence payloads with LF, so a catalog checked out with Windows line endings compiles to the same graph digest. Graphs that declare no version or version 2 keep their digests. Selecting version 3 changes the digest of an existing graph once. A host built against the earlier constant that sets `NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion` moves to version 3 when it is recompiled (#423).
 
-- **Jobs declare a key and a version.** `new Job<TRequest, TResult>("render", 1) { Pool = Renders }` replaces the positional schema and handler strings. `InputSchema`, `ResultSchema` and `HandlerKey` default to `render.input.v1`, `render.result.v1` and `render`; set them as init properties to adopt an existing contract.
-- **`For(job).Use<T>()` registers `T`** as scoped unless the application already registered it, in the local and durable worker builders.
-- **`UseLocalExecution(Action<LocalExecutionOptions>)`** replaces the optional receipt, schedule, capability and source parameters and the string-keyed pool-limits dictionary. Tune a pool with `options.ConfigurePool(Catalog.Pool, limits => limits with { Concurrency = 4 })`; unconfigured pools use defaults derived from the compiled pool. `LocalReceiptOptions` is internal.
-- **No public caller-info parameters.** `AddBifrostLocalExecution`, `AddBifrostKeyedLocalExecution` and `AddBifrostHostProfile` take an optional `HostConfigurationSource` instead of `[CallerFilePath]` and `[CallerLineNumber]`.
-- **Configuration types use required init properties.** `LocalPoolLimits`, `PendingCapacity`, `LocalPriorityAdmissionPolicy`, `LocalAutoscalingPolicy`, `LocalFairnessKeyLimits`, `LocalPoolObservationOptions`, `AllocationLimits`, `WorkflowPendingLimits`, `DurableFairnessLimits`, `DurableClassWatermarks`, `PortableScheduleSourceSettings`, `WorkerScalingPolicy`, `SupervisorLimits`, `SupervisorPollingPolicy` and `AgentLimits` lose their positional constructors: `new LocalPoolLimits { Pending = 64, PendingPerTenant = 16, Concurrency = 4 }`. Cross-field rules, such as `MinWorkers` not above `MaxWorkers`, are checked where the value is registered. The unused `LocalAutoscalingPolicy.AutoscalingMinimum` is removed (the health snapshot keeps its own).
-- **`AddBifrost(service, JsonSerializerContext)`** and **`BifrostClient.Jobs(JsonSerializerContext)`** take the application's source-generated metadata directly.
-- **In-process producers need no policy.** Until the application registers its own `RemoteJobPrincipal` and `IJobStartPolicy`, local execution allows the in-process caller and denies every remote one. A host that registers its own principal, or maps `AddBifrostJobHttp`, without an `IJobStartPolicy` fails at startup.
-- **`Bind` without a work class uses `PoolWorkClass.Default`** instead of `Batch`.
-- **Job reads take a `JobTicket<TResult>`.** `job.Ticket(receipt)` parses the receipt's work ID once and checks its job; `job.Ticket(workId)` names scheduled or recovered work. `IJobClient.GetStatusAsync(ticket)` and `GetResultAsync(ticket)` replace the reads that took the handle again, a `Guid`, and an unused `TRequest`. `GetResultAsync` works on every transport that starts work (`IJobResultTransport` and `IStandaloneJobResults` are merged into `IJobStartTransport` and `IStandaloneJobStore`). This is `LevelUp.Bifrost.Contracts` 0.22.0.
-- **Durable storage takes `DurableWorkflowSchemas`.** `UseBifrostDurableWorkflow` and `UseBifrostWorkflowPostgresql` take `new DurableWorkflowSchemas { Documents = "documents", Messages = "messages", Queues = "queues" }` in place of three adjacent schema strings.
+### Generated bindings
 
-### Schedules (rc.5: S1, S6, S7)
+- `[BindingsFrom(typeof(SharedRules))]` on a `[Service]` catalog names a type in another assembly whose static `[Binding]` methods the catalog's workflows may call. The generator accepts the referenced assembly for `BF002` and adds those methods to `{Catalog}ContinuationBindings`, so a module of shared bindings no longer has to be copied into each catalog's assembly. A binding the catalog declares itself takes precedence over one with the same id (#423).
 
-- **A schedule can start a workflow.** Set `Target = new WorkflowTarget<TWorkflow, TState>()` on a catalog schedule, or call `Schedule(key, generation, workflow, cadence)` on the service builder, to start one run of an included workflow per occurrence. The input projection returns the workflow's initial state. A target that is not included, or a projection whose schema is not the workflow's state schema, fails the catalog with the new `BF112`. Each run starts under the schedule's principal with no start facts and does not consult `IDurableWorkflowStartPolicy`. On PostgreSQL the start is staged in the transaction that settles the occurrence, so a redelivery replays the same run; the delivery host refuses to start without a durable coordinator. Locally the occurrence is `Delivered` when its run starts. Graphs whose schedules all target jobs keep their digests.
-- **Breaking:** `CatalogSchedule.Job` is renamed `Target`, and `IScheduledJob<TRequest>` is renamed `IScheduleTarget<TRequest>`. `ScheduleDefinition` gains `Target` (`ScheduleTargetKind.Job` or `Workflow`); for a workflow, `Job` holds the workflow's key.
-- **Generated local schedule bindings.** The generator emits `{Catalog}ScheduleBindings.CreateLocal(compiled, serializers)` and registers it, so `UseLocalExecution` builds the local schedule bindings itself. Passing `LocalScheduleBindings` still overrides them. `LocalScheduleDelivery` takes an optional `LocalWorkflowRunner`, and a catalog with a workflow schedule needs one registered.
-- **Occurrence history on the operator route.** The schedule operator route has an `occurrences` action that pages one schedule's occurrences newest first, with an optional status filter and an opaque cursor (`LevelUp.Bifrost.Contracts` 0.23.0). `IWorkflowScheduleHistory.ReadHistoryAsync` takes a `WorkflowOccurrenceHistoryOrder`, and a cursor is valid only for the order that produced it.
-- A `Delivered` occurrence records its delivery time even when the delivery has no job work id, so retention and archive also cover workflow deliveries.
+## [4.1.0-rc.5] - 2026-12-09
+
+PR #430: host sign-in seams and the local work class from the #423 audit.
+
+### Durable runtime
+
+- `QuartzWakeOptions` takes `ConfigureDataSource` or `DataSourceFactory` as an alternative to a connection string, so the clustered Quartz wake store and its recovery fence can sign in with a rotating password or a managed-identity token (#423).
+
+### Local runtime
+
+- `LocalWorkflowRunner.RunAsync` and `RunJsonAsync` take a `PoolWorkClass`. Forward jobs, fork arms and child workflows dispatch in the run's class, and compensating jobs stay batch work, as on the durable runtime. The existing overloads keep dispatching as batch work (#423).
+
+### Agent beliefs and caching
+
+- `BackplaneConnectionMultiplexerFactory` gives a separate backplane a host-built `IConnectionMultiplexer`, for an endpoint that needs token or certificate authentication. It cannot be combined with `BackplaneRedisConnectionString`, and the package never disposes what it returns (#423).
+- `UsePgVector(connectionString, Action<IServiceProvider, NpgsqlDataSourceBuilder>)` lets the ontology's pgvector data source sign in with a rotating password or a managed-identity token. The builder already maps pgvector and has the auto-prepare default when the callback runs (#423).
+- `McpToolSource.ForHttpEndpoint` takes a caller-owned `HttpClient`, such as one from `IHttpClientFactory` whose handlers add a bearer token. The endpoint rules are unchanged and the source never disposes the client (#423).
+
+## [4.1.0-rc.4] - 2026-12-08
+
+PRs #424 and #425.
+
+### Durable runtime
+
+- The supervisor verifies a result with the launcher that ran it when that launcher implements `IWorkerArtifactVerifier`, and with the host verifier otherwise. Before, every result went to the host verifier, so on an `AddBifrostInProcessWorker` host every job routed with `AddBifrostIsolatedWorkerLauncher` failed with "Isolated worker result evidence failed verification". `AddBifrostInProcessWorker` no longer refuses a host verifier registered for those routed jobs.
+
+### Generated bindings
+
+- If a binding is generic, takes a `ref` or `out` parameter, uses a type the assembly cannot name, or has no `[Binding]` method in the compilation, the generator reports warning `BF111` with each binding and the reason, and emits no adapter. Declare `partial class {Catalog}ContinuationBindings` to get the adapter anyway: the generator completes the class and leaves one partial method per uncallable binding for you to implement. The Sleep and Signals, Agent Framework, Agentic Coder and PR Assurance samples now use the generated adapter.
+
+## [4.1.0-rc.3] - 2026-12-08
+
+PR #422: generated continuation bindings.
+
+### Generated bindings
+
+- The source generator emits `{Catalog}ContinuationBindings` beside each `[Service]` catalog whose workflows declare `[Binding]` methods. It implements `IContinuationBindings` for the local runner, and `Activate(coordinator, artifactDigest)` returns the `IActivatedContinuationBindings` that `ActivationManifest.Create` and `WorkflowActivation` need, so a host no longer writes the binding switch by hand. Construct it with the JSON options that cover the application's state, request and result types. Operation keys, instants, durations, strings, booleans and integers use the platform wire forms. Private bindings are called through `UnsafeAccessor`. A catalog whose bindings are generic, take `ref` parameters or use types the assembly cannot name gets no adapter and keeps its hand-written one. The Order Export sample now uses the generated adapter.
+
+## [4.1.0-rc.2] - 2026-12-08
+
+PRs #419 and #420: caller-built data sources and the durable host gaps from the first consumer report.
+
+### Durable runtime
+
+- `UseBifrostWorkflowPostgresql` and `UseBifrostDurableWorkflow` can take a data source in place of a bare connection string, so a host can sign in with a Microsoft Entra or managed-identity token that the data source refreshes (`UsePeriodicPasswordProvider`). Pass a connection string with an `Action<IServiceProvider, NpgsqlDataSourceBuilder>`, as with Npgsql's `AddNpgsqlDataSource`, to have Bifrost build the data source with its auto-prepare defaults. Or pass a `Func<IServiceProvider, NpgsqlDataSource>`, as with Wolverine's `PersistMessagesWithPostgresqlUsingDataSourceFromContainer`, to use one built elsewhere. The one data source backs Marten, the allocator, step memoization, the health check and Wolverine's inbox, outbox and queues.
+- A supervisor host refuses the worker role unless it opts in with `AddBifrostInProcessWorker`. The minimum isolated topology is documented as two replica sets from one image.
+- `AddBifrostInProcessWorker` lets a trusted single-image host run supervised steps in its own process. `InProcessWorkerLauncher` runs each launch on the handlers bound with `AddBifrostDurableWorker`, verifies its launch authority, cancels it at its execution deadline or when the supervisor stops it, and serves as the artifact verifier. `UseBifrostWorkflowSupervisor` accepts the worker role only on a host that opts in. The supervisor keeps reserving slots, permits, spend and dependency quotas for each launch.
+- A workflow run can carry its caller's work class. Set `DurableWorkflowStartGrant.WorkClass` in the start policy, or call `DurableCoordinator.StartAsync` with a `WorkflowWorkClass`. The class is recorded on the run, applied to every visit of the run, its fork arms and its child runs, and takes precedence over the route's class. The class always selects the pending watermark and `RoutePerTenant` ceiling; it changes grant order only on a pool whose `AllocationLimits.VirtualPriority` is set. Runs started without a class keep each route's class. Compensation visits keep the route's class.
+- An operator can rerun a step that was stopped while it was running. The stop records `ReviewRequired`, and once the supervisor confirms the worker stopped, an effect-free rerun with the same evidence as a reviewed rerun replaces the step. Before, the rerun was refused and the run waited for good.
+- Store shape digests ignore the line endings of routine bodies, so a schema package built from a CRLF checkout migrates and validates like one built from LF. `.gitattributes` now checks out source, SQL and project files with LF on every platform.
+
+### Local runtime
+
+- `AddBifrostLocalExecution` registers each dependency in `LocalPoolLimits.DependencyLimits` as a logical resource, so a dispatcher whose jobs require a dependency passes host preflight instead of failing with BF205.
+
+## [4.1.0-rc.1] - 2026-12-08
+
+The first 4.1 release candidate. It holds every change since 3.0.0. Read the [upgrade notice](docs/handoffs/2026-12-07-rc-after-4.0.0-consumer-upgrade.md) before you deploy it against a 4.0.0 database.
+
+### Cross-product breaking changes
+
+- **4.0 workflow authoring.** Replace `Workflow<TState>.Create(...)` and the typed step plans with a `[Service]` property catalog whose workflows derive from `Routes.WorkflowDefinition<TState>` or `Workflow<TState>`. The public workflow builders, the step-plan form and the generated Wolverine sagas are retired; workflows run on `LocalWorkflowRunner` or `DurableCoordinator`.
+- Runtime composition uses the generated catalog or `ServiceCompiler.Compile(ServiceDefinition)` for portable services. Keep the original keys, versions, schemas, and ordered routes when migrating persisted runs.
 
 ### Upgrading a 4.0.0 database
 
@@ -95,16 +209,13 @@ Each package now has a compiled getting-started scenario in `tests/Bifrost.Scena
 
 ### Durable runtime
 
-- `UseBifrostWorkflowPostgresql` and `UseBifrostDurableWorkflow` can take a data source in place of a bare connection string, so a host can sign in with a Microsoft Entra or managed-identity token that the data source refreshes (`UsePeriodicPasswordProvider`). Pass a connection string with an `Action<IServiceProvider, NpgsqlDataSourceBuilder>`, as with Npgsql's `AddNpgsqlDataSource`, to have Bifrost build the data source with its auto-prepare defaults. Or pass a `Func<IServiceProvider, NpgsqlDataSource>`, as with Wolverine's `PersistMessagesWithPostgresqlUsingDataSourceFromContainer`, to use one built elsewhere. The one data source backs Marten, the allocator, step memoization, the health check and Wolverine's inbox, outbox and queues.
-- `QuartzWakeOptions` takes `ConfigureDataSource` or `DataSourceFactory` as an alternative to a connection string, so the clustered Quartz wake store and its recovery fence can sign in with a rotating password or a managed-identity token (#423).
 - Typed admission can run inside a caller-owned PostgreSQL transaction through `IPostgresRemoteJobAdmission` (#337, admission only).
 - Isolated worker launchers can return an `ExternalReference` that the supervisor stores and passes back to lookup and stop, and launches can be routed to a per-job launcher with `AddBifrostIsolatedWorkerLauncher`. The `Failed` and `Unknown` worker states document the retry and review behavior they cause.
 - The durable runtime emits traces on the `Bifrost.Durable` activity source, and the Aspire integration lists exactly the meters and activity sources the runtime emits.
 - `AddBifrostDurableHealth` reports storage reachability, pending store migrations and the wake listener.
 - `WorkflowPendingLimits.ClassWatermarks` refuses lower work classes at a fraction of the pool's pending capacity.
 - Durable scope and pool search accept an admission window of up to 31 days.
-- A supervisor host refuses the worker role unless it opts in with `AddBifrostInProcessWorker`. The minimum isolated topology is documented as two replica sets from one image.
-- The supervisor verifies a result with the launcher that ran it when that launcher implements `IWorkerArtifactVerifier`, and with the host verifier otherwise. Before, every result went to the host verifier, so on an `AddBifrostInProcessWorker` host every job routed with `AddBifrostIsolatedWorkerLauncher` failed with "Isolated worker result evidence failed verification". `AddBifrostInProcessWorker` no longer refuses a host verifier registered for those routed jobs.
+- A supervisor host refuses the worker role. The minimum supervised topology is documented as two replica sets from one image.
 - Allocator migration 23 stops writing `attempt_event` rows when a fast claim completes on its first lease. Attempt history, attempt counts and supervisor progress read the same rows through `read_attempt_journal`, and a re-claim writes the omitted grant row before its own. Stop hosts before you apply it: a host built before migration 23 reads `attempt_event` directly and would see an empty journal for that work.
 - `PostgresWorkDispatcherOptions.AsynchronousGrantCommit` (off by default) commits grant-only statements with `synchronous_commit = off`. A PostgreSQL crash can then lose recent claims, which run again; completions and handoffs stay synchronous.
 - Allocator migration 24 (`IndexPinnedRelaxedPlans`) fixes the bimodal throughput of `Relaxed` and `KeyedRelaxed` dispatch. On a new or small `outcome` table, PostgreSQL cached a sequential-scan plan for the `attempt_event_outcome` foreign-key check and kept it while the table grew, so each completion scanned the whole table (about 3,500 instead of about 12,500 jobs/s at 20,000 jobs in roughly half of the runs on a fresh database). The four relaxed shard functions now run with `enable_seqscan = off`, so their cached plans and the checks they fire use indexes at every table size (#394).
@@ -112,24 +223,6 @@ Each package now has a compiled getting-started scenario in `tests/Bifrost.Scena
 - A durable host that polls as the workflow supervisor now grants workflow visits in batches (`DurableWorkflowOptions.BatchDispatch`, a `bool?`: unset follows supervisor polling, `false` turns it off). One transaction runs `grant_workflow_batch` with its lease and links every granted visit document. Outcomes and recorded visits wake the pool instead of each running a grant. At 2,048 two-step runs the hosted drain went from 71 to 587 steps/s, with 7 instead of 83 PostgreSQL commits per step. Pools with differing route limits or external-work bindings, and hosts with a recovery session, keep the per-visit path with its immediate admission and refill. A pool the batch serves needs a supervisor that polls it. On a batch pool, recorded visits skip eager admission, and the pending cap can be exceeded by the number of recorders running at once. See the [design](docs/designs/2026-12-08-durable-batch-dispatch.md) (#406).
 - Allocator migration 26 (`ConcurrentWorkflowRecording`) lets visit recording run alongside grants. Key-turn seeds take their lock shared through `claim_turn_locks`, retirements keep migration 25's lock order, and `grant_workflow_batch` locks the pool row `FOR NO KEY UPDATE`. It changes no table, so it can be applied while hosts run.
 - `AddPostgresWorkDispatcher` refuses a pool that durable workflow routes feed, because its grants would never link the visits. Use `DurableWorkflowOptions.BatchDispatch` instead.
-- `AddBifrostInProcessWorker` lets a trusted single-image host run supervised steps in its own process. `InProcessWorkerLauncher` runs each launch on the handlers bound with `AddBifrostDurableWorker`, verifies its launch authority, cancels it at its execution deadline or when the supervisor stops it, and serves as the artifact verifier. `UseBifrostWorkflowSupervisor` accepts the worker role only on a host that opts in. The supervisor keeps reserving slots, permits, spend and dependency quotas for each launch.
-- A workflow run can carry its caller's work class. Set `DurableWorkflowStartGrant.WorkClass` in the start policy, or call `DurableCoordinator.StartAsync` with a `WorkflowWorkClass`. The class is recorded on the run, applied to every visit of the run, its fork arms and its child runs, and takes precedence over the route's class. The class always selects the pending watermark and `RoutePerTenant` ceiling; it changes grant order only on a pool whose `AllocationLimits.VirtualPriority` is set. Runs started without a class keep each route's class. Compensation visits keep the route's class.
-- An operator can rerun a step that was stopped while it was running. The stop records `ReviewRequired`, and once the supervisor confirms the worker stopped, an effect-free rerun with the same evidence as a reviewed rerun replaces the step. Before, the rerun was refused and the run waited for good.
-- Host preflight checks a durable dispatcher against the logical resources its configured routes require: each routed job's pool and, when the job uses one, its dependency. Schedules are not checked per host, because schedule delivery is a per-host opt-in that another dispatcher of the service may run. `UseBifrostWorkflowPostgresql` supplies them through the new `IHostResourceSource`, so a host no longer copies them into `HostRegistration.Resources`, and a route that names a pool or dependency the host does not configure fails preflight with BF205 instead of at the first dispatch (#423).
-- `InProcessWorkerLauncher` stores each completed launch's output in Marten before it reports it, and keeps it for the launch deadline plus one day. After a host restart the supervisor reads the stored output instead of running the handler again. The constructor takes an optional `IDocumentStore` and `TimeProvider`. Run `MigrateBifrostWorkflowStorageAsync` to add the `InProcessLaunchOutputDocument` table before you deploy (#423).
-- A reviewed rerun can replace a fork arm that is awaiting review. The rerun keeps the arm's label, updates the fork frame, and the arm rejoins its join when it finishes. An arm cancelled before its first lease still refuses a rerun; cancel and restart the parent run for that case (#423).
-- Service graph normalization version 3 (`ServiceOptions.NormalizationVersion = 3`, now `ServiceCompiler.CurrentNormalizationVersion`) replaces CRLF and CR line endings in custom cadence payloads with LF, so a catalog checked out with Windows line endings compiles to the same graph digest. Graphs that declare no version or version 2 keep their digests. Selecting version 3 changes the digest of an existing graph once. A host built against the earlier constant that sets `NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion` moves to version 3 when it is recompiled (#423).
-- Store shape digests ignore the line endings of routine bodies, so a schema package built from a CRLF checkout migrates and validates like one built from LF. `.gitattributes` now checks out source, SQL and project files with LF on every platform.
-
-### Generated bindings
-
-- The source generator emits `{Catalog}ContinuationBindings` beside each `[Service]` catalog whose workflows declare `[Binding]` methods. It implements `IContinuationBindings` for the local runner, and `Activate(coordinator, artifactDigest)` returns the `IActivatedContinuationBindings` that `ActivationManifest.Create` and `WorkflowActivation` need, so a host no longer writes the binding switch by hand. Construct it with the JSON options that cover the application's state, request and result types. Operation keys, instants, durations, strings, booleans and integers use the platform wire forms. Private bindings are called through `UnsafeAccessor`. If a binding is generic, takes a `ref` or `out` parameter, uses a type the assembly cannot name, or has no `[Binding]` method in the compilation, the generator reports warning `BF111` with each binding and the reason, and emits no adapter. Declare `partial class {Catalog}ContinuationBindings` to get the adapter anyway: the generator completes the class and leaves one partial method per uncallable binding for you to implement. The Order Export, Sleep and Signals, Agent Framework, Agentic Coder and PR Assurance samples now use the generated adapter.
-- `[BindingsFrom(typeof(SharedRules))]` on a `[Service]` catalog names a type in another assembly whose static `[Binding]` methods the catalog's workflows may call. The generator accepts the referenced assembly for `BF002` and adds those methods to `{Catalog}ContinuationBindings`, so a module of shared bindings no longer has to be copied into each catalog's assembly. A binding the catalog declares itself takes precedence over one with the same id (#423).
-
-### Local runtime
-
-- `LocalWorkflowRunner.RunAsync` and `RunJsonAsync` take a `PoolWorkClass`. Forward jobs, fork arms and child workflows dispatch in the run's class, and compensating jobs stay batch work, as on the durable runtime. The existing overloads keep dispatching as batch work (#423).
-- `AddBifrostLocalExecution` registers each dependency in `LocalPoolLimits.DependencyLimits` as a logical resource, so a dispatcher whose jobs require a dependency passes host preflight instead of failing with BF205.
 
 ### Agent beliefs and caching
 
@@ -137,9 +230,6 @@ Each package now has a compiled getting-started scenario in `tests/Bifrost.Scena
 - `HybridBeliefStore` writes beliefs with an explicit one-year expiration instead of the cache's default duration. It remains exact only with one writer and is documented as an approximate single-node store (#372).
 - `AddBifrostFusionCache` opens one `IConnectionMultiplexer` per registration and shares it between the L2 cache, the backplane and the new opt-in `EnableDistributedLocker`. The `configure` delegate runs once, and its validated result is what `IOptions<BifrostFusionCacheOptions>` resolves (#373).
 - **Changed defaults (#373).** `DistributedCacheSoftTimeout` drops from 1 s to 100 ms and `DistributedCacheHardTimeout` from 5 s to 1 s. Background L2 and backplane operations, `EnableAutoRecovery` and `WaitForInitialBackplaneSubscribe` are on. `BackplaneChannelPrefix` defaults to `bifrost:{ServiceName}`. `CachingEmbeddingOptions.L2Expiration` defaults to 7 days. New options: `Protocol`, `ServiceName`, `DistributedLockTimeout`. Consumers receive a non-owning view of the shared connection, so RedisCache or the backplane closing theirs leaves the others connected. A separate `BackplaneRedisConnectionString` now gets its own shared connection, so the backplane no longer reads `RedisBackplaneOptions.Configuration`.
-- `BackplaneConnectionMultiplexerFactory` gives a separate backplane a host-built `IConnectionMultiplexer`, for an endpoint that needs token or certificate authentication. It cannot be combined with `BackplaneRedisConnectionString`, and the package never disposes what it returns (#423).
-- `UsePgVector(connectionString, Action<IServiceProvider, NpgsqlDataSourceBuilder>)` lets the ontology's pgvector data source sign in with a rotating password or a managed-identity token. The builder already maps pgvector and has the auto-prepare default when the callback runs (#423).
-- `McpToolSource.ForHttpEndpoint` takes a caller-owned `HttpClient`, such as one from `IHttpClientFactory` whose handlers add a bearer token. The endpoint rules are unchanged and the source never disposes the client (#423).
 - Caching.Fusion is tested against Redis 8, Valkey 8 and Dragonfly 2.1. The new [caching guide](docs/src/content/docs/guide/caching.md) covers the Dragonfly operator profile.
 
 ### Licensing
@@ -218,7 +308,6 @@ The [HTTP host guide](src/Bifrost.AspNetCore/README.md) lists the grants and reg
   follows, so a relation precondition matches only the calling principal. The relation
   resolver also counts a returned row only when its id is the caller's. An interface
   narrow over a hop is refused instead of ignored.
-
 - Legacy compensation and workflow recovery require a saga-issued failure claim.
   Rollback failure and timeout messages affect only the matching inverse execution.
 - The workflow generator caps retry policies at 32 attempts (AGWF052).
@@ -1788,6 +1877,14 @@ First stable release of the Bifrost library for building production-grade agenti
 - Transactional outbox pattern
 - Time-travel debugging via event replay
 
+[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.1.0-rc.7...HEAD
+[4.1.0-rc.7]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.7
+[4.1.0-rc.6]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.6
+[4.1.0-rc.5]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.5
+[4.1.0-rc.4]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.4
+[4.1.0-rc.3]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.3
+[4.1.0-rc.2]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.2
+[4.1.0-rc.1]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.1
 [2.9.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v2.9.0
 [2.8.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v2.8.0
 [2.7.0]: https://github.com/lvlup-sw/bifrost/releases/tag/v2.7.0

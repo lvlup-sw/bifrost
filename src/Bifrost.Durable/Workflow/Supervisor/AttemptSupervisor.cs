@@ -70,14 +70,14 @@ public sealed class AttemptSupervisor
         this.inference = inference;
         this.inferenceArtifact = inferenceStore is null ? null : new(inferenceStore);
         this.reentry = effectPlan as IWorkerHandlerReentryPlan;
-        this.store = new SupervisorStore(transactions, allocator, documents, limits, effectPlan, recovery?.Epoch, recoveryArtifacts);
+        this.store = new SupervisorStore(transactions, allocator, documents, limits, effectPlan, recovery, recoveryArtifacts);
         IIsolatedWorkerLauncher[] runners = [launcher, .. launchers?.All ?? []];
         if (recovery is not null && runners.Any(runner => !runner.EnforcesRecoveryEpoch))
         {
             throw new RecoveryGateException("The isolated runner must enforce the independent recovery epoch before accepting a launch or stop.");
         }
 
-        if (recovery is not null && recoveryArtifacts is null)
+        if (recovery is { Gate: not ManagedRecoveryRuntimeGate } && recoveryArtifacts is null)
         {
             throw new RecoveryGateException("The recovery-protected supervisor requires an independent worker artifact registrar.");
         }
@@ -95,7 +95,7 @@ public sealed class AttemptSupervisor
             throw new RecoveryGateException("The active supervisor is not bound to the host's issued recovery epoch.");
         }
 
-        return this.recovery is null ? Task.CompletedTask : this.recoveryArtifacts!.VerifyAsync(cancellationToken);
+        return this.recoveryArtifacts is null ? Task.CompletedTask : this.recoveryArtifacts.VerifyAsync(cancellationToken);
     }
 
     /// <summary>Reads trusted dispatcher occupancy, including external waits awaiting confirmed termination.</summary>
@@ -358,9 +358,9 @@ public sealed class AttemptSupervisor
             : null;
         string? reason = verified ? null : "Isolated worker result evidence failed verification.";
         RecoveryArtifactRegistration? registration = null;
-        if (callback is not null)
+        if (callback is not null && this.recoveryArtifacts is not null)
         {
-            var receipt = await this.recoveryArtifacts!.RegisterAsync(request, artifact!, cancellationToken);
+            var receipt = await this.recoveryArtifacts.RegisterAsync(request, artifact!, cancellationToken);
             registration = receipt.Registration;
             if (registration is null)
             {
@@ -515,9 +515,9 @@ public sealed class AttemptSupervisor
             {
                 outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The isolated result was accepted under a different recovery epoch.");
             }
-            else if (this.recovery is not null && (launch.Artifact is not { } saved || launch.ArtifactRegistration is not { } receipt ||
+            else if (this.recoveryArtifacts is not null && (launch.Artifact is not { } saved || launch.ArtifactRegistration is not { } receipt ||
                 !RecoveryWorkerArtifactRegistrar.Matches(launch.Request.Address, saved, receipt.Reference) ||
-                !await this.recoveryArtifacts!.IsRegistrationCurrentAsync(receipt, receipt == recentlyVerified, cancellationToken)))
+                !await this.recoveryArtifacts.IsRegistrationCurrentAsync(receipt, receipt == recentlyVerified, cancellationToken)))
             {
                 outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The saved isolated result could not be verified against its independent artifact registration.");
             }

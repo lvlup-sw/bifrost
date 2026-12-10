@@ -14,8 +14,11 @@ using Bifrost.Services.Compilation;
 namespace Bifrost.Durable.Workflow.Supervisor;
 
 internal sealed class SupervisorStore(WorkflowTransactions transactions, PostgresAllocator allocator, IDocumentStore documents,
-    SupervisorLimits limits, IWorkerEffectPlan? effectPlan, RecoveryEpoch? recoveryEpoch, RecoveryWorkerArtifactRegistrar? recoveryArtifacts)
+    SupervisorLimits limits, IWorkerEffectPlan? effectPlan, RecoveryRuntimeSession? recovery, RecoveryWorkerArtifactRegistrar? recoveryArtifacts)
 {
+    // A managed session renews its epoch in process, so every launch reads the current value.
+    private RecoveryEpoch? RecoveryEpoch => recovery?.Epoch;
+
     internal async Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken,
         IReadOnlyCollection<HostActivationCheck>? roles = null)
     {
@@ -176,7 +179,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 if (!resume && last is not null && (last.RetryAt is null || last.RetryAt > now))
                 {
                     if (last.Phase == SupervisorLaunchPhase.ExternalWait && last.DependencyKey is not null && last.ReleaseDependencyWhileParked &&
-                        now < last.ExternalDeadline && now < last.Request.ExecutionDeadline && last.Request.RecoveryEpoch == recoveryEpoch)
+                        now < last.ExternalDeadline && now < last.Request.ExecutionDeadline && last.Request.RecoveryEpoch == this.RecoveryEpoch)
                     {
                         if ((!last.DependencyHeld || last.DependencyWakeLease != claim.LeaseId) &&
                             !await ReserveDependencyAsync(context, visit.Route, now!.Value, cancellationToken, last.Id))
@@ -302,7 +305,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     HandlerReentryPolicy = visit.Route.HandlerReentryPolicy,
                     PreviousYield = resume ? last!.Id : last?.Request.PreviousYield,
                     DurableProgress = progress,
-                    RecoveryEpoch = recoveryEpoch,
+                    RecoveryEpoch = this.RecoveryEpoch,
                     IngressActor = visit.Origin?.Actor ?? run?.IngressActor,
                     WorkId = claim.WorkId,
                     OperationKey = intent.OperationKey,
@@ -418,7 +421,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 launch.Phase == SupervisorLaunchPhase.Closed) return false;
             if (!starting) return true;
             if (launch.Phase != SupervisorLaunchPhase.Reserved || now >= launch.Request.ExecutionDeadline || now >= launch.ExternalDeadline ||
-                launch.Request.RecoveryEpoch != recoveryEpoch) return false;
+                launch.Request.RecoveryEpoch != this.RecoveryEpoch) return false;
             if (launch.Request.SubmittedWork is { ReplayExpiredClaims: false } &&
                 await HasExpiredGrantAsync(context.Transaction, claim, cancellationToken)) return false;
             if (launch.Request.PreviousYield is not { } id) return true;
@@ -445,9 +448,9 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         string? binding, DateTimeOffset now, CancellationToken cancellationToken) =>
         prior.WorkId == claim.WorkId && prior.Request.Address == claim.Address && prior.YieldedLease.HasValue &&
         prior.YieldedLease != claim.LeaseId && prior.Request.HandlerReentryPolicy == binding && binding is not null &&
-        now < prior.ExternalDeadline && prior.Request.RecoveryEpoch == recoveryEpoch && prior.Artifact is { } artifact &&
+        now < prior.ExternalDeadline && prior.Request.RecoveryEpoch == this.RecoveryEpoch && prior.Artifact is { } artifact &&
         effectPlan is IWorkerHandlerReentryPlan policy && policy.Supports(prior.Request) &&
-        (recoveryEpoch is null || (prior.ArtifactRegistration is { } registration && registration.RetainUntil > now &&
+        (recoveryArtifacts is null || (prior.ArtifactRegistration is { } registration && registration.RetainUntil > now &&
             RecoveryWorkerArtifactRegistrar.Matches(claim.Address, artifact, registration.Reference) &&
             await recoveryArtifacts!.IsRegistrationCurrentAsync(registration, false, cancellationToken))) &&
         await policy.CanResumeAsync(context, claim, prior.Request, artifact, cancellationToken);
@@ -775,7 +778,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 resultJson = null;
             }
 
-            if (outcome == AllocationOutcomeKind.Succeeded && recoveryEpoch is not null &&
+            if (outcome == AllocationOutcomeKind.Succeeded && recoveryArtifacts is not null &&
                 (artifact is null || registration is null || registration.RetainUntil <= now ||
                     !RecoveryWorkerArtifactRegistrar.Matches(claim.Address, artifact, registration.Reference)))
             {

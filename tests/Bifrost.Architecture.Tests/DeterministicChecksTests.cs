@@ -520,6 +520,7 @@ public class DeterministicChecksTests
         ["Microsoft.AspNetCore.Http.HttpContext"] = "ingress from a request, like SignInAsync",
         ["Wolverine.WolverineOptions"] = "durable host registration",
         ["Aspire.Hosting.ApplicationModel.IResourceBuilder"] = "Aspire resources",
+        ["Aspire.Hosting.IDistributedApplicationBuilder"] = "Aspire AppHost composition, as AddPostgres and AddDotnetProject",
         ["System.IServiceProvider"] = "startup migrations and operator actions on a built host",
         ["Microsoft.Extensions.AI.ChatClientBuilder"] = "chat client middleware",
         ["Microsoft.Extensions.AI.IChatClient"] = "CreateDurableAIAgent, as Agent Framework's own CreateAIAgent",

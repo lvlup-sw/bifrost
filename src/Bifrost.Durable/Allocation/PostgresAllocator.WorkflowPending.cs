@@ -29,7 +29,24 @@ public readonly record struct WorkflowPendingLimits
     /// </remarks>
     public DurableClassWatermarks? ClassWatermarks { get; init; }
 
+    /// <summary>Optional per-class fractions of <see cref="PerTenant"/> that reject a tenant's lower classes before its ceiling.</summary>
+    /// <remarks>
+    /// The tenant ceiling for a request is the lower of the route ceiling (<see cref="RoutePerTenant"/>, or
+    /// <see cref="PerTenant"/>) and the fraction for the request's work class, and at least 1. The fractions are not stored
+    /// with the pool, so every dispatcher admitting to one physical pool must configure the same watermarks. A rejected
+    /// request returns the existing Full disposition.
+    /// </remarks>
+    public DurableClassWatermarks? TenantClassWatermarks { get; init; }
+
     internal int PoolCeiling(PoolWorkClass workClass) => this.ClassWatermarks?.Ceiling(this.Pool, workClass) ?? this.Pool;
+
+    internal int TenantCeiling(PoolWorkClass workClass)
+    {
+        int route = this.RoutePerTenant ?? this.PerTenant;
+        return this.TenantClassWatermarks is { } watermarks
+            ? Math.Clamp(watermarks.Ceiling(this.PerTenant, workClass), 1, route)
+            : route;
+    }
 }
 
 /// <summary>Rejects a work class at or above its fraction of the pool's pending capacity.</summary>
@@ -698,6 +715,7 @@ public sealed partial class PostgresAllocator
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.PerTenant);
         pending.ClassWatermarks?.Validate();
+        pending.TenantClassWatermarks?.Validate();
 
         const string savepoint = "bifrost_workflow_pending";
         await transaction.SaveAsync(savepoint, cancellationToken);
@@ -790,7 +808,7 @@ public sealed partial class PostgresAllocator
         AddTextParam(reserve, request.Pool);
         AddIntParam(reserve, priority);
         AddIntParam(reserve, pending.PoolCeiling(request.WorkClass));
-        AddIntParam(reserve, pending.RoutePerTenant ?? pending.PerTenant);
+        AddIntParam(reserve, pending.TenantCeiling(request.WorkClass));
         AddFairnessKey(reserve, request.FairnessKey);
         AddIntParam(reserve, fairness?.Pending ?? 0);
         AddBoolParam(reserve, rank is not null);

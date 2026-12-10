@@ -1,7 +1,7 @@
 # Schedules that start workflows: consumer-upgrade notice
 
 **Date:** 2026-12-09
-**Status:** Prepared for the next release candidate. Requires `LevelUp.Bifrost.Contracts` 0.23.0.
+**Status:** Shipped in 4.1.0-rc.7. Requires `LevelUp.Bifrost.Contracts` 0.23.0.
 **Source:** register gaps S1, S6 and S7 of the 4.1.0-rc.5 consumer host; design [2026-12-09-schedule-workflow-targets](../designs/2026-12-09-schedule-workflow-targets.md).
 
 A catalog schedule can now start a workflow, local hosts no longer write schedule bindings by hand, and operators can page a schedule's occurrences. Graphs whose schedules all target jobs keep their digests, and no stored data changes.
