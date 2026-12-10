@@ -39,6 +39,7 @@ internal sealed class RepairFinding : Routes.WorkflowDefinition<RepairState>
         OperationKey = Operation,
         AdmissionDeadline = Deadline,
         OnSuccess = AttachPatch,
+        OnReviewRequired = AwaitReview,
     };
 
     [Node("approve-patch")]
@@ -83,11 +84,15 @@ internal sealed class RepairFinding : Routes.WorkflowDefinition<RepairState>
     [Binding("repair.deadline")]
     internal static DateTimeOffset Deadline(RepairState state) => state.Deadline;
 
+    [Binding("repair.await-review")]
+    internal static RepairState AwaitReview(RepairState state, DispatchReviewRequired review) => state with { PendingReview = review.Code };
+
     [Binding("repair.attach-patch")]
     internal static RepairState AttachPatch(RepairState state, Patch patch) => state with { Candidate = patch };
 }
 
-internal sealed record RepairState(ReviewSnapshot Snapshot, string Summary, DateTimeOffset Deadline, Patch? Candidate = null);
+internal sealed record RepairState(
+    ReviewSnapshot Snapshot, string Summary, DateTimeOffset Deadline, Patch? Candidate = null, string? PendingReview = null);
 
 internal sealed record RepairRequest(ReviewSnapshot Snapshot, string Summary)
 {

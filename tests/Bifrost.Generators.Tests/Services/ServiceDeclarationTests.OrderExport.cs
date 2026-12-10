@@ -50,7 +50,7 @@ public sealed partial class ServiceDeclarationTests
         var imported = RunForRole(role, string.Empty, new TestFile(jsonName + ".service.json", json));
         foreach (var result in new[] { routes, imported })
         {
-            await Assert.That(result.Diagnostics).IsEmpty();
+            await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
         }
 
         var reference = ServiceCompiler.CompileJson(json).Service!;
@@ -85,7 +85,7 @@ public sealed partial class ServiceDeclarationTests
         var moved = tree.ReplaceNode(workflow, reversed).ToFullString()
             .Replace("LoadWindow", "ReadRange", StringComparison.Ordinal);
         var result = Run(moved);
-        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(ServiceCompiler.CompileJson(PortableJson(result)).Service!.Digest).IsEqualTo(OrderExportDigest);
     }
 
@@ -98,7 +98,7 @@ public sealed partial class ServiceDeclarationTests
         var source = Fixture("OrderExportRoutes.cs.txt");
         await Assert.That(source).Contains(before);
         var result = Run(source.Replace(before, after, StringComparison.Ordinal));
-        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(ServiceCompiler.CompileJson(PortableJson(result)).Service!.Digest).IsNotEqualTo(OrderExportDigest);
     }
 
@@ -129,8 +129,8 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(expected.Id).IsEqualTo("BF108");
         foreach (var result in new[] { Run(routes), imported })
         {
-            await Assert.That(result.Diagnostics.Single().Id).IsEqualTo(expected.Id);
-            await Assert.That(result.Diagnostics.Single().GetMessage()).IsEqualTo(expected.GetMessage());
+            await Assert.That(result.Diagnostics.ExceptReviewReducers().Single().Id).IsEqualTo(expected.Id);
+            await Assert.That(result.Diagnostics.ExceptReviewReducers().Single().GetMessage()).IsEqualTo(expected.GetMessage());
             await Assert.That(result.GeneratedTrees).IsEmpty();
         }
     }

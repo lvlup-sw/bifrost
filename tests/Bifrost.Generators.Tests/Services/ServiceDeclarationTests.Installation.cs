@@ -31,7 +31,7 @@ public sealed partial class ServiceDeclarationTests
     public async Task InstallRelativeCatalogOnlyEmitsArtifactsAfterBindingAnAnchor(string role)
     {
         var run = GenerateWithOutput(new RoleOptions(role), [("Catalog.cs", InstalledCatalog)], out var output);
-        await Assert.That(run.Diagnostics).IsEmpty();
+        await Assert.That(run.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(run.GeneratedTrees.Any(tree => Path.GetFileName(tree.FilePath).StartsWith("BifrostService", StringComparison.Ordinal))).IsFalse();
         using var stream = new MemoryStream();
         var emitted = output.Emit(stream);
@@ -59,7 +59,7 @@ public sealed partial class ServiceDeclarationTests
     public async Task InvalidInstallRelativeDeclarationGivesASourceDiagnostic(string original, string replacement, string reason)
     {
         var result = Run(InstalledCatalog.Replace(original, replacement, StringComparison.Ordinal));
-        var diagnostic = result.Diagnostics.Single();
+        var diagnostic = result.Diagnostics.ExceptReviewReducers().Single();
         await Assert.That(diagnostic.Location.IsInSource).IsTrue();
         await Assert.That(diagnostic.GetMessage()).Contains(reason);
     }

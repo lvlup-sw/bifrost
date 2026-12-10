@@ -93,6 +93,9 @@ public interface IBifrostOperations
     /// <summary>Issues or recovers a replacement for eligible effect-free work.</summary>
     BifrostEffectFreeRerunClient Reruns { get; }
 
+    /// <summary>Fails or cancels reviewed work that has no effect case, at its expected revision.</summary>
+    BifrostWorkReviewClient ReviewResolutions { get; }
+
     /// <summary>Issues a reviewed replacement under its original external effect identity.</summary>
     Task<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(JobKeyV1 job, Guid parentWorkId, Guid decisionId,
         Guid caseId, long caseRevision, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default);
@@ -126,4 +129,6 @@ public sealed partial class BifrostClient : IBifrostInspection, IBifrostOperatio
     BifrostWorkStopClient IBifrostOperations.Stops => new(this.httpClient);
 
     BifrostEffectFreeRerunClient IBifrostOperations.Reruns => new(this.httpClient);
+
+    BifrostWorkReviewClient IBifrostOperations.ReviewResolutions => new(this.httpClient);
 }

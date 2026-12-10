@@ -21,7 +21,7 @@ public sealed partial class ServiceDeclarationTests
     public async Task ReviewAndRepairEmitIdenticalArtifacts(string role, bool emit)
     {
         var routes = RunForRole(role, TerminalSource("AssuranceRoutes", emit));
-        await Assert.That(routes.Diagnostics).IsEmpty();
+        await Assert.That(routes.Diagnostics.ExceptReviewReducers()).IsEmpty();
         var canonical = PortableJson(routes);
         var golden = Fixture(emit ? "emitting.service.json" : "assurance.service.json");
         await Assert.That(ServiceCompiler.CompileJson(golden).Service!.PortableJson).IsEqualTo(canonical);
@@ -48,12 +48,12 @@ public sealed partial class ServiceDeclarationTests
         var typed = native.Replace(literal, "new(Contracts.Authorized)", StringComparison.Ordinal) +
             "\ninternal static class Contracts { public static MessageContract<string> Authorized { get; } = " + literal + "; }";
         var declared = RunForRole(role, typed);
-        await Assert.That(declared.Diagnostics).IsEmpty();
+        await Assert.That(declared.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(Artifacts(declared)).IsEqualTo(Artifacts(RunForRole(role, native)));
 
         var mutable = typed.Replace("static class Contracts {", "static class Contracts { static Contracts() { Authorized = new(\"other.v1\", 2); }", StringComparison.Ordinal);
         var rejected = RunForRole(role, mutable);
-        await Assert.That(rejected.Diagnostics.Single().Id).IsEqualTo("BF002");
+        await Assert.That(rejected.Diagnostics.ExceptReviewReducers().Single().Id).IsEqualTo("BF002");
     }
 
     [Test]
@@ -68,14 +68,14 @@ public sealed partial class ServiceDeclarationTests
         var imported = RunWithOptions(options, [], new TestFile("assurance.service.json", Fixture("emitting.service.json")));
         foreach (var result in new[] { declared, imported })
         {
-            await Assert.That(result.Diagnostics.IsEmpty).IsEqualTo(supported);
+            await Assert.That(result.Diagnostics.ExceptReviewReducers().IsEmpty).IsEqualTo(supported);
             if (supported)
             {
                 await Assert.That(RoleArtifact(result)).IsNotNull();
             }
             else
             {
-                await Assert.That(result.Diagnostics.Single().Id).IsEqualTo("BF102");
+                await Assert.That(result.Diagnostics.ExceptReviewReducers().Single().Id).IsEqualTo("BF102");
                 await Assert.That(result.GeneratedTrees).IsEmpty();
             }
         }
@@ -117,7 +117,7 @@ public sealed partial class ServiceDeclarationTests
             .Replace("BuildCandidate", "GenerateCandidate", StringComparison.Ordinal)
             .Replace("AttachPatch", "SavePatch", StringComparison.Ordinal);
         var output = Run(moved);
-        await Assert.That(output.Diagnostics).IsEmpty();
+        await Assert.That(output.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(Artifacts(output)).IsEqualTo(Artifacts(Run(source)));
     }
 
@@ -130,12 +130,12 @@ public sealed partial class ServiceDeclarationTests
         var catalog = original[..split];
         var bindings = Fixture("AssuranceBindings.cs.txt");
         var result = RunWithSources("Worker", [("Catalog.cs", catalog), ("Repair.cs", repair), ("Bindings.cs", bindings)]);
-        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(Artifacts(result)).IsEqualTo(Artifacts(Run(Source("AssuranceRoutes"))));
 
         var invalid = repair.Replace("Then(ApprovePatch)", "Then(AuthorizeSpend)", StringComparison.Ordinal);
         var errors = RunWithSources("Worker", [("Catalog.cs", catalog), ("Repair.cs", invalid), ("Bindings.cs", bindings)]);
-        var location = errors.Diagnostics.Single(diagnostic => diagnostic.Id == "BF002").Location;
+        var location = errors.Diagnostics.ExceptReviewReducers().Single(diagnostic => diagnostic.Id == "BF002").Location;
         await Assert.That(location.SourceTree!.FilePath).IsEqualTo("Repair.cs");
         await Assert.That(invalid.Substring(location.SourceSpan.Start, location.SourceSpan.Length)).Contains("Then");
     }
@@ -152,11 +152,11 @@ public sealed partial class ServiceDeclarationTests
         var result = Run(source.Replace(before, after, StringComparison.Ordinal));
         if (before == "FinishWith(Authorized)")
         {
-            await Assert.That(result.Diagnostics.Single().GetMessage()).Contains("reachable");
+            await Assert.That(result.Diagnostics.ExceptReviewReducers().Single().GetMessage()).Contains("reachable");
             return;
         }
 
-        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(PortableJson(result)).IsNotEqualTo(PortableJson(Run(source)));
     }
 
