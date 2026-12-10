@@ -11,5 +11,5 @@ internal static class BifrostTelemetryNames
     internal const string Meters = "Bifrost.Execution,Bifrost.Dispatch.PostgreSql,Bifrost.Durable,Bifrost.Scheduling,Bifrost.Steps";
 
     /// <summary>The activity sources, comma separated.</summary>
-    internal const string ActivitySources = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps,Bifrost.Server";
+    internal const string ActivitySources = "Bifrost.AspNetCore,Bifrost.Client,Bifrost.Durable,Bifrost.Agents.AgentFramework,Bifrost.Steps,Bifrost.Server,Bifrost.Server.Sdk";
 }

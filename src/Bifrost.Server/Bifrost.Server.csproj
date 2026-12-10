@@ -21,7 +21,9 @@
     <ProjectReference Include="../Bifrost.Durable/Bifrost.Durable.csproj" />
     <ProjectReference Include="../Bifrost.AspNetCore/Bifrost.AspNetCore.csproj" />
     <ProjectReference Include="../Bifrost.Inspector/Bifrost.Inspector.csproj" />
+    <ProjectReference Include="../Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj" />
     <InternalsVisibleTo Include="Bifrost.Server.Tests" />
+    <InternalsVisibleTo Include="Bifrost.Server.Sdk.Tests" />
   </ItemGroup>
 
   <PropertyGroup>
