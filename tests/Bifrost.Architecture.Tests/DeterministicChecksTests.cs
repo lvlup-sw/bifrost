@@ -521,7 +521,7 @@ public class DeterministicChecksTests
         ["Wolverine.WolverineOptions"] = "durable host registration",
         ["Npgsql.NpgsqlDataSourceBuilder"] = "the Bifrost data-source defaults that a host applies to its own builder",
         ["Aspire.Hosting.ApplicationModel.IResourceBuilder"] = "Aspire resources",
-        ["Aspire.Hosting.IDistributedApplicationBuilder"] = "Aspire AppHost composition, as AddPostgres and AddDotnetProject",
+        ["Aspire.Hosting.IDistributedApplicationBuilder"] = "Aspire AppHost composition, as AddPostgres, AddDotnetProject and AddBifrostServer",
         ["System.IServiceProvider"] = "startup migrations and operator actions on a built host",
         ["Microsoft.Extensions.AI.ChatClientBuilder"] = "chat client middleware",
         ["Microsoft.Extensions.AI.IChatClient"] = "CreateDurableAIAgent, as Agent Framework's own CreateAIAgent",

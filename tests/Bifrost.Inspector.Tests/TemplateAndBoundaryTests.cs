@@ -72,6 +72,51 @@ public sealed class TemplateAndBoundaryTests
         await Assert.That(apiProgram).Contains("/demo/simulate-burst");
     }
 
+    [Test]
+    public async Task BifrostAspireServerTemplateContainsCompleteSolutionAndServerWiring()
+    {
+        var root = FindRepoRoot();
+        var templateRoot = Path.Combine(root, "templates/Bifrost.Templates/content/bifrost-aspire-server");
+        var templateJsonPath = Path.Combine(templateRoot, ".template.config/template.json");
+
+        await Assert.That(File.Exists(templateJsonPath)).IsTrue();
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(templateJsonPath));
+        await Assert.That(doc.RootElement.GetProperty("shortName").GetString()).IsEqualTo("bifrost-aspire-server");
+        await Assert.That(doc.RootElement.GetProperty("identity").GetString()).IsEqualTo("LevelUp.Bifrost.Templates.AspireServer");
+
+        foreach (var relative in new[]
+        {
+            "BifrostServerStarter.slnx",
+            "Directory.Build.props",
+            "Directory.Packages.props",
+            "BifrostServerStarter.AppHost/BifrostServerStarter.AppHost.csproj",
+            "BifrostServerStarter.AppHost/Program.cs",
+            "BifrostServerStarter.Catalog/BifrostServerStarter.Catalog.csproj",
+            "BifrostServerStarter.Catalog/ServerOrderCatalog.cs",
+            "BifrostServerStarter.Server/BifrostServerStarter.Server.csproj",
+            "BifrostServerStarter.Server/Program.cs",
+            "BifrostServerStarter.Handler/BifrostServerStarter.Handler.csproj",
+            "BifrostServerStarter.Handler/Program.cs",
+        })
+        {
+            await Assert.That(File.Exists(Path.Combine(templateRoot, relative))).IsTrue()
+                .Because($"Expected server starter template file '{relative}' to exist.");
+        }
+
+        var appHostProgram = await File.ReadAllTextAsync(Path.Combine(templateRoot, "BifrostServerStarter.AppHost/Program.cs"));
+        await Assert.That(appHostProgram).Contains(".AddBifrostServer(\"bifrost-server\", postgres, \"../BifrostServerStarter.Server/");
+        await Assert.That(appHostProgram).Contains(".WithBifrostServer(");
+
+        var serverProgram = await File.ReadAllTextAsync(Path.Combine(templateRoot, "BifrostServerStarter.Server/Program.cs"));
+        await Assert.That(serverProgram).Contains("AddBifrostServer");
+        await Assert.That(serverProgram).Contains("MapBifrostServer");
+        await Assert.That(serverProgram).Contains("MapBifrostInspector");
+
+        var handlerProgram = await File.ReadAllTextAsync(Path.Combine(templateRoot, "BifrostServerStarter.Handler/Program.cs"));
+        await Assert.That(handlerProgram).Contains("AddBifrostHandlerSdk");
+        await Assert.That(handlerProgram).Contains("MapBifrostHandlerSdk");
+    }
+
     private static string[] FindMatches((HashSet<string> Projects, HashSet<string> Libraries) closure, string[] prefixes) =>
         [.. closure.Projects.Concat(closure.Libraries).Where(name =>
             prefixes.Any(prefix =>

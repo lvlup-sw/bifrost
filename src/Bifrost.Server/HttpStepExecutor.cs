@@ -371,7 +371,12 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
         catch (Exception error)
         {
-            if (streamToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(error.Message, error, cancellationToken);
+            }
+
+            if (streamToken.IsCancellationRequested)
             {
                 return new StepExecutionOutcome
                 {
