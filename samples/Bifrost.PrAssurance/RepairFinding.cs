@@ -39,6 +39,8 @@ internal sealed class RepairFinding : Routes.WorkflowDefinition<RepairState>
         OperationKey = Operation,
         AdmissionDeadline = Deadline,
         OnSuccess = AttachPatch,
+        OnFailure = EndAfterFailure,
+        OnCancelled = EndAfterCancellation,
         OnReviewRequired = AwaitReview,
     };
 
@@ -83,6 +85,14 @@ internal sealed class RepairFinding : Routes.WorkflowDefinition<RepairState>
 
     [Binding("repair.deadline")]
     internal static DateTimeOffset Deadline(RepairState state) => state.Deadline;
+
+    /// <summary>Clears the review code when the patch job fails, so a failed run shows no pending review.</summary>
+    [Binding("repair.patch-failed")]
+    internal static RepairState EndAfterFailure(RepairState state, DispatchFailure failure) => state with { PendingReview = null };
+
+    /// <summary>Clears the review code when the patch job is cancelled.</summary>
+    [Binding("repair.patch-cancelled")]
+    internal static RepairState EndAfterCancellation(RepairState state, DispatchCancellation cancellation) => state with { PendingReview = null };
 
     [Binding("repair.await-review")]
     internal static RepairState AwaitReview(RepairState state, DispatchReviewRequired review) => state with { PendingReview = review.Code };
