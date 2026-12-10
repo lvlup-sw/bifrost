@@ -210,7 +210,8 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
         return page is null ? null : (Receipt(job, intent, page.Receipt), page);
     }
 
-    private async Task<WorkflowVisitDocument?> ResolveWorkAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken)
+    private async Task<WorkflowVisitDocument?> ResolveWorkAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken,
+        bool anyVersion = false)
     {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(job);
@@ -225,15 +226,15 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
             return null;
         }
 
-        return await this.ResolveLinkedVisitAsync(principal, job, workId, id, cancellationToken);
+        return await this.ResolveLinkedVisitAsync(principal, job, workId, id, cancellationToken, anyVersion);
     }
 
     private async Task<WorkflowVisitDocument?> ResolveLinkedVisitAsync(
-        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, Guid invocationId, CancellationToken cancellationToken)
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, Guid invocationId, CancellationToken cancellationToken, bool anyVersion = false)
     {
         var visit = await this.LoadVisitAsync(invocationId, cancellationToken);
         return visit is { Visit: { WorkId: var linked, Intent: var intent } } && linked == workId &&
-            intent.Job.Name == job.Job && intent.Job.Version == job.Version &&
+            intent.Job.Name == job.Job && (anyVersion || intent.Job.Version == job.Version) &&
             await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken)
             ? visit : null;
     }

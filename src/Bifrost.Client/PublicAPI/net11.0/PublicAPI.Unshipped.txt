@@ -1,1 +1,2 @@
 #nullable enable
+Bifrost.Client.BifrostClient.ReadPoolTenantCountsAsync(string! service, string! tenant, string! physicalPool, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Contracts.PoolTenantCountsV1?>!

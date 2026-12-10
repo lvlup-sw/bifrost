@@ -308,6 +308,7 @@ export interface JobPoolSearchV1 {
   readonly limit: number;
   readonly state?: JobStateV1;
   readonly cursor?: WorkSearchCursor;
+  readonly allVersions?: boolean;
 }
 
 export interface JobRequestV1 {
@@ -363,6 +364,7 @@ export interface JobScopeSearchV1 {
   readonly limit: number;
   readonly state?: JobStateV1;
   readonly cursor?: WorkSearchCursor;
+  readonly allVersions?: boolean;
 }
 
 export interface JobStartKeyV1 {
@@ -511,6 +513,25 @@ export type MediaType = string;
 export type NonnegativeInteger = number;
 
 export type OutcomeKindV1 = "succeeded" | "failed" | "cancelled" | "superseded" | "reviewRequired";
+
+export interface PoolTenantCountsV1 {
+  readonly schemaVersion: 1;
+  readonly service: Identifier;
+  readonly tenantId: Identifier;
+  readonly physicalPool: Identifier;
+  readonly reservedPending: NonnegativeInteger;
+  readonly admittedPending: NonnegativeInteger;
+  readonly running: NonnegativeInteger;
+  readonly reviewRequired: NonnegativeInteger;
+  readonly succeeded: NonnegativeInteger;
+  readonly failed: NonnegativeInteger;
+  readonly cancelled: NonnegativeInteger;
+  readonly superseded: NonnegativeInteger;
+  readonly waiting: NonnegativeInteger;
+  readonly retryScheduled: NonnegativeInteger;
+  readonly retryDue: NonnegativeInteger;
+  readonly unclassified: NonnegativeInteger;
+}
 
 export interface ReceiptV1 {
   readonly schemaVersion: 1;
@@ -711,6 +732,7 @@ export interface WireTypes {
   readonly LegacyWorkStopReceipt: LegacyWorkStopReceipt;
   readonly LegacyWorkStopState: LegacyWorkStopState;
   readonly OutcomeKindV1: OutcomeKindV1;
+  readonly PoolTenantCountsV1: PoolTenantCountsV1;
   readonly ReceiptV1: ReceiptV1;
   readonly RoleBindingV1: RoleBindingV1;
   readonly ScheduleCadenceV1: ScheduleCadenceV1;
@@ -788,6 +810,7 @@ export const schemaIds = {
   LegacyWorkStopReceipt: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopReceipt.json",
   LegacyWorkStopState: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopState.json",
   OutcomeKindV1: "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json",
+  PoolTenantCountsV1: "https://schemas.lvlup.software/bifrost/v1/PoolTenantCountsV1.json",
   ReceiptV1: "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json",
   RoleBindingV1: "https://schemas.lvlup.software/bifrost/v1/RoleBindingV1.json",
   ScheduleCadenceV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleCadenceV1.json",
@@ -2045,6 +2068,10 @@ export const schemaDocuments = {
       },
       "cursor": {
         "$ref": "https://schemas.lvlup.software/bifrost/v1/WorkSearchCursor.json"
+      },
+      "allVersions": {
+        "type": "boolean",
+        "description": "Find work of every version of the job name. Each item carries its own version."
       }
     },
     "required": [
@@ -2268,6 +2295,10 @@ export const schemaDocuments = {
       },
       "cursor": {
         "$ref": "https://schemas.lvlup.software/bifrost/v1/WorkSearchCursor.json"
+      },
+      "allVersions": {
+        "type": "boolean",
+        "description": "Find work of every version of the job name. Each item carries its own version."
       }
     },
     "required": [
@@ -2881,6 +2912,82 @@ export const schemaDocuments = {
       "superseded",
       "reviewRequired"
     ]
+  },
+  "PoolTenantCountsV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/PoolTenantCountsV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "service": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "tenantId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "physicalPool": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "reservedPending": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "admittedPending": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "running": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "reviewRequired": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "succeeded": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "failed": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "cancelled": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "superseded": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "waiting": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "retryScheduled": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "retryDue": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "unclassified": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "service",
+      "tenantId",
+      "physicalPool",
+      "reservedPending",
+      "admittedPending",
+      "running",
+      "reviewRequired",
+      "succeeded",
+      "failed",
+      "cancelled",
+      "superseded",
+      "waiting",
+      "retryScheduled",
+      "retryDue",
+      "unclassified"
+    ],
+    "description": "The authorized tenant's backlog and retained work counts in one physical pool, across every job of the service.",
+    "additionalProperties": false
   },
   "ReceiptV1": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -59,28 +59,42 @@ internal sealed class DurableTenantCounts(NpgsqlDataSource dataSource, PostgresA
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(job);
         _ = new OperationKey(physicalPool);
-        var manifest = catalog.Current.Manifest;
-        if (job.Service != manifest.Service || !manifest.Workers.Any(worker => worker.Job.Name == job.Job && worker.Job.Version == job.Version) ||
+        if (job.Service != catalog.Current.Manifest.Service ||
+            !catalog.Activations.Any(activation => activation.Manifest.Workers.Any(worker => worker.Job.Name == job.Job && worker.Job.Version == job.Version)) ||
             !await access.AllowsAsync(principal, job, physicalPool, cancellationToken))
         {
             return null;
         }
 
+        var counts = await ReadCountsAsync(dataSource, allocator, principal.TenantId, physicalPool, cancellationToken);
+        return new(1, job, principal.TenantId, physicalPool, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6],
+            counts[7], counts[8], counts[9], counts[10], counts[11]);
+    }
+
+    /// <summary>Reads the pending count and the eleven intent counts of one tenant and pool in one snapshot.</summary>
+    internal static async Task<long[]> ReadCountsAsync(NpgsqlDataSource dataSource, PostgresAllocator allocator, string tenant,
+        string physicalPool, CancellationToken cancellationToken)
+    {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using var batch = new NpgsqlBatch(connection, tx);
-        batch.BatchCommands.Add(allocator.CreateTenantPendingBatchCommand(tx, physicalPool, principal.TenantId));
+        batch.BatchCommands.Add(allocator.CreateTenantPendingBatchCommand(tx, physicalPool, tenant));
         var query = new NpgsqlBatchCommand(ReadIntentCountsSql);
         query.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = physicalPool });
-        query.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = principal.TenantId });
+        query.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = tenant });
         batch.BatchCommands.Add(query);
 
         await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
-        long pending = reader.GetInt64(0);
+        var counts = new long[12];
+        counts[0] = reader.GetInt64(0);
         await reader.NextResultAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
-        return new(1, job, principal.TenantId, physicalPool, pending, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2),
-            reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8), reader.GetInt64(9), reader.GetInt64(10));
+        for (int column = 0; column < 11; column++)
+        {
+            counts[column + 1] = reader.GetInt64(column);
+        }
+
+        return counts;
     }
 }

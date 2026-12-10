@@ -360,7 +360,8 @@ public sealed record JobPoolSearchV1(
     DateTimeOffset AdmittedBefore,
     long Limit,
     JobStateV1? State = null,
-    string? Cursor = null);
+    string? Cursor = null,
+    bool? AllVersions = null);
 
 /// <summary>A portable job submission. Input is validated by the declared application schema.</summary>
 public sealed record JobRequestV1(
@@ -415,7 +416,8 @@ public sealed record JobScopeSearchV1(
     DateTimeOffset AdmittedBefore,
     long Limit,
     JobStateV1? State = null,
-    string? Cursor = null);
+    string? Cursor = null,
+    bool? AllVersions = null);
 
 /// <summary>Recover an accepted standalone start within the authenticated caller's tenant.</summary>
 public sealed record JobStartKeyV1(
@@ -660,6 +662,25 @@ public enum OutcomeKindV1
     [JsonStringEnumMemberName("reviewRequired")]
     ReviewRequired,
 }
+
+/// <summary>The authorized tenant's backlog and retained work counts in one physical pool, across every job of the service.</summary>
+public sealed record PoolTenantCountsV1(
+    long SchemaVersion,
+    string Service,
+    string TenantId,
+    string PhysicalPool,
+    long ReservedPending,
+    long AdmittedPending,
+    long Running,
+    long ReviewRequired,
+    long Succeeded,
+    long Failed,
+    long Cancelled,
+    long Superseded,
+    long Waiting,
+    long RetryScheduled,
+    long RetryDue,
+    long Unclassified);
 
 /// <summary>Retained record of the decision that admitted a job.</summary>
 public sealed record ReceiptV1(
@@ -912,6 +933,7 @@ public sealed record ScheduleOperatorRequestV1(
 [JsonSerializable(typeof(LegacyWorkStopReceipt))]
 [JsonSerializable(typeof(LegacyWorkStopState))]
 [JsonSerializable(typeof(OutcomeKindV1))]
+[JsonSerializable(typeof(PoolTenantCountsV1))]
 [JsonSerializable(typeof(ReceiptV1))]
 [JsonSerializable(typeof(RoleBindingV1))]
 [JsonSerializable(typeof(ScheduleCadenceV1))]

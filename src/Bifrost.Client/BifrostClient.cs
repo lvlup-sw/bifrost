@@ -328,6 +328,21 @@ public sealed partial class BifrostClient
             ? counts : throw new HttpRequestException("The server returned counts outside the requested tenant, pool or job scope.");
     }
 
+    /// <summary>Reads the authorized tenant's backlog and retained allocation counts in one physical pool, across every job of the service.</summary>
+    public async Task<PoolTenantCountsV1?> ReadPoolTenantCountsAsync(string service, string tenant, string physicalPool,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(service);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(physicalPool);
+        string path = $"bifrost/v1/jobs/tenant-counts/{Uri.EscapeDataString(service)}/{Uri.EscapeDataString(physicalPool)}";
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var counts = await ReadJobResponseAsync<PoolTenantCountsV1>(response, MaxReceiptBytes, cancellationToken);
+        return counts is null || (counts.TenantId == tenant && counts.Service == service && counts.PhysicalPool == physicalPool)
+            ? counts : throw new HttpRequestException("The server returned counts outside the requested tenant, service or pool.");
+    }
+
     private static void ValidateWorkId(JobKeyV1 job, Guid workId)
     {
         ArgumentNullException.ThrowIfNull(job);
