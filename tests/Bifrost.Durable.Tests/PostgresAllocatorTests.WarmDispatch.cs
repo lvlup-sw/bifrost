@@ -171,8 +171,9 @@ public sealed partial class PostgresAllocatorTests
         await using var census = new NpgsqlCommand("""
             SELECT
                 (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1),
-                (SELECT count(*) FROM bifrost_allocation.outcome AS o
-                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.intent AS i
+                 CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
+                 WHERE i.pool = $1 AND i.work_id IS NOT NULL),
                 (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL),
                 (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_shard WHERE pool = $1)
             """, connection);

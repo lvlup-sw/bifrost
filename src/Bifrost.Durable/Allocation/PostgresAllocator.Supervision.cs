@@ -14,13 +14,16 @@ public sealed partial class PostgresAllocator
     {
         await using var command = Command(transaction, """
             SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.pool
-            FROM bifrost_allocation.intent AS i
-            JOIN bifrost_allocation.generation AS g USING (tenant, scope, generation)
-            WHERE i.pool = ANY($1) AND i.work_id > $2 AND i.outcome_kind IS NULL
+            FROM bifrost_allocation.open_work AS ow
+            JOIN bifrost_allocation.intent AS i
+                ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
+            JOIN bifrost_allocation.generation AS g
+                ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
+            WHERE ow.pool = ANY($1) AND ow.work_id > $2 AND i.outcome_kind IS NULL
                 AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= clock_timestamp())
-                    AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
+                AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
                 AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())
-            ORDER BY i.work_id
+            ORDER BY ow.work_id
             LIMIT $3
             """, pools.ToArray(), after, limit);
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);

@@ -48,15 +48,18 @@ public sealed partial class PostgresAllocator
 
     private const string FindOutcomeSql = """
         SELECT revision, outcome_kind, result_reference, reason, recorded_at
-        FROM bifrost_allocation.outcome WHERE tenant = $1 AND work_id = $2 AND revision = $3
+        FROM bifrost_allocation.read_work_outcomes($1, $2) WHERE revision = $3
         """;
 
     private const string ObserveVisitSql = """
         SELECT o.revision, o.outcome_kind, o.result_reference, o.reason, o.recorded_at,
                i.generation, i.work_id
         FROM bifrost_allocation.intent i
-        LEFT JOIN bifrost_allocation.outcome o
-          ON o.tenant = i.tenant AND o.work_id = i.work_id AND o.revision = i.revision
+        LEFT JOIN LATERAL (
+            SELECT ro.revision, ro.outcome_kind, ro.result_reference, ro.reason, ro.recorded_at
+            FROM bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS ro
+            WHERE ro.revision = i.revision
+        ) o ON i.work_id IS NOT NULL AND i.revision > 0
         WHERE i.tenant = $1 AND i.scope = $2 AND i.invocation_id = $3
         """;
 
@@ -77,16 +80,18 @@ public sealed partial class PostgresAllocator
         """;
 
     private const string WriteOutcomeSql = """
-        WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now), revised AS (
+        WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now), revised AS MATERIALIZED (
             UPDATE bifrost_allocation.intent i
-            SET external_recheck_at = NULL, outcome_kind = $3, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL
+            SET external_recheck_at = NULL, outcome_kind = $3, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL,
+                completed_at = CASE WHEN $7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = 0 AND i.fast_claim AND i.fast_lease_id = $6 THEN timing.now ELSE i.completed_at END,
+                result_reference = CASE WHEN $7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = 0 AND i.fast_claim AND i.fast_lease_id = $6 THEN NULLIF($4, '') ELSE i.result_reference END,
+                outcome_reason = CASE WHEN $7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = 0 AND i.fast_claim AND i.fast_lease_id = $6 THEN NULLIF($5, '') ELSE i.outcome_reason END
             FROM timing
             WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $11
                 AND NOT EXISTS (
-                    SELECT 1 FROM bifrost_allocation.outcome AS prior
-                    WHERE prior.tenant = $1 AND prior.work_id = $2
-                        AND (($6 <> '00000000-0000-0000-0000-000000000000'::uuid AND prior.lease_id = $6)
-                            OR ($7 <> '00000000-0000-0000-0000-000000000000'::uuid AND prior.decision_id = $7))
+                    SELECT 1 FROM bifrost_allocation.read_work_outcomes($1, $2) AS prior
+                    WHERE (($6 <> '00000000-0000-0000-0000-000000000000'::uuid AND prior.lease_id = $6)
+                        OR ($7 <> '00000000-0000-0000-0000-000000000000'::uuid AND prior.decision_id = $7))
                 )
                 AND (
                     ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.outcome_kind IS NULL
@@ -103,7 +108,8 @@ public sealed partial class PostgresAllocator
                                       AND reviewed.revision = i.revision AND reviewed.decision_id = $14))
                             OR (NOT $12 AND NOT $13 AND $14 = '00000000-0000-0000-0000-000000000000'::uuid AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))))
                 )
-            RETURNING i.tenant, i.work_id, i.revision, timing.now
+            RETURNING i.tenant, i.work_id, i.revision, timing.now,
+                      ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = 1 AND i.fast_claim AND i.fast_lease_id = $6) AS virtual_outcome
         ), written AS (
             INSERT INTO bifrost_allocation.outcome (
                 tenant, work_id, revision, outcome_kind, result_reference, reason,
@@ -111,7 +117,9 @@ public sealed partial class PostgresAllocator
             SELECT revised.tenant, revised.work_id, revised.revision, $3, NULLIF($4, ''), NULLIF($5, ''),
                 NULLIF($6, '00000000-0000-0000-0000-000000000000'::uuid),
                 NULLIF($7, '00000000-0000-0000-0000-000000000000'::uuid), NULLIF($8, -1),
-                NULLIF($9, ''), NULLIF($10, ''), revised.now FROM revised
+                NULLIF($9, ''), NULLIF($10, ''), revised.now
+            FROM revised
+            WHERE NOT revised.virtual_outcome
             RETURNING tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at
         ), finished AS (
             INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, outcome_revision)
@@ -122,15 +130,16 @@ public sealed partial class PostgresAllocator
             ) a
             WHERE a.lease_fingerprint = sha256(uuid_send(w.lease_id))
         )
-        SELECT revision, outcome_kind, result_reference, reason, recorded_at FROM written
+        SELECT revised.revision, $3::smallint AS outcome_kind, NULLIF($4, '') AS result_reference, NULLIF($5, '') AS reason, revised.now AS recorded_at
+        FROM revised
         """;
 
     private const string ReplayOutcomeSql = """
         SELECT revision, outcome_kind, result_reference, reason, recorded_at,
             expected_revision, actor, decision_reason
-        FROM bifrost_allocation.outcome WHERE tenant = $1 AND work_id = $2
-            AND (($3 <> '00000000-0000-0000-0000-000000000000'::uuid AND lease_id = $3)
-                OR ($4 <> '00000000-0000-0000-0000-000000000000'::uuid AND decision_id = $4))
+        FROM bifrost_allocation.read_work_outcomes($1, $2)
+        WHERE (($3 <> '00000000-0000-0000-0000-000000000000'::uuid AND lease_id = $3)
+            OR ($4 <> '00000000-0000-0000-0000-000000000000'::uuid AND decision_id = $4))
         """;
 
     private const string LockWorkScopeSql = """

@@ -133,8 +133,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    SELECT count(*) >= $13
                        OR count(*) FILTER (WHERE i.tenant = $14) >= $15
                        OR ($16 IS NOT NULL AND count(*) FILTER (WHERE i.tenant = $14 AND i.fairness_key = $16) >= $8)
-                   FROM bifrost_allocation.intent AS i
-                   WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)
+                   FROM (
+                       SELECT tenant, fairness_key FROM bifrost_allocation.open_work WHERE pool = $1
+                       UNION ALL
+                       SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key
+                       FROM bifrost_allocation.pool_shard_key AS psk
+                       CROSS JOIN LATERAL generate_series(1, psk.active_count)
+                       WHERE psk.pool = $1 AND psk.active_count > 0
+                   ) AS i)
         FROM bifrost_allocation.pool AS p
         WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
             AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($2, $3, $4, $5)
@@ -146,8 +152,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    ($6 IS NULL OR count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6) < $7),
                clock_timestamp() >= $5, clock_timestamp() > $8,
                $9 IS NOT NULL AND ($5 - clock_timestamp()) > $9
-        FROM bifrost_allocation.intent
-        WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
+        FROM (
+            SELECT tenant, fairness_key FROM bifrost_allocation.open_work WHERE pool = $1
+            UNION ALL
+            SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key
+            FROM bifrost_allocation.pool_shard_key AS psk
+            CROSS JOIN LATERAL generate_series(1, psk.active_count)
+            WHERE psk.pool = $1 AND psk.active_count > 0
+        ) AS combined_open
         """;
 
     private const string SettleNamedGrantSql = """
@@ -197,8 +209,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                 SELECT count(*) AS total_open,
                        count(*) FILTER (WHERE tenant = $2) AS tenant_open,
                        count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6) AS key_open
-                FROM bifrost_allocation.intent
-                WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
+                FROM (
+                    SELECT tenant, fairness_key FROM bifrost_allocation.open_work WHERE pool = $1
+                    UNION ALL
+                    SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key
+                    FROM bifrost_allocation.pool_shard_key AS psk
+                    CROSS JOIN LATERAL generate_series(1, psk.active_count)
+                    WHERE psk.pool = $1 AND psk.active_count > 0
+                ) AS combined_open
             ) AS open_counts
         ),
         allocated AS (

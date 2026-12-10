@@ -170,12 +170,11 @@ internal static partial class RecoveryPostgresSnapshot
                 SELECT count(*)
                 FROM unnest($1::text[], $2::uuid[], $3::bigint[], $4::text[], $5::text[], $6::bigint[], $7::uuid[])
                      AS expected(tenant, work_id, revision, digest, scope, generation, invocation_id)
-                JOIN bifrost_allocation.outcome AS outcome
-                  ON outcome.tenant = expected.tenant AND outcome.work_id = expected.work_id
-                 AND outcome.revision = expected.revision AND outcome.result_reference = expected.digest AND outcome.outcome_kind = $8
+                CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(expected.tenant, expected.work_id) AS outcome
                 JOIN bifrost_allocation.intent AS intent
                   ON intent.tenant = expected.tenant AND intent.work_id = expected.work_id AND intent.scope = expected.scope
                  AND intent.generation = expected.generation AND intent.invocation_id = expected.invocation_id
+                WHERE outcome.revision = expected.revision AND outcome.result_reference = expected.digest AND outcome.outcome_kind = $8
                 """);
             command.Parameters.AddWithValue(tenants);
             command.Parameters.AddWithValue(workIds);

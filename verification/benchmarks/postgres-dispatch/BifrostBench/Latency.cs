@@ -164,9 +164,9 @@ internal static partial class Program
         await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand(CommentPrefix + """
             SELECT i.invocation_id, (extract(epoch FROM o.recorded_at) * 1000000)::bigint
-            FROM bifrost_allocation.outcome AS o
-            JOIN bifrost_allocation.intent AS i USING (tenant, work_id)
-            WHERE i.pool = 'bench-pool' AND i.operation_key LIKE 'lat-%'
+            FROM bifrost_allocation.intent AS i
+            CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
+            WHERE i.pool = 'bench-pool' AND i.operation_key LIKE 'lat-%' AND i.work_id IS NOT NULL
             """, conn);
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync())
