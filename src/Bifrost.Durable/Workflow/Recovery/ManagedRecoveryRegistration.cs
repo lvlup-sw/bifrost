@@ -38,9 +38,10 @@ public static class ManagedRecoveryRegistration
 
         services.AddSingleton(provider =>
         {
-            options.HighWater ??= provider.GetService<IManagedRecoveryHighWater>();
-            options.Observer ??= provider.GetService<IEffectDestinationObserver>();
-            return new ManagedRecoveryRuntimeGate(DurableWorkflowRegistration.DataSource(provider), options,
+            var resolved = options.Copy();
+            resolved.HighWater ??= provider.GetService<IManagedRecoveryHighWater>();
+            resolved.Observer ??= provider.GetService<IEffectDestinationObserver>();
+            return new ManagedRecoveryRuntimeGate(DurableWorkflowRegistration.DataSource(provider), resolved,
                 provider.GetService<ILogger<ManagedRecoveryRuntimeGate>>());
         });
         services.AddSingleton(provider => new RecoveryRuntimeSession(provider.GetRequiredService<ManagedRecoveryRuntimeGate>(),

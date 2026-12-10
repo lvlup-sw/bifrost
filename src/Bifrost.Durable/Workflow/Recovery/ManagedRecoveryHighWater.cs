@@ -56,7 +56,7 @@ public sealed class FileManagedRecoveryHighWater : IManagedRecoveryHighWater
 
             Directory.CreateDirectory(this.directory);
             var path = this.PathOf(epoch.Installation);
-            var staged = path + ".staged";
+            var staged = $"{path}.{Guid.NewGuid():N}.staged";
             await using (var stream = new FileStream(staged, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             {
                 await stream.WriteAsync(Encoding.UTF8.GetBytes(epoch.Value.ToString(CultureInfo.InvariantCulture)), cancellationToken);

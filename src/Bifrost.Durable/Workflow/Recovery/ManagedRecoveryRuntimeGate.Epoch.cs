@@ -7,21 +7,23 @@ namespace Bifrost.Durable.Workflow.Recovery;
 /// <inheritdoc cref="ManagedRecoveryRuntimeGate"/>
 public sealed partial class ManagedRecoveryRuntimeGate
 {
-    private const string PrivilegeQuery = """
-        SELECT pg_catalog.has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE')
-           AND pg_catalog.has_function_privilege('pg_catalog.pg_control_checkpoint()', 'EXECUTE')
+    private const string PrivilegeQuery =
+        "SELECT pg_catalog.has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE')";
+
+    private const string Timeline = """
+        CASE WHEN pg_catalog.pg_is_in_recovery() THEN ''
+             ELSE pg_catalog.substr(pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_lsn()), 1, 8) END
         """;
 
-    private const string ReadableIdentityQuery = """
+    private const string ReadableIdentityQuery = $"""
         SELECT pg_catalog.host(pg_catalog.inet_server_addr()), pg_catalog.inet_server_port(),
-               (SELECT s.system_identifier::text || '/' || c.timeline_id::text
-                FROM pg_catalog.pg_control_system() s, pg_catalog.pg_control_checkpoint() c),
+               COALESCE((SELECT system_identifier::text FROM pg_catalog.pg_control_system()), '') || '/' || {Timeline},
                pg_catalog.pg_is_in_recovery()
         """;
 
-    private const string LimitedIdentityQuery = """
+    private const string LimitedIdentityQuery = $"""
         SELECT pg_catalog.host(pg_catalog.inet_server_addr()), pg_catalog.inet_server_port(),
-               NULL::text, pg_catalog.pg_is_in_recovery()
+               '/' || {Timeline}, pg_catalog.pg_is_in_recovery()
         """;
 
     private volatile bool systemReadable;
@@ -141,7 +143,7 @@ public sealed partial class ManagedRecoveryRuntimeGate
         await using var connection = await this.workload.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (var timeout = new NpgsqlCommand(
-            $"SET LOCAL lock_timeout = {(long)Math.Max(1000, this.options.DrainTimeout.TotalMilliseconds)}", connection, transaction))
+            $"SET LOCAL lock_timeout = {(long)Math.Clamp(this.options.DrainTimeout.TotalMilliseconds, 1000, int.MaxValue)}", connection, transaction))
         {
             await timeout.ExecuteNonQueryAsync(cancellationToken);
         }
@@ -162,6 +164,11 @@ public sealed partial class ManagedRecoveryRuntimeGate
         if (server.InRecovery)
         {
             throw new RecoveryGateException("The managed workload server is in recovery and cannot take the recovery epoch.");
+        }
+
+        if (!preflight && await this.FollowAsync(connection, transaction, server, mark, cancellationToken))
+        {
+            return true;
         }
 
         long? prior = null;
@@ -225,9 +232,9 @@ public sealed partial class ManagedRecoveryRuntimeGate
 
         await transaction.CommitAsync(cancellationToken);
         var epoch = new RecoveryEpoch(installation, next);
-        await this.highWater.WriteAsync(epoch, cancellationToken);
         var previous = Interlocked.Exchange(ref this.current, epoch);
-        if (preflight && server.SystemIdentifier is null)
+        await this.highWater.WriteAsync(epoch, cancellationToken);
+        if (preflight && !server.HasSystemIdentifier)
         {
             LogSystemIdentifierUnavailable(this.logger, installation);
         }
@@ -258,6 +265,51 @@ public sealed partial class ManagedRecoveryRuntimeGate
             throw new RecoveryGateException(
                 "The epoch renewal waited longer than the drain timeout for a transaction that holds the epoch row. Retry the mutation.");
         }
+    }
+
+    /// <summary>Adopts an epoch that another host already moved for this server, without a row lock.</summary>
+    /// <remarks>Permits of other hosts keep their share locks on the row, so a follower never queues behind them.</remarks>
+    private async Task<bool> FollowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ServerState server, long? mark,
+        CancellationToken cancellationToken)
+    {
+        long row;
+        ServerState recorded;
+        await using (var read = new NpgsqlCommand("""
+            SELECT epoch, server_address, server_port, system_identifier, endpoint_generation
+            FROM bifrost_allocation.managed_epoch WHERE installation = $1
+            """, connection, transaction))
+        {
+            read.Parameters.AddWithValue(this.options.Installation);
+            await using var reader = await read.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return false;
+            }
+
+            row = reader.GetInt64(0);
+            recorded = await ReadIdentityAsync(reader, 1, null, inRecovery: false, cancellationToken) with
+            {
+                Generation = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4),
+            };
+        }
+
+        if ((mark is { } high && row < high) || !recorded.SameServer(server))
+        {
+            return false;
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        var epoch = new RecoveryEpoch(this.options.Installation, row);
+        var previous = Interlocked.Exchange(ref this.current, epoch);
+        await this.highWater.WriteAsync(epoch, cancellationToken);
+        if (previous is not null && previous.Value != row)
+        {
+            Interlocked.Increment(ref this.renewalCount);
+            Renewals.Add(1);
+            LogRenewed(this.logger, this.options.Installation, previous.Value, row, false);
+        }
+
+        return true;
     }
 
     private async ValueTask<string?> ReadGenerationAsync(CancellationToken cancellationToken) =>
@@ -291,10 +343,25 @@ public sealed partial class ManagedRecoveryRuntimeGate
         Message = "Managed recovery installation {Installation} keeps its restore high-water mark in a per-host file under {Directory}. A host that loses the file cannot detect a restore. Supply a shared IManagedRecoveryHighWater.")]
     private static partial void LogPerHostHighWater(ILogger logger, string installation, string directory);
 
+    /// <summary>The server identity. <see cref="SystemIdentifier"/> holds the system identifier, a slash and the WAL timeline.</summary>
+    /// <remarks>
+    /// A physical standby shares the system identifier of its primary, so the timeline, which moves on each promotion, detects a
+    /// failover that keeps the address. A host that cannot read the system identifier records an empty one, and two identities
+    /// compare it only when both hold it, so hosts with different privileges do not move the epoch back and forth.
+    /// </remarks>
     private sealed record ServerState(string? Address, int? Port, string? SystemIdentifier, string? Generation, bool InRecovery = false)
     {
-        public bool SameServer(ServerState other) =>
-            this.Address == other.Address && this.Port == other.Port && this.SystemIdentifier == other.SystemIdentifier &&
-            this.Generation == other.Generation;
+        public bool HasSystemIdentifier => Part(this.SystemIdentifier, 0).Length > 0;
+
+        public bool SameServer(ServerState other)
+        {
+            string system = Part(this.SystemIdentifier, 0), otherSystem = Part(other.SystemIdentifier, 0);
+            return this.Address == other.Address && this.Port == other.Port && this.Generation == other.Generation &&
+                Part(this.SystemIdentifier, 1) == Part(other.SystemIdentifier, 1) &&
+                (system.Length == 0 || otherSystem.Length == 0 || system == otherSystem);
+        }
+
+        private static string Part(string? identity, int index) =>
+            identity?.Split('/') is { Length: 2 } parts ? parts[index] : string.Empty;
     }
 }

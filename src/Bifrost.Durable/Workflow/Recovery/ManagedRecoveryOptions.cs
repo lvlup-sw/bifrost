@@ -45,6 +45,8 @@ public sealed class ManagedRecoveryOptions
 
     /// <summary>Gets or sets the observer that reports the state of an effect at its destination after a restore.</summary>
     public IEffectDestinationObserver? Observer { get; set; }
+
+    internal ManagedRecoveryOptions Copy() => (ManagedRecoveryOptions)this.MemberwiseClone();
 }
 
 /// <summary>Reads the state of an effect at its destination, by the effect's stable case identity.</summary>

@@ -76,7 +76,7 @@ public sealed class ManagedRecoveryEpochTests
             await Assert.That(epoch).IsEqualTo(new RecoveryEpoch("preflight", 1));
             await using var read = workload.CreateCommand("""
                 SELECT acknowledgment, automatic_failover, recovery_window, require_lossless_failover,
-                       server_port = pg_catalog.inet_server_port(), system_identifier IS NOT NULL, restored_at IS NULL
+                       server_port = pg_catalog.inet_server_port(), system_identifier NOT LIKE '/%' AND system_identifier LIKE '%/________', restored_at IS NULL
                 FROM bifrost_allocation.managed_epoch WHERE installation = 'preflight'
                 """);
             await using var reader = await read.ExecuteReaderAsync();
@@ -197,7 +197,7 @@ public sealed class ManagedRecoveryEpochTests
 
             await Assert.That(epoch.Value).IsEqualTo(1L);
             var unavailable = (bool)(await ScalarAsync(connection,
-                "SELECT system_identifier IS NULL FROM bifrost_allocation.managed_epoch WHERE installation = 'limited-role'"))!;
+                "SELECT system_identifier LIKE '/%' FROM bifrost_allocation.managed_epoch WHERE installation = 'limited-role'"))!;
             await Assert.That(unavailable).IsTrue();
             await using var permit = await gate.EnterAsync(epoch, null, RecoveryMutation.Ingress, Guid.NewGuid());
             await permit.RecordCommittedAsync();
