@@ -52,7 +52,7 @@ public sealed class LocalScheduleRestartTests
         builder.Services.AddBifrostLocalExecution(compiled, worker,
             new Dictionary<string, LocalPoolLimits> { [pool.Key] = new() { Pending = 4, PendingPerTenant = 2, Concurrency = 1 } }, schedules: bindings);
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(12)));
         var ct = timeout.Token;
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;

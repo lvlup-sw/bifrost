@@ -16,13 +16,15 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     // After the launches commit, slots and permits return, and the spend allowance keeps each launch's confirmed spend of 1.
+    // Twelve advances run at once across four supervisors, and each can hold two connections.
     [Test]
     public async Task ConcurrentReservationsFromSharingSupervisorsNeverExceedTheCpuSlots()
     {
         var runner = new SupervisorRunner { LoseResponse = false };
         var limits = BudgetLimits(cpu: 3, providers: 12, spendLimit: 1_000, launchSpend: 1);
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
-            allocationLimits: new() { Pool = 12, PerTenant = 12 });
+            allocationLimits: new() { Pool = 12, PerTenant = 12 },
+            connectionString: TestDatabases.WithMinimumPoolSize(Environment.GetEnvironmentVariable(ConnectionVariable)!, 32));
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var claims = new List<SupervisedClaim>();
         for (int i = 0; i < 12; i++)
@@ -87,7 +89,7 @@ public sealed partial class WorkflowCoordinatorTests
             await hold.ExecuteNonQueryAsync();
         }
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(20)));
         var launch = (await fixture.Supervisor.AdvanceAsync(claim, timeout.Token)).LaunchId!.Value;
         runner.Succeed(launch, 27);
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim, timeout.Token)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
@@ -177,7 +179,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task InProcessLookupOfAFreshLaunchSkipsTheStoredOutputButARestartRestoresIt()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(40)));
         var ct = timeout.Token;
         int runs = 0;
         await using var fixture = await Fixture.StartAsync(supervisedLimits: NewSupervisorLimits(), terminalFirst: true, effects: true,

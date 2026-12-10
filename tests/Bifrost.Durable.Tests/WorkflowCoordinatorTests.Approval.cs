@@ -11,7 +11,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task BlockedApprovalReadsPostgresTimeAfterTheGenerationLock()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ct = timeout.Token;
         await using var fixture = await Fixture.StartAsync(listen: true, approvalTimeout: TimeSpan.FromSeconds(5));
         var run = fixture.NewRun();
@@ -129,7 +129,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var harness = new ExecutionHarness(DateTimeOffset.UtcNow);
         await using var fixture = await Fixture.StartAsync(listen: true, approvalTimeout: TimeSpan.FromSeconds(5), transactionObserver: harness);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(25)));
         var ct = timeout.Token;
         var run = fixture.NewRun();
         await fixture.Coordinator.StartAsync(run, Json(4), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);

@@ -71,7 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
         var reader = new WorkflowHistoryReader(fixture.Documents);
         using var scope = fixture.OpenEffectScope();
         var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var earlier = Guid.NewGuid();

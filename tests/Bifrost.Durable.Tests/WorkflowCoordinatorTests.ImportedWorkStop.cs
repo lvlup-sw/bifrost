@@ -28,7 +28,7 @@ public sealed partial class WorkflowCoordinatorTests
     [HistoricalOperatorDatabase]
     public async Task ImportedStopChecksBothIdentitiesAndFencesCompetingCompletion()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(45)));
         var ct = timeout.Token;
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("BIFROST_TEST_HISTORICAL_WORK_CONN"))
             { Options = "-c default_transaction_read_only=on" };

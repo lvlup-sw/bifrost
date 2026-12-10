@@ -26,7 +26,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task AuthorizedOperatorStopDistinguishesUnclaimedWorkFromAnAppliedEffect()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(45)));
         var ct = timeout.Token;
         var compiled = Compile(terminalFirst: true);
         var visits = new FixtureAuditAccess();

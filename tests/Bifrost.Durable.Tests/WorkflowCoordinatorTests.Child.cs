@@ -94,7 +94,7 @@ public sealed partial class WorkflowCoordinatorTests
         using var documents = fixture.Documents.QuerySession();
         var call = (await documents.LoadAsync<WorkflowChildCallDocument>(parent.CursorId!.Value))!;
         var child = (await fixture.ReadRunAsync(call.Child))!;
-        using var noGrants = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var noGrants = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Coordinator.DecideApprovalAsync(call.Child, child.CursorId!.Value,
             new(Guid.NewGuid(), "operator", true, new HashSet<string>()), noGrants.Token));
         var approved = await fixture.Coordinator.DecideApprovalAsync(call.Child, child.CursorId!.Value,

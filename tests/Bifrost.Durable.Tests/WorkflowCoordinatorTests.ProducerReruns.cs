@@ -22,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(true)]
     public async Task ReviewedProducerChildRetainsItsOriginAndReplaysOnlyTheGrantedDecision(bool scheduled)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(45)));
         var ct = timeout.Token;
         var service = Service.Create("one-job-" + Guid.NewGuid().ToString("N"));
         var schema = new Schema<int>(Schema);
