@@ -15,23 +15,6 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
-## [0.26.0]
-
-This release adds a service-wide calendar listing to schedule discovery. Every change is additive. The minor follows 0.24.0 and 0.25.0, which other changes in flight take.
-
-### Added
-
-- `ScheduleDiscoveryQueryV1.allTenants` lists the service's calendars in every tenant, in (tenant, name) order. It needs a service-wide listing grant and no `name`.
-- `ScheduleDescriptorV1.tenant` names the owning tenant. Only an all-tenants page sets it.
-
-## [0.24.0]
-
-This release adds the operator resolution of reviewed work that has no effect case. Every change is additive.
-
-### Added
-
-- `RemoteJobWorkReviewResolution`, `RemoteJobReviewOutcome`, `RemoteJobWorkReviewResolutionStatus` and `IRemoteJobWorkReviewResolution` let an operator fail or cancel retained work that waits in review.
-
 ## [0.23.0]
 
 This release adds schedule occurrence history to the schedule operator wire format. Every change is additive.

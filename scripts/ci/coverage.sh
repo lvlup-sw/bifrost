@@ -75,6 +75,7 @@ PROJECTS=(
   tests/Bifrost.Rag.Tests/Bifrost.Rag.Tests.csproj
   tests/Bifrost.SampleCatalogs.Tests/Bifrost.SampleCatalogs.Tests.csproj
   tests/Bifrost.Services.Tests/Bifrost.Services.Tests.csproj
+  tests/Bifrost.Templates.Tests/Bifrost.Templates.Tests.csproj
   tests/Bifrost.Testing.Tests/Bifrost.Testing.Tests.csproj
   tests/Bifrost.Tests/Bifrost.Tests.csproj
   tests/Bifrost.WorkerRunner.Docker.Tests/Bifrost.WorkerRunner.Docker.Tests.csproj
