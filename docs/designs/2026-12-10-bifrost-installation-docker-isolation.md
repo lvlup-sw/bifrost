@@ -140,8 +140,16 @@ Three additions, each in the package that owns its layer:
       ],
       "blockedBy": [],
       "files": [
-        "src/Bifrost.WorkerRunner.Testing/",
-        "tests/Bifrost.WorkerRunner.Testing.Tests/"
+        "src/Bifrost.WorkerRunner.Testing/Bifrost.WorkerRunner.Testing.csproj",
+        "src/Bifrost.WorkerRunner.Testing/PublicAPI/net10.0/PublicAPI.Shipped.txt",
+        "src/Bifrost.WorkerRunner.Testing/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.WorkerRunner.Testing/PublicAPI/net11.0/PublicAPI.Shipped.txt",
+        "src/Bifrost.WorkerRunner.Testing/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.WorkerRunner.Testing/README.md",
+        "src/Bifrost.WorkerRunner.Testing/WorkerIsolationConformance.cs",
+        "src/Bifrost.WorkerRunner.Testing/WorkerIsolationConformanceTarget.cs",
+        "tests/Bifrost.WorkerRunner.Testing.Tests/Bifrost.WorkerRunner.Testing.Tests.csproj",
+        "tests/Bifrost.WorkerRunner.Testing.Tests/ReferenceBackend.cs"
       ],
       "testFiles": [
         "tests/Bifrost.WorkerRunner.Testing.Tests/WorkerIsolationConformanceTests.cs"
@@ -167,11 +175,25 @@ Three additions, each in the package that owns its layer:
         "T-02"
       ],
       "files": [
-        "src/Bifrost.WorkerRunner.Docker/",
+        "src/Bifrost.WorkerRunner.Docker/Bifrost.WorkerRunner.Docker.csproj",
+        "src/Bifrost.WorkerRunner.Docker/DockerEngineClient.cs",
+        "src/Bifrost.WorkerRunner.Docker/DockerWorkerIsolationBackend.cs",
+        "src/Bifrost.WorkerRunner.Docker/DockerWorkerIsolationOptions.cs",
+        "src/Bifrost.WorkerRunner.Docker/DockerWorkerIsolationServiceCollectionExtensions.cs",
+        "src/Bifrost.WorkerRunner.Docker/FileWorkerArtifactVerifier.cs",
+        "src/Bifrost.WorkerRunner.Docker/LaunchStateStore.cs",
+        "src/Bifrost.WorkerRunner.Docker/PublicAPI/net10.0/PublicAPI.Shipped.txt",
+        "src/Bifrost.WorkerRunner.Docker/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.WorkerRunner.Docker/PublicAPI/net11.0/PublicAPI.Shipped.txt",
+        "src/Bifrost.WorkerRunner.Docker/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.WorkerRunner.Docker/README.md",
         "src/Bifrost.Durable/Workflow/Supervisor/Runner/WorkerIsolationProtocol.cs",
         "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
         "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
-        "tests/Bifrost.WorkerRunner.Docker.Tests/"
+        "tests/Bifrost.WorkerRunner.Docker.Tests/Bifrost.WorkerRunner.Docker.Tests.csproj",
+        "tests/Bifrost.WorkerRunner.Docker.Tests/ConformanceWorker/Dockerfile",
+        "tests/Bifrost.WorkerRunner.Docker.Tests/ConformanceWorker/worker.sh",
+        "tests/Bifrost.WorkerRunner.Docker.Tests/DockerFixture.cs"
       ],
       "testFiles": [
         "tests/Bifrost.WorkerRunner.Docker.Tests/DockerConformanceTests.cs",
@@ -200,7 +222,12 @@ Three additions, each in the package that owns its layer:
       "files": [
         "eng/release/roster.json",
         "bifrost.slnx",
-        "src/Bifrost.WorkerRunner.Hosting/",
+        "src/Bifrost.WorkerRunner.Hosting/Bifrost.WorkerRunner.Hosting.csproj",
+        "src/Bifrost.WorkerRunner.Hosting/PublicAPI/net10.0/PublicAPI.Shipped.txt",
+        "src/Bifrost.WorkerRunner.Hosting/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.WorkerRunner.Hosting/PublicAPI/net11.0/PublicAPI.Shipped.txt",
+        "src/Bifrost.WorkerRunner.Hosting/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
+        "src/Bifrost.WorkerRunner.Hosting/README.md",
         "CHANGELOG.md",
         "LICENSE"
       ],
