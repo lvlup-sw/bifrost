@@ -183,7 +183,7 @@ public sealed class PostgresScheduleDeliveryOptions
 public static partial class PostgresScheduleRegistration
 {
     /// <summary>Uses the existing Bifrost durable database as the schedule journal.</summary>
-    /// <remarks>Migrate workflow storage and initialize the journal before starting the host.</remarks>
+    /// <remarks><c>MigrateBifrostWorkflowStorageAsync</c> applies the journal's schema. Run it before starting the host.</remarks>
     public static IServiceCollection AddBifrostPostgresSchedules(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);

@@ -19,6 +19,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Schema;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Services;
@@ -435,6 +436,10 @@ public static class DurableWorkflowRegistration
     }
 
     /// <summary>Applies the schemas explicitly before starting durable listeners.</summary>
+    /// <remarks>
+    /// This includes every store that the host's registrations need, such as the schedule journal of
+    /// <c>AddBifrostPostgresSchedules</c>, and the storage steps of packages such as the Quartz wake.
+    /// </remarks>
     /// <param name="services">The built host's service provider.</param>
     /// <param name="cancellationToken">Cancellation between schema operations.</param>
     /// <returns>A task that completes when all schemas are ready.</returns>
@@ -456,6 +461,12 @@ public static class DurableWorkflowRegistration
                 await stepMemoizer!.InitializeAsync(transaction, cancellationToken);
             }
 
+            foreach (var store in provider.GetServices<DurableSchemaPreflight.RequiredStore>()
+                .Select(required => required.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            {
+                await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, cancellationToken);
+            }
+
             await transaction.CommitAsync(cancellationToken);
 
             if (stepMemoizer is not null && !sharedMemoizer)
@@ -471,6 +482,10 @@ public static class DurableWorkflowRegistration
         var transport = runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);
         await transport.ConfigureAsync(runtime);
         await runtime.Storage.Admin.MigrateAsync(AutoCreate.CreateOrUpdate);
+        foreach (var step in services.GetServices<IDurableStorageMigration>())
+        {
+            await step.ApplyAsync(services, cancellationToken);
+        }
     }
 
     private static bool UsesWorkflowStorage(IServiceCollection services) =>
