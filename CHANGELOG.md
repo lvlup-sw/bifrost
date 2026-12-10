@@ -27,6 +27,12 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - `LevelUp.Bifrost.Agents.Mcp` and `LevelUp.Bifrost.Ontology.MCP.Hosting` no longer override Microsoft.Extensions.AI.Abstractions to 10.8.3.
 - An MCP peer that reports no server information is refused as unavailable. ModelContextProtocol 2.4 makes `McpClient.ServerInfo` nullable.
 
+### rc.7 consumer report: retries and final failures
+
+- **Behavior change: a scheduled retry frees its tenant place.** A supervised step that waits for a retry no longer counts toward `PerTenant` or its fairness-key limit, so other work of the tenant can start. A due retry counts again and starts only when its tenant and key have a place, in due-time order with other due retries of the tenant. Until then the poll ends throttled and spends no attempt, token or permit. A deferred launch with a start time follows the same rules. The pool limit still counts a waiting retry. The flow-delay workaround is no longer needed.
+- **Schema: allocator migration 29.** It changes the batch grant functions and the relaxed-priority key counters, and recounts those counters. Stop the hosts that write to the allocator, apply the migration, then start the updated hosts.
+- `NonRetryableJobException` (`Bifrost.Execution`) ends a supervised step Failed at once, with its message as the reason (at most 256 characters). `IsolatedWorkerObservation.FinalFailure(reason)` reports the same result from a routed launcher. The effect reconciler still decides first. Spans of the in-process step carry `bifrost.failure.final`.
+
 ### Durable runtime
 
 Managed PostgreSQL recovery (#503):

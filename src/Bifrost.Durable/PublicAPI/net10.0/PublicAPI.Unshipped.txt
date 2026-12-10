@@ -1,4 +1,9 @@
 #nullable enable
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation.FailureReason.get -> string?
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation.FailureReason.init -> void
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation.IsFinalFailure.get -> bool
+Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation.IsFinalFailure.init -> void
+static Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation.FinalFailure(string? reason = null, long? actualSpend = null) -> Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!
 Bifrost.Durable.Allocation.WorkflowPendingLimits.TenantClassWatermarks.get -> Bifrost.Durable.Allocation.DurableClassWatermarks?
 Bifrost.Durable.Allocation.WorkflowPendingLimits.TenantClassWatermarks.init -> void
 Bifrost.Durable.Workflow.DurablePoolAdministration

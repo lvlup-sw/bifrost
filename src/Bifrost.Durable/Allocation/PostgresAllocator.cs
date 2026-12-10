@@ -125,14 +125,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         FOR UPDATE
         """;
 
-    private const string TryDeferWithoutPoolLockSql = """
+    private const string TryDeferWithoutPoolLockSql = $"""
         SELECT clock_timestamp() >= $9,
                clock_timestamp() > $10,
                $11 IS NOT NULL AND ($9 - clock_timestamp()) > $11,
                NOT $12 OR (
                    SELECT count(*) >= $13
-                       OR count(*) FILTER (WHERE i.tenant = $14) >= $15
-                       OR ($16 IS NOT NULL AND count(*) FILTER (WHERE i.tenant = $14 AND i.fairness_key = $16) >= $8)
+                       OR count(*) FILTER (WHERE i.tenant = $14 AND {HoldsTenantPlaceOfI}) >= $15
+                       OR ($16 IS NOT NULL AND count(*) FILTER (WHERE i.tenant = $14 AND i.fairness_key = $16 AND {HoldsTenantPlaceOfI}) >= $8)
                    FROM bifrost_allocation.intent AS i
                    WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)
         FROM bifrost_allocation.pool AS p
@@ -141,9 +141,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             AND coalesce(p.fairness_pending, 0) = $7 AND coalesce(p.fairness_concurrency, 0) = $8
         """;
 
-    private const string CheckCapacitySql = """
-        SELECT count(*) < $3 AND count(*) FILTER (WHERE tenant = $2) < $4 AND
-                   ($6 IS NULL OR count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6) < $7),
+    private const string CheckCapacitySql = $"""
+        SELECT count(*) < $3 AND count(*) FILTER (WHERE tenant = $2 AND {HoldsTenantPlace}) < $4 AND
+                   ($6 IS NULL OR count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6 AND {HoldsTenantPlace}) < $7),
                clock_timestamp() >= $5, clock_timestamp() > $8,
                $9 IS NOT NULL AND ($5 - clock_timestamp()) > $9
         FROM bifrost_allocation.intent
@@ -182,7 +182,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         FROM timing LEFT JOIN allocated ON true
         """;
 
-    private const string FusedGrantUnderLocksSql = """
+    private const string FusedGrantUnderLocksSql = $"""
         WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
         checks AS MATERIALIZED (
             SELECT open_counts.total_open < $3
@@ -195,8 +195,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             FROM timing,
             LATERAL (
                 SELECT count(*) AS total_open,
-                       count(*) FILTER (WHERE tenant = $2) AS tenant_open,
-                       count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6) AS key_open
+                       count(*) FILTER (WHERE tenant = $2 AND {HoldsTenantPlace}) AS tenant_open,
+                       count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6 AND {HoldsTenantPlace}) AS key_open
                 FROM bifrost_allocation.intent
                 WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
             ) AS open_counts

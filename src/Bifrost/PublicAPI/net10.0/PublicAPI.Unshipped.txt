@@ -8,3 +8,7 @@ Bifrost.Execution.Scheduling.ScheduleListing.Descriptor.init -> void
 Bifrost.Execution.Scheduling.ScheduleListing.ScheduleListing(string! Tenant, Bifrost.Contracts.ScheduleDescriptorV1! Descriptor) -> void
 Bifrost.Execution.Scheduling.ScheduleListing.Tenant.get -> string!
 Bifrost.Execution.Scheduling.ScheduleListing.Tenant.init -> void
+Bifrost.Execution.NonRetryableJobException
+Bifrost.Execution.NonRetryableJobException.NonRetryableJobException() -> void
+Bifrost.Execution.NonRetryableJobException.NonRetryableJobException(string? message) -> void
+Bifrost.Execution.NonRetryableJobException.NonRetryableJobException(string? message, System.Exception? innerException) -> void
