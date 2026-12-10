@@ -145,7 +145,6 @@ Three additions, each in the package that owns its layer:
         "src/Bifrost.WorkerRunner.Testing/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
         "src/Bifrost.WorkerRunner.Testing/PublicAPI/net11.0/PublicAPI.Shipped.txt",
         "src/Bifrost.WorkerRunner.Testing/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
-        "src/Bifrost.WorkerRunner.Testing/README.md",
         "src/Bifrost.WorkerRunner.Testing/WorkerIsolationConformance.cs",
         "src/Bifrost.WorkerRunner.Testing/WorkerIsolationConformanceTarget.cs",
         "tests/Bifrost.WorkerRunner.Testing.Tests/Bifrost.WorkerRunner.Testing.Tests.csproj",
@@ -186,7 +185,6 @@ Three additions, each in the package that owns its layer:
         "src/Bifrost.WorkerRunner.Docker/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
         "src/Bifrost.WorkerRunner.Docker/PublicAPI/net11.0/PublicAPI.Shipped.txt",
         "src/Bifrost.WorkerRunner.Docker/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
-        "src/Bifrost.WorkerRunner.Docker/README.md",
         "src/Bifrost.Durable/Workflow/Supervisor/Runner/WorkerIsolationProtocol.cs",
         "src/Bifrost.Durable/PublicAPI/net10.0/PublicAPI.Unshipped.txt",
         "src/Bifrost.Durable/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
@@ -228,6 +226,10 @@ Three additions, each in the package that owns its layer:
         "src/Bifrost.WorkerRunner.Hosting/PublicAPI/net11.0/PublicAPI.Shipped.txt",
         "src/Bifrost.WorkerRunner.Hosting/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
         "src/Bifrost.WorkerRunner.Hosting/README.md",
+        "src/Bifrost.WorkerRunner.Testing/README.md",
+        "src/Bifrost.WorkerRunner.Docker/README.md",
+        "tests/Bifrost.Scenarios/Bifrost.Scenarios.csproj",
+        "tests/Bifrost.Scenarios/GettingStarted/WorkerRunner.cs",
         "CHANGELOG.md",
         "LICENSE"
       ],
@@ -237,7 +239,8 @@ Three additions, each in the package that owns its layer:
       "testLayer": "acceptance",
       "acceptance": [
         "scripts/ci/release-dry-run.sh packs LevelUp.Bifrost.WorkerRunner.Hosting, LevelUp.Bifrost.WorkerRunner.Docker and LevelUp.Bifrost.WorkerRunner.Testing, passes the license gate, and the release control rehearsal and offline handoff verification pass.",
-        "ReleaseRosterTests passes."
+        "ReleaseRosterTests passes.",
+        "Each new package README quotes a compiled scenario from tests/Bifrost.Scenarios, and ReadmeSnippetTests passes."
       ],
       "instructions": "Add PublicAPI baselines where a project has none, name the new packages in the LICENSE Licensed Work, and run the release dry run.",
       "parallelizable": false
