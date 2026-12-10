@@ -67,6 +67,15 @@ Host configuration from the rc.7 consumer report (see the [design](docs/designs/
 - **S8. A service-wide calendar listing.** `IWorkflowScheduleServiceDiscovery.DiscoverServiceAsync(service, afterTenant, afterKey, limit)` pages the live calendars of a service in all tenants, in ordinal (tenant, key) order. Both journals implement it, and `AddBifrostPostgresSchedules` registers it. The operator `/discover` route serves it when the query sets `allTenants`, behind the new `IScheduleOperatorAccess.AllowsServiceListingAsync` grant (default: refused); each calendar still needs its state-read grant in its own tenant, and each item carries its `tenant` (`LevelUp.Bifrost.Contracts` 0.26.0).
 - **S13. Rollback across a schedule generation.** `InstallCatalogSchedulesAsync` rebinds a higher stored generation to an older graph that has the same target and input contract, and answers `Rebound`. The calendar keeps its definition, generation and cadence, and roll-forward rebinds it back. A higher generation that the older graph cannot deliver still answers `Superseded`.
 
+### Retained activations on workers (rc.7: H6, O1, N6; see the [upgrade notice](docs/handoffs/2026-12-10-retained-activation-workers-upgrade.md))
+
+- `DurableWorkerHandlerBuilder.Retain(role, activation, deployed)` lets one worker serve the jobs of retained activations. A handler binds once for every activation with the same job key and schemas. A retained job with no handler fails the build, and a request for an activation that the worker does not serve fails.
+- `IRemoteTenantCounts` counts a job that the current or a retained activation declares. The new `IRemotePoolTenantCounts` (`AddBifrostDurablePoolTenantCounts<TAccess>`, `GET /bifrost/v1/jobs/tenant-counts/{service}/{physicalPool}`, `BifrostClient.ReadPoolTenantCountsAsync`) reads the pool census without a job.
+- `AllVersions` on scope and pool work search finds each version of the named job. Access is asked once for each version found. Local hosts refuse it.
+- `IWorkflowRunCensus` (`AddBifrostWorkflowRunCensus<TAccess>`, `GET /bifrost/v1/workflows/run-census/{service}`, `BifrostClient.ReadRunCensusAsync`) counts unfinished runs per activation and workflow version, with sleeping and waiting counts and the activation's standing on the host.
+- Contracts 0.25.0: `PoolTenantCountsV1`, `WorkflowActivationStandingV1`, `WorkflowRunCensusEntryV1`, `WorkflowRunCensusV1`, and the optional `allVersions` on `JobScopeSearchV1` and `JobPoolSearchV1`.
+- New guide: [Change a deployed workflow](docs/src/content/docs/guide/change-a-workflow.md).
+
 ## [4.1.0-rc.7] - 2026-12-09
 
 PRs #451 and #491. Read the upgrade notices for the [rc.5 consumer gaps](docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md), the [schedules that start workflows](docs/handoffs/2026-12-09-schedule-workflow-targets-consumer-upgrade.md) and the [getting-started API audit](docs/handoffs/2026-12-09-api-audit-consumer-upgrade.md).

@@ -24,6 +24,17 @@ This release adds a service-wide calendar listing to schedule discovery. Every c
 - `ScheduleDiscoveryQueryV1.allTenants` lists the service's calendars in every tenant, in (tenant, name) order. It needs a service-wide listing grant and no `name`.
 - `ScheduleDescriptorV1.tenant` names the owning tenant. Only an all-tenants page sets it.
 
+## [0.25.0]
+
+This release adds the reads that a host needs to change a deployed workflow. Every change is additive.
+
+### Added
+
+- `PoolTenantCountsV1` counts the authorized tenant's backlog and retained work in one physical pool, across every job of the service.
+- `WorkflowRunCensusV1` and `WorkflowRunCensusEntryV1` list a service's unfinished runs by activation and workflow version, for a drain before a graph change.
+- `WorkflowActivationStandingV1` says whether the reading host can resume runs of an activation.
+- `JobScopeSearchV1.allVersions` and `JobPoolSearchV1.allVersions` find work of every version of the job name. Each item carries its own version.
+
 ## [0.23.0]
 
 This release adds schedule occurrence history to the schedule operator wire format. Every change is additive.

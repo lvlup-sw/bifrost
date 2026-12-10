@@ -227,6 +227,8 @@ model JobScopeSearchV1 {
   limit: integer;
   state?: JobStateV1;
   cursor?: WorkSearchCursor;
+  @doc("Find work of every version of the job name. Each item carries its own version.")
+  allVersions?: boolean;
 }
 
 @doc("A page of currently visible work from the requested exact scope.")
@@ -250,6 +252,8 @@ model JobPoolSearchV1 {
   limit: integer;
   state?: JobStateV1;
   cursor?: WorkSearchCursor;
+  @doc("Find work of every version of the job name. Each item carries its own version.")
+  allVersions?: boolean;
 }
 
 @doc("A newest-first page of currently visible work for the requested physical allocation pool.")
@@ -279,6 +283,62 @@ model JobTenantCountsV1 {
   retryScheduled?: NonnegativeInteger;
   retryDue?: NonnegativeInteger;
   unclassified?: NonnegativeInteger;
+}
+
+@doc("The authorized tenant's backlog and retained work counts in one physical pool, across every job of the service.")
+model PoolTenantCountsV1 {
+  schemaVersion: 1;
+  service: Identifier;
+  tenantId: Identifier;
+  physicalPool: Identifier;
+  reservedPending: NonnegativeInteger;
+  admittedPending: NonnegativeInteger;
+  running: NonnegativeInteger;
+  reviewRequired: NonnegativeInteger;
+  succeeded: NonnegativeInteger;
+  failed: NonnegativeInteger;
+  cancelled: NonnegativeInteger;
+  superseded: NonnegativeInteger;
+  waiting: NonnegativeInteger;
+  retryScheduled: NonnegativeInteger;
+  retryDue: NonnegativeInteger;
+  unclassified: NonnegativeInteger;
+}
+
+@doc("Whether the reading host can resume runs of an activation.")
+enum WorkflowActivationStandingV1 {
+  current,
+  retained,
+  notServed,
+}
+
+@doc("Unfinished runs of one workflow version on one activation.")
+model WorkflowRunCensusEntryV1 {
+  @doc("The pinned activation. Absent for runs started before activations existed.")
+  activationId?: Sha256;
+  graphDigest: Sha256;
+  workflow: Identifier;
+  workflowVersion: SequenceNumber;
+  standing: WorkflowActivationStandingV1;
+  unfinished: NonnegativeInteger;
+  @doc("Runs that wait in a Delay node.")
+  sleeping: NonnegativeInteger;
+  @doc("Runs that wait for a signal.")
+  awaitingSignal: NonnegativeInteger;
+  @doc("Runs that wait for an approval.")
+  awaitingApproval: NonnegativeInteger;
+}
+
+@doc("The unfinished runs of a service, grouped by activation and workflow version, for a drain before a graph change.")
+model WorkflowRunCensusV1 {
+  schemaVersion: 1;
+  service: Identifier;
+  @doc("The tenant read. Absent when the census covers every tenant.")
+  tenantId?: Identifier;
+  @doc("The activation read. Absent when the census covers every activation.")
+  activationId?: Sha256;
+  @maxItems(1000)
+  entries: WorkflowRunCensusEntryV1[];
 }
 
 @doc("One committed operator decision for an authorized retained job admission.")

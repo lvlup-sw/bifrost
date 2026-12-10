@@ -71,6 +71,7 @@ public sealed partial class TransportTests
         await Assert.That(counts!.ReservedPending).IsEqualTo(2L);
         var query = new JobPoolSearchV1(1, jobKey, "tenant-a", "shared", start, start.AddMinutes(1), 1);
         var page = (await client.SearchPoolAsync(query))!;
+        await Assert.That(async () => await client.SearchPoolAsync(query with { AllVersions = true })).Throws<HttpRequestException>();
         await Assert.That(page.Items.Single().Receipt.WorkId).IsEqualTo(last.WorkId.ToString("N"));
         var next = (await client.SearchPoolAsync(query with { Cursor = page.Cursor }))!;
         await Assert.That(next.Items.Single().Receipt.WorkId).IsEqualTo(first.WorkId.ToString("N"));
