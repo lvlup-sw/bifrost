@@ -46,6 +46,18 @@ public sealed class DurableDispatchRoutesTests
     }
 
     [Test]
+    public async Task WorkflowRejectsTenantClassWatermarksThatDecreaseAtRegistration()
+    {
+        var service = Compile(TimeSpan.FromSeconds(30));
+        var route = Route(service, TimeSpan.FromSeconds(30)) with
+        {
+            Pending = new WorkflowPendingLimits { Pool = 64, PerTenant = 16, TenantClassWatermarks = new() { Batch = 0.9, Default = 0.5 } },
+        };
+
+        await Assert.That(() => new DurableDispatchRoutes([service.Dispatcher], [route])).Throws<ArgumentException>();
+    }
+
+    [Test]
     public async Task WorkflowRejectsRouteClassWatermarksThatDecreaseAtRegistration()
     {
         var service = Compile(TimeSpan.FromSeconds(30));
