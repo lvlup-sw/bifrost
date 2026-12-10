@@ -35,6 +35,14 @@ This release adds the reads that a host needs to change a deployed workflow. Eve
 - `WorkflowActivationStandingV1` says whether the reading host can resume runs of an activation.
 - `JobScopeSearchV1.allVersions` and `JobPoolSearchV1.allVersions` find work of every version of the job name. Each item carries its own version.
 
+## [0.24.0]
+
+This release adds the operator resolution of reviewed work that has no effect case. Every change is additive.
+
+### Added
+
+- `RemoteJobWorkReviewResolution`, `RemoteJobReviewOutcome`, `RemoteJobWorkReviewResolutionStatus` and `IRemoteJobWorkReviewResolution` let an operator fail or cancel retained work that waits in review.
+
 ## [0.23.0]
 
 This release adds schedule occurrence history to the schedule operator wire format. Every change is additive.

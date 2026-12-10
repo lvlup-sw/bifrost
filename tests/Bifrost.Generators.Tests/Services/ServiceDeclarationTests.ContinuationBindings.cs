@@ -69,7 +69,7 @@ public sealed partial class ServiceDeclarationTests
     public async Task GeneratedContinuationBindingsInvokeDeclaredMethodsAndMatchTheActivation()
     {
         var run = GenerateWithOutput(new RoleOptions("Coordinator"), [("Shipping.cs", BoundCatalog)], out var output);
-        await Assert.That(run.Diagnostics).IsEmpty();
+        await Assert.That(run.Diagnostics.ExceptReviewReducers()).IsEmpty();
         using var stream = new MemoryStream();
         var emitted = output.Emit(stream);
         await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));
@@ -109,7 +109,7 @@ public sealed partial class ServiceDeclarationTests
     public async Task UncallableBindingReportsWhyTheAdapterWasNotGenerated()
     {
         var run = GenerateWithOutput(new RoleOptions("Coordinator"), [("Shipping.cs", GenericBindingCatalog)], out _);
-        var diagnostic = run.Diagnostics.Single();
+        var diagnostic = run.Diagnostics.ExceptReviewReducers().Single();
 
         await Assert.That(diagnostic.Id).IsEqualTo("BF111");
         await Assert.That(diagnostic.Severity).IsEqualTo(DiagnosticSeverity.Warning);
@@ -137,7 +137,7 @@ public sealed partial class ServiceDeclarationTests
             """;
         var run = GenerateWithOutput(new RoleOptions("Coordinator"),
             [("Shipping.cs", GenericBindingCatalog), ("ShippingContinuationBindings.cs", Completion)], out var output);
-        await Assert.That(run.Diagnostics).IsEmpty();
+        await Assert.That(run.Diagnostics.ExceptReviewReducers()).IsEmpty();
         using var stream = new MemoryStream();
         var emitted = output.Emit(stream);
         await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));

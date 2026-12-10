@@ -63,6 +63,7 @@ internal sealed class PrepareExport : WorkflowDefinition<PrepareExportState>
         OperationKey = ExportPreparation.PreviewOperation,
         AdmissionDeadline = ExportPreparation.Deadline,
         OnSuccess = ExportPreparation.AttachPreview,
+        OnReviewRequired = ExportPreparation.AwaitReview,
         Compensation = new("release-preview", ExportPreparation.ReleasePreview),
     };
 
@@ -77,6 +78,7 @@ internal sealed class PrepareExport : WorkflowDefinition<PrepareExportState>
         OperationKey = ExportPreparation.WriteOperation,
         AdmissionDeadline = ExportPreparation.WriteDeadline,
         OnSuccess = ExportPreparation.AttachFile,
+        OnReviewRequired = ExportPreparation.AwaitReview,
     };
 
     [Node("closed")]
@@ -111,6 +113,7 @@ internal sealed class ExportBatch : WorkflowDefinition<ExportState>
         OperationKey = OrderExportDefinition.Operation,
         AdmissionDeadline = OrderExportDefinition.Deadline,
         OnSuccess = OrderExportDefinition.Record,
+        OnReviewRequired = OrderExportDefinition.AwaitReview,
     };
 
     [Node("complete")]

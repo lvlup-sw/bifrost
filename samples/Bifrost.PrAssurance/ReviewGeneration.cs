@@ -18,6 +18,7 @@ internal sealed class ReviewGeneration : Services.Routes.WorkflowDefinition<Revi
         OperationKey = AssuranceDefinition.Operation,
         AdmissionDeadline = AssuranceDefinition.Deadline,
         OnSuccess = AssuranceDefinition.SelectEvidence,
+        OnReviewRequired = AwaitReview,
     };
 
     [Node("done")]
@@ -25,6 +26,9 @@ internal sealed class ReviewGeneration : Services.Routes.WorkflowDefinition<Revi
     {
         Emit = Assess,
     };
+
+    [Binding("assurance.await-review")]
+    internal static ReviewState AwaitReview(ReviewState state, DispatchReviewRequired review) => state with { PendingReview = review.Code };
 
     [Binding("assurance.emit-review-assessed")]
     internal static ReviewAssessed Assess(ReviewState state, CompletionReceipt receipt) =>

@@ -29,7 +29,7 @@ public sealed partial class ServiceDeclarationTests
         var source = Fixture("OrderExportRoutes.cs.txt").Replace("Run = ExportFlow.LoadWindow",
             "Timeout = default(TimeSpan?), Retry = default, Diagnostic = default, Run = ExportFlow.LoadWindow", StringComparison.Ordinal);
         var output = Run(source);
-        await Assert.That(output.Diagnostics).IsEmpty();
+        await Assert.That(output.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(PortableJson(output)).IsEqualTo(PortableJson(Run(Fixture("OrderExportRoutes.cs.txt"))));
     }
 
@@ -39,7 +39,7 @@ public sealed partial class ServiceDeclarationTests
         var source = Fixture("OrderExportRoutes.cs.txt").Replace("[IncludesWorkflow(typeof(GroupOrders))]",
             "[IncludesWorkflow(typeof(GroupOrders))][IncludesWorkflow(typeof(GroupOrders))]", StringComparison.Ordinal);
         var output = Run(source);
-        await Assert.That(output.Diagnostics.Select(d => d.Id)).IsEquivalentTo(["BF101"]);
+        await Assert.That(output.Diagnostics.ExceptReviewReducers().Select(d => d.Id)).IsEquivalentTo(["BF101"]);
         await Assert.That(output.GeneratedTrees).IsEmpty();
     }
 }

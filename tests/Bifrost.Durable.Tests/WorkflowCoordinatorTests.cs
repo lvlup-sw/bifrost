@@ -503,6 +503,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobWorkStop? WorkStop => scope.ServiceProvider.GetService<IRemoteJobWorkStop>();
 
+        public IRemoteJobWorkReviewResolution? ReviewResolution => scope.ServiceProvider.GetService<IRemoteJobWorkReviewResolution>();
+
         public IRemoteJobActionAudit? ActionAudit => scope.ServiceProvider.GetService<IRemoteJobActionAudit>();
 
         public IRemoteTenantCounts? TenantCounts => scope.ServiceProvider.GetService<IRemoteTenantCounts>();
@@ -766,6 +768,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     options.Services.AddBifrostDurableRemoteCancelledWorkReruns<ParityAuthority>();
                     options.Services.AddBifrostDurableWorkStop<ParityAuthority>();
+                    options.Services.AddBifrostDurableWorkReviewResolution<ParityAuthority>();
                     options.Services.AddBifrostDurableWorkActionAudit<ParityAuthority>();
                 }
 

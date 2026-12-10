@@ -33,6 +33,13 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - `LevelUp.Bifrost.Agents.Mcp` and `LevelUp.Bifrost.Ontology.MCP.Hosting` no longer override Microsoft.Extensions.AI.Abstractions to 10.8.3.
 - An MCP peer that reports no server information is refused as unavailable. ModelContextProtocol 2.4 makes `McpClient.ServerInfo` nullable.
 
+### rc.7 consumer gaps: review dead ends
+
+- **New warning `BF113`.** A dispatch that suspends its run for review with no `onReviewRequired` reducer and no review target now warns. With warnings as errors this fails the build. Add a reducer, route review to an approval, or suppress `BF113`. The samples and the `bifrost-aspire` template now record the review in their state.
+- A stop of work that only the supervisor leased and never launched records `Cancelled`, not `ReviewRequired`. This holds for the supervisor's single claim and its batch grant. Allocation migration 28 adds `supervised_lease` and `foreign_leased` to the allocation intents. Work leased any other way, or launched, still goes to review.
+- Operators can fail or cancel reviewed work that has no effect case and no open launch: `AddBifrostDurableWorkReviewResolution<TAccess>()`, `MapBifrostWorkReviewResolution()` (`POST .../revisions/{expectedRevision}/fail` and `.../cancel`) and `BifrostClient.Operations.ReviewResolutions`. The run takes the dispatch's failure or cancellation edge. `IBifrostOperations` gains the `ReviewResolutions` property, so a class outside Bifrost that implements that interface must add it.
+- `LevelUp.Bifrost.Contracts` 0.24.0 adds `IRemoteJobWorkReviewResolution`, `RemoteJobReviewOutcome` and `RemoteJobWorkReviewResolution`.
+
 ### rc.7 consumer report: retries and final failures
 
 - **Behavior change: a scheduled retry frees its tenant place.** A supervised step that waits for a retry no longer counts toward `PerTenant` or its fairness-key limit, so other work of the tenant can start. A due retry counts again and starts only when its tenant and key have a place, in due-time order with other due retries of the tenant. Until then the poll ends throttled and spends no attempt, token or permit. A deferred launch with a start time follows the same rules. The pool limit still counts a waiting retry. The flow-delay workaround is no longer needed.
@@ -736,7 +743,6 @@ and the import front-end read four closed enums as free strings.
 #### Fixed
 
 - Fixed the workflow binding proof failing open on an internal error: a compilation declaring typed derived compensation without any `BoundToWorkflow` call now reports `AGWF042` instead of emitting an unproved compensation saga with no diagnostic, because the fail-closed gate is derived from the workflow models rather than from a text scan for the binding builder method.
-
 
 ### Action calculus — the object (planned as 2.12.0; PRs #200, #201)
 

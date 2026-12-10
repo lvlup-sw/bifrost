@@ -41,7 +41,7 @@ public sealed partial class ServiceDeclarationTests
         var imported = RunForRole(role, "", new TestFile("visit-policies.service.json", golden.ToJsonString()));
         await Assert.That(imported.Diagnostics).IsEmpty();
         var result = RunForRole(role, routes);
-        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(PortableJson(result)).IsEqualTo(expected.Service!.PortableJson);
         await Assert.That(RoleArtifact(result)).IsEqualTo(RoleArtifact(imported));
     }
@@ -98,7 +98,7 @@ public sealed partial class ServiceDeclarationTests
         var routes = Source("AssuranceRoutes").Replace("public static Pool Reviews",
             "public static ServiceOptions Options { get; } = new() { NormalizationVersion = 2 }; public static Pool Reviews", StringComparison.Ordinal);
         var result = RunForRole(role, routes);
-        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(PortableJson(result)).IsEqualTo(expected.PortableJson);
         await Assert.That(RoleArtifact(result)).IsEqualTo(RoleArtifact(imported));
     }

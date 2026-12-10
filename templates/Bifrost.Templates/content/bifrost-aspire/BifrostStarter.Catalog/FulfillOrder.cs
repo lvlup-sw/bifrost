@@ -21,7 +21,8 @@ public sealed class FulfillOrder : Workflow<OrderFulfillmentState>
             SelectOrderRequest,
             SelectOperationKey,
             SelectDeadline,
-            ApplyPricing),
+            ApplyPricing,
+            onReviewRequired: AwaitReview),
         Switch(
             "route-by-value",
             [
@@ -52,6 +53,11 @@ public sealed class FulfillOrder : Workflow<OrderFulfillmentState>
     [Binding("orders.apply-pricing")]
     public static OrderFulfillmentState ApplyPricing(OrderFulfillmentState state, PricedOrder priced) =>
         state with { Priced = priced };
+
+    /// <summary>Records that pricing waits for an operator review, so the run state shows the stop.</summary>
+    [Binding("orders.await-review")]
+    public static OrderFulfillmentState AwaitReview(OrderFulfillmentState state, DispatchReviewRequired review) =>
+        state with { PendingReview = review.Code };
 
     [Binding("orders.requires-executive-approval")]
     public static bool RequiresExecutiveApproval(OrderFulfillmentState state) =>

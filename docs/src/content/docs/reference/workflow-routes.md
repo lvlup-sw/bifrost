@@ -61,7 +61,9 @@ In the workflow's `Define(WorkflowRoute<TState> flow)`, select one entry with `S
 | `Subworkflow<TState,TChild,TWorkflow>` | Include the child declaration. Set `Input(TState) → TChild` and `OnCompleted(TState, TChild) → TState`. | `Then(target)` or `Complete()`. |
 | `End<TState>`, `End<TState,TMessage>(schema, version)` | An emitting end requires `Emit(TState, CompletionReceipt) → TMessage`. | An explicit terminal has zero outgoing edges. |
 
-`FinishWith(end)` enters a named end. `Complete()` writes an edge with a null target. A null target on a review-required outcome parks the visit for reconciliation. A review-required destination must be an approval. Non-success outcomes can route without a state reducer or apply a reducer without a successor. To configure these outcomes on an entry dispatch, declare `flow.StartWith(jobNode);` and its outgoing routes in `flow.From(jobNode)`.
+`FinishWith(end)` enters a named end. `Complete()` writes an edge with a null target. A null target on a review-required outcome parks the visit for reconciliation. A review-required destination must be an approval.
+
+A dispatch with no review target also parks for review. The run does not end and does not move. When the dispatch has an `OnReviewRequired` reducer, the reducer runs first, so the run state can show the wait. Without a reducer the generator reports warning `BF113`. An operator ends parked work in one of three ways. Rerun it, when the work is eligible for a rerun. Resolve its effect case, when the work has one. Fail or cancel it through `MapBifrostWorkReviewResolution`, when the work has no effect case and no open launch. A failure takes the dispatch's failure edge, and a cancellation takes its cancellation edge. Non-success outcomes can route without a state reducer or apply a reducer without a successor. To configure these outcomes on an entry dispatch, declare `flow.StartWith(jobNode);` and its outgoing routes in `flow.From(jobNode)`.
 
 Pass a label to preserve a non-default edge identity, for example `IfCancelled(closed, "abandoned")`, `Then(target, "copied")` or `Complete("finished")`.
 

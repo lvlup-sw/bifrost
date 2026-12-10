@@ -40,6 +40,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000025_OrderedKeyTurnLocks", "2a43393e2acb0331fe8c772fd87cc60aa0832ab5eaeec2f5705dd33eb20c18ca"),
                 ("20261204000026_ConcurrentWorkflowRecording", "4da4faedf08505b5ef1a84cafe4a275f330829a51b61ced0477921a34316dc49"),
                 ("20261204000027_ManagedRecovery", "11a60e6bc12cd5c25e3874fc82f3ed6378fe7f4dedb39924e773df8a703be38f"),
+                ("20261204000028_SupervisedLeaseProvenance", "b015b7bf39985ccd91c54bc15c23e20eb30ee845567a860fea44feaae7379c45"),
                 ("20261204000029_ScheduledRetryFreesTenantPlace", "7f416b2834c6ae1275a9c82130fe334fdac2b57075c3fc08ec1974b7f1f63f59"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
