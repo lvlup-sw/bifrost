@@ -901,11 +901,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             return liveArrivals && this.options.CompletionFlushInterval > TimeSpan.Zero;
         }
 
-        if (this.options.PrefetchPerWorker == 0)
-        {
-            return Volatile.Read(ref state.ActiveWorkers) > 0;
-        }
-
         return Volatile.Read(ref state.QueuedForWorkers) > 0 || Volatile.Read(ref state.ActiveWorkers) > 0;
     }
 
@@ -919,12 +914,47 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     {
         if (this.options.PrefetchPerWorker == 0)
         {
+            long strictStart = Stopwatch.GetTimestamp();
             for (int spin = 0; spin < 3 && this.ShouldCoalesceMore(buffer.Count, state, liveArrivals: false); spin++)
             {
                 await Task.Yield();
                 while (buffer.Count < this.options.CompletionBatchSize && reader.TryRead(out var item))
                 {
                     buffer.Add(item);
+                }
+            }
+
+            if (this.options.CompletionFlushInterval > TimeSpan.Zero)
+            {
+                TimeSpan strictCap = TimeSpan.FromTicks(Math.Min(
+                    TimeSpan.FromMicroseconds(500).Ticks,
+                    this.options.CompletionFlushInterval.Ticks));
+                while (this.ShouldCoalesceMore(buffer.Count, state, liveArrivals: false))
+                {
+                    var remaining = strictCap - Stopwatch.GetElapsedTime(strictStart);
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        break;
+                    }
+
+                    using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    waitCts.CancelAfter(remaining);
+                    try
+                    {
+                        if (!await reader.WaitToReadAsync(waitCts.Token))
+                        {
+                            break;
+                        }
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    while (buffer.Count < this.options.CompletionBatchSize && reader.TryRead(out var item))
+                    {
+                        buffer.Add(item);
+                    }
                 }
             }
 
@@ -1842,6 +1872,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             return false;
         }
 
+        await session.SweepIdleTurnsAsync(this.pool, CancellationToken.None);
         Volatile.Write(ref state.DrainedStop, 1);
         return true;
     }
@@ -1863,11 +1894,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             return false;
         }
 
-        if (this.options.PrefetchPerWorker == 0)
-        {
-            return Volatile.Read(ref state.ActiveWorkers) > 0;
-        }
-
         return Volatile.Read(ref state.QueuedForWorkers) > 0 || Volatile.Read(ref state.ActiveWorkers) > 0;
     }
 
@@ -1881,12 +1907,47 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     {
         if (this.options.PrefetchPerWorker == 0)
         {
+            long strictStart = Stopwatch.GetTimestamp();
             for (int spin = 0; spin < 3 && this.ShouldCoalesceShardMore(buffer.Count, shardIndex, shardFlushThreshold, state); spin++)
             {
                 await Task.Yield();
                 while (buffer.Count < this.options.CompletionBatchSize && reader.TryRead(out var item))
                 {
                     buffer.Add(item);
+                }
+            }
+
+            if (this.options.CompletionFlushInterval > TimeSpan.Zero)
+            {
+                TimeSpan strictCap = TimeSpan.FromTicks(Math.Min(
+                    TimeSpan.FromMicroseconds(500).Ticks,
+                    this.options.CompletionFlushInterval.Ticks));
+                while (this.ShouldCoalesceShardMore(buffer.Count, shardIndex, shardFlushThreshold, state))
+                {
+                    var remaining = strictCap - Stopwatch.GetElapsedTime(strictStart);
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        break;
+                    }
+
+                    using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    waitCts.CancelAfter(remaining);
+                    try
+                    {
+                        if (!await reader.WaitToReadAsync(waitCts.Token))
+                        {
+                            break;
+                        }
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    while (buffer.Count < this.options.CompletionBatchSize && reader.TryRead(out var item))
+                    {
+                        buffer.Add(item);
+                    }
                 }
             }
 
@@ -2399,6 +2460,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         public async Task<bool> PoolHasPendingAsync(CancellationToken cancellationToken) =>
             (bool)(await this.pendingCommand.ExecuteScalarAsync(cancellationToken))!;
 
+        public async Task SweepIdleTurnsAsync(string pool, CancellationToken cancellationToken)
+        {
+            await using var cmd = new NpgsqlCommand(PostgresAllocator.SweepIdleTurnsSql, this.pendingCommand.Connection!);
+            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         public async ValueTask DisposeAsync()
         {
             this.completionBuffers.ClearReferences();
@@ -2628,14 +2696,25 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             var inlineComplete = new NpgsqlCommand(PostgresAllocator.CompleteInlineClaimSql, connection);
             var inlineCompleteSegments = AddCompletionSegmentParameters(inlineComplete);
 
-            var handoff = new NpgsqlCommand(PostgresAllocator.HandoffBatchSql, connection);
+            var handoff = new NpgsqlCommand(
+                fastWakeLock is not null ? PostgresAllocator.HandoffFastFifoSql : PostgresAllocator.HandoffBatchSql,
+                connection);
             var handoffSegments = AddCompletionSegmentParameters(handoff);
             handoff.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
             var handoffMaxGrants = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
             var handoffReplaceOnly = new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = false };
             handoff.Parameters.Add(handoffMaxGrants);
             handoff.Parameters.Add(handoffReplaceOnly);
-            AddConstantPolicyParameters(handoff, limits, topology, leaseDuration);
+            if (fastWakeLock is not null)
+            {
+                handoff.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = limits.Pool });
+                handoff.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
+                handoff.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
+            }
+            else
+            {
+                AddConstantPolicyParameters(handoff, limits, topology, leaseDuration);
+            }
 
             await grant.PrepareAsync(cancellationToken);
             if (fastWakeLock is not null)

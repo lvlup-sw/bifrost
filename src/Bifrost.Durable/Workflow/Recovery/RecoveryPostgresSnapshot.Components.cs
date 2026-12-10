@@ -33,7 +33,7 @@ internal static partial class RecoveryPostgresSnapshot
             while (await rows.ReadAsync(cancellationToken))
             {
                 using var document = Parse(rows.GetString(0), ActivationInvalid);
-                var batch = ReadActivation(document.RootElement, activationJsonById);
+                var batch = ReadActivationWithLookup(document.RootElement, activationJsonById);
                 if (ReferenceEquals(batch, previousBatch))
                 {
                     continue;
@@ -242,7 +242,10 @@ internal static partial class RecoveryPostgresSnapshot
         return new(tenant, scope, number, id);
     }
 
-    private static IEnumerable<RecoveryComponentRequirement> ReadActivation(
+    private static IEnumerable<RecoveryComponentRequirement> ReadActivation(JsonElement document) =>
+        ReadActivationWithLookup(document, []);
+
+    private static IEnumerable<RecoveryComponentRequirement> ReadActivationWithLookup(
         JsonElement document,
         Dictionary<string, string> activationJsonById)
     {

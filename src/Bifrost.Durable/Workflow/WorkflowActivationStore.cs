@@ -90,7 +90,8 @@ internal static class WorkflowActivationStore
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using (var tune = new NpgsqlCommand(
             $"""
-             ALTER TABLE {schema}.mt_doc_workflowrundocument SET (fillfactor = 45);
+             CREATE SCHEMA IF NOT EXISTS {schema};
+             ALTER TABLE IF EXISTS {schema}.mt_doc_workflowrundocument SET (fillfactor = 45);
              CREATE TABLE IF NOT EXISTS {schema}.workflow_run_cursor (
                  id uuid PRIMARY KEY,
                  revision bigint NOT NULL,
@@ -114,6 +115,15 @@ internal static class WorkflowActivationStore
         if (catalog is null)
         {
             return;
+        }
+
+        await using (var checkActivationTable = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection))
+        {
+            checkActivationTable.Parameters.AddWithValue($"{schema}.mt_doc_workflowactivationdocument");
+            if (await checkActivationTable.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                return;
+            }
         }
 
         var serializer = store.Options.Serializer();

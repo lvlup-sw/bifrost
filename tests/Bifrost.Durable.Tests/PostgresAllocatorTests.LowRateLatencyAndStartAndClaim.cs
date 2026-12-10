@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Bifrost.Durable.Allocation;
 using Npgsql;
 using TUnit.Core;
@@ -361,6 +362,73 @@ public sealed partial class PostgresAllocatorTests
         long completed = await runTask;
         await Assert.That(completed).IsEqualTo(waves * perWave);
         await Assert.That(observed.Count).IsEqualTo(waves * perWave);
+    }
+
+    [Test]
+    public async Task StrictSmallCapFifoDispatcherCoalescesConcurrentSlotCompletionsIntoBatchHandoffs()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
+        string pool = $"d3-strict4-{Guid.NewGuid():N}";
+        string scopeName = $"scope-{pool}";
+        var limits = new AllocationLimits { Pool = 4, PerTenant = 4, FirstInFirstOut = true };
+        var pendingLimits = new WorkflowPendingLimits { Pool = 256, PerTenant = 256 };
+        var deadline = DateTimeOffset.UtcNow.AddHours(1);
+        const int totalJobs = 64;
+
+        await using (var conn = await dataSource.OpenConnectionAsync())
+        {
+            await using var setup = await conn.BeginTransactionAsync();
+            await this.allocator.InitializeAsync(setup);
+            await this.allocator.SetGenerationAsync(setup, "tenant", scopeName, 1);
+            for (int i = 0; i < totalJobs; i++)
+            {
+                var req = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, $"strict-{i}", "{}", deadline);
+                await this.allocator.RecordWorkflowIntentAsync(setup, req, pendingLimits, 0, limits);
+            }
+
+            await setup.CommitAsync();
+        }
+
+        await using var dispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            limits,
+            async (_, _) =>
+            {
+                await Task.Yield();
+                return Success;
+            },
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 4,
+                PrefetchPerWorker = 0,
+                CompletionBatchSize = 4,
+            });
+        await dispatcher.WarmAsync();
+
+        int handoffs = 0;
+        string databaseName = new NpgsqlConnectionStringBuilder(database.ConnectionString).Database!;
+        using var activityListener = new ActivityListener
+        {
+            ShouldListenTo = static source => source.Name == "Npgsql",
+            Sample = static (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.GetTagItem("db.namespace") is string ns &&
+                    string.Equals(ns, databaseName, StringComparison.Ordinal) &&
+                    activity.GetTagItem("db.query.text") is string query &&
+                    query.Contains("handoff_workflow_batch", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref handoffs);
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(activityListener);
+
+        long drained = await dispatcher.DrainAsync();
+        await Assert.That(drained).IsEqualTo(totalJobs);
+        await Assert.That(handoffs).IsLessThanOrEqualTo(22);
     }
 
     private static async Task<long> ReadDatabaseCommitsAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken)
