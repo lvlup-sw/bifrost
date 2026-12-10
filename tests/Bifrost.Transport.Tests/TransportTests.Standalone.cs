@@ -38,7 +38,7 @@ public sealed partial class TransportTests
             Guid.NewGuid().ToString("N"), 1, Now, Now.AddHours(1));
 
         public ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal principal, JobStartV1 start, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<JobStartResult>(principal == new RemoteJobPrincipal("tenant-a", "producer") &&
+            ValueTask.FromResult<JobStartResult>(principal == new RemoteJobPrincipal { TenantId = "tenant-a", ActorId = "producer" } &&
                 start.Job == Job && start.DeliveryKey == this.Receipt.OperationKey && start.InputSchema == InputSchema
                 ? new JobStartResult.Accepted(this.Receipt, false) : new JobStartResult.Rejected(JobStartFailure.InvalidRequest));
 

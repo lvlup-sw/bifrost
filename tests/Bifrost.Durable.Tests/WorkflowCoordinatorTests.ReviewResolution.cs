@@ -37,7 +37,7 @@ public sealed partial class WorkflowCoordinatorTests
             allocationLimits: new AllocationLimits { Pool = 4, PerTenant = 4 });
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
-        var actor = new RemoteJobPrincipal("tenant-test", "producer");
+        var actor = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer" };
         var resolution = fixture.ReviewResolution!;
 
         var failed = await StopLaunchedAsync();
@@ -49,7 +49,7 @@ public sealed partial class WorkflowCoordinatorTests
         await RetireAsync(failed.LaunchId);
         await Assert.That((await resolution.ResolveReviewAsync(actor, job, failed.Claim.WorkId, decision, 2,
             RemoteJobReviewOutcome.Failed, reason, ct)).Status).IsEqualTo(RemoteJobWorkReviewResolutionStatus.Conflict);
-        await Assert.That((await resolution.ResolveReviewAsync(new(actor.TenantId, "stranger"), job, failed.Claim.WorkId, decision, 1,
+        await Assert.That((await resolution.ResolveReviewAsync(new() { TenantId = actor.TenantId, ActorId = "stranger" }, job, failed.Claim.WorkId, decision, 1,
             RemoteJobReviewOutcome.Failed, reason, ct)).Status).IsEqualTo(RemoteJobWorkReviewResolutionStatus.NotFound);
         var recorded = await resolution.ResolveReviewAsync(actor, job, failed.Claim.WorkId, decision, 1, RemoteJobReviewOutcome.Failed, reason, ct);
         await Assert.That(recorded.Status).IsEqualTo(RemoteJobWorkReviewResolutionStatus.Recorded);
@@ -124,7 +124,7 @@ public sealed partial class WorkflowCoordinatorTests
             allocationLimits: new AllocationLimits { Pool = 4, PerTenant = 4 });
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
-        var actor = new RemoteJobPrincipal("tenant-test", "producer");
+        var actor = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer" };
 
         var started = await StartSupervisedAsync(fixture);
         var launch = await supervisor.AdvanceAsync(started, ct);

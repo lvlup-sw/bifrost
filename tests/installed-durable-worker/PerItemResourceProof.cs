@@ -12,7 +12,7 @@ internal static class PerItemResourceProof
         Action release, CancellationToken ct)
     {
         const string first = "image/客é", second = "image/客e\u0301";
-        var quota = new DurableDependencyQuota(1, 32, 32);
+        var quota = new DurableDependencyQuota { MaximumConcurrent = 1, Burst = 32, StartsPerSecond = 32 };
         var resources = new Dictionary<string, DurableDependencyQuota>(StringComparer.Ordinal) { [first] = quota, [second] = quota };
         DurableDependencyBinding Bind(Func<int, string?> select) =>
             DurableDependencyBinding.Create(graph, job, WorkerJson.Default.Int32, resources, select, allowUnkeyed: true);

@@ -39,7 +39,7 @@ public sealed class GettingStartedTests
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<IRenderer>(new FakeRenderer());
-        builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant-a", "web"));
+        builder.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "tenant-a", ActorId = "web" });
         builder.Services.AddBifrost(Documents.CompiledService, AppJson.Default)
             .UseLocalExecution()
             .For(Documents.Jobs.RenderV1).Use<PdfRenderer>();

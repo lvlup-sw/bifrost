@@ -56,7 +56,7 @@ public sealed partial class LocalExecutionTests
         var app = Host.CreateApplicationBuilder();
         app.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(Start));
         app.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
-        app.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
+        app.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "tenant", ActorId = "app" });
         var order = new ConcurrentQueue<string>();
         var bindings = app.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(options =>
         {
@@ -108,7 +108,7 @@ public sealed partial class LocalExecutionTests
         var handle = graph.JobsFor(ServiceRole.Worker).ResolveJob(new("copy", 1), new Schema<int>("int"), new Schema<JsonElement>("json"));
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
-        builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
+        builder.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "tenant", ActorId = "app" });
         builder.Services.AddScoped(_ => JsonDocument.Parse("42"));
         builder.Services.AddScoped<SnapshotWorker>();
         var jobs = builder.Services.AddBifrost(graph, new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() })
@@ -181,11 +181,11 @@ public sealed partial class LocalExecutionTests
         var (graph, handle, _) = PipelineGraph();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
-        builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
+        builder.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "tenant", ActorId = "app" });
         builder.Services.AddScoped(_ => new PipelineScope(order));
         var limits = Limits(4, 4, 1);
         limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 16, Observation = new() { SubscriberLimit = 4, BufferPerSubscriber = 32, DeadLetterCapacity = 4, IncludePayload = true } };
-        var retry = new LocalHandlerRetry(2, TimeSpan.FromSeconds(5), TimeSpan.Zero, e => e is IOException);
+        var retry = new LocalHandlerRetry { MaximumAttempts = 2, Budget = TimeSpan.FromSeconds(5), Delay = TimeSpan.Zero, ShouldRetry = e => e is IOException };
         builder.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(options => options.ConfigurePool("shared", _ => limits["shared"]))
             .BindPipeline(handle, (services, input, context, _) =>
             {
@@ -265,7 +265,7 @@ public sealed partial class LocalExecutionTests
                 }
 
                 return input;
-            }, [], new(3, TimeSpan.FromSeconds(1), TimeSpan.Zero, _ => true));
+            }, [], new() { MaximumAttempts = 3, Budget = TimeSpan.FromSeconds(1), Delay = TimeSpan.Zero, ShouldRetry = _ => true });
         using var host = builder.Build();
         await host.StartAsync();
         var local = host.Services.GetRequiredService<LocalDispatcher>();

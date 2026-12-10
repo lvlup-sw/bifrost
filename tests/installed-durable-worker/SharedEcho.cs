@@ -40,7 +40,7 @@ internal static class SharedEcho
         using var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
         {
             options.UseBifrostDurableWorkflow(database, new DurableWorkflowSchemas { Documents = partition + "doc", Messages = partition + "msg", Queues = partition + "queue" }, role);
-            options.Services.AddScoped(_ => new RemoteJobPrincipal("tenant-a", "producer"));
+            options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "tenant-a", ActorId = "producer" });
             options.Services.AddSingleton<IJobStartPolicy, SamplePolicy>();
             options.Services.AddBifrost(compiled, SampleJson.Default.Options)
                 .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),

@@ -393,7 +393,7 @@ public sealed class DurableFusionOptimizationTests
 
         server.ResetRoundTrips();
         var counts = await countsReader.ReadAsync(
-            new RemoteJobPrincipal(TenantId, "actor-1"),
+            new RemoteJobPrincipal { TenantId = TenantId, ActorId = "actor-1" },
             new JobKeyV1(manifest.Service, worker.Key.Name, worker.Key.Version),
             PoolName,
             CancellationToken.None);

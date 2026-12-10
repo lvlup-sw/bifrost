@@ -137,7 +137,7 @@ public sealed class DeliveryIntake(NpgsqlDataSource database, IServiceScopeFacto
         var delivery = DeliveryKey(revision);
         await using var scope = scopes.CreateAsyncScope();
         var policy = scope.ServiceProvider.GetRequiredService<DeliveryStartPolicy>();
-        policy.Authorize(new RemoteJobPrincipal(options.Tenant, "pr-delivery-intake"), revision, delivery);
+        policy.Authorize(new RemoteJobPrincipal { TenantId = options.Tenant, ActorId = "pr-delivery-intake" }, revision, delivery);
         var result = await scope.ServiceProvider.GetRequiredService<IWorkflowClient>()
             .StartWorkflowAsync(DeliveryCatalog.Workflows.DeliverPullRequestV1, state, delivery, cancellationToken);
         return result switch
@@ -208,7 +208,7 @@ public sealed class DeliveryStartPolicy : IDurableWorkflowStartPolicy
     private string? delivery;
 
     /// <summary>The principal of the start. Set by <see cref="Authorize"/>.</summary>
-    public RemoteJobPrincipal Principal { get; private set; } = new(string.Empty, string.Empty);
+    public RemoteJobPrincipal Principal { get; private set; } = new() { TenantId = string.Empty, ActorId = string.Empty };
 
     /// <summary>Allows one start in this scope.</summary>
     public void Authorize(RemoteJobPrincipal principal, PullRequestRevision checkedRevision, string deliveryKey)

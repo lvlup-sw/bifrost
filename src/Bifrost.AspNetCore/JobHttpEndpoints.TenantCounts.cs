@@ -33,7 +33,7 @@ public static partial class JobHttpEndpoints
         }
 
         var counts = await services.GetRequiredService<IRemoteTenantCounts>()
-            .ReadAsync(new(principal.TenantId, principal.ActorId), job, physicalPool, context.RequestAborted);
+            .ReadAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, physicalPool, context.RequestAborted);
         if (counts is null)
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -69,7 +69,7 @@ public static partial class JobHttpEndpoints
         }
 
         var counts = await context.RequestServices.GetRequiredService<IRemotePoolTenantCounts>()
-            .ReadAsync(new(principal.TenantId, principal.ActorId), service, physicalPool, context.RequestAborted);
+            .ReadAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, service, physicalPool, context.RequestAborted);
         if (counts is null)
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;

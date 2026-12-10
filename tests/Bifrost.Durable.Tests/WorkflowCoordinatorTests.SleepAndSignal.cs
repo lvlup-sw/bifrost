@@ -270,13 +270,13 @@ public sealed partial class WorkflowCoordinatorTests
         var deliveryId = WorkflowBufferedSignalDocument.Key(open.Run, "payment.captured", "client-sig-1");
 
         var outsider = new DurableWorkflowClient(
-            fixture.Coordinator, new ProducerPolicy(), new RemoteJobPrincipal("tenant-other", "intruder"), FixtureFairnessJson.Default.Options);
+            fixture.Coordinator, new ProducerPolicy(), new RemoteJobPrincipal { TenantId = "tenant-other", ActorId = "intruder" }, FixtureFairnessJson.Default.Options);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
             await outsider.SendSignalAsync(open.Run, "payment.captured", Schema, 5, "client-sig-1"));
         await Assert.That(await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, deliveryId)).IsNull();
 
         var insider = new DurableWorkflowClient(
-            fixture.Coordinator, new ProducerPolicy(), new RemoteJobPrincipal("tenant-client", "webhook-gateway"), FixtureFairnessJson.Default.Options);
+            fixture.Coordinator, new ProducerPolicy(), new RemoteJobPrincipal { TenantId = "tenant-client", ActorId = "webhook-gateway" }, FixtureFairnessJson.Default.Options);
         var delivered = await insider.SendSignalAsync(open.Run, "payment.captured", Schema, 5, "client-sig-1");
         await Assert.That(delivered.Status).IsEqualTo(DurableSignalDeliveryStatus.Buffered);
         var recorded = await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, deliveryId);

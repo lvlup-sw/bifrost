@@ -77,7 +77,7 @@ public static partial class JobHttpEndpoints
             protector = protector.CreateProtector(JobHttpProtocol.ClassSearchSegment(selectedClass));
         }
 
-        var caller = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
+        var caller = new RemoteJobPrincipal { TenantId = principal.TenantId, ActorId = principal.ActorId };
         var filters = new WorkflowPoolWorkSearchQuery(search.Job, search.PhysicalPool, search.AdmittedFrom,
             search.AdmittedBefore, checked((int)search.Limit)) { State = search.State, WorkClass = workClass, AllVersions = search.AllVersions == true };
         WorkflowPoolWorkSearchCursor? after = null;

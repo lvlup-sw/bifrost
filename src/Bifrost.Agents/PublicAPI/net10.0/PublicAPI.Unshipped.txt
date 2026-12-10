@@ -1,1 +1,6 @@
 #nullable enable
+*REMOVED*Bifrost.Agents.Workers.AgentAuthority.AgentAuthority(string! tenant, string! actor, System.Collections.Generic.IEnumerable<string!>! grants) -> void
+Bifrost.Agents.Workers.AgentAuthority.AgentAuthority() -> void
+Bifrost.Agents.Workers.AgentAuthority.Actor.init -> void
+Bifrost.Agents.Workers.AgentAuthority.Grants.init -> void
+Bifrost.Agents.Workers.AgentAuthority.Tenant.init -> void

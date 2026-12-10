@@ -60,7 +60,7 @@ public static class WorkflowHttpIngress
             throw new UnauthorizedAccessException("The authenticated principal does not own the requested workflow tenant.");
         }
 
-        var principal = new RemoteJobPrincipal(caller.TenantId, caller.ActorId);
+        var principal = new RemoteJobPrincipal { TenantId = caller.TenantId, ActorId = caller.ActorId };
         var resource = new WorkflowHttpStartResource(principal, run);
         var authorization = await services.GetRequiredService<IAuthorizationService>()
             .AuthorizeAsync(authenticated, resource, policy);

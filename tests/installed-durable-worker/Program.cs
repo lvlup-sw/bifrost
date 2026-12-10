@@ -81,7 +81,7 @@ IHost Build(RemoteJobPrincipal caller, bool supervise, string? supervisionBudget
     return host;
 }
 
-var caller = new RemoteJobPrincipal(tenant, "producer");
+var caller = new RemoteJobPrincipal { TenantId = tenant, ActorId = "producer" };
 ReceiptV1 first;
 ReceiptV1 second;
 using (var producer = Build(caller, false))

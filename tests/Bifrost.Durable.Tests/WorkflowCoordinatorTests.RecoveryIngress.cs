@@ -18,7 +18,7 @@ public sealed partial class WorkflowCoordinatorTests
         var epoch = await gate.InitializeAsync($"workflow-receipts-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(recovery: new(gate, epoch));
         var run = fixture.NewRun();
-        var actor = new RemoteJobPrincipal(run.Tenant, "workflow-source");
+        var actor = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "workflow-source" };
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         fixture.Fault.Cut(ExecutionTransaction.Request);
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.StartAuthenticatedAsync(actor, run, Json(0), inputs));

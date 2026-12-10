@@ -169,7 +169,7 @@ internal static class NamedDependencies
             var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
             {
                 options.UseBifrostDurableWorkflow(connection ?? restricted ?? database, new DurableWorkflowSchemas { Documents = partition + "doc", Messages = partition + "msg", Queues = partition + "queue" }, role);
-                options.Services.AddScoped(_ => new RemoteJobPrincipal(tenant.Value ?? "tenant", "producer"));
+                options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant.Value ?? "tenant", ActorId = "producer" });
                 options.Services.AddSingleton<IJobStartPolicy, Grant>();
                 options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
                     .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),

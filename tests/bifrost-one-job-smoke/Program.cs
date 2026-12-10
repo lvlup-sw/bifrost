@@ -8,7 +8,7 @@ using Bifrost.Services.Compilation;
 await CheckCatalogAsync();
 
 var builder = Host.CreateApplicationBuilder(args);
-builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant-a", "producer"));
+builder.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "tenant-a", ActorId = "producer" });
 builder.Services.AddSingleton<IJobStartPolicy, SamplePolicy>();
 builder.Services.AddScoped<EchoHandler>();
 builder.Services.AddBifrost(Echo.CompiledService, SampleJson.Default.Options)

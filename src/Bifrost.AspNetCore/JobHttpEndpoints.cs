@@ -364,7 +364,7 @@ public static partial class JobHttpEndpoints
     private static async Task ReadStatusAsync(HttpContext context, JobHttpPrincipal principal, JobRequestV1 request)
     {
         var reader = context.RequestServices.GetService<IRemoteJobStatus>();
-        var status = reader is null ? null : await reader.FindStatusAsync(new(principal.TenantId, principal.ActorId),
+        var status = reader is null ? null : await reader.FindStatusAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId },
             request, context.RequestAborted);
         if (status is null)
         {
@@ -388,7 +388,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobStatusByWorkId>();
-        var status = await reader.FindStatusByWorkIdAsync(new(principal.TenantId, principal.ActorId), job, workId, context.RequestAborted);
+        var status = await reader.FindStatusByWorkIdAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, context.RequestAborted);
         if (status is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -417,7 +417,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobOutcomeHistory>();
-        var page = await reader.FindOutcomeHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted);
+        var page = await reader.FindOutcomeHistoryAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, after, limit, context.RequestAborted);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -446,7 +446,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobAttemptHistory>();
-        var page = await reader.FindAttemptHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted);
+        var page = await reader.FindAttemptHistoryAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, after, limit, context.RequestAborted);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -475,7 +475,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobAttemptHistoryV2>();
-        var page = await reader.FindAttemptHistoryV2Async(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted);
+        var page = await reader.FindAttemptHistoryV2Async(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, after, limit, context.RequestAborted);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;

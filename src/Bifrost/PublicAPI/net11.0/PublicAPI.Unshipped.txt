@@ -17,3 +17,5 @@ Bifrost.Execution.NonRetryableJobException
 Bifrost.Execution.NonRetryableJobException.NonRetryableJobException() -> void
 Bifrost.Execution.NonRetryableJobException.NonRetryableJobException(string? message) -> void
 Bifrost.Execution.NonRetryableJobException.NonRetryableJobException(string? message, System.Exception? innerException) -> void
+*REMOVED*Bifrost.Execution.LocalHandlerRetry.LocalHandlerRetry(int MaximumAttempts, System.TimeSpan Budget, System.TimeSpan Delay, System.Func<System.Exception!, bool>! ShouldRetry) -> void
+*REMOVED*Bifrost.Services.Compilation.HostProfile.HostProfile(bool RequiresDurableContinuation, bool RequiresWorkerDeployment) -> void

@@ -55,7 +55,7 @@ public static partial class JobHttpEndpoints
         var reason = await ReadStopReasonAsync(context);
         if (reason is null) return;
 
-        var actor = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
+        var actor = new RemoteJobPrincipal { TenantId = principal.TenantId, ActorId = principal.ActorId };
         var result = await context.RequestServices.GetRequiredService<IRemoteJobWorkReviewResolution>()
             .ResolveReviewAsync(actor, job, workId, decisionId, expectedRevision, outcome, reason, context.RequestAborted);
         if (result.Status != RemoteJobWorkReviewResolutionStatus.Recorded)

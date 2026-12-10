@@ -90,7 +90,7 @@ public static partial class JobHttpEndpoints
 
         var query = new WorkflowWorkSearchQuery(search.Job, search.Scope, search.Generation, search.AdmittedFrom,
             search.AdmittedBefore, checked((int)search.Limit), after) { State = search.State, AllVersions = search.AllVersions == true };
-        var page = await reader.SearchAsync(new(principal.TenantId, principal.ActorId), query, context.RequestAborted);
+        var page = await reader.SearchAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, query, context.RequestAborted);
         if (page is null)
         {
             response.StatusCode = StatusCodes.Status404NotFound;

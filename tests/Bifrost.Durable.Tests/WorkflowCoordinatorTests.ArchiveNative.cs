@@ -78,6 +78,6 @@ public sealed partial class WorkflowCoordinatorTests
             string? scope, LocalWorkSnapshot? work) => pool == "invoices" && Visible(principal, job);
 
         private static bool Visible(RemoteJobPrincipal principal, JobKeyV1 job) =>
-            principal == new RemoteJobPrincipal("tenant-test", "producer") && job == Invoice.Key;
+            principal == new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer" } && job == Invoice.Key;
     }
 }

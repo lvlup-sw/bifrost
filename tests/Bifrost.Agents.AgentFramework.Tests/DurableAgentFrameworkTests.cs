@@ -469,7 +469,7 @@ public sealed class DurableAgentFrameworkTests
         var successorOutcome = await successor.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.That(successorOutcome.ResponseText).IsEqualTo("[2] Echo: Still there?");
         await Assert.That(sessionStore.ActiveCheckedOutSessions).IsEqualTo(0);
-        await Assert.That(sessionStore.ReadSnapshot(new AgentSessionIdentity("contoso", "bob")).Version).IsEqualTo(2);
+        await Assert.That(sessionStore.ReadSnapshot(new AgentSessionIdentity { Tenant = "contoso", SessionId = "bob" }).Version).IsEqualTo(2);
     }
 
     [Test]

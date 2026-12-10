@@ -27,7 +27,7 @@ public sealed partial class WorkflowCoordinatorTests
             allocationLimits: new AllocationLimits { Pool = 4, PerTenant = 4 });
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
-        var actor = new RemoteJobPrincipal("tenant-test", "producer");
+        var actor = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer" };
 
         var live = await StartSupervisedAsync(fixture);
         var job = ToWire((await fixture.ReadVisitAsync(live.Address.InvocationId))!.Visit.Intent).Job;
@@ -37,8 +37,11 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(runner.StartCount).IsEqualTo(0);
         await Assert.That(await fixture.ClaimAsync(live.Address.Tenant, live.WorkId)).IsNull();
 
-        var rerun = await fixture.EffectFreeReruns!.IssueEffectFreeRerunAsync(actor, job, live.WorkId, Guid.NewGuid(),
-            new(stopped.Audit.CommittedRevision, "Run the withdrawn step again."), ct);
+        var rerun = await fixture.EffectFreeReruns!.IssueEffectFreeRerunAsync(
+            actor,
+            job, live.WorkId, Guid.NewGuid(),
+            new(stopped.Audit.CommittedRevision, "Run the withdrawn step again."),
+            ct);
         await Assert.That(rerun.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
 
         var lapsed = await StartSupervisedAsync(fixture);
@@ -63,7 +66,7 @@ public sealed partial class WorkflowCoordinatorTests
             configureProducer: services => services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = true }));
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
-        var actor = new RemoteJobPrincipal("tenant-test", "producer");
+        var actor = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer" };
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), inputs);
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), inputs);
@@ -94,7 +97,7 @@ public sealed partial class WorkflowCoordinatorTests
             supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), terminalFirst: true, operatorParity: true,
             allocationLimits: new AllocationLimits { Pool = 4, PerTenant = 4 });
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
-        var actor = new RemoteJobPrincipal("tenant-test", "producer");
+        var actor = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer" };
 
         var raw = await StartSupervisedAsync(fixture);
         var job = ToWire((await fixture.ReadVisitAsync(raw.Address.InvocationId))!.Visit.Intent).Job;

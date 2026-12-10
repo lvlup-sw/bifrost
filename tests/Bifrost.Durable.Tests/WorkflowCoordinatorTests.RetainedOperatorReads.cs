@@ -27,7 +27,7 @@ public sealed partial class WorkflowCoordinatorTests
         var first = (await fixture.Coordinator.StartAsync(run, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var resumed = await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, first, succeeded: true, resultValue: 2));
         await fixture.Dispatcher.AdmitAsync(new(resumed.Mutation!.NextIntent!.Address));
-        var principal = new RemoteJobPrincipal(run.Tenant, "producer");
+        var principal = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
         var job = new JobKeyV1("durable-proof", "execute", 1);
         var query = new WorkflowWorkSearchQuery(job, run.Scope, run.Generation, from, DateTimeOffset.UtcNow.AddMinutes(1));
 
@@ -66,7 +66,7 @@ public sealed partial class WorkflowCoordinatorTests
             });
         var run = fixture.NewRun();
         await fixture.Coordinator.StartAsync(run, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
-        var principal = new RemoteJobPrincipal(run.Tenant, "producer");
+        var principal = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
         await using var scope = fixture.OpenEffectScope();
         var poolCounts = scope.ServiceProvider.GetRequiredService<IRemotePoolTenantCounts>();
 
@@ -85,7 +85,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(pooled.ReservedPending + pooled.AdmittedPending).IsEqualTo(1L);
         await Assert.That(await poolCounts.ReadAsync(principal, "other-service", pool)).IsNull();
         await Assert.That(await poolCounts.ReadAsync(principal, "durable-proof", "unrouted-" + pool)).IsNull();
-        await Assert.That(await poolCounts.ReadAsync(new RemoteJobPrincipal(run.Tenant, "stranger"), "durable-proof", pool)).IsNull();
+        await Assert.That(await poolCounts.ReadAsync(new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "stranger" }, "durable-proof", pool)).IsNull();
     }
 
     private static ActivationManifest RetainedActivation(CompiledService compiled)

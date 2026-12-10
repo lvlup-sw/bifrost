@@ -1,3 +1,4 @@
 #nullable enable
 Bifrost.AspNetCore.IScheduleOperatorAccess.AllowsServiceListingAsync(Bifrost.AspNetCore.JobHttpPrincipal! actor, string! service, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
 static Bifrost.AspNetCore.JobHttpEndpoints.MapBifrostWorkReviewResolution(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
+*REMOVED*Bifrost.AspNetCore.JobHttpPrincipal.JobHttpPrincipal(string! TenantId, string! ActorId) -> void

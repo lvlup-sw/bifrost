@@ -42,7 +42,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var run = fixture.NewRun();
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(3));
-        var principal = new RemoteJobPrincipal(run.Tenant, "original-reviewer");
+        var principal = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "original-reviewer" };
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Coordinator.StartAuthenticatedAsync(
             principal with { TenantId = "other" }, run, Json(2), inputs));
 
@@ -97,7 +97,7 @@ public sealed partial class WorkflowCoordinatorTests
         var job = new CompiledJobIdentity("durable-proof", request.Executable.Job.Name, request.Executable.Job.Version);
         var actor = observation == "wrong-actor" ? "impersonator" : request.IngressActor!;
         var attemptId = observation == "wrong-launch" ? Guid.NewGuid() : request.LaunchId;
-        var attempt = new AgentAttempt(job, new(request.Address.Tenant, actor, []),
+        var attempt = new AgentAttempt(job, new() { Tenant = request.Address.Tenant, Actor = actor, Grants = [] },
             request.Address.InvocationId.ToString("N"), request.Address.Generation, attemptId.ToString("N"));
         var worker = CreateInferenceWorker(job, new FixtureInferenceSource(), model: observation == "wrong-model" ? "changed" : "model-v1");
         var connector = new AgentFinalOutputConnector<int>(attempt, (candidate, _) =>
