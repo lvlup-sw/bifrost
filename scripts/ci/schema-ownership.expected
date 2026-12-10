@@ -12,3 +12,4 @@ src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TA
 src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                CREATE TRIGGER "{name}" BEFORE UPDATE OR DELETE ON "{schema}"."{table}"
 src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                ALTER TABLE {name} ENABLE ALWAYS TRIGGER bifrost_quartz_epoch;
 src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                CREATE OR REPLACE TRIGGER bifrost_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name}
+src/Bifrost.Quartz/QuartzStorageMigration.cs:        await using var create = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS \"{schema}\"", connection);

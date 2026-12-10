@@ -9,12 +9,6 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
-### Pull request delivery template (#505)
-
-- New template `bifrost-pr-delivery` in `LevelUp.Bifrost.Templates`: `dotnet new bifrost-pr-delivery -n Acme.Delivery` creates an Aspire solution with an intake that keys each delivery by the pull request head, a worker that runs in an isolated Docker container and returns a patch, and a publisher that applies the patch only if the head did not move. The publisher uses a local Git host. Implement `IPullRequestHost` for another forge.
-- `LevelUp.Bifrost.Templates` is now in the release roster and is published with the product packages. The pack sets the default `BifrostVersion` of each template to the release version.
-- `scripts/verify-pr-delivery-template.sh <feed>` installs the template from a package feed, creates a solution, builds it with warnings as errors, runs its tests and builds the worker image.
-
 ### Local installations and worker isolation (#504)
 
 - `AddBifrostInstallation(name, new BifrostInstallationProjects { CoordinatorProjectPath = ..., RunnerProjectPath = ... }, configure)` in `LevelUp.Bifrost.Aspire` adds a coordinator host, a trusted worker runner host, a workload database and a runner ledger database in one call. It starts two PostgreSQL servers by default; `SharePostgresServer` puts both databases on one. The hosts read their role and connection names from `BifrostInstallationVariables`. `LevelUp.Bifrost.Aspire` now depends on `Aspire.Hosting.PostgreSQL` and `Aspire.Hosting.Dotnet`.
@@ -32,13 +26,6 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - Other updates: WolverineFx 6.68.1, Marten 9.64.0, Npgsql and its EF Core provider 10.0.4 (Npgsql 11 and EF Core 11 need net11.0), ModelContextProtocol 2.4.1, Quartz 4.9.2, StackExchange.Redis 3.5.0, FusionCache 2.10.0, Testcontainers.PostgreSql 4.17.0, BitFaster.Caching 2.6.1, CommunityToolkit.HighPerformance 8.4.2, NJsonSchema 11.6.2, MinVer 8.0.0, SourceLink 11.0.101, TUnit 1.90.6 and NSubstitute 6.2.0.
 - `LevelUp.Bifrost.Agents.Mcp` and `LevelUp.Bifrost.Ontology.MCP.Hosting` no longer override Microsoft.Extensions.AI.Abstractions to 10.8.3.
 - An MCP peer that reports no server information is refused as unavailable. ModelContextProtocol 2.4 makes `McpClient.ServerInfo` nullable.
-
-### rc.7 consumer gaps: review dead ends
-
-- **New warning `BF113`.** A dispatch that suspends its run for review with no `onReviewRequired` reducer and no review target now warns. With warnings as errors this fails the build. Add a reducer, route review to an approval, or suppress `BF113`. The samples and the `bifrost-aspire` template now record the review in their state.
-- A stop of work that only the supervisor leased and never launched records `Cancelled`, not `ReviewRequired`. This holds for the supervisor's single claim and its batch grant. Allocation migration 28 adds `supervised_lease` and `foreign_leased` to the allocation intents. Work leased any other way, or launched, still goes to review.
-- Operators can fail or cancel reviewed work that has no effect case and no open launch: `AddBifrostDurableWorkReviewResolution<TAccess>()`, `MapBifrostWorkReviewResolution()` (`POST .../revisions/{expectedRevision}/fail` and `.../cancel`) and `BifrostClient.Operations.ReviewResolutions`. The run takes the dispatch's failure or cancellation edge. `IBifrostOperations` gains the `ReviewResolutions` property, so a class outside Bifrost that implements that interface must add it.
-- `LevelUp.Bifrost.Contracts` 0.24.0 adds `IRemoteJobWorkReviewResolution`, `RemoteJobReviewOutcome` and `RemoteJobWorkReviewResolution`.
 
 ### Durable runtime
 
@@ -58,15 +45,6 @@ Host configuration from the rc.7 consumer report (see the [design](docs/designs/
 - A gracefully stopping supervisor gives its claims back. It cancels its in-process launches, waits up to five seconds for them, and expires its owned leases so another replica reclaims them on its next poll instead of after the heartbeat lease. If an in-process handler is still running, the leases are kept and lapse as before.
 - `WorkflowPendingLimits.TenantClassWatermarks` applies class fractions to a tenant's pending ceiling. A start whose class is over its fraction of `PerTenant` returns `Rejected(Full)`. Like `ClassWatermarks`, the fractions are not stored, so every dispatcher of a pool must use the same values.
 - The Aspire README shows how a resource without an environment passes the telemetry names as parameters. `WithBifrostTelemetry` keeps its constraint.
-
-### Schedules (rc.7: S8 to S13, see the [upgrade notice](docs/handoffs/2026-12-10-schedule-storage-and-routing-consumer-upgrade.md))
-
-- **S10. The storage migration covers schedules.** `MigrateBifrostWorkflowStorageAsync` applies the schema of every store the host's registrations need, so a host with `AddBifrostPostgresSchedules` no longer calls `PostgresWorkflowScheduleJournal.InitializeAsync` itself. With `ProvisionQuartzSchema` and a schema-qualified `TablePrefix`, it also creates the Quartz schema; Quartz still creates its tables at start.
-- **S11. Schedule delivery can use the runtime's routes.** `new PostgresScheduleBindings(manifest, graphDigest, projections)` takes no routes. `AddBifrostPostgresScheduleDelivery` takes each job's route from the registered `DurableDispatchRoutes`, and fails at resolution if the host registers none. The constructors with routes are unchanged.
-- **S12. The Quartz connection string is optional with `DataSourceFactory`.** The factory's data source opens every connection. `ConfigureDataSource` and the plain form still need `ConnectionString`.
-- **S9. A changed `WakeInterval` reschedules the stored poll trigger** instead of stopping the host. Any other difference in that trigger still stops it.
-- **S8. A service-wide calendar listing.** `IWorkflowScheduleServiceDiscovery.DiscoverServiceAsync(service, after, limit)` pages the live calendars of a service in all tenants, in ordinal (tenant, key) order after a named `ScheduleListingCursor`. Both journals implement it, and `AddBifrostPostgresSchedules` registers it. The operator `/discover` route serves it when the query sets `allTenants`, behind the new `IScheduleOperatorAccess.AllowsServiceListingAsync` grant (default: refused); each calendar still needs its state-read grant in its own tenant, and each item carries its `tenant` (`LevelUp.Bifrost.Contracts` 0.26.0).
-- **S13. Rollback across a schedule generation.** `InstallCatalogSchedulesAsync` rebinds a higher stored generation to an older graph that has the same target and input contract, and answers `Rebound`. The calendar keeps its definition, generation and cadence, and roll-forward rebinds it back. A higher generation that the older graph cannot deliver still answers `Superseded`.
 
 ## [4.1.0-rc.7] - 2026-12-09
 
@@ -724,6 +702,7 @@ and the import front-end read four closed enums as free strings.
 #### Fixed
 
 - Fixed the workflow binding proof failing open on an internal error: a compilation declaring typed derived compensation without any `BoundToWorkflow` call now reports `AGWF042` instead of emitting an unproved compensation saga with no diagnostic, because the fail-closed gate is derived from the workflow models rather than from a text scan for the binding builder method.
+
 
 ### Action calculus — the object (planned as 2.12.0; PRs #200, #201)
 
