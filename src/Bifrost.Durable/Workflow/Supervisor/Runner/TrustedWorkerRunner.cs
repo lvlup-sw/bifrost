@@ -48,9 +48,10 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
     }
 
     /// <summary>Checks that protected operation uses a ledger outside the workload PostgreSQL lineage.</summary>
+    /// <remarks>The managed profile accepts a ledger on the workload cluster. A failover then moves both stores under one epoch.</remarks>
     public async Task VerifyStorageAsync(CancellationToken cancellationToken = default)
     {
-        if (this.recovery is null)
+        if (this.recovery is null or { Gate: ManagedRecoveryRuntimeGate })
         {
             return;
         }
@@ -68,6 +69,35 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
 
     /// <inheritdoc/>
     public bool EnforcesLaunchAuthority => true;
+
+    // A managed epoch lives in the workload database, and the coordinator can renew it before this host notices.
+    // Refresh once from the epoch row, then compare.
+    private async ValueTask<bool> IsCurrentEpochAsync(RecoveryEpoch? epoch, CancellationToken cancellationToken)
+    {
+        if (this.recovery is not { Gate: ManagedRecoveryRuntimeGate managed })
+        {
+            return epoch == this.recovery?.Epoch;
+        }
+
+        for (int attempt = 0; attempt < 2 && epoch is not null; attempt++)
+        {
+            if (managed.CurrentEpoch is not { } current)
+            {
+                return false;
+            }
+
+            try
+            {
+                await managed.VerifySendAsync(current, cancellationToken);
+                return current == epoch;
+            }
+            catch (RecoveryGateException)
+            {
+            }
+        }
+
+        return false;
+    }
 
     /// <inheritdoc/>
     public bool EnforcesRecoveryEpoch => this.recovery is not null && this.backend.EnforcesRecoveryEpoch;
@@ -125,7 +155,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         ArgumentOutOfRangeException.ThrowIfEqual(request.LaunchId, Guid.Empty);
         await this.VerifyStorageAsync(cancellationToken);
         var canonical = await this.authority.ReadAsync(request.LaunchId, cancellationToken);
-        if (canonical is null || request.RecoveryEpoch != this.recovery?.Epoch ||
+        if (canonical is null || !await this.IsCurrentEpochAsync(request.RecoveryEpoch, cancellationToken) ||
             !WorkerRunnerAuthority.EqualRequests(canonical.Request, request) ||
             !await this.authority.ValidateAsync(canonical, authority, start: true, null, cancellationToken))
         {
@@ -213,7 +243,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
         await this.VerifyStorageAsync(cancellationToken);
         var canonical = await this.authority.ReadAsync(launchId, cancellationToken);
-        if (canonical is null || epoch != this.recovery?.Epoch ||
+        if (canonical is null || !await this.IsCurrentEpochAsync(epoch, cancellationToken) ||
             (canonical.Request.RecoveryEpoch is not null && this.recovery is null) ||
             !await this.authority.ValidateAsync(canonical, claim, start: false, retirement, cancellationToken))
         {
