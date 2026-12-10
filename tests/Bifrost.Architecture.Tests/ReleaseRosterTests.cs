@@ -21,6 +21,7 @@ public class ReleaseRosterTests
     private static readonly Regex SolutionProject = new(@"<Project Path=""([^""]+\.csproj)""", RegexOptions.CultureInvariant);
     private static readonly Regex PackageId = new(@"<PackageId>\s*([^<\s]+)\s*</PackageId>", RegexOptions.CultureInvariant);
     private static readonly Regex NotPackable = new(@"<IsPackable>\s*false\s*</IsPackable>|<IsTestProject>\s*true\s*</IsTestProject>", RegexOptions.CultureInvariant);
+    private static readonly Regex TemplatePackage = new(@"<PackageType>\s*Template\s*</PackageType>", RegexOptions.CultureInvariant);
 
     // Strategos-era artifact and pipeline names. The Buildkite pipelines are now bifrost-pr, bifrost-pr-run and
     // bifrost-release, so strategos-pr and strategos-release are retired too. strategos-contracts is the old roster key
@@ -33,18 +34,21 @@ public class ReleaseRosterTests
 
     /// <summary>
     /// The roster names every project the SDK would pack: any project not marked non-packable or as a test project,
-    /// under its <c>PackageId</c> or else its project file name.
+    /// under its <c>PackageId</c> or else its project file name. A template package has no build output, so it is the
+    /// only package without a symbols row.
     /// </summary>
     [Test]
     public async Task ProductRoster_NamesEveryPackableProjectInTheSolution()
     {
-        var projects = SolutionProject.Matches(File.ReadAllText(RepoTree.RequireFile("bifrost.slnx")))
+        var packable = SolutionProject.Matches(File.ReadAllText(RepoTree.RequireFile("bifrost.slnx")))
             .Select(match => (Path: match.Groups[1].Value, Text: File.ReadAllText(RepoTree.Absolute(match.Groups[1].Value))))
             .Where(project => !NotPackable.IsMatch(project.Text))
-            .Select(project => PackageId.Match(project.Text) is { Success: true } id
+            .Select(project => (Id: PackageId.Match(project.Text) is { Success: true } id
                 ? id.Groups[1].Value
-                : Path.GetFileNameWithoutExtension(project.Path))
-            .ToHashSet(StringComparer.Ordinal);
+                : Path.GetFileNameWithoutExtension(project.Path), Template: TemplatePackage.IsMatch(project.Text)))
+            .ToList();
+        var projects = packable.Select(project => project.Id).ToHashSet(StringComparer.Ordinal);
+        var templates = packable.Where(project => project.Template).Select(project => project.Id).ToHashSet(StringComparer.Ordinal);
 
         using var roster = JsonDocument.Parse(File.ReadAllText(RepoTree.RequireFile(Roster)));
         var rows = roster.RootElement.GetProperty("product").EnumerateArray()
@@ -62,8 +66,9 @@ public class ReleaseRosterTests
         await Assert.That(projects).IsNotEmpty().Because("no packable product project with a PackageId was found in bifrost.slnx");
         await Assert.That(packages.Order(StringComparer.Ordinal)).IsEquivalentTo(projects.Order(StringComparer.Ordinal))
             .Because($"{Roster} lists the packages 'dotnet pack bifrost.slnx' produces. Missing: [{string.Join(", ", projects.Except(packages))}]; extra: [{string.Join(", ", packages.Except(projects))}]");
-        await Assert.That(symbols.Order(StringComparer.Ordinal)).IsEquivalentTo(packages.Order(StringComparer.Ordinal))
-            .Because("every product package ships a symbols package");
+        await Assert.That(templates).IsEquivalentTo(["LevelUp.Bifrost.Templates"]).Because("bifrost.slnx packs one template package");
+        await Assert.That(symbols.Order(StringComparer.Ordinal)).IsEquivalentTo(packages.Except(templates).Order(StringComparer.Ordinal))
+            .Because("every product package except a template package ships a symbols package");
     }
 
     [Test]
