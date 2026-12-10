@@ -1023,6 +1023,11 @@ public sealed class ServerDeploymentRegistry : IDisposable
             {
                 foreach (string jobKey in manifest.Jobs)
                 {
+                    if (!draining)
+                    {
+                        this.endpointRegistry.RegisterJob(jobKey, baseUri);
+                    }
+
                     if (!this.jobDeployments.TryGetValue((tenant, jobKey), out var list))
                     {
                         list = [];

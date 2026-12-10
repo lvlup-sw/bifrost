@@ -26,6 +26,11 @@ Bifrost.Server.BifrostServerOptions.TenantClaimType.set -> void
 Bifrost.Server.BifrostServerOptions.TenantHeaderName.get -> string!
 Bifrost.Server.BifrostServerOptions.TenantHeaderName.set -> void
 Bifrost.Server.BifrostServerRegistration
+Bifrost.Server.BifrostServerSharedDatabaseAdmission
+Bifrost.Server.BifrostServerSharedDatabaseAdmission.AdmitJobAsync(Npgsql.NpgsqlTransaction! transaction, string! tenant, Bifrost.Server.ServerJobStartRequest! request, string? pool = null, System.DateTimeOffset? deadline = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Allocation.RemoteAdmissionReceipt!>
+Bifrost.Server.BifrostServerSharedDatabaseAdmission.AdmitWorkflowStartAsync(Npgsql.NpgsqlTransaction! transaction, string! tenant, Bifrost.Server.ServerWorkflowStartRequest! request, string? pool = null, System.DateTimeOffset? deadline = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Allocation.RemoteAdmissionReceipt!>
+Bifrost.Server.BifrostServerSharedDatabaseAdmission.BifrostServerSharedDatabaseAdmission(string! defaultPool = "default", Bifrost.Durable.Allocation.RemoteAdmissionContractVersion? clientVersion = null) -> void
+Bifrost.Server.BifrostServerSharedDatabaseAdmission.ClientVersion.get -> Bifrost.Durable.Allocation.RemoteAdmissionContractVersion
 Bifrost.Server.BifrostServerTelemetry
 Bifrost.Server.DeploymentConflictException
 Bifrost.Server.DeploymentConflictException.DeploymentConflictException() -> void

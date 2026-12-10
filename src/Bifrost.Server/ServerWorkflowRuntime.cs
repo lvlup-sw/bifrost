@@ -179,9 +179,14 @@ public sealed partial class ServerWorkflowRuntime
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when server storage is ready.</returns>
     public Task InitializeAsync(CancellationToken cancellationToken = default) =>
-        InitializeStorageAsync(this.dataSource, cancellationToken);
+        InitializeStorageAsync(this.dataSource, cancellationToken, this.options.DefaultPool, this.pendingLimits.Pool, this.pendingLimits.PerTenant);
 
-    internal static async Task InitializeStorageAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken = default)
+    internal static async Task InitializeStorageAsync(
+        NpgsqlDataSource dataSource,
+        CancellationToken cancellationToken = default,
+        string? defaultPool = null,
+        int pendingCapacity = 65_536,
+        int tenantPendingCapacity = 65_536)
     {
         var allocator = new PostgresAllocator();
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
@@ -197,8 +202,29 @@ public sealed partial class ServerWorkflowRuntime
             await effectsTx.CommitAsync(cancellationToken);
         }
 
-        await using var ddl = new NpgsqlCommand(SchemaSql, connection);
-        await ddl.ExecuteNonQueryAsync(cancellationToken);
+        await using (var ddl = new NpgsqlCommand(SchemaSql, connection))
+        {
+            await ddl.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (!string.IsNullOrWhiteSpace(defaultPool))
+        {
+            await using var poolSeed = new NpgsqlCommand(
+                """
+                INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy)
+                VALUES ($1, $2, $3, 'fifo:1')
+                ON CONFLICT (pool) DO UPDATE
+                SET workflow_capacity = EXCLUDED.workflow_capacity,
+                    workflow_tenant_capacity = EXCLUDED.workflow_tenant_capacity,
+                    virtual_policy = 'fifo:1'
+                WHERE bifrost_allocation.pool.workflow_capacity IS NULL
+                """,
+                connection);
+            poolSeed.Parameters.AddWithValue(defaultPool);
+            poolSeed.Parameters.AddWithValue(pendingCapacity);
+            poolSeed.Parameters.AddWithValue(tenantPendingCapacity);
+            await poolSeed.ExecuteNonQueryAsync(cancellationToken);
+        }
     }
 
     /// <summary>
@@ -828,6 +854,21 @@ public sealed partial class ServerWorkflowRuntime
             return new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "NullLeasePayload");
         }
 
+        if (string.Equals(payload.Kind, "workflow-start", StringComparison.Ordinal))
+        {
+            if (payload.WorkflowStart is null)
+            {
+                return new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "MissingWorkflowStartPayload");
+            }
+
+            var started = await this.StartWorkflowAsync(grant.Tenant, payload.WorkflowStart, cancellationToken);
+            this.attemptCounts.TryRemove((grant.Tenant, grant.InvocationId), out _);
+            string summaryJson = JsonSerializer.Serialize(
+                new { started.RunId, started.Scope, started.Status },
+                WireOptions);
+            return new AllocationOutcome(AllocationOutcomeKind.Succeeded, ResultReference: summaryJson);
+        }
+
         int attemptNumber = this.attemptCounts.AddOrUpdate(
             (grant.Tenant, grant.InvocationId),
             1,
@@ -837,6 +878,9 @@ public sealed partial class ServerWorkflowRuntime
         string addressScope = payload.WorkflowScope ?? $"job:{payload.OperationKey}";
         long generation = Math.Max(1L, payload.Generation);
         byte[] inputUtf8 = Encoding.UTF8.GetBytes(payload.Input.GetRawText());
+        string? effectiveDeploymentId = !string.IsNullOrWhiteSpace(payload.DeploymentId)
+            ? payload.DeploymentId
+            : this.deploymentRegistry?.TryResolveJobDeploymentForNewStart(grant.Tenant, payload.JobName, payload.JobVersion, null);
 
         var stepRequest = new StepExecutionRequest
         {
@@ -845,7 +889,7 @@ public sealed partial class ServerWorkflowRuntime
             LeaseId = lease.LeaseId,
             AttemptId = Guid.CreateVersion7(),
             EffectId = effectGuid,
-            ActivationId = payload.DeploymentId ?? "server-v1",
+            ActivationId = effectiveDeploymentId ?? "server-v1",
             GraphDigest = payload.GraphDigest,
             Executable = new ActivatedJobExecutable(
                 new VersionedKey(payload.JobName, payload.JobVersion),
@@ -865,7 +909,7 @@ public sealed partial class ServerWorkflowRuntime
         var stepOutcome = await this.stepExecutor.ExecuteCoreAsync(
             stepRequest,
             attemptNumber,
-            payload.DeploymentId,
+            effectiveDeploymentId,
             payload.ContinuationContext,
             cancellationToken,
             hydratePriorMemos: payload.HydratePriorMemos);
@@ -1758,6 +1802,9 @@ public sealed partial class ServerWorkflowRuntime
 
         [JsonPropertyName("continuationContext")]
         public StepContinuationContextV1? ContinuationContext { get; init; }
+
+        [JsonPropertyName("workflowStart")]
+        public ServerWorkflowStartRequest? WorkflowStart { get; init; }
     }
 }
 

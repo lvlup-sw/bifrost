@@ -102,7 +102,33 @@ static Bifrost.Durable.Workflow.Supervisor.DurableWorkerRegistration.AddBifrostD
 *REMOVED*Bifrost.Durable.Allocation.DurableClassWatermarks.DurableClassWatermarks(double Batch = 0.9, double Default = 0.95, double Interactive = 1) -> void
 *REMOVED*Bifrost.Durable.Allocation.DurableFairnessLimits.DurableFairnessLimits(int Pending, int Concurrency) -> void
 *REMOVED*Bifrost.Durable.Allocation.WorkflowPendingLimits.WorkflowPendingLimits(int Pool, int PerTenant) -> void
+Bifrost.Durable.Allocation.IncompatibleRemoteAdmissionContractException
+Bifrost.Durable.Allocation.IncompatibleRemoteAdmissionContractException.ClientVersion.get -> Bifrost.Durable.Allocation.RemoteAdmissionContractVersion
+Bifrost.Durable.Allocation.IncompatibleRemoteAdmissionContractException.IncompatibleRemoteAdmissionContractException(Bifrost.Durable.Allocation.RemoteAdmissionContractVersion clientVersion, Bifrost.Durable.Allocation.RemoteAdmissionContractVersion serverVersion, string! message, System.Exception? innerException = null) -> void
+Bifrost.Durable.Allocation.IncompatibleRemoteAdmissionContractException.ServerVersion.get -> Bifrost.Durable.Allocation.RemoteAdmissionContractVersion
+Bifrost.Durable.Allocation.PostgresAllocator.AdmitRemoteV1Async(Npgsql.NpgsqlTransaction! transaction, Bifrost.Durable.Allocation.AllocationRequest! request, Bifrost.Durable.Allocation.RemoteAdmissionContractVersion? clientVersion = null, int priority = 0, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Allocation.RemoteAdmissionReceipt!>!
 Bifrost.Durable.Allocation.PostgresWorkDispatcher.StartAndClaimAsync(System.Collections.Generic.IReadOnlyList<Bifrost.Durable.Allocation.AllocationRequest!>! requests, Bifrost.Durable.Allocation.WorkflowPendingLimits pendingLimits, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int>!
+Bifrost.Durable.Allocation.RemoteAdmissionContractVersion
+Bifrost.Durable.Allocation.RemoteAdmissionContractVersion.Major.get -> int
+Bifrost.Durable.Allocation.RemoteAdmissionContractVersion.Major.init -> void
+Bifrost.Durable.Allocation.RemoteAdmissionContractVersion.Minor.get -> int
+Bifrost.Durable.Allocation.RemoteAdmissionContractVersion.Minor.init -> void
+Bifrost.Durable.Allocation.RemoteAdmissionContractVersion.RemoteAdmissionContractVersion() -> void
+Bifrost.Durable.Allocation.RemoteAdmissionContractVersion.RemoteAdmissionContractVersion(int Major, int Minor) -> void
+static Bifrost.Durable.Allocation.RemoteAdmissionContractVersion.V1.get -> Bifrost.Durable.Allocation.RemoteAdmissionContractVersion
+Bifrost.Durable.Allocation.RemoteAdmissionReceipt
+Bifrost.Durable.Allocation.RemoteAdmissionReceipt.AdmittedAt.get -> System.DateTimeOffset?
+Bifrost.Durable.Allocation.RemoteAdmissionReceipt.AdmittedAt.init -> void
+Bifrost.Durable.Allocation.RemoteAdmissionReceipt.InvocationId.get -> System.Guid
+Bifrost.Durable.Allocation.RemoteAdmissionReceipt.InvocationId.init -> void
+Bifrost.Durable.Allocation.RemoteAdmissionReceipt.RemoteAdmissionReceipt(Bifrost.Durable.Allocation.IntentStatus Status, System.Guid InvocationId, System.Guid? WorkId, System.DateTimeOffset? AdmittedAt, Bifrost.Durable.Allocation.RemoteAdmissionContractVersion ServerVersion) -> void
+Bifrost.Durable.Allocation.RemoteAdmissionReceipt.ServerVersion.get -> Bifrost.Durable.Allocation.RemoteAdmissionContractVersion
+Bifrost.Durable.Allocation.RemoteAdmissionReceipt.ServerVersion.init -> void
+Bifrost.Durable.Allocation.RemoteAdmissionReceipt.Status.get -> Bifrost.Durable.Allocation.IntentStatus
+Bifrost.Durable.Allocation.RemoteAdmissionReceipt.Status.init -> void
+Bifrost.Durable.Allocation.RemoteAdmissionReceipt.WorkId.get -> System.Guid?
+Bifrost.Durable.Allocation.RemoteAdmissionReceipt.WorkId.init -> void
+override Bifrost.Durable.Allocation.RemoteAdmissionContractVersion.ToString() -> string!
 *REMOVED*Bifrost.Durable.WorkerScalingPolicy.WorkerScalingPolicy(int minWorkers, int maxWorkers, int resourceCapacity, int step = 1, System.TimeSpan? scaleUpAfter = null, System.TimeSpan? idleAfter = null, System.TimeSpan? cooldown = null) -> void
 *REMOVED*Bifrost.Durable.Workflow.Supervisor.HttpIsolatedWorkerLauncher.LookupAsync(System.Guid launchId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
 *REMOVED*Bifrost.Durable.Workflow.Supervisor.HttpIsolatedWorkerLauncher.StartAsync(Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerRequest! request, Bifrost.Durable.Workflow.Supervisor.SupervisedClaim! authority, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerObservation!>
