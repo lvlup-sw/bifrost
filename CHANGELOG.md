@@ -55,6 +55,10 @@ Host configuration from the rc.7 consumer report (see the [design](docs/designs/
 - **S8. A service-wide calendar listing.** `IWorkflowScheduleServiceDiscovery.DiscoverServiceAsync(service, afterTenant, afterKey, limit)` pages the live calendars of a service in all tenants, in ordinal (tenant, key) order. Both journals implement it, and `AddBifrostPostgresSchedules` registers it. The operator `/discover` route serves it when the query sets `allTenants`, behind the new `IScheduleOperatorAccess.AllowsServiceListingAsync` grant (default: refused); each calendar still needs its state-read grant in its own tenant, and each item carries its `tenant` (`LevelUp.Bifrost.Contracts` 0.26.0).
 - **S13. Rollback across a schedule generation.** `InstallCatalogSchedulesAsync` rebinds a higher stored generation to an older graph that has the same target and input contract, and answers `Rebound`. The calendar keeps its definition, generation and cadence, and roll-forward rebinds it back. A higher generation that the older graph cannot deliver still answers `Superseded`.
 
+### Tests
+
+- Whole-suite `dotnet test` runs scale hang-guard deadlines to the host and carry their CI parallel limits, so they pass on 4-core and shared machines.
+
 ## [4.1.0-rc.7] - 2026-12-09
 
 PRs #451 and #491. Read the upgrade notices for the [rc.5 consumer gaps](docs/handoffs/2026-12-09-rc5-consumer-gaps-upgrade.md), the [schedules that start workflows](docs/handoffs/2026-12-09-schedule-workflow-targets-consumer-upgrade.md) and the [getting-started API audit](docs/handoffs/2026-12-09-api-audit-consumer-upgrade.md).
