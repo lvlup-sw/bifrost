@@ -187,4 +187,112 @@ public sealed partial class PostgresAllocatorTests
         long completed = await runTask;
         await Assert.That(completed).IsEqualTo(5L);
     }
+
+    [Test]
+    public async Task ContinuousShardedDispatcherParksEmptyShardsWithoutGrantCommitsAndWakesOnNotify()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
+        string pool = $"d2-sharded-{Guid.NewGuid():N}";
+        string scopeName = $"scope-{pool}";
+        var limits = new AllocationLimits
+        {
+            Pool = 32,
+            PerTenant = 32,
+            RelaxedPriority = new(4, 16),
+        };
+        var pendingLimits = new WorkflowPendingLimits { Pool = 128, PerTenant = 128 };
+        var deadline = DateTimeOffset.UtcNow.AddHours(1);
+
+        await using (var conn = await dataSource.OpenConnectionAsync())
+        {
+            await using var setup = await conn.BeginTransactionAsync();
+            await this.allocator.InitializeAsync(setup);
+            await this.allocator.SetGenerationAsync(setup, "tenant", scopeName, 1);
+            var warmReq = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, "hold-0", "{\"hold\":1}", deadline);
+            await this.allocator.RecordWorkflowIntentAsync(setup, warmReq, pendingLimits, 0, limits);
+            await setup.CommitAsync();
+        }
+
+        using var holdGate = new SemaphoreSlim(0, 4);
+        int holdEntered = 0;
+
+        await using var dispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            limits,
+            async (grant, ct) =>
+            {
+                if (grant.Lease!.Payload == "{\"hold\":1}")
+                {
+                    Interlocked.Increment(ref holdEntered);
+                    await holdGate.WaitAsync(ct);
+                }
+
+                return Success;
+            },
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 4,
+                PrefetchPerWorker = 7,
+                MaxShardSessions = 2,
+                PollDelay = TimeSpan.FromMilliseconds(5),
+            });
+        await dispatcher.WarmAsync();
+        if (dispatcher.ActiveWakeNotifier is PostgresWakeNotifier wake)
+        {
+            await wake.WaitUntilListeningOrDisabledAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+        }
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        Task<long> runTask = dispatcher.RunUntilCompletedAsync(5, cts.Token);
+        while (Volatile.Read(ref holdEntered) < 1)
+        {
+            await Task.Delay(10, cts.Token);
+        }
+
+        await Task.Delay(30, cts.Token);
+        long commitsBeforePartialIdle = await ReadDatabaseCommitsAsync(dataSource, cts.Token);
+        await Task.Delay(160, cts.Token);
+        long commitsAfterPartialIdle = await ReadDatabaseCommitsAsync(dataSource, cts.Token);
+        await Assert.That(commitsAfterPartialIdle - commitsBeforePartialIdle).IsLessThanOrEqualTo(3L);
+
+        holdGate.Release();
+        while (dispatcher.CompletedCount < 1)
+        {
+            await Task.Delay(10, cts.Token);
+        }
+
+        await Task.Delay(30, cts.Token);
+        long commitsBeforeFullIdle = await ReadDatabaseCommitsAsync(dataSource, cts.Token);
+        await Task.Delay(160, cts.Token);
+        long commitsAfterFullIdle = await ReadDatabaseCommitsAsync(dataSource, cts.Token);
+        await Assert.That(commitsAfterFullIdle - commitsBeforeFullIdle).IsLessThanOrEqualTo(3L);
+
+        await using (var producer = await dataSource.OpenConnectionAsync(cts.Token))
+        {
+            await using var tx = await producer.BeginTransactionAsync(cts.Token);
+            for (int i = 0; i < 4; i++)
+            {
+                var req = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, $"wave-{i}", "{}", deadline);
+                var status = await this.allocator.RecordWorkflowIntentAsync(tx, req, pendingLimits, 0, limits, cts.Token);
+                await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, cts.Token);
+            await tx.CommitAsync(cts.Token);
+        }
+
+        long total = await runTask;
+        await Assert.That(total).IsEqualTo(5L);
+    }
+
+    private static async Task<long> ReadDatabaseCommitsAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            "SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()",
+            conn);
+        return (long)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+    }
 }

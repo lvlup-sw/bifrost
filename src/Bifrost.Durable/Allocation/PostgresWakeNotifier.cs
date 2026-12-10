@@ -248,6 +248,20 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         return new ValueTask<bool>(AwaitSignalOrFallbackAsync(signalTask, fallbackDelay, cancellationToken));
     }
 
+    internal Task<bool> GetWakeSignal(string pool, long observedEpoch)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        var state = this.GetPoolState(pool);
+        if (Volatile.Read(ref state.Epoch) != observedEpoch)
+        {
+            return Task.FromResult(true);
+        }
+
+        this.EnsureListenerRunning();
+        Task<bool> signalTask = Volatile.Read(ref state.WakeSignal).Task;
+        return Volatile.Read(ref state.Epoch) != observedEpoch ? Task.FromResult(true) : signalTask;
+    }
+
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
