@@ -401,7 +401,8 @@ public sealed partial class PostgresAllocator
             return true;
         }
 
-        if (pending.RoutePerTenant is not null || pending.ClassWatermarks is not null || pending.TenantClassWatermarks is not null)
+        if (pending.RoutePerTenant is not null || pending.ClassWatermarks is not null || pending.TenantClassWatermarks is not null
+            || limits.VirtualPriority is not null)
         {
             return false;
         }
