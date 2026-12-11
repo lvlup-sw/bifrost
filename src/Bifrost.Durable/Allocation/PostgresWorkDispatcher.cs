@@ -2509,67 +2509,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         {
             while (workQueue.TryDequeue(out var item, out _))
             {
-                Interlocked.Decrement(ref state.QueuedForWorkers);
-                Interlocked.Increment(ref state.ActiveWorkers);
-                AllocationOutcome outcome;
-                try
-                {
-                    outcome = await this.handler(item.Grant, CancellationToken.None);
-                }
-                catch
-                {
-                    outcome = DefaultFailureOutcome;
-                }
-
-                var grant = item.Grant;
-                if (grant.CompletedInline)
-                {
-                    Interlocked.Decrement(ref state.ActiveWorkers);
-                    continue;
-                }
-
-                if (outcome.Kind == AllocationOutcomeKind.None)
-                {
-                    Interlocked.Decrement(ref state.ShardOutstanding[item.AssignedShard]);
-                    Interlocked.Decrement(ref state.TotalOutstandingLeases);
-                    state.PumpWakes[item.AssignedShard].Pulse();
-                    Interlocked.Decrement(ref state.ActiveWorkers);
-                    continue;
-                }
-
-                var (doneWorkId, doneLeaseId) = grant.ActiveLeaseOverride ?? (grant.WorkId, grant.Lease!.LeaseId);
-                completionChannels[item.AssignedShard].Writer.TryWrite(new AllocationCompletionItem(
-                    grant.Tenant,
-                    doneWorkId,
-                    doneLeaseId,
-                    outcome));
-                state.PumpWakes[item.AssignedShard].Pulse();
-                Interlocked.Decrement(ref state.ActiveWorkers);
+                await this.RunShardedItemAsync(item, completionChannels, state);
             }
 
             long waitTicket = workerWake.PrepareWait();
             if (workQueue.TryDequeue(out var racedItem, out _))
             {
-                Interlocked.Decrement(ref state.QueuedForWorkers);
-                Interlocked.Increment(ref state.ActiveWorkers);
-                AllocationOutcome outcome;
-                try
-                {
-                    outcome = await this.handler(racedItem.Grant, CancellationToken.None);
-                }
-                catch
-                {
-                    outcome = DefaultFailureOutcome;
-                }
-
-                var grant = racedItem.Grant;
-                completionChannels[racedItem.AssignedShard].Writer.TryWrite(new AllocationCompletionItem(
-                    grant.Tenant,
-                    grant.WorkId,
-                    grant.Lease!.LeaseId,
-                    outcome));
-                state.PumpWakes[racedItem.AssignedShard].Pulse();
-                Interlocked.Decrement(ref state.ActiveWorkers);
+                await this.RunShardedItemAsync(racedItem, completionChannels, state);
                 continue;
             }
 
@@ -2580,6 +2526,50 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
             await workerWake.WaitAsync(waitTicket);
         }
+    }
+
+    /// <summary>Runs one sharded grant and queues its completion. A grant completed inline or with no outcome queues nothing.</summary>
+    private async Task RunShardedItemAsync(
+        ShardedWorkItem item,
+        Channel<AllocationCompletionItem>[] completionChannels,
+        ShardedPumpState state)
+    {
+        Interlocked.Decrement(ref state.QueuedForWorkers);
+        Interlocked.Increment(ref state.ActiveWorkers);
+        AllocationOutcome outcome;
+        try
+        {
+            outcome = await this.handler(item.Grant, CancellationToken.None);
+        }
+        catch
+        {
+            outcome = DefaultFailureOutcome;
+        }
+
+        var grant = item.Grant;
+        if (grant.CompletedInline)
+        {
+            Interlocked.Decrement(ref state.ActiveWorkers);
+            return;
+        }
+
+        if (outcome.Kind == AllocationOutcomeKind.None)
+        {
+            Interlocked.Decrement(ref state.ShardOutstanding[item.AssignedShard]);
+            Interlocked.Decrement(ref state.TotalOutstandingLeases);
+            state.PumpWakes[item.AssignedShard].Pulse();
+            Interlocked.Decrement(ref state.ActiveWorkers);
+            return;
+        }
+
+        var (doneWorkId, doneLeaseId) = grant.ActiveLeaseOverride ?? (grant.WorkId, grant.Lease!.LeaseId);
+        completionChannels[item.AssignedShard].Writer.TryWrite(new AllocationCompletionItem(
+            grant.Tenant,
+            doneWorkId,
+            doneLeaseId,
+            outcome));
+        state.PumpWakes[item.AssignedShard].Pulse();
+        Interlocked.Decrement(ref state.ActiveWorkers);
     }
 
     internal readonly record struct ShardedWorkItem(AllocatedWorkGrant Grant, int AssignedShard);
@@ -3408,6 +3398,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     if (resolved.Kind != AllocationOutcomeKind.Succeeded)
                     {
                         allSucceededSync = false;
+                    }
+
+                    if (resolved.Kind == AllocationOutcomeKind.None)
+                    {
+                        continue;
                     }
 
                     inlineCompletions.Add(new AllocationCompletionItem(
