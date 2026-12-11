@@ -30,7 +30,7 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                         ELSE v.data->'Route'->>'Dependency' END AS key, v.data->'Route'->'DependencyQuota' AS declared
                 FROM candidates AS cand
                 JOIN bifrost_allocation.intent i ON i.tenant = cand.tenant AND i.invocation_id = cand.invocation_id
-                JOIN bifrost_allocation.generation g USING (tenant, scope, generation)
+                JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                 JOIN "{documentSchema}".mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
                 LEFT JOIN launched l ON l.work_id=i.work_id
                 WHERE i.pool=$1 AND i.outcome_kind IS NULL

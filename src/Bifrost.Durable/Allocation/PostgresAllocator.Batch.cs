@@ -193,7 +193,7 @@ public sealed partial class PostgresAllocator
             FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::smallint[], $5::text[], $6::text[])
                 AS u(tn, wid, lid, kd, res, rsn), timing
             WHERE i.tenant = u.tn AND i.work_id = u.wid AND i.lease_id = u.lid AND i.outcome_kind IS NULL
-              AND i.lease_expires_at > timing.now
+              AND i.lease_expires_at > clock_timestamp()
             RETURNING i.tenant, i.work_id, i.revision, u.kd, NULLIF(u.res, '') AS res, NULLIF(u.rsn, '') AS rsn, u.lid, timing.now, i.fast_claim, i.fast_lease_id
         ),
         written AS (

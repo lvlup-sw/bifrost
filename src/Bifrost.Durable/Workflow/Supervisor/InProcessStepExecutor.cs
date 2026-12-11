@@ -19,6 +19,9 @@ internal sealed partial class InProcessStepExecutor(
     TimeProvider? clock = null,
     ILogger<InProcessStepExecutor>? logger = null) : IStepExecutor
 {
+    /// <summary>The longest delay that <see cref="CancellationTokenSource.CancelAfter(TimeSpan)"/> accepts.</summary>
+    private static readonly TimeSpan MaxCancelDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     private readonly DurableWorkerHandlers handlers = handlers ?? throw new ArgumentNullException(nameof(handlers));
     private readonly TimeProvider clock = clock ?? TimeProvider.System;
     private readonly ILogger<InProcessStepExecutor> logger = logger ?? NullLogger<InProcessStepExecutor>.Instance;
@@ -29,13 +32,9 @@ internal sealed partial class InProcessStepExecutor(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var remaining = request.ExecutionDeadline - this.clock.GetUtcNow();
-        if (remaining <= TimeSpan.Zero)
+        if (this.DeadlineElapsed(request))
         {
-            return new StepExecutionOutcome
-            {
-                Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "ExecutionDeadlineElapsed"),
-            };
+            return DeadlineElapsedOutcome();
         }
 
         JsonElement input = JsonSerializer.Deserialize(
@@ -58,8 +57,14 @@ internal sealed partial class InProcessStepExecutor(
             SubmittedWork = request.SubmittedWork,
         };
 
+        var remaining = request.ExecutionDeadline - this.clock.GetUtcNow();
+        if (remaining <= TimeSpan.Zero)
+        {
+            return DeadlineElapsedOutcome();
+        }
+
         using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadlineCts.CancelAfter(remaining);
+        deadlineCts.CancelAfter(remaining < MaxCancelDelay ? remaining : MaxCancelDelay);
         var attemptToken = deadlineCts.Token;
         var parentContext = Activity.Current?.Context ?? default;
 
@@ -74,12 +79,9 @@ internal sealed partial class InProcessStepExecutor(
                     output = (await this.handlers.InvokeAsync(workerRequest, attemptToken)).Clone();
                 });
             cancellationToken.ThrowIfCancellationRequested();
-            if (deadlineCts.IsCancellationRequested)
+            if (deadlineCts.IsCancellationRequested || this.DeadlineElapsed(request))
             {
-                return new StepExecutionOutcome
-                {
-                    Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "ExecutionDeadlineElapsed"),
-                };
+                return DeadlineElapsedOutcome();
             }
 
             return new StepExecutionOutcome
@@ -92,7 +94,7 @@ internal sealed partial class InProcessStepExecutor(
         {
             throw;
         }
-        catch (Execution.JobDeferredException deferred) when (!deadlineCts.IsCancellationRequested)
+        catch (Execution.JobDeferredException deferred) when (!deadlineCts.IsCancellationRequested && !this.DeadlineElapsed(request))
         {
             return new StepExecutionOutcome
             {
@@ -103,10 +105,7 @@ internal sealed partial class InProcessStepExecutor(
         }
         catch (OperationCanceledException) when (deadlineCts.IsCancellationRequested)
         {
-            return new StepExecutionOutcome
-            {
-                Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "ExecutionDeadlineElapsed"),
-            };
+            return DeadlineElapsedOutcome();
         }
         catch (Exception error)
         {
@@ -123,6 +122,13 @@ internal sealed partial class InProcessStepExecutor(
             };
         }
     }
+
+    private static StepExecutionOutcome DeadlineElapsedOutcome() => new()
+    {
+        Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "ExecutionDeadlineElapsed"),
+    };
+
+    private bool DeadlineElapsed(StepExecutionRequest request) => this.clock.GetUtcNow() >= request.ExecutionDeadline;
 
     [LoggerMessage(
         EventId = 1211,

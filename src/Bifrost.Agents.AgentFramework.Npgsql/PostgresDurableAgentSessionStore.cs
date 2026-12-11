@@ -187,18 +187,14 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
         """;
 
     private const string RenewSql = """
-        WITH timing AS MATERIALIZED (
-            SELECT clock_timestamp() AS now
-        )
         UPDATE bifrost_effects.agent_session AS s
-        SET lease_expires_at = GREATEST(s.lease_expires_at, timing.now + $5),
-            updated_at = timing.now
-        FROM timing
+        SET lease_expires_at = GREATEST(s.lease_expires_at, clock_timestamp() + $5),
+            updated_at = clock_timestamp()
         WHERE s.tenant = $1
           AND s.session_id = $2
           AND s.revision = $3
           AND s.lease_token = $4
-          AND s.lease_expires_at > timing.now
+          AND s.lease_expires_at > clock_timestamp()
         """;
 
     private const string ReadSnapshotSql = """
@@ -206,6 +202,8 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
         FROM bifrost_effects.agent_session
         WHERE tenant = $1 AND session_id = $2
         """;
+
+    private static readonly JsonDocumentOptions SnapshotOptions = new() { MaxDepth = 64 };
 
     private readonly NpgsqlDataSource dataSource;
     private readonly TimeSpan leaseDuration;
@@ -284,7 +282,7 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
         JsonElement? snapshot = null;
         if (!await reader.IsDBNullAsync(2, cancellationToken))
         {
-            using var document = JsonDocument.Parse(reader.GetString(2));
+            using var document = JsonDocument.Parse(reader.GetString(2), SnapshotOptions);
             snapshot = document.RootElement.Clone();
         }
 
@@ -306,6 +304,17 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
 
         cancellationToken.ThrowIfCancellationRequested();
         string rawJson = updatedSession.GetRawText();
+        try
+        {
+            using var readable = JsonDocument.Parse(rawJson, SnapshotOptions);
+        }
+        catch (JsonException error)
+        {
+            throw new ArgumentException(
+                $"Updated session state is nested deeper than the {SnapshotOptions.MaxDepth} levels that the store reads back.",
+                nameof(updatedSession),
+                error);
+        }
 
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand(CommitSql, connection);
@@ -402,7 +411,7 @@ public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionSto
             return (version, null);
         }
 
-        using var document = JsonDocument.Parse(reader.GetString(1));
+        using var document = JsonDocument.Parse(reader.GetString(1), SnapshotOptions);
         return (version, document.RootElement.Clone());
     }
 

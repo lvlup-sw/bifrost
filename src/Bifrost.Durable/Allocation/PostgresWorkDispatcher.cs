@@ -982,6 +982,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     {
                         pendingCompletions.Add(readyCompletion);
                     }
+                    else if (Volatile.Read(ref state.OutstandingLeases) == 0)
+                    {
+                        await Task.Yield();
+                    }
                     else if (!stopWhenDrained && this.wakeNotifier is PostgresWakeNotifier { IsListening: true } pgLive)
                     {
                         Task<bool> wakeSignal = pgLive.GetWakeSignal(this.pool, wakeEpoch);

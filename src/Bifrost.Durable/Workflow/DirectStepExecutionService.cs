@@ -218,11 +218,21 @@ internal sealed partial class DirectStepExecutionService(
             handoffSlotReleased.Release();
         }
 
+        void ReturnUnusedSlots(int count)
+        {
+            if (count <= 0)
+            {
+                return;
+            }
+
+            Interlocked.Add(ref inFlight, -count);
+            handoffSlotReleased.Release();
+        }
+
         void SpawnClaimedVisit(ClaimedStepVisit item)
         {
             Guid workId = item.Claim.WorkId;
-            Task? task = null;
-            task = this.ExecuteAndCompleteVisitAsync(
+            Task task = this.ExecuteAndCompleteVisitAsync(
                 pool,
                 item,
                 executionTimeout,
@@ -231,16 +241,13 @@ internal sealed partial class DirectStepExecutionService(
                 dataSource,
                 wakeNotifier,
                 stoppingToken,
-                () =>
-                {
-                    if (task is not null)
-                    {
-                        runningTasks.TryRemove(new KeyValuePair<Guid, Task>(workId, task));
-                    }
-
-                    ReleaseSlots(1);
-                });
+                () => ReleaseSlots(1));
             runningTasks[workId] = task;
+            _ = task.ContinueWith(
+                finished => runningTasks.TryRemove(new KeyValuePair<Guid, Task>(workId, finished)),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
 
         Task directReaderTask = Task.CompletedTask;
@@ -324,7 +331,7 @@ internal sealed partial class DirectStepExecutionService(
                 }
                 finally
                 {
-                    ReleaseSlots(reserved - claimed.Count);
+                    ReturnUnusedSlots(reserved - claimed.Count);
                 }
 
                 if (claimed.Count == 0)

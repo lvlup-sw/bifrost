@@ -15,19 +15,15 @@ public sealed partial class PostgresAllocator
             SELECT *
             FROM unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::uuid[], $6::uuid[])
                 AS u(tenant, scope, generation, invocation_id, work_id, lease_id)
-        ),
-        timing AS MATERIALIZED (
-            SELECT clock_timestamp() AS now
         )
         UPDATE bifrost_allocation.intent AS i
-        SET lease_expires_at = GREATEST(i.lease_expires_at, timing.now + $7)
+        SET lease_expires_at = GREATEST(i.lease_expires_at, clock_timestamp() + $7)
         FROM input AS u
         JOIN bifrost_allocation.generation AS g
             ON g.tenant = u.tenant AND g.scope = u.scope AND g.generation = u.generation
-        CROSS JOIN timing
         WHERE i.tenant = u.tenant AND i.scope = u.scope AND i.generation = u.generation
             AND i.invocation_id = u.invocation_id AND i.work_id = u.work_id AND i.lease_id = u.lease_id
-            AND i.lease_expires_at > timing.now AND i.outcome_kind IS NULL
+            AND i.lease_expires_at > clock_timestamp() AND i.outcome_kind IS NULL
         RETURNING i.work_id
         """;
 

@@ -261,12 +261,6 @@ public sealed partial class DurableCoordinator
         RETURNING clock_timestamp()
         """;
 
-    private const string RollbackUnusedFreshGenerationSql = """
-        DELETE FROM bifrost_allocation.generation AS g
-        WHERE g.tenant = $1 AND g.scope = $2 AND g.generation = 1
-          AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i WHERE i.tenant = $1 AND i.scope = $2)
-        """;
-
     private async Task<WorkflowStartResult> StageProducerStartAsync(
         WorkflowTransactionContext context, RemoteJobPrincipal principal, JobKeyV1 job, VersionedKey key, string stateSchema,
         JsonElement state, string deliveryKey, DurableWorkflowStartGrant grant, Guid delivery, string scope,
@@ -280,6 +274,8 @@ public sealed partial class DurableCoordinator
 
         if (canUseFastNewScope)
         {
+            const string fastSavepoint = "bifrost_workflow_fast_start";
+            await context.Transaction.SaveAsync(fastSavepoint, token);
             await using var fastAcquire = new NpgsqlCommand(FastAcquireNewProducerScopeSql, context.Transaction.Connection, context.Transaction);
             fastAcquire.Parameters.AddWithValue($"workflow-delivery-{delivery:N}");
             fastAcquire.Parameters.AddWithValue(principal.TenantId);
@@ -306,10 +302,7 @@ public sealed partial class DurableCoordinator
                 }
                 catch (WorkflowStartOverloadedException) when (!context.SharesStagedWork)
                 {
-                    await using var cleanup = new NpgsqlCommand(RollbackUnusedFreshGenerationSql, context.Transaction.Connection, context.Transaction);
-                    cleanup.Parameters.AddWithValue(principal.TenantId);
-                    cleanup.Parameters.AddWithValue(scope);
-                    await cleanup.ExecuteNonQueryAsync(token);
+                    await context.Transaction.RollbackAsync(fastSavepoint, token);
                     context.DiscardStagedWork();
                     return new WorkflowStartResult.Rejected(JobStartFailure.Full);
                 }
@@ -318,12 +311,15 @@ public sealed partial class DurableCoordinator
                     context.RefuseOverloadedVisits = false;
                 }
 
+                await context.Transaction.ReleaseAsync(fastSavepoint, token);
                 context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service)
                 {
                     InitialState = state.Clone(),
                 });
                 return new WorkflowStartResult.Accepted(Receipt(run, job.Service, fastFirst?.InvocationId), false);
             }
+
+            await context.Transaction.ReleaseAsync(fastSavepoint, token);
         }
         else
         {

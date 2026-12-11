@@ -244,7 +244,7 @@ public sealed partial class PostgresAllocator
             opKeys[i] = req.OperationKey;
             fingerprints[i] = Fingerprint(req);
             payloads[i] = req.Payload;
-            deadlines[i] = req.Deadline;
+            deadlines[i] = req.Deadline.ToUniversalTime();
             workIds[i] = candidate.WorkId;
             leaseIds[i] = candidate.LeaseId;
         }
@@ -493,7 +493,7 @@ public sealed partial class PostgresAllocator
             opKeys[i] = req.OperationKey;
             fingerprints[i] = Fingerprint(req);
             payloads[i] = req.Payload;
-            deadlines[i] = req.Deadline;
+            deadlines[i] = req.Deadline.ToUniversalTime();
             workIds[i] = candidate.WorkId;
             leaseIds[i] = candidate.LeaseId;
         }
@@ -797,13 +797,13 @@ public sealed partial class PostgresAllocator
             opKeys[i] = req.OperationKey;
             fingerprints[i] = Fingerprint(req);
             payloads[i] = req.Payload;
-            deadlines[i] = req.Deadline;
+            deadlines[i] = req.Deadline.ToUniversalTime();
             priorities[i] = item.Priority;
             laneKeys[i] = item.LaneKey;
             stripes[i] = item.InitialStripe;
             hasRanks[i] = item.HasVirtualRank;
             rankOffsets[i] = item.RankOffset;
-            firstGrantAfters[i] = req.FirstGrantAfter;
+            firstGrantAfters[i] = req.FirstGrantAfter?.ToUniversalTime();
         }
 
         await using var cmd = Command(transaction, RecordConfiguredBatchWorkflowIntentsMultiSql);

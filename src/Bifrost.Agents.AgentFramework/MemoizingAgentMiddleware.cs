@@ -56,6 +56,14 @@ internal sealed class AttemptStepMemoScope
         return new Lease(previous);
     }
 
+    /// <summary>Sets <paramref name="scope"/>, which can be null, as the ambient scope until the lease is disposed.</summary>
+    internal static Lease Swap(AttemptStepMemoScope? scope)
+    {
+        var previous = Ambient.Value;
+        Ambient.Value = scope;
+        return new Lease(previous);
+    }
+
     internal int NextChatOrdinal() => Interlocked.Increment(ref this.chatCallCount);
 
     internal void MarkChatReplayed() => Interlocked.Increment(ref this.replayedChatCallCount);
@@ -193,7 +201,13 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
 
             if (replayed is not null)
             {
-                foreach (var replayedUpdate in replayed.ToChatResponseUpdates())
+                var replayedUpdates = replayed.ToChatResponseUpdates();
+                if (replayed.ContinuationToken is { } replayedToken && replayedUpdates.Length > 0)
+                {
+                    replayedUpdates[^1].ContinuationToken = replayedToken;
+                }
+
+                foreach (var replayedUpdate in replayedUpdates)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     yield return replayedUpdate;
@@ -233,6 +247,11 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
         try
         {
             var aggregated = collected.ToChatResponse();
+            if (aggregated.ContinuationToken is null && collected.Count > 0 && collected[^1].ContinuationToken is { } liveToken)
+            {
+                aggregated.ContinuationToken = liveToken;
+            }
+
             var committed = await scope.Context.RunAsync(
                 stepKey,
                 ChatResponseTypeInfo,
@@ -240,8 +259,9 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
                 ChatStepSchemaId,
                 cancellationToken);
             if (!ReferenceEquals(committed, aggregated)
-                && !JsonSerializer.SerializeToUtf8Bytes(committed, ChatResponseTypeInfo).AsSpan()
-                    .SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(aggregated, ChatResponseTypeInfo)))
+                && !JsonElement.DeepEquals(
+                    JsonSerializer.SerializeToElement(committed, ChatResponseTypeInfo),
+                    JsonSerializer.SerializeToElement(aggregated, ChatResponseTypeInfo)))
             {
                 throw new InvalidOperationException(
                     "A concurrent turn committed a different response for this step. Retry the turn to replay the committed response.");

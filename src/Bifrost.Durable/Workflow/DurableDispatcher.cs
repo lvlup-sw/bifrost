@@ -217,10 +217,16 @@ public sealed class DurableDispatcher(
                             return null;
                         }
 
-                        var settledDoc = address == source
-                            ? document.LinkReceipt(receipt)
+                        var owner = address == source
+                            ? document
                             : await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
-                        return settledDoc is null ? null : new(new(address, receipt.WorkId, lease.LeaseId), settledDoc);
+                        if (owner is null)
+                        {
+                            return null;
+                        }
+
+                        var settledDoc = owner.LinkReceipt(receipt) with { WakeAt = null, WakeToken = null, CapacityRetry = false };
+                        return new(new(address, receipt.WorkId, lease.LeaseId), settledDoc);
                     }, cancellationToken);
                 if (claim is not null)
                 {

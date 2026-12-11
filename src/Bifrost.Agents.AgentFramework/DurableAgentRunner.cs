@@ -180,6 +180,7 @@ public sealed class DurableAgentRunner
             if (streaming)
             {
                 var updates = new List<AgentResponseUpdate>();
+                var outerScope = AttemptStepMemoScope.Current;
                 using (AttemptStepMemoScope.Push(memoScope))
                 {
                     await foreach (var update in this.agent.RunStreamingAsync(turn.Prompt, session, cancellationToken: turnToken))
@@ -187,7 +188,10 @@ public sealed class DurableAgentRunner
                         updates.Add(update);
                         if (onUpdate is not null)
                         {
-                            await onUpdate(update, turnToken);
+                            using (AttemptStepMemoScope.Swap(outerScope))
+                            {
+                                await onUpdate(update, turnToken);
+                            }
                         }
                     }
                 }
@@ -256,20 +260,25 @@ public sealed class DurableAgentRunner
         }
         finally
         {
-            if (toolSession is not null)
+            try
             {
-                await toolSession.CloseAsync();
-            }
+                if (toolSession is not null)
+                {
+                    await toolSession.CloseAsync();
+                }
 
-            if (renewal is not null)
-            {
-                await renewal.StopAsync();
-                await renewing;
+                if (renewal is not null)
+                {
+                    await renewal.StopAsync();
+                    await renewing;
+                }
             }
-
-            if (lease is not null && this.options.SessionStore is { } releaseStore)
+            finally
             {
-                await releaseStore.ReleaseAsync(lease, CancellationToken.None);
+                if (lease is not null && this.options.SessionStore is { } releaseStore)
+                {
+                    await releaseStore.ReleaseAsync(lease, CancellationToken.None);
+                }
             }
         }
     }
@@ -328,20 +337,27 @@ public sealed class DurableAgentRunner
     /// </summary>
     private sealed class SessionLeaseRenewal
     {
+        private static readonly TimeSpan MaxDelay = TimeSpan.FromMilliseconds(int.MaxValue - 1);
         private readonly CancellationTokenSource stop = new();
         private readonly TimeSpan interval;
         private Exception? lost;
 
         public SessionLeaseRenewal(TimeSpan leaseDuration) =>
-            this.interval = TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(10).Ticks, leaseDuration.Ticks / 3));
+            this.interval = TimeSpan.FromTicks(Math.Clamp(leaseDuration.Ticks / 3, TimeSpan.FromMilliseconds(10).Ticks, MaxDelay.Ticks));
 
         public Exception? Lost => Volatile.Read(ref this.lost);
 
         public async Task StopAsync()
         {
-            if (!this.stop.IsCancellationRequested)
+            try
             {
-                await this.stop.CancelAsync();
+                if (!this.stop.IsCancellationRequested)
+                {
+                    await this.stop.CancelAsync();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
             }
         }
 
@@ -377,6 +393,10 @@ public sealed class DurableAgentRunner
                 catch (ObjectDisposedException)
                 {
                 }
+            }
+            finally
+            {
+                this.stop.Dispose();
             }
         }
     }
