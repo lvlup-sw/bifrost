@@ -18,7 +18,7 @@ src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                CREATE OR REPL
 src/Bifrost.Quartz/QuartzStorageMigration.cs:        await using var create = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS {QuoteIdentifier(schema)}", connection);
 src/Bifrost.Server/ServerWorkflowRuntime.cs:        ALTER TABLE bifrost_server.workflow_checkpoint
 src/Bifrost.Server/ServerWorkflowRuntime.cs:        ALTER TABLE bifrost_server.workflow_signal
-src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE INDEX IF NOT EXISTS workflow_run_by_workflow_idx
+src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE INDEX IF NOT EXISTS workflow_run_by_workflow_started_idx
 src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE INDEX IF NOT EXISTS workflow_run_running_idx
 src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE SCHEMA IF NOT EXISTS bifrost_server;
 src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE TABLE IF NOT EXISTS bifrost_server.deployment (

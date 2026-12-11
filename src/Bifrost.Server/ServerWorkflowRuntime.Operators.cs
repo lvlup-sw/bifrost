@@ -246,8 +246,7 @@ public sealed partial class ServerWorkflowRuntime
                     graph_digest = $10,
                     status = $11,
                     current_node = $12,
-                    state_envelope = $13::jsonb,
-                    loop_iterations = $14::jsonb,
+                    state_envelope = $13,
                     updated_at = clock_timestamp()
                 WHERE tenant = $1
                   AND workflow_name = $2
@@ -272,7 +271,6 @@ public sealed partial class ServerWorkflowRuntime
             updateCmd.Parameters.AddWithValue(nextStatus.ToString());
             updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)nextNode ?? DBNull.Value });
             updateCmd.Parameters.AddWithValue(stateJson);
-            updateCmd.Parameters.AddWithValue(loopsJson);
 
             int rows = await updateCmd.ExecuteNonQueryAsync(cancellationToken);
             if (rows == 0)
@@ -493,8 +491,7 @@ public sealed partial class ServerWorkflowRuntime
                     graph_digest = $9,
                     status = $10,
                     current_node = $11,
-                    state_envelope = $12::jsonb,
-                    loop_iterations = $13::jsonb,
+                    state_envelope = $12,
                     visited_nodes = visited_nodes || to_jsonb(ARRAY[$11]::text[]),
                     updated_at = clock_timestamp()
                 WHERE tenant = $1
@@ -517,7 +514,6 @@ public sealed partial class ServerWorkflowRuntime
             updateCmd.Parameters.AddWithValue(nextStatus.ToString());
             updateCmd.Parameters.AddWithValue(restoredNode);
             updateCmd.Parameters.AddWithValue(stateJson);
-            updateCmd.Parameters.AddWithValue(loopsJson);
 
             int rows = await updateCmd.ExecuteNonQueryAsync(cancellationToken);
             if (rows == 0)

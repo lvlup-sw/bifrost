@@ -486,6 +486,14 @@ public sealed partial class ServerWorkflowRuntime
             """
             UPDATE bifrost_server.workflow_run
             SET status = 'ReviewRequired',
+                state_envelope = coalesce(state_envelope, (
+                    SELECT cp.state_envelope
+                    FROM bifrost_server.workflow_checkpoint AS cp
+                    WHERE cp.tenant = workflow_run.tenant
+                      AND cp.workflow_name = workflow_run.workflow_name
+                      AND cp.workflow_version = workflow_run.workflow_version
+                      AND cp.scope = workflow_run.scope
+                      AND cp.revision = workflow_run.revision)),
                 revision = revision + 1,
                 updated_at = clock_timestamp()
             WHERE tenant = $1

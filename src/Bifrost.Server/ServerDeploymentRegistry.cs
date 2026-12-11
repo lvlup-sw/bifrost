@@ -1173,9 +1173,17 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         await using (var runCmd = new NpgsqlCommand(
             """
-            SELECT DISTINCT state_envelope->>'schemaId', (state_envelope->>'schemaVersion')::integer
-            FROM bifrost_server.workflow_run
-            WHERE tenant = $1 AND status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
+            SELECT DISTINCT s.envelope->>'schemaId', (s.envelope->>'schemaVersion')::integer
+            FROM bifrost_server.workflow_run AS r
+            LEFT JOIN bifrost_server.workflow_checkpoint AS cp
+              ON r.state_envelope IS NULL
+             AND cp.tenant = r.tenant
+             AND cp.workflow_name = r.workflow_name
+             AND cp.workflow_version = r.workflow_version
+             AND cp.scope = r.scope
+             AND cp.revision = r.revision
+            CROSS JOIN LATERAL (SELECT coalesce(r.state_envelope, cp.state_envelope)::jsonb AS envelope) AS s
+            WHERE r.tenant = $1 AND r.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
             """,
             conn,
             tx))

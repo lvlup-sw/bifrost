@@ -50,11 +50,11 @@ public sealed partial class ServerWorkflowRuntime
             INSERT INTO bifrost_server.workflow_run (
                 tenant, workflow_name, workflow_version, scope, run_id,
                 deployment_id, graph_digest, generation, revision, status, current_node,
-                state_envelope, loop_iterations, visited_nodes, operation_key, started_at, updated_at
+                state_envelope, visited_nodes, operation_key, started_at, updated_at
             )
             SELECT tenant, wf_name, wf_ver, scope, run_id,
                    dep_id, digest, 1, 1, status, NULLIF(next_node, ''),
-                   state_json::jsonb, loops_json::jsonb, visited_json::jsonb, NULLIF(op_key, ''),
+                   CASE WHEN next_node = '' THEN state_json END, visited_json::jsonb, NULLIF(op_key, ''),
                    clock_timestamp(), clock_timestamp()
             FROM input
             ORDER BY tenant COLLATE "C", wf_name COLLATE "C", wf_ver, scope COLLATE "C"
@@ -65,7 +65,7 @@ public sealed partial class ServerWorkflowRuntime
             INSERT INTO bifrost_server.workflow_checkpoint
                 (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
             SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, 1, 1, inp.next_node, inp.effect_scope,
-                   inp.state_json::jsonb, inp.loops_json::jsonb, NULLIF(inp.staged_json, '')::jsonb
+                   inp.state_json, inp.loops_json, NULLIF(inp.staged_json, '')
             FROM input AS inp
             JOIN inserted AS ins
               ON ins.tenant = inp.tenant
@@ -100,8 +100,7 @@ public sealed partial class ServerWorkflowRuntime
             SET revision = inp.next_rev,
                 status = inp.status,
                 current_node = NULLIF(inp.next_node, ''),
-                state_envelope = inp.state_json::jsonb,
-                loop_iterations = inp.loops_json::jsonb,
+                state_envelope = CASE WHEN inp.next_node = '' THEN inp.state_json END,
                 visited_nodes = CASE
                     WHEN inp.next_node = '' THEN wr.visited_nodes
                     ELSE wr.visited_nodes || to_jsonb(ARRAY[inp.next_node]::text[])
@@ -130,7 +129,7 @@ public sealed partial class ServerWorkflowRuntime
             INSERT INTO bifrost_server.workflow_checkpoint
                 (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
             SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.expected_gen, inp.next_rev,
-                   inp.next_node, inp.effect_scope, inp.state_json::jsonb, inp.loops_json::jsonb, NULLIF(inp.staged_json, '')::jsonb
+                   inp.next_node, inp.effect_scope, inp.state_json, inp.loops_json, NULLIF(inp.staged_json, '')
             FROM input AS inp
             JOIN updated AS upd ON upd.ord = inp.ord
             WHERE inp.next_node <> ''
@@ -221,8 +220,7 @@ public sealed partial class ServerWorkflowRuntime
             SET revision = inp.expected_rev + 1,
                 status = 'Running',
                 current_node = inp.next_node,
-                state_envelope = inp.state_json::jsonb,
-                loop_iterations = inp.loops_json::jsonb,
+                state_envelope = NULL,
                 visited_nodes = wr.visited_nodes || to_jsonb(ARRAY[inp.next_node]::text[]),
                 updated_at = t.now
             FROM input AS inp
@@ -267,7 +265,7 @@ public sealed partial class ServerWorkflowRuntime
             INSERT INTO bifrost_server.workflow_checkpoint
                 (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
             SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.expected_gen, inp.expected_rev + 1,
-                   inp.next_node, inp.next_effect_scope, inp.state_json::jsonb, inp.loops_json::jsonb, inp.staged_json::jsonb
+                   inp.next_node, inp.next_effect_scope, inp.state_json, inp.loops_json, inp.staged_json
             FROM input AS inp
             JOIN completed_prev AS cp ON cp.ord = inp.ord
             ON CONFLICT (tenant, workflow_name, workflow_version, scope, revision) DO UPDATE
@@ -1079,8 +1077,8 @@ public sealed partial class ServerWorkflowRuntime
                 },
             };
 
-            byte[] nextPayloadUtf8 = JsonSerializer.SerializeToUtf8Bytes(nextPayloadObj, WireOptions);
-            string nextPayloadText = Encoding.UTF8.GetString(nextPayloadUtf8);
+            string nextPayloadText = SerializeStoredStepPayload(nextPayloadObj);
+            byte[] nextPayloadUtf8 = Encoding.UTF8.GetBytes(nextPayloadText);
             DateTimeOffset deadline = DateTimeOffset.TryParse(staged.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDeadline)
                 ? parsedDeadline
                 : DateTimeOffset.UtcNow.AddHours(1);
@@ -1499,7 +1497,7 @@ public sealed partial class ServerWorkflowRuntime
             InvocationId: invocationId,
             Pool: this.options.DefaultPool,
             OperationKey: allocatorOperationKey,
-            Payload: JsonSerializer.Serialize(grantPayload, WireOptions),
+            Payload: this.StoreStepPayload(tenant, invocationId, grantPayload),
             Deadline: deadline)
         {
             FairnessKey = staged.FairnessKey,
