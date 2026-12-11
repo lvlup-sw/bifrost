@@ -396,7 +396,7 @@ public sealed class UnifiedFlowParityTests
             """
             : string.Empty;
 
-        var unified = $$"""
+        return $$"""
             using System;
             using Bifrost.Services;
             using Bifrost.Services.Routes;
@@ -475,8 +475,6 @@ public sealed class UnifiedFlowParityTests
             {{Fixture("AssuranceBindings.cs.txt")}}
             {{contractHelpers}}
             """;
-
-        return emit ? AssuranceReducers.AddToUnified(unified) : unified;
     }
 
     private static string BuildRoutesAssuranceSource(bool emit, bool includeReview)
@@ -535,7 +533,7 @@ public sealed class UnifiedFlowParityTests
                 $"public static string Project({state} state, CompletionReceipt receipt) => receipt.End; }}";
         }
 
-        return AssuranceReducers.AddToRoutes(source);
+        return source;
     }
 
     private const string MetadataMerge = """
