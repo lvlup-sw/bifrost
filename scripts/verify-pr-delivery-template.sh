@@ -101,9 +101,10 @@ if grep -rq 'PrDelivery' "$SOLUTION" --include='*.cs' --include='*.csproj' --inc
   exit 1
 fi
 
+# --load puts the image in the daemon when the CI agent builds with a remote buildx driver.
 if docker info >/dev/null 2>&1; then
   echo "--- Worker image"
-  docker build -q -f "$SOLUTION/Acme.Delivery.Worker/Dockerfile" -t acme-delivery-worker:verify "$SOLUTION"
+  docker build -q --load -f "$SOLUTION/Acme.Delivery.Worker/Dockerfile" -t acme-delivery-worker:verify "$SOLUTION"
   docker image rm acme-delivery-worker:verify >/dev/null
 else
   echo "--- Worker image: skipped, Docker is not available"
