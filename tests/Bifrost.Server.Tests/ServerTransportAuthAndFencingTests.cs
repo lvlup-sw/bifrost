@@ -654,7 +654,11 @@ public sealed class ServerTransportAuthAndFencingTests
 
         public async ValueTask DisposeAsync()
         {
-            NpgsqlConnection.ClearAllPools();
+            using (var pooled = new NpgsqlConnection(this.ConnectionString))
+            {
+                NpgsqlConnection.ClearPool(pooled);
+            }
+
             await using var conn = new NpgsqlConnection(this.adminConnectionString);
             await conn.OpenAsync();
             await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);

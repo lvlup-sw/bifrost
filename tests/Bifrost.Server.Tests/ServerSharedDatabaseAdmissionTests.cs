@@ -137,9 +137,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
 
         await using (var rollbackTx = await domainConn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
-            await ExecuteNonQueryAsync(
-                rollbackTx,
-                "SET LOCAL bifrost.remote_admission_server_version = '1.1'");
+            await SetServerContractVersionAsync(rollbackTx, 1, 1);
             await ExecuteNonQueryAsync(
                 rollbackTx,
                 "INSERT INTO app_domain.orders (order_id, amount_cents) VALUES ('ord-rollback', 9900)");
@@ -172,6 +170,22 @@ public sealed class ServerSharedDatabaseAdmissionTests
             await rollbackTx.RollbackAsync();
         }
 
+        await using (var repeatableReadTx = await domainConn.BeginTransactionAsync(IsolationLevel.RepeatableRead))
+        {
+            var repeatableReadJob = await clientV1Minor0.AdmitJobAsync(
+                repeatableReadTx,
+                "tenant-shared-db",
+                new ServerJobStartRequest
+                {
+                    JobName = "audit-ledger-job",
+                    JobVersion = 1,
+                    OperationKey = "op-repeatable-read-job",
+                    Input = new { orderId = "ord-repeatable-read" },
+                });
+            await Assert.That(repeatableReadJob.Status).IsEqualTo(IntentStatus.Recorded);
+            await repeatableReadTx.RollbackAsync();
+        }
+
         await Task.Delay(150);
         await Assert.That(jobExecutions).IsEqualTo(0);
         await Assert.That(workflowStepExecutions).IsEqualTo(0);
@@ -182,12 +196,18 @@ public sealed class ServerSharedDatabaseAdmissionTests
             await Assert.That(count).IsEqualTo(0L);
         }
 
+        await using (var intentCmd = new NpgsqlCommand(
+            "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = 'tenant-shared-db' AND operation_key IN ('op-rollback-job', 'op-repeatable-read-job')",
+            domainConn))
+        {
+            long staged = (long)(await intentCmd.ExecuteScalarAsync())!;
+            await Assert.That(staged).IsEqualTo(0L);
+        }
+
         Guid admittedJobInvocationId;
         await using (var commitTx = await domainConn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
-            await ExecuteNonQueryAsync(
-                commitTx,
-                "SET LOCAL bifrost.remote_admission_server_version = '1.1'");
+            await SetServerContractVersionAsync(commitTx, 1, 1);
             await ExecuteNonQueryAsync(
                 commitTx,
                 "INSERT INTO app_domain.orders (order_id, amount_cents) VALUES ('ord-commit-1', 42500)");
@@ -244,6 +264,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
             await Assert.That(wfReceipt.Status).IsEqualTo(IntentStatus.Recorded);
             await Assert.That(wfReceipt.ServerVersion).IsEqualTo(new RemoteAdmissionContractVersion(1, 1));
 
+            await SetServerContractVersionAsync(commitTx, 1, 0);
             await commitTx.CommitAsync();
         }
 
@@ -253,7 +274,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
         ServerWorkflowSnapshot? settledWorkflow = null;
         for (int i = 0; i < 100; i++)
         {
-            var q = await http.GetAsync("/bifrost/v1/workflows/order-fulfillment/1/order-commit-1:query");
+            using var q = await http.GetAsync("/bifrost/v1/workflows/order-fulfillment/1/order-commit-1:query");
             if (q.StatusCode == HttpStatusCode.OK)
             {
                 settledWorkflow = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
@@ -298,9 +319,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
 
         await using (var serverMajor2Tx = await domainConn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
-            await ExecuteNonQueryAsync(
-                serverMajor2Tx,
-                "SET LOCAL bifrost.remote_admission_server_version = '2.0'");
+            await SetServerContractVersionAsync(serverMajor2Tx, 2, 0);
             var ex = await Assert.ThrowsAsync<IncompatibleRemoteAdmissionContractException>(async () =>
             {
                 _ = await clientV1Minor0.AdmitJobAsync(
@@ -320,6 +339,21 @@ public sealed class ServerSharedDatabaseAdmissionTests
         }
     }
 
+    /// <summary>
+    /// Simulates an installed admission contract of another version inside <paramref name="transaction"/>.
+    /// The function replacement is transactional, so a rollback restores the installed 1.0 contract.
+    /// </summary>
+    private static Task SetServerContractVersionAsync(NpgsqlTransaction transaction, int major, int minor) =>
+        ExecuteNonQueryAsync(
+            transaction,
+            string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"""
+                CREATE OR REPLACE FUNCTION bifrost_allocation.remote_admission_contract_v1(
+                    OUT major_version integer,
+                    OUT minor_version integer)
+                LANGUAGE sql STABLE AS $$ SELECT {major}, {minor} $$
+                """));
     private static async Task ExecuteNonQueryAsync(NpgsqlTransaction tx, string sql)
     {
         await using var cmd = new NpgsqlCommand(sql, tx.Connection, tx);
@@ -424,6 +458,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
         });
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
+            opts.AllowTenantHeaderFallback = true;
             opts.DefaultPoolCapacity = 16;
         });
 
@@ -485,7 +520,11 @@ public sealed class ServerSharedDatabaseAdmissionTests
 
         public async ValueTask DisposeAsync()
         {
-            NpgsqlConnection.ClearAllPools();
+            using (var pooled = new NpgsqlConnection(this.ConnectionString))
+            {
+                NpgsqlConnection.ClearPool(pooled);
+            }
+
             await using var conn = new NpgsqlConnection(this.adminConnectionString);
             await conn.OpenAsync();
             await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);

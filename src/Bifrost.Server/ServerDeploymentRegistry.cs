@@ -162,6 +162,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private readonly bool ownsClient;
     private readonly object routingGate = new();
     private readonly Dictionary<(string Tenant, string DeploymentId), CachedDeployment> byId = new();
+    private readonly HashSet<(string Tenant, string DeploymentId)> drainedIds = new();
     private readonly Dictionary<(string Tenant, string WorkflowKey), List<string>> workflowDeployments = new();
     private readonly Dictionary<(string Tenant, string JobKey), List<string>> jobDeployments = new();
 
@@ -288,7 +289,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
         {
             await using var existingCmd = new NpgsqlCommand(
                 """
-                SELECT base_uri, graph_digest, draining, registered_at
+                SELECT base_uri, graph_digest, draining, registered_at,
+                       manifest = $3::jsonb AND state_schema_versions = $4::jsonb
                 FROM bifrost_server.deployment
                 WHERE tenant = $1 AND deployment_id = $2
                 FOR UPDATE
@@ -297,11 +299,14 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 tx);
             existingCmd.Parameters.AddWithValue(tenant);
             existingCmd.Parameters.AddWithValue(deploymentId);
+            existingCmd.Parameters.AddWithValue(manifestJson);
+            existingCmd.Parameters.AddWithValue(schemasJson);
 
             bool exists = false;
             string? existingUri = null;
             string? existingDigest = null;
             DateTimeOffset existingAt = default;
+            bool sameMetadata = false;
             await using (var reader = await existingCmd.ExecuteReaderAsync(cancellationToken))
             {
                 if (await reader.ReadAsync(cancellationToken))
@@ -311,6 +316,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     existingDigest = reader.GetString(1);
                     draining = reader.GetBoolean(2);
                     existingAt = await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
+                    sameMetadata = reader.GetBoolean(4);
                 }
             }
 
@@ -321,6 +327,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 {
                     throw new DeploymentConflictException(
                         $"Deployment '{deploymentId}' is immutable and is already bound to '{existingUri}' (digest {existingDigest?[..12]}). Mint a new deployment ID for a new rollout.");
+                }
+
+                if (!sameMetadata)
+                {
+                    throw new DeploymentConflictException(
+                        $"Deployment '{deploymentId}' is immutable and already advertises a different manifest or state schema set. Mint a new deployment ID for a new rollout.");
                 }
 
                 registeredAt = existingAt;
@@ -403,6 +415,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         lock (this.routingGate)
         {
+            this.drainedIds.Add((tenant, deploymentId));
             if (this.byId.TryGetValue((tenant, deploymentId), out var cached))
             {
                 this.byId[(tenant, deploymentId)] = cached with { Draining = true };
@@ -446,7 +459,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     WHERE i.tenant = d.tenant
                       AND i.outcome_kind IS NULL
                       AND i.payload IS NOT NULL
-                      AND i.payload LIKE '%"deploymentId":"' || d.deployment_id || '"%')
+                      AND i.payload LIKE '%"deploymentId"%'
+                      AND CASE WHEN pg_input_is_valid(i.payload, 'jsonb')
+                               THEN i.payload::jsonb ->> 'deploymentId'
+                          END = d.deployment_id)
             FROM bifrost_server.deployment AS d
             WHERE d.tenant = $1 AND d.deployment_id = $2
             """,
@@ -495,7 +511,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     WHERE i.tenant = d.tenant
                       AND i.outcome_kind IS NULL
                       AND i.payload IS NOT NULL
-                      AND i.payload LIKE '%"deploymentId":"' || d.deployment_id || '"%')
+                      AND i.payload LIKE '%"deploymentId"%'
+                      AND CASE WHEN pg_input_is_valid(i.payload, 'jsonb')
+                               THEN i.payload::jsonb ->> 'deploymentId'
+                          END = d.deployment_id)
             FROM bifrost_server.deployment AS d
             WHERE d.tenant = $1
             ORDER BY d.registered_at DESC
@@ -609,6 +628,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
                         return dep.DeploymentId;
                     }
                 }
+
+                if (candidates.Count > 0)
+                {
+                    throw new DeploymentConflictException(
+                        $"All registered deployments for job '{jobKey}' in tenant '{tenant}' are currently draining.");
+                }
             }
         }
 
@@ -638,8 +663,13 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     $"Target deployment '{targetDeploymentId}' is draining and cannot receive migrated runs.");
             }
 
-            if (target.Workflows.TryGetValue(wfKey, out var table) &&
-                !string.IsNullOrWhiteSpace(currentNode) &&
+            if (!target.Workflows.TryGetValue(wfKey, out var table))
+            {
+                throw new DeploymentPreflightException(
+                    $"Target deployment '{targetDeploymentId}' does not serve workflow '{wfKey}'.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(currentNode) &&
                 !table.Nodes.ContainsKey(currentNode))
             {
                 throw new DeploymentPreflightException(
@@ -994,6 +1024,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         lock (this.routingGate)
         {
+            draining |= this.drainedIds.Contains((tenant, deploymentId));
+            if (draining)
+            {
+                this.drainedIds.Add((tenant, deploymentId));
+            }
+
             this.byId[(tenant, deploymentId)] = new CachedDeployment(
                 deploymentId,
                 deploymentName,

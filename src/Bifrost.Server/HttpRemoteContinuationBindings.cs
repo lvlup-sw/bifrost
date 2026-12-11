@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -242,15 +243,21 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
                     ProtocolVersion = "1.0",
                     DeploymentId = deploymentId,
                     GraphDigest = graphDigest,
-                    Items = batch.Select(entry => entry.Item).ToArray(),
+                    Items = batch.Select((entry, index) => entry.Item with { ItemId = WireItemId(index) }).ToArray(),
                 };
                 var response = await this.SendBatchAsync(request, token);
-                var byId = response.Results.ToDictionary(r => r.ItemId, StringComparer.Ordinal);
-                foreach (var entry in batch)
+                var byId = new Dictionary<string, BindingEvaluateResultV1>(StringComparer.Ordinal);
+                foreach (var result in response.Results)
                 {
-                    if (byId.TryGetValue(entry.Item.ItemId, out var matched))
+                    byId.TryAdd(result.ItemId, result);
+                }
+
+                for (int index = 0; index < batch.Count; index++)
+                {
+                    var entry = batch[index];
+                    if (byId.TryGetValue(WireItemId(index), out var matched))
                     {
-                        entry.Completion.TrySetResult(matched);
+                        entry.Completion.TrySetResult(matched with { ItemId = entry.Item.ItemId });
                     }
                     else
                     {
@@ -268,6 +275,12 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
             }
         }
     }
+
+    /// <summary>
+    /// Returns the item ID sent on the wire for a batch position. Callers can reuse an item ID across
+    /// concurrent submissions, so the batch correlates results by position and restores each caller's ID.
+    /// </summary>
+    private static string WireItemId(int index) => index.ToString(CultureInfo.InvariantCulture);
 
     private sealed record PendingItem(
         BindingEvaluateItemV1 Item,

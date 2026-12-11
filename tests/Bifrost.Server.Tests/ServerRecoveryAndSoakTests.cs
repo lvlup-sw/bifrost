@@ -717,9 +717,22 @@ public sealed class ServerRecoveryAndSoakTests
         await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.That(step2MemoRuns).IsEqualTo(1);
 
+        using (var stopServerOne = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
+        {
+            await serverOne.App.StopAsync(stopServerOne.Token);
+        }
+
         await using (var forceExpireConn = new NpgsqlConnection(db.ConnectionString))
         {
             await forceExpireConn.OpenAsync();
+            await using (var openCmd = new NpgsqlCommand(
+                "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = 'tenant-restart' AND outcome_kind IS NULL",
+                forceExpireConn))
+            {
+                long open = (long)(await openCmd.ExecuteScalarAsync())!;
+                await Assert.That(open).IsGreaterThan(0L);
+            }
+
             await using var expireCmd = new NpgsqlCommand(
                 "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = 'tenant-restart' AND outcome_kind IS NULL",
                 forceExpireConn);
@@ -1021,6 +1034,7 @@ public sealed class ServerRecoveryAndSoakTests
 
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
+            opts.AllowTenantHeaderFallback = true;
             opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = 32;
             opts.StepLeaseDuration = TimeSpan.FromMilliseconds(350);
@@ -1077,7 +1091,11 @@ public sealed class ServerRecoveryAndSoakTests
 
         public async ValueTask DisposeAsync()
         {
-            NpgsqlConnection.ClearAllPools();
+            using (var pooled = new NpgsqlConnection(this.ConnectionString))
+            {
+                NpgsqlConnection.ClearPool(pooled);
+            }
+
             await using var conn = new NpgsqlConnection(this.adminConnectionString);
             await conn.OpenAsync();
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);

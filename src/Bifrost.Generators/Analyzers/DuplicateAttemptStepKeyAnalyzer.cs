@@ -41,7 +41,9 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
             AnalyzeExecutableRoot,
             SyntaxKind.MethodDeclaration,
             SyntaxKind.ConstructorDeclaration,
-            SyntaxKind.GlobalStatement);
+            SyntaxKind.GlobalStatement,
+            SyntaxKind.VariableDeclarator,
+            SyntaxKind.PropertyDeclaration);
     }
 
     private static void AnalyzeExecutableRoot(SyntaxNodeAnalysisContext context)
@@ -64,80 +66,128 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            InspectNode(unit, context);
+            var globals = new List<SyntaxNode>();
+            foreach (var member in unit.Members)
+            {
+                if (member is GlobalStatementSyntax)
+                {
+                    globals.Add(member);
+                }
+            }
+
+            InspectNodes(globals, context);
             return;
         }
 
-        InspectNode(context.Node, context);
+        if (context.Node is VariableDeclaratorSyntax declarator)
+        {
+            if (declarator.Initializer is null || declarator.Parent?.Parent is not FieldDeclarationSyntax)
+            {
+                return;
+            }
+
+            InspectNodes(new[] { (SyntaxNode)declarator.Initializer }, context);
+            return;
+        }
+
+        if (context.Node is PropertyDeclarationSyntax property)
+        {
+            var roots = new List<SyntaxNode>();
+            if (property.Initializer is not null)
+            {
+                roots.Add(property.Initializer);
+            }
+
+            if (property.ExpressionBody is not null)
+            {
+                roots.Add(property.ExpressionBody);
+            }
+
+            InspectNodes(roots, context);
+            return;
+        }
+
+        InspectNodes(new[] { context.Node }, context);
     }
 
-    private static void InspectNode(SyntaxNode root, SyntaxNodeAnalysisContext context)
+    private static void InspectNodes(IEnumerable<SyntaxNode> roots, SyntaxNodeAnalysisContext context)
     {
-        Dictionary<ISymbol, HashSet<string>>? seenByOwner = null;
+        Dictionary<string, HashSet<string>>? seenByOwner = null;
 
-        foreach (var node in root.DescendantNodes())
+        foreach (var root in roots)
         {
-            context.CancellationToken.ThrowIfCancellationRequested();
-            if (node is not InvocationExpressionSyntax invocation ||
-                invocation.ArgumentList.Arguments.Count == 0)
+            foreach (var node in root.DescendantNodes())
             {
-                continue;
+                InspectInvocation(node, context, ref seenByOwner);
             }
+        }
+    }
 
-            if (!IsRunAsyncSyntax(invocation.Expression, out var receiverExpression))
-            {
-                continue;
-            }
+    private static void InspectInvocation(
+        SyntaxNode node,
+        SyntaxNodeAnalysisContext context,
+        ref Dictionary<string, HashSet<string>>? seenByOwner)
+    {
+        context.CancellationToken.ThrowIfCancellationRequested();
+        if (node is not InvocationExpressionSyntax invocation ||
+            invocation.ArgumentList.Arguments.Count == 0)
+        {
+            return;
+        }
 
-            var symbolInfo = context.SemanticModel.GetSymbolInfo(invocation, context.CancellationToken);
-            if (symbolInfo.Symbol is not IMethodSymbol method ||
-                !string.Equals(method.Name, "RunAsync", StringComparison.Ordinal))
-            {
-                continue;
-            }
+        if (!IsRunAsyncSyntax(invocation.Expression, out var receiverExpression))
+        {
+            return;
+        }
 
-            var containingType = method.ReducedFrom is not null
-                ? (method.ReducedFrom.Parameters.Length > 0 ? method.ReducedFrom.Parameters[0].Type : method.ContainingType)
-                : method.ContainingType;
-            if (!IsAttemptContextType(containingType))
-            {
-                continue;
-            }
+        var symbolInfo = context.SemanticModel.GetSymbolInfo(invocation, context.CancellationToken);
+        if (symbolInfo.Symbol is not IMethodSymbol method ||
+            !string.Equals(method.Name, "RunAsync", StringComparison.Ordinal))
+        {
+            return;
+        }
 
-            var stepKeyArg = FindStepKeyArgument(invocation, method);
-            if (stepKeyArg is null)
-            {
-                continue;
-            }
+        var containingType = method.ReducedFrom is not null
+            ? (method.ReducedFrom.Parameters.Length > 0 ? method.ReducedFrom.Parameters[0].Type : method.ContainingType)
+            : method.ContainingType;
+        if (!IsAttemptContextType(containingType))
+        {
+            return;
+        }
 
-            var constant = context.SemanticModel.GetConstantValue(stepKeyArg.Expression, context.CancellationToken);
-            if (!constant.HasValue || constant.Value is not string stepKey || stepKey.Length == 0)
-            {
-                continue;
-            }
+        var stepKeyArg = FindStepKeyArgument(invocation, method);
+        if (stepKeyArg is null)
+        {
+            return;
+        }
 
-            ISymbol? ownerSymbol = ResolveContextOwnerSymbol(receiverExpression, context.SemanticModel, context.ContainingSymbol, context.CancellationToken);
-            if (ownerSymbol is null)
-            {
-                continue;
-            }
+        var constant = context.SemanticModel.GetConstantValue(stepKeyArg.Expression, context.CancellationToken);
+        if (!constant.HasValue || constant.Value is not string stepKey || stepKey.Length == 0)
+        {
+            return;
+        }
 
-            seenByOwner ??= new Dictionary<ISymbol, HashSet<string>>(SymbolEqualityComparer.Default);
-            if (!seenByOwner.TryGetValue(ownerSymbol, out var keys))
-            {
-                keys = new HashSet<string>(StringComparer.Ordinal);
-                seenByOwner[ownerSymbol] = keys;
-            }
+        string? ownerSymbol = ResolveContextOwnerKey(receiverExpression, context.SemanticModel, context.ContainingSymbol, context.CancellationToken);
+        if (ownerSymbol is null)
+        {
+            return;
+        }
 
-            if (!keys.Add(stepKey))
-            {
-                string containerDisplay = ResolveDisplayContainerName(stepKeyArg, context.ContainingSymbol);
-                context.ReportDiagnostic(Diagnostic.Create(
-                    WorkflowDiagnostics.DuplicateAttemptStepKey,
-                    stepKeyArg.Expression.GetLocation(),
-                    containerDisplay,
-                    stepKey));
-            }
+        seenByOwner ??= new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        if (!seenByOwner.TryGetValue(ownerSymbol, out var keys))
+        {
+            keys = new HashSet<string>(StringComparer.Ordinal);
+            seenByOwner[ownerSymbol] = keys;
+        }
+
+        if (!keys.Add(stepKey))
+        {
+            string containerDisplay = ResolveDisplayContainerName(stepKeyArg, context.ContainingSymbol);
+            context.ReportDiagnostic(Diagnostic.Create(
+                WorkflowDiagnostics.DuplicateAttemptStepKey,
+                stepKeyArg.Expression.GetLocation(),
+                containerDisplay,
+                stepKey));
         }
     }
 
@@ -168,13 +218,9 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
-        if (string.Equals(type.Name, "JobAttemptContext", StringComparison.Ordinal) ||
-            string.Equals(type.Name, "HandlerAttemptContext", StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        return false;
+        var name = type.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        return string.Equals(name, "global::Bifrost.Execution.JobAttemptContext", StringComparison.Ordinal) ||
+            string.Equals(name, "global::Bifrost.Server.Sdk.HandlerAttemptContext", StringComparison.Ordinal);
     }
 
     private static ArgumentSyntax? FindStepKeyArgument(InvocationExpressionSyntax invocation, IMethodSymbol method)
@@ -203,24 +249,43 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
         return args[0].NameColon is null ? args[0] : null;
     }
 
-    private static ISymbol? ResolveContextOwnerSymbol(
+    private static string? ResolveContextOwnerKey(
         ExpressionSyntax? receiver,
         SemanticModel semanticModel,
         ISymbol? fallbackSymbol,
         System.Threading.CancellationToken cancellationToken)
     {
-        if (receiver is not null)
+        if (receiver is null)
         {
-            var unwrapped = UnwrapReceiver(receiver);
-            var receiverSymbol = semanticModel.GetSymbolInfo(unwrapped, cancellationToken).Symbol;
-            if (receiverSymbol is IParameterSymbol or ILocalSymbol or IFieldSymbol or IPropertySymbol)
-            {
-                return receiverSymbol;
-            }
+            return fallbackSymbol is null ? null : "this:" + fallbackSymbol.ToDisplayString();
         }
 
-        return fallbackSymbol;
+        var unwrapped = UnwrapReceiver(receiver);
+        if (unwrapped is ThisExpressionSyntax)
+        {
+            return fallbackSymbol is null ? null : "this:" + fallbackSymbol.ToDisplayString();
+        }
+
+        var receiverSymbol = semanticModel.GetSymbolInfo(unwrapped, cancellationToken).Symbol;
+        if (receiverSymbol is not (IParameterSymbol or ILocalSymbol or IFieldSymbol or IPropertySymbol))
+        {
+            return null;
+        }
+
+        var key = SymbolKeyOf(receiverSymbol);
+        if (unwrapped is MemberAccessExpressionSyntax memberAccess &&
+            receiverSymbol is IFieldSymbol { IsStatic: false } or IPropertySymbol { IsStatic: false })
+        {
+            var instanceKey = ResolveContextOwnerKey(memberAccess.Expression, semanticModel, fallbackSymbol, cancellationToken);
+            return instanceKey is null ? null : instanceKey + "." + key;
+        }
+
+        return key;
     }
+
+    private static string SymbolKeyOf(ISymbol symbol) =>
+        symbol.Kind + ":" + symbol.ToDisplayString() + "@" +
+        (symbol.Locations.Length > 0 ? symbol.Locations[0].SourceSpan.Start.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty);
 
     private static ExpressionSyntax UnwrapReceiver(ExpressionSyntax expression)
     {

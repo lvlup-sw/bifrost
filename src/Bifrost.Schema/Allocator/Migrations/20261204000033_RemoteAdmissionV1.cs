@@ -26,18 +26,8 @@ internal sealed class RemoteAdmissionV1 : Microsoft.EntityFrameworkCore.Migratio
             CREATE OR REPLACE FUNCTION bifrost_allocation.remote_admission_contract_v1(
                 OUT major_version integer,
                 OUT minor_version integer)
-            LANGUAGE plpgsql STABLE AS $$
-            DECLARE
-                override_raw text := NULLIF(current_setting('bifrost.remote_admission_server_version', true), '');
-            BEGIN
-                IF override_raw IS NOT NULL THEN
-                    major_version := split_part(override_raw, '.', 1)::integer;
-                    minor_version := split_part(override_raw, '.', 2)::integer;
-                ELSE
-                    major_version := 1;
-                    minor_version := 0;
-                END IF;
-            END
+            LANGUAGE sql STABLE AS $$
+                SELECT 1, 0
             $$;
 
             CREATE OR REPLACE FUNCTION bifrost_allocation.admit_remote_v1(
@@ -144,7 +134,8 @@ internal sealed class RemoteAdmissionV1 : Microsoft.EntityFrameworkCore.Migratio
                     SELECT i.invocation_id, i.work_id, i.admitted_at,
                            (i.scope = p_scope AND i.generation = p_generation AND i.pool = p_pool
                             AND i.operation_key = p_operation_key AND i.request_fingerprint = p_request_fingerprint
-                            AND i.fairness_key IS NOT DISTINCT FROM p_fairness_key)
+                            AND i.fairness_key IS NOT DISTINCT FROM p_fairness_key
+                            AND i.first_grant_after IS NOT DISTINCT FROM p_first_grant_after)
                     INTO v_existing_inv, v_existing_work, v_existing_admitted, v_matches
                     FROM bifrost_allocation.intent AS i
                     WHERE i.tenant = p_tenant

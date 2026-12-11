@@ -432,6 +432,7 @@ internal static class Program
         });
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
+            opts.AllowTenantHeaderFallback = true;
             opts.DefaultPoolCapacity = PoolWindow;
         });
         var app = builder.Build();

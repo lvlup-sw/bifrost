@@ -145,8 +145,12 @@ public sealed class BifrostServerOptions
         }
     }
 
-    /// <summary>Gets or sets a value indicating whether unauthenticated tenant header resolution is permitted (defaults to <see langword="true"/> for local/Development paved-path startup; disable with strict auth policies).</summary>
-    public bool AllowTenantHeaderFallback { get; set; } = true;
+    /// <summary>
+    /// Gets or sets a value indicating whether an unauthenticated caller can select its tenant with the tenant header.
+    /// The default is <see langword="false"/>: the tenant comes from the authenticated tenant claim. Turn it on only
+    /// for Development or behind a trusted gateway that sets the header.
+    /// </summary>
+    public bool AllowTenantHeaderFallback { get; set; }
 
     /// <summary>Gets or sets a value indicating whether ingress, operator, deployment, and inspection requests require an authenticated <c>ClaimsPrincipal</c> carrying <see cref="TenantClaimType"/>.</summary>
     public bool RequireAuthenticatedCalls { get; set; }

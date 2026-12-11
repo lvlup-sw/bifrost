@@ -22,6 +22,8 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -153,7 +155,7 @@ public static class BifrostServerRegistration
             }
 
             var requests = await JsonSerializer.DeserializeAsync<ServerJobStartRequest[]>(http.Request.Body, WireOptions, cancellationToken);
-            if (requests is null)
+            if (requests is null || Array.Exists(requests, request => request is null))
             {
                 return Results.BadRequest();
             }
@@ -864,7 +866,8 @@ public static class BifrostServerRegistration
 
         services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
             provider.GetRequiredService<ServerWorkflowRuntime>(),
-            options));
+            options,
+            provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Recovery") ?? NullLogger.Instance));
 
         var existingInspection = services.FirstOrDefault(d => d.ServiceType == typeof(IWorkflowInspectionSource));
         if (existingInspection is not null)
@@ -1105,8 +1108,14 @@ public static class BifrostServerRegistration
 
     private sealed class ServerRecoverySweeperHostedService(
         ServerWorkflowRuntime runtime,
-        BifrostServerOptions options) : BackgroundService
+        BifrostServerOptions options,
+        ILogger logger) : BackgroundService
     {
+        private static readonly Action<ILogger, Exception?> SweepFailed = LoggerMessage.Define(
+            LogLevel.Warning,
+            new EventId(1, "RecoverySweepFailed"),
+            "The recovery sweep could not reach the database. It runs again on the next tick.");
+
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             TimeSpan cadence = TimeSpan.FromMilliseconds(Math.Clamp(options.StepLeaseDuration.TotalMilliseconds / 2.0, 50.0, 500.0));
@@ -1126,6 +1135,7 @@ public static class BifrostServerRegistration
                     }
                     catch (NpgsqlException ex) when (ex is not PostgresException)
                     {
+                        SweepFailed(logger, ex);
                     }
 
                     if (!await timer.WaitForNextTickAsync(stoppingToken))

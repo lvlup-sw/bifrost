@@ -467,19 +467,19 @@ public sealed partial class ServerWorkflowRuntime
             {
                 var allocations = new AllocationRequest[1 + followers.Count];
                 allocations[0] = allocation;
-                for (int i = 0; i < followers.Count; i++)
-                {
-                    var entry = followers[i];
-                    if (!this.ensuredGenerationScopes.ContainsKey((entry.Tenant, entry.Scope)))
-                    {
-                        await this.EnsureScopeCachedAsync(entry.Tenant, entry.Scope, CancellationToken.None);
-                    }
-
-                    allocations[1 + i] = entry.Allocation;
-                }
-
                 try
                 {
+                    for (int i = 0; i < followers.Count; i++)
+                    {
+                        var entry = followers[i];
+                        if (!this.ensuredGenerationScopes.ContainsKey((entry.Tenant, entry.Scope)))
+                        {
+                            await this.EnsureScopeCachedAsync(entry.Tenant, entry.Scope, CancellationToken.None);
+                        }
+
+                        allocations[1 + i] = entry.Allocation;
+                    }
+
                     await this.dispatcher.StartAndClaimAsync(allocations, this.pendingLimits, CancellationToken.None);
                     for (int i = 0; i < followers.Count; i++)
                     {
@@ -1855,7 +1855,17 @@ internal sealed class ServerDirectClaimSession(NpgsqlDataSource dataSource) : IA
             cmd.Parameters.Add(this.leaseIdParam);
             cmd.Parameters.Add(this.leaseDurParam);
 
-            await cmd.PrepareAsync(cancellationToken);
+            try
+            {
+                await cmd.PrepareAsync(cancellationToken);
+            }
+            catch
+            {
+                await cmd.DisposeAsync();
+                await conn.DisposeAsync();
+                throw;
+            }
+
             this.connection = conn;
             this.command = cmd;
         }
@@ -1975,7 +1985,17 @@ internal sealed class ServerDirectClaimSession(NpgsqlDataSource dataSource) : IA
             cmd.Parameters.Add(this.workIdParam);
             cmd.Parameters.Add(this.leaseIdParam);
             cmd.Parameters.Add(this.resultParam);
-            await cmd.PrepareAsync(cancellationToken);
+            try
+            {
+                await cmd.PrepareAsync(cancellationToken);
+            }
+            catch
+            {
+                await cmd.DisposeAsync();
+                await conn.DisposeAsync();
+                throw;
+            }
+
             this.connection = conn;
             this.command = cmd;
         }
