@@ -26,6 +26,8 @@ import tomllib
 WARP_COMMIT = "128ac1bbc9cf67f121446175766ab0557001d1e7"
 RESTATE_IMAGE = "docker.io/restatedev/restate:1.8.1"
 POSTGRES_IMAGE = "docker.io/library/postgres:16"
+
+# Host directory for PostgreSQL data (--store-data-dir). Unset, each store uses an anonymous container volume.
 STORE_DATA_DIR: Path | None = None
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -124,10 +126,12 @@ def capture(cmd: list[str], cwd: Path | None = None) -> str:
 
 def calibrate_fsync(engine: str, store_cpus: str, out: Path) -> dict[str, object]:
     """Measures synchronous WAL sync latency on the PostgreSQL container data volume via pg_test_fsync."""
-    cid, pinned_mode, data_dir = start_store(
+    mount, data_dir = fresh_store_mount()
+    cid, pinned_mode = start_pinned_container(
         engine,
         store_cpus,
         ["-e", f"POSTGRES_PASSWORD={secrets.token_hex(16)}", POSTGRES_IMAGE, "sleep", "120"],
+        mount,
     )
     try:
         raw = subprocess.check_output(
@@ -156,38 +160,27 @@ def calibrate_fsync(engine: str, store_cpus: str, out: Path) -> dict[str, object
             "single_8kb_write": methods,
         }
     finally:
-        stop_store(engine, cid, data_dir)
+        subprocess.run([engine, "kill", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        subprocess.run([engine, "rm", "-f", "-v", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        remove_store_mount(engine, data_dir)
 
 
-def start_store(engine: str, cpus: str, args: list[str]) -> tuple[str, str, Path | None]:
-    """Place calibration and each PostgreSQL instance on separate, fresh directories on the selected disk."""
-    directory = None
-    mount = []
-    if STORE_DATA_DIR is not None:
-        directory = Path(tempfile.mkdtemp(prefix="store-", dir=STORE_DATA_DIR))
-        mount = ["-v", f"{directory}:/var/lib/postgresql/data:Z"]
-        if engine == "docker" and os.getuid() != 0:
-            mount += ["--user", f"{os.getuid()}:{os.getgid()}"]
-    try:
-        cid, mode = start_pinned_container(engine, cpus, args, mount)
-        return cid, mode, directory
-    except BaseException:
-        remove_store_mount(engine, directory)
-        raise
+def fresh_store_mount() -> tuple[list[str], Path | None]:
+    """Mounts an empty directory under --store-data-dir as the PostgreSQL data directory, so every store starts on fresh files."""
+    if STORE_DATA_DIR is None:
+        return [], None
+    directory = Path(tempfile.mkdtemp(prefix="store-", dir=STORE_DATA_DIR))
+    return ["-v", f"{directory}:/var/lib/postgresql/data:Z"], directory
 
 
 def remove_store_mount(engine: str, directory: Path | None) -> None:
+    """Removes a store data directory; its files belong to the container's user, so podman deletes them inside its namespace."""
     if directory is None:
         return
     if engine == "podman":
-        subprocess.run([engine, "unshare", "rm", "-rf", "--", str(directory)], check=True)
+        subprocess.run([engine, "unshare", "rm", "-rf", str(directory)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     else:
-        shutil.rmtree(directory)
-
-
-def stop_store(engine: str, cid: str, directory: Path | None) -> None:
-    subprocess.run([engine, "rm", "-f", "-v", cid], stdout=subprocess.DEVNULL, check=True)
-    remove_store_mount(engine, directory)
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def start_pinned_container(engine: str, store_cpus: str, tail_args: list[str], extra_run_args: list[str] | None = None) -> tuple[str, str]:
@@ -268,9 +261,8 @@ class Postgres:
             tail[:0] = ["-e", f"POSTGRES_INITDB_ARGS=--wal-segsize={wal_segment_mb}"]
         for key, value in POSTGRES_SETTINGS.items():
             tail += ["-c", f"{key}={value}"]
-        if warm_wal:
-            tail += ["-c", f"min_wal_size={reserve_mb}MB"]
-        self.cid, _, self.data_dir = start_store(engine, store_cpus, tail)
+        mount, self.data_dir = fresh_store_mount()
+        self.cid, _ = start_pinned_container(engine, store_cpus, tail, mount)
         try:
             # The image's entrypoint runs a temporary, socket-only server for initdb and then restarts, so every
             # call goes over TCP, which only the final server accepts.
@@ -332,7 +324,9 @@ class Postgres:
         return subprocess.check_output([*self.exec_psql(), "-c", sql], text=True)
 
     def close(self) -> None:
-        stop_store(self.engine, self.cid, self.data_dir)
+        subprocess.run([self.engine, "kill", self.cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        subprocess.run([self.engine, "rm", "-f", "-v", self.cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        remove_store_mount(self.engine, self.data_dir)
 
 
 def verify_restate_durability(engine: str, dotnet: str, external_dll: Path, modes: str, out: Path) -> None:
@@ -407,6 +401,11 @@ def main() -> None:
     parser.add_argument("--engine", default="podman", help="Container runtime (podman or docker).")
     parser.add_argument("--repeats", type=int, default=5, help="Interleaved rounds; every engine runs every cell once per round. Use an odd number.")
     parser.add_argument("--store-cpus", default="0,1", help="CPU set for the PostgreSQL and Restate containers.")
+    parser.add_argument(
+        "--store-data-dir",
+        default=None,
+        help="Host directory for PostgreSQL data, one fresh subdirectory per store. On btrfs, create it with chattr +C "
+        "so WAL files are not copy-on-write; otherwise fdatasync latency drifts upward as a session recycles WAL.")
     parser.add_argument("--worker-cpus", default="2-5", help="CPU set for every worker, driver and SDK endpoint process.")
     parser.add_argument("--seed", type=int, default=None, help="Seed for the per-round engine order (recorded in host.json).")
     parser.add_argument("--bifrost-workflow-depths", default="64,2048,20000", help="Runs per Bifrost workflow cell (or 'none' to skip the arm).")
@@ -428,6 +427,8 @@ def main() -> None:
         help="PostgreSQL 16 wal_compression mode applied symmetrically to the shared PostgreSQL instance.",
     )
     args = parser.parse_args()
+    global STORE_DATA_DIR
+    STORE_DATA_DIR = Path(args.store_data_dir).resolve() if args.store_data_dir else None
     POSTGRES_SETTINGS["wal_compression"] = args.wal_compression
     resuming = args.resume_from_round > 1
     if resuming:
