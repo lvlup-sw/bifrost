@@ -31,6 +31,17 @@ namespace Bifrost.Server.Tests;
 /// </summary>
 public sealed class ServerRecoveryAndSoakTests
 {
+    /// <summary>
+    /// The step lease of the recovery tests. A 350 ms lease expired under CPU load while a step still ran.
+    /// The workflow then failed, or a memo ran twice.
+    /// </summary>
+    private static readonly TimeSpan StepLeaseDuration = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// The lease of the restart test. The test expires the lease in SQL, so a short lease adds nothing.
+    /// </summary>
+    private static readonly TimeSpan RestartLeaseDuration = TimeSpan.FromSeconds(10);
+
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
     {
         WriteIndented = false,
@@ -698,7 +709,7 @@ public sealed class ServerRecoveryAndSoakTests
             });
 
         var barrier = harness.StopAt(ServerLeaseCheckpoint.AfterMemoWrite, attempt: 1);
-        var serverOne = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        var serverOne = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, RestartLeaseDuration);
         workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverOne.BaseUri;
         var runtimeOne = serverOne.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         runtimeOne.RegisterWorkflowRoute("dep-restart-rec", new string('7', 64), "restart-rec-flow", 1);
@@ -739,7 +750,7 @@ public sealed class ServerRecoveryAndSoakTests
             await expireCmd.ExecuteNonQueryAsync();
         }
 
-        await using var serverTwo = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        await using var serverTwo = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, RestartLeaseDuration);
         workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverTwo.BaseUri;
         var runtimeTwo = serverTwo.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         runtimeTwo.RegisterWorkflowRoute("dep-restart-rec", new string('7', 64), "restart-rec-flow", 1);
@@ -1023,7 +1034,7 @@ public sealed class ServerRecoveryAndSoakTests
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
-    private static async Task<RunningApp> StartServerHostAsync(string connectionString, Uri workerBaseUri)
+    private static async Task<RunningApp> StartServerHostAsync(string connectionString, Uri workerBaseUri, TimeSpan? stepLeaseDuration = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
@@ -1037,7 +1048,7 @@ public sealed class ServerRecoveryAndSoakTests
             opts.UseInsecureDevelopmentDefaults();
             opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = 32;
-            opts.StepLeaseDuration = TimeSpan.FromMilliseconds(350);
+            opts.StepLeaseDuration = stepLeaseDuration ?? StepLeaseDuration;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
         });
 
