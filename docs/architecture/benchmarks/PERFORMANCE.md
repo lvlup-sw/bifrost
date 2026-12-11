@@ -18,7 +18,7 @@ This document defines performance targets for Bifrost subsystems, documents curr
 | PostgreSQL `Exact` dispatch (20,000 jobs, 2-vCPU PG 16) | > 2,500/sec | > 6,000/sec | Throughput | 9.1K/sec | ✓ |
 | PostgreSQL `Relaxed` WAL footprint (20,000 jobs, `full_page_writes=on`) | < 10 KB/job | < 6.5 KB/job | WAL / Job | 5.68 KB | ✓ |
 | Cache hit allocation | 0 B | 0 B | Memory | 0 B | ✓ |
-| Ledger append allocation | < 1KB | < 200B | Memory | 443 B | ⚠ |
+| Ledger append allocation | < 1KB | < 200B | Memory | 168 B | ✓ |
 
 **Legend:** ✓ = Meets target | ⚠ = Needs optimization | ✗ = Below target
 
@@ -55,6 +55,15 @@ This document defines performance targets for Bifrost subsystems, documents curr
 | GetRecent | 10 | 1.2 μs | - | 2026-01-17 |
 | GetRecent | 100 | 5.5 μs | - | 2026-01-17 |
 | GetRecent | 1000 | 65.5 μs | - | 2026-01-17 |
+
+Append allocation per operation (`LedgerAllocationBenchmarks`, BenchmarkDotNet `MemoryDiagnoser`, .NET 10, measured 2026-12-11). Allocated bytes do not depend on the host. The figure is the same at 10, 100 and 1,000 existing entries.
+
+| Operation | Allocated | Status | Date |
+|-----------|-----------|--------|------|
+| `ProgressLedger.WithEntry` | 120 B | ✓ | 2026-12-11 |
+| `TaskLedger.WithTask` | 168 B (was 288 B) | ✓ | 2026-12-11 |
+
+`TaskLedger` keeps the 32-byte SHA-256 content digest inline and makes the 64-character `ContentHash` text only on its first read, so an append does not allocate the 152-byte hash string.
 
 ### Cache Operations
 
