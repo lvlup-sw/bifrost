@@ -353,6 +353,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     /// <param name="pendingLimits">Pending queue capacity limits enforced on any request recorded to <c>workflow_pending</c>.</param>
     /// <param name="cancellationToken">Cancellation for the admission transaction.</param>
     /// <returns>The locally dispatched direct-lease count and per-request durable outcomes.</returns>
+    /// <remarks>
+    /// A refused request does not roll back the batch. Its status in the outcomes says why, and the caller must act on every
+    /// status other than <see cref="IntentStatus.Recorded"/> and <see cref="IntentStatus.Duplicate"/>.
+    /// </remarks>
     public Task<(int Dispatched, IReadOnlyList<IntentStatus> Outcomes)> StartAndClaimWithOutcomesAsync(
         IReadOnlyList<AllocationRequest> requests,
         WorkflowPendingLimits pendingLimits,
@@ -588,7 +592,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                             {
                                 anyQueuedPending = true;
                             }
-                            else if (recorded != IntentStatus.Duplicate)
+                            else if (outcomes is null && recorded != IntentStatus.Duplicate)
                             {
                                 await tx.RollbackAsync(CancellationToken.None);
                                 throw new InvalidOperationException(
