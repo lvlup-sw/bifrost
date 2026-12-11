@@ -1,0 +1,5 @@
+family,arm,mode,jobs,inflight,runs,drain_per_s_median,drain_per_s_min,drain_per_s_max,spread,bimodal,drain_s_median,steps_per_s_median,event_per_s_median,commits_per_job_median,wal_syncs_per_job_median,stmts_per_job_median,wal_b_per_job_median,db_ms_per_job_median,store_cpu_ms_per_job_median,worker_cpu_ms_per_job_median,first_handler_s_median
+Bifrost,Bifrost Fifo,hosted,2048,128,5,11197.4,9026.0,11845.0,1.31,,0.1829,11197.4,12509.4000,0.0195,0.0166,0.0680,996.8000,0.0550,0.0598,0.0304,0.0086
+Bifrost,Bifrost Fifo,hosted,20000,128,5,13194.4,12328.2,13969.4,1.13,,1.5158,13194.4,13345.6000,0.0161,0.0163,0.0630,969.4000,0.0850,0.0607,0.0178,0.0109
+Bifrost,Bifrost Fifo,strict4,2048,4,5,2432.3,2192.5,2709.7,1.24,,0.8420,2432.3,2484.1000,0.2866,0.2817,0.2550,1992.4000,0.2770,0.3073,0.1147,0.0055
+Bifrost,Bifrost Fifo,strict4,20000,4,5,2107.6,2040.2,2144.7,1.05,,9.4894,2107.6,2111.3000,0.2527,0.2533,0.2530,1974.0000,0.3390,0.3744,0.0655,0.0054

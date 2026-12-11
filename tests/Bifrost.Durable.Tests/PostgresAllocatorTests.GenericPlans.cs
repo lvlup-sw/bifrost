@@ -1,0 +1,88 @@
+using Npgsql;
+
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+
+using TUnit.Core;
+
+namespace Bifrost.Durable.Tests;
+
+public sealed partial class PostgresAllocatorTests
+{
+    /// <remarks>
+    /// The <c>Fifo</c> claim functions must plan their statement once per backend. Without the <c>SET</c> clause,
+    /// PostgreSQL plans each of the first five calls again, and on a deep backlog every call after them.
+    /// </remarks>
+    [Test]
+    [Arguments("lock_wake_fifo")]
+    [Arguments("handoff_fast_fifo")]
+    public async Task FifoClaimFunctionsRunOnCachedGenericPlans(string function)
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var read = new NpgsqlCommand(
+            """
+            SELECT p.proconfig
+            FROM pg_proc AS p
+            WHERE p.pronamespace = 'bifrost_allocation'::regnamespace AND p.proname = $1
+            """,
+            connection);
+        read.Parameters.Add(new NpgsqlParameter<string> { TypedValue = function });
+
+        var config = (string[]?)await read.ExecuteScalarAsync();
+
+        await Assert.That(config).IsNotNull();
+        await Assert.That(config!).Contains("plan_cache_mode=force_generic_plan");
+    }
+
+    /// <remarks>
+    /// Bifrost data sources do not reset a connection when it goes back to the pool, so a session setting would stay
+    /// on it for the next user. The generic-plan pin of a <c>Fifo</c> session applies only inside the claim functions.
+    /// </remarks>
+    [Test]
+    [Arguments("Fifo")]
+    [Arguments("Relaxed")]
+    public async Task DispatcherSessionsLeaveThePlanCacheModeOfTheirConnectionUnchanged(string policy)
+    {
+        await using var setup = await this.StartAsync();
+        var builder = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(DatabaseVariable))
+        {
+            MinPoolSize = 0,
+            MaxPoolSize = 1,
+            ApplicationName = $"generic-plans-{Guid.NewGuid():N}",
+        };
+        DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(builder);
+        await Assert.That(builder.NoResetOnClose).IsTrue();
+        await using var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
+        string pool = $"generic-{policy.ToLowerInvariant()}-{Guid.NewGuid():N}";
+        int backendPid;
+        await using (var connection = await dataSource.OpenConnectionAsync())
+        {
+            backendPid = connection.ProcessID;
+            await using var session = await PostgresWorkDispatcher.PreparedBatchSession.CreateAsync(
+                connection, pool, WarmLimits(policy), topology: null, TimeSpan.FromMinutes(5), 8, asynchronousGrantCommit: false);
+            if (policy == "Fifo")
+            {
+                await session.ExecuteHandoffAsync([], 4, replaceAcceptedOnly: false, [], CancellationToken.None);
+            }
+            else
+            {
+                await session.ExecuteGrantAsync(4, [], CancellationToken.None);
+            }
+
+            await Assert.That(await ShowPlanCacheModeAsync(connection)).IsEqualTo("auto");
+        }
+
+        await using (var reused = await dataSource.OpenConnectionAsync())
+        {
+            await Assert.That(reused.ProcessID).IsEqualTo(backendPid);
+            await Assert.That(await ShowPlanCacheModeAsync(reused)).IsEqualTo("auto");
+        }
+    }
+
+    private static async Task<string> ShowPlanCacheModeAsync(NpgsqlConnection connection)
+    {
+        await using var show = new NpgsqlCommand("SHOW plan_cache_mode", connection);
+        return (string)(await show.ExecuteScalarAsync())!;
+    }
+}
