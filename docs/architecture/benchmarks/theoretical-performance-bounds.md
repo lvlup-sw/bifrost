@@ -138,6 +138,19 @@ At `2,048` 3-step runs, `Bifrost.Server` consumes `0.8357 ms` store CPU/run (`0.
 - **2-vCPU store CPU roofline:** $2,000\text{ ms/s} / 0.8357\text{ ms/run} = \mathbf{2,393\text{ runs/s } (7,180\text{ steps/s})}$ upper ceiling at the current relational write footprint (`4,770.6 steps/s` achieves `66.4%` of pure 2-core store CPU saturation).
 - Raising single-node 2-vCPU workflow step rate from `4.8k steps/s` toward `8k–10k steps/s` therefore requires shrinking per-step JSONB/memo/index WAL (`~4.3 KiB/step`) and SQL statement CPU (`~0.28 ms/step`), rather than further `fsync` coalescing (`0.132` syncs/step is already `14×` below the `1,858 syncs/s` NVMe limit).
 
+### 5.3 Compacted Server Step Write Path (#525 item 4)
+
+The compacted write path (`docs/designs/2026-12-11-workflow-step-wal-compaction.md`) stops writing the step state three times per step. A step intent stores a pointer to its checkpoint, the run row holds no state while a checkpoint holds it, a non-terminal run-row update is HOT, and the workflow JSON columns are `text`. On one local host, PostgreSQL 16 with the suite settings, 2,048 three-step runs, median of 3 interleaved rounds against the base commit:
+
+| Metric | Change |
+| :--- | ---: |
+| WAL bytes per run | **`-22.7%`** |
+| Runs per second | `+1.8%` |
+| Store CPU per run | `-3.6%` |
+| SQL statements per run | unchanged (`±3%`) |
+
+These are relative numbers from a shared development host, not a published session. The remaining WAL is mostly allocator rows written on every step (`intent` heap and its five indexes, `open_work`), which standalone jobs share. #534 tracks that work toward the `7,500 B/run` gate. #533 tracks moving embedded `bifrost-workflow` onto this kernel. The workflow statements run on prepared generic plans, so planning adds no cost (`pg_stat_statements.track_planning = on` records no plans in the timed window).
+
 ---
 
 ## 6. Open-Loop Arrival & Tail-Latency Bounds

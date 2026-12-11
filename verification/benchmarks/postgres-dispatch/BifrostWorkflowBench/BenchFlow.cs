@@ -40,6 +40,10 @@ internal static partial class BenchFlow
 
     [Binding("bench.record")]
     internal static FlowState Record(FlowState state, int result) => state with { Value = result };
+
+    /// <summary>Keeps the state unchanged while a step waits for review; the bench step never asks for one.</summary>
+    [Binding("bench.hold")]
+    internal static FlowState Hold(FlowState state, DispatchReviewRequired review) => state;
 }
 
 [Workflow("three-steps", 1, BenchFlow.StateSchema)]
@@ -60,6 +64,7 @@ internal sealed class ThreeSteps : WorkflowDefinition<FlowState>
         OperationKey = BenchFlow.Operation,
         AdmissionDeadline = BenchFlow.Deadline,
         OnSuccess = BenchFlow.Record,
+        OnReviewRequired = BenchFlow.Hold,
     };
 
     [Node("second")]
@@ -70,6 +75,7 @@ internal sealed class ThreeSteps : WorkflowDefinition<FlowState>
         OperationKey = BenchFlow.Operation,
         AdmissionDeadline = BenchFlow.Deadline,
         OnSuccess = BenchFlow.Record,
+        OnReviewRequired = BenchFlow.Hold,
     };
 
     [Node("third")]
@@ -80,6 +86,7 @@ internal sealed class ThreeSteps : WorkflowDefinition<FlowState>
         OperationKey = BenchFlow.Operation,
         AdmissionDeadline = BenchFlow.Deadline,
         OnSuccess = BenchFlow.Record,
+        OnReviewRequired = BenchFlow.Hold,
     };
 
     [Node("done")]
