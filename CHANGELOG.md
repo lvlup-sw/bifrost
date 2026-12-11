@@ -9,6 +9,13 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+### Fifo claims on deep backlogs (#525)
+
+- A `Fifo` pool claims work in constant time per batch on a deep backlog when the head of the pool is eligible. The claim first reads a short window of pending rows in position order through the `(pool, position)` index, then checks and locks the eligible rows in that window. When rows that are not yet due fill the window, the same statement continues after it. The claim grants the same rows in the same order as before. Before, PostgreSQL could choose to sort every eligible pending row of the pool on each claim.
+- Allocator store migration 34 moves the `Fifo` claim and the `Fifo` handoff into `bifrost_allocation.lock_wake_fifo` and `bifrost_allocation.handoff_fast_fifo`. Each function runs with `plan_cache_mode = force_generic_plan`, so PostgreSQL plans each claim statement once per connection. Before, a deep backlog made PostgreSQL plan the claim again on every call. The setting applies only inside the functions, so it never stays on a pooled connection. Other policies keep the default.
+- On a shallow `Fifo` backlog (2,048 jobs) the claim is about 14% slower on the measurement host. On a 20,000-job backlog strict `Fifo` dispatch is 2.3 times faster.
+- Measured results are in `docs/architecture/benchmarks/fifo-ordered-claim.md`.
+
 ### Public API freeze for GA (#449)
 
 This section removes the last positional strings and same-type pairs from the public surface. Each change is a source break with no shim. The JSON wire format does not change. See `docs/handoffs/2026-12-10-public-api-freeze.md` for each before and after form.
