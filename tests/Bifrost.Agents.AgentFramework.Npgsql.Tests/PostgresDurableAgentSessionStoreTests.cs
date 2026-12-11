@@ -78,7 +78,7 @@ public sealed class PostgresDurableAgentSessionStoreTests
         await using var dataSource = NpgsqlDataSource.Create(testDb.ConnectionString);
         await using var fastExpiryStore = new PostgresDurableAgentSessionStore(
             dataSource,
-            options => options.LeaseDuration = TimeSpan.FromMilliseconds(60));
+            options => options.LeaseDuration = TimeSpan.FromSeconds(2));
         await using var takeoverStore = new PostgresDurableAgentSessionStore(
             dataSource,
             options => options.LeaseDuration = TimeSpan.FromSeconds(30));
@@ -95,7 +95,7 @@ public sealed class PostgresDurableAgentSessionStoreTests
             await takeoverStore.CheckOutAsync(session);
         });
 
-        await Task.Delay(TimeSpan.FromMilliseconds(120));
+        await Task.Delay(TimeSpan.FromMilliseconds(2500));
 
         var leaseB = await takeoverStore.CheckOutAsync(session);
         await Assert.That(leaseB.Version).IsEqualTo(0L);
