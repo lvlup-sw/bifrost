@@ -477,6 +477,19 @@ public sealed partial class PostgresAllocator
         FROM bifrost_allocation.complete_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7)
         """;
 
+    /// <summary>
+    /// Sets <c>bifrost.relaxed_collapse</c> for the session to the pool's full stripe range, or clears it. Migration 35
+    /// makes the shard grant and handoff read it.
+    /// </summary>
+    internal const string SetRelaxedCollapseSql = """
+        SELECT set_config(
+            'bifrost.relaxed_collapse',
+            CASE WHEN $2 THEN coalesce($1 || '|' || min(ps.stripe_start)::text || '|' || max(ps.stripe_end)::text, '') ELSE '' END,
+            false)
+        FROM bifrost_allocation.pool_shard AS ps
+        WHERE ps.pool = $1
+        """;
+
     internal const string HandoffRelaxedShardSql = """
         SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at, dispatch_rank, assigned_shard
         FROM bifrost_allocation.handoff_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
