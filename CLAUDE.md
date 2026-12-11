@@ -57,7 +57,7 @@ dotnet run --project tests/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj 
 
 Project-specific notes:
 
-- `Bifrost.Ontology.Npgsql.Tests` DB-backed tests skip unless `BIFROST_PG_TEST_CONN` is set; everything else in that project is a generated-SQL comparison.
+- The PostgreSQL-backed tests (for example `Bifrost.Ontology.Npgsql.Tests`, which skips unless `BIFROST_PG_TEST_CONN` is set) need the test services: `eval "$(scripts/ci/test-services.sh)"` starts them and exports the variables. See `docs/operations/local-ci.md`.
 - `Bifrost.Contracts.Tests` needs Node 22+ (`npx tsp compile`); CI runs it in its own Node-provisioned job.
 
 ### Contracts
