@@ -261,13 +261,15 @@ public sealed partial class PostgresAllocatorTests
     /// concurrency. Only a live run on an unkeyed pool whose tenant limit covers the pool limit collapses.
     /// </remarks>
     [Test]
-    [Arguments(32, false, false, 2, true)]
-    [Arguments(31, false, false, 2, false)]
-    [Arguments(32, true, false, 2, false)]
-    [Arguments(32, false, true, 2, false)]
-    [Arguments(32, false, false, 1, false)]
+    [Arguments(32, false, false, 2, 128, true)]
+    [Arguments(31, false, false, 2, 128, false)]
+    [Arguments(32, true, false, 2, 128, false)]
+    [Arguments(32, false, true, 2, 128, false)]
+    [Arguments(32, false, false, 1, 128, false)]
+    [Arguments(32, false, false, 2, 1, false)]
+    [Arguments(32, false, false, 2, 2, true)]
     public async Task CanCollapseLowDepth_PoolShape_CollapsesOnlyWithoutSplitLimits(
-        int perTenant, bool keyed, bool drain, int shards, bool expected)
+        int perTenant, bool keyed, bool drain, int shards, int maxGrantBatch, bool expected)
     {
         await using var dataSource = await this.StartAsync();
         var limits = CollapseLimits with
@@ -280,7 +282,7 @@ public sealed partial class PostgresAllocatorTests
             $"collapse-shape-{Guid.NewGuid():N}",
             limits,
             (_, _) => ValueTask.FromResult(Success),
-            new PostgresWorkDispatcherOptions { WorkerCount = 4, PrefetchPerWorker = 7, MaxShardSessions = 2 });
+            new PostgresWorkDispatcherOptions { WorkerCount = 4, PrefetchPerWorker = 7, MaxShardSessions = 2, MaxGrantBatchSize = maxGrantBatch });
 
         await Assert.That(dispatcher.CanCollapseLowDepth(drain, shards)).IsEqualTo(expected);
     }

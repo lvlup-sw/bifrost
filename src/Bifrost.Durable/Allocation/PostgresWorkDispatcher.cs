@@ -142,6 +142,16 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     /// <summary>Gets how many times a collapsed sharded Relaxed run fanned out to every shard pump again.</summary>
     internal long LowDepthExpansions => Interlocked.Read(ref this.lowDepthExpansions);
 
+    /// <summary>
+    /// Returns whether a run can collapse to one shard pump at low depth: a live run with more than one shard on a pool
+    /// without fairness keys and without a tenant limit below the pool limit. The shards split the key and tenant
+    /// capacities, so on other pools one collapsed pump stays below the configured concurrency. A grant batch of one row
+    /// cannot tell a low-depth grant from a full one, so that setting never collapses.
+    /// </summary>
+    internal bool CanCollapseLowDepth(bool stopWhenDrained, int shardCount) =>
+        !stopWhenDrained && shardCount > 1 && this.limits.FairnessKey is null && this.limits.PerTenant >= this.limits.Pool &&
+        this.options.MaxGrantBatchSize >= 2;
+
     internal Task<long> WaitForCompletedCountAsync(long targetCount, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(targetCount);
@@ -1833,7 +1843,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     {
         var pendingCompletions = new List<AllocationCompletionItem>(this.options.CompletionBatchSize);
         var grantBuffer = new List<ShardedWorkItem>(shardWindow);
-        int grantCap = Math.Max(2, this.options.MaxGrantBatchSize);
+        int grantCap = this.options.MaxGrantBatchSize;
         int lowDepthYield = Math.Max(1, Math.Min(shardWindow / 4, grantCap / 2));
         int expandYield = Math.Min(grantCap, Math.Max(lowDepthYield + 1, shardWindow / 2));
         bool collapseOwner = shardIndex == 0 && this.CanCollapseLowDepth(stopWhenDrained, state.PumpWakes.Length);
@@ -2306,14 +2316,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             }
         }
     }
-
-    /// <summary>
-    /// Returns whether a run can collapse to one shard pump at low depth: a live run with more than one shard on a pool
-    /// without fairness keys and without a tenant limit below the pool limit. The shards split the key and tenant
-    /// capacities, so on other pools one collapsed pump stays below the configured concurrency.
-    /// </summary>
-    internal bool CanCollapseLowDepth(bool stopWhenDrained, int shardCount) =>
-        !stopWhenDrained && shardCount > 1 && this.limits.FairnessKey is null && this.limits.PerTenant >= this.limits.Pool;
 
     /// <summary>
     /// Ends the low-depth collapse after a grant or handoff that filled half a shard window or the collapsed shard's
@@ -2866,6 +2868,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         private readonly NpgsqlCommand collapseCommand;
         private readonly NpgsqlParameter<bool> collapseParam;
         private ReusableCompletionBuffers completionBuffers;
+        private bool collapseSettingMayBeSet;
 
         private PreparedShardSession(
             NpgsqlCommand grantCommand,
@@ -3077,8 +3080,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         /// </summary>
         public async Task SetCollapsedAsync(bool collapsed, CancellationToken cancellationToken)
         {
+            this.collapseSettingMayBeSet |= collapsed;
             this.collapseParam.TypedValue = collapsed;
             await this.collapseCommand.ExecuteNonQueryAsync(cancellationToken);
+            this.collapseSettingMayBeSet = collapsed;
         }
 
         /// <summary>Returns whether any reservation of the pool still waits for a grant, without writing or locking.</summary>
@@ -3092,25 +3097,33 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             await cmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        /// <summary>
+        /// Clears the collapse setting when it may still be set, then disposes the commands. The clear is best-effort:
+        /// the value names its pool, only the shard grant and handoff read it, and the next shard session clears it when
+        /// it opens.
+        /// </summary>
         public async ValueTask DisposeAsync()
         {
             this.completionBuffers.ClearReferences();
-            if (this.collapseParam.TypedValue && this.collapseCommand.Connection is { State: System.Data.ConnectionState.Open })
+            try
             {
-                try
+                if (this.collapseSettingMayBeSet && this.collapseCommand.Connection is { State: System.Data.ConnectionState.Open })
                 {
-                    await this.SetCollapsedAsync(false, CancellationToken.None);
-                }
-                catch (NpgsqlException)
-                {
+                    using var clearTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                    await this.SetCollapsedAsync(false, clearTimeout.Token);
                 }
             }
-
-            await this.grantCommand.DisposeAsync();
-            await this.completeCommand.DisposeAsync();
-            await this.handoffCommand.DisposeAsync();
-            await this.pendingCommand.DisposeAsync();
-            await this.collapseCommand.DisposeAsync();
+            catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException or ObjectDisposedException or TimeoutException or OperationCanceledException)
+            {
+            }
+            finally
+            {
+                await this.grantCommand.DisposeAsync();
+                await this.completeCommand.DisposeAsync();
+                await this.handoffCommand.DisposeAsync();
+                await this.pendingCommand.DisposeAsync();
+                await this.collapseCommand.DisposeAsync();
+            }
         }
 
         private static void AddShardPolicyParameters(
