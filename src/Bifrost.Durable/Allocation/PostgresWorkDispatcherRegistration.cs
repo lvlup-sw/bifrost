@@ -5,11 +5,13 @@
 // =============================================================================
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
+using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 
 namespace Bifrost.Durable.Allocation;
@@ -17,6 +19,8 @@ namespace Bifrost.Durable.Allocation;
 /// <summary>Registers hosted <see cref="PostgresWorkDispatcher"/> instances in dependency injection.</summary>
 public static partial class PostgresWorkDispatcherRegistration
 {
+    private static readonly TimeSpan ListenerReadyTimeout = TimeSpan.FromSeconds(5);
+
     /// <summary>Registers a keyed <see cref="PostgresWorkDispatcher"/> and starts its continuous drain loop with the host.</summary>
     /// <param name="services">The host service collection.</param>
     /// <param name="pool">The physical PostgreSQL pool identifier.</param>
@@ -42,6 +46,10 @@ public static partial class PostgresWorkDispatcherRegistration
             throw new InvalidOperationException($"Register one PostgresWorkDispatcher per physical pool ('{pool}').");
         }
 
+        services.TryAddSingleton<HostedDispatcherMarker>();
+        services.TryAddSingleton<DurableStartupReadiness>();
+        string warmerKey = $"dispatcher:{pool}";
+        services.AddSingleton(new DurableStartupReadiness.RequiredWarmer(warmerKey));
         services.AddKeyedSingleton(pool, (provider, _) =>
         {
             if (provider.GetService<DurableDispatchRoutes>()?.GetPoolCeiling(pool) is not null)
@@ -71,20 +79,83 @@ public static partial class PostgresWorkDispatcherRegistration
                 },
                 effectiveOptions);
         });
-        services.AddSingleton<IHostedService>(provider => new HostedPostgresWorkDispatcher(
-            pool,
-            provider.GetRequiredKeyedService<PostgresWorkDispatcher>(pool),
-            resolved.PollDelay,
-            provider.GetRequiredService<ILoggerFactory>().CreateLogger<PostgresWorkDispatcher>()));
+        services.AddSingleton<IHostedService>(provider =>
+            new HostedPostgresWorkDispatcher(
+                pool,
+                warmerKey,
+                provider.GetRequiredKeyedService<PostgresWorkDispatcher>(pool),
+                resolved.PollDelay,
+                provider.GetRequiredService<DurableStartupReadiness>(),
+                provider.GetRequiredService<ILoggerFactory>().CreateLogger<PostgresWorkDispatcher>()));
         return services;
     }
 
+    internal static bool HasHostedDispatchers(IServiceProvider provider) =>
+        provider.GetService<HostedDispatcherMarker>() is not null;
+
+    private sealed class HostedDispatcherMarker;
+
     private sealed partial class HostedPostgresWorkDispatcher(
         string pool,
+        string warmerKey,
         PostgresWorkDispatcher dispatcher,
         TimeSpan retryDelay,
-        ILogger<PostgresWorkDispatcher> logger) : BackgroundService
+        DurableStartupReadiness readiness,
+        ILogger<PostgresWorkDispatcher> logger) : BackgroundService, IHostedLifecycleService
     {
+        private IAsyncDisposable? wakeScope;
+
+        public async Task StartingAsync(CancellationToken cancellationToken)
+        {
+            this.wakeScope ??= dispatcher.ActiveWakeNotifier?.AcquireScope();
+            try
+            {
+                var warmTask = dispatcher.WarmAsync(cancellationToken);
+                if (dispatcher.ActiveWakeNotifier is PostgresWakeNotifier postgresWake)
+                {
+                    await Task.WhenAll(
+                        warmTask,
+                        postgresWake.WaitUntilListeningOrDisabledAsync(ListenerReadyTimeout, cancellationToken));
+                }
+                else
+                {
+                    await warmTask;
+                }
+            }
+            catch (Exception)
+            {
+                if (Interlocked.Exchange(ref this.wakeScope, null) is { } failedScope)
+                {
+                    await failedScope.DisposeAsync();
+                }
+
+                throw;
+            }
+
+            readiness.MarkReady(warmerKey);
+        }
+
+        public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public override async Task StopAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                await base.StopAsync(cancellationToken);
+            }
+            finally
+            {
+                if (Interlocked.Exchange(ref this.wakeScope, null) is { } scope)
+                {
+                    await scope.DisposeAsync();
+                }
+            }
+        }
+
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             var backoff = retryDelay > TimeSpan.FromMilliseconds(50) ? retryDelay : TimeSpan.FromMilliseconds(250);

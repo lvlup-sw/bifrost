@@ -19,11 +19,11 @@ public sealed partial class PostgresAllocator
             FROM bifrost_allocation.intent i
             LEFT JOIN LATERAL (
                 SELECT revision, outcome_kind, recorded_at
-                FROM bifrost_allocation.outcome
-                WHERE tenant = i.tenant AND work_id = i.work_id AND revision > $8
+                FROM bifrost_allocation.read_work_outcomes(i.tenant, i.work_id)
+                WHERE revision > $8
                 ORDER BY revision
                 LIMIT ($9 + 1)
-            ) o ON true
+            ) o ON i.work_id IS NOT NULL
             WHERE i.tenant = $1 AND i.scope = $2 AND i.generation = $3 AND i.invocation_id = $4
                 AND i.pool = $5 AND i.operation_key = $6 AND i.work_id = $7 AND i.pruned_at IS NULL
             ORDER BY o.revision

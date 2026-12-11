@@ -187,6 +187,23 @@ public interface IDurableAgentSessionStore
 }
 
 /// <summary>
+/// A session store whose leases expire and can be extended. <see cref="DurableAgentRunner"/> renews the lease while a turn runs
+/// and stops before it commits or releases the lease.
+/// </summary>
+public interface IRenewableAgentSessionStore : IDurableAgentSessionStore
+{
+    /// <summary>Gets how long a lease stays active after a check-out or a renewal.</summary>
+    TimeSpan LeaseDuration { get; }
+
+    /// <summary>Extends an active <paramref name="lease"/> when its revision and lease token still match.</summary>
+    /// <param name="lease">The active lease returned by <see cref="IDurableAgentSessionStore.CheckOutAsync"/>.</param>
+    /// <param name="cancellationToken">Cancellation token for the renewal.</param>
+    /// <returns>A task that completes when the lease is extended.</returns>
+    /// <exception cref="InvalidOperationException">The lease is stale or no longer active.</exception>
+    ValueTask RenewLeaseAsync(AgentSessionLease lease, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Thread-safe in-process <see cref="IDurableAgentSessionStore"/> enforcing single-flight check-out per <see cref="AgentSessionIdentity"/>
 /// and leaving prior session history untouched when an attempt times out or faults.
 /// </summary>

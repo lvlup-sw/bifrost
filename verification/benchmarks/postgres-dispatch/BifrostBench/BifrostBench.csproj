@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="../Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
     <Compile Include="../Shared/BenchLatency.cs" Link="Shared/BenchLatency.cs" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
     <ProjectReference Include="../../../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
   </ItemGroup>
 </Project>

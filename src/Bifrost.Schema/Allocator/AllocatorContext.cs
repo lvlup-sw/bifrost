@@ -23,6 +23,10 @@ internal partial class AllocatorContext : DbContext
 
     public virtual DbSet<Migration> Migrations { get; set; }
 
+    public virtual DbSet<OpenWork> OpenWorks { get; set; }
+
+    public virtual DbSet<ShardHeldWork> ShardHeldWorks { get; set; }
+
     public virtual DbSet<Outcome> Outcomes { get; set; }
 
     public virtual DbSet<Pool> Pools { get; set; }
@@ -157,15 +161,10 @@ internal partial class AllocatorContext : DbContext
                 table.HasCheckConstraint("intent_pruned_receipt", "((pruned_at IS NULL) OR ((work_id IS NOT NULL) AND (outcome_kind IS NOT NULL) AND (outcome_kind = ANY (ARRAY[1, 2, 3, 5])) AND (receipt_replay_until IS NOT NULL) AND (pruned_at >= receipt_replay_until)))");
                 table.HasCheckConstraint("intent_fairness_key_check", "(octet_length(fairness_key) <= 512)");
                 table.HasCheckConstraint("intent_check4", "((supervisor_retry_at IS NULL) OR (supervisor_waiting IS FALSE))");
+                table.HasCheckConstraint(
+                    "intent_virtual_outcome_check",
+                    "(((completed_at IS NULL) AND (result_reference IS NULL) AND (outcome_reason IS NULL)) OR ((completed_at IS NOT NULL) AND (revision >= 1) AND (fast_lease_id IS NOT NULL) AND ((revision > 1) OR ((outcome_kind = 1) = (result_reference IS NOT NULL)))))");
             });
-
-            entity.HasIndex(e => new { e.Pool, e.Tenant, e.FairnessKey }, "intent_open_fairness")
-                .HasFilter("((fairness_key IS NOT NULL) AND (work_id IS NOT NULL) AND (outcome_kind IS NULL))")
-                .UseCollation(new[] { "C", "C", "C" });
-
-            entity.HasIndex(e => new { e.Pool, e.Tenant }, "intent_open_pool")
-                .HasFilter("((work_id IS NOT NULL) AND (outcome_kind IS NULL))")
-                .UseCollation(new[] { "C", "C" });
 
             entity.HasIndex(e => new { e.Tenant, e.Pool, e.AdmittedAt, e.WorkId }, "intent_retained_pool_search")
                 .IsDescending(false, false, true, true)
@@ -198,6 +197,9 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.ForeignLeased)
                 .HasDefaultValue(false)
                 .HasColumnName("foreign_leased");
+            entity.Property(e => e.CompletedAt).HasColumnName("completed_at");
+            entity.Property(e => e.ResultReference).HasColumnName("result_reference");
+            entity.Property(e => e.OutcomeReason).HasColumnName("outcome_reason");
             entity.Property(e => e.ExternalRecheckAt).HasColumnName("external_recheck_at");
             entity.Property(e => e.FairnessKey)
                 .UseCollation("C")
@@ -242,6 +244,46 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.Version)
                 .ValueGeneratedNever()
                 .HasColumnName("version");
+        });
+
+        modelBuilder.Entity<ShardHeldWork>(entity =>
+        {
+            entity.HasKey(e => new { e.Pool, e.Tenant, e.WorkId }).HasName("shard_held_work_pkey");
+
+            entity.ToTable("shard_held_work", "bifrost_allocation");
+
+            entity.Property(e => e.Pool)
+                .UseCollation("C")
+                .HasColumnName("pool");
+            entity.Property(e => e.Tenant)
+                .UseCollation("C")
+                .HasColumnName("tenant");
+            entity.Property(e => e.WorkId).HasColumnName("work_id");
+            entity.Property(e => e.InvocationId).HasColumnName("invocation_id");
+        });
+
+        modelBuilder.Entity<OpenWork>(entity =>
+        {
+            entity.HasKey(e => new { e.Pool, e.Tenant, e.WorkId }).HasName("open_work_pkey");
+
+            entity.ToTable("open_work", "bifrost_allocation");
+
+            entity.HasIndex(e => new { e.Pool, e.Tenant, e.FairnessKey }, "open_work_pool_fairness")
+                .HasFilter("(fairness_key IS NOT NULL)")
+                .UseCollation(new[] { "C", "C", "C" });
+
+            entity.Property(e => e.Pool)
+                .UseCollation("C")
+                .HasColumnName("pool");
+            entity.Property(e => e.Tenant)
+                .UseCollation("C")
+                .HasColumnName("tenant");
+            entity.Property(e => e.WorkId).HasColumnName("work_id");
+            entity.Property(e => e.InvocationId).HasColumnName("invocation_id");
+            entity.Property(e => e.SupervisorRetryAt).HasColumnName("supervisor_retry_at");
+            entity.Property(e => e.FairnessKey)
+                .UseCollation("C")
+                .HasColumnName("fairness_key");
         });
 
         modelBuilder.Entity<Outcome>(entity =>
@@ -384,10 +426,11 @@ internal partial class AllocatorContext : DbContext
                 .IncludeProperties(e => new { e.Tenant, e.DispatchKey, e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
             entity.HasIndex(e => new { e.Pool, e.Tenant, e.DispatchKey, e.Position }, "dispatch_key_position")
                 .HasFilter("((dispatch_stripe >= 0) AND (dispatch_key <> ''::text))")
-                .IncludeProperties(e => new { e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
+                .IncludeProperties(e => new { e.DispatchStripe, e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
             entity.HasIndex(e => new { e.Pool, e.Tenant, e.DispatchKey, e.DispatchStripe, e.DispatchRank, e.Position }, "workflow_pending_lane_stripe_rank")
                 .HasFilter("(dispatch_stripe >= 0)")
                 .IncludeProperties(e => new { e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
+            entity.HasIndex(e => e.DispatchDeadline, "workflow_pending_deadline");
 
             entity.Property(e => e.Tenant)
                 .UseCollation("C")

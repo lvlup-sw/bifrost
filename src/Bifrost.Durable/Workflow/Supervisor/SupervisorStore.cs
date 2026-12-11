@@ -221,6 +221,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 }
 
                 var budget = await this.ReadBudgetAsync(context, cancellationToken);
+                long launchSpend = visit.Route.LaunchSpend ?? limits.LaunchSpend;
                 var throttled = last;
                 if (resume)
                 {
@@ -230,7 +231,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 }
 
                 if (budget.Cpu >= limits.CpuSlots || budget.Providers >= limits.ProviderPermits ||
-                    budget.Spend > limits.SpendLimit - limits.LaunchSpend)
+                    budget.Spend > limits.SpendLimit - launchSpend)
                 {
                     return new(SupervisorDisposition.Throttled, last);
                 }
@@ -288,7 +289,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 var request = new IsolatedWorkerRequest(id, claim.Address, effect, activation, executable,
                     intent.InputSchema, intent.ResultSchema, input, executionDeadline,
-                    limits.LaunchSpend)
+                    launchSpend)
                 {
                     SubmittedWork = visit.Origin is { } origin
                         ? new(claim.Address.Tenant, visit.FairnessKey, rerunDecision?.ToString("N") ?? origin.Key.DeliveryKey, executable.Handler, executable.Job.Version,
@@ -331,10 +332,13 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     throw new InvalidOperationException("The replacement worker has lost the original pinned effect plan.");
                 }
 
+                string manifestForInference = visit.Origin?.ActivationManifest
+                    ?? await WorkflowActivationStore.ReadManifestJsonAsync(context.Documents, run!, null, cancellationToken)
+                    ?? throw new InvalidOperationException("The workflow activation manifest is missing.");
                 var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
                     SupervisorLaunchPhase.Reserved, intent.AuthoredRetry?.MaxAttempts ?? 1, intent.AuthoredRetry?.Delay ?? TimeSpan.Zero,
                     CompensableEffect: last is null ? this.SelectCompensableEffect(request) : last.CompensableEffect,
-                    RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(visit.Origin?.ActivationManifest ?? run!.ActivationManifest, intent.Job), ReservedAt: now,
+                    RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(manifestForInference, intent.Job), ReservedAt: now,
                     EffectFreePlan: (last is null || last.EffectFreePlan) && declared is { Count: 0 },
                     PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null,
                     InheritedWaitUntil: inherited)
@@ -351,8 +355,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 await RecordSupervisorStateAsync(context.Transaction, launch, cancellationToken);
                 context.Documents.Insert(launch);
                 var reserved = resume
-                    ? new BudgetDelta(1, 0, -1, limits.LaunchSpend - throttled!.Request.SpendLimit + throttled.ActualSpend!.Value)
-                    : new BudgetDelta(1, 1, 0, limits.LaunchSpend);
+                    ? new BudgetDelta(1, 0, -1, launchSpend - throttled!.Request.SpendLimit + throttled.ActualSpend!.Value)
+                    : new BudgetDelta(1, 1, 0, launchSpend);
                 if (!await this.ChangeBudgetAsync(context, reserved, cancellationToken))
                 {
                     throw new BudgetExhaustedException(throttled);
@@ -434,7 +438,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             return now is not null && now < launch.Request.ExecutionDeadline && !(now >= launch.ExternalDeadline);
         }, cancellationToken);
 
-    private static async Task<bool> HasExpiredGrantAsync(NpgsqlTransaction tx, SupervisedClaim claim, CancellationToken cancellationToken)
+    internal static async Task<bool> HasExpiredGrantAsync(NpgsqlTransaction tx, SupervisedClaim claim, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("""
             SELECT EXISTS(SELECT FROM bifrost_allocation.attempt_event WHERE tenant=$1 AND work_id=$2 AND kind=2)
@@ -465,7 +469,11 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 AND i.scope = l.data->'Request'->'Address'->>'Scope'
                 AND i.invocation_id = (l.data->'Request'->'Address'->>'InvocationId')::uuid
             JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope
-            LEFT JOIN bifrost_allocation.outcome o ON o.tenant = i.tenant AND o.work_id = i.work_id AND o.revision = i.revision
+            LEFT JOIN LATERAL (
+                SELECT ro.outcome_kind
+                FROM bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS ro
+                WHERE ro.revision = i.revision
+            ) o ON i.revision > 0
             WHERE l.data->>'Budget' = $1 AND (l.data->>'Phase')::int <> 2
                 AND i.work_id = (l.data->>'WorkId')::uuid
                 AND i.generation = (l.data->'Request'->'Address'->>'Generation')::bigint

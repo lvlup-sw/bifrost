@@ -6,12 +6,14 @@ public sealed partial class PostgresAllocator
 {
     private const string ConfigureFairnessPolicySql = """
         UPDATE bifrost_allocation.pool SET fairness_pending = $2, fairness_concurrency = $3
-        WHERE pool = $1 AND relaxed_version = 0 AND fairness_pending IS NULL AND NOT EXISTS (
-            SELECT 1 FROM bifrost_allocation.intent AS i
-            WHERE i.pool = $1 AND i.fairness_key IS NULL AND
-                  ((i.work_id IS NOT NULL AND i.outcome_kind IS NULL) OR EXISTS (
-                      SELECT 1 FROM bifrost_allocation.workflow_pending AS p
-                      WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id)))
+        WHERE pool = $1 AND relaxed_version = 0 AND fairness_pending IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM bifrost_allocation.open_work AS ow
+              WHERE ow.pool = $1 AND ow.fairness_key IS NULL)
+          AND NOT EXISTS (
+              SELECT 1 FROM bifrost_allocation.workflow_pending AS p
+              JOIN bifrost_allocation.intent AS i ON i.tenant = p.tenant AND i.invocation_id = p.invocation_id
+              WHERE p.pool = $1 AND i.fairness_key IS NULL)
         """;
 
     private const string CheckFairnessPolicySql = """

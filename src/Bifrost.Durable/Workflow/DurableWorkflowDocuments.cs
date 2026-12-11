@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 using Marten;
 
@@ -23,35 +24,42 @@ public sealed record WorkflowRunDocument(
     string InitialState,
     JsonElement State,
     long Revision,
-    Guid? FirstInvocation,
-    Guid? CurrentInvocation,
-    string? NextNode,
-    Guid? CursorId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FirstInvocation,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CurrentInvocation,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NextNode,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CursorId,
     ImmutableDictionary<string, int> LoopIterations)
 {
     /// <summary>The original authenticated ingress actor, absent on workflows created without authenticated ingress.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? IngressActor { get; init; }
 
     /// <summary>The normalized producer delivery, when this run originated through a workflow handle.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowProducerOrigin? ProducerOrigin { get; init; }
 
     /// <summary>The exact parent call that created this child workflow, when present.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? ParentCallId { get; init; }
 
     /// <summary>The caller's work class granted at start, applied to every visit of this run and its child runs.</summary>
     /// <remarks>Absent on runs started without a granted class; their visits keep the class of their route.</remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowWorkClass? WorkClass { get; init; }
 
     /// <summary>The final authorized disposition when the workflow has no next cursor.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public EdgeKind? TerminalOutcome { get; init; }
 
     /// <summary>The last dispatch whose committed outcome ended this workflow.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? LastTerminalInvocation { get; init; }
 
     /// <summary>Ordered journal of completed compensable forward visits in this workflow generation.</summary>
     public ImmutableArray<CompletedVisitEntry> CompletedVisits { get; init; } = [];
 
     /// <summary>Active or completed multi-visit rollback state when unwinding compensations.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowRollbackState? Rollback { get; init; }
 
     /// <summary>Computes the persistent document key for the original workflow generation.</summary>
@@ -64,30 +72,48 @@ public sealed record WorkflowRunDocument(
     }
 }
 
+/// <summary>The immutable canonical activation manifest shared by every workflow run pinned to <paramref name="Id"/>.</summary>
+public sealed record WorkflowActivationDocument(
+    string Id,
+    string GraphDigest,
+    string Service,
+    string CanonicalJson);
+
+/// <summary>The immutable initial state captured once when a workflow generation starts without a delivery envelope.</summary>
+public sealed record WorkflowRunSeedDocument(
+    Guid Id,
+    WorkflowRunIdentity Run,
+    JsonElement InitialState);
+
 /// <summary>The original request and admission policy for one durable visit.</summary>
 public sealed record WorkflowVisitDocument(
     Guid Id,
     DispatchVisit Visit,
     DurableJobRoute Route,
-    DateTimeOffset? WakeAt = null,
-    WorkflowForkArmAddress? ForkArm = null,
-    Guid? WakeToken = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? WakeAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkflowForkArmAddress? ForkArm = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? WakeToken = null,
     bool PendingReserved = false,
     bool PendingOverloaded = false)
 {
     /// <summary>Another pool wake may serve this visit before its capacity retry timer fires.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool CapacityRetry { get; init; }
 
     /// <summary>The fairness key computed once from this visit's original compiled input.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FairnessKey { get; init; }
 
     /// <summary>The immutable standalone admission policy supplied by the issuing dispatcher.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StandaloneSubmissionPolicy? Submission { get; init; }
 
     /// <summary>The trusted external policy selected for this visit's original input.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Bifrost.Core.DispatchExternalWorkOptions? ExternalWork { get; init; }
 
     /// <summary>The database admission time plus the original external lifetime.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? ExternalDeadline { get; init; }
 
     internal WorkflowVisitDocument LinkReceipt(AllocationReceipt receipt, DateTimeOffset? inheritedDeadline = null)
@@ -102,33 +128,43 @@ public sealed record WorkflowVisitDocument(
     }
 
     /// <summary>The original parent and root work of this replacement.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowWorkLineage? RerunLineage { get; init; }
 
     /// <summary>The operator admission key for a replacement, committed with its parent decision.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? RerunDecisionId { get; init; }
 
     /// <summary>The original journal case authorized for this replacement.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowEffectTransfer? EffectTransfer { get; init; }
 
     /// <summary>The immutable producer delivery that issued this standalone visit.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StandaloneOrigin? Origin { get; init; }
 
     /// <summary>The recorded operator review, bound to this producer work and its exact failed revision.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ProducerRepeatApproval? RepeatApproval { get; init; }
 
     /// <summary>The worker effect identity inherited from the reviewed parent launch.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? InheritedEffectId { get; init; }
 
     /// <summary>The receipt issued when this original work was replaced.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowWorkRerunDecision? IssuedRerun { get; init; }
 
     /// <summary>The exact cursor state captured before an operator cancelled unclaimed work.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowStoppedCursor? StoppedCursor { get; init; }
 
     /// <summary>The operator decision that stopped this exact work item.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? StopDecisionId { get; init; }
 
     /// <summary>Identifies the forward completed visit when this visit executes an asynchronous compensating job.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowCompensationTarget? CompensationOf { get; init; }
 }
 
@@ -177,8 +213,56 @@ public sealed record WorkflowResultDocument(
     string Digest,
     string Json)
 {
+    /// <summary>The validated JSONB result payload, avoiding double-encoded JSON text on newly recorded results.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Payload { get; init; }
+
     internal static string Key(Guid workId, long revision) =>
         string.Create(CultureInfo.InvariantCulture, $"{workId:N}:{revision}");
+
+    /// <summary>
+    /// Creates the result document for a validated result. The result is stored as <c>jsonb</c> only when its digest is
+    /// the canonical digest and <c>jsonb</c> keeps that digest. Otherwise the document keeps text whose UTF-8 bytes have
+    /// the recorded digest: the canonical text for a canonical digest, or the original bytes for a raw digest.
+    /// </summary>
+    internal static WorkflowResultDocument ForResult(
+        string id, DispatchAddress address, string activationId, string schema, string digest, JsonElement value)
+    {
+        bool canonical = string.Equals(CanonicalJsonDigest.ComputeHex(value), digest, StringComparison.Ordinal);
+        if (canonical && CanonicalJsonDigest.JsonbPreserves(value))
+        {
+            return new(id, address, activationId, schema, digest, string.Empty) { Payload = value.Clone() };
+        }
+
+        string text = canonical ? CanonicalJsonDigest.ComputeCanonicalText(value) : value.GetRawText();
+        return new(id, address, activationId, schema, digest, text);
+    }
+
+    /// <summary>Returns the stored result value from whichever representation the document holds.</summary>
+    internal JsonElement ReadValue()
+    {
+        if (string.IsNullOrEmpty(Json))
+        {
+            return Payload is { ValueKind: not JsonValueKind.Undefined } payload
+                ? payload.Clone()
+                : JsonDocument.Parse("null").RootElement.Clone();
+        }
+
+        using var document = JsonDocument.Parse(Json);
+        return document.RootElement.Clone();
+    }
+
+    internal bool HasAuthenticDigest()
+    {
+        if (string.IsNullOrEmpty(Json))
+        {
+            return Payload is { ValueKind: not JsonValueKind.Undefined } payload
+                ? CanonicalJsonDigest.MatchesHex(payload, Digest)
+                : CanonicalJsonDigest.MatchesTextHex("null", Digest);
+        }
+
+        return CanonicalJsonDigest.MatchesTextHex(Json, Digest);
+    }
 }
 
 /// <summary>The authenticated actor and pinned inference evidence committed for an exact typed result.</summary>
@@ -219,6 +303,8 @@ public static class DurableWorkflowDocuments
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Schema.For<WorkflowRunDocument>();
+        options.Schema.For<WorkflowActivationDocument>();
+        options.Schema.For<WorkflowRunSeedDocument>();
         options.Schema.For<WorkflowHistoryDocument>().UniqueIndex(Marten.Schema.UniqueIndexType.Computed, row => row.RunId, row => row.Entry.Sequence);
         options.Schema.For<WorkflowDeliveryDocument>();
         options.Schema.For<WorkflowVisitDocument>();

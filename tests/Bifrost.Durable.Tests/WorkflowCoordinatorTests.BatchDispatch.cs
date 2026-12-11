@@ -190,7 +190,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    public async Task AKeyTurnIsRetiredWhenItsLastPendingVisitIsGrantedAndSeededAgainOnTheNextRecord()
+    public async Task AKeyTurnStaysResidentWhileActiveAndSweepsWhenIdleBeforeReSeeding()
     {
         await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 });
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
@@ -199,8 +199,28 @@ public sealed partial class WorkflowCoordinatorTests
         const string turns = "SELECT count(*) FROM bifrost_allocation.workflow_key_turn WHERE pool = $1";
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(1L);
 
-        await Assert.That((await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default))!.Count)
-            .IsEqualTo(2);
+        var claims = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
+        await Assert.That(claims!.Count).IsEqualTo(2);
+        await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(1L);
+
+        await using (var scope = fixture.OpenEffectScope())
+        {
+            var writer = scope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
+            foreach (var claim in claims)
+            {
+                var completed = await writer.CompleteAsync(
+                    claim.Address,
+                    claim.WorkId,
+                    claim.LeaseId,
+                    new(AllocationOutcomeKind.Succeeded),
+                    new(Schema, Json(1)),
+                    default);
+                await Assert.That(completed.Status).IsEqualTo(OutcomeStatus.Applied);
+            }
+        }
+
+        var emptyAfterDrain = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
+        await Assert.That(emptyAfterDrain!.Count).IsEqualTo(0);
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(0L);
 
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), inputs);

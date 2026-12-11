@@ -90,8 +90,8 @@ public sealed partial class DurableCoordinator
             return ContinuationDisposition.Superseded;
         }
 
-        var parent = await context.Documents.LoadAsync<WorkflowRunDocument>(
-            WorkflowRunDocument.Key(call.Parent), cancellationToken);
+        var parent = await WorkflowActivationStore.LoadRunWithCursorAsync(
+            context, WorkflowRunDocument.Key(call.Parent), cancellationToken);
         if (parent?.Run != call.Parent || parent.CursorId != call.Id || parent.NextNode != call.ParentNode)
         {
             return ContinuationDisposition.Ignored;
@@ -156,12 +156,19 @@ public sealed partial class DurableCoordinator
             throw new InvalidOperationException("The child workflow scope has an unexpected active generation.");
         }
 
+        await WorkflowActivationStore.EnsureActivationRecordedAsync(
+            context,
+            transactions.DataSource,
+            transactions.DocumentStore,
+            execution.Activation.Manifest,
+            cancellationToken);
         var call = new WorkflowChildCallDocument(callId, parent, node, child, execution.Table.StateSchema);
         context.Documents.Insert(call);
         var first = ResolveCursor(execution, execution.Table.Entry, input, ImmutableDictionary<string, int>.Empty);
         var entry = await this.EnterCursorAsync(context, execution, child, 1, first, null, null, recordedAt, cancellationToken);
-        var document = new WorkflowRunDocument(WorkflowRunDocument.Key(child), child, execution.Inputs,
-            execution.Activation.Manifest.CanonicalJson, input.GetRawText(), entry.Cursor.State, 1,
+        Guid childDocId = WorkflowRunDocument.Key(child);
+        var document = new WorkflowRunDocument(childDocId, child, execution.Inputs,
+            string.Empty, string.Empty, entry.Cursor.State, 1,
             entry.FirstIntent?.InvocationId, entry.SingleIntent?.InvocationId, entry.Cursor.Node, entry.CursorId, entry.Cursor.Iterations)
         {
             IngressActor = execution.IngressActor,
@@ -169,6 +176,7 @@ public sealed partial class DurableCoordinator
             WorkClass = execution.WorkClass,
             TerminalOutcome = entry.Cursor.Node is null ? EdgeKind.Success : null,
         };
+        context.Documents.Insert(new WorkflowRunSeedDocument(childDocId, child, input.Clone()));
         context.Documents.Insert(document);
         await StoreTerminalChildAsync(context, document, recordedAt, cancellationToken, call);
         await context.ObserveWriteAsync("workflow-child-start", cancellationToken);

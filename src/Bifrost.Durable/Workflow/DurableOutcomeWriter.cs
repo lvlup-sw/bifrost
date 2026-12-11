@@ -42,13 +42,14 @@ public sealed record PostgresOutcomeCompletion(OutcomeResult Outcome, CallerTran
 }
 
 /// <summary>Commits a lease or operator outcome and its revision notification together.</summary>
-public sealed class DurableOutcomeWriter(
+public sealed partial class DurableOutcomeWriter(
     WorkflowTransactions transactions,
     PostgresAllocator allocator,
     IDurableResultReader readers,
     WorkflowActivationCatalog? activations)
 {
     private readonly DurableDispatcher dispatcher = new(transactions, allocator);
+    private DurableCoordinator? fusedCoordinator;
 
     /// <summary>Creates a writer for a host without an activation catalog.</summary>
     public DurableOutcomeWriter(WorkflowTransactions transactions, PostgresAllocator allocator, IDurableResultReader readers)
@@ -59,8 +60,11 @@ public sealed class DurableOutcomeWriter(
     /// <summary>Records an outcome from the active worker lease.</summary>
     public Task<OutcomeResult> CompleteAsync(
         DispatchAddress address, Guid workId, Guid leaseId, AllocationOutcome outcome, DurableTypedResult? result = null,
-        CancellationToken cancellationToken = default) =>
-        this.CompleteFencedAsync(address, workId, leaseId, outcome, result, null, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(leaseId, Guid.Empty);
+        return this.CompleteFencedAsync(address, workId, leaseId, outcome, result, null, cancellationToken);
+    }
 
     /// <summary>Records an outcome. A success commits only when the transaction permit holds the fence epoch, else it goes to review.</summary>
     internal Task<OutcomeResult> CompleteFencedAsync(
@@ -68,7 +72,18 @@ public sealed class DurableOutcomeWriter(
         RecoveryEpoch? recoveryFence, CancellationToken cancellationToken) =>
         this.WriteAsync(address, workId, outcome, result,
             this.LeaseWrite(address, workId, leaseId),
-            cancellationToken, batchLeaseCompletion: true, recoveryFence: recoveryFence);
+            cancellationToken, batchLeaseCompletion: true, recoveryFence: recoveryFence, fastLeaseId: leaseId);
+
+    internal Task<OutcomeResult> CompleteClaimedVisitAsync(
+        ClaimedStepVisit claimed, AllocationOutcome outcome, DurableTypedResult? result,
+        CancellationToken cancellationToken)
+    {
+        var claim = claimed.Claim;
+        ArgumentOutOfRangeException.ThrowIfEqual(claim.LeaseId, Guid.Empty);
+        return this.WriteAsync(claim.Address, claim.WorkId, outcome, result,
+            this.LeaseWrite(claim.Address, claim.WorkId, claim.LeaseId),
+            cancellationToken, batchLeaseCompletion: true, fastLeaseId: claim.LeaseId, preloadedVisit: claimed.Document);
+    }
 
     /// <summary>Stages an outcome from the active worker lease in a PostgreSQL transaction that the caller owns.</summary>
     /// <remarks>
@@ -258,7 +273,8 @@ public sealed class DurableOutcomeWriter(
         DispatchAddress address, Guid workId, AllocationOutcome outcome, DurableTypedResult? result,
         Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
         CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
-        bool batchLeaseCompletion = false, RecoveryEpoch? recoveryFence = null)
+        bool batchLeaseCompletion = false, RecoveryEpoch? recoveryFence = null, Guid? fastLeaseId = null,
+        WorkflowVisitDocument? preloadedVisit = null)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(outcome);
@@ -269,7 +285,11 @@ public sealed class DurableOutcomeWriter(
 
         if (batchLeaseCompletion && transactions.CompletionBatch is { } batch)
         {
-            return DurableExecutionTelemetry.ObserveOutcomeAsync(() => batch.SubmitAsync(transactions, address, Stage, cancellationToken));
+            FastBatchLeaseCompletion? fastCompletion = fastLeaseId is { } validLease && effect is null && inference is null && recoveryFence is null
+                ? new FastBatchLeaseCompletion(this, address, workId, validLease, outcome, result, Stage, preloadedVisit)
+                : null;
+            return DurableExecutionTelemetry.ObserveOutcomeAsync(
+                () => batch.SubmitAsync(transactions, address, Stage, cancellationToken, fastCompletion));
         }
 
         return DurableExecutionTelemetry.ObserveOutcomeAsync(() => transactions.ExecuteScopedAsync(
@@ -299,6 +319,11 @@ public sealed class DurableOutcomeWriter(
         }
 
         var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
+        if (document is not null)
+        {
+            document = WorkflowActivationStore.ReconcileVisit(document, observed);
+        }
+
         if (document?.Visit.Intent.Address != address || document.Visit.WorkId != workId)
         {
             return new OutcomeResult(OutcomeStatus.UnknownWork);
@@ -328,15 +353,27 @@ public sealed class DurableOutcomeWriter(
             }
         }
 
-        string? resultJson = this.ValidateAndDigestResult(intent, outcome, result, out string? resultDigest);
+        bool hasResult = this.ValidateAndDigestResult(intent, outcome, result, out string? resultDigest);
         var staged = outcome with { ResultReference = resultDigest };
         long activeGeneration = observed.ActiveGeneration;
         var committed = effect is null
             ? await write(context, activeGeneration, staged, cancellationToken)
             : await CompleteEffectOutcomeAsync(context, address, activeGeneration, workId, staged, effect, write, cancellationToken);
+        if (committed.Status == OutcomeStatus.Conflict && hasResult && outcome.ResultReference is null &&
+            LegacyRawDigest(result!, resultDigest!) is { } legacyDigest)
+        {
+            var legacy = effect is null
+                ? await write(context, activeGeneration, staged with { ResultReference = legacyDigest }, cancellationToken)
+                : await CompleteEffectOutcomeAsync(context, address, activeGeneration, workId, staged with { ResultReference = legacyDigest }, effect, write, cancellationToken);
+            if (legacy.Status == OutcomeStatus.Duplicate)
+            {
+                committed = legacy;
+            }
+        }
+
         if (committed.Receipt?.Outcome.Kind != AllocationOutcomeKind.Succeeded)
         {
-            resultJson = null;
+            hasResult = false;
         }
 
         if (committed.Receipt is not { } receipt)
@@ -380,11 +417,11 @@ public sealed class DurableOutcomeWriter(
             return committed;
         }
 
-        if (resultJson is not null)
+        if (hasResult && result is not null)
         {
-            context.Documents.Insert(new WorkflowResultDocument(
+            context.Documents.Insert(WorkflowResultDocument.ForResult(
                 WorkflowResultDocument.Key(workId, receipt.Revision), address, intent.Run.ActivationId!,
-                intent.ResultSchema, receipt.Outcome.ResultReference!, resultJson));
+                intent.ResultSchema, receipt.Outcome.ResultReference!, result.Value));
             await context.ObserveWriteAsync("workflow-result", cancellationToken);
         }
 
@@ -401,15 +438,47 @@ public sealed class DurableOutcomeWriter(
         }
 
         var notice = new OutcomeNotification(address, workId, receipt.Revision);
+        if (transactions.CanFuseWithObserver &&
+            transactions.EagerBridge?.CanFuseContinuation(intent.Run) == true &&
+            this.TryGetFusedCoordinator() is { } coordinator)
+        {
+            var verifiedOutcome = BuildVerifiedOutcome(notice, receipt, intent.ResultSchema, result);
+            List<PendingDirectSuccessor>? singleCollector = transactions.FastPathEnabled && observed.CurrentOutcome is null
+                ? []
+                : null;
+            context.BatchDirectLeaseCollector = singleCollector;
+            try
+            {
+                await coordinator.ResumeInOutcomeTransactionAsync(
+                    context,
+                    document,
+                    activeGeneration,
+                    notice,
+                    receipt,
+                    verifiedOutcome,
+                    cancellationToken);
+            }
+            finally
+            {
+                context.BatchDirectLeaseCollector = null;
+            }
+
+            if (singleCollector is { Count: > 0 })
+            {
+                var freed = new Dictionary<(string Pool, string Tenant), int>
+                {
+                    [(document.Route.Pool, address.Tenant)] = 1,
+                };
+                await coordinator.FlushDirectLeaseBatchAsync(context, singleCollector, freed, cancellationToken);
+            }
+
+            return committed;
+        }
+
         await context.SendTracedAsync(new DurableOutcomeMessage(notice));
         await context.ObserveWriteAsync("outcome-notice", cancellationToken);
         if (transactions.FastPathEnabled && transactions.EagerBridge?.CanEagerResume(intent.Run) == true)
         {
-            if (resultJson is not null && result is not null)
-            {
-                DurableCoordinator.CacheVerifiedResult(receipt.Outcome.ResultReference!, resultJson, result.Value);
-            }
-
             context.StageEagerOutcomeResume(notice);
         }
 
@@ -437,7 +506,17 @@ public sealed class DurableOutcomeWriter(
 
         var saved = await context.Documents.LoadAsync<WorkflowRunDocument>(
             WorkflowRunDocument.Key(intent.Run), cancellationToken);
-        return saved?.Run != intent.Run || InferenceCompletion.RequiresEvidence(saved, intent.Job);
+        if (saved?.Run != intent.Run)
+        {
+            return true;
+        }
+
+        string? manifestJson = await WorkflowActivationStore.ReadManifestJsonAsync(
+            context.Documents,
+            saved,
+            activations,
+            cancellationToken);
+        return manifestJson is null || InferenceCompletion.RequiresEvidence(manifestJson, intent.Job);
     }
 
     private static async Task<OutcomeResult> CompleteEffectOutcomeAsync(
@@ -466,10 +545,20 @@ public sealed class DurableOutcomeWriter(
                 Reason: "The activation's selected effect does not have an exact applied journal event."), cancellationToken);
     }
 
-    private string? ValidateResult(DispatchIntent intent, AllocationOutcome outcome, DurableTypedResult? result) =>
-        this.ValidateAndDigestResult(intent, outcome, result, out _);
+    /// <summary>
+    /// Returns the raw-byte digest of a result when it differs from the canonical digest. A success recorded before the
+    /// canonical digest carries the raw digest in its receipt, so an exact retry of that success is matched against it.
+    /// </summary>
+    private static string? LegacyRawDigest(DurableTypedResult result, string canonicalDigest)
+    {
+        string raw = CanonicalJsonDigest.ComputeRawUtf8Hex(JsonMarshal.GetRawUtf8Value(result.Value));
+        return string.Equals(raw, canonicalDigest, StringComparison.Ordinal) ? null : raw;
+    }
 
-    private string? ValidateAndDigestResult(
+    private string? ValidateResult(DispatchIntent intent, AllocationOutcome outcome, DurableTypedResult? result) =>
+        this.ValidateAndDigestResult(intent, outcome, result, out _) ? result!.Value.GetRawText() : null;
+
+    private bool ValidateAndDigestResult(
         DispatchIntent intent,
         AllocationOutcome outcome,
         DurableTypedResult? result,
@@ -480,7 +569,7 @@ public sealed class DurableOutcomeWriter(
         {
             return result is not null || outcome.ResultReference is not null
                 ? throw new ArgumentException("Only success can carry a typed result.", nameof(result))
-                : null;
+                : false;
         }
 
         if (result is null || result.Value.ValueKind == JsonValueKind.Undefined ||
@@ -500,17 +589,29 @@ public sealed class DurableOutcomeWriter(
             EnsureUniqueElementProperties(result.Value, depth: 1);
         }
 
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(rawUtf8, hash);
-        computedDigest = Convert.ToHexStringLower(hash);
+        _ = StrictUtf8.GetCharCount(rawUtf8);
+        string canonicalDigest = CanonicalJsonDigest.ComputeHex(result.Value);
+        if (outcome.ResultReference is not null)
+        {
+            string rawDigest = CanonicalJsonDigest.ComputeRawUtf8Hex(rawUtf8);
+            if (outcome.ResultReference != canonicalDigest && outcome.ResultReference != rawDigest)
+            {
+                throw new ArgumentException("The result does not match the activation's pinned result contract.", nameof(result));
+            }
 
-        if (!readers.Accepts(result.Schema, executable.ResultReaderDigest, result.Value) ||
-            (outcome.ResultReference is not null && outcome.ResultReference != computedDigest))
+            computedDigest = outcome.ResultReference;
+        }
+        else
+        {
+            computedDigest = canonicalDigest;
+        }
+
+        if (!readers.Accepts(result.Schema, executable.ResultReaderDigest, result.Value))
         {
             throw new ArgumentException("The result does not match the activation's pinned result contract.", nameof(result));
         }
 
-        return StrictUtf8.GetString(rawUtf8);
+        return true;
     }
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);

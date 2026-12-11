@@ -1,8 +1,10 @@
 using System.Collections.Frozen;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json.Serialization;
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -48,30 +50,42 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
 {
     /// <summary>What a supervised step records when its external deadline passes before its provider work settles.</summary>
     /// <remarks>The value is pinned into each launch when it is reserved, so a later route change never alters a launch in flight.</remarks>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public ExternalDeadlineOutcome ExternalDeadlineOutcome { get; init; }
 
     /// <summary>The compiled portable dependency when a deployment mapped this visit to a physical resource.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? LogicalDependency { get; init; }
 
     /// <summary>The dependency whose provider permits the supervisor reserves for work on this route.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Dependency { get; init; }
 
     /// <summary>Optional independent quota for the dependency declared by the job.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DurableDependencyQuota? DependencyQuota { get; init; }
 
+    /// <summary>Optional per-launch spend reservation enforced by the workflow supervisor.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? LaunchSpend { get; init; }
+
     /// <summary>The deployment identity of an explicitly resumable isolated handler and its trusted yield policy.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? HandlerReentryPolicy { get; init; }
 
     /// <summary>Require the original work inbox resource lock rule when extending the supervisor lease for this visit.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SerializeRenewalWithDependency { get; init; }
 
     /// <summary>Release the named dependency while parked and reacquire it on the next provider observation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReleaseDependencyWhileParked { get; init; }
 
     /// <summary>The separately bounded pending backlog in this physical pool.</summary>
     public WorkflowPendingLimits Pending { get; init; } = new() { Pool = 64, PerTenant = 16 };
 
     /// <summary>Optional operator class retained with visits on this route. Older visits may have no recorded class.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowWorkClass? WorkClass { get; init; }
 
     internal RetryPolicy? StandaloneRetry { get; init; }
@@ -83,6 +97,7 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
         _ => PoolWorkClass.Default,
     };
     /// <summary>Priority within a tenant when the tenant's turn arrives.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int Priority { get; init; }
 }
 
@@ -187,6 +202,11 @@ public sealed class DurableDispatchRoutes
             }
 
             if (route.HandlerReentryPolicy is { } policy) _ = new OperationKey(policy);
+            if (route.LaunchSpend is <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(routes), "A route's launch spend must be positive when specified.");
+            }
+
             route.DependencyQuota?.Validate();
             var rank = route.Limits.VirtualPriority;
             if ((rank?.PoolWide == true) != (pool.Ordering == PoolOrdering.PoolWidePriority) || (rank is not null && route.Priority != 0))
@@ -402,6 +422,109 @@ public sealed class DurableDispatchRoutes
 
     internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values
         .Where(route => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();
+
+    internal string[] DirectPoolsFor(
+        IReadOnlySet<string> graphs,
+        IsolatedWorkerLaunchers? customLaunchers,
+        bool recoveryEnabled,
+        WorkflowActivationCatalog? activations) =>
+        this.PoolsFor(graphs)
+            .Where(pool => !this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations))
+            .ToArray();
+
+    internal string[] SupervisedPoolsFor(
+        IReadOnlySet<string> graphs,
+        IsolatedWorkerLaunchers? customLaunchers,
+        bool recoveryEnabled,
+        WorkflowActivationCatalog? activations) =>
+        this.PoolsFor(graphs)
+            .Where(pool => this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations))
+            .ToArray();
+
+    internal bool PoolRequiresSupervision(
+        string physicalPool,
+        IsolatedWorkerLaunchers? customLaunchers,
+        bool recoveryEnabled,
+        WorkflowActivationCatalog? activations)
+    {
+        if (recoveryEnabled)
+        {
+            return true;
+        }
+
+        foreach (var (key, route) in this.routes)
+        {
+            if (!string.Equals(route.Pool, physicalPool, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (this.RequiresSupervision(key, route, customLaunchers, activations))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal bool RequiresSupervision(
+        (string Graph, VersionedKey Job) key,
+        DurableJobRoute route,
+        IsolatedWorkerLaunchers? customLaunchers,
+        WorkflowActivationCatalog? activations)
+    {
+        if (route.LaunchSpend is not null
+            || route.Dependency is not null
+            || route.DependencyQuota is not null
+            || route.HandlerReentryPolicy is not null
+            || route.StandaloneRetry is { MaxAttempts: > 1 }
+            || this.externalWork.ContainsKey(key)
+            || this.dependencies.ContainsKey(key)
+            || customLaunchers?.Find(route.Job.Name) is not null)
+        {
+            return true;
+        }
+
+        if (activations is not null)
+        {
+            foreach (var activation in activations.Activations)
+            {
+                if (string.Equals(activation.Manifest.GraphDigest, key.Graph, StringComparison.Ordinal)
+                    && (InferenceCompletion.RequiresEvidence(activation.Manifest, key.Job) || HasAuthoredRetry(activation, key.Job)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Finds an authored retry for the job in the activation. Direct execution commits the first failure, so a retried job
+    /// stays with the supervisor, which schedules the next attempt.
+    /// </summary>
+    private static bool HasAuthoredRetry(WorkflowActivation activation, VersionedKey job)
+    {
+        foreach (var workflow in activation.Coordinator.Workflows)
+        {
+            if (activation.FindWorkflow(workflow.Key) is not { } table)
+            {
+                continue;
+            }
+
+            foreach (var node in table.Nodes.Values)
+            {
+                if (node.Dispatch is { } dispatch && dispatch.Job == job && node.Retry is { MaxAttempts: > 1 })
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     internal WorkflowVisitDocument CreateVisit(DispatchIntent intent, WorkflowForkArmAddress? arm = null, WorkflowVisitDocument? replay = null,
         WorkflowWorkClass? workClass = null)
