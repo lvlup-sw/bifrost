@@ -18,6 +18,8 @@ public sealed class SessionStateOnPooledConnectionsTests
 {
     private const string WakeNotifierPath = "src/Bifrost.Durable/Allocation/PostgresWakeNotifier.cs";
 
+    private const string RelaxedCollapsePath = "src/Bifrost.Durable/Allocation/PostgresAllocator.Batch.cs";
+
     private static readonly Regex ListenStatement = new(
         @"(?:^|[;\r\n])\s*LISTEN\s+[A-Za-z_][A-Za-z0-9_]*\b",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -31,7 +33,7 @@ public sealed class SessionStateOnPooledConnectionsTests
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex SessionSetConfig = new(
-        @"\bset_config\s*\(\s*(?<name>'[^']*'|\$[0-9]+|[A-Za-z_][A-Za-z0-9_.]*)\s*,[^)]*,\s*false\s*\)",
+        @"\bset_config\s*\(\s*(?<name>'[^']*'|\$[0-9]+|[A-Za-z_][A-Za-z0-9_.]*)\s*,(?:[^()]|\((?<depth>)|\)(?<-depth>))*?(?(depth)(?!)),\s*false\s*\)",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex SessionSetCommand = new(
@@ -40,7 +42,8 @@ public sealed class SessionStateOnPooledConnectionsTests
 
     /// <summary>
     /// Verifies that no C# SQL literal in <c>src/</c> mutates session-scoped PostgreSQL state on pooled connections,
-    /// except <c>PostgresWakeNotifier</c>'s dedicated listener and the transaction-ID-tagged <c>bifrost.turn_lock_high</c>.
+    /// except <c>PostgresWakeNotifier</c>'s dedicated listener, the transaction-ID-tagged <c>bifrost.turn_lock_high</c>,
+    /// and the pool-tagged <c>bifrost.relaxed_collapse</c> that each shard session clears when it opens and closes.
     /// </summary>
     [Test]
     public async Task PooledPostgresConnectionsNeverMutateSessionScopedState()
@@ -51,6 +54,7 @@ public sealed class SessionStateOnPooledConnectionsTests
         var violations = new List<Hit>();
         int seenAllowedListen = 0;
         int seenAllowedTurnLockHigh = 0;
+        int seenAllowedRelaxedCollapse = 0;
 
         foreach (string file in files)
         {
@@ -96,6 +100,11 @@ public sealed class SessionStateOnPooledConnectionsTests
                     {
                         seenAllowedTurnLockHigh++;
                     }
+                    else if (string.Equals(settingName, "'bifrost.relaxed_collapse'", StringComparison.Ordinal) &&
+                        string.Equals(relative, RelaxedCollapsePath, StringComparison.Ordinal))
+                    {
+                        seenAllowedRelaxedCollapse++;
+                    }
                     else
                     {
                         violations.Add(new Hit(relative, line, $"Session set_config({settingName}, ..., false): " + TrimSingleLine(match.Value)));
@@ -118,6 +127,8 @@ public sealed class SessionStateOnPooledConnectionsTests
             .Because("the scan must locate PostgresWakeNotifier's LISTEN literal so the rule cannot silently go blind");
         await Assert.That(seenAllowedTurnLockHigh).IsGreaterThan(0)
             .Because("the scan must locate bifrost.turn_lock_high in Allocator migrations so set_config(..., false) coverage is proven");
+        await Assert.That(seenAllowedRelaxedCollapse).IsGreaterThan(0)
+            .Because("the scan must see the pool-tagged bifrost.relaxed_collapse setting through its nested parentheses");
         await Assert.That(violations).IsEmpty()
             .Because($"NoResetOnClose=true requires zero session-scoped state on pooled connections:\n{RepoTree.Format(violations)}");
     }
