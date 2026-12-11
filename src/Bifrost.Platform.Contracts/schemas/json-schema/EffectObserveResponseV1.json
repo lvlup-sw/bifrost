@@ -24,5 +24,5 @@
         "recordedRevision"
     ],
     "description": "Unary response body from `POST /bifrost/v1/effects:observe`.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

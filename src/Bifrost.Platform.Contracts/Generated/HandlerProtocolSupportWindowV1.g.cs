@@ -32,10 +32,10 @@ namespace Bifrost.Contracts.Generated;
 /// - `Bifrost.Server` 4.x supports Handler SDK deployments speaking protocol `1.0`
 /// across the entire `4.x` release line and at least two minor releases (`N-2`)
 /// and twelve months after any `2.0` handler protocol is introduced.
-/// - Within protocol `1.0`, new optional fields are additive; closed frame and
-/// outcome discriminators fail closed on unknown values.
+/// - Within protocol `1.0`, new optional fields are additive: models accept unknown
+/// properties, so an older peer ignores a field that a newer peer adds. Closed frame,
+/// outcome, and evaluate-kind discriminators fail closed on unknown values.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record HandlerProtocolSupportWindowV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

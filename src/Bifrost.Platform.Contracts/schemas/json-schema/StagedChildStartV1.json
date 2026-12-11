@@ -33,5 +33,5 @@
         "initialState"
     ],
     "description": "Successor subworkflow start pre-staged when a continuation enters `NodeKind.Child`.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

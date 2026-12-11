@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 using Bifrost.Contracts.Generated;
 
@@ -190,6 +191,21 @@ public sealed class HandlerProtocolV1Tests
               throw new Error("Zod accepted maxInlineBytes > 262144");
             }
 
+            const heartbeatFromNewerPeer = {
+              ...fixtures.streamFrames.find(frame => frame.kind === "heartbeat"),
+              progressPercent: 50,
+            };
+            if (!frameValidate(heartbeatFromNewerPeer)) {
+              throw new Error(`Ajv rejected an unknown optional frame field: ${JSON.stringify(frameValidate.errors)}`);
+            }
+            zodContracts.StepStreamFrameV1Schema.parse(heartbeatFromNewerPeer);
+
+            const envelopeFromNewerPeer = { ...fixtures.stateEnvelope, compressionHint: "zstd" };
+            if (!ajv.getSchema("StateEnvelopeV1.json")(envelopeFromNewerPeer)) {
+              throw new Error("Ajv rejected an unknown optional envelope field");
+            }
+            zodContracts.StateEnvelopeV1Schema.parse(envelopeFromNewerPeer);
+
             const invalidFrame = { kind: "unknown_frame" };
             if (frameValidate(invalidFrame) || zodContracts.StepStreamFrameV1Schema.safeParse(invalidFrame).success) {
               throw new Error("Accepted unknown StepStreamFrameV1 discriminator");
@@ -219,5 +235,44 @@ public sealed class HandlerProtocolV1Tests
                 File.Delete(tempScript);
             }
         }
+    }
+
+    /// <summary>
+    /// Verifies that a v1 frame and envelope from a newer 1.x peer, carrying an optional
+    /// field this reader does not know, still deserialize, while the protocol version
+    /// constant stays enforced.
+    /// </summary>
+    [Test]
+    public async Task HandlerProtocolV1_UnknownOptionalField_IsAcceptedAndVersionStaysEnforced()
+    {
+        var options = ContractsJson.Options;
+        var heartbeat = JsonSerializer.Deserialize<StepStreamFrameV1>(
+            """{"kind":"heartbeat","observedAtUtc":"2026-12-11T00:00:00Z","progressPercent":50}""",
+            options);
+        await Assert.That(heartbeat).IsTypeOf<StepHeartbeatFrameV1>();
+
+        var fixtures = JsonNode.Parse(await File.ReadAllTextAsync(FixturePath))!;
+        var newerEnvelope = fixtures["stateEnvelope"]!.DeepClone();
+        newerEnvelope["compressionHint"] = "zstd";
+        var envelope = newerEnvelope.Deserialize<StateEnvelopeV1>(options);
+        await Assert.That(envelope).IsNotNull();
+
+        var wrongVersion = fixtures["stepExecuteRequest"]!.DeepClone();
+        wrongVersion["protocolVersion"] = "2.0";
+        await Assert.That(() => wrongVersion.Deserialize<StepExecuteRequestV1>(options))
+            .Throws<JsonException>();
+    }
+
+    /// <summary>
+    /// Verifies that the evaluate-kind enum carries the supervised dispatch policy route that
+    /// the server bindings design assigns to external-work and dependency bindings.
+    /// </summary>
+    [Test]
+    public async Task BindingEvaluateKindV1_SupervisedDispatchPolicy_RoundTripsOnTheWire()
+    {
+        var json = JsonSerializer.Serialize(BindingEvaluateKindV1.SupervisedDispatchPolicy, ContractsJson.Options);
+        await Assert.That(json).IsEqualTo("\"supervised_dispatch_policy\"");
+        var parsed = JsonSerializer.Deserialize<BindingEvaluateKindV1>(json, ContractsJson.Options);
+        await Assert.That(parsed).IsEqualTo(BindingEvaluateKindV1.SupervisedDispatchPolicy);
     }
 }

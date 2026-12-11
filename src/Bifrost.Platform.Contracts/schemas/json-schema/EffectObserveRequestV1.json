@@ -74,5 +74,5 @@
         "outcome"
     ],
     "description": "Unary request body for `POST /bifrost/v1/effects:observe`.\nIf a worker disconnects after `effects:authorize` grants a permit and before\n`effects:observe` commits `\"applied\"` or `\"aborted\"`, the server quarantines\nthe visit in `ReviewRequired`.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

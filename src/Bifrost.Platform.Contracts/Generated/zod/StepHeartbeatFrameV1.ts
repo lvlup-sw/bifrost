@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const StepHeartbeatFrameV1Schema = z.strictObject({
+export const StepHeartbeatFrameV1Schema = z.looseObject({
     "kind": z.literal("heartbeat"),
     "observedAtUtc": z.string().min(1).regex(new RegExp("\\S")),
     "progressDetail": z.string().optional(),

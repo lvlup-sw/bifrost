@@ -10,7 +10,7 @@ import { BindingEvaluateKindV1Schema } from "./BindingEvaluateKindV1.js";
 import { RecordInt32Schema } from "./RecordInt32.js";
 import { StateEnvelopeV1Schema } from "./StateEnvelopeV1.js";
 
-export const BindingEvaluateItemV1Schema = z.strictObject({
+export const BindingEvaluateItemV1Schema = z.looseObject({
     "itemId": z.string().min(1).regex(new RegExp("\\S")),
     "evaluateKind": BindingEvaluateKindV1Schema,
     "workflowName": z.string().min(1).regex(new RegExp("\\S")).optional(),

@@ -15,7 +15,8 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// Closed transition taxonomy handled by `POST /bifrost/v1/bindings:evaluate` (`B2`),
 /// covering all eight non-step workflow transition classes, `B1` revision misses,
-/// and deployment state upcasting (#478).
+/// deployment state upcasting, and supervised external-work and dependency
+/// dispatch policy (#478).
 /// </summary>
 [JsonConverter(typeof(BindingEvaluateKindV1JsonConverter))]
 public enum BindingEvaluateKindV1
@@ -58,6 +59,9 @@ public enum BindingEvaluateKindV1
 
     [JsonStringEnumMemberName("schedule_occurrence")]
     ScheduleOccurrence,
+
+    [JsonStringEnumMemberName("supervised_dispatch_policy")]
+    SupervisedDispatchPolicy,
 }
 
 public sealed class BindingEvaluateKindV1JsonConverter : JsonConverter<BindingEvaluateKindV1>
@@ -84,6 +88,7 @@ public sealed class BindingEvaluateKindV1JsonConverter : JsonConverter<BindingEv
             "upcast_and_prepare" => BindingEvaluateKindV1.UpcastAndPrepare,
             "standalone_submission" => BindingEvaluateKindV1.StandaloneSubmission,
             "schedule_occurrence" => BindingEvaluateKindV1.ScheduleOccurrence,
+            "supervised_dispatch_policy" => BindingEvaluateKindV1.SupervisedDispatchPolicy,
             _ => throw new JsonException("Unknown BindingEvaluateKindV1 wire token."),
         };
     }
@@ -105,6 +110,7 @@ public sealed class BindingEvaluateKindV1JsonConverter : JsonConverter<BindingEv
             BindingEvaluateKindV1.UpcastAndPrepare => "upcast_and_prepare",
             BindingEvaluateKindV1.StandaloneSubmission => "standalone_submission",
             BindingEvaluateKindV1.ScheduleOccurrence => "schedule_occurrence",
+            BindingEvaluateKindV1.SupervisedDispatchPolicy => "supervised_dispatch_policy",
             _ => throw new JsonException("Unknown BindingEvaluateKindV1 value."),
         };
 

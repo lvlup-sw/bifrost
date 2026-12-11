@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const InferenceRetrievalPinV1Schema = z.strictObject({
+export const InferenceRetrievalPinV1Schema = z.looseObject({
     "indexVersion": z.string().min(1).regex(new RegExp("\\S")),
     "retrievalProfile": z.string().min(1).regex(new RegExp("\\S")),
     "retrievalModel": z.string().min(1).regex(new RegExp("\\S")).optional(),

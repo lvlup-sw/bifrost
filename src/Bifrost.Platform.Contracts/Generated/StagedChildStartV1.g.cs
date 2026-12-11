@@ -14,7 +14,6 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// Successor subworkflow start pre-staged when a continuation enters `NodeKind.Child`.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StagedChildStartV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

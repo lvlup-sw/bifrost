@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const StepYieldFrameV1Schema = z.strictObject({
+export const StepYieldFrameV1Schema = z.looseObject({
     "kind": z.literal("yield"),
     "recheckAtUtc": z.string().min(1).regex(new RegExp("\\S")),
     "reason": z.string().optional(),

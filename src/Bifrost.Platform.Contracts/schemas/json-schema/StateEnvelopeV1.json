@@ -46,5 +46,5 @@
         "payload"
     ],
     "description": "Inline immutable workflow state snapshot (`U-7`) carried across `B1` and `B2` (#479).\n\nBlob tiering and client-side payload encryption are deferred past 4.2.0; v1 pins\n`encoding` to `\"inline\"` and enforces an inline UTF-8 payload cap of 262,144 bytes (256 KiB).",
-    "additionalProperties": false
+    "additionalProperties": true
 }

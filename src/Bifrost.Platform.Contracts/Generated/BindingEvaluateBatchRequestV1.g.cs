@@ -14,7 +14,6 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// Batched unary request body for `POST /bifrost/v1/bindings:evaluate` (`B2`).
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record BindingEvaluateBatchRequestV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

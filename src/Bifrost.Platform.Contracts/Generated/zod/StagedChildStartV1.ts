@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { StateEnvelopeV1Schema } from "./StateEnvelopeV1.js";
 
-export const StagedChildStartV1Schema = z.strictObject({
+export const StagedChildStartV1Schema = z.looseObject({
     "workflowName": z.string().min(1).regex(new RegExp("\\S")),
     "workflowVersion": z.int().min(1).max(2147483647),
     "childScope": z.string().min(1).regex(new RegExp("\\S")),

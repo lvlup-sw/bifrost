@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const HandlerProtocolSupportWindowV1Schema = z.strictObject({
+export const HandlerProtocolSupportWindowV1Schema = z.looseObject({
     "protocolId": z.literal("bifrost.handler.v1"),
     "protocolVersion": z.literal("1.0"),
     "minimumSupportedVersion": z.string().min(1).regex(new RegExp("\\S")),

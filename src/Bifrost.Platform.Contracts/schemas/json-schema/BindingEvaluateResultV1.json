@@ -48,5 +48,5 @@
         "succeeded"
     ],
     "description": "One evaluation result corresponding to an item in `BindingEvaluateBatchRequestV1`.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

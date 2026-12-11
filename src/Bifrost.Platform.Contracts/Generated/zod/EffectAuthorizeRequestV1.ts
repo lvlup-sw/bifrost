@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const EffectAuthorizeRequestV1Schema = z.strictObject({
+export const EffectAuthorizeRequestV1Schema = z.looseObject({
     "protocolVersion": z.literal("1.0"),
     "tenant": z.string().min(1).regex(new RegExp("\\S")),
     "invocationId": z.string().min(1).regex(new RegExp("\\S")),

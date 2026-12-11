@@ -152,6 +152,8 @@ objects are valid. No evaluator is shipped. Remit must rename `fileGlob` to
 
 Structural unions emit abstract C# bases with generated converters and sealed arms.
 Closed schemas emit `JsonUnmappedMemberHandling.Disallow` and Zod `strictObject`.
+Open schemas that set `additionalProperties: true`, such as the v1 handler protocol,
+emit Zod `looseObject` and keep the same required-field and constant checks in C#.
 The structural converter recognizes required keys and literals without inventing a
 wire discriminator. Zod lowers `oneOf` only when its closed arms are provably disjoint.
 Severity maps retain `IReadOnlyDictionary<string, InvariantSeverityLevel>` in C#.

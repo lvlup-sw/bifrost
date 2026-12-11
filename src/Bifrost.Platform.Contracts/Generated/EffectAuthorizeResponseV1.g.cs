@@ -14,7 +14,6 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// Unary response body from `POST /bifrost/v1/effects:authorize`.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record EffectAuthorizeResponseV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

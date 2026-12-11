@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const StepMemoFrameV1Schema = z.strictObject({
+export const StepMemoFrameV1Schema = z.looseObject({
     "kind": z.literal("memo"),
     "stepKey": z.string().min(1).regex(new RegExp("\\S")),
     "schemaId": z.string().min(1).regex(new RegExp("\\S")).optional(),

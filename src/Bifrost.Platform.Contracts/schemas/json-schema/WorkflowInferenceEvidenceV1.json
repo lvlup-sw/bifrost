@@ -33,5 +33,5 @@
         "evidence"
     ],
     "description": "Optional authenticated model provenance attached to a `completed` step frame.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

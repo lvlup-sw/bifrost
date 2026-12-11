@@ -15,7 +15,6 @@ namespace Bifrost.Contracts.Generated;
 /// `kind: &quot;memo&quot;` NDJSON frame persisting a `JobAttemptContext.RunAsync&lt;T&gt;` sub-step
 /// outcome under the active attempt&apos;s `leaseToken` fence (`R5`).
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StepMemoFrameV1 : StepStreamFrameV1, IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>
