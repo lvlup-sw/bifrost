@@ -1,3 +1,6 @@
+src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs:             ALTER TABLE IF EXISTS {schema}.mt_doc_workflowrundocument SET (fillfactor = 45);
+src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs:             CREATE SCHEMA IF NOT EXISTS {schema};
+src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs:             CREATE TABLE IF NOT EXISTS {schema}.workflow_run_cursor (
 src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:                $"CREATE UNIQUE INDEX IF NOT EXISTS {QuoteIdentifier(keyIndexName)} "
 src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:            $"CREATE INDEX IF NOT EXISTS {QuoteIdentifier(indexName)} "
 src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:            $"CREATE INDEX IF NOT EXISTS {asOfNowIndex} "
