@@ -19,7 +19,9 @@
     <InternalsVisibleTo Include="Bifrost.WorkerRunner.Hosting" />
     <InternalsVisibleTo Include="Bifrost.Durable.Tests" />
     <InternalsVisibleTo Include="Bifrost.Durable.Redis.Tests" />
+    <InternalsVisibleTo Include="Bifrost.Server" />
     <InternalsVisibleTo Include="BifrostBench" />
+    <InternalsVisibleTo Include="BifrostServerBench" />
     <ProjectReference Include="..\..\contracts\Bifrost.Contracts.csproj" />
     <ProjectReference Include="..\Bifrost\Bifrost.csproj" />
   </ItemGroup>

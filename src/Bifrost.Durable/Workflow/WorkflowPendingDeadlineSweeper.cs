@@ -25,12 +25,25 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
     TimeProvider clock,
     ILogger<WorkflowPendingDeadlineSweeper> logger) : BackgroundService
 {
-    private const string SelectOverduePendingSql = """
-        SELECT p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
+    private const string SelectCutoffSql = """
+        SELECT clock_timestamp()
+        """;
+
+    private const string SelectFirstOverduePendingPageSql = """
+        SELECT p.dispatch_deadline, p.position, p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
         FROM bifrost_allocation.workflow_pending AS p
-        WHERE p.dispatch_deadline <= clock_timestamp()
-        ORDER BY p.dispatch_deadline
-        LIMIT 32
+        WHERE p.dispatch_deadline <= $1
+        ORDER BY p.dispatch_deadline, p.position
+        LIMIT 64
+        """;
+
+    private const string SelectNextOverduePendingPageSql = """
+        SELECT p.dispatch_deadline, p.position, p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
+        FROM bifrost_allocation.workflow_pending AS p
+        WHERE (p.dispatch_deadline, p.position) > ($2, $3)
+          AND p.dispatch_deadline <= $1
+        ORDER BY p.dispatch_deadline, p.position
+        LIMIT 64
         """;
 
     private readonly bool hasDispatcherRole = registrations.Any(role => role.Role == ServiceRole.Dispatcher);
@@ -78,25 +91,6 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         Marten.IDocumentStore documents,
         CancellationToken cancellationToken)
     {
-        var overdue = new List<DispatchAddress>();
-        await using (var cmd = dataSource.CreateCommand(SelectOverduePendingSql))
-        await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                overdue.Add(new DispatchAddress(
-                    reader.GetString(0),
-                    reader.GetString(1),
-                    reader.GetInt64(2),
-                    reader.GetGuid(3)));
-            }
-        }
-
-        if (overdue.Count == 0)
-        {
-            return 0;
-        }
-
         await using var scope = scopes.CreateAsyncScope();
         var dispatcher = scope.ServiceProvider.GetService<DurableDispatcher>();
         if (dispatcher is null)
@@ -104,20 +98,77 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             return 0;
         }
 
-        await using var query = documents.QuerySession();
-        var visits = await query.LoadManyAsync<WorkflowVisitDocument>(cancellationToken, overdue.Select(a => a.InvocationId));
-        var byId = new Dictionary<Guid, WorkflowVisitDocument>(visits.Count);
-        foreach (var visit in visits)
+        int settled = 0;
+        DateTimeOffset cutoff;
+        await using (var cutoffCmd = dataSource.CreateCommand(SelectCutoffSql))
         {
-            byId[visit.Id] = visit;
+            object? rawCutoff = await cutoffCmd.ExecuteScalarAsync(cancellationToken);
+            cutoff = rawCutoff switch
+            {
+                DateTimeOffset dto => dto,
+                DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+                _ => clock.GetUtcNow(),
+            };
         }
 
-        int settled = 0;
-        foreach (var address in overdue)
+        bool hasCursor = false;
+        DateTimeOffset cursorDeadline = default;
+        long cursorPosition = 0;
+        var overdue = new List<DispatchAddress>(64);
+        while (true)
         {
-            byId.TryGetValue(address.InvocationId, out var visit);
-            await dispatcher.AdmitAsync(new DurableAdmissionMessage(address, visit?.WakeAt, visit?.WakeToken), incoming: null, cancellationToken);
-            settled++;
+            overdue.Clear();
+            await using (var cmd = dataSource.CreateCommand(hasCursor ? SelectNextOverduePendingPageSql : SelectFirstOverduePendingPageSql))
+            {
+                cmd.Parameters.AddWithValue(cutoff);
+                if (hasCursor)
+                {
+                    cmd.Parameters.AddWithValue(cursorDeadline);
+                    cmd.Parameters.AddWithValue(cursorPosition);
+                }
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    cursorDeadline = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+                    cursorPosition = reader.GetInt64(1);
+                    hasCursor = true;
+                    overdue.Add(new DispatchAddress(
+                        reader.GetString(2),
+                        reader.GetString(3),
+                        reader.GetInt64(4),
+                        reader.GetGuid(5)));
+                }
+            }
+
+            if (overdue.Count == 0)
+            {
+                break;
+            }
+
+            await using var query = documents.QuerySession();
+            var visits = await query.LoadManyAsync<WorkflowVisitDocument>(cancellationToken, overdue.Select(a => a.InvocationId));
+            var byId = new Dictionary<Guid, WorkflowVisitDocument>(visits.Count);
+            foreach (var visit in visits)
+            {
+                byId[visit.Id] = visit;
+            }
+
+            foreach (var address in overdue)
+            {
+                if (!byId.TryGetValue(address.InvocationId, out var visit))
+                {
+                    continue;
+                }
+
+                await dispatcher.AdmitAsync(new DurableAdmissionMessage(address, visit.WakeAt, visit.WakeToken), incoming: null, cancellationToken);
+                settled++;
+            }
+
+            if (overdue.Count < 64)
+            {
+                break;
+            }
         }
 
         return settled;

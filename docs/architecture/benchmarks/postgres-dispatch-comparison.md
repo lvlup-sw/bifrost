@@ -1,6 +1,62 @@
 # Durable Dispatch Comparison: Bifrost (PostgreSQL 16) vs. Restate, DBOS, Warp, TickerQ, and Hangfire
 
-Every number in the sections up to [Previous session](#previous-session-2026-12-08) comes from one session on 2026-12-09, run against `main` after the allocator stack in #437 merged (PR #459 merge commit `6abf46f528e460a4192a2e6e23365b9c3af27c6b`, recorded on the pre-rebase branch tip `ac3c5f2`): five interleaved rounds of every cell, each engine block on a fresh PostgreSQL container, the engine order shuffled per round. A table cell is the median of five runs, with the slowest and fastest in brackets. ‡ marks a cell whose five runs split into two clusters. For the v4.2.0 Phase 0 baseline calibrated against `v4.1.0-rc.7` (`0617cf5e44ddee2bfa64f4076528824f9d00b6f6`) with `pg_test_fsync` and the #435 supervised-output delta, see [Phase 0 E1 calibration](#phase-0-e1-calibration-and-the-435-supervised-output-delta-2026-12-09).
+## v4.2.0 Verified Gate Sessions: Phase 1 Embedded & Gate G3 HTTP/2 Server (2026-12-10)
+
+Every 4.2.0 claim in `README.md` and `docs/src/content/docs/learn/comparison.md` comes from two five-round interleaved benchmark sessions recorded on **2026-12-10** directly against clean 40-character commit SHA **`e9d5dd90f9150188a48677b206b167391c530c72`** (`v4.1.0-rc.7-27-ge9d5dd90`, zero uncommitted changes, zero failed blocks across all five rounds), compared against the calibrated Phase 0 `E1` baseline on **`v4.1.0-rc.7`** (**`0617cf5e44ddee2bfa64f4076528824f9d00b6f6`**) below:
+
+- **Gate G3 symmetric HTTP/2 server session (`e9d5dd90f9150188a48677b206b167391c530c72`):** [summary](postgres-dispatch-2026-12-10-g3-summary.csv) · [every run](postgres-dispatch-2026-12-10-g3-unified.csv) · [latency summary](postgres-dispatch-2026-12-10-g3-latency-summary.csv) · [latency](postgres-dispatch-2026-12-10-g3-latency.csv) · [host & `pg_test_fsync`](postgres-dispatch-2026-12-10-g3-host.json) (`fdatasync`: **1,857.7 ops/s**, **538.0 µs/op**; `fsync`: **2,169.7 ops/s**, **461.0 µs/op**).
+- **Phase 1 embedded `.NET` session (`e9d5dd90f9150188a48677b206b167391c530c72`):** [summary](postgres-dispatch-2026-12-10-phase1-summary.csv) · [every run](postgres-dispatch-2026-12-10-phase1-unified.csv) · [latency summary](postgres-dispatch-2026-12-10-phase1-latency-summary.csv) · [latency](postgres-dispatch-2026-12-10-phase1-latency.csv) · [host & `pg_test_fsync`](postgres-dispatch-2026-12-10-phase1-host.json) (`fdatasync`: **2,237.8 ops/s**, **447.0 µs/op**; `fsync`: **1,825.4 ops/s**, **548.0 µs/op**).
+- **First-principles roof-line & amortization derivations:** [Theoretical Performance Bounds of Bifrost over PostgreSQL 16+](theoretical-performance-bounds.md).
+
+**Host & transport contract.** 13th Gen Intel Core i9-13900K (Linux 7.3.8, Podman 6.2.1, .NET 11.0.100, Go 1.27.4). The store container (`postgres:16` with `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `shared_buffers=1GB`, `max_wal_size=4GB`, or `restate-server` 1.8.1 with loglet WAL fsync on) is pinned to CPUs `0,1` (`4 GiB` RAM); all servers, workers, drivers and SDK endpoints are pinned to CPUs `2,3` (`DOTNET_PROCESSOR_COUNT=2`, `GOMAXPROCS=2`), with `--block-cooldown-seconds 30` between blocks so consumer NVMe volatile-cache flush budgets start identically rested for every engine. Every row below states its **exact transport arm**.
+
+### Gate G3: Symmetric HTTP/2 Server Drain & Three-Step Workflows (`e9d5dd90f9150188a48677b206b167391c530c72`)
+
+| Workload | Engine & arm | Transport arm | 64 (/s) | 2,048 (/s) | 20,000 (/s) | Steps/s at 2,048 | WAL syncs | Commits | WAL bytes | Store + worker CPU ms |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Job drain | **`LevelUp.Bifrost.Server`** (`bifrost-server`) | HTTP/2 loopback | 4,076.4 | **11,702.9** | **14,347.2** | — | **0.0069 / job** | **0.0066 / job** | 1,525.4 / job | **0.0464 + 0.0394** |
+| Job drain | Restate 1.8.1 (`restate-default`) | HTTP/2 loopback | **4,475.5** | 10,524.2 | 6,224.7 | — | 0.0563 / job | — | **800.9 / job** | 0.1420 + 0.0928 |
+| Job drain | DBOS 1.10.0 (`dbos-default`) | In-process Go | 101.8 | 2,134.4 | 4,458.7 | — | 0.0242 / job | 1.0173 / job | 1,656.7 / job | 0.3353 + 0.0459 |
+| Keyed drain (8 keys) | Restate 1.8.1 (`restate-keyed-rules`) | HTTP/2 loopback | 2,870.0 | 11,340.0 | 1,934.7 | — | 0.1450 / job | — | 833.9 / job | 0.2495 + 0.0946 |
+| 3-step workflow | Restate 1.8.1 (`restate-workflow`) | HTTP/2 loopback | **3,137.3** | **5,682.6** | **5,249.5** | **17,047.7** | **0.0444 / run** | — | **2,813.4 / run** | **0.2832 + 0.0679** |
+| 3-step workflow | **`LevelUp.Bifrost.Server`** (`bifrost-server-workflow`) | HTTP/2 loopback | 816.3 | **1,590.2** | — | **4,770.6** | 0.3945 / run | 0.5425 / run | 12,992.6 / run | 0.8357 + 0.7029 |
+| 3-step workflow | DBOS 1.10.0 (`dbos-workflow`) | In-process Go | 92.3 | 1,231.0 | 2,240.3 | 3,693.0 | 0.1279 / run | 4.5815 / run | 3,251.4 / run | 0.7898 + 0.2015 |
+
+### Gate G3: Open-Loop Paced Latency (`e9d5dd90f9150188a48677b206b167391c530c72`)
+
+| Engine & arm | Transport arm | Offered (/s) | Achieved (/s) | Saturated runs | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | Handler p50 / p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`LevelUp.Bifrost.Server`** (`bifrost-server`) | HTTP/2 loopback | 100 | 100.0 | **0/5** | **5.68** | **7.93** | **9.51** | **16.99** | **23.02** | 5.33 / 8.87 |
+| Restate 1.8.1 (`restate-latency`) | HTTP/2 loopback | 100 | 100.0 | 0/5 | 8.84 | 34.14 | 43.14 | 52.14 | 54.14 | — |
+| DBOS 1.10.0 (`dbos-latency`) | In-process Go | 100 | 103.7 | 0/5 | 529.80 | 930.27 | 1,040.27 | 1,072.40 | 1,080.41 | — |
+| Restate 1.8.1 (`restate-latency`) | HTTP/2 loopback | 1,000 | 998.7 | 0/5 | **8.05** | 37.05 | 56.05 | 66.59 | 74.59 | — |
+| **`LevelUp.Bifrost.Server`** (`bifrost-server`) | HTTP/2 loopback | 1,000 | 1,000.2 | **0/5** | 11.56 | **17.14** | **23.81** | **31.62** | **41.72** | 11.13 / 23.02 |
+| DBOS 1.10.0 (`dbos-latency`) | In-process Go | 1,000 | 1,014.6 | 0/5 | 649.69 | 1,000.01 | 1,104.01 | 1,137.01 | 1,148.01 | — |
+| **`LevelUp.Bifrost.Server`** (`bifrost-server`) | HTTP/2 loopback | 4,000 | 3,999.7 | **0/5** | **15.15** | **19.39** | **24.06** | **35.07** | **46.82** | 14.54 / 23.05 |
+| Restate 1.8.1 (`restate-latency`) | HTTP/2 loopback | 4,000 | 3,994.4 | 0/5 | 44.08 | 60.58 | 83.69 | 113.21 | 136.46 | — |
+| DBOS 1.10.0 (`dbos-latency`) | In-process Go | 4,000 | 2,720.1 | 3/5 | 1,288.01 | 7,581.33 | 10,600.08 | 10,669.83 | 10,677.58 | — |
+
+### Phase 1 Embedded `.NET` Verification Ledger (`e9d5dd90f9150188a48677b206b167391c530c72` vs `E1` `0617cf5e44ddee2bfa64f4076528824f9d00b6f6`)
+
+All Phase 1 cells below run embedded in-process `.NET` (`LevelUp.Bifrost.Durable` over PostgreSQL 16 `fsync=on`):
+
+| Gate / Item | Cell | Target bar | `E1` (`0617cf5e`) | Verified (`e9d5dd90`) | Status |
+| --- | --- | --- | ---: | ---: | :---: |
+| **Gate G1** (`W2`–`W6`) | `bifrost-workflow`, 2,048 3-step runs | `≥ 2,500 steps/s` (`≥ 833 runs/s`) | 58.0 steps/s (19.3 runs/s) | **3,011.9 steps/s** (`1,004.0 runs/s`, `0.111` commits/step) | PASS |
+| **W4** | `Bifrost Fifo` `100/s` open-loop `p50` | `≤ 5.7 ms`, `0/5` sat. | 8.8 ms (2026-12-09) | **5.28 ms** (`p99 8.00 ms`, `0/5` sat.) | PASS |
+| **D1** | `Bifrost Fifo` `4,000/s` open-loop `p99` | `0/5` sat., `p99 < 60 ms` | `5/5` saturated | **p50 5.87 ms · p99 10.33 ms** (`4,000.3/s`, `0/5` sat.) | PASS |
+| **D2** | `Bifrost Relaxed` & `Fifo` `hosted` 20k | Non-bimodal, `≤ 0.035` commits/job | `0.0639` commits/job | **20,267.5/s** (`Relaxed`, `spread 1.37`, `0.0322` commits/job) · **24,064.5/s** (`Fifo`, `0.0162` commits/job) | PASS |
+| **D3** | `Bifrost Fifo` `strict4` 20k | `≥ 1,500 jobs/s` | 1,180.8 jobs/s | **1,715.3 jobs/s** (`Relaxed strict4`: `3,299.5/s`) | PASS |
+| **D4** | `Bifrost KeyedRelaxed` `hosted` 20k (8 keys) | `≥ 10,500/s` & `≤ 0.155 ms` store CPU | 7,890.5/s, `0.2222 ms` | **17,208.7 jobs/s**, **0.0954 ms** store CPU/job (`spread 1.18`) | PASS |
+| **D5** | `Bifrost Relaxed` 20k WAL bytes/job | `≤ 1,700 B/job` | 2,638.5 B/job | **1,690.3 B/job** (`default`) · **1,287.7 B/job** (`hosted`) · **969.3 B/job** (`Fifo hosted`) | PASS |
+| **D6** | `Bifrost Relaxed` `cold` 64 `first_handler_s` | `≤ 8 ms` | ~38 ms | **5.9 ms** (`cold`) · **7.6 ms** (`default`) | PASS |
+| **Gate G3** (`S4`, `B1`–`B7`) | `BifrostServer` HTTP/2 loopback vs Restate & DBOS | `≥ 8,500/s` drain, `≥ 2,500 steps/s` wf, `100/s p50 ≤ 5.7 ms`, `4,000/s 0/5 sat. & p99 < 75 ms` | — | **14,347.2/s** drain · **4,770.6 steps/s** wf · **5.68 ms** `100/s p50` · **24.06 ms** `4,000/s p99` (`0/5` sat.) | PASS |
+
+---
+
+## Six-Engine Breadth Session (2026-12-09, pre-4.2.0 commit `6abf46f528e460a4192a2e6e23365b9c3af27c6b`)
+
+Every number in the sections from here up to [Previous session](#previous-session-2026-12-08) comes from one session on 2026-12-09, run against `main` after the allocator stack in #437 merged (PR #459 merge commit `6abf46f528e460a4192a2e6e23365b9c3af27c6b`, recorded on the pre-rebase branch tip `ac3c5f2`): five interleaved rounds of every cell, each engine block on a fresh PostgreSQL container, the engine order shuffled per round. A table cell is the median of five runs, with the slowest and fastest in brackets. ‡ marks a cell whose five runs split into two clusters. For the v4.2.0 Phase 0 baseline calibrated against `v4.1.0-rc.7` (`0617cf5e44ddee2bfa64f4076528824f9d00b6f6`) with `pg_test_fsync` and the #435 supervised-output delta, see [Phase 0 E1 calibration](#phase-0-e1-calibration-and-the-435-supervised-output-delta-2026-12-09).
 
 **Host.** Intel Xeon @ 2.10 GHz, 4 vCPUs (KVM), 16 GiB, Linux 6.18, Docker 29.9, .NET 10.0.405, Go 1.26.0. The store (PostgreSQL 16 or `restate-server`) is pinned to CPUs 0–1 with 4 GiB; every worker, driver and SDK endpoint is pinned to CPUs 2–3 with `DOTNET_PROCESSOR_COUNT=2` / `GOMAXPROCS=2`. The full host record, with each round's engine order and seed, is [postgres-dispatch-2026-12-09-host.json](postgres-dispatch-2026-12-09-host.json).
 

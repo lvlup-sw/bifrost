@@ -1,0 +1,670 @@
+// =============================================================================
+// <copyright file="ServerTransportAuthAndFencingTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
+using Bifrost.Inspector;
+using Bifrost.Server.Sdk;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Npgsql;
+
+namespace Bifrost.Server.Tests;
+
+public sealed class ServerTransportAuthAndFencingTests
+{
+    private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
+    {
+        WriteIndented = false,
+    };
+
+    [Test]
+    public async Task SignedTransportMtlsTenantClaimsInspectorIsolationAndScopedLeaseTokensFailClosed()
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        byte[] sharedTransportKey = RandomNumberGenerator.GetBytes(32);
+        byte[] wrongTransportKey = RandomNumberGenerator.GetBytes(32);
+        byte[] leaseSigningKey = RandomNumberGenerator.GetBytes(32);
+
+        using var validClientCert = CreateSelfSignedCertificate("CN=bifrost-trusted-peer", TimeSpan.FromMinutes(-5), TimeSpan.FromHours(2));
+        using var untrustedClientCert = CreateSelfSignedCertificate("CN=bifrost-untrusted-peer", TimeSpan.FromMinutes(-5), TimeSpan.FromHours(2));
+        using var expiredClientCert = CreateSelfSignedCertificate("CN=bifrost-trusted-peer", TimeSpan.FromHours(-3), TimeSpan.FromHours(-1));
+
+        var nowUtc = DateTimeOffset.UtcNow;
+        var allowedThumbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { validClientCert.Thumbprint };
+        await Assert.That(BifrostHandlerTransportSecurity.VerifyClientCertificate(null, nowUtc, allowedThumbs))
+            .IsEqualTo(TransportAuthVerdict.Unauthorized);
+        await Assert.That(BifrostHandlerTransportSecurity.VerifyClientCertificate(expiredClientCert, nowUtc, allowedThumbs))
+            .IsEqualTo(TransportAuthVerdict.Unauthorized);
+        await Assert.That(BifrostHandlerTransportSecurity.VerifyClientCertificate(untrustedClientCert, nowUtc, allowedThumbs))
+            .IsEqualTo(TransportAuthVerdict.Forbidden);
+        await Assert.That(BifrostHandlerTransportSecurity.VerifyClientCertificate(validClientCert, nowUtc, allowedThumbs))
+            .IsEqualTo(TransportAuthVerdict.Allowed);
+
+        var compiledService = BuildCompiledService("secure-flow");
+        string serviceJson = compiledService.PortableJson;
+
+        var activeStepEntered = new TaskCompletionSource<(string LeaseToken, string EffectScope, Guid InvocationId, Guid WorkId)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseActiveStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var worker = await StartSignedSdkWorkerAsync(
+            "secure-worker-v1",
+            sharedTransportKey,
+            registry =>
+            {
+                registry
+                    .AddPortableServiceJson(serviceJson)
+                    .AddWorkflowEvaluator("secure-flow", 1, "secure.state", 1, (item, _) =>
+                    {
+                        if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
+                        {
+                            return ValueTask.FromResult(new BindingEvaluateResultV1
+                            {
+                                ItemId = item.ItemId,
+                                Succeeded = true,
+                                Continuation = new SpeculativeContinuationV1
+                                {
+                                    ExpectedRunRevision = 0,
+                                    NextState = item.CurrentState!,
+                                    NextNode = "secure-step",
+                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                    NextDispatch = new StagedDispatchIntentV1
+                                    {
+                                        JobName = "secure-job",
+                                        JobVersion = 1,
+                                        Request = new { check = true },
+                                        RequestSchemaId = "secure.req",
+                                        OperationKey = "op-sec-1",
+                                        DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
+                                    },
+                                },
+                            });
+                        }
+
+                        return ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false });
+                    })
+                    .AddRawJobHandler("secure-job", 1, async (ctx, _, ct) =>
+                    {
+                        string memo = await ctx.RunAsync(
+                            "signed-memo-step",
+                            _ => ValueTask.FromResult("memo-verified"),
+                            cancellationToken: ct);
+                        activeStepEntered.TrySetResult((
+                            ctx.LeaseToken,
+                            ctx.EffectScope,
+                            Guid.Parse(ctx.InvocationId),
+                            Guid.Parse(ctx.WorkId)));
+                        await releaseActiveStep.Task.WaitAsync(ct);
+
+                        var doneState = MakeEnvelope(
+                            "secure.state",
+                            1,
+                            JsonSerializer.SerializeToElement(new { memo, completed = true }, WireOptions));
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = doneState,
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        });
+                        return JsonSerializer.SerializeToElement(new { ok = true }, WireOptions);
+                    });
+            });
+
+        await using var server = await StartAuthenticatedServerWithInspectorAsync(
+            db.ConnectionString,
+            compiledService,
+            leaseSigningKey,
+            sharedTransportKey);
+        worker.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
+
+        using var unsignedWorkerHttp = CreateRawHttp2Client(worker.BaseUri);
+        var unsignedDiscovery = await unsignedWorkerHttp.GetAsync("/bifrost/v1/discovery");
+        await Assert.That(unsignedDiscovery.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+        using var wrongKeyWorkerHttp = CreateSignedHttp2Client(worker.BaseUri, wrongTransportKey);
+        var wrongKeyDiscovery = await wrongKeyWorkerHttp.GetAsync("/bifrost/v1/discovery");
+        await Assert.That(wrongKeyDiscovery.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+        long expiredTs = DateTimeOffset.UtcNow.AddMinutes(-15).ToUnixTimeSeconds();
+        string expiredSig = BifrostHandlerTransportSecurity.ComputeSignature(
+            sharedTransportKey,
+            expiredTs,
+            "GET",
+            "/bifrost/v1/discovery",
+            []);
+        using (var replayReq = new HttpRequestMessage(HttpMethod.Get, "/bifrost/v1/discovery")
+        {
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        })
+        {
+            replayReq.Headers.TryAddWithoutValidation(BifrostHandlerTransportSecurity.TimestampHeaderName, expiredTs.ToString(CultureInfo.InvariantCulture));
+            replayReq.Headers.TryAddWithoutValidation(BifrostHandlerTransportSecurity.SignatureHeaderName, expiredSig);
+            using var replayResp = await unsignedWorkerHttp.SendAsync(replayReq);
+            await Assert.That(replayResp.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+        }
+
+        using var unauthServerHttp = CreateRawHttp2Client(server.BaseUri);
+        unauthServerHttp.DefaultRequestHeaders.Add("X-Bifrost-Tenant", "tenant-alpha");
+        var unauthStart = await unauthServerHttp.PostAsync(
+            "/bifrost/v1/jobs:start",
+            JsonContent(new ServerJobStartRequest { JobName = "secure-job", JobVersion = 1, OperationKey = "op-unauth" }));
+        await Assert.That(unauthStart.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+        var unauthInspector = await unauthServerHttp.GetAsync("/bifrost/api/workflows");
+        await Assert.That(unauthInspector.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+        using var missingTenantClaimHttp = CreateRawHttp2Client(server.BaseUri);
+        missingTenantClaimHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "notenant");
+        var noTenantStart = await missingTenantClaimHttp.GetAsync("/bifrost/v1/deployments");
+        await Assert.That(noTenantStart.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+
+        var noTenantInspector = await missingTenantClaimHttp.GetAsync("/bifrost/api/workflows");
+        await Assert.That(noTenantInspector.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+
+        using var spoofHeaderHttp = CreateRawHttp2Client(server.BaseUri);
+        spoofHeaderHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "tenant:tenant-alpha");
+        spoofHeaderHttp.DefaultRequestHeaders.Add("X-Bifrost-Tenant", "tenant-beta");
+        var spoofServerResp = await spoofHeaderHttp.GetAsync("/bifrost/v1/deployments");
+        await Assert.That(spoofServerResp.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+
+        var spoofInspectorResp = await spoofHeaderHttp.GetAsync("/bifrost/api/pools");
+        await Assert.That(spoofInspectorResp.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+
+        using var alphaHttp = CreateBearerHttp2Client(server.BaseUri, "tenant-alpha");
+        using var betaHttp = CreateBearerHttp2Client(server.BaseUri, "tenant-beta");
+
+        var regAlpha = await alphaHttp.PostAsync(
+            "/bifrost/v1/deployments",
+            JsonContent(new ServerRegisterDeploymentRequest
+            {
+                DeploymentId = "dep-secure-alpha",
+                BaseUri = worker.BaseUri,
+            }));
+        await Assert.That(regAlpha.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        var regBeta = await betaHttp.PostAsync(
+            "/bifrost/v1/deployments",
+            JsonContent(new ServerRegisterDeploymentRequest
+            {
+                DeploymentId = "dep-secure-beta",
+                BaseUri = worker.BaseUri,
+            }));
+        await Assert.That(regBeta.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        var startAlpha = await alphaHttp.PostAsync(
+            "/bifrost/v1/workflows:start",
+            JsonContent(new ServerWorkflowStartRequest
+            {
+                WorkflowName = "secure-flow",
+                WorkflowVersion = 1,
+                Scope = "alpha-run-1",
+                InitialState = MakeEnvelope("secure.state", 1, JsonSerializer.SerializeToElement(new { owner = "alpha" }, WireOptions)),
+            }));
+        await Assert.That(startAlpha.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        var (liveLeaseToken, liveEffectScope, liveInvId, liveWorkId) = await activeStepEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var crossTenantQuery = await betaHttp.GetAsync("/bifrost/v1/workflows/secure-flow/1:query?scope=alpha-run-1");
+        await Assert.That(crossTenantQuery.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+
+        var alphaInspectorWfs = await alphaHttp.GetAsync("/bifrost/api/workflows");
+        await Assert.That(alphaInspectorWfs.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        string alphaWfBody = await alphaInspectorWfs.Content.ReadAsStringAsync();
+        await Assert.That(alphaWfBody).Contains("alpha-run-1");
+
+        var betaInspectorWfs = await betaHttp.GetAsync("/bifrost/api/workflows");
+        await Assert.That(betaInspectorWfs.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        string betaWfBody = await betaInspectorWfs.Content.ReadAsStringAsync();
+        await Assert.That(betaWfBody).DoesNotContain("alpha-run-1");
+
+        var unsignedCallbackResp = await unauthServerHttp.PostAsync(
+            "/bifrost/v1/memos:write",
+            JsonContent(new ServerMemoWriteRequest
+            {
+                Tenant = "tenant-alpha",
+                EffectScope = liveEffectScope,
+                LeaseToken = liveLeaseToken,
+                StepKey = "unsigned-transport-cb",
+                Value = new { bad = true },
+            }));
+        await Assert.That(unsignedCallbackResp.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+        using var signedCallbackHttp = CreateSignedHttp2Client(server.BaseUri, sharedTransportKey);
+
+        var forgedLeaseResp = await signedCallbackHttp.PostAsync(
+            "/bifrost/v1/memos:write",
+            JsonContent(new ServerMemoWriteRequest
+            {
+                Tenant = "tenant-alpha",
+                EffectScope = liveEffectScope,
+                LeaseToken = liveLeaseToken + "forged",
+                StepKey = "forged-lease-cb",
+                Value = new { bad = true },
+            }));
+        await Assert.That(forgedLeaseResp.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+        var crossTenantLeaseResp = await signedCallbackHttp.PostAsync(
+            "/bifrost/v1/memos:write",
+            JsonContent(new ServerMemoWriteRequest
+            {
+                Tenant = "tenant-beta",
+                EffectScope = liveEffectScope,
+                LeaseToken = liveLeaseToken,
+                StepKey = "cross-tenant-cb",
+                Value = new { bad = true },
+            }));
+        await Assert.That(crossTenantLeaseResp.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+
+        var crossWorkLeaseResp = await signedCallbackHttp.PostAsync(
+            "/bifrost/v1/memos:write",
+            JsonContent(new ServerMemoWriteRequest
+            {
+                Tenant = "tenant-alpha",
+                InvocationId = liveInvId,
+                WorkId = Guid.CreateVersion7(),
+                EffectScope = liveEffectScope,
+                LeaseToken = liveLeaseToken,
+                StepKey = "cross-work-cb",
+                Value = new { bad = true },
+            }));
+        await Assert.That(crossWorkLeaseResp.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+
+        var codec = new ServerLeaseTokenCodec(leaseSigningKey);
+        string expiredLeaseToken = codec.Mint(new ScopedLeaseTokenClaims
+        {
+            Tenant = "tenant-alpha",
+            Scope = "alpha-run-1",
+            EffectScope = liveEffectScope,
+            InvocationId = liveInvId,
+            WorkId = liveWorkId,
+            LeaseId = Guid.CreateVersion7(),
+            Generation = 1,
+            ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(-5),
+        });
+        var expiredLeaseResp = await signedCallbackHttp.PostAsync(
+            "/bifrost/v1/memos:write",
+            JsonContent(new ServerMemoWriteRequest
+            {
+                Tenant = "tenant-alpha",
+                EffectScope = liveEffectScope,
+                LeaseToken = expiredLeaseToken,
+                StepKey = "expired-lease-cb",
+                Value = new { bad = true },
+            }));
+        await Assert.That(expiredLeaseResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+
+        string supersededGenToken = codec.Mint(new ScopedLeaseTokenClaims
+        {
+            Tenant = "tenant-alpha",
+            Scope = "alpha-run-1",
+            EffectScope = liveEffectScope,
+            InvocationId = liveInvId,
+            WorkId = liveWorkId,
+            LeaseId = Guid.CreateVersion7(),
+            Generation = 99,
+            ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(5),
+        });
+        var supersededGenResp = await signedCallbackHttp.PostAsync(
+            "/bifrost/v1/memos:write",
+            JsonContent(new ServerMemoWriteRequest
+            {
+                Tenant = "tenant-alpha",
+                EffectScope = liveEffectScope,
+                LeaseToken = supersededGenToken,
+                StepKey = "superseded-gen-cb",
+                Value = new { bad = true },
+            }));
+        await Assert.That(supersededGenResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+
+        releaseActiveStep.TrySetResult(true);
+        var settledResp = await alphaHttp.GetAsync("/bifrost/v1/workflows/secure-flow/1:attach?scope=alpha-run-1");
+        await Assert.That(settledResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
+            await settledResp.Content.ReadAsStreamAsync(),
+            WireOptions))!;
+        await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+
+        await using var mtlsWorker = await StartMtlsSdkWorkerAsync("mtls-worker-v1", validClientCert);
+        using var noCertClient = CreateTlsHttp2Client(mtlsWorker.BaseUri, clientCert: null);
+        var noCertResp = await noCertClient.GetAsync("/bifrost/v1/discovery");
+        await Assert.That(noCertResp.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+        using var wrongCertClient = CreateTlsHttp2Client(mtlsWorker.BaseUri, untrustedClientCert);
+        var wrongCertResp = await wrongCertClient.GetAsync("/bifrost/v1/discovery");
+        await Assert.That(wrongCertResp.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+
+        using var validCertClient = CreateTlsHttp2Client(mtlsWorker.BaseUri, validClientCert);
+        var validCertResp = await validCertClient.GetAsync("/bifrost/v1/discovery");
+        await Assert.That(validCertResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    private static X509Certificate2 CreateSelfSignedCertificate(string subject, TimeSpan notBeforeOffset, TimeSpan notAfterOffset)
+    {
+        using var rsa = RSA.Create(2048);
+        var req = new CertificateRequest(subject, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
+        req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, false));
+        var now = DateTimeOffset.UtcNow;
+        using var ephemeral = req.CreateSelfSigned(now.Add(notBeforeOffset), now.Add(notAfterOffset));
+        byte[] pfx = ephemeral.Export(X509ContentType.Pfx);
+        return X509CertificateLoader.LoadPkcs12(pfx, password: null);
+    }
+
+    private static CompiledService BuildCompiledService(string workflowName) =>
+        ServiceCompiler.Compile(new ServiceDefinition(
+            ServiceKey: workflowName + "-svc",
+            FormatVersion: ServiceCompiler.FormatVersion,
+            Pools: [new PoolDefinition("default", PoolOrdering.FirstInFirstOut, 16, 16, 1, 16)],
+            Jobs: [],
+            Workflows:
+            [
+                new WorkflowDefinition(
+                    new VersionedKey(workflowName, 1),
+                    "secure.state",
+                    "secure-step",
+                    [
+                        new NodeDefinition(
+                            "secure-step",
+                            NodeKind.Step,
+                            [new EdgeDefinition(EdgeKind.Next, "next", "done")],
+                            Function: new BindingReference("secure.run", ["secure.state"], "secure.state")),
+                        new NodeDefinition("done", NodeKind.End, []),
+                    ]),
+            ],
+            Schedules: [],
+            RequiredCapabilities: [],
+            RoleContracts: [],
+            Imports: [])
+        {
+            NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
+        }).Service!;
+
+    private static StateEnvelopeV1 MakeEnvelope(string schemaId, int version, JsonElement payload) =>
+        new()
+        {
+            SchemaId = schemaId,
+            SchemaVersion = version,
+            Digest = ServerStepStore.ComputePrefixedSha256(payload),
+            Encoding = "inline",
+            MaxInlineBytes = 262_144,
+            Payload = payload,
+        };
+
+    private static ByteArrayContent JsonContent<T>(T value)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value, WireOptions);
+        var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        return content;
+    }
+
+    private static HttpClient CreateRawHttp2Client(Uri baseUri) =>
+        new(new SocketsHttpHandler { EnableMultipleHttp2Connections = true }, disposeHandler: true)
+        {
+            BaseAddress = baseUri,
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+
+    private static HttpClient CreateBearerHttp2Client(Uri baseUri, string tenant)
+    {
+        var client = CreateRawHttp2Client(baseUri);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", $"tenant:{tenant}");
+        return client;
+    }
+
+    private static HttpClient CreateSignedHttp2Client(Uri baseUri, byte[] signingKey)
+    {
+        var inner = new SocketsHttpHandler { EnableMultipleHttp2Connections = true };
+        var signer = new BifrostTransportSigningHandler(inner, signingKey);
+        return new HttpClient(signer, disposeHandler: true)
+        {
+            BaseAddress = baseUri,
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+    }
+
+    private static HttpClient CreateTlsHttp2Client(Uri baseUri, X509Certificate2? clientCert)
+    {
+        var sockets = new SocketsHttpHandler
+        {
+            EnableMultipleHttp2Connections = true,
+        };
+        sockets.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
+        if (clientCert is not null)
+        {
+            sockets.SslOptions.ClientCertificates = [clientCert];
+        }
+
+        return new HttpClient(sockets, disposeHandler: true)
+        {
+            BaseAddress = baseUri,
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+    }
+
+    private static async Task<RunningApp> StartSignedSdkWorkerAsync(
+        string deploymentName,
+        byte[] transportKey,
+        Action<BifrostHandlerRegistry> configure)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+        });
+        builder.Services.AddBifrostHandlerSdk(
+            opts =>
+            {
+                opts.DeploymentName = deploymentName;
+                opts.TransportSigningKey = transportKey;
+            },
+            configure);
+        var app = builder.Build();
+        app.MapBifrostHandlerSdk();
+        await app.StartAsync();
+        return new RunningApp(app, new Uri(app.Urls.First()));
+    }
+
+    private static async Task<RunningApp> StartMtlsSdkWorkerAsync(string deploymentName, X509Certificate2 trustedClientCert)
+    {
+        using var serverCert = CreateSelfSignedCertificate("CN=localhost", TimeSpan.FromMinutes(-5), TimeSpan.FromHours(2));
+        byte[] serverPfx = serverCert.Export(X509ContentType.Pfx);
+        var serverCertCopy = X509CertificateLoader.LoadPkcs12(serverPfx, password: null);
+
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen =>
+            {
+                listen.Protocols = HttpProtocols.Http2;
+                listen.UseHttps(new HttpsConnectionAdapterOptions
+                {
+                    ServerCertificate = serverCertCopy,
+                    ClientCertificateMode = ClientCertificateMode.AllowCertificate,
+                    ClientCertificateValidation = static (_, _, _) => true,
+                });
+            });
+        });
+        builder.Services.AddBifrostHandlerSdk(
+            opts =>
+            {
+                opts.DeploymentName = deploymentName;
+                opts.RequireClientCertificate = true;
+                opts.AllowedClientCertificateThumbprints.Add(trustedClientCert.Thumbprint);
+            },
+            _ => { });
+        var app = builder.Build();
+        app.MapBifrostHandlerSdk();
+        await app.StartAsync();
+        return new RunningApp(app, new Uri(app.Urls.First()), serverCertCopy);
+    }
+
+    private static async Task<RunningApp> StartAuthenticatedServerWithInspectorAsync(
+        string connectionString,
+        CompiledService compiledService,
+        byte[] leaseKey,
+        byte[] transportKey)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+        });
+
+        builder.Services
+            .AddAuthentication("TestBearer")
+            .AddScheme<AuthenticationSchemeOptions, TestBearerAuthHandler>("TestBearer", _ => { });
+        builder.Services.AddAuthorization();
+
+        builder.Services.AddBifrostServer(connectionString, opts =>
+        {
+            opts.DefaultPoolCapacity = 16;
+            opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
+            opts.LeaseSigningKey = leaseKey;
+            opts.HandlerTransportSigningKey = transportKey;
+            opts.RequireAuthenticatedCalls = true;
+            opts.AllowTenantHeaderFallback = false;
+            opts.TenantClaimType = "bifrost:tenant";
+        });
+
+        builder.Services.AddBifrostInspector(compiledService, inspectorOpts =>
+        {
+            inspectorOpts.AllowProductionHosting = true;
+        });
+
+        var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapBifrostServer();
+        app.MapBifrostInspector("/bifrost");
+        await app.StartAsync();
+        return new RunningApp(app, new Uri(app.Urls.First()));
+    }
+
+    private sealed class TestBearerAuthHandler(
+        IOptionsMonitor<AuthenticationSchemeOptions> options,
+        ILoggerFactory logger,
+        UrlEncoder encoder) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            if (!this.Request.Headers.TryGetValue("Authorization", out var headerValues))
+            {
+                return Task.FromResult(AuthenticateResult.NoResult());
+            }
+
+            string raw = headerValues.ToString();
+            if (!raw.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(AuthenticateResult.NoResult());
+            }
+
+            string token = raw["Bearer ".Length..].Trim();
+            if (string.Equals(token, "notenant", StringComparison.Ordinal))
+            {
+                var noTenantIdentity = new ClaimsIdentity([new Claim(ClaimTypes.Name, "user-no-tenant")], "TestBearer");
+                return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(noTenantIdentity), "TestBearer")));
+            }
+
+            if (token.StartsWith("tenant:", StringComparison.Ordinal))
+            {
+                string tenant = token["tenant:".Length..];
+                var claims = new[]
+                {
+                    new Claim(ClaimTypes.Name, $"user-{tenant}"),
+                    new Claim("bifrost:tenant", tenant),
+                };
+                var identity = new ClaimsIdentity(claims, "TestBearer");
+                return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), "TestBearer")));
+            }
+
+            return Task.FromResult(AuthenticateResult.Fail("Invalid test bearer token."));
+        }
+    }
+
+    private sealed record RunningApp(WebApplication App, Uri BaseUri, IDisposable? ExtraDisposable = null) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await this.App.StopAsync();
+            await this.App.DisposeAsync();
+            this.ExtraDisposable?.Dispose();
+        }
+    }
+
+    private sealed class PrivateDatabase : IAsyncDisposable
+    {
+        private readonly string adminConnectionString;
+        private readonly string dbName;
+
+        private PrivateDatabase(string adminConnectionString, string dbName, string connectionString)
+        {
+            this.adminConnectionString = adminConnectionString;
+            this.dbName = dbName;
+            this.ConnectionString = connectionString;
+        }
+
+        public string ConnectionString { get; }
+
+        public static async Task<PrivateDatabase> CreateAsync(string baseConnectionString)
+        {
+            string dbName = $"bifrost_sec_{Guid.NewGuid():N}";
+            await using (var conn = new NpgsqlConnection(baseConnectionString))
+            {
+                await conn.OpenAsync();
+                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            var builder = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = dbName };
+            return new PrivateDatabase(baseConnectionString, dbName, builder.ConnectionString);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            using (var pooled = new NpgsqlConnection(this.ConnectionString))
+            {
+                NpgsqlConnection.ClearPool(pooled);
+            }
+
+            await using var conn = new NpgsqlConnection(this.adminConnectionString);
+            await conn.OpenAsync();
+            await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);
+            await cmd.ExecuteNonQueryAsync();
+        }
+    }
+}

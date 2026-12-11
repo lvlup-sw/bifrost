@@ -8,5 +8,6 @@
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <ProjectReference Include="../../src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj" />
     <ProjectReference Include="../../src/Bifrost.Client/Bifrost.Client.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,129 @@
+#nullable enable
+Bifrost.Server.Sdk.BifrostEffectQuarantinedException
+Bifrost.Server.Sdk.BifrostEffectQuarantinedException.BifrostEffectQuarantinedException() -> void
+Bifrost.Server.Sdk.BifrostEffectQuarantinedException.BifrostEffectQuarantinedException(string! message) -> void
+Bifrost.Server.Sdk.BifrostEffectQuarantinedException.BifrostEffectQuarantinedException(string! message, System.Exception! innerException) -> void
+Bifrost.Server.Sdk.BifrostHandlerRegistry
+Bifrost.Server.Sdk.BifrostHandlerRegistry.AddBindingDescriptor(string! bindingId, System.Collections.Generic.IReadOnlyList<string!>! inputSchemas, string! outputSchema, string? jsonPointer = null) -> Bifrost.Server.Sdk.BifrostHandlerRegistry!
+Bifrost.Server.Sdk.BifrostHandlerRegistry.AddJobHandler<TInput, TResult>(string! jobName, int jobVersion, System.Func<Bifrost.Server.Sdk.HandlerAttemptContext!, TInput, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<TResult>>! handler, string! inputSchemaId = "bifrost.json", string! resultSchemaId = "bifrost.json") -> Bifrost.Server.Sdk.BifrostHandlerRegistry!
+Bifrost.Server.Sdk.BifrostHandlerRegistry.AddPortableServiceJson(string! serviceJson) -> Bifrost.Server.Sdk.BifrostHandlerRegistry!
+Bifrost.Server.Sdk.BifrostHandlerRegistry.AddRawJobHandler(string! jobName, int jobVersion, System.Func<Bifrost.Server.Sdk.HandlerAttemptContext!, System.Text.Json.JsonElement, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement>>! handler, string! inputSchemaId = "bifrost.json", string! resultSchemaId = "bifrost.json") -> Bifrost.Server.Sdk.BifrostHandlerRegistry!
+Bifrost.Server.Sdk.BifrostHandlerRegistry.AddStepContinuationEvaluator(string! jobName, int jobVersion, System.Func<Bifrost.Server.Sdk.HandlerAttemptContext!, Bifrost.Contracts.Generated.StepContinuationContextV1!, System.Text.Json.JsonElement, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Bifrost.Contracts.Generated.SpeculativeContinuationV1?>>! evaluator) -> Bifrost.Server.Sdk.BifrostHandlerRegistry!
+Bifrost.Server.Sdk.BifrostHandlerRegistry.AddUpcaster(Bifrost.Server.Sdk.IWorkflowStateUpcaster! upcaster) -> Bifrost.Server.Sdk.BifrostHandlerRegistry!
+Bifrost.Server.Sdk.BifrostHandlerRegistry.AddWorkflowEvaluator(string! workflowName, int workflowVersion, string! stateSchemaId, int stateSchemaVersion, System.Func<Bifrost.Contracts.Generated.BindingEvaluateItemV1!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Bifrost.Contracts.Generated.BindingEvaluateResultV1!>>! evaluator) -> Bifrost.Server.Sdk.BifrostHandlerRegistry!
+Bifrost.Server.Sdk.BifrostHandlerRegistry.BifrostHandlerRegistry() -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.AllowedClientCertificateSubjects.get -> System.Collections.Generic.ISet<string!>!
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.AllowedClientCertificateThumbprints.get -> System.Collections.Generic.ISet<string!>!
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.BifrostHandlerSdkOptions() -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ClientCertificate.get -> System.Security.Cryptography.X509Certificates.X509Certificate2?
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ClientCertificate.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.DeploymentName.get -> string!
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.DeploymentName.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.HeartbeatInterval.get -> System.TimeSpan
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.HeartbeatInterval.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.RequireClientCertificate.get -> bool
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.RequireClientCertificate.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ServerBaseUri.get -> System.Uri?
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ServerBaseUri.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ServerHttpMessageHandlerFactory.get -> System.Func<System.Net.Http.HttpMessageHandler!>?
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ServerHttpMessageHandlerFactory.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.SignatureReplayWindow.get -> System.TimeSpan
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.SignatureReplayWindow.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.TransportSigningKey.get -> System.ReadOnlyMemory<byte>
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.TransportSigningKey.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkRegistration
+Bifrost.Server.Sdk.BifrostHandlerSdkTelemetry
+Bifrost.Server.Sdk.BifrostHandlerTransportSecurity
+Bifrost.Server.Sdk.BifrostLeaseLostException
+Bifrost.Server.Sdk.BifrostLeaseLostException.BifrostLeaseLostException() -> void
+Bifrost.Server.Sdk.BifrostLeaseLostException.BifrostLeaseLostException(string! message) -> void
+Bifrost.Server.Sdk.BifrostLeaseLostException.BifrostLeaseLostException(string! message, System.Exception! innerException) -> void
+Bifrost.Server.Sdk.BifrostLeaseLostException.BifrostLeaseLostException(System.Net.HttpStatusCode statusCode, string! message) -> void
+Bifrost.Server.Sdk.BifrostLeaseLostException.StatusCode.get -> System.Net.HttpStatusCode
+Bifrost.Server.Sdk.HandlerAttemptContext
+Bifrost.Server.Sdk.HandlerAttemptContext.Attempt.get -> int
+Bifrost.Server.Sdk.HandlerAttemptContext.ContinuationContext.get -> Bifrost.Contracts.Generated.StepContinuationContextV1?
+Bifrost.Server.Sdk.HandlerAttemptContext.CreateAwakeableAsync<TPayload>(string! signalName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Client.Awakeable<TPayload>!>
+Bifrost.Server.Sdk.HandlerAttemptContext.DeadlineUtc.get -> System.DateTimeOffset
+Bifrost.Server.Sdk.HandlerAttemptContext.EffectScope.get -> string!
+Bifrost.Server.Sdk.HandlerAttemptContext.ExecuteExternalEffectAsync<T>(string! effectKey, string! resource, object? requestPayload, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<T>>! externalAction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T>
+Bifrost.Server.Sdk.HandlerAttemptContext.Generation.get -> int
+Bifrost.Server.Sdk.HandlerAttemptContext.HeartbeatAsync(string? progressDetail = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Bifrost.Server.Sdk.HandlerAttemptContext.InferenceEvidence.get -> Bifrost.Contracts.Generated.WorkflowInferenceEvidenceV1?
+Bifrost.Server.Sdk.HandlerAttemptContext.InvocationId.get -> string!
+Bifrost.Server.Sdk.HandlerAttemptContext.JobName.get -> string!
+Bifrost.Server.Sdk.HandlerAttemptContext.JobVersion.get -> int
+Bifrost.Server.Sdk.HandlerAttemptContext.LeaseToken.get -> string!
+Bifrost.Server.Sdk.HandlerAttemptContext.OperationKey.get -> string!
+Bifrost.Server.Sdk.HandlerAttemptContext.ReportInferenceEvidence(Bifrost.Contracts.Generated.WorkflowInferenceEvidenceV1! evidence) -> void
+Bifrost.Server.Sdk.HandlerAttemptContext.RunAsync<T>(string! stepKey, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<T>>! action, string? schemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T>
+Bifrost.Server.Sdk.HandlerAttemptContext.RunAsync<T>(string! stepKey, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>! typeInfo, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<T>>! action, string? schemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T>
+Bifrost.Server.Sdk.HandlerAttemptContext.SetSpeculativeContinuation(Bifrost.Contracts.Generated.SpeculativeContinuationV1! continuation) -> void
+Bifrost.Server.Sdk.HandlerAttemptContext.SpeculativeContinuation.get -> Bifrost.Contracts.Generated.SpeculativeContinuationV1?
+Bifrost.Server.Sdk.HandlerAttemptContext.StepMemoizer.get -> Bifrost.Server.Sdk.IRemoteAttemptStepMemoizer!
+Bifrost.Server.Sdk.HandlerAttemptContext.Tenant.get -> string!
+Bifrost.Server.Sdk.HandlerAttemptContext.WorkId.get -> string!
+Bifrost.Server.Sdk.HandlerAttemptContext.YieldUntil(System.DateTimeOffset recheckAtUtc, string? reason = null) -> void
+Bifrost.Server.Sdk.HandlerYieldException
+Bifrost.Server.Sdk.HandlerYieldException.HandlerYieldException() -> void
+Bifrost.Server.Sdk.HandlerYieldException.HandlerYieldException(string! message) -> void
+Bifrost.Server.Sdk.HandlerYieldException.HandlerYieldException(string! message, System.Exception! innerException) -> void
+Bifrost.Server.Sdk.HandlerYieldException.HandlerYieldException(System.DateTimeOffset recheckAtUtc, string? reason = null) -> void
+Bifrost.Server.Sdk.HandlerYieldException.Reason.get -> string?
+Bifrost.Server.Sdk.HandlerYieldException.RecheckAtUtc.get -> System.DateTimeOffset
+Bifrost.Server.Sdk.IRemoteAttemptStepMemoizer
+Bifrost.Server.Sdk.IRemoteAttemptStepMemoizer.RemoteWriteCount.get -> int
+Bifrost.Server.Sdk.IRemoteAttemptStepMemoizer.ReplayedMemoCount.get -> int
+Bifrost.Server.Sdk.IRemoteAttemptStepMemoizer.StoreIfAbsentAsync(Bifrost.Server.Sdk.RemoteAttemptStepKey! key, System.Text.Json.JsonElement value, string? schemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement>
+Bifrost.Server.Sdk.IRemoteAttemptStepMemoizer.TryReadAsync(Bifrost.Server.Sdk.RemoteAttemptStepKey! key, string? expectedSchemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement?>
+Bifrost.Server.Sdk.IWorkflowStateUpcaster
+Bifrost.Server.Sdk.IWorkflowStateUpcaster.FromVersion.get -> int
+Bifrost.Server.Sdk.IWorkflowStateUpcaster.SchemaId.get -> string!
+Bifrost.Server.Sdk.IWorkflowStateUpcaster.ToVersion.get -> int
+Bifrost.Server.Sdk.IWorkflowStateUpcaster.Upcast(System.Text.Json.JsonElement priorState) -> System.Text.Json.JsonElement
+Bifrost.Server.Sdk.RemoteAttemptStepKey
+Bifrost.Server.Sdk.RemoteAttemptStepKey.EffectScope.get -> string!
+Bifrost.Server.Sdk.RemoteAttemptStepKey.EffectScope.init -> void
+Bifrost.Server.Sdk.RemoteAttemptStepKey.StepKey.get -> string!
+Bifrost.Server.Sdk.RemoteAttemptStepKey.StepKey.init -> void
+Bifrost.Server.Sdk.RemoteAttemptStepKey.Tenant.get -> string!
+Bifrost.Server.Sdk.RemoteAttemptStepKey.Tenant.init -> void
+Bifrost.Server.Sdk.RemoteAttemptStepMemoizer
+Bifrost.Server.Sdk.RemoteAttemptStepMemoizer.RemoteWriteCount.get -> int
+Bifrost.Server.Sdk.RemoteAttemptStepMemoizer.ReplayedMemoCount.get -> int
+Bifrost.Server.Sdk.RemoteAttemptStepMemoizer.StoreIfAbsentAsync(Bifrost.Server.Sdk.RemoteAttemptStepKey! key, System.Text.Json.JsonElement value, string? schemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement>
+Bifrost.Server.Sdk.RemoteAttemptStepMemoizer.TryReadAsync(Bifrost.Server.Sdk.RemoteAttemptStepKey! key, string? expectedSchemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement?>
+Bifrost.Server.Sdk.BifrostTransportSigningHandler
+Bifrost.Server.Sdk.BifrostTransportSigningHandler.BifrostTransportSigningHandler(System.Net.Http.HttpMessageHandler! innerHandler, System.ReadOnlyMemory<byte> signingKey, System.TimeProvider? timeProvider = null) -> void
+Bifrost.Server.Sdk.TransportAuthVerdict
+Bifrost.Server.Sdk.TransportAuthVerdict.Allowed = 0 -> Bifrost.Server.Sdk.TransportAuthVerdict
+Bifrost.Server.Sdk.TransportAuthVerdict.Forbidden = 2 -> Bifrost.Server.Sdk.TransportAuthVerdict
+Bifrost.Server.Sdk.TransportAuthVerdict.Unauthorized = 1 -> Bifrost.Server.Sdk.TransportAuthVerdict
+Bifrost.Server.Sdk.WorkflowStateUpcasterChain
+Bifrost.Server.Sdk.WorkflowStateUpcasterChain.ToDiscoveryDescriptors() -> System.Collections.Generic.IReadOnlyList<Bifrost.Contracts.Generated.HandlerUpcasterDescriptorV1!>!
+Bifrost.Server.Sdk.WorkflowStateUpcasterChain.UpcastToVersion(Bifrost.Contracts.Generated.StateEnvelopeV1! envelope, int? targetVersion = null) -> Bifrost.Contracts.Generated.StateEnvelopeV1!
+Bifrost.Server.Sdk.WorkflowStateUpcasterChain.WorkflowStateUpcasterChain(System.Collections.Generic.IEnumerable<Bifrost.Server.Sdk.IWorkflowStateUpcaster!>! upcasters) -> void
+const Bifrost.Server.Sdk.BifrostHandlerSdkTelemetry.ActivitySourceName = "Bifrost.Server.Sdk" -> string!
+const Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.SignatureHeaderName = "X-Bifrost-Signature" -> string!
+const Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.TimestampHeaderName = "X-Bifrost-Timestamp" -> string!
+static Bifrost.Server.Sdk.BifrostHandlerSdkRegistration.AddBifrostHandlerSdk(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Bifrost.Server.Sdk.BifrostHandlerSdkOptions!>? configureOptions = null, System.Action<Bifrost.Server.Sdk.BifrostHandlerRegistry!>? configureHandlers = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Server.Sdk.BifrostHandlerSdkRegistration.MapBifrostHandlerSdk(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints, string! prefix = "/bifrost/v1") -> Microsoft.AspNetCore.Routing.RouteGroupBuilder!
+static Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.ComputeSignature(System.ReadOnlySpan<byte> signingKey, long unixTimestampSeconds, string! httpMethod, string! pathAndQuery, System.ReadOnlySpan<byte> bodyBytes) -> string!
+static Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.TryVerifySignature(System.ReadOnlySpan<byte> signingKey, string? timestampHeader, string? signatureHeader, string! httpMethod, string! pathAndQuery, System.ReadOnlySpan<byte> bodyBytes, System.DateTimeOffset nowUtc, System.TimeSpan replayWindow) -> bool
+static Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.VerifyClientCertificate(System.Security.Cryptography.X509Certificates.X509Certificate2? certificate, System.DateTimeOffset nowUtc, System.Collections.Generic.IReadOnlySet<string!>? allowedThumbprints = null, System.Collections.Generic.IReadOnlySet<string!>? allowedSubjects = null) -> Bifrost.Server.Sdk.TransportAuthVerdict
+Bifrost.Server.Sdk.BifrostHandlerRegistry.AddBindingEvaluator(string! bindingId, System.Func<Bifrost.Contracts.Generated.BindingEvaluateItemV1!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Bifrost.Contracts.Generated.BindingEvaluateResultV1!>>! evaluator, System.Collections.Generic.IReadOnlyList<string!>? inputSchemas = null, string? outputSchema = null) -> Bifrost.Server.Sdk.BifrostHandlerRegistry!
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.AdvertiseBaseUri.get -> System.Uri?
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.AdvertiseBaseUri.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.AllowUnacknowledgedStreamMemos.get -> bool
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.AllowUnacknowledgedStreamMemos.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.AutoRegisterDeployment.get -> bool
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.AutoRegisterDeployment.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.RegistrationBearerToken.get -> string?
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.RegistrationBearerToken.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.RegistrationTenant.get -> string!
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.RegistrationTenant.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ServerApiPrefix.get -> string!
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.ServerApiPrefix.set -> void
+Bifrost.Server.Sdk.HandlerAttemptContext.HandlerAttemptContext(Bifrost.Contracts.Generated.StepExecuteRequestV1! request, Bifrost.Server.Sdk.IRemoteAttemptStepMemoizer! memoizer, System.Net.Http.HttpClient? serverClient = null, System.Uri? serverBaseUri = null, System.Func<Bifrost.Contracts.Generated.StepStreamFrameV1!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>? streamWriter = null, string! serverApiPrefix = "bifrost/v1") -> void
+Bifrost.Server.Sdk.RemoteAttemptStepMemoizer.RemoteAttemptStepMemoizer(string! tenant, string! effectScope, string! leaseToken, System.Collections.Generic.IReadOnlyList<Bifrost.Contracts.Generated.HandlerMemoEntryV1!>? memoSnapshot = null, System.Net.Http.HttpClient? serverClient = null, System.Uri? serverBaseUri = null, System.Func<Bifrost.Contracts.Generated.StepMemoFrameV1!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>? streamMemoSink = null, string! serverApiPrefix = "bifrost/v1") -> void

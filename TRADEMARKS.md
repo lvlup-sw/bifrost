@@ -35,6 +35,13 @@ Unless you have a separate written trademark license from Levelup Software, you 
 2. **Brand commercial or hosted services:** Market, sell, or operate a hosted service, managed cloud offering, SaaS platform, support subscription, or consulting practice under the `Bifrost` or `LevelUp` name or logos.
 3. **Imply official endorsement:** Use the Bifrost logos on product websites, marketing collateral, or third-party packages in a way that suggests official sponsorship or certification by Levelup Software.
 
-## 5. Contact
+## 5. Nominative Disambiguation of Unaffiliated Software
+
+To avoid confusion in technical documentation, benchmarks, and ecosystem integrations, note that **LevelUp Bifrost** (`LevelUp.Bifrost.*` on NuGet, `@lvlup-sw/bifrost-contracts` on npm, and `lvlup-sw/bifrost` on GitHub) is unaffiliated with third-party software components that also use the word "Bifrost":
+
+1. **Restate `restate-bifrost` crate:** Restate (`restatedev/restate`) includes an internal Rust replicated-log crate named `restate-bifrost`. LevelUp Bifrost and `LevelUp.Bifrost.Server` are an independent .NET and PostgreSQL durable execution runtime with no shared codebase, storage engine, or affiliation with Restate GmbH.
+2. **Maxim AI Bifrost gateway:** Maxim AI (`maximhq/bifrost`) publishes an unrelated LLM proxy/gateway product under the name Bifrost. LevelUp Bifrost is a .NET durable workflow, job dispatch, knowledge ontology, and agent orchestration library and server over PostgreSQL, and is unaffiliated with Maxim AI.
+
+## 6. Contact
 
 To request written permission for partner badges, commercial redistribution, or trademark licensing, open an inquiry via the [lvlup-sw/bifrost](https://github.com/lvlup-sw/bifrost) repository or contact Levelup Software directly.
