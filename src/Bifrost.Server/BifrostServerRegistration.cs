@@ -6,6 +6,7 @@
 
 using System.Data.Common;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 
 using Bifrost.Client;
@@ -18,12 +19,15 @@ using Bifrost.Server.Sdk;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -55,9 +59,12 @@ public static class BifrostServerRegistration
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
         string normalized = NormalizeConnectionString(connectionString);
-        var dataSource = NpgsqlDataSource.Create(normalized);
-        services.AddSingleton(dataSource);
-        return RegisterCore(services, _ => dataSource, configure);
+        services.AddSingleton(_ => new ServerDataSourceHolder(NpgsqlDataSource.Create(normalized), OwnsDataSource: true));
+        services.TryAddSingleton(static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource);
+        return RegisterCore(
+            services,
+            static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource,
+            configure);
     }
 
     /// <summary>
@@ -75,8 +82,12 @@ public static class BifrostServerRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSource);
 
+        services.AddSingleton(_ => new ServerDataSourceHolder(dataSource, OwnsDataSource: false));
         services.TryAddSingleton(dataSource);
-        return RegisterCore(services, _ => dataSource, configure);
+        return RegisterCore(
+            services,
+            static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource,
+            configure);
     }
 
     /// <summary>
@@ -94,9 +105,17 @@ public static class BifrostServerRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSourceFactory);
 
-        services.TryAddSingleton(provider => dataSourceFactory(provider)
-            ?? throw new InvalidOperationException("The Bifrost Server data source factory returned null."));
-        return RegisterCore(services, provider => provider.GetRequiredService<NpgsqlDataSource>(), configure);
+        services.AddSingleton(provider =>
+        {
+            var resolved = dataSourceFactory(provider)
+                ?? throw new InvalidOperationException("The Bifrost Server data source factory returned null.");
+            return new ServerDataSourceHolder(resolved, OwnsDataSource: false);
+        });
+        services.TryAddSingleton(static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource);
+        return RegisterCore(
+            services,
+            static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource,
+            configure);
     }
 
     /// <summary>
@@ -143,6 +162,14 @@ public static class BifrostServerRegistration
             {
                 return Results.Conflict(new { error = conflict.Message });
             }
+            catch (JobAdmissionConflictException conflict)
+            {
+                return Results.Conflict(new { error = conflict.Message });
+            }
+            catch (JobAdmissionOverloadedException overloaded)
+            {
+                return Results.Json(new { error = overloaded.Message }, WireOptions, statusCode: StatusCodes.Status429TooManyRequests);
+            }
         });
 
         group.MapPost("/jobs:start-batch", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
@@ -168,6 +195,14 @@ public static class BifrostServerRegistration
             catch (DeploymentConflictException conflict)
             {
                 return Results.Conflict(new { error = conflict.Message });
+            }
+            catch (JobAdmissionConflictException conflict)
+            {
+                return Results.Conflict(new { error = conflict.Message });
+            }
+            catch (JobAdmissionOverloadedException overloaded)
+            {
+                return Results.Json(new { error = overloaded.Message }, WireOptions, statusCode: StatusCodes.Status429TooManyRequests);
             }
         });
 
@@ -238,10 +273,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapPost("/workflows/{workflowName}/{version:int}/{scope}:signal", async (
-            string workflowName,
-            int version,
-            string scope,
+        group.MapPost("/workflows:signal", async (
             HttpContext http,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
@@ -254,15 +286,25 @@ public static class BifrostServerRegistration
                 return authFailure;
             }
 
-            var request = await JsonSerializer.DeserializeAsync<ServerWorkflowSignalRequest>(http.Request.Body, WireOptions, cancellationToken);
-            if (request is null)
+            var request = await ReadRequiredJsonBodyAsync<ServerWorkflowSignalRequest>(http, cancellationToken);
+            if (request is null ||
+                string.IsNullOrWhiteSpace(request.WorkflowName) ||
+                string.IsNullOrWhiteSpace(request.Scope) ||
+                string.IsNullOrWhiteSpace(request.SignalName) ||
+                string.IsNullOrWhiteSpace(request.DeduplicationId))
             {
                 return Results.BadRequest();
             }
 
             try
             {
-                var snapshot = await runtime.SignalWorkflowAsync(tenant, workflowName, version, scope, request, cancellationToken);
+                var snapshot = await runtime.SignalWorkflowAsync(
+                    tenant,
+                    request.WorkflowName,
+                    request.WorkflowVersion,
+                    request.Scope,
+                    request,
+                    cancellationToken);
                 return Results.Json(snapshot, WireOptions);
             }
             catch (KeyNotFoundException)
@@ -275,10 +317,9 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapGet("/workflows/{workflowName}/{version:int}/{scope}:query", async (
+        group.MapGet("/workflows/{workflowName}/{version:int}:query", async (
             string workflowName,
             int version,
-            string scope,
             HttpContext http,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
@@ -291,16 +332,21 @@ public static class BifrostServerRegistration
                 return authFailure;
             }
 
+            string? scope = http.Request.Query["scope"];
+            if (string.IsNullOrWhiteSpace(scope))
+            {
+                return Results.BadRequest(new { error = "Query parameter 'scope' is required." });
+            }
+
             var snapshot = await runtime.QueryWorkflowStateAsync(tenant, workflowName, version, scope, cancellationToken);
             return snapshot is null
                 ? Results.NotFound()
                 : Results.Json(snapshot, WireOptions);
         });
 
-        group.MapGet("/workflows/{workflowName}/{version:int}/{scope}:attach", async (
+        group.MapGet("/workflows/{workflowName}/{version:int}:attach", async (
             string workflowName,
             int version,
-            string scope,
             HttpContext http,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
@@ -313,16 +359,19 @@ public static class BifrostServerRegistration
                 return authFailure;
             }
 
+            string? scope = http.Request.Query["scope"];
+            if (string.IsNullOrWhiteSpace(scope))
+            {
+                return Results.BadRequest(new { error = "Query parameter 'scope' is required." });
+            }
+
             var snapshot = await runtime.AttachWorkflowAsync(tenant, workflowName, version, scope, cancellationToken);
             return snapshot is null
                 ? Results.NotFound()
                 : Results.Json(snapshot, WireOptions);
         });
 
-        group.MapPost("/workflows/{workflowName}/{version:int}/{scope}:pause", async (
-            string workflowName,
-            int version,
-            string scope,
+        group.MapPost("/workflows:pause", async (
             HttpContext http,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
@@ -335,12 +384,21 @@ public static class BifrostServerRegistration
                 return authFailure;
             }
 
-            ServerWorkflowPauseRequest? request = http.Request.ContentLength is > 0
-                ? await JsonSerializer.DeserializeAsync<ServerWorkflowPauseRequest>(http.Request.Body, WireOptions, cancellationToken)
-                : new ServerWorkflowPauseRequest();
+            var request = await ReadJsonBodyOrDefaultAsync<ServerWorkflowPauseRequest>(http, cancellationToken);
+            if (request is null || string.IsNullOrWhiteSpace(request.WorkflowName) || string.IsNullOrWhiteSpace(request.Scope))
+            {
+                return Results.BadRequest();
+            }
+
             try
             {
-                var snapshot = await runtime.PauseWorkflowAsync(tenant, workflowName, version, scope, request, cancellationToken);
+                var snapshot = await runtime.PauseWorkflowAsync(
+                    tenant,
+                    request.WorkflowName,
+                    request.WorkflowVersion,
+                    request.Scope,
+                    request,
+                    cancellationToken);
                 return Results.Json(snapshot, WireOptions);
             }
             catch (KeyNotFoundException)
@@ -353,10 +411,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapPost("/workflows/{workflowName}/{version:int}/{scope}:resume", async (
-            string workflowName,
-            int version,
-            string scope,
+        group.MapPost("/workflows:resume", async (
             HttpContext http,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
@@ -369,12 +424,21 @@ public static class BifrostServerRegistration
                 return authFailure;
             }
 
-            ServerWorkflowResumeRequest? request = http.Request.ContentLength is > 0
-                ? await JsonSerializer.DeserializeAsync<ServerWorkflowResumeRequest>(http.Request.Body, WireOptions, cancellationToken)
-                : new ServerWorkflowResumeRequest();
+            var request = await ReadJsonBodyOrDefaultAsync<ServerWorkflowResumeRequest>(http, cancellationToken);
+            if (request is null || string.IsNullOrWhiteSpace(request.WorkflowName) || string.IsNullOrWhiteSpace(request.Scope))
+            {
+                return Results.BadRequest();
+            }
+
             try
             {
-                var snapshot = await runtime.ResumeWorkflowAsync(tenant, workflowName, version, scope, request, cancellationToken);
+                var snapshot = await runtime.ResumeWorkflowAsync(
+                    tenant,
+                    request.WorkflowName,
+                    request.WorkflowVersion,
+                    request.Scope,
+                    request,
+                    cancellationToken);
                 return Results.Json(snapshot, WireOptions);
             }
             catch (KeyNotFoundException)
@@ -395,10 +459,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapPost("/workflows/{workflowName}/{version:int}/{scope}:restart", async (
-            string workflowName,
-            int version,
-            string scope,
+        group.MapPost("/workflows:restart", async (
             HttpContext http,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
@@ -411,15 +472,24 @@ public static class BifrostServerRegistration
                 return authFailure;
             }
 
-            var request = await JsonSerializer.DeserializeAsync<ServerWorkflowRestartRequest>(http.Request.Body, WireOptions, cancellationToken);
-            if (request is null || string.IsNullOrWhiteSpace(request.FromNode))
+            var request = await ReadRequiredJsonBodyAsync<ServerWorkflowRestartRequest>(http, cancellationToken);
+            if (request is null ||
+                string.IsNullOrWhiteSpace(request.WorkflowName) ||
+                string.IsNullOrWhiteSpace(request.Scope) ||
+                string.IsNullOrWhiteSpace(request.FromNode))
             {
                 return Results.BadRequest();
             }
 
             try
             {
-                var snapshot = await runtime.RestartWorkflowAsync(tenant, workflowName, version, scope, request, cancellationToken);
+                var snapshot = await runtime.RestartWorkflowAsync(
+                    tenant,
+                    request.WorkflowName,
+                    request.WorkflowVersion,
+                    request.Scope,
+                    request,
+                    cancellationToken);
                 return Results.Json(snapshot, WireOptions);
             }
             catch (KeyNotFoundException)
@@ -583,7 +653,7 @@ public static class BifrostServerRegistration
             JsonElement value = request.Value is JsonElement element
                 ? element.Clone()
                 : JsonSerializer.SerializeToElement(request.Value, WireOptions);
-            var (status, stored) = await stepStore.WriteFencedMemoAsync(
+            var (status, stored, storedSchemaId) = await stepStore.WriteFencedMemoAsync(
                 request.LeaseToken,
                 request.Tenant,
                 request.EffectScope,
@@ -595,7 +665,7 @@ public static class BifrostServerRegistration
                 request.WorkId);
             return status switch
             {
-                LeaseFenceStatus.Applied => Results.Json(new { value = stored }, WireOptions),
+                LeaseFenceStatus.Applied => Results.Json(new { value = stored, schemaId = storedSchemaId }, WireOptions),
                 LeaseFenceStatus.Unauthorized => Results.StatusCode(StatusCodes.Status401Unauthorized),
                 LeaseFenceStatus.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
                 _ => Results.StatusCode(StatusCodes.Status409Conflict),
@@ -779,8 +849,9 @@ public static class BifrostServerRegistration
         services.AddHttpContextAccessor();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(options);
-        services.AddSingleton(new ServerLeaseTokenCodec(options.LeaseSigningKey));
-        services.AddSingleton(new AwakeableTokenCodec(options.LeaseSigningKey));
+        services.AddSingleton<IValidateOptions<BifrostServerOptions>>(provider => new BifrostServerOptionsValidator(provider));
+        services.AddSingleton(provider => new ServerLeaseTokenCodec(ResolveValidatedSigningKey(provider, options)));
+        services.AddSingleton(provider => new AwakeableTokenCodec(ResolveValidatedSigningKey(provider, options)));
         services.AddSingleton(_ => new ServerHandlerEndpointRegistry(options.DefaultHandlerBaseUri));
         services.TryAddSingleton<IServerHandlerEndpointResolver>(provider => provider.GetRequiredService<ServerHandlerEndpointRegistry>());
         services.TryAddSingleton<IBifrostTenantContextAccessor, HttpContextBifrostTenantContextAccessor>();
@@ -809,7 +880,8 @@ public static class BifrostServerRegistration
                 client,
                 ownsHttpClient: true,
                 provider.GetRequiredService<IServerHandlerEndpointResolver>(),
-                options.MaxBindingBatchSize);
+                options.MaxBindingBatchSize,
+                options.HandlerUnaryTimeout);
         });
 
         services.AddSingleton(provider =>
@@ -820,10 +892,13 @@ public static class BifrostServerRegistration
                 provider.GetRequiredService<ServerHandlerEndpointRegistry>(),
                 provider.GetRequiredService<HttpRemoteContinuationBindings>(),
                 client,
-                ownsClient: true);
+                ownsClient: true,
+                options.HandlerUnaryTimeout,
+                hasStaticDefaultEndpoint: options.DefaultHandlerBaseUri is not null);
         });
 
         services.AddSingleton<IHostedService>(provider => new ServerSchemaInitializerHostedService(
+            provider,
             dataSourceResolver(provider),
             options,
             provider.GetRequiredService<ServerDeploymentRegistry>()));
@@ -832,20 +907,22 @@ public static class BifrostServerRegistration
 
         services.TryAddSingleton<IPoolWakeNotifier>(provider => PostgresWakeNotifier.SharedFor(dataSourceResolver(provider)));
 
-        int cap = Math.Max(16, options.DefaultPoolCapacity);
+        int cap = options.DefaultPoolCapacity;
+        int threadFloor = Math.Max(16, cap);
         ThreadPool.GetMinThreads(out int minWorkers, out int minIo);
-        int targetMinThreads = Math.Max(32, Math.Min(cap, 64));
+        int targetMinThreads = Math.Max(32, Math.Min(threadFloor, 64));
         if (minWorkers < targetMinThreads || minIo < targetMinThreads)
         {
             ThreadPool.SetMinThreads(Math.Max(minWorkers, targetMinThreads), Math.Max(minIo, targetMinThreads));
         }
 
-        int workerCount = Math.Clamp(cap, 4, 64);
+        int workerCount = Math.Clamp(cap, 1, 64);
         services.AddBifrostPostgresWorkDispatcher(
             options.DefaultPool,
             new AllocationLimits { Pool = cap, PerTenant = cap, FirstInFirstOut = true },
             static (provider, grant, ct) =>
                 provider.GetRequiredService<ServerWorkflowRuntime>().ExecuteDispatchedGrantAsync(grant, ct),
+            dataSourceResolver,
             dispatcherOptions =>
             {
                 dispatcherOptions.WorkerCount = workerCount;
@@ -877,9 +954,11 @@ public static class BifrostServerRegistration
                 typeof(InnerInspectionHolder),
                 provider =>
                 {
-                    var inner = existingInspection.ImplementationFactory is not null
-                        ? (IWorkflowInspectionSource)existingInspection.ImplementationFactory(provider)
-                        : (IWorkflowInspectionSource)ActivatorUtilities.GetServiceOrCreateInstance(provider, existingInspection.ImplementationType!);
+                    IWorkflowInspectionSource inner = existingInspection.ImplementationInstance is IWorkflowInspectionSource instance
+                        ? instance
+                        : existingInspection.ImplementationFactory is not null
+                            ? (IWorkflowInspectionSource)existingInspection.ImplementationFactory(provider)
+                            : (IWorkflowInspectionSource)ActivatorUtilities.GetServiceOrCreateInstance(provider, existingInspection.ImplementationType!);
                     return new InnerInspectionHolder(inner);
                 },
                 existingInspection.Lifetime));
@@ -1060,6 +1139,142 @@ public static class BifrostServerRegistration
         return builder.ConnectionString;
     }
 
+    private static async ValueTask<T?> ReadRequiredJsonBodyAsync<T>(
+        HttpContext http,
+        CancellationToken cancellationToken)
+        where T : class
+    {
+        var bodyDetection = http.Features.Get<IHttpRequestBodyDetectionFeature>();
+        if (bodyDetection is { CanHaveBody: false })
+        {
+            return null;
+        }
+
+        using var ms = new MemoryStream();
+        await http.Request.Body.CopyToAsync(ms, cancellationToken);
+        if (ms.Length == 0)
+        {
+            return null;
+        }
+
+        ms.Position = 0;
+        try
+        {
+            return await JsonSerializer.DeserializeAsync<T>(ms, WireOptions, cancellationToken);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static async ValueTask<T?> ReadJsonBodyOrDefaultAsync<T>(
+        HttpContext http,
+        CancellationToken cancellationToken)
+        where T : class, new()
+    {
+        var bodyDetection = http.Features.Get<IHttpRequestBodyDetectionFeature>();
+        if (bodyDetection is { CanHaveBody: false })
+        {
+            return new T();
+        }
+
+        using var ms = new MemoryStream();
+        await http.Request.Body.CopyToAsync(ms, cancellationToken);
+        if (ms.Length == 0)
+        {
+            return new T();
+        }
+
+        ms.Position = 0;
+        try
+        {
+            return await JsonSerializer.DeserializeAsync<T>(ms, WireOptions, cancellationToken);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static ReadOnlyMemory<byte> ResolveValidatedSigningKey(
+        IServiceProvider provider,
+        BifrostServerOptions options)
+    {
+        var hostEnvironment = provider.GetService<IHostEnvironment>();
+        if (hostEnvironment is not null && hostEnvironment.IsProduction() && options.UsedInsecureDevelopmentDefaults)
+        {
+            throw new InvalidOperationException(
+                "BifrostServerOptions.UseInsecureDevelopmentDefaults() cannot be used in the Production environment.");
+        }
+
+        if (options.LeaseSigningKey.Length >= 32)
+        {
+            return options.LeaseSigningKey;
+        }
+
+        string? configuredKey = provider.GetService<IConfiguration>()?["BIFROST_SERVER_SIGNING_KEY"]
+            ?? Environment.GetEnvironmentVariable("BIFROST_SERVER_SIGNING_KEY");
+        if (!string.IsNullOrWhiteSpace(configuredKey))
+        {
+            string trimmed = configuredKey.Trim();
+            byte[] decoded = new byte[((trimmed.Length * 3) / 4) + 4];
+            if (Convert.TryFromBase64String(trimmed, decoded, out int bytesWritten) && bytesWritten >= 32)
+            {
+                options.LeaseSigningKey = decoded.AsMemory(0, bytesWritten);
+                return options.LeaseSigningKey;
+            }
+
+            byte[] utf8 = Encoding.UTF8.GetBytes(trimmed);
+            if (utf8.Length >= 32)
+            {
+                options.LeaseSigningKey = utf8;
+                return options.LeaseSigningKey;
+            }
+
+            throw new OptionsValidationException(
+                nameof(BifrostServerOptions),
+                typeof(BifrostServerOptions),
+                ["BIFROST_SERVER_SIGNING_KEY must contain at least 32 bytes (Base64 or UTF-8)."]);
+        }
+
+        if (options.AllowEphemeralSigningKey)
+        {
+            return options.ResolveOrGenerateEphemeralKey();
+        }
+
+        throw new OptionsValidationException(
+            nameof(BifrostServerOptions),
+            typeof(BifrostServerOptions),
+            ["BifrostServerOptions.LeaseSigningKey (or BIFROST_SERVER_SIGNING_KEY) must be configured with a persistent 32+-byte secret, or call options.UseInsecureDevelopmentDefaults() in Development."]);
+    }
+
+    private sealed class BifrostServerOptionsValidator(IServiceProvider provider) : IValidateOptions<BifrostServerOptions>
+    {
+        public ValidateOptionsResult Validate(string? name, BifrostServerOptions options)
+        {
+            try
+            {
+                _ = ResolveValidatedSigningKey(provider, options);
+                return ValidateOptionsResult.Success;
+            }
+            catch (OptionsValidationException ex)
+            {
+                return ValidateOptionsResult.Fail(ex.Failures);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return ValidateOptionsResult.Fail(ex.Message);
+            }
+        }
+    }
+
+    private sealed record ServerDataSourceHolder(NpgsqlDataSource DataSource, bool OwnsDataSource) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() =>
+            this.OwnsDataSource ? this.DataSource.DisposeAsync() : ValueTask.CompletedTask;
+    }
+
     private sealed record InnerInspectionHolder(IWorkflowInspectionSource Inner);
 
     private sealed class PostExecuteResult(IResult inner, Action onExecuted) : IResult
@@ -1078,13 +1293,15 @@ public static class BifrostServerRegistration
     }
 
     private sealed class ServerSchemaInitializerHostedService(
+        IServiceProvider provider,
         NpgsqlDataSource dataSource,
         BifrostServerOptions options,
         ServerDeploymentRegistry deploymentRegistry) : IHostedLifecycleService
     {
         public async Task StartingAsync(CancellationToken cancellationToken)
         {
-            int cap = Math.Max(16, options.DefaultPoolCapacity);
+            _ = ResolveValidatedSigningKey(provider, options);
+            int cap = options.DefaultPoolCapacity;
             int pendingCap = Math.Max(131_072, cap * 1024);
             await ServerWorkflowRuntime.InitializeStorageAsync(
                 dataSource,

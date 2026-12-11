@@ -41,6 +41,7 @@ public sealed partial class ServerWorkflowRuntime
         ArgumentException.ThrowIfNullOrWhiteSpace(scope);
 
         long priorGeneration;
+        string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
@@ -68,7 +69,7 @@ public sealed partial class ServerWorkflowRuntime
             priorGeneration = locked.Generation;
             long newGeneration = checked(priorGeneration + 1);
 
-            await AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, scope, priorGeneration, newGeneration, cancellationToken);
+            await AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, allocatorScope, priorGeneration, newGeneration, cancellationToken);
 
             await using (var updateRun = new NpgsqlCommand(
                 """
@@ -108,7 +109,7 @@ public sealed partial class ServerWorkflowRuntime
             await tx.CommitAsync(cancellationToken);
         }
 
-        _ = this.stepExecutor.CancelActiveStreams(tenant, scope, priorGeneration);
+        _ = this.stepExecutor.CancelActiveStreams(tenant, allocatorScope, priorGeneration);
         return (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
     }
 
@@ -172,19 +173,23 @@ public sealed partial class ServerWorkflowRuntime
 
         if (crossDeployment)
         {
+            int? targetSchemaVersion = null;
             if (this.deploymentRegistry is not null)
             {
-                var validated = this.deploymentRegistry.ValidateMigrationTarget(
+                var validated = await this.deploymentRegistry.ValidateMigrationTargetAsync(
                     tenant,
                     targetDeploymentId,
                     workflowName,
                     workflowVersion,
                     current.CurrentNode,
-                    current.State);
+                    current.State,
+                    cancellationToken);
                 targetGraphDigest = validated.GraphDigest;
+                targetSchemaVersion = validated.TargetSchemaVersion;
             }
 
             var evalResult = await this.remoteBindings.EvaluateItemAsync(
+                tenant,
                 targetDeploymentId,
                 targetGraphDigest,
                 new BindingEvaluateItemV1
@@ -196,6 +201,7 @@ public sealed partial class ServerWorkflowRuntime
                     CurrentNode = current.CurrentNode,
                     ExpectedRunRevision = current.Revision,
                     CurrentState = current.State,
+                    TargetSchemaVersion = targetSchemaVersion,
                     Arguments = [],
                     LoopIterations = nextLoops,
                     EvaluatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
@@ -225,10 +231,11 @@ public sealed partial class ServerWorkflowRuntime
         string stateJson = JsonSerializer.Serialize(nextState, WireOptions);
         string loopsJson = JsonSerializer.Serialize(nextLoops, WireOptions);
 
+        string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
-            await AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, scope, current.Generation, newGeneration, cancellationToken);
+            await AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, allocatorScope, current.Generation, newGeneration, cancellationToken);
 
             await using var updateCmd = new NpgsqlCommand(
                 """
@@ -401,19 +408,23 @@ public sealed partial class ServerWorkflowRuntime
 
         if (crossDeployment)
         {
+            int? targetSchemaVersion = null;
             if (this.deploymentRegistry is not null)
             {
-                var validated = this.deploymentRegistry.ValidateMigrationTarget(
+                var validated = await this.deploymentRegistry.ValidateMigrationTargetAsync(
                     tenant,
                     targetDeploymentId,
                     workflowName,
                     workflowVersion,
                     request.FromNode,
-                    restoredState);
+                    restoredState,
+                    cancellationToken);
                 targetGraphDigest = validated.GraphDigest;
+                targetSchemaVersion = validated.TargetSchemaVersion;
             }
 
             var evalResult = await this.remoteBindings.EvaluateItemAsync(
+                tenant,
                 targetDeploymentId,
                 targetGraphDigest,
                 new BindingEvaluateItemV1
@@ -425,6 +436,7 @@ public sealed partial class ServerWorkflowRuntime
                     CurrentNode = request.FromNode,
                     ExpectedRunRevision = current.Revision,
                     CurrentState = restoredState,
+                    TargetSchemaVersion = targetSchemaVersion,
                     Arguments = [],
                     LoopIterations = restoredLoops,
                     EvaluatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
@@ -457,6 +469,7 @@ public sealed partial class ServerWorkflowRuntime
         string stateJson = JsonSerializer.Serialize(restoredState, WireOptions);
         string loopsJson = JsonSerializer.Serialize(restoredLoops, WireOptions);
 
+        string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
@@ -469,7 +482,7 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             newRevision = locked.Revision + 1;
-            await AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, scope, priorGeneration, newGeneration, cancellationToken);
+            await AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, allocatorScope, priorGeneration, newGeneration, cancellationToken);
 
             await using var updateCmd = new NpgsqlCommand(
                 """
@@ -547,7 +560,7 @@ public sealed partial class ServerWorkflowRuntime
             await tx.CommitAsync(cancellationToken);
         }
 
-        _ = this.stepExecutor.CancelActiveStreams(tenant, scope, priorGeneration);
+        _ = this.stepExecutor.CancelActiveStreams(tenant, allocatorScope, priorGeneration);
 
         if (restoredDispatch is not null)
         {
@@ -600,8 +613,11 @@ public sealed partial class ServerWorkflowRuntime
             return (expired ? LeaseFenceStatus.StaleLease : LeaseFenceStatus.Unauthorized, null);
         }
 
+        string expectedAllocatorScope = FormatWorkflowAllocatorScope(request.WorkflowName, request.WorkflowVersion, request.Scope);
         if (!string.Equals(leaseClaims!.Tenant, request.Tenant, StringComparison.Ordinal) ||
-            !string.Equals(leaseClaims.Scope, request.Scope, StringComparison.Ordinal))
+            (!string.Equals(leaseClaims.Scope, expectedAllocatorScope, StringComparison.Ordinal) &&
+             !string.Equals(leaseClaims.Scope, request.Scope, StringComparison.Ordinal)) ||
+            !string.Equals(leaseClaims.EffectScope, request.EffectScope, StringComparison.Ordinal))
         {
             return (LeaseFenceStatus.Forbidden, null);
         }
@@ -928,20 +944,9 @@ public sealed partial class ServerWorkflowRuntime
             return (LeaseFenceStatus.Forbidden, null);
         }
 
-        var current = await this.QueryWorkflowStateAsync(
-            claims.Tenant,
-            claims.WorkflowName,
-            claims.WorkflowVersion,
-            claims.Scope,
-            cancellationToken);
-        if (current is null || current.Generation != claims.Generation)
-        {
-            return (LeaseFenceStatus.StaleLease, null);
-        }
-
         try
         {
-            var updated = await this.SignalWorkflowAsync(
+            var updated = await this.SignalWorkflowCoreAsync(
                 claims.Tenant,
                 claims.WorkflowName,
                 claims.WorkflowVersion,
@@ -952,8 +957,13 @@ public sealed partial class ServerWorkflowRuntime
                     DeduplicationId = claims.CorrelationId,
                     Payload = signalEnvelope,
                 },
+                requiredAwakeableGeneration: claims.Generation,
                 cancellationToken);
             return (LeaseFenceStatus.Applied, updated);
+        }
+        catch (KeyNotFoundException)
+        {
+            return (LeaseFenceStatus.StaleLease, null);
         }
         catch (InvalidOperationException)
         {

@@ -157,14 +157,20 @@ public sealed class BifrostAspireExtensionsTests
             ]);
 
             var database = builder.AddConnectionString("bifrost-db");
-            var server = builder.AddBifrostServer("bifrost-server", database, http2Port: 8480);
+            var server = builder.AddBifrostServer("bifrost-server", database, endpoints =>
+            {
+                endpoints.Http2Port = 8480;
+                endpoints.HttpPort = 8481;
+            });
             var handler = builder.AddContainer("order-handler", "ghcr.io/lvlup-sw/order-handler", "v1")
-                .WithHttpEndpoint(targetPort: 8080, name: "http")
-                .WithEndpoint("http", ep => ep.Transport = "http2")
+                .WithHttpEndpoint(targetPort: 8080, name: "http2")
+                .WithEndpoint("http2", ep => ep.Transport = "http2")
                 .WithBifrostServer(server, deploymentId: "orders-v1");
 
-            var serverEndpoint = server.Resource.Annotations.OfType<EndpointAnnotation>().Single(e => e.Name == "http");
-            await Assert.That(serverEndpoint.Transport).IsEqualTo("http2");
+            var serverRpcEndpoint = server.Resource.Annotations.OfType<EndpointAnnotation>().Single(e => e.Name == BifrostServerResource.PrimaryEndpointName);
+            await Assert.That(serverRpcEndpoint.Transport).IsEqualTo("http2");
+            var serverUiEndpoint = server.Resource.Annotations.OfType<EndpointAnnotation>().Single(e => e.Name == BifrostServerResource.ManagementEndpointName);
+            await Assert.That(serverUiEndpoint.Port).IsEqualTo(8481);
 
             var handlerEnv = new Dictionary<string, object>(StringComparer.Ordinal);
             var handlerEnvCtx = new EnvironmentCallbackContext(builder.ExecutionContext, handler.Resource, handlerEnv);
@@ -174,6 +180,7 @@ public sealed class BifrostAspireExtensionsTests
             }
 
             await Assert.That(handlerEnv.ContainsKey(BifrostAspireExtensions.ServerUrlVariable)).IsTrue();
+            await Assert.That(handlerEnv.ContainsKey(BifrostAspireExtensions.HandlerAdvertiseUrlVariable)).IsTrue();
             await Assert.That(handlerEnv[BifrostAspireExtensions.DeploymentIdVariable]).IsEqualTo("orders-v1");
             await Assert.That(handlerEnv[BifrostAspireExtensions.ActivitySourcesVariable].ToString()!)
                 .Contains("Bifrost.Server,Bifrost.Server.Sdk");

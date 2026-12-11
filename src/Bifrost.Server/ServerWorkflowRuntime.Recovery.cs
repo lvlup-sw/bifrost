@@ -52,7 +52,9 @@ public sealed partial class ServerWorkflowRuntime
                cp.state_envelope::text,
                cp.loop_iterations::text,
                cp.staged_dispatch::text AS staged_json,
-               r.updated_at AS run_updated_at
+               r.updated_at AS run_updated_at,
+               i.lease_expires_at,
+               i.first_grant_after
         FROM bifrost_server.workflow_run AS r
         LEFT JOIN LATERAL (
             SELECT li.invocation_id,
@@ -65,7 +67,7 @@ public sealed partial class ServerWorkflowRuntime
                    li.payload
             FROM bifrost_allocation.intent AS li
             WHERE li.tenant = r.tenant
-              AND li.scope = r.scope
+              AND li.scope = ('wf:' || r.workflow_name || '@' || r.workflow_version::text || ':' || r.scope)
               AND li.generation = r.generation
               AND li.pool = $1
               AND li.work_id IS NOT NULL
@@ -84,7 +86,7 @@ public sealed partial class ServerWorkflowRuntime
         ) AS q
         WHERE q.lease_recoverable IS TRUE
            OR (q.has_open_intent IS NOT TRUE AND q.checkpoint_stale AND q.staged_json IS NOT NULL)
-        ORDER BY q.run_updated_at, q.tenant, q.scope
+        ORDER BY COALESCE(q.lease_expires_at, q.first_grant_after, q.run_updated_at) ASC, q.tenant, q.scope
         LIMIT 64
         """;
 
@@ -99,20 +101,33 @@ public sealed partial class ServerWorkflowRuntime
         RETURNING lease_expires_at
         """;
 
-    private const string ClaimExpiredOrYieldedIntentSql = """
+    private const string LockExpiredOrYieldedIntentForRecoverySql = """
+        SELECT admitted_at
+        FROM bifrost_allocation.intent AS i
+        WHERE i.tenant = $1
+          AND i.work_id = $2
+          AND i.outcome_kind IS NULL
+          AND (
+              (i.lease_id IS NOT NULL AND i.lease_expires_at <= clock_timestamp() AND ($3::uuid IS NOT NULL AND i.lease_id = $3))
+              OR (i.lease_id IS NULL AND $3::uuid IS NULL AND (i.first_grant_after IS NULL OR i.first_grant_after <= clock_timestamp())
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM bifrost_allocation.workflow_pending AS wp
+                      WHERE wp.tenant = i.tenant AND wp.invocation_id = i.invocation_id))
+          )
+        FOR NO KEY UPDATE
+        """;
+
+    private const string RotateLockedRecoveredIntentSql = """
         UPDATE bifrost_allocation.intent
-        SET lease_id = $4,
-            lease_expires_at = clock_timestamp() + $5,
+        SET lease_id = $3,
+            lease_expires_at = clock_timestamp() + $4,
             first_grant_after = NULL,
-            payload = $6,
+            payload = $5,
             ever_leased = TRUE
         WHERE tenant = $1
           AND work_id = $2
           AND outcome_kind IS NULL
-          AND (
-              (lease_id IS NOT NULL AND lease_expires_at <= clock_timestamp() AND ($3::uuid IS NOT NULL AND lease_id = $3))
-              OR (lease_id IS NULL AND $3::uuid IS NULL AND (first_grant_after IS NULL OR first_grant_after <= clock_timestamp()))
-          )
         RETURNING admitted_at, lease_expires_at
         """;
 
@@ -227,9 +242,14 @@ public sealed partial class ServerWorkflowRuntime
                 candidate.WorkId is { } workId &&
                 !string.IsNullOrWhiteSpace(candidate.IntentPayloadJson))
             {
-                if (this.activeRecoveredTasks.ContainsKey(workId))
+                if (this.activeRecoveredTasks.TryGetValue(workId, out var activeTask))
                 {
-                    continue;
+                    if (!activeTask.IsCompleted)
+                    {
+                        continue;
+                    }
+
+                    this.activeRecoveredTasks.TryRemove(new KeyValuePair<Guid, Task>(workId, activeTask));
                 }
 
                 await this.RecoverExpiredOrYieldedIntentAsync(candidate, invocationId, workId, cancellationToken);
@@ -280,17 +300,6 @@ public sealed partial class ServerWorkflowRuntime
         Guid workId,
         CancellationToken cancellationToken)
     {
-        bool unconfirmed = await this.stepExecutor.StepStore.HasUnconfirmedExternalEffectsAsync(
-            candidate.Tenant,
-            invocationId,
-            workId,
-            cancellationToken);
-        if (unconfirmed)
-        {
-            await this.QuarantineRecoveredWorkflowAsync(candidate, workId, cancellationToken);
-            return;
-        }
-
         DispatchedGrantPayload? parsed;
         try
         {
@@ -312,23 +321,55 @@ public sealed partial class ServerWorkflowRuntime
         DateTimeOffset expiresAt;
 
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
-            await using var claimCmd = new NpgsqlCommand(ClaimExpiredOrYieldedIntentSql, conn);
-            claimCmd.Parameters.AddWithValue(candidate.Tenant);
-            claimCmd.Parameters.AddWithValue(workId);
-            claimCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, Value = (object?)candidate.PriorLeaseId ?? DBNull.Value });
-            claimCmd.Parameters.AddWithValue(newLeaseId);
-            claimCmd.Parameters.AddWithValue(this.options.StepLeaseDuration);
-            claimCmd.Parameters.AddWithValue(updatedPayload);
-
-            await using var reader = await claimCmd.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
+            await using (var lockCmd = new NpgsqlCommand(LockExpiredOrYieldedIntentForRecoverySql, conn, tx))
             {
+                lockCmd.Parameters.AddWithValue(candidate.Tenant);
+                lockCmd.Parameters.AddWithValue(workId);
+                lockCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, Value = (object?)candidate.PriorLeaseId ?? DBNull.Value });
+                await using var lockReader = await lockCmd.ExecuteReaderAsync(cancellationToken);
+                if (!await lockReader.ReadAsync(cancellationToken))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return;
+                }
+            }
+
+            bool unconfirmed = await ServerStepStore.HasUnconfirmedExternalEffectsInTransactionAsync(
+                tx,
+                candidate.Tenant,
+                invocationId,
+                workId,
+                cancellationToken);
+            if (unconfirmed)
+            {
+                await this.QuarantineRecoveredWorkflowInTransactionAsync(tx, candidate, workId, cancellationToken);
+                await tx.CommitAsync(cancellationToken);
+                this.PulseAttachWaiters(candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope);
                 return;
             }
 
-            admittedAt = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
-            expiresAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
+            await using (var claimCmd = new NpgsqlCommand(RotateLockedRecoveredIntentSql, conn, tx))
+            {
+                claimCmd.Parameters.AddWithValue(candidate.Tenant);
+                claimCmd.Parameters.AddWithValue(workId);
+                claimCmd.Parameters.AddWithValue(newLeaseId);
+                claimCmd.Parameters.AddWithValue(this.options.StepLeaseDuration);
+                claimCmd.Parameters.AddWithValue(updatedPayload);
+
+                await using var reader = await claimCmd.ExecuteReaderAsync(cancellationToken);
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return;
+                }
+
+                admittedAt = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+                expiresAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
+            }
+
+            await tx.CommitAsync(cancellationToken);
         }
 
         var grant = new AllocatedWorkGrant(
@@ -399,13 +440,13 @@ public sealed partial class ServerWorkflowRuntime
         await cmd.ExecuteNonQueryAsync(CancellationToken.None);
     }
 
-    private async Task QuarantineRecoveredWorkflowAsync(
+    private async Task QuarantineRecoveredWorkflowInTransactionAsync(
+        NpgsqlTransaction tx,
         RecoverableWorkflowCandidate candidate,
         Guid workId,
         CancellationToken cancellationToken)
     {
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        var conn = tx.Connection!;
 
         await using (var quarantineIntent = new NpgsqlCommand(
             """
@@ -464,9 +505,6 @@ public sealed partial class ServerWorkflowRuntime
             quarantineRun.Parameters.AddWithValue(candidate.Generation);
             await quarantineRun.ExecuteNonQueryAsync(cancellationToken);
         }
-
-        await tx.CommitAsync(cancellationToken);
-        this.PulseAttachWaiters(candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope);
     }
 
     private async Task RecoverUnadmittedCheckpointAsync(
@@ -487,6 +525,7 @@ public sealed partial class ServerWorkflowRuntime
         string allocatorOperationKey = candidate.Generation > 1
             ? string.Create(CultureInfo.InvariantCulture, $"{staged.OperationKey}:g{candidate.Generation}")
             : staged.OperationKey;
+        string allocatorScope = FormatWorkflowAllocatorScope(candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope);
 
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         {
@@ -504,7 +543,7 @@ public sealed partial class ServerWorkflowRuntime
                 conn);
             existsCmd.Parameters.AddWithValue(candidate.Tenant);
             existsCmd.Parameters.AddWithValue(this.options.DefaultPool);
-            existsCmd.Parameters.AddWithValue(candidate.Scope);
+            existsCmd.Parameters.AddWithValue(allocatorScope);
             existsCmd.Parameters.AddWithValue(allocatorOperationKey);
             if ((bool)(await existsCmd.ExecuteScalarAsync(cancellationToken))!)
             {
@@ -512,7 +551,7 @@ public sealed partial class ServerWorkflowRuntime
             }
         }
 
-        await this.EnsureScopeCachedAsync(candidate.Tenant, candidate.Scope, cancellationToken);
+        await this.EnsureScopeCachedAsync(candidate.Tenant, allocatorScope, cancellationToken);
         await this.EnqueueWorkflowDispatchAsync(
             candidate.Tenant,
             candidate.WorkflowName,

@@ -28,6 +28,26 @@ public interface IWorkflowInspectionSource
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Reads every open workflow run and the most recent closed runs belonging to <paramref name="tenant"/>
+    /// before applying <paramref name="maxRuns"/>.
+    /// </summary>
+    /// <param name="tenant">The owning tenant identifier.</param>
+    /// <param name="workflow">The versioned workflow key.</param>
+    /// <param name="maxRuns">Maximum number of runs to return. Open runs are always returned, so the result can exceed this bound.</param>
+    /// <param name="cancellationToken">Cancels the asynchronous read.</param>
+    /// <returns>Durable run cursor records for the tenant and workflow.</returns>
+    async ValueTask<IReadOnlyList<WorkflowInspectedRun>> ReadWorkflowRunsForTenantAsync(
+        string tenant,
+        VersionedKey workflow,
+        int maxRuns,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        var all = await this.ReadWorkflowRunsAsync(workflow, maxRuns, cancellationToken);
+        return all.Where(run => string.Equals(run.Tenant, tenant, StringComparison.Ordinal)).ToArray();
+    }
+
+    /// <summary>
     /// Reads live pool configuration overrides and tenant/fairness-key occupancy slices from the durable allocator.
     /// </summary>
     /// <param name="cancellationToken">Cancels the asynchronous read.</param>
@@ -46,6 +66,26 @@ public interface IWorkflowInspectionSource
         bool includeResolved,
         int maxApprovals,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads pending (and optionally resolved) workflow approval gate records belonging to <paramref name="tenant"/>
+    /// before applying <paramref name="maxApprovals"/>.
+    /// </summary>
+    /// <param name="tenant">The owning tenant identifier.</param>
+    /// <param name="includeResolved">Whether to include already decided approvals.</param>
+    /// <param name="maxApprovals">Maximum number of approval items to return.</param>
+    /// <param name="cancellationToken">Cancels the asynchronous read.</param>
+    /// <returns>Durable approval records for the tenant.</returns>
+    async ValueTask<IReadOnlyList<WorkflowInspectedApproval>> ReadApprovalsForTenantAsync(
+        string tenant,
+        bool includeResolved,
+        int maxApprovals,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        var approvals = await this.ReadApprovalsAsync(includeResolved, maxApprovals, cancellationToken);
+        return approvals.Where(item => string.Equals(item.Tenant, tenant, StringComparison.Ordinal)).ToArray();
+    }
 
     /// <summary>
     /// Finds a single durable approval record by its cursor identifier.

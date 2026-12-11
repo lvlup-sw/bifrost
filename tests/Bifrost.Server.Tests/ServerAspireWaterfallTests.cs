@@ -24,7 +24,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
-[NotInParallel("BIFROST_SERVER_URL")]
+[NotInParallel]
 public sealed class ServerAspireWaterfallTests
 {
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
@@ -90,7 +90,7 @@ public sealed class ServerAspireWaterfallTests
             using var startResp = await http.SendAsync(startReq);
             await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
 
-            var attachResp = await http.GetAsync("/bifrost/v1/workflows/waterfall-flow/1/wf-trace-1:attach");
+            var attachResp = await http.GetAsync("/bifrost/v1/workflows/waterfall-flow/1:attach?scope=wf-trace-1");
             var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
                 await attachResp.Content.ReadAsStreamAsync(),
                 WireOptions))!;
@@ -183,7 +183,7 @@ public sealed class ServerAspireWaterfallTests
 
     private static async Task<RunningApp> StartServerHostAsync(string connectionString)
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -191,7 +191,7 @@ public sealed class ServerAspireWaterfallTests
         });
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
-            opts.AllowTenantHeaderFallback = true;
+            opts.UseInsecureDevelopmentDefaults();
             opts.DefaultPoolCapacity = 16;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
         });

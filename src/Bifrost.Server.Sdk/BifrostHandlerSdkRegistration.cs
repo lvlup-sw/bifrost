@@ -7,16 +7,20 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Bifrost.Server.Sdk;
 
@@ -27,12 +31,64 @@ public sealed class BifrostHandlerSdkOptions
 {
     private byte[] transportSigningKey = [];
     private TimeSpan signatureReplayWindow = TimeSpan.FromMinutes(5);
+    private string serverApiPrefix = "bifrost/v1";
+    private string registrationTenant = "default";
 
-    /// <summary>Gets or sets the logical deployment name advertised in <c>GET /bifrost/v1/discovery</c>.</summary>
+    /// <summary>Gets or sets the logical deployment name advertised in <c>GET /bifrost/v1/discovery</c> and startup self-registration.</summary>
     public string DeploymentName { get; set; } = "default";
 
-    /// <summary>Gets or sets the base URI of <c>Bifrost.Server</c> used for fenced unary <c>memos:write</c> and <c>effects:*</c> callbacks.</summary>
+    /// <summary>Gets or sets the base URI of <c>Bifrost.Server</c> used for fenced unary <c>memos:write</c>, <c>effects:*</c>, and deployment callbacks.</summary>
     public Uri? ServerBaseUri { get; set; }
+
+    /// <summary>Gets or sets the relative API prefix where <c>Bifrost.Server</c> is mounted (defaults to <c>bifrost/v1</c>).</summary>
+    public string ServerApiPrefix
+    {
+        get => this.serverApiPrefix;
+        set
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            string trimmed = value.Trim().Trim('/');
+            if (trimmed.Length == 0)
+            {
+                throw new ArgumentException("ServerApiPrefix must contain at least one path segment.", nameof(value));
+            }
+
+            this.serverApiPrefix = trimmed;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether <see cref="RemoteAttemptStepMemoizer"/> may emit unacknowledged
+    /// <see cref="StepMemoFrameV1"/> frames onto the active NDJSON stream when <see cref="ServerBaseUri"/> is not configured.
+    /// Defaults to <see langword="false"/> so <c>StoreIfAbsentAsync</c> requires fenced unary acknowledgement by default.
+    /// </summary>
+    public bool AllowUnacknowledgedStreamMemos { get; set; }
+
+    /// <summary>
+    /// Gets or sets the optional HTTP/2 base URI advertised by this worker when self-registering its deployment
+    /// with <c>Bifrost.Server</c> on startup (populated from <c>BIFROST_HANDLER_ADVERTISE_URL</c> when unset).
+    /// </summary>
+    public Uri? AdvertiseBaseUri { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the worker automatically posts its deployment registration to
+    /// <c>Bifrost.Server</c> on startup when both <see cref="ServerBaseUri"/> and <see cref="AdvertiseBaseUri"/> are configured.
+    /// </summary>
+    public bool AutoRegisterDeployment { get; set; } = true;
+
+    /// <summary>Gets or sets the tenant partition used for startup deployment self-registration (defaults to <c>default</c>).</summary>
+    public string RegistrationTenant
+    {
+        get => this.registrationTenant;
+        set
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            this.registrationTenant = value.Trim();
+        }
+    }
+
+    /// <summary>Gets or sets an optional bearer token presented on startup deployment self-registration calls.</summary>
+    public string? RegistrationBearerToken { get; set; }
 
     /// <summary>Gets or sets the automatic NDJSON stream heartbeat interval during active <c>steps:execute</c> calls.</summary>
     public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(5);
@@ -83,7 +139,7 @@ public sealed class BifrostHandlerSdkOptions
 }
 
 /// <summary>
-/// Registry of job handlers, workflow continuation evaluators, portable service JSON declarations,
+/// Registry of job handlers, workflow continuation evaluators, standalone binding evaluators, portable service JSON declarations,
 /// <c>B3-lite</c> JSON Pointer hints, and <see cref="IWorkflowStateUpcaster"/> instances served by a Handler SDK worker.
 /// </summary>
 public sealed class BifrostHandlerRegistry
@@ -95,6 +151,7 @@ public sealed class BifrostHandlerRegistry
 
     private readonly ConcurrentDictionary<string, RegisteredJobEntry> jobs = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, RegisteredWorkflowEntry> workflows = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Func<BindingEvaluateItemV1, CancellationToken, ValueTask<BindingEvaluateResultV1>>> bindingEvaluators = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Func<HandlerAttemptContext, StepContinuationContextV1, JsonElement, CancellationToken, ValueTask<SpeculativeContinuationV1?>>> stepContinuations = new(StringComparer.Ordinal);
     private readonly List<string> serviceDefinitionsJson = [];
     private readonly List<HandlerBindingDescriptorV1> bindingDescriptors = [];
@@ -209,6 +266,33 @@ public sealed class BifrostHandlerRegistry
         return this;
     }
 
+    /// <summary>
+    /// Registers a standalone binding evaluator (such as job key or concurrency-group derivation) invoked on
+    /// <c>POST /bifrost/v1/bindings:evaluate</c> when <see cref="BindingEvaluateItemV1.BindingId"/> matches <paramref name="bindingId"/>.
+    /// </summary>
+    /// <param name="bindingId">The portable binding identifier.</param>
+    /// <param name="evaluator">The binding evaluator callback.</param>
+    /// <param name="inputSchemas">Optional ordered portable input schema identifiers advertised in discovery.</param>
+    /// <param name="outputSchema">Optional portable output schema identifier advertised in discovery.</param>
+    /// <returns>This registry instance for chaining.</returns>
+    public BifrostHandlerRegistry AddBindingEvaluator(
+        string bindingId,
+        Func<BindingEvaluateItemV1, CancellationToken, ValueTask<BindingEvaluateResultV1>> evaluator,
+        IReadOnlyList<string>? inputSchemas = null,
+        string? outputSchema = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(bindingId);
+        ArgumentNullException.ThrowIfNull(evaluator);
+
+        this.bindingEvaluators[bindingId] = evaluator;
+        if (inputSchemas is not null && !string.IsNullOrWhiteSpace(outputSchema))
+        {
+            this.AddBindingDescriptor(bindingId, inputSchemas, outputSchema, jsonPointer: null);
+        }
+
+        return this;
+    }
+
     /// <summary>Registers a portable <c>ServiceDefinition</c> JSON document advertised in <c>GET /bifrost/v1/discovery</c>.</summary>
     /// <param name="serviceJson">The portable service JSON payload.</param>
     /// <returns>This registry instance for chaining.</returns>
@@ -267,6 +351,11 @@ public sealed class BifrostHandlerRegistry
     internal bool TryGetWorkflow(string workflowName, int workflowVersion, out RegisteredWorkflowEntry entry) =>
         this.workflows.TryGetValue(FormatVersionedKey(workflowName, workflowVersion), out entry!);
 
+    internal bool TryGetBindingEvaluator(
+        string bindingId,
+        out Func<BindingEvaluateItemV1, CancellationToken, ValueTask<BindingEvaluateResultV1>> evaluator) =>
+        this.bindingEvaluators.TryGetValue(bindingId, out evaluator!);
+
     internal WorkflowStateUpcasterChain BuildUpcasterChain(IEnumerable<IWorkflowStateUpcaster> diUpcasters) =>
         new(this.upcasters.Concat(diUpcasters));
 
@@ -317,7 +406,8 @@ public static class BifrostHandlerSdkRegistration
     };
 
     /// <summary>
-    /// Registers <c>Bifrost.Server.Sdk</c> options, HTTP/2 callback client, and <see cref="BifrostHandlerRegistry"/>.
+    /// Registers <c>Bifrost.Server.Sdk</c> options, HTTP/2 callback client, optional startup deployment self-registration,
+    /// and <see cref="BifrostHandlerRegistry"/>.
     /// </summary>
     /// <param name="services">The worker service collection.</param>
     /// <param name="configureOptions">Optional callback configuring <see cref="BifrostHandlerSdkOptions"/>.</param>
@@ -331,6 +421,24 @@ public static class BifrostHandlerSdkRegistration
         ArgumentNullException.ThrowIfNull(services);
 
         var options = new BifrostHandlerSdkOptions();
+        string? envDeploymentId = Environment.GetEnvironmentVariable("BIFROST_DEPLOYMENT_ID");
+        if (!string.IsNullOrWhiteSpace(envDeploymentId))
+        {
+            options.DeploymentName = envDeploymentId.Trim();
+        }
+
+        string? envTenant = Environment.GetEnvironmentVariable("BIFROST_TENANT");
+        if (!string.IsNullOrWhiteSpace(envTenant))
+        {
+            options.RegistrationTenant = envTenant.Trim();
+        }
+
+        string? envBearer = Environment.GetEnvironmentVariable("BIFROST_REGISTRATION_BEARER_TOKEN");
+        if (!string.IsNullOrWhiteSpace(envBearer))
+        {
+            options.RegistrationBearerToken = envBearer.Trim();
+        }
+
         configureOptions?.Invoke(options);
 
         string? envServerUrl = Environment.GetEnvironmentVariable("BIFROST_SERVER_URL");
@@ -341,6 +449,14 @@ public static class BifrostHandlerSdkRegistration
             options.ServerBaseUri = parsedEnvUri;
         }
 
+        string? envAdvertiseUrl = Environment.GetEnvironmentVariable("BIFROST_HANDLER_ADVERTISE_URL");
+        if (options.AdvertiseBaseUri is null &&
+            !string.IsNullOrWhiteSpace(envAdvertiseUrl) &&
+            Uri.TryCreate(envAdvertiseUrl, UriKind.Absolute, out var parsedAdvertiseUri))
+        {
+            options.AdvertiseBaseUri = parsedAdvertiseUri;
+        }
+
         var registry = new BifrostHandlerRegistry();
         configureHandlers?.Invoke(registry);
 
@@ -348,7 +464,8 @@ public static class BifrostHandlerSdkRegistration
         services.AddSingleton(options);
         services.AddSingleton(registry);
         services.TryAddSingleton(provider => new ServerCallbackHttpClientHolder(
-            CreateHttp2Client(options, provider.GetService<TimeProvider>())));
+            CreateHttp2Client(provider.GetRequiredService<BifrostHandlerSdkOptions>(), provider.GetService<TimeProvider>())));
+        services.AddHostedService<HandlerDeploymentSelfRegistrationHostedService>();
         return services;
     }
 
@@ -424,7 +541,7 @@ public static class BifrostHandlerSdkRegistration
                 return;
             }
 
-            Uri? serverUri = ResolveCallbackBaseUri(http, options);
+            Uri? serverUri = options.ServerBaseUri;
             http.Response.StatusCode = StatusCodes.Status200OK;
             http.Response.ContentType = "application/x-ndjson";
 
@@ -447,6 +564,10 @@ public static class BifrostHandlerSdkRegistration
                 }
             }
 
+            Func<StepMemoFrameV1, CancellationToken, ValueTask>? streamMemoSink = options.AllowUnacknowledgedStreamMemos
+                ? async (memoFrame, ct) => await WriteFrameSafeAsync(memoFrame, ct)
+                : null;
+
             var memoizer = new RemoteAttemptStepMemoizer(
                 request.Tenant,
                 request.EffectScope,
@@ -454,14 +575,16 @@ public static class BifrostHandlerSdkRegistration
                 request.MemoSnapshot,
                 serverUri is not null ? clientHolder.Client : null,
                 serverUri,
-                streamMemoSink: async (memoFrame, ct) => await WriteFrameSafeAsync(memoFrame, ct));
+                streamMemoSink,
+                options.ServerApiPrefix);
 
             var attemptContext = new HandlerAttemptContext(
                 request,
                 memoizer,
                 serverUri is not null ? clientHolder.Client : null,
                 serverUri,
-                WriteFrameSafeAsync);
+                WriteFrameSafeAsync,
+                options.ServerApiPrefix);
 
             PeriodicTimer? heartbeatTimer = null;
             Task? heartbeatPump = null;
@@ -566,7 +689,7 @@ public static class BifrostHandlerSdkRegistration
                 {
                     results.Add(await EvaluateSingleBindingItemAsync(item, registry, upcasterChain, http.RequestAborted));
                 }
-                catch (Exception error) when (error is not OperationCanceledException)
+                catch (Exception error) when (error is not OperationCanceledException || !http.RequestAborted.IsCancellationRequested)
                 {
                     results.Add(new BindingEvaluateResultV1
                     {
@@ -590,6 +713,20 @@ public static class BifrostHandlerSdkRegistration
         return group;
     }
 
+    internal static Uri BuildServerCallbackUri(Uri serverBaseUri, string serverApiPrefix, string endpoint)
+    {
+        ArgumentNullException.ThrowIfNull(serverBaseUri);
+        string baseStr = serverBaseUri.AbsoluteUri;
+        if (!baseStr.EndsWith('/'))
+        {
+            baseStr += "/";
+        }
+
+        string prefix = string.IsNullOrWhiteSpace(serverApiPrefix) ? "bifrost/v1" : serverApiPrefix.Trim().Trim('/');
+        string cleanEndpoint = endpoint.TrimStart('/');
+        return new Uri(new Uri(baseStr, UriKind.Absolute), $"{prefix}/{cleanEndpoint}");
+    }
+
     private static async ValueTask<BindingEvaluateResultV1> EvaluateSingleBindingItemAsync(
         BindingEvaluateItemV1 item,
         BifrostHandlerRegistry registry,
@@ -598,18 +735,17 @@ public static class BifrostHandlerSdkRegistration
     {
         if (item.EvaluateKind == BindingEvaluateKindV1.UpcastAndPrepare && item.CurrentState is not null)
         {
-            int? targetVersion = null;
+            BifrostHandlerRegistry.RegisteredWorkflowEntry? targetWf = null;
             if (!string.IsNullOrWhiteSpace(item.WorkflowName) &&
                 item.WorkflowVersion is { } wfVer &&
-                registry.TryGetWorkflow(item.WorkflowName, wfVer, out var targetWf))
+                registry.TryGetWorkflow(item.WorkflowName, wfVer, out var resolvedWf))
             {
-                targetVersion = targetWf.StateSchemaVersion;
+                targetWf = resolvedWf;
             }
 
-            StateEnvelopeV1 upcast = upcasterChain.UpcastToVersion(item.CurrentState, targetVersion);
-            if (!string.IsNullOrWhiteSpace(item.WorkflowName) &&
-                item.WorkflowVersion is { } wfVer2 &&
-                registry.TryGetWorkflow(item.WorkflowName, wfVer2, out var wfEntry))
+            int? effectiveTargetVersion = item.TargetSchemaVersion ?? targetWf?.StateSchemaVersion;
+            StateEnvelopeV1 upcast = upcasterChain.UpcastToVersion(item.CurrentState, effectiveTargetVersion);
+            if (targetWf is not null)
             {
                 var adjustedItem = new BindingEvaluateItemV1
                 {
@@ -621,11 +757,12 @@ public static class BifrostHandlerSdkRegistration
                     CurrentNode = item.CurrentNode,
                     ExpectedRunRevision = item.ExpectedRunRevision,
                     CurrentState = upcast,
+                    TargetSchemaVersion = effectiveTargetVersion,
                     Arguments = item.Arguments,
                     LoopIterations = item.LoopIterations,
                     EvaluatedAtUtc = item.EvaluatedAtUtc,
                 };
-                return await wfEntry.Evaluator(adjustedItem, cancellationToken);
+                return await targetWf.Evaluator(adjustedItem, cancellationToken);
             }
 
             return new BindingEvaluateResultV1
@@ -649,6 +786,12 @@ public static class BifrostHandlerSdkRegistration
             return await registered.Evaluator(item, cancellationToken);
         }
 
+        if (!string.IsNullOrWhiteSpace(item.BindingId) &&
+            registry.TryGetBindingEvaluator(item.BindingId, out var bindingEvaluator))
+        {
+            return await bindingEvaluator(item, cancellationToken);
+        }
+
         return new BindingEvaluateResultV1
         {
             ItemId = item.ItemId,
@@ -656,22 +799,6 @@ public static class BifrostHandlerSdkRegistration
             ErrorCode = "UnregisteredBindingTarget",
             ErrorMessage = $"No evaluator is registered for item '{item.ItemId}' ({item.EvaluateKind}).",
         };
-    }
-
-    private static Uri? ResolveCallbackBaseUri(HttpContext http, BifrostHandlerSdkOptions options)
-    {
-        if (options.ServerBaseUri is not null)
-        {
-            return options.ServerBaseUri;
-        }
-
-        if (http.Request.Headers.TryGetValue("X-Bifrost-Callback-Base", out var header) &&
-            Uri.TryCreate(header.ToString(), UriKind.Absolute, out var parsed))
-        {
-            return parsed;
-        }
-
-        return null;
     }
 
     private static async Task RunPeriodicHeartbeatsAsync(
@@ -799,5 +926,116 @@ public static class BifrostHandlerSdkRegistration
         public HttpClient Client { get; } = client;
 
         public void Dispose() => this.Client.Dispose();
+    }
+
+    private sealed class HandlerDeploymentSelfRegistrationHostedService(
+        BifrostHandlerSdkOptions options,
+        ServerCallbackHttpClientHolder clientHolder,
+        IServiceProvider serviceProvider,
+        IHostApplicationLifetime? lifetime = null,
+        ILogger<HandlerDeploymentSelfRegistrationHostedService>? logger = null) : IHostedService, IDisposable
+    {
+        private readonly CancellationTokenSource shutdownCts = new();
+        private Task? deferredTask;
+
+        public async Task StartAsync(CancellationToken cancellationToken)
+        {
+            if (!options.AutoRegisterDeployment || options.ServerBaseUri is null || options.AdvertiseBaseUri is null)
+            {
+                return;
+            }
+
+            var addresses = serviceProvider.GetService<IServer>()?.Features.Get<IServerAddressesFeature>()?.Addresses;
+            if (addresses is { Count: > 0 })
+            {
+                await this.RegisterWithRetryAsync(cancellationToken);
+                return;
+            }
+
+            if (lifetime is not null)
+            {
+                lifetime.ApplicationStarted.Register(() =>
+                {
+                    this.deferredTask = this.RegisterWithRetryAsync(this.shutdownCts.Token);
+                });
+            }
+        }
+
+        public async Task StopAsync(CancellationToken cancellationToken)
+        {
+            await this.shutdownCts.CancelAsync();
+            if (this.deferredTask is not null)
+            {
+                try
+                {
+                    await this.deferredTask.WaitAsync(cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+        }
+
+        public void Dispose() => this.shutdownCts.Dispose();
+
+        private async Task RegisterWithRetryAsync(CancellationToken cancellationToken)
+        {
+            Uri targetUri = BuildServerCallbackUri(options.ServerBaseUri!, options.ServerApiPrefix, "deployments");
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(
+                new
+                {
+                    deploymentId = options.DeploymentName,
+                    baseUri = options.AdvertiseBaseUri,
+                },
+                WireOptions);
+
+            TimeSpan delay = TimeSpan.FromMilliseconds(150);
+            for (int attempt = 1; attempt <= 8; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Post, targetUri)
+                    {
+                        Version = HttpVersion.Version20,
+                        VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                        Content = new ByteArrayContent(payload),
+                    };
+                    request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+                    request.Headers.TryAddWithoutValidation("X-Bifrost-Tenant", options.RegistrationTenant);
+                    if (!string.IsNullOrWhiteSpace(options.RegistrationBearerToken))
+                    {
+                        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.RegistrationBearerToken);
+                    }
+
+                    using var response = await clientHolder.Client.SendAsync(request, cancellationToken);
+                    if (response.IsSuccessStatusCode)
+                    {
+                        return;
+                    }
+
+                    if ((int)response.StatusCode is >= 400 and < 500 && response.StatusCode != HttpStatusCode.RequestTimeout)
+                    {
+                        string detail = await response.Content.ReadAsStringAsync(cancellationToken);
+                        throw new InvalidOperationException(
+                            $"Startup deployment self-registration for '{options.DeploymentName}' failed with HTTP {(int)response.StatusCode}: {detail}");
+                    }
+                }
+                catch (HttpRequestException error) when (attempt < 8)
+                {
+                    logger?.LogWarning(
+                        error,
+                        "Transient HTTP error during startup deployment self-registration for '{DeploymentName}' (attempt {Attempt}/8).",
+                        options.DeploymentName,
+                        attempt);
+                }
+
+                await Task.Delay(delay, cancellationToken);
+                delay = TimeSpan.FromMilliseconds(Math.Min(2_000, delay.TotalMilliseconds * 2));
+            }
+
+            throw new InvalidOperationException(
+                $"Startup deployment self-registration for '{options.DeploymentName}' to '{targetUri}' exhausted 8 attempts.");
+        }
     }
 }

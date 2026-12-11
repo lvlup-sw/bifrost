@@ -5,8 +5,17 @@ using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Server.Sdk;
 using BifrostServerStarter.Catalog;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 
 var builder = WebApplication.CreateBuilder(args);
+
+if (string.IsNullOrWhiteSpace(builder.Configuration["Kestrel:Endpoints:Http2:Url"]))
+{
+    builder.WebHost.ConfigureKestrel(kestrel =>
+    {
+        kestrel.ListenAnyIP(8082, listen => listen.Protocols = HttpProtocols.Http2);
+    });
+}
 
 string deploymentName = builder.Configuration["BIFROST_DEPLOYMENT_ID"] ?? "orders-v1";
 

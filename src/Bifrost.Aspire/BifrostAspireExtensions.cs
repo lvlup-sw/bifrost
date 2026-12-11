@@ -19,17 +19,36 @@ namespace Bifrost.Aspire;
 public sealed record BifrostInspectorAnnotation(string Path, string DisplayText, string? EndpointName) : IResourceAnnotation;
 
 /// <summary>
-/// Represents a stateless <c>Bifrost.Server</c> container resource exposing an HTTP/2 TCP endpoint over PostgreSQL.
+/// Optional host TCP port bindings for a <c>Bifrost.Server</c> resource's dual <c>http2</c> RPC and <c>http</c> management/UI endpoints.
+/// </summary>
+public sealed class BifrostServerEndpointOptions
+{
+    /// <summary>Gets or sets the optional host TCP port bound to the server's HTTP/2 (<c>h2c</c>) RPC endpoint.</summary>
+    public int? Http2Port { get; set; }
+
+    /// <summary>Gets or sets the optional host TCP port bound to the server's HTTP management and Inspector UI endpoint.</summary>
+    public int? HttpPort { get; set; }
+}
+
+/// <summary>
+/// Represents a stateless <c>Bifrost.Server</c> container resource exposing a dedicated <c>http2</c> h2c RPC endpoint
+/// alongside an <c>http</c> management/UI endpoint over PostgreSQL.
 /// </summary>
 /// <param name="name">The Aspire resource name.</param>
 public sealed class BifrostServerResource(string name)
     : ContainerResource(name), IResourceWithServiceDiscovery, IResourceWithConnectionString
 {
-    /// <summary>The primary HTTP/2 TCP endpoint name on a <see cref="BifrostServerResource"/>.</summary>
-    public const string PrimaryEndpointName = "http";
+    /// <summary>The primary HTTP/2 (<c>h2c</c> prior-knowledge) RPC endpoint name on a <see cref="BifrostServerResource"/>.</summary>
+    public const string PrimaryEndpointName = "http2";
+
+    /// <summary>The HTTP/1.1+2 management, Inspector UI, and dashboard command endpoint name on a <see cref="BifrostServerResource"/>.</summary>
+    public const string ManagementEndpointName = "http";
 
     /// <summary>Gets the primary HTTP/2 TCP endpoint reference exposed by this server resource.</summary>
     public EndpointReference Http2Endpoint => new(this, PrimaryEndpointName);
+
+    /// <summary>Gets the management and Inspector UI HTTP endpoint reference exposed by this server resource.</summary>
+    public EndpointReference ManagementEndpoint => new(this, ManagementEndpointName);
 
     /// <inheritdoc />
     public ReferenceExpression ConnectionStringExpression =>
@@ -52,6 +71,9 @@ public static class BifrostAspireExtensions
 
     /// <summary>The environment variable injected into Handler SDK workers pointing to the <c>Bifrost.Server</c> HTTP/2 base URL.</summary>
     public const string ServerUrlVariable = "BIFROST_SERVER_URL";
+
+    /// <summary>The environment variable injected into Handler SDK workers advertising their own HTTP/2 callback URL for startup deployment self-registration.</summary>
+    public const string HandlerAdvertiseUrlVariable = "BIFROST_HANDLER_ADVERTISE_URL";
 
     /// <summary>The environment variable carrying the PostgreSQL connection string into <c>Bifrost.Server</c>.</summary>
     public const string PostgresConnectionVariable = "BIFROST_POSTGRES_CONNECTION";
@@ -78,80 +100,98 @@ public static class BifrostAspireExtensions
     public const string RefreshHealthCommandName = "bifrost-refresh-health";
 
     /// <summary>
-    /// Adds a stateless <c>Bifrost.Server</c> container resource wired to <paramref name="database"/> over TCP HTTP/2,
-    /// with startup schema migration, OpenTelemetry waterfall hints, Bifrost Inspector URL pill, and operator HTTP commands.
+    /// Adds a stateless <c>Bifrost.Server</c> container resource wired to <paramref name="database"/> with dual
+    /// <c>http2</c> (RPC, container port <c>8080</c>) and <c>http</c> (Inspector UI &amp; commands, container port <c>8081</c>) endpoints.
     /// </summary>
     /// <param name="builder">The distributed application builder.</param>
     /// <param name="name">The server resource name.</param>
     /// <param name="database">The PostgreSQL database resource providing durability.</param>
-    /// <param name="http2Port">Optional host TCP port bound to the server's HTTP/2 endpoint.</param>
+    /// <param name="configureEndpoints">Optional callback configuring host TCP port bindings for the server's endpoints.</param>
     /// <returns>The configured <see cref="BifrostServerResource"/> builder.</returns>
     public static IResourceBuilder<BifrostServerResource> AddBifrostServer(
         this IDistributedApplicationBuilder builder,
         string name,
         IResourceBuilder<IResourceWithConnectionString> database,
-        int? http2Port = null)
+        Action<BifrostServerEndpointOptions>? configureEndpoints = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(database);
 
+        var endpoints = new BifrostServerEndpointOptions();
+        configureEndpoints?.Invoke(endpoints);
+
         var resource = new BifrostServerResource(name);
         return builder.AddResource(resource)
             .WithImage(DefaultServerImage, "latest")
-            .WithHttpEndpoint(port: http2Port, targetPort: 8080, name: BifrostServerResource.PrimaryEndpointName)
+            .WithHttpEndpoint(port: endpoints.Http2Port, targetPort: 8080, name: BifrostServerResource.PrimaryEndpointName)
             .WithEndpoint(BifrostServerResource.PrimaryEndpointName, endpoint => endpoint.Transport = "http2")
+            .WithHttpEndpoint(port: endpoints.HttpPort, targetPort: 8081, name: BifrostServerResource.ManagementEndpointName)
             .WithReference(database)
             .WithEnvironment(PostgresConnectionVariable, database.Resource.ConnectionStringExpression)
             .WithEnvironment(MigrateOnStartupVariable, "true")
             .WaitFor(database)
-            .WithBifrostInspector(endpointName: BifrostServerResource.PrimaryEndpointName)
+            .WithBifrostInspector(endpointName: BifrostServerResource.ManagementEndpointName)
             .WithBifrostTelemetry()
-            .WithBifrostOperatorCommands(endpointName: BifrostServerResource.PrimaryEndpointName);
+            .WithBifrostOperatorCommands(endpointName: BifrostServerResource.ManagementEndpointName);
     }
 
     /// <summary>
-    /// Adds a .NET <c>Bifrost.Server</c> project resource wired to <paramref name="database"/> over TCP HTTP/2,
-    /// with startup schema migration, OpenTelemetry waterfall hints, Bifrost Inspector URL pill, and operator HTTP commands.
+    /// Adds a .NET <c>Bifrost.Server</c> project resource wired to <paramref name="database"/> with dual Kestrel endpoints:
+    /// <c>http2</c> (<c>HttpProtocols.Http2</c> prior-knowledge RPC) and <c>http</c> (<c>HttpProtocols.Http1AndHttp2</c> UI &amp; commands).
     /// </summary>
     /// <param name="builder">The distributed application builder.</param>
     /// <param name="name">The server resource name.</param>
     /// <param name="database">The PostgreSQL database resource providing durability.</param>
     /// <param name="projectPath">The path of the server's project file, relative to the AppHost project.</param>
-    /// <param name="http2Port">Optional host TCP port bound to the server's HTTP/2 endpoint.</param>
+    /// <param name="configureEndpoints">Optional callback configuring host TCP port bindings for the server's endpoints.</param>
     /// <returns>The configured <see cref="DotnetProjectResource"/> builder.</returns>
     public static IResourceBuilder<DotnetProjectResource> AddBifrostServer(
         this IDistributedApplicationBuilder builder,
         string name,
         IResourceBuilder<IResourceWithConnectionString> database,
         string projectPath,
-        int? http2Port = null)
+        Action<BifrostServerEndpointOptions>? configureEndpoints = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(projectPath);
         ArgumentNullException.ThrowIfNull(database);
 
-        return builder.AddDotnetProject(name, projectPath)
-            .WithHttpEndpoint(port: http2Port, name: BifrostServerResource.PrimaryEndpointName)
+        var endpoints = new BifrostServerEndpointOptions();
+        configureEndpoints?.Invoke(endpoints);
+
+        string bindHost = builder.ExecutionContext.IsRunMode ? "localhost" : "+";
+        var project = builder.AddDotnetProject(name, projectPath)
+            .WithHttpEndpoint(port: endpoints.Http2Port, name: BifrostServerResource.PrimaryEndpointName)
             .WithEndpoint(BifrostServerResource.PrimaryEndpointName, endpoint => endpoint.Transport = "http2")
+            .WithHttpEndpoint(port: endpoints.HttpPort, name: BifrostServerResource.ManagementEndpointName);
+
+        var rpcEndpoint = project.GetEndpoint(BifrostServerResource.PrimaryEndpointName);
+        var uiEndpoint = project.GetEndpoint(BifrostServerResource.ManagementEndpointName);
+
+        return project
+            .WithEnvironment("Kestrel__Endpoints__Http2__Url", ReferenceExpression.Create($"http://{bindHost}:{rpcEndpoint.Property(EndpointProperty.TargetPort)}"))
+            .WithEnvironment("Kestrel__Endpoints__Http2__Protocols", "Http2")
+            .WithEnvironment("Kestrel__Endpoints__Http__Url", ReferenceExpression.Create($"http://{bindHost}:{uiEndpoint.Property(EndpointProperty.TargetPort)}"))
+            .WithEnvironment("Kestrel__Endpoints__Http__Protocols", "Http1AndHttp2")
             .WithReference(database)
             .WithEnvironment(PostgresConnectionVariable, database.Resource.ConnectionStringExpression)
             .WithEnvironment(MigrateOnStartupVariable, "true")
             .WaitFor(database)
-            .WithBifrostInspector(endpointName: BifrostServerResource.PrimaryEndpointName)
+            .WithBifrostInspector(endpointName: BifrostServerResource.ManagementEndpointName)
             .WithBifrostTelemetry()
-            .WithBifrostOperatorCommands(endpointName: BifrostServerResource.PrimaryEndpointName);
+            .WithBifrostOperatorCommands(endpointName: BifrostServerResource.ManagementEndpointName);
     }
 
     /// <summary>
     /// Wires a Handler SDK worker or client resource to a <see cref="BifrostServerResource"/>, injecting
-    /// <see cref="ServerUrlVariable"/>, OpenTelemetry trace-waterfall sources, and startup dependency ordering.
+    /// <see cref="ServerUrlVariable"/>, optional startup deployment self-registration variables, OpenTelemetry sources, and startup ordering.
     /// </summary>
     /// <typeparam name="TDestination">The destination worker or client resource type.</typeparam>
     /// <param name="builder">The worker or client resource builder.</param>
     /// <param name="server">The target <see cref="BifrostServerResource"/>.</param>
-    /// <param name="deploymentId">Optional immutable deployment identifier advertised by the worker.</param>
+    /// <param name="deploymentId">Optional immutable deployment identifier advertised and self-registered by the worker.</param>
     /// <returns>The same <paramref name="builder"/> for chaining.</returns>
     public static IResourceBuilder<TDestination> WithBifrostServer<TDestination>(
         this IResourceBuilder<TDestination> builder,
@@ -168,46 +208,35 @@ public static class BifrostAspireExtensions
             .WithBifrostTelemetry()
             .WaitFor(server);
 
-        if (!string.IsNullOrWhiteSpace(deploymentId))
-        {
-            builder.WithEnvironment(DeploymentIdVariable, deploymentId.Trim());
-        }
-
+        ConfigureWorkerDeploymentEnvironment(builder, deploymentId);
         return builder;
     }
 
     /// <summary>
     /// Wires a Handler SDK worker or client resource to a project-hosted <c>Bifrost.Server</c> resource, injecting
-    /// <see cref="ServerUrlVariable"/>, OpenTelemetry trace-waterfall sources, and startup dependency ordering.
+    /// <see cref="ServerUrlVariable"/>, optional startup deployment self-registration variables, OpenTelemetry sources, and startup ordering.
     /// </summary>
     /// <typeparam name="TDestination">The destination worker or client resource type.</typeparam>
     /// <param name="builder">The worker or client resource builder.</param>
     /// <param name="server">The project-hosted <c>Bifrost.Server</c> resource.</param>
-    /// <param name="endpointName">The HTTP/2 endpoint name on <paramref name="server"/> (defaults to <c>http</c>).</param>
-    /// <param name="deploymentId">Optional immutable deployment identifier advertised by the worker.</param>
+    /// <param name="deploymentId">Optional immutable deployment identifier advertised and self-registered by the worker.</param>
     /// <returns>The same <paramref name="builder"/> for chaining.</returns>
     public static IResourceBuilder<TDestination> WithBifrostServer<TDestination>(
         this IResourceBuilder<TDestination> builder,
         IResourceBuilder<DotnetProjectResource> server,
-        string endpointName = BifrostServerResource.PrimaryEndpointName,
         string? deploymentId = null)
         where TDestination : IResourceWithEnvironment, IResourceWithWaitSupport
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(server);
-        ArgumentException.ThrowIfNullOrWhiteSpace(endpointName);
 
-        var endpoint = server.GetEndpoint(endpointName);
+        var endpoint = server.GetEndpoint(BifrostServerResource.PrimaryEndpointName);
         builder
             .WithEnvironment(ServerUrlVariable, endpoint)
             .WithBifrostTelemetry()
             .WaitFor(server);
 
-        if (!string.IsNullOrWhiteSpace(deploymentId))
-        {
-            builder.WithEnvironment(DeploymentIdVariable, deploymentId.Trim());
-        }
-
+        ConfigureWorkerDeploymentEnvironment(builder, deploymentId);
         return builder;
     }
 
@@ -341,6 +370,43 @@ public static class BifrostAspireExtensions
                     IconName = "ArrowClockwise",
                     IconVariant = IconVariant.Regular,
                 });
+    }
+
+    private static void ConfigureWorkerDeploymentEnvironment<TDestination>(
+        IResourceBuilder<TDestination> builder,
+        string? deploymentId)
+        where TDestination : IResourceWithEnvironment
+    {
+        if (!string.IsNullOrWhiteSpace(deploymentId))
+        {
+            builder.WithEnvironment(DeploymentIdVariable, deploymentId.Trim());
+        }
+
+        if (builder.Resource is not IResourceWithEndpoints workerWithEndpoints)
+        {
+            return;
+        }
+
+        var endpoints = workerWithEndpoints.GetEndpoints().ToArray();
+        var advertiseEndpoint = endpoints.FirstOrDefault(e => string.Equals(e.EndpointName, BifrostServerResource.PrimaryEndpointName, StringComparison.OrdinalIgnoreCase))
+            ?? endpoints.FirstOrDefault(e => e.EndpointAnnotation.Transport == "http2");
+        if (advertiseEndpoint is null)
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(deploymentId))
+        {
+            builder.WithEnvironment(HandlerAdvertiseUrlVariable, advertiseEndpoint);
+        }
+
+        if (builder.Resource is DotnetProjectResource)
+        {
+            string bindHost = builder.ApplicationBuilder.ExecutionContext.IsRunMode ? "localhost" : "+";
+            builder
+                .WithEnvironment("Kestrel__Endpoints__Http2__Url", ReferenceExpression.Create($"http://{bindHost}:{advertiseEndpoint.Property(EndpointProperty.TargetPort)}"))
+                .WithEnvironment("Kestrel__Endpoints__Http2__Protocols", "Http2");
+        }
     }
 
     private static string NormalizePath(string path)

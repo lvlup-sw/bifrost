@@ -3,7 +3,6 @@
 
 using System.Collections.Concurrent;
 using System.Globalization;
-using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -94,7 +93,14 @@ internal static class ServerRecoveryRehearsal
             string targetLsn;
             string walSegment;
             string primaryConn = BuildSocketConnectionString(5571);
-            await using (var pair = await StartUnixHttp2PairAsync(root, "pitr-live", primaryConn, harness, step1RunsByScope, step2MemoRunsByScope))
+            await using (var pair = await StartUnixHttp2PairAsync(
+                root,
+                "pitr-live",
+                primaryConn,
+                harness,
+                step1RunsByScope,
+                step2MemoRunsByScope,
+                stepLeaseDuration: TimeSpan.FromSeconds(1.5)))
             {
                 var preDone = await StartAndAttachAsync(pair.Runtime, "pre-pitr-done", 10);
                 Require(preDone.Status == ServerWorkflowRunStatus.Succeeded && preDone.Revision == 3, "Pre-PITR run did not succeed at revision 3.");
@@ -104,6 +110,13 @@ internal static class ServerRecoveryRehearsal
                 var parked = await midflightBarrier.Reached.WaitAsync(TimeSpan.FromSeconds(15));
                 Require(parked.Credentials.Scope == "midflight-pitr-run", "Unexpected scope parked at PITR barrier.");
                 Require(step2MemoRunsByScope["midflight-pitr-run"] == 1, "Mid-flight memo did not execute once before restore point.");
+
+                string liveMidflightRow = Query(
+                    5571,
+                    $"SELECT status || '|' || COALESCE(current_node, '') || '|' || revision::text FROM bifrost_server.workflow_run WHERE tenant = '{Tenant}' AND workflow_name = '{WorkflowName}' AND scope = 'midflight-pitr-run'");
+                Require(
+                    liveMidflightRow == "Running|step-2|2",
+                    $"Mid-flight workflow was no longer Running at step-2 when capturing restore point: '{liveMidflightRow}'.");
 
                 targetLsn = Query(5571, "SELECT pg_create_restore_point('server_pitr_midflight')");
                 walSegment = Query(5571, "SELECT pg_walfile_name('" + targetLsn + "'::pg_lsn)");
@@ -150,9 +163,23 @@ internal static class ServerRecoveryRehearsal
                 "-c", "SELECT pg_reload_conf()");
             await WaitAsync(() => Query(5572, "SHOW default_transaction_read_only") == "off");
 
+            string preRecoveryRow = Query(
+                5572,
+                $"SELECT status || '|' || COALESCE(current_node, '') || '|' || revision::text FROM bifrost_server.workflow_run WHERE tenant = '{Tenant}' AND workflow_name = '{WorkflowName}' AND scope = 'midflight-pitr-run'");
+            Require(
+                preRecoveryRow == "Running|step-2|2",
+                $"Restored PITR database did not preserve mid-flight Running|step-2|2 state before recovery server boot: '{preRecoveryRow}'.");
+
             string restoredConn = BuildSocketConnectionString(5572);
             var recoveryHarness = new ServerLeaseFaultHarness();
-            await using (var restoredPair = await StartUnixHttp2PairAsync(root, "pitr-restored", restoredConn, recoveryHarness, step1RunsByScope, step2MemoRunsByScope))
+            await using (var restoredPair = await StartUnixHttp2PairAsync(
+                root,
+                "pitr-restored",
+                restoredConn,
+                recoveryHarness,
+                step1RunsByScope,
+                step2MemoRunsByScope,
+                stepLeaseDuration: TimeSpan.FromMilliseconds(300)))
             {
                 var postSnapshot = await restoredPair.Runtime.QueryWorkflowStateAsync(Tenant, WorkflowName, 1, "post-pitr-run");
                 Require(postSnapshot is null, "Post-restore-point workflow survived physical PITR rollback.");
@@ -230,7 +257,14 @@ internal static class ServerRecoveryRehearsal
                 Query(5573, "SELECT count(*) FROM pg_stat_replication WHERE application_name = 'standby' AND state = 'streaming' AND sync_state = 'sync'") == "1");
 
             string primaryConn = BuildSocketConnectionString(5573);
-            var livePair = await StartUnixHttp2PairAsync(root, "failover-primary", primaryConn, harness, step1RunsByScope, step2MemoRunsByScope);
+            var livePair = await StartUnixHttp2PairAsync(
+                root,
+                "failover-primary",
+                primaryConn,
+                harness,
+                step1RunsByScope,
+                step2MemoRunsByScope,
+                stepLeaseDuration: TimeSpan.FromSeconds(1.5));
             try
             {
                 var midflightBarrier = harness.StopAt(ServerLeaseCheckpoint.AfterMemoWrite, attempt: 1);
@@ -238,6 +272,13 @@ internal static class ServerRecoveryRehearsal
                 var parked = await midflightBarrier.Reached.WaitAsync(TimeSpan.FromSeconds(15));
                 Require(parked.Credentials.Scope == "failover-midflight-run", "Unexpected scope parked before primary failover.");
                 Require(step2MemoRunsByScope["failover-midflight-run"] == 1, "Memo did not commit once before primary kill.");
+
+                string liveMidflightRow = Query(
+                    5573,
+                    $"SELECT status || '|' || COALESCE(current_node, '') || '|' || revision::text FROM bifrost_server.workflow_run WHERE tenant = '{Tenant}' AND workflow_name = '{WorkflowName}' AND scope = 'failover-midflight-run'");
+                Require(
+                    liveMidflightRow == "Running|step-2|2",
+                    $"Mid-flight workflow was no longer Running at step-2 before primary kill: '{liveMidflightRow}'.");
 
                 string primaryFlushLsn = Query(5573, "SELECT pg_current_wal_flush_lsn()");
                 await WaitAsync(() => Query(5574, $"SELECT pg_last_wal_replay_lsn() >= '{primaryFlushLsn}'::pg_lsn") == "t");
@@ -254,9 +295,23 @@ internal static class ServerRecoveryRehearsal
             Require(Query(5574, "SELECT pg_promote(true, 20)") == "t", "Standby pg_promote failed.");
             await WaitAsync(() => Query(5574, "SELECT pg_is_in_recovery()") == "f");
 
+            string preFailoverRow = Query(
+                5574,
+                $"SELECT status || '|' || COALESCE(current_node, '') || '|' || revision::text FROM bifrost_server.workflow_run WHERE tenant = '{Tenant}' AND workflow_name = '{WorkflowName}' AND scope = 'failover-midflight-run'");
+            Require(
+                preFailoverRow == "Running|step-2|2",
+                $"Promoted standby did not preserve mid-flight Running|step-2|2 state before recovery server boot: '{preFailoverRow}'.");
+
             string promotedConn = BuildSocketConnectionString(5574);
             var standbyHarness = new ServerLeaseFaultHarness();
-            await using (var promotedPair = await StartUnixHttp2PairAsync(root, "failover-standby", promotedConn, standbyHarness, step1RunsByScope, step2MemoRunsByScope))
+            await using (var promotedPair = await StartUnixHttp2PairAsync(
+                root,
+                "failover-standby",
+                promotedConn,
+                standbyHarness,
+                step1RunsByScope,
+                step2MemoRunsByScope,
+                stepLeaseDuration: TimeSpan.FromMilliseconds(300)))
             {
                 var recovered = await promotedPair.Runtime.AttachWorkflowAsync(Tenant, WorkflowName, 1, "failover-midflight-run")
                     .AsTask()
@@ -324,7 +379,8 @@ internal static class ServerRecoveryRehearsal
         string connectionString,
         ServerLeaseFaultHarness harness,
         ConcurrentDictionary<string, int> step1RunsByScope,
-        ConcurrentDictionary<string, int> step2MemoRunsByScope)
+        ConcurrentDictionary<string, int> step2MemoRunsByScope,
+        TimeSpan stepLeaseDuration)
     {
         string workerSock = Path.Combine(root, $"{tag}-worker.sock");
         string serverSock = Path.Combine(root, $"{tag}-server.sock");
@@ -460,7 +516,7 @@ internal static class ServerRecoveryRehearsal
         workerApp.MapBifrostHandlerSdk();
         await workerApp.StartAsync();
 
-        var serverBuilder = WebApplication.CreateSlimBuilder();
+        var serverBuilder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         serverBuilder.Logging.ClearProviders();
         serverBuilder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -469,10 +525,10 @@ internal static class ServerRecoveryRehearsal
 
         serverBuilder.Services.AddBifrostServer(connectionString, opts =>
         {
-            opts.AllowTenantHeaderFallback = true;
+            opts.UseInsecureDevelopmentDefaults();
             opts.DefaultHandlerBaseUri = workerUri;
             opts.DefaultPoolCapacity = 16;
-            opts.StepLeaseDuration = TimeSpan.FromMilliseconds(300);
+            opts.StepLeaseDuration = stepLeaseDuration;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
             opts.HandlerHttpMessageHandlerFactory = () => CreateUnixHttp2Handler(workerSock);
         });

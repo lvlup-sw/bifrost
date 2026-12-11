@@ -77,6 +77,11 @@ public sealed partial class PostgresAllocator
     /// <c>bifrost_allocation.admit_remote_v1</c> stored procedure, performing a major/minor contract handshake and
     /// staging <c>pg_notify</c> inside <paramref name="transaction"/>.
     /// </summary>
+    /// <remarks>
+    /// <c>admit_remote_v1</c> acquires <c>FOR KEY SHARE</c> on <c>bifrost_allocation.pool</c> so caller-owned domain
+    /// transactions never block <c>grant_workflow_batch</c> (<c>FOR NO KEY UPDATE</c>). Consequently, pending queue
+    /// capacity is enforced as a soft cap that may transiently overshoot by at most the number of concurrent recorders.
+    /// </remarks>
     /// <param name="transaction">The caller's active read-committed or repeatable-read transaction.</param>
     /// <param name="request">The immutable allocation request to stage.</param>
     /// <param name="clientVersion">Optional client contract version (defaults to <see cref="RemoteAdmissionContractVersion.V1"/>).</param>
@@ -144,6 +149,12 @@ public sealed partial class PostgresAllocator
             };
 
             return new RemoteAdmissionReceipt(status, invocationId, workId, admittedAt, serverVersion);
+        }
+        catch (PostgresException pgEx) when (pgEx.MessageText.StartsWith("BIFROST_UNPROVISIONED_POOL:", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Execution pool '{request.Pool}' is not provisioned for workflow or shared-database remote admission.",
+                pgEx);
         }
         catch (PostgresException pgEx) when (pgEx.MessageText.StartsWith("BIFROST_REMOTE_ADMISSION_", StringComparison.Ordinal))
         {

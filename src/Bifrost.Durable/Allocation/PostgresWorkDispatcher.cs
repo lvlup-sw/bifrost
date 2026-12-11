@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 
@@ -268,10 +267,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         Interlocked.Decrement(ref activeRun.State.OutstandingLeases);
         Interlocked.Increment(ref activeRun.State.RunApplied);
         this.RecordCompletions(1);
-        if (Volatile.Read(ref activeRun.State.PendingOverflowSeen) != 0)
-        {
-            activeRun.State.PumpWake.Pulse();
-        }
+        activeRun.State.PumpWake.Pulse();
     }
 
     private void RecordCompletions(long count)
@@ -341,6 +337,34 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         WorkflowPendingLimits pendingLimits,
         CancellationToken cancellationToken = default)
     {
+        var (dispatched, _) = await this.StartAndClaimCoreAsync(
+            requests,
+            pendingLimits,
+            trackOutcomes: false,
+            cancellationToken);
+        return dispatched;
+    }
+
+    /// <summary>
+    /// Admits <paramref name="requests"/> in one transaction (or autocommit for a single direct lease) and returns
+    /// both the count of locally dispatched direct leases and the durable <see cref="IntentStatus"/> of every request.
+    /// </summary>
+    /// <param name="requests">Requests targeting this dispatcher's physical pool.</param>
+    /// <param name="pendingLimits">Pending queue capacity limits enforced on any request recorded to <c>workflow_pending</c>.</param>
+    /// <param name="cancellationToken">Cancellation for the admission transaction.</param>
+    /// <returns>The locally dispatched direct-lease count and per-request durable outcomes.</returns>
+    public Task<(int Dispatched, IReadOnlyList<IntentStatus> Outcomes)> StartAndClaimWithOutcomesAsync(
+        IReadOnlyList<AllocationRequest> requests,
+        WorkflowPendingLimits pendingLimits,
+        CancellationToken cancellationToken = default) =>
+        this.StartAndClaimCoreAsync(requests, pendingLimits, trackOutcomes: true, cancellationToken);
+
+    private async Task<(int Dispatched, IReadOnlyList<IntentStatus> Outcomes)> StartAndClaimCoreAsync(
+        IReadOnlyList<AllocationRequest> requests,
+        WorkflowPendingLimits pendingLimits,
+        bool trackOutcomes,
+        CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(requests);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pendingLimits.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pendingLimits.PerTenant);
@@ -355,8 +379,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
         if (requests.Count == 0)
         {
-            return 0;
+            return (0, []);
         }
+
+        IntentStatus[]? outcomes = trackOutcomes ? new IntentStatus[requests.Count] : null;
 
         var activeRun = Volatile.Read(ref this.activeBatchRun);
         bool canLeaseDirect = activeRun is not null &&
@@ -395,7 +421,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         var directGrants = new List<AllocatedWorkGrant>(reserved);
         bool committed = false;
         bool queuedAnyOverflow = false;
-        ExceptionDispatchInfo? overflowFailure = null;
         try
         {
             var allocator = new PostgresAllocator();
@@ -420,7 +445,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
             }
 
-            if (candidates is { Count: > 0 } && candidates.Count == requests.Count)
+            if (requests.Count == 1 && candidates is { Count: 1 })
             {
                 var autocommitLeased = await PostgresAllocator.TryRecordAndLeaseDirectBatchAsync(
                     conn,
@@ -431,104 +456,27 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     this.options.LeaseDuration,
                     candidates,
                     cancellationToken);
-                if (autocommitLeased.Count == requests.Count)
+                if (autocommitLeased.TryGetValue(0, out DateTimeOffset admittedAt))
                 {
-                    foreach (var (ord, admittedAt) in autocommitLeased)
+                    var candidate = candidates[0];
+                    var req = candidate.Request;
+                    var lease = new AllocationLease(
+                        candidate.WorkId,
+                        candidate.LeaseId,
+                        admittedAt + this.options.LeaseDuration,
+                        req.Payload);
+                    directGrants.Add(new AllocatedWorkGrant(
+                        req.Tenant,
+                        req.InvocationId,
+                        candidate.WorkId,
+                        admittedAt,
+                        lease));
+                    if (outcomes is not null)
                     {
-                        var candidate = candidates[ord];
-                        var req = candidate.Request;
-                        var lease = new AllocationLease(
-                            candidate.WorkId,
-                            candidate.LeaseId,
-                            admittedAt + this.options.LeaseDuration,
-                            req.Payload);
-                        directGrants.Add(new AllocatedWorkGrant(
-                            req.Tenant,
-                            req.InvocationId,
-                            candidate.WorkId,
-                            admittedAt,
-                            lease));
+                        outcomes[0] = IntentStatus.Recorded;
                     }
 
                     committed = true;
-                }
-                else if (autocommitLeased.Count > 0)
-                {
-                    var leasedSet = new HashSet<int>(autocommitLeased.Count);
-                    foreach (var (ord, admittedAt) in autocommitLeased)
-                    {
-                        int reqIndex = candidateRequestIndices![ord];
-                        leasedSet.Add(reqIndex);
-                        var candidate = candidates[ord];
-                        var req = candidate.Request;
-                        var lease = new AllocationLease(
-                            candidate.WorkId,
-                            candidate.LeaseId,
-                            admittedAt + this.options.LeaseDuration,
-                            req.Payload);
-                        directGrants.Add(new AllocatedWorkGrant(
-                            req.Tenant,
-                            req.InvocationId,
-                            candidate.WorkId,
-                            admittedAt,
-                            lease));
-                    }
-
-                    committed = true;
-                    var remainingOverflow = new List<AllocationRequest>(requests.Count - leasedSet.Count);
-                    for (int i = 0; i < requests.Count; i++)
-                    {
-                        if (!leasedSet.Contains(i))
-                        {
-                            remainingOverflow.Add(requests[i]);
-                        }
-                    }
-
-                    try
-                    {
-                        await using var remTx = await conn.BeginTransactionAsync(cancellationToken);
-                        bool remRecorded = this.topology is null &&
-                            this.limits.FairnessKey is null &&
-                            this.limits.MaximumAdmissionWindow is null &&
-                            await PostgresAllocator.TryRecordOverflowPendingBatchAsync(
-                                remTx,
-                                this.pool,
-                                pendingLimits,
-                                this.limits,
-                                remainingOverflow,
-                                cancellationToken);
-                        if (!remRecorded)
-                        {
-                            for (int i = 0; i < remainingOverflow.Count; i++)
-                            {
-                                var recorded = await allocator.RecordWorkflowIntentAsync(
-                                    remTx,
-                                    remainingOverflow[i],
-                                    pendingLimits,
-                                    priority: 0,
-                                    this.limits,
-                                    cancellationToken,
-                                    adoptExisting: false,
-                                    sharePool: true);
-                                if (recorded == IntentStatus.Recorded)
-                                {
-                                    remRecorded = true;
-                                }
-                            }
-                        }
-
-                        if (remRecorded)
-                        {
-                            queuedAnyOverflow = true;
-                            await PostgresWakeNotifier.NotifyInTransactionAsync(remTx, this.pool, cancellationToken);
-                        }
-
-                        await remTx.CommitAsync(cancellationToken);
-                    }
-                    catch (Exception ex) when (ex is not OutOfMemoryException)
-                    {
-                        overflowFailure = ExceptionDispatchInfo.Capture(ex);
-                    }
                 }
                 else
                 {
@@ -558,6 +506,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         {
                             int reqIndex = candidateRequestIndices![ord];
                             leasedIndices.Add(reqIndex);
+                            if (outcomes is not null)
+                            {
+                                outcomes[reqIndex] = IntentStatus.Recorded;
+                            }
+
                             var candidate = candidates[ord];
                             var req = candidate.Request;
                             var lease = new AllocationLease(
@@ -576,7 +529,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
 
                 bool anyQueuedPending = false;
-                var overflowRequests = new List<AllocationRequest>(requests.Count - (leasedIndices?.Count ?? 0));
+                int overflowCapacity = requests.Count - (leasedIndices?.Count ?? 0);
+                var overflowRequests = new List<AllocationRequest>(overflowCapacity);
+                var overflowIndices = outcomes is not null ? new List<int>(overflowCapacity) : null;
                 for (int i = 0; i < requests.Count; i++)
                 {
                     if (leasedIndices is not null && leasedIndices.Contains(i))
@@ -585,6 +540,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     }
 
                     overflowRequests.Add(requests[i]);
+                    overflowIndices?.Add(i);
                 }
 
                 if (overflowRequests.Count > 0)
@@ -602,6 +558,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     if (fastRecorded)
                     {
                         anyQueuedPending = true;
+                        if (outcomes is not null && overflowIndices is not null)
+                        {
+                            for (int i = 0; i < overflowIndices.Count; i++)
+                            {
+                                outcomes[overflowIndices[i]] = IntentStatus.Recorded;
+                            }
+                        }
                     }
                     else
                     {
@@ -616,6 +579,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                                 cancellationToken,
                                 adoptExisting: false,
                                 sharePool: true);
+                            if (outcomes is not null && overflowIndices is not null)
+                            {
+                                outcomes[overflowIndices[i]] = recorded;
+                            }
+
                             if (recorded == IntentStatus.Recorded)
                             {
                                 anyQueuedPending = true;
@@ -687,8 +655,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             this.wakeNotifier?.PulseLocal(this.pool);
         }
 
-        overflowFailure?.Throw();
-        return dispatched;
+        return (dispatched, outcomes ?? []);
     }
 
     /// <summary>
@@ -1269,20 +1236,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     if (completionChannel.Reader.TryRead(out var readyCompletion))
                     {
                         pendingCompletions.Add(readyCompletion);
-                    }
-                    else if (!stopWhenDrained && this.wakeNotifier is PostgresWakeNotifier { IsListening: true } pgLive)
-                    {
-                        Task<bool> wakeSignal = pgLive.GetWakeSignal(this.pool, wakeEpoch);
-                        if (!wakeSignal.IsCompleted)
-                        {
-                            _ = wakeSignal.ContinueWith(
-                                static (_, target) => ((ResettableWakeSignal)target!).Pulse(),
-                                state.PumpWake,
-                                CancellationToken.None,
-                                TaskContinuationOptions.ExecuteSynchronously,
-                                TaskScheduler.Default);
-                            await state.PumpWake.WaitAsync(pumpTicket, cancellationToken);
-                        }
                     }
                     else if (!stopWhenDrained && this.wakeNotifier is { } liveNotifier)
                     {
@@ -2231,22 +2184,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 if (Volatile.Read(ref state.TotalOutstandingLeases) > 0 ||
                     Volatile.Read(ref state.ActiveGrantCalls) > 0)
                 {
-                    if (!stopWhenDrained && currentShardOpen < shardWindow && this.wakeNotifier is PostgresWakeNotifier { IsListening: true } pgWake)
-                    {
-                        Task<bool> wakeSignal = pgWake.GetWakeSignal(this.pool, wakeEpoch);
-                        if (!wakeSignal.IsCompleted)
-                        {
-                            _ = wakeSignal.ContinueWith(
-                                static (_, target) => ((ResettableWakeSignal)target!).Pulse(),
-                                state.PumpWakes[shardIndex],
-                                CancellationToken.None,
-                                TaskContinuationOptions.ExecuteSynchronously,
-                                TaskScheduler.Default);
-                            await state.PumpWakes[shardIndex].WaitAsync(pumpTicket, cancellationToken);
-                            cancellationToken.ThrowIfCancellationRequested();
-                        }
-                    }
-                    else if (!stopWhenDrained && currentShardOpen < shardWindow && this.wakeNotifier is { } liveNotifier)
+                    if (!stopWhenDrained && currentShardOpen < shardWindow && this.wakeNotifier is { } liveNotifier)
                     {
                         bool wakeTimedOut = await this.WaitForShardPumpOrWakeAsync(
                             state.PumpWakes[shardIndex],

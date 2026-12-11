@@ -25,12 +25,24 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
     TimeProvider clock,
     ILogger<WorkflowPendingDeadlineSweeper> logger) : BackgroundService
 {
-    private const string SelectOverduePendingSql = """
-        SELECT p.position, p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
+    private const string SelectCutoffSql = """
+        SELECT clock_timestamp()
+        """;
+
+    private const string SelectFirstOverduePendingPageSql = """
+        SELECT p.dispatch_deadline, p.position, p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
         FROM bifrost_allocation.workflow_pending AS p
-        WHERE p.dispatch_deadline <= clock_timestamp()
-          AND p.position > $1
-        ORDER BY p.position
+        WHERE p.dispatch_deadline <= $1
+        ORDER BY p.dispatch_deadline, p.position
+        LIMIT 64
+        """;
+
+    private const string SelectNextOverduePendingPageSql = """
+        SELECT p.dispatch_deadline, p.position, p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
+        FROM bifrost_allocation.workflow_pending AS p
+        WHERE (p.dispatch_deadline, p.position) > ($2, $3)
+          AND p.dispatch_deadline <= $1
+        ORDER BY p.dispatch_deadline, p.position
         LIMIT 64
         """;
 
@@ -87,23 +99,45 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         }
 
         int settled = 0;
-        long cursor = 0;
+        DateTimeOffset cutoff;
+        await using (var cutoffCmd = dataSource.CreateCommand(SelectCutoffSql))
+        {
+            object? rawCutoff = await cutoffCmd.ExecuteScalarAsync(cancellationToken);
+            cutoff = rawCutoff switch
+            {
+                DateTimeOffset dto => dto,
+                DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+                _ => clock.GetUtcNow(),
+            };
+        }
+
+        bool hasCursor = false;
+        DateTimeOffset cursorDeadline = default;
+        long cursorPosition = 0;
         var overdue = new List<DispatchAddress>(64);
         while (true)
         {
             overdue.Clear();
-            await using (var cmd = dataSource.CreateCommand(SelectOverduePendingSql))
+            await using (var cmd = dataSource.CreateCommand(hasCursor ? SelectNextOverduePendingPageSql : SelectFirstOverduePendingPageSql))
             {
-                cmd.Parameters.AddWithValue(cursor);
+                cmd.Parameters.AddWithValue(cutoff);
+                if (hasCursor)
+                {
+                    cmd.Parameters.AddWithValue(cursorDeadline);
+                    cmd.Parameters.AddWithValue(cursorPosition);
+                }
+
                 await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
-                    cursor = reader.GetInt64(0);
+                    cursorDeadline = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+                    cursorPosition = reader.GetInt64(1);
+                    hasCursor = true;
                     overdue.Add(new DispatchAddress(
-                        reader.GetString(1),
                         reader.GetString(2),
-                        reader.GetInt64(3),
-                        reader.GetGuid(4)));
+                        reader.GetString(3),
+                        reader.GetInt64(4),
+                        reader.GetGuid(5)));
                 }
             }
 
