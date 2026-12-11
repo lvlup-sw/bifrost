@@ -4,8 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
+using System.Collections.Immutable;
 using System.Text.Json;
 using Marten;
 using Npgsql;
@@ -35,10 +34,40 @@ internal static class MartenBatchDocumentWriter
 
         string schema = storeOptions.DatabaseSchemaName;
         var serializer = storeOptions.Serializer();
+        bool cursorTableReady = WorkflowActivationStore.IsCursorTableReady(store);
+        int minOps = cursorTableReady ? 1 : 2;
+        Dictionary<Guid, WorkflowRunDocument>? effectiveRunCursors = stagedRunCursors;
+        if (cursorTableReady)
+        {
+            foreach (var startedRun in session.PendingChanges.InsertsFor<WorkflowRunDocument>())
+            {
+                if (startedRun.TerminalOutcome is null && startedRun.Revision == 1)
+                {
+                    effectiveRunCursors ??= [];
+                    if (!effectiveRunCursors.ContainsKey(startedRun.Id))
+                    {
+                        effectiveRunCursors[startedRun.Id] = startedRun;
+                    }
+
+                    if (startedRun.CurrentInvocation is { } firstInvId)
+                    {
+                        bool firstVisitElided = WorkflowActivationStore.TryConsumeDirectStartVisitElided(store, firstInvId);
+                        WorkflowActivationStore.StageResidentContinuation(
+                            store,
+                            firstInvId,
+                            new ResidentContinuationSnapshot(
+                                startedRun,
+                                ImmutableArray<WorkflowVisitDocument>.Empty,
+                                CurrentVisitElided: firstVisitElided));
+                    }
+                }
+            }
+        }
+
         NpgsqlBatch? batch = null;
         try
         {
-            StageRunCursorTable(ref batch, transaction, schema, stagedRunCursors);
+            StageRunCursorTable(ref batch, transaction, schema, effectiveRunCursors);
             StageGuidTable<WorkflowRunDocument>(
                 ref batch,
                 storeOptions,
@@ -47,6 +76,8 @@ internal static class MartenBatchDocumentWriter
                 transaction,
                 schema,
                 "mt_doc_workflowrundocument",
+                minOps,
+                idempotentInsert: false,
                 static d => d.Id);
             StageGuidTable<WorkflowRunSeedDocument>(
                 ref batch,
@@ -56,6 +87,8 @@ internal static class MartenBatchDocumentWriter
                 transaction,
                 schema,
                 "mt_doc_workflowrunseeddocument",
+                minOps,
+                idempotentInsert: false,
                 static d => d.Id);
             StageGuidTable<WorkflowVisitDocument>(
                 ref batch,
@@ -65,6 +98,8 @@ internal static class MartenBatchDocumentWriter
                 transaction,
                 schema,
                 "mt_doc_workflowvisitdocument",
+                minOps,
+                idempotentInsert: cursorTableReady,
                 static d => d.Id);
             StageGuidTable<WorkflowDeliveryDocument>(
                 ref batch,
@@ -74,6 +109,8 @@ internal static class MartenBatchDocumentWriter
                 transaction,
                 schema,
                 "mt_doc_workflowdeliverydocument",
+                minOps,
+                idempotentInsert: false,
                 static d => d.Id);
             StageStringTable<WorkflowResultDocument>(
                 ref batch,
@@ -83,6 +120,7 @@ internal static class MartenBatchDocumentWriter
                 transaction,
                 schema,
                 "mt_doc_workflowresultdocument",
+                minOps,
                 static d => d.Id);
 
             if (batch is not null)
@@ -121,6 +159,8 @@ internal static class MartenBatchDocumentWriter
         NpgsqlTransaction transaction,
         string schema,
         string tableName,
+        int minOps,
+        bool idempotentInsert,
         Func<TDoc, Guid> getId)
         where TDoc : notnull
     {
@@ -138,7 +178,7 @@ internal static class MartenBatchDocumentWriter
         var inserts = pending.InsertsFor<TDoc>().ToList();
         var updates = pending.UpdatesFor<TDoc>().ToList();
         int totalOps = inserts.Count + updates.Count;
-        if (totalOps < 2)
+        if (totalOps < minOps)
         {
             return;
         }
@@ -166,7 +206,7 @@ internal static class MartenBatchDocumentWriter
         }
 
         int rowCount = inserts.Count + dedupedUpdates.Count;
-        if (rowCount < 2)
+        if (rowCount < minOps)
         {
             return;
         }
@@ -203,11 +243,18 @@ internal static class MartenBatchDocumentWriter
         }
 
         string sql = dedupedUpdates.Count == 0
-            ? $"""
-               INSERT INTO {schema}.{tableName} (id, data, "mt_version", "mt_last_modified")
-               SELECT u.id, u.data::jsonb, u.ver, transaction_timestamp()
-               FROM unnest($1::uuid[], $2::text[], $3::uuid[]) AS u(id, data, ver)
-               """
+            ? idempotentInsert
+                ? $"""
+                   INSERT INTO {schema}.{tableName} (id, data, "mt_version", "mt_last_modified")
+                   SELECT u.id, u.data::jsonb, u.ver, transaction_timestamp()
+                   FROM unnest($1::uuid[], $2::text[], $3::uuid[]) AS u(id, data, ver)
+                   ON CONFLICT (id) DO NOTHING
+                   """
+                : $"""
+                   INSERT INTO {schema}.{tableName} (id, data, "mt_version", "mt_last_modified")
+                   SELECT u.id, u.data::jsonb, u.ver, transaction_timestamp()
+                   FROM unnest($1::uuid[], $2::text[], $3::uuid[]) AS u(id, data, ver)
+                   """
             : $"""
                INSERT INTO {schema}.{tableName} (id, data, "mt_version", "mt_last_modified")
                SELECT u.id, u.data::jsonb, u.ver, transaction_timestamp()
@@ -234,6 +281,7 @@ internal static class MartenBatchDocumentWriter
         NpgsqlTransaction transaction,
         string schema,
         string tableName,
+        int minOps,
         Func<TDoc, string> getId)
         where TDoc : notnull
     {
@@ -251,7 +299,7 @@ internal static class MartenBatchDocumentWriter
         var inserts = pending.InsertsFor<TDoc>().ToList();
         var updates = pending.UpdatesFor<TDoc>().ToList();
         int totalOps = inserts.Count + updates.Count;
-        if (totalOps < 2)
+        if (totalOps < minOps)
         {
             return;
         }
@@ -279,7 +327,7 @@ internal static class MartenBatchDocumentWriter
         }
 
         int rowCount = inserts.Count + dedupedUpdates.Count;
-        if (rowCount < 2)
+        if (rowCount < minOps)
         {
             return;
         }
@@ -352,6 +400,7 @@ internal static class MartenBatchDocumentWriter
 
         int count = stagedRunCursors.Count;
         var ids = new Guid[count];
+        var generations = new long[count];
         var revisions = new long[count];
         var states = new string[count];
         var currentInvocations = new Guid?[count];
@@ -363,6 +412,7 @@ internal static class MartenBatchDocumentWriter
         foreach (var (id, doc) in stagedRunCursors)
         {
             ids[idx] = id;
+            generations[idx] = doc.Run.Generation;
             revisions[idx] = doc.Revision;
             states[idx] = doc.State.GetRawText();
             currentInvocations[idx] = doc.CurrentInvocation;
@@ -373,23 +423,27 @@ internal static class MartenBatchDocumentWriter
         }
 
         string sql = $"""
-            INSERT INTO {schema}.workflow_run_cursor (id, revision, state, current_invocation, next_node, cursor_id, loop_iterations)
-            SELECT u.id, u.rev, u.state::jsonb, u.cur_inv, u.next_node, u.cur_id, u.loops::jsonb
-            FROM unnest($1::uuid[], $2::bigint[], $3::text[], $4::uuid[], $5::text[], $6::uuid[], $7::text[])
-                AS u(id, rev, state, cur_inv, next_node, cur_id, loops)
+            INSERT INTO {schema}.workflow_run_cursor (id, generation, revision, state, current_invocation, next_node, cursor_id, loop_iterations)
+            SELECT u.id, u.gen, u.rev, u.state::jsonb, u.cur_inv, u.next_node, u.cur_id, u.loops::jsonb
+            FROM unnest($1::uuid[], $2::bigint[], $3::bigint[], $4::text[], $5::uuid[], $6::text[], $7::uuid[], $8::text[])
+                AS u(id, gen, rev, state, cur_inv, next_node, cur_id, loops)
             ON CONFLICT (id) DO UPDATE SET
+                generation = excluded.generation,
                 revision = excluded.revision,
                 state = excluded.state,
                 current_invocation = excluded.current_invocation,
                 next_node = excluded.next_node,
                 cursor_id = excluded.cursor_id,
                 loop_iterations = excluded.loop_iterations
-            WHERE {schema}.workflow_run_cursor.revision < excluded.revision
+            WHERE {schema}.workflow_run_cursor.generation < excluded.generation
+               OR ({schema}.workflow_run_cursor.generation = excluded.generation
+                   AND {schema}.workflow_run_cursor.revision < excluded.revision)
             """;
 
         batch ??= new NpgsqlBatch(transaction.Connection, transaction);
         var cmd = new NpgsqlBatchCommand(sql);
         cmd.Parameters.AddWithValue(ids);
+        cmd.Parameters.AddWithValue(generations);
         cmd.Parameters.AddWithValue(revisions);
         cmd.Parameters.AddWithValue(states);
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = currentInvocations });

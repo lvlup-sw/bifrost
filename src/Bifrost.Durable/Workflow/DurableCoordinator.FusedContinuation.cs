@@ -4,19 +4,184 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Immutable;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow;
 
 internal readonly record struct PendingDirectSuccessor(
     WorkflowVisitDocument Visit,
     DateTimeOffset RecordedAt,
-    TimeSpan LeaseDuration);
+    TimeSpan LeaseDuration,
+    WorkflowRunDocument? NextResidentRun = null,
+    ImmutableArray<WorkflowVisitDocument> PriorDeferredVisits = default);
+
+internal sealed record ResidentFastPlanResult(
+    WorkflowRunDocument ExpectedRun,
+    WorkflowRunDocument AdvancedRun,
+    WorkflowVisitDocument CompletedVisit,
+    ImmutableArray<WorkflowVisitDocument> DeferredVisitsToCarryOrFlush,
+    PendingDirectSuccessor? DirectSuccessor,
+    Func<WorkflowTransactionContext, CancellationToken, Task>? CommitTerminalSideEffectsAsync);
 
 public sealed partial class DurableCoordinator
 {
+    internal async ValueTask<ResidentFastPlanResult?> TryPlanResidentFastContinuationAsync(
+        WorkflowTransactionContext context,
+        ResidentContinuationSnapshot resident,
+        WorkflowVisitDocument document,
+        long activeGeneration,
+        OutcomeNotification notice,
+        AllocationOutcomeReceipt receipt,
+        CommittedDispatchOutcome verifiedOutcome,
+        CancellationToken cancellationToken)
+    {
+        if (!transactions.FastPathEnabled ||
+            context.RecordHistory ||
+            activeGeneration != notice.Address.Generation ||
+            document.Origin is not null ||
+            document.ForkArm is not null ||
+            document.CompensationOf is not null)
+        {
+            return null;
+        }
+
+        var run = resident.Run;
+        var visit = document.Visit;
+        if (run.TerminalOutcome is not null ||
+            run.Rollback is not null ||
+            !run.CompletedVisits.IsEmpty ||
+            run.Run != visit.Intent.Run ||
+            run.CurrentInvocation != notice.Address.InvocationId ||
+            run.CursorId != visit.Intent.CursorId ||
+            run.NextNode != visit.Intent.Node ||
+            notice.Revision <= visit.LastOutcomeRevision ||
+            visit.Phase == DispatchPhase.Completed)
+        {
+            return null;
+        }
+
+        var execution = this.RestoreExecution(run, receipt.RecordedAt);
+        var updatedRun = await this.TryRecordCompletedVisitAsync(
+            context,
+            run,
+            document,
+            execution,
+            verifiedOutcome,
+            notice.Revision,
+            cancellationToken);
+        if (!updatedRun.CompletedVisits.IsEmpty)
+        {
+            return null;
+        }
+
+        var decision = execution.Planner.Plan(
+            notice,
+            new ContinuationObservation(run.Revision, activeGeneration, visit, run.State, receipt.Revision, verifiedOutcome));
+        if (decision.Mutation is not { } mutation ||
+            mutation.After.Phase != DispatchPhase.Completed)
+        {
+            return null;
+        }
+
+        var completedVisit = document with { Visit = mutation.After };
+        ImmutableArray<WorkflowVisitDocument> nextDeferred = resident.DeferredVisits.IsDefault
+            ? ImmutableArray<WorkflowVisitDocument>.Empty
+            : resident.DeferredVisits;
+        if (resident.CurrentVisitElided)
+        {
+            nextDeferred = nextDeferred.Add(completedVisit);
+        }
+
+        var cursor = ResolveCursor(execution, mutation.NextNode, mutation.State, run.LoopIterations, stateAlreadyCloned: true);
+        if (cursor.Node is null)
+        {
+            var terminalEntry = new CursorEntry(cursor, CursorId: null, ArmTerminals: ImmutableArray<Cursor>.Empty);
+            var terminalRun = run with
+            {
+                State = cursor.State,
+                Revision = checked(run.Revision + 1),
+                CurrentInvocation = null,
+                NextNode = null,
+                CursorId = null,
+                LoopIterations = cursor.Iterations,
+                TerminalOutcome = verifiedOutcome.Kind,
+                LastTerminalInvocation = document.Id,
+            };
+
+            return new ResidentFastPlanResult(
+                ExpectedRun: run,
+                AdvancedRun: terminalRun,
+                CompletedVisit: completedVisit,
+                DeferredVisitsToCarryOrFlush: nextDeferred,
+                DirectSuccessor: null,
+                CommitTerminalSideEffectsAsync: async (txCtx, ct) =>
+                {
+                    txCtx.Documents.Store(terminalRun);
+                    for (int i = 0; i < nextDeferred.Length; i++)
+                    {
+                        txCtx.Documents.Insert(nextDeferred[i]);
+                    }
+
+                    await StoreTerminalChildAsync(txCtx, terminalRun, receipt.RecordedAt, ct);
+                    await this.StageTerminalAsync(txCtx, execution, terminalEntry, terminalRun, ct, dispatch: verifiedOutcome.Notification);
+                });
+        }
+
+        if (!execution.Table.Nodes.TryGetValue(cursor.Node, out var nextNodeDef) ||
+            nextNodeDef.Kind != NodeKind.Dispatch ||
+            transactions.DirectStepHub is not { } hub)
+        {
+            return null;
+        }
+
+        Guid nextCursorId = mutation.NextCursorId ?? Guid.NewGuid();
+        var nextIntent = mutation.NextIntent ?? Prepare(execution, run.Run, cursor, nextCursorId);
+        if (nextIntent is null)
+        {
+            return null;
+        }
+
+        var nextVisit = routes.CreateVisit(nextIntent, arm: null, workClass: execution.WorkClass);
+        if (nextVisit.Route.Limits.FirstInFirstOut ||
+            !hub.TryGetDirectLeaseDuration(nextVisit, out var directLeaseDuration))
+        {
+            return null;
+        }
+
+        var advancedRun = run with
+        {
+            State = cursor.State,
+            Revision = checked(run.Revision + 1),
+            CurrentInvocation = nextIntent.InvocationId,
+            NextNode = cursor.Node,
+            CursorId = nextCursorId,
+            LoopIterations = cursor.Iterations,
+            TerminalOutcome = null,
+            LastTerminalInvocation = null,
+        };
+
+        var directSuccessor = new PendingDirectSuccessor(
+            nextVisit,
+            receipt.RecordedAt,
+            directLeaseDuration,
+            NextResidentRun: advancedRun,
+            PriorDeferredVisits: nextDeferred);
+
+        return new ResidentFastPlanResult(
+            ExpectedRun: run,
+            AdvancedRun: advancedRun,
+            CompletedVisit: completedVisit,
+            DeferredVisitsToCarryOrFlush: nextDeferred,
+            DirectSuccessor: directSuccessor,
+            CommitTerminalSideEffectsAsync: null);
+    }
+
     internal async Task<ContinuationDecision> ResumeInOutcomeTransactionAsync(
         WorkflowTransactionContext context,
         WorkflowVisitDocument document,
@@ -25,11 +190,13 @@ public sealed partial class DurableCoordinator
         AllocationOutcomeReceipt receipt,
         CommittedDispatchOutcome verifiedOutcome,
         CancellationToken cancellationToken,
-        WorkflowRunDocument? preloadedRun = null)
+        WorkflowRunDocument? preloadedRun = null,
+        ImmutableArray<WorkflowVisitDocument> priorDeferredVisits = default)
     {
         var address = notice.Address;
         if (activeGeneration > address.Generation)
         {
+            FlushDeferredVisitsToSession(context, priorDeferredVisits);
             return new ContinuationDecision(ContinuationDisposition.Superseded);
         }
 
@@ -43,28 +210,33 @@ public sealed partial class DurableCoordinator
                 cancellationToken);
         if (run is null || run.Run != visit.Intent.Run)
         {
+            FlushDeferredVisitsToSession(context, priorDeferredVisits);
             return Reconcile("The workflow generation is missing or does not match the visit.");
         }
 
         if (notice.Revision <= visit.LastOutcomeRevision || visit.Phase == DispatchPhase.Completed)
         {
+            FlushDeferredVisitsToSession(context, priorDeferredVisits);
             return new ContinuationDecision(ContinuationDisposition.Ignored);
         }
 
         var execution = this.RestoreExecution(run, receipt.RecordedAt);
         if (document.CompensationOf is { } compTarget)
         {
+            FlushDeferredVisitsToSession(context, priorDeferredVisits);
             return await this.ResumeCompensationVisitAsync(
                 context, run, document, execution, compTarget, verifiedOutcome, receipt, cancellationToken);
         }
 
         if (document.ForkArm is { } arm)
         {
+            FlushDeferredVisitsToSession(context, priorDeferredVisits);
             return await this.ResumeForkArmAsync(context, run, document, execution, arm, verifiedOutcome, receipt, cancellationToken);
         }
 
         if (run.CurrentInvocation != address.InvocationId || run.CursorId != visit.Intent.CursorId || run.NextNode != visit.Intent.Node)
         {
+            FlushDeferredVisitsToSession(context, priorDeferredVisits);
             return Reconcile("The saved cursor is no longer bound to this visit.");
         }
 
@@ -73,11 +245,59 @@ public sealed partial class DurableCoordinator
             new ContinuationObservation(run.Revision, activeGeneration, visit, run.State, receipt.Revision, verifiedOutcome));
         if (decision.Mutation is not { } mutation)
         {
+            FlushDeferredVisitsToSession(context, priorDeferredVisits);
             return decision;
         }
 
+        int collectorBefore = context.BatchDirectLeaseCollector?.Count ?? 0;
         var applied = await this.StageContinuationAsync(context, run, document, execution, mutation, verifiedOutcome, receipt.RecordedAt, cancellationToken);
+        if (context.BatchDirectLeaseCollector is { } collector &&
+            collector.Count > collectorBefore &&
+            applied.NextIntent is { } nextIntent &&
+            applied.NextNode is { } nextNode &&
+            run.Rollback is null &&
+            run.CompletedVisits.IsEmpty)
+        {
+            int lastIdx = collector.Count - 1;
+            var pending = collector[lastIdx];
+            if (pending.Visit.Id == nextIntent.InvocationId)
+            {
+                var nextRunDoc = run with
+                {
+                    State = applied.State,
+                    Revision = checked(run.Revision + 1),
+                    CurrentInvocation = nextIntent.InvocationId,
+                    NextNode = nextNode,
+                    CursorId = applied.NextCursorId,
+                    TerminalOutcome = null,
+                    LastTerminalInvocation = null,
+                };
+                collector[lastIdx] = pending with
+                {
+                    NextResidentRun = nextRunDoc,
+                    PriorDeferredVisits = priorDeferredVisits,
+                };
+                return decision with { Mutation = applied };
+            }
+        }
+
+        FlushDeferredVisitsToSession(context, priorDeferredVisits);
         return decision with { Mutation = applied };
+    }
+
+    private static void FlushDeferredVisitsToSession(
+        WorkflowTransactionContext context,
+        ImmutableArray<WorkflowVisitDocument> deferredVisits)
+    {
+        if (deferredVisits.IsDefaultOrEmpty)
+        {
+            return;
+        }
+
+        for (int i = 0; i < deferredVisits.Length; i++)
+        {
+            context.Documents.Insert(deferredVisits[i]);
+        }
     }
 
     internal async Task FlushDirectLeaseBatchAsync(
@@ -143,7 +363,14 @@ public sealed partial class DurableCoordinator
             {
                 if (leased.TryGetValue(i, out DateTimeOffset admittedAt))
                 {
-                    this.StageDirectLeasedVisit(context, poolItems[i].Visit, candidates[i].WorkId, candidates[i].LeaseId, admittedAt);
+                    this.StageDirectLeasedVisit(
+                        context,
+                        poolItems[i].Visit,
+                        candidates[i].WorkId,
+                        candidates[i].LeaseId,
+                        admittedAt,
+                        poolItems[i].NextResidentRun,
+                        poolItems[i].PriorDeferredVisits);
                 }
                 else
                 {
@@ -155,6 +382,7 @@ public sealed partial class DurableCoordinator
         for (int i = 0; i < fallbackList.Count; i++)
         {
             var fallback = fallbackList[i];
+            FlushDeferredVisitsToSession(context, fallback.PriorDeferredVisits);
             var route = fallback.Visit.Route;
             var outcome = await allocator.RecordWorkflowIntentAsync(
                 context.Transaction,
@@ -166,6 +394,16 @@ public sealed partial class DurableCoordinator
                 adoptExisting: false,
                 sharePool: this.ServesBatch(context, route.Pool));
             await this.StageWorkflowVisitAsync(context, fallback.Visit, outcome, fallback.RecordedAt, cancellationToken);
+            if (outcome == IntentStatus.Recorded && fallback.NextResidentRun is { } nextResident)
+            {
+                WorkflowActivationStore.StageResidentContinuation(
+                    transactions.DocumentStore,
+                    fallback.Visit.Id,
+                    new ResidentContinuationSnapshot(
+                        nextResident,
+                        ImmutableArray<WorkflowVisitDocument>.Empty,
+                        CurrentVisitElided: false));
+            }
         }
     }
 
@@ -174,7 +412,9 @@ public sealed partial class DurableCoordinator
         WorkflowVisitDocument visit,
         Guid workId,
         Guid leaseId,
-        DateTimeOffset admittedAt)
+        DateTimeOffset admittedAt,
+        WorkflowRunDocument? nextResidentRun = null,
+        ImmutableArray<WorkflowVisitDocument> priorDeferredVisits = default)
     {
         var address = visit.Visit.Intent.Address;
         var receipt = new AllocationReceipt(address.InvocationId, workId, admittedAt);
@@ -184,12 +424,38 @@ public sealed partial class DurableCoordinator
             WakeToken = null,
             CapacityRetry = false,
         };
-        if (!transactions.FastPathEnabled ||
-            visit.Origin is not null ||
-            visit.ForkArm is not null ||
-            visit.CompensationOf is not null)
+        bool elideVisitWrite = transactions.FastPathEnabled &&
+            visit.Origin is null &&
+            visit.ForkArm is null &&
+            visit.CompensationOf is null;
+        if (!elideVisitWrite)
         {
+            FlushDeferredVisitsToSession(context, priorDeferredVisits);
             context.Documents.Insert(linked);
+            if (nextResidentRun is not null)
+            {
+                WorkflowActivationStore.StageResidentContinuation(
+                    transactions.DocumentStore,
+                    linked.Id,
+                    new ResidentContinuationSnapshot(
+                        nextResidentRun,
+                        ImmutableArray<WorkflowVisitDocument>.Empty,
+                        CurrentVisitElided: false));
+            }
+        }
+        else if (nextResidentRun is not null)
+        {
+            WorkflowActivationStore.StageResidentContinuation(
+                transactions.DocumentStore,
+                linked.Id,
+                new ResidentContinuationSnapshot(
+                    nextResidentRun,
+                    priorDeferredVisits.IsDefault ? ImmutableArray<WorkflowVisitDocument>.Empty : priorDeferredVisits,
+                    CurrentVisitElided: true));
+        }
+        else
+        {
+            WorkflowActivationStore.MarkDirectStartVisitElided(transactions.DocumentStore, linked.Id);
         }
 
         context.StageCommittedAdmission(new AdmissionResult(AdmissionStatus.Accepted, receipt));

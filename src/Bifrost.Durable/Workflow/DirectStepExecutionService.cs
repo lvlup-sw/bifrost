@@ -458,7 +458,7 @@ internal sealed partial class DirectStepExecutionService(
             }
         }
 
-        if (idleSweepCounter > 0 && idleSweepCounter % 32 == 0)
+        if (idleSweepCounter == 0 || idleSweepCounter % 16 == 0)
         {
             var reclaimed = await this.TryReclaimExpiredVisitAsync(pool, dataSource, scopedServices, leaseDuration, cancellationToken);
             if (reclaimed is not null)
@@ -673,6 +673,16 @@ internal sealed partial class DirectStepExecutionService(
         }
         catch (OperationCanceledException) when (leaseCts.IsCancellationRequested)
         {
+            if (stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [claim], CancellationToken.None);
+                }
+                catch
+                {
+                }
+            }
         }
         catch (Exception error) when (!stoppingToken.IsCancellationRequested)
         {

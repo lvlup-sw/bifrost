@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Immutable;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -48,6 +49,7 @@ public sealed partial class DurableOutcomeWriter
 
         if (missingVisitIds is { Count: 1 })
         {
+            WorkflowActivationStore.RecordLoadVisitsSelect();
             if (await context.Documents.LoadAsync<WorkflowVisitDocument>(missingVisitIds[0], cancellationToken) is { } singleVisit)
             {
                 visitById[singleVisit.Id] = singleVisit;
@@ -55,6 +57,7 @@ public sealed partial class DurableOutcomeWriter
         }
         else if (missingVisitIds is { Count: > 1 })
         {
+            WorkflowActivationStore.RecordLoadVisitsSelect();
             var visits = await context.Documents.LoadManyAsync<WorkflowVisitDocument>(cancellationToken, missingVisitIds);
             foreach (var visit in visits)
             {
@@ -189,46 +192,166 @@ public sealed partial class DurableOutcomeWriter
 
             if (fusable.Count > 0)
             {
-                var distinctRunIds = new HashSet<Guid>(fusable.Count);
+                var directCollector = new List<PendingDirectSuccessor>(fusable.Count);
+                string schema = transactions.DocumentStore.Options.DatabaseSchemaName;
+                bool cursorReady = WorkflowActivationStore.IsCursorTableReady(transactions.DataSource, schema) ||
+                    WorkflowActivationStore.IsCursorTableReady(transactions.DocumentStore);
+
+                List<(int FusableIndex, ResidentContinuationSnapshot Resident, ResidentFastPlanResult Plan)>? plannedResidents = null;
+                List<FencedCursorCasEntry>? casEntries = null;
+                List<(int FusableIndex, ImmutableArray<WorkflowVisitDocument> PriorDeferred, bool CurrentVisitElided)>? authoritativeFallbacks = null;
+
                 for (int i = 0; i < fusable.Count; i++)
                 {
-                    distinctRunIds.Add(WorkflowRunDocument.Key(fusable[i].Visit.Visit.Intent.Run));
-                }
+                    var f = fusable[i];
+                    ResidentContinuationSnapshot resident = default;
+                    bool hasResident = cursorReady &&
+                        WorkflowActivationStore.TryTakeResidentContinuation(
+                            transactions.DocumentStore,
+                            f.Notice.Address.InvocationId,
+                            out resident);
+                    bool reconstructedElided = !hasResident &&
+                        WorkflowActivationStore.TryConsumeReconstructedElidedVisit(
+                            transactions.DocumentStore,
+                            f.Notice.Address.InvocationId);
 
-                var runById = await WorkflowActivationStore.LoadRunsWithCursorBatchAsync(
-                    context,
-                    transactions.DataSource,
-                    transactions.DocumentStore,
-                    distinctRunIds,
-                    cancellationToken);
-
-                var directCollector = new List<PendingDirectSuccessor>(fusable.Count);
-                context.BatchDirectLeaseCollector = directCollector;
-                try
-                {
-                    for (int i = 0; i < fusable.Count; i++)
+                    if (hasResident)
                     {
-                        var f = fusable[i];
-                        runById.TryGetValue(WorkflowRunDocument.Key(f.Visit.Visit.Intent.Run), out var preloadedRun);
-                        await f.Coordinator.ResumeInOutcomeTransactionAsync(
+                        var plan = await f.Coordinator.TryPlanResidentFastContinuationAsync(
                             context,
+                            resident,
                             f.Visit,
                             f.ActiveGeneration,
                             f.Notice,
                             f.Receipt,
                             f.VerifiedOutcome,
-                            cancellationToken,
-                            preloadedRun);
+                            cancellationToken);
+                        if (plan is not null)
+                        {
+                            (plannedResidents ??= new(fusable.Count)).Add((i, resident, plan));
+                            (casEntries ??= new(fusable.Count)).Add(new FencedCursorCasEntry(
+                                plan.ExpectedRun.Id,
+                                plan.ExpectedRun.Run.Generation,
+                                plan.ExpectedRun.Revision,
+                                plan.AdvancedRun));
+                            continue;
+                        }
+                    }
+
+                    ImmutableArray<WorkflowVisitDocument> priorDeferred = hasResident && !resident.DeferredVisits.IsDefault
+                        ? resident.DeferredVisits
+                        : ImmutableArray<WorkflowVisitDocument>.Empty;
+                    bool currentElided = (hasResident && resident.CurrentVisitElided) || reconstructedElided;
+                    (authoritativeFallbacks ??= new(fusable.Count)).Add((i, priorDeferred, currentElided));
+                }
+
+                if (casEntries is { Count: > 0 } && plannedResidents is not null)
+                {
+                    var confirmedIds = await WorkflowActivationStore.TryApplyFencedCursorBatchAsync(
+                        context.Transaction,
+                        schema,
+                        casEntries,
+                        cancellationToken);
+
+                    for (int p = 0; p < plannedResidents.Count; p++)
+                    {
+                        var (fusableIdx, resident, plan) = plannedResidents[p];
+                        if (confirmedIds.Contains(plan.ExpectedRun.Id))
+                        {
+                            if (plan.DirectSuccessor is { } successor)
+                            {
+                                directCollector.Add(successor);
+                            }
+                            else if (plan.CommitTerminalSideEffectsAsync is { } commitTerminal)
+                            {
+                                await commitTerminal(context, cancellationToken);
+                            }
+                        }
+                        else
+                        {
+                            WorkflowActivationStore.RecordCursorCasMissFallback();
+                            ImmutableArray<WorkflowVisitDocument> priorDeferred = resident.DeferredVisits.IsDefault
+                                ? ImmutableArray<WorkflowVisitDocument>.Empty
+                                : resident.DeferredVisits;
+                            (authoritativeFallbacks ??= new(fusable.Count)).Add((fusableIdx, priorDeferred, resident.CurrentVisitElided));
+                        }
                     }
                 }
-                finally
+
+                if (authoritativeFallbacks is { Count: > 0 })
                 {
-                    context.BatchDirectLeaseCollector = null;
+                    var distinctRunIds = new HashSet<Guid>(authoritativeFallbacks.Count);
+                    for (int i = 0; i < authoritativeFallbacks.Count; i++)
+                    {
+                        var f = fusable[authoritativeFallbacks[i].FusableIndex];
+                        distinctRunIds.Add(WorkflowRunDocument.Key(f.Visit.Visit.Intent.Run));
+                    }
+
+                    var runById = await WorkflowActivationStore.LoadRunsWithCursorBatchAsync(
+                        context,
+                        transactions.DataSource,
+                        transactions.DocumentStore,
+                        distinctRunIds,
+                        cancellationToken);
+
+                    context.BatchDirectLeaseCollector = directCollector;
+                    try
+                    {
+                        for (int i = 0; i < authoritativeFallbacks.Count; i++)
+                        {
+                            var (fusableIdx, priorDeferred, currentVisitElided) = authoritativeFallbacks[i];
+                            var f = fusable[fusableIdx];
+                            runById.TryGetValue(WorkflowRunDocument.Key(f.Visit.Visit.Intent.Run), out var preloadedRun);
+
+                            ImmutableArray<WorkflowVisitDocument> carryDeferred = priorDeferred;
+                            if (currentVisitElided &&
+                                transactions.FastPathEnabled &&
+                                f.Receipt.Outcome.Kind != AllocationOutcomeKind.ReviewRequired &&
+                                f.Visit.Origin is null &&
+                                f.Visit.ForkArm is null &&
+                                f.Visit.CompensationOf is null &&
+                                transactions.DirectStepHub?.IsDirectPool(f.Visit.Route.Pool) == true)
+                            {
+                                var completedCurrent = f.Visit with
+                                {
+                                    Visit = f.Visit.Visit with
+                                    {
+                                        Phase = DispatchPhase.Completed,
+                                        LastOutcomeRevision = Math.Max(f.Visit.Visit.LastOutcomeRevision, f.Receipt.Revision),
+                                    },
+                                };
+                                carryDeferred = carryDeferred.Add(completedCurrent);
+                            }
+
+                            await f.Coordinator.ResumeInOutcomeTransactionAsync(
+                                context,
+                                f.Visit,
+                                f.ActiveGeneration,
+                                f.Notice,
+                                f.Receipt,
+                                f.VerifiedOutcome,
+                                cancellationToken,
+                                preloadedRun,
+                                carryDeferred);
+                        }
+                    }
+                    finally
+                    {
+                        context.BatchDirectLeaseCollector = null;
+                    }
                 }
 
                 if (directCollector.Count > 0)
                 {
                     await fusable[0].Coordinator.FlushDirectLeaseBatchAsync(context, directCollector, freedSlots, cancellationToken);
+                }
+            }
+
+            foreach (var ((pool, _), remainingFreed) in freedSlots)
+            {
+                if (remainingFreed > 0)
+                {
+                    context.StagePoolWake(pool);
                 }
             }
         }

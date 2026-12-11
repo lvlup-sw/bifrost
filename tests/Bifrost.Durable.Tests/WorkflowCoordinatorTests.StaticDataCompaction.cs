@@ -4,14 +4,18 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Concurrent;
+using Bifrost.Builders;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
+using Bifrost.Services.Compilation;
 using Marten;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace Bifrost.Durable.Tests;
 
@@ -132,5 +136,299 @@ public sealed partial class WorkflowCoordinatorTests
         var inspectedRuns = await inspection.ReadWorkflowRunsAsync(run.Workflow, 10, ct);
         await Assert.That(inspectedRuns.Count).IsEqualTo(1);
         await Assert.That(inspectedRuns[0].TerminalOutcome).IsEqualTo(EdgeKind.Success);
+    }
+
+    [Test]
+    public async Task ThreeStepInProcessWorkflowExecutesZeroIntermediateVisitOrRunSelectsAndMaterializesTerminalDocuments()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = timeout.Token;
+
+        var step1Entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStep1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var fixture = await Fixture.StartAsync(
+            service: CompileThreeStepWorkflow(),
+            supervisedLimits: NewSupervisorLimits(),
+            polling: new SupervisorPollingPolicy
+            {
+                Interval = TimeSpan.FromMilliseconds(15),
+                MaxOwned = 8,
+                ScanBatch = 16,
+            },
+            effects: true,
+            effectPlan: new FixtureRerunEffectPlan(),
+            inProcessWorker: async (input, _, token) =>
+            {
+                if (input == 5)
+                {
+                    step1Entered.TrySetResult(true);
+                    await releaseStep1.Task.WaitAsync(token);
+                }
+
+                return input + 10;
+            },
+            productionFastPath: true);
+
+        var run = fixture.NewRun();
+        var started = await fixture.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+        await Assert.That(started).IsNotNull();
+
+        await step1Entered.Task.WaitAsync(ct);
+        long visitSelectsBefore = WorkflowActivationStore.LoadVisitsSelectCount;
+        long runSelectsBefore = WorkflowActivationStore.LoadRunsWithCursorSelectCount;
+        releaseStep1.TrySetResult(true);
+
+        await fixture.WaitForAsync("three-step direct workflow completion", async () =>
+        {
+            await using var query = fixture.Documents.QuerySession();
+            var doc = await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
+        });
+
+        long visitSelectsDelta = WorkflowActivationStore.LoadVisitsSelectCount - visitSelectsBefore;
+        long runSelectsDelta = WorkflowActivationStore.LoadRunsWithCursorSelectCount - runSelectsBefore;
+        await Assert.That(visitSelectsDelta).IsEqualTo(0L);
+        await Assert.That(runSelectsDelta).IsEqualTo(0L);
+
+        string docSchema = fixture.Documents.Options.DatabaseSchemaName;
+        var visitCount = await fixture.ExecuteEffectFixtureSqlAsync(
+            $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument");
+        var updatedVisitCount = await fixture.ExecuteEffectFixtureSqlAsync(
+            $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument WHERE xmax <> 0");
+        var resultCount = await fixture.ExecuteEffectFixtureSqlAsync(
+            $"SELECT count(*) FROM {docSchema}.mt_doc_workflowresultdocument");
+
+        await Assert.That((long)visitCount!).IsEqualTo(3L);
+        await Assert.That(updatedVisitCount).IsEqualTo(0L);
+        await Assert.That((long)resultCount!).IsEqualTo(3L);
+
+        await using var verifyQuery = fixture.Documents.QuerySession();
+        var settledRun = await verifyQuery.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+        await Assert.That(settledRun).IsNotNull();
+        await Assert.That(settledRun!.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+        await Assert.That(settledRun.Revision).IsEqualTo(4L);
+        await Assert.That(settledRun.State.GetInt32()).IsEqualTo(35);
+    }
+
+    [Test]
+    public async Task ConcurrentCursorRevisionAdvanceMidStepInvalidatesResidentSnapshotViaCasAndFallsBackToAuthoritativeReload()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = timeout.Token;
+
+        var step1Entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStep1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int step1Executions = 0;
+
+        await using var fixture = await Fixture.StartAsync(
+            service: CompileThreeStepWorkflow(),
+            supervisedLimits: NewSupervisorLimits(),
+            polling: new SupervisorPollingPolicy
+            {
+                Interval = TimeSpan.FromMilliseconds(15),
+                MaxOwned = 8,
+                ScanBatch = 16,
+            },
+            effects: true,
+            effectPlan: new FixtureRerunEffectPlan(),
+            inProcessWorker: async (input, _, token) =>
+            {
+                if (input == 5)
+                {
+                    Interlocked.Increment(ref step1Executions);
+                    step1Entered.TrySetResult(true);
+                    await releaseStep1.Task.WaitAsync(token);
+                }
+
+                return input + 10;
+            },
+            productionFastPath: true);
+
+        var run = fixture.NewRun();
+        Guid runDocId = WorkflowRunDocument.Key(run);
+        var started = await fixture.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+        await Assert.That(started).IsNotNull();
+
+        await step1Entered.Task.WaitAsync(ct);
+        long casMissBefore = WorkflowActivationStore.CursorCasMissFallbackCount;
+        long runSelectsBefore = WorkflowActivationStore.LoadRunsWithCursorSelectCount;
+
+        string docSchema = fixture.Documents.Options.DatabaseSchemaName;
+        var updatedRows = await fixture.ExecuteEffectFixtureSqlAsync(
+            $"UPDATE {docSchema}.workflow_run_cursor SET revision = revision + 1 WHERE id = $1 RETURNING revision",
+            runDocId);
+        await Assert.That((long)updatedRows!).IsEqualTo(2L);
+
+        releaseStep1.TrySetResult(true);
+
+        await fixture.WaitForAsync("three-step workflow completion after CAS fallback", async () =>
+        {
+            await using var query = fixture.Documents.QuerySession();
+            var doc = await query.LoadAsync<WorkflowRunDocument>(runDocId, ct);
+            return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
+        });
+
+        await Assert.That(WorkflowActivationStore.CursorCasMissFallbackCount).IsGreaterThan(casMissBefore);
+        await Assert.That(WorkflowActivationStore.LoadRunsWithCursorSelectCount).IsGreaterThan(runSelectsBefore);
+        await Assert.That(Volatile.Read(ref step1Executions)).IsEqualTo(1);
+
+        await using var verifyQuery = fixture.Documents.QuerySession();
+        var settledRun = await verifyQuery.LoadAsync<WorkflowRunDocument>(runDocId, ct);
+        await Assert.That(settledRun).IsNotNull();
+        await Assert.That(settledRun!.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+        await Assert.That(settledRun.Revision).IsEqualTo(5L);
+        await Assert.That(settledRun.State.GetInt32()).IsEqualTo(35);
+    }
+
+    [Test]
+    public async Task MidRunHostRestartAfterFastPathStepOneRecoversFromCursorAndResumesStepTwoWithoutRerunningStepOne()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var ct = timeout.Token;
+
+        string sharedSchema = "p" + Guid.NewGuid().ToString("N");
+        string sharedPool = Pool + sharedSchema;
+        var compiled = CompileThreeStepWorkflow();
+        int step1Completions = 0;
+        var host2Inputs = new ConcurrentQueue<int>();
+        var step2EnteredOnHost1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdStep2OnHost1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        try
+        {
+            WorkflowRunIdentity run;
+            Guid runDocId;
+            await using (var host1 = await Fixture.StartAsync(
+                service: compiled,
+                providerSchema: sharedSchema,
+                physicalPool: sharedPool,
+                supervisedLimits: NewSupervisorLimits(),
+                polling: new SupervisorPollingPolicy
+                {
+                    Interval = TimeSpan.FromMilliseconds(15),
+                    MaxOwned = 8,
+                    ScanBatch = 16,
+                },
+                effects: true,
+                effectPlan: new FixtureRerunEffectPlan(),
+                inProcessWorker: async (input, _, token) =>
+                {
+                    if (input == 5)
+                    {
+                        Interlocked.Increment(ref step1Completions);
+                        return input + 10;
+                    }
+
+                    step2EnteredOnHost1.TrySetResult(true);
+                    await holdStep2OnHost1.Task.WaitAsync(token);
+                    return input + 10;
+                },
+                productionFastPath: true))
+            {
+                run = host1.NewRun();
+                runDocId = WorkflowRunDocument.Key(run);
+                var started = await host1.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+                await Assert.That(started).IsNotNull();
+
+                await step2EnteredOnHost1.Task.WaitAsync(ct);
+
+                string docSchema = host1.Documents.Options.DatabaseSchemaName;
+                var midRunVisitCount = await host1.ExecuteEffectFixtureSqlAsync(
+                    $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument");
+                await Assert.That((long)midRunVisitCount!).IsEqualTo(1L);
+            }
+
+            await using (var host2 = await Fixture.StartAsync(
+                service: compiled,
+                providerSchema: sharedSchema,
+                physicalPool: sharedPool,
+                supervisedLimits: NewSupervisorLimits(),
+                polling: new SupervisorPollingPolicy
+                {
+                    Interval = TimeSpan.FromMilliseconds(15),
+                    MaxOwned = 8,
+                    ScanBatch = 16,
+                },
+                effects: true,
+                effectPlan: new FixtureRerunEffectPlan(),
+                inProcessWorker: (input, _, _) =>
+                {
+                    if (input == 5)
+                    {
+                        Interlocked.Increment(ref step1Completions);
+                    }
+
+                    host2Inputs.Enqueue(input);
+                    return ValueTask.FromResult(input + 10);
+                },
+                productionFastPath: true))
+            {
+                await host2.WaitForAsync("recovered three-step workflow completion on host2", async () =>
+                {
+                    await using var query = host2.Documents.QuerySession();
+                    var doc = await query.LoadAsync<WorkflowRunDocument>(runDocId, ct);
+                    return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
+                });
+
+                await Assert.That(Volatile.Read(ref step1Completions)).IsEqualTo(1);
+                await Assert.That(host2Inputs.ToArray().SequenceEqual([15, 25])).IsTrue();
+
+                string docSchema = host2.Documents.Options.DatabaseSchemaName;
+                var finalVisitCount = await host2.ExecuteEffectFixtureSqlAsync(
+                    $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument");
+                var updatedVisitCount = await host2.ExecuteEffectFixtureSqlAsync(
+                    $"SELECT count(*) FROM {docSchema}.mt_doc_workflowvisitdocument WHERE xmax <> 0");
+                var finalResultCount = await host2.ExecuteEffectFixtureSqlAsync(
+                    $"SELECT count(*) FROM {docSchema}.mt_doc_workflowresultdocument");
+
+                await Assert.That((long)finalVisitCount!).IsEqualTo(3L);
+                await Assert.That(updatedVisitCount).IsEqualTo(0L);
+                await Assert.That((long)finalResultCount!).IsEqualTo(3L);
+
+                await using var verifyQuery = host2.Documents.QuerySession();
+                var settledRun = await verifyQuery.LoadAsync<WorkflowRunDocument>(runDocId, ct);
+                await Assert.That(settledRun).IsNotNull();
+                await Assert.That(settledRun!.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+                await Assert.That(settledRun.Revision).IsEqualTo(4L);
+                await Assert.That(settledRun.State.GetInt32()).IsEqualTo(35);
+            }
+        }
+        finally
+        {
+            await using var cleanupConn = new NpgsqlConnection(baseConn);
+            await cleanupConn.OpenAsync(CancellationToken.None);
+            await using var dropCmd = new NpgsqlCommand(
+                $"DROP SCHEMA IF EXISTS \"{sharedSchema}doc\", \"{sharedSchema}msg\", \"{sharedSchema}queue\" CASCADE",
+                cleanupConn);
+            await dropCmd.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+    }
+
+    private static CompiledService CompileThreeStepWorkflow()
+    {
+        var definition = Service.Create("durable-proof");
+        var number = new Schema<int>(Schema);
+        var pool = definition.Pool("logical");
+        var job = definition.Job("execute", 1, number, number).In(pool);
+        job.Handler("durable.execute");
+        definition.Workflow("flow", 1, number)
+            .Dispatch("first", job, dispatch => dispatch
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "second"))
+            .Dispatch("second", job, dispatch => dispatch
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "third"))
+            .Dispatch("third", job, dispatch => dispatch
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "done"))
+            .End("done");
+
+        var compiler = ServiceCompiler.Compile(definition.Build());
+        return compiler.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiler.Diagnostics));
     }
 }
