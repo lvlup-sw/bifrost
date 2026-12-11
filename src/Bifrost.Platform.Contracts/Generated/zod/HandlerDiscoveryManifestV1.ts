@@ -9,7 +9,7 @@ import { z } from "zod";
 import { HandlerBindingDescriptorV1Schema } from "./HandlerBindingDescriptorV1.js";
 import { HandlerUpcasterDescriptorV1Schema } from "./HandlerUpcasterDescriptorV1.js";
 
-export const HandlerDiscoveryManifestV1Schema = z.strictObject({
+export const HandlerDiscoveryManifestV1Schema = z.looseObject({
     "protocolVersion": z.literal("1.0"),
     "supportedProtocolVersions": z.array(z.string()).min(1),
     "deploymentName": z.string().min(1).regex(new RegExp("\\S")),

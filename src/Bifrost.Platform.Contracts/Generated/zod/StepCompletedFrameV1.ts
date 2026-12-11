@@ -10,7 +10,7 @@ import { SpeculativeContinuationV1Schema } from "./SpeculativeContinuationV1.js"
 import { StepAttemptOutcomeKindV1Schema } from "./StepAttemptOutcomeKindV1.js";
 import { WorkflowInferenceEvidenceV1Schema } from "./WorkflowInferenceEvidenceV1.js";
 
-export const StepCompletedFrameV1Schema = z.strictObject({
+export const StepCompletedFrameV1Schema = z.looseObject({
     "kind": z.literal("completed"),
     "outcome": StepAttemptOutcomeKindV1Schema,
     "result": z.unknown().optional(),

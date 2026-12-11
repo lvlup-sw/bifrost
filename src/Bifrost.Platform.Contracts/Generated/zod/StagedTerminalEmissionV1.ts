@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const StagedTerminalEmissionV1Schema = z.strictObject({
+export const StagedTerminalEmissionV1Schema = z.looseObject({
     "terminalKey": z.string().min(1).regex(new RegExp("\\S")),
     "schemaId": z.string().min(1).regex(new RegExp("\\S")),
     "messageVersion": z.int().min(1).max(2147483647),

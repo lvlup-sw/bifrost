@@ -29,5 +29,5 @@
         "fenceRevision"
     ],
     "description": "Unary response body from `POST /bifrost/v1/effects:authorize`.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

@@ -15,7 +15,6 @@ namespace Bifrost.Contracts.Generated;
 /// `kind: &quot;heartbeat&quot;` NDJSON frame streamed on `POST /bifrost/v1/steps:execute`
 /// to keep L7 proxies alive and feed batched server lease renewal.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StepHeartbeatFrameV1 : StepStreamFrameV1, IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

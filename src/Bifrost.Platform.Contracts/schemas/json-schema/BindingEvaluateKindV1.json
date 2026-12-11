@@ -15,7 +15,8 @@
         "prepare_compensation",
         "upcast_and_prepare",
         "standalone_submission",
-        "schedule_occurrence"
+        "schedule_occurrence",
+        "supervised_dispatch_policy"
     ],
-    "description": "Closed transition taxonomy handled by `POST /bifrost/v1/bindings:evaluate` (`B2`),\ncovering all eight non-step workflow transition classes, `B1` revision misses,\nand deployment state upcasting (#478)."
+    "description": "Closed transition taxonomy handled by `POST /bifrost/v1/bindings:evaluate` (`B2`),\ncovering all eight non-step workflow transition classes, `B1` revision misses,\ndeployment state upcasting, and supervised external-work and dependency\ndispatch policy (#478)."
 }

@@ -18,7 +18,6 @@ namespace Bifrost.Contracts.Generated;
 /// unconditionally and applies this continuation in the same single-RTT SQL CTE if and
 /// only if `workflow_run_cursor.revision == expectedRunRevision`.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record SpeculativeContinuationV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

@@ -12,7 +12,7 @@ import { StagedDispatchIntentV1Schema } from "./StagedDispatchIntentV1.js";
 import { StagedTerminalEmissionV1Schema } from "./StagedTerminalEmissionV1.js";
 import { StateEnvelopeV1Schema } from "./StateEnvelopeV1.js";
 
-export const SpeculativeContinuationV1Schema = z.strictObject({
+export const SpeculativeContinuationV1Schema = z.looseObject({
     "expectedRunRevision": z.int().min(0).max(2147483647),
     "nextState": StateEnvelopeV1Schema,
     "nextNode": z.string().min(1).regex(new RegExp("\\S")).optional(),

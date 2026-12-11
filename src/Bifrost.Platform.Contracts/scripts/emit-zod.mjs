@@ -670,7 +670,8 @@ function reference(name, context) {
 }
 
 // A JSON Schema object with no `additionalProperties: false` admits unknown
-// members. `looseObject` keeps them on the
+// members. An explicit `additionalProperties: true` marks a model that is open by
+// design, such as a handler protocol frame. `looseObject` keeps them on the
 // parsed value rather than stripping them, so a consumer that reads a document
 // from a newer producer and writes it back does not silently drop its slots.
 function objectExpression(node, context) {
@@ -688,8 +689,8 @@ function objectExpression(node, context) {
   });
 
   const shape = members.length === 0 ? "{}" : `{\n    ${members.join(",\n    ")},\n  }`;
-  if ("additionalProperties" in node && node.additionalProperties !== false) {
-    fail(`${context.where}: only additionalProperties: false is supported beside named properties`);
+  if ("additionalProperties" in node && typeof node.additionalProperties !== "boolean") {
+    fail(`${context.where}: only a boolean additionalProperties is supported beside named properties`);
   }
   let expression = node.additionalProperties === false ? `z.strictObject(${shape})` : `z.looseObject(${shape})`;
 

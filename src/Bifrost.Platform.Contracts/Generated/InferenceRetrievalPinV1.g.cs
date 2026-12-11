@@ -14,7 +14,6 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// Retrieval profile pin recorded inside `WorkflowInferenceEvidenceV1`.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record InferenceRetrievalPinV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

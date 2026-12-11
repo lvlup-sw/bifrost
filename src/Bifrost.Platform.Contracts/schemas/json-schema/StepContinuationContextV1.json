@@ -71,5 +71,5 @@
         "loopIterations"
     ],
     "description": "Pinned workflow cursor context attached to `StepExecuteRequestV1` so the Handler SDK\ncan pre-evaluate `B1` speculative continuations in-process with zero extra round trips.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

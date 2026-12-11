@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { BindingEvaluateResultV1Schema } from "./BindingEvaluateResultV1.js";
 
-export const BindingEvaluateBatchResponseV1Schema = z.strictObject({
+export const BindingEvaluateBatchResponseV1Schema = z.looseObject({
     "protocolVersion": z.literal("1.0"),
     "results": z.array(BindingEvaluateResultV1Schema).min(1),
   });

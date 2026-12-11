@@ -18,12 +18,13 @@ An early draft of the server deployment design (#397) assumed `Bifrost.Server` w
 
 `Bifrost.Server` does not introduce a second workflow representation, a runtime saga generator, or a separate server validator. When a handler deployment registers portable service declarations, `Bifrost.Server` compiles the payload with `ServiceCompiler.CompileJson(string json, modules)` (`src/Bifrost/Services/Compilation/ServiceCompiler.cs`).
 
-`CompileJson` runs the exact same normalization and validation pipeline as build-time C# source generation (`ServiceDeclarationPipeline`):
+`CompileJson` runs the same graph normalization and validation pipeline as build-time C# source generation (`ServiceDeclarationPipeline`):
 
 - `GraphValidator.Normalize` and `GraphValidator.Validate`
 - `WorkflowValidator` and the `AGWF*` diagnostic catalog
-- Ontology action-reference validation (`WorkflowActionReference`)
 - Deterministic canonical graph digest computation and emission of `WorkflowTransitionTable`, `CoordinatorManifest`, `DispatcherManifest`, and `WorkerManifest`
+
+Ontology action-reference validation (`WorkflowActionReference`, `AGWF040`) is not part of `CompileJson`. It needs the ontology action catalog, which exists only at build time. A handler built with the .NET Handler SDK gets that check from the source generator. Registration does not check action references again, so a portable declaration from another toolchain registers without it.
 
 A portable declaration that passes `CompileJson` at deployment registration produces the exact same graph digest and transition table as its C# `[Service]` counterpart.
 

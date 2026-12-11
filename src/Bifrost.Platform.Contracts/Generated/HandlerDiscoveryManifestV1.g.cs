@@ -15,7 +15,6 @@ namespace Bifrost.Contracts.Generated;
 /// Discovery manifest returned by a Handler SDK worker (`GET /bifrost/v1/discovery`)
 /// when an immutable deployment is registered with `Bifrost.Server` (`B3`).
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record HandlerDiscoveryManifestV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

@@ -15,7 +15,6 @@ namespace Bifrost.Contracts.Generated;
 /// Pinned workflow cursor context attached to `StepExecuteRequestV1` so the Handler SDK
 /// can pre-evaluate `B1` speculative continuations in-process with zero extra round trips.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StepContinuationContextV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

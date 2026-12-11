@@ -14,7 +14,6 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// Optional authenticated model provenance attached to a `completed` step frame.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record WorkflowInferenceEvidenceV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

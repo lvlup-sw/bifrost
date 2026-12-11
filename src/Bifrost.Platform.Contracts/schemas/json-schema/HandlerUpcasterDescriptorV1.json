@@ -28,5 +28,5 @@
         "toVersion"
     ],
     "description": "Declared `IWorkflowStateUpcaster` step advertised during deployment discovery (`B3`, `B4`).",
-    "additionalProperties": false
+    "additionalProperties": true
 }

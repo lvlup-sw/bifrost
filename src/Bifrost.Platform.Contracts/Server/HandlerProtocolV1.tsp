@@ -25,11 +25,12 @@ namespace LevelUp.Bifrost.Contracts;
  * - `Bifrost.Server` 4.x supports Handler SDK deployments speaking protocol `1.0`
  *   across the entire `4.x` release line and at least two minor releases (`N-2`)
  *   and twelve months after any `2.0` handler protocol is introduced.
- * - Within protocol `1.0`, new optional fields are additive; closed frame and
- *   outcome discriminators fail closed on unknown values.
+ * - Within protocol `1.0`, new optional fields are additive: models accept unknown
+ *   properties, so an older peer ignores a field that a newer peer adds. Closed frame,
+ *   outcome, and evaluate-kind discriminators fail closed on unknown values.
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model HandlerProtocolSupportWindowV1 {
   /** Wire protocol identifier (`bifrost.handler.v1`). */
   protocolId: "bifrost.handler.v1";
@@ -59,7 +60,7 @@ model HandlerProtocolSupportWindowV1 {
  * `encoding` to `"inline"` and enforces an inline UTF-8 payload cap of 262,144 bytes (256 KiB).
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model StateEnvelopeV1 {
   /** Portable state schema identifier (`INV-8`: never an assembly-qualified CLR type). */
   @minLength(1)
@@ -90,7 +91,7 @@ model StateEnvelopeV1 {
 
 /** One previously committed sub-step memo hydrated inline on `attempt > 1` (`R5`). */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model HandlerMemoEntryV1 {
   /** Logical sub-step key within `(tenant, effectScope)`. */
   @minLength(1)
@@ -117,7 +118,7 @@ model HandlerMemoEntryV1 {
  * can pre-evaluate `B1` speculative continuations in-process with zero extra round trips.
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model StepContinuationContextV1 {
   /** Portable workflow name. */
   @minLength(1)
@@ -168,7 +169,7 @@ model StepContinuationContextV1 {
  * Server-initiated cancellation resets the HTTP/2 stream (`RST_STREAM` `CANCEL`).
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model StepExecuteRequestV1 {
   /** Handler protocol revision (`1.0`). */
   protocolVersion: "1.0";
@@ -244,7 +245,7 @@ model StepExecuteRequestV1 {
 
 /** Retrieval profile pin recorded inside `WorkflowInferenceEvidenceV1`. */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model InferenceRetrievalPinV1 {
   /** Pinned retrieval index version. */
   @minLength(1)
@@ -264,7 +265,7 @@ model InferenceRetrievalPinV1 {
 
 /** Citation / retrieval source digest recorded inside `WorkflowInferenceEvidenceV1`. */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model InferenceSourceEvidenceV1 {
   /** Logical source or corpus identifier. */
   @minLength(1)
@@ -300,7 +301,7 @@ model InferenceSourceEvidenceV1 {
 
 /** Optional authenticated model provenance attached to a `completed` step frame. */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model WorkflowInferenceEvidenceV1 {
   /** Authenticated actor or service principal under which inference ran. */
   @minLength(1)
@@ -321,7 +322,7 @@ model WorkflowInferenceEvidenceV1 {
 
 /** Successor `Dispatch` intent pre-staged inside `SpeculativeContinuationV1` or `BindingEvaluateResultV1`. */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model StagedDispatchIntentV1 {
   /** Successor catalog job name. */
   @minLength(1)
@@ -363,7 +364,7 @@ model StagedDispatchIntentV1 {
 
 /** Successor subworkflow start pre-staged when a continuation enters `NodeKind.Child`. */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model StagedChildStartV1 {
   /** Target child workflow name. */
   @minLength(1)
@@ -385,7 +386,7 @@ model StagedChildStartV1 {
 
 /** Named `End` terminal message emission pre-staged when a continuation reaches an emitting terminal node. */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model StagedTerminalEmissionV1 {
   /** Named `End` node key in the workflow graph. */
   @minLength(1)
@@ -419,7 +420,7 @@ model StagedTerminalEmissionV1 {
  * only if `workflow_run_cursor.revision == expectedRunRevision`.
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model SpeculativeContinuationV1 {
   /** Cursor revision against which this continuation was computed. */
   @minValue(0)
@@ -462,7 +463,7 @@ enum StepAttemptOutcomeKindV1 {
  * to keep L7 proxies alive and feed batched server lease renewal.
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model StepHeartbeatFrameV1 {
   /** Frame discriminator (`heartbeat`). */
   kind: "heartbeat";
@@ -481,7 +482,7 @@ model StepHeartbeatFrameV1 {
  * outcome under the active attempt's `leaseToken` fence (`R5`).
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model StepMemoFrameV1 {
   /** Frame discriminator (`memo`). */
   kind: "memo";
@@ -511,7 +512,7 @@ model StepMemoFrameV1 {
  * releases its execution slot and allocator lease until `recheckAtUtc` (`R6`).
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model StepYieldFrameV1 {
   /** Frame discriminator (`yield`). */
   kind: "yield";
@@ -530,7 +531,7 @@ model StepYieldFrameV1 {
  * `WorkflowInferenceEvidenceV1`, and optional `B1` speculative continuation (`R2`, `R6`).
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model StepCompletedFrameV1 {
   /** Frame discriminator (`completed`). */
   kind: "completed";
@@ -596,7 +597,7 @@ enum EffectPermitDispositionV1 {
  * `WorkflowEffectJournal` permit before executing a non-idempotent external mutation (`R5`).
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model EffectAuthorizeRequestV1 {
   /** Handler protocol revision (`1.0`). */
   protocolVersion: "1.0";
@@ -645,7 +646,7 @@ model EffectAuthorizeRequestV1 {
 
 /** Unary response body from `POST /bifrost/v1/effects:authorize`. */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model EffectAuthorizeResponseV1 {
   /** Whether the external mutation is newly permitted, already observed, or quarantined. */
   disposition: EffectPermitDispositionV1;
@@ -678,7 +679,7 @@ enum EffectObservationDispositionV1 {
  * the visit in `ReviewRequired`.
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model EffectObserveRequestV1 {
   /** Handler protocol revision (`1.0`). */
   protocolVersion: "1.0";
@@ -730,7 +731,7 @@ model EffectObserveRequestV1 {
 
 /** Unary response body from `POST /bifrost/v1/effects:observe`. */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model EffectObserveResponseV1 {
   /** True when the observation has been durably committed to `WorkflowEffectJournal`. */
   acknowledged: boolean;
@@ -746,7 +747,8 @@ model EffectObserveResponseV1 {
 /**
  * Closed transition taxonomy handled by `POST /bifrost/v1/bindings:evaluate` (`B2`),
  * covering all eight non-step workflow transition classes, `B1` revision misses,
- * and deployment state upcasting (#478).
+ * deployment state upcasting, and supervised external-work and dependency
+ * dispatch policy (#478).
  */
 @jsonSchema
 enum BindingEvaluateKindV1 {
@@ -763,11 +765,12 @@ enum BindingEvaluateKindV1 {
   upcast_and_prepare: "upcast_and_prepare",
   standalone_submission: "standalone_submission",
   schedule_occurrence: "schedule_occurrence",
+  supervised_dispatch_policy: "supervised_dispatch_policy",
 }
 
 /** One pure evaluation item inside a batched `POST /bifrost/v1/bindings:evaluate` request. */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model BindingEvaluateItemV1 {
   /** Caller-assigned correlation key within the batch. */
   @minLength(1)
@@ -830,7 +833,7 @@ model BindingEvaluateItemV1 {
 
 /** Batched unary request body for `POST /bifrost/v1/bindings:evaluate` (`B2`). */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model BindingEvaluateBatchRequestV1 {
   /** Handler protocol revision (`1.0`). */
   protocolVersion: "1.0";
@@ -853,7 +856,7 @@ model BindingEvaluateBatchRequestV1 {
 
 /** One evaluation result corresponding to an item in `BindingEvaluateBatchRequestV1`. */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model BindingEvaluateResultV1 {
   /** Correlation key matching `BindingEvaluateItemV1.itemId`. */
   @minLength(1)
@@ -890,7 +893,7 @@ model BindingEvaluateResultV1 {
 
 /** Batched unary response body from `POST /bifrost/v1/bindings:evaluate` (`B2`). */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model BindingEvaluateBatchResponseV1 {
   /** Handler protocol revision (`1.0`). */
   protocolVersion: "1.0";
@@ -905,7 +908,7 @@ model BindingEvaluateBatchResponseV1 {
  * compiler-emitted `B3-lite` RFC 6901 JSON Pointer hints (`R2`).
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model HandlerBindingDescriptorV1 {
   /** Binding identifier matching `BindingReference.Id`. */
   @minLength(1)
@@ -927,7 +930,7 @@ model HandlerBindingDescriptorV1 {
 
 /** Declared `IWorkflowStateUpcaster` step advertised during deployment discovery (`B3`, `B4`). */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model HandlerUpcasterDescriptorV1 {
   /** Portable state schema identifier (`StateEnvelopeV1.schemaId`). */
   @minLength(1)
@@ -948,7 +951,7 @@ model HandlerUpcasterDescriptorV1 {
  * when an immutable deployment is registered with `Bifrost.Server` (`B3`).
  */
 @jsonSchema
-@extension("additionalProperties", false)
+@extension("additionalProperties", true)
 model HandlerDiscoveryManifestV1 {
   /** Primary protocol version spoken by this worker (`1.0`). */
   protocolVersion: "1.0";

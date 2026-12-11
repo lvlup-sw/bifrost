@@ -45,7 +45,7 @@ namespace Bifrost.Contracts.Generated
             "soft",
         };
 
-        /// <summary>The 13 wire values of the closed <c>BindingEvaluateKindV1</c> enum.</summary>
+        /// <summary>The 14 wire values of the closed <c>BindingEvaluateKindV1</c> enum.</summary>
         public static readonly string[] BindingEvaluateKindV1 = new[]
         {
             "workflow_start",
@@ -61,6 +61,7 @@ namespace Bifrost.Contracts.Generated
             "upcast_and_prepare",
             "standalone_submission",
             "schedule_occurrence",
+            "supervised_dispatch_policy",
         };
 
         /// <summary>The 4 wire values of the closed <c>CodingAttemptOutcome</c> enum.</summary>
