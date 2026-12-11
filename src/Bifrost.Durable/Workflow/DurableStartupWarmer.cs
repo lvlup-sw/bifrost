@@ -26,6 +26,18 @@ internal static class DurableStartupWarmer
         var csb = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
         if (!csb.Pooling)
         {
+            var unpooledStore = services.GetService<IDocumentStore>();
+            string? unpooledSchema = unpooledStore?.Options?.DatabaseSchemaName;
+            if (!string.IsNullOrWhiteSpace(unpooledSchema))
+            {
+                await using var probe = await dataSource.OpenConnectionAsync(cancellationToken);
+                var probed = await ProbeCoordinatorTablesAsync(probe, unpooledSchema, cancellationToken);
+                if (probed.HasRunCursor)
+                {
+                    WorkflowActivationStore.MarkCursorTableReady(dataSource, unpooledStore, unpooledSchema);
+                }
+            }
+
             return;
         }
 

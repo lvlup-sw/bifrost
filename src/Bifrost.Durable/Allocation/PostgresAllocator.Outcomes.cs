@@ -111,7 +111,7 @@ public sealed partial class PostgresAllocator
                             OR (NOT $12 AND $13 = 0 AND $14 = '00000000-0000-0000-0000-000000000000'::uuid AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))))
                 )
             RETURNING i.tenant, i.work_id, i.revision, timing.now,
-                      ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = 1 AND i.fast_claim AND i.fast_lease_id = $6) AS virtual_outcome
+                      ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = 1 AND i.fast_claim AND i.fast_lease_id IS NOT NULL AND i.fast_lease_id = $6) AS virtual_outcome
         ), written AS (
             INSERT INTO bifrost_allocation.outcome (
                 tenant, work_id, revision, outcome_kind, result_reference, reason,

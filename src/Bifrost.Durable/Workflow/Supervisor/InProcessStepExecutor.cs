@@ -73,6 +73,15 @@ internal sealed partial class InProcessStepExecutor(
                 {
                     output = (await this.handlers.InvokeAsync(workerRequest, attemptToken)).Clone();
                 });
+            cancellationToken.ThrowIfCancellationRequested();
+            if (deadlineCts.IsCancellationRequested)
+            {
+                return new StepExecutionOutcome
+                {
+                    Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "ExecutionDeadlineElapsed"),
+                };
+            }
+
             return new StepExecutionOutcome
             {
                 Outcome = new AllocationOutcome(AllocationOutcomeKind.Succeeded),

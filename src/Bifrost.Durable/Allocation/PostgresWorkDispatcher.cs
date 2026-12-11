@@ -141,7 +141,28 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             (this.completionWaiters ??= []).Add((targetCount, tcs));
         }
 
-        return cancellationToken.CanBeCanceled ? tcs.Task.WaitAsync(cancellationToken) : tcs.Task;
+        if (!cancellationToken.CanBeCanceled)
+        {
+            return tcs.Task;
+        }
+
+        var registration = cancellationToken.Register(
+            static state =>
+            {
+                var (dispatcher, signal) = ((PostgresWorkDispatcher, TaskCompletionSource<long>))state!;
+                lock (dispatcher.completionWaitersGate)
+                {
+                    dispatcher.completionWaiters?.RemoveAll(waiter => ReferenceEquals(waiter.Signal, signal));
+                }
+            },
+            (this, tcs));
+        _ = tcs.Task.ContinueWith(
+            static (_, state) => ((CancellationTokenRegistration)state!).Dispose(),
+            registration,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        return tcs.Task.WaitAsync(cancellationToken);
     }
 
     private void RecordCompletions(long count)
@@ -269,13 +290,12 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             HashSet<int>? leasedIndices = null;
             if (reserved > 0)
             {
-                DateTimeOffset now = DateTimeOffset.UtcNow;
                 var candidates = new List<DirectLeaseCandidate>(reserved);
                 var candidateRequestIndices = new List<int>(reserved);
                 for (int i = 0; i < requests.Count && candidates.Count < reserved; i++)
                 {
                     var req = requests[i];
-                    if (req.FirstGrantAfter is { } deferUntil && deferUntil > now)
+                    if (req.FirstGrantAfter is not null)
                     {
                         continue;
                     }
@@ -1881,6 +1901,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 else
                 {
                     await Task.Yield();
+                    if (!stopWhenDrained)
+                    {
+                        forceFallbackProbe = true;
+                    }
                 }
             }
             catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)

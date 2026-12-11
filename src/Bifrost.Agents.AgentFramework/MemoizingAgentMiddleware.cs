@@ -233,12 +233,20 @@ public sealed class MemoizingAgentChatClient : DelegatingChatClient
         try
         {
             var aggregated = collected.ToChatResponse();
-            await scope.Context.RunAsync(
+            var committed = await scope.Context.RunAsync(
                 stepKey,
                 ChatResponseTypeInfo,
                 _ => ValueTask.FromResult(aggregated),
                 ChatStepSchemaId,
                 cancellationToken);
+            if (!ReferenceEquals(committed, aggregated)
+                && !JsonSerializer.SerializeToUtf8Bytes(committed, ChatResponseTypeInfo).AsSpan()
+                    .SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(aggregated, ChatResponseTypeInfo)))
+            {
+                throw new InvalidOperationException(
+                    "A concurrent turn committed a different response for this step. Retry the turn to replay the committed response.");
+            }
+
             activity?.SetTag("bifrost.memo.replayed", false);
         }
         catch (Exception ex)

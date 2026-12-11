@@ -92,6 +92,11 @@ public sealed partial class WorkflowTransactions
             {
                 result = await work(context, cancellationToken);
                 await context.WriteHistoryAsync(cancellationToken);
+                if (this.FastPathEnabled)
+                {
+                    await MartenBatchDocumentWriter.FlushAsync(this.documents, session, transaction, context.TakeStagedRunCursors(), cancellationToken);
+                }
+
                 await session.SaveChangesAsync(cancellationToken);
                 await context.ObserveWriteAsync("documents", cancellationToken);
                 await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken);

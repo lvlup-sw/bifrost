@@ -96,6 +96,7 @@ public sealed partial class PostgresAllocator
                 outcome_reason = CASE WHEN i.revision = 0 AND e.was_fast_claim AND e.fast_lease_id IS NOT NULL THEN NULLIF(e.reason, '') ELSE i.outcome_reason END
             FROM eligible AS e
             WHERE i.tenant = e.tenant AND i.work_id = e.work_id
+              AND i.outcome_kind IS NULL AND i.lease_id = e.lease_id AND i.lease_expires_at > e.now
             RETURNING e.ord, i.tenant, i.work_id, i.revision, e.outcome_kind, e.result_ref, e.reason, e.lease_id, e.now, e.was_fast_claim, e.fast_lease_id
         ),
         written AS (
@@ -199,11 +200,11 @@ public sealed partial class PostgresAllocator
               AND ps.open_pool + c.pool_rank <= $12
               AND tob.open_cnt + c.tenant_rank <= $13
             ON CONFLICT DO NOTHING
-            RETURNING tenant, invocation_id, admitted_at
+            RETURNING tenant, invocation_id, work_id, admitted_at
         )
         SELECT c.ord, ins.admitted_at
         FROM candidates AS c
-        JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id
+        JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id AND ins.work_id = c.work_id
         ORDER BY c.ord
         """;
 
@@ -331,11 +332,11 @@ public sealed partial class PostgresAllocator
             JOIN gen_check AS gc ON gc.tenant = c.tenant AND gc.scope = c.scope AND gc.generation = c.generation
             WHERE t.now < c.deadline
             ON CONFLICT DO NOTHING
-            RETURNING tenant, invocation_id, admitted_at
+            RETURNING tenant, invocation_id, work_id, admitted_at
         )
         SELECT c.ord, ins.admitted_at
         FROM candidates AS c
-        JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id
+        JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id AND ins.work_id = c.work_id
         ORDER BY c.ord
         """;
 
@@ -576,7 +577,7 @@ public sealed partial class PostgresAllocator
         AddIntParam(cmd, fairness?.Pending ?? 0);
         AddIntParam(cmd, fairness?.Concurrency ?? 0);
         AddIntParam(cmd, pending.PoolCeiling(request.WorkClass));
-        AddIntParam(cmd, pending.RoutePerTenant ?? pending.PerTenant);
+        AddIntParam(cmd, pending.TenantCeiling(request.WorkClass));
         AddIntParam(cmd, fairness?.Pending ?? 0);
         AddIntParam(cmd, priority);
         AddTextParam(cmd, laneKey);
@@ -763,7 +764,7 @@ public sealed partial class PostgresAllocator
     {
         var inserted = new HashSet<int>(items.Count);
         int count = items.Count;
-        if (count == 0 || limits.FairnessKey is not null || pending.ClassWatermarks is not null)
+        if (count == 0 || limits.FairnessKey is not null || pending.ClassWatermarks is not null || pending.TenantClassWatermarks is not null)
         {
             return (false, inserted);
         }

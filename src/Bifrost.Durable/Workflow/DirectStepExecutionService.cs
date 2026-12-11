@@ -33,8 +33,15 @@ internal sealed partial class DirectStepExecutionService(
     TimeProvider clock,
     ILogger<DirectStepExecutionService> logger) : BackgroundService, IHostedLifecycleService
 {
+    /// <summary>One claim attempt in this many tries to reclaim expired work first, so a steady backlog cannot starve it.</summary>
+    private const int ReclaimShareUnderLoad = 64;
+
+    /// <summary>The number of expired candidates one reclaim reads. A full page moves the pool's cursor past it.</summary>
+    private const int ReclaimPageSize = 8;
+
     private readonly HostActivationCheck[] roles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
     private readonly ConcurrentDictionary<Guid, ActiveLease> activeLeases = new();
+    private readonly ConcurrentDictionary<string, Guid> reclaimCursors = new(StringComparer.Ordinal);
 
     public Task StartingAsync(CancellationToken cancellationToken)
     {
@@ -175,6 +182,7 @@ internal sealed partial class DirectStepExecutionService(
         int inFlight = 0;
         var runningTasks = new ConcurrentDictionary<Guid, Task>();
         long idleSweepCounter = 0;
+        long claimAttempts = 0;
 
         int refillBatchFloor = Math.Max(1, Math.Min(32, maxInFlight / 4));
         TimeSpan refillCoalesceWait = TimeSpan.FromMilliseconds(1);
@@ -183,7 +191,8 @@ internal sealed partial class DirectStepExecutionService(
         {
             Interlocked.Increment(ref inFlight);
             Guid workId = item.Claim.WorkId;
-            var task = this.ExecuteAndCompleteVisitAsync(
+            Task? task = null;
+            task = this.ExecuteAndCompleteVisitAsync(
                 pool,
                 item,
                 executionTimeout,
@@ -194,7 +203,11 @@ internal sealed partial class DirectStepExecutionService(
                 stoppingToken,
                 () =>
                 {
-                    runningTasks.TryRemove(workId, out _);
+                    if (task is not null)
+                    {
+                        runningTasks.TryRemove(new KeyValuePair<Guid, Task>(workId, task));
+                    }
+
                     Interlocked.Decrement(ref inFlight);
                     slotReleased.Release();
                 });
@@ -258,6 +271,7 @@ internal sealed partial class DirectStepExecutionService(
                         leaseDuration,
                         Math.Min(room, 128),
                         idleSweepCounter,
+                        ++claimAttempts,
                         stoppingToken);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -321,8 +335,18 @@ internal sealed partial class DirectStepExecutionService(
         TimeSpan leaseDuration,
         int wanted,
         long idleSweepCounter,
+        long claimAttempt,
         CancellationToken cancellationToken)
     {
+        if (claimAttempt % ReclaimShareUnderLoad == 0)
+        {
+            var reclaimedUnderLoad = await this.TryReclaimExpiredVisitAsync(pool, dataSource, scopedServices, leaseDuration, cancellationToken);
+            if (reclaimedUnderLoad is not null)
+            {
+                return [reclaimedUnderLoad];
+            }
+        }
+
         var batch = await dispatcher.GrantBatchAndClaimVisitsAsync(pool, this.roles, leaseDuration, wanted, cancellationToken);
         if (batch is { Count: > 0 })
         {
@@ -359,10 +383,21 @@ internal sealed partial class DirectStepExecutionService(
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        var candidates = await PostgresAllocator.ReadSupervisionCandidatesAsync(tx, [pool], Guid.Empty, 8, cancellationToken);
+        Guid after = this.reclaimCursors.TryGetValue(pool, out var cursor) ? cursor : Guid.Empty;
+        var candidates = await PostgresAllocator.ReadSupervisionCandidatesAsync(tx, [pool], after, ReclaimPageSize, cancellationToken);
         if (candidates.Count == 0)
         {
+            this.reclaimCursors.TryRemove(pool, out _);
             return null;
+        }
+
+        if (candidates.Count < ReclaimPageSize)
+        {
+            this.reclaimCursors.TryRemove(pool, out _);
+        }
+        else
+        {
+            this.reclaimCursors[pool] = candidates[^1].WorkId;
         }
 
         var allocator = scopedServices.GetRequiredService<PostgresAllocator>();
@@ -524,7 +559,7 @@ internal sealed partial class DirectStepExecutionService(
         }
         finally
         {
-            this.activeLeases.TryRemove(claim.WorkId, out _);
+            this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(claim.WorkId, active));
             onFinished();
         }
     }
@@ -546,7 +581,7 @@ internal sealed partial class DirectStepExecutionService(
         TimeSpan leaseDuration,
         CancellationToken stoppingToken)
     {
-        TimeSpan interval = TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(100).Ticks, leaseDuration.Ticks / 3));
+        TimeSpan interval = TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(10).Ticks, leaseDuration.Ticks / 3));
         using var timer = new PeriodicTimer(interval, clock);
         try
         {

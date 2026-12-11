@@ -11,36 +11,37 @@ namespace Bifrost.Durable.Allocation;
 
 public sealed partial class PostgresAllocator
 {
+    // Warming uses a blank pool name. Every public entry point rejects a blank pool, so it cannot match a real pool row.
     private const string WarmBatchPlpgsqlSql = """
         SELECT
             (SELECT count(*) FROM bifrost_allocation.grant_workflow_batch(
-                '__bifrost_plan_warm__', 1, 1, 1, 0, 0, '', 0, 0, false, 0,
+                ' ', 1, 1, 1, 0, 0, '', 0, 0, false, 0,
                 interval '0', NULL, true, interval '30 seconds', false)),
             (SELECT count(*) FROM bifrost_allocation.handoff_workflow_batch(
-                ARRAY['__bifrost_plan_warm__'],
+                ARRAY[' '],
                 ARRAY['00000000-0000-0000-0000-000000000000'::uuid],
                 ARRAY['00000000-0000-0000-0000-000000000000'::uuid],
                 ARRAY[1::smallint],
                 ARRAY[''],
                 ARRAY[''],
-                '__bifrost_plan_warm__', 1, false, 1, 1, 0, 0, '', 0, 0, false, 0,
+                ' ', 1, false, 1, 1, 0, 0, '', 0, 0, false, 0,
                 interval '0', NULL, true, interval '30 seconds'))
         """;
 
     private const string WarmShardPlpgsqlSql = """
         SELECT
             (SELECT count(*) FROM bifrost_allocation.grant_relaxed_shard_batch(
-                '__bifrost_plan_warm__', 0, 1, 0, interval '0', NULL, true, interval '30 seconds')),
+                ' ', 0, 1, 0, interval '0', NULL, true, interval '30 seconds')),
             (SELECT count(*) FROM bifrost_allocation.grant_relaxed_shard_core(
-                '__bifrost_plan_warm__', 0, 0, 0, 1, 0, interval '0', NULL, true, interval '30 seconds')),
+                ' ', 0, 0, 0, 1, 0, interval '0', NULL, true, interval '30 seconds')),
             (SELECT count(*) FROM bifrost_allocation.handoff_relaxed_shard_batch(
-                ARRAY['__bifrost_plan_warm__'],
+                ARRAY[' '],
                 ARRAY['00000000-0000-0000-0000-000000000000'::uuid],
                 ARRAY['00000000-0000-0000-0000-000000000000'::uuid],
                 ARRAY[1::smallint],
                 ARRAY[''],
                 ARRAY[''],
-                '__bifrost_plan_warm__', 0, 1, false, 0, interval '0', NULL, true, interval '30 seconds'))
+                ' ', 0, 1, false, 0, interval '0', NULL, true, interval '30 seconds'))
         """;
 
     internal static async Task WarmBatchPlpgsqlPlansAsync(NpgsqlConnection connection, CancellationToken cancellationToken)

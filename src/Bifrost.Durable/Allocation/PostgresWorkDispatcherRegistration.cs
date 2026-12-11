@@ -108,16 +108,28 @@ public static partial class PostgresWorkDispatcherRegistration
         public async Task StartingAsync(CancellationToken cancellationToken)
         {
             this.wakeScope ??= dispatcher.ActiveWakeNotifier?.AcquireScope();
-            var warmTask = dispatcher.WarmAsync(cancellationToken);
-            if (dispatcher.ActiveWakeNotifier is PostgresWakeNotifier postgresWake)
+            try
             {
-                await Task.WhenAll(
-                    warmTask,
-                    postgresWake.WaitUntilListeningOrDisabledAsync(ListenerReadyTimeout, cancellationToken));
+                var warmTask = dispatcher.WarmAsync(cancellationToken);
+                if (dispatcher.ActiveWakeNotifier is PostgresWakeNotifier postgresWake)
+                {
+                    await Task.WhenAll(
+                        warmTask,
+                        postgresWake.WaitUntilListeningOrDisabledAsync(ListenerReadyTimeout, cancellationToken));
+                }
+                else
+                {
+                    await warmTask;
+                }
             }
-            else
+            catch (Exception)
             {
-                await warmTask;
+                if (Interlocked.Exchange(ref this.wakeScope, null) is { } failedScope)
+                {
+                    await failedScope.DisposeAsync();
+                }
+
+                throw;
             }
 
             readiness.MarkReady(warmerKey);

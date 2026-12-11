@@ -70,7 +70,8 @@ public sealed partial class DurableOutcomeWriter
             var item = items[i];
             if (!visitById.TryGetValue(item.Address.InvocationId, out var visit) ||
                 visit.Visit.Intent.Address != item.Address ||
-                (visit.Visit.WorkId is not null && visit.Visit.WorkId != item.WorkId))
+                (visit.Visit.WorkId is not null && visit.Visit.WorkId != item.WorkId) ||
+                (item.Outcome.Kind != AllocationOutcomeKind.Succeeded && string.IsNullOrWhiteSpace(item.Outcome.Reason)))
             {
                 fallbackIndices.Add(i);
                 continue;

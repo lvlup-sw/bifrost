@@ -126,6 +126,7 @@ internal sealed class DurableStartBatch
     {
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         await this.flushConcurrency.WaitAsync();
+        bool ownsPermit = true;
         try
         {
             lock (this.gate)
@@ -205,6 +206,7 @@ internal sealed class DurableStartBatch
 
             if (splitEntries is not null)
             {
+                ownsPermit = false;
                 this.flushConcurrency.Release();
                 foreach (var entry in splitEntries)
                 {
@@ -216,7 +218,7 @@ internal sealed class DurableStartBatch
         }
         finally
         {
-            if (this.flushConcurrency.CurrentCount == 0)
+            if (ownsPermit)
             {
                 this.flushConcurrency.Release();
             }
