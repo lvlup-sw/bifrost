@@ -92,6 +92,15 @@ internal sealed partial class InProcessStepExecutor(
         {
             throw;
         }
+        catch (Execution.JobDeferredException deferred) when (!deadlineCts.IsCancellationRequested)
+        {
+            return new StepExecutionOutcome
+            {
+                Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "Deferred"),
+                YieldRecheckAt = deferred.RetryAt,
+                YieldReason = deferred.Reason,
+            };
+        }
         catch (OperationCanceledException) when (deadlineCts.IsCancellationRequested)
         {
             return new StepExecutionOutcome

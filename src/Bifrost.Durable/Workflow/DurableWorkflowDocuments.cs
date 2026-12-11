@@ -220,14 +220,48 @@ public sealed record WorkflowResultDocument(
     internal static string Key(Guid workId, long revision) =>
         string.Create(CultureInfo.InvariantCulture, $"{workId:N}:{revision}");
 
-    internal bool HasAuthenticDigest()
+    /// <summary>
+    /// Creates the result document for a validated result. The result is stored as <c>jsonb</c> only when its digest is
+    /// the canonical digest and <c>jsonb</c> keeps that digest. Otherwise the document keeps text whose UTF-8 bytes have
+    /// the recorded digest: the canonical text for a canonical digest, or the original bytes for a raw digest.
+    /// </summary>
+    internal static WorkflowResultDocument ForResult(
+        string id, DispatchAddress address, string activationId, string schema, string digest, JsonElement value)
     {
-        if (Payload is { ValueKind: not JsonValueKind.Undefined } payload && string.IsNullOrEmpty(Json))
+        bool canonical = string.Equals(CanonicalJsonDigest.ComputeHex(value), digest, StringComparison.Ordinal);
+        if (canonical && CanonicalJsonDigest.JsonbPreserves(value))
         {
-            return CanonicalJsonDigest.MatchesHex(payload, Digest);
+            return new(id, address, activationId, schema, digest, string.Empty) { Payload = value.Clone() };
         }
 
-        return !string.IsNullOrEmpty(Json) && CanonicalJsonDigest.MatchesTextHex(Json, Digest);
+        string text = canonical ? CanonicalJsonDigest.ComputeCanonicalText(value) : value.GetRawText();
+        return new(id, address, activationId, schema, digest, text);
+    }
+
+    /// <summary>Returns the stored result value from whichever representation the document holds.</summary>
+    internal JsonElement ReadValue()
+    {
+        if (string.IsNullOrEmpty(Json))
+        {
+            return Payload is { ValueKind: not JsonValueKind.Undefined } payload
+                ? payload.Clone()
+                : JsonDocument.Parse("null").RootElement.Clone();
+        }
+
+        using var document = JsonDocument.Parse(Json);
+        return document.RootElement.Clone();
+    }
+
+    internal bool HasAuthenticDigest()
+    {
+        if (string.IsNullOrEmpty(Json))
+        {
+            return Payload is { ValueKind: not JsonValueKind.Undefined } payload
+                ? CanonicalJsonDigest.MatchesHex(payload, Digest)
+                : CanonicalJsonDigest.MatchesTextHex("null", Digest);
+        }
+
+        return CanonicalJsonDigest.MatchesTextHex(Json, Digest);
     }
 }
 

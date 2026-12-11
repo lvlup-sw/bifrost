@@ -22,6 +22,8 @@ internal sealed record FastBatchLeaseCompletion(
 
 public sealed partial class DurableOutcomeWriter
 {
+    // One fused continuation runs per run. A second outcome of the same run, such as another fork arm, resumes through
+    // the queued coordinator after commit, so it sees the run revision that the first continuation wrote.
     internal async Task<List<OutcomeResult>> CompleteFastBatchInTransactionAsync(
         WorkflowTransactionContext context,
         IReadOnlyList<FastBatchLeaseCompletion> items,
@@ -112,6 +114,7 @@ public sealed partial class DurableOutcomeWriter
         {
             var batchRows = await PostgresAllocator.CompleteLeaseBatchAsync(context.Transaction, batchEntries, cancellationToken);
             var fusable = new List<FusableAppliedOutcome>(batchEntries.Count);
+            HashSet<Guid>? fusedRuns = null;
             var freedSlots = new Dictionary<(string Pool, string Tenant), int>(batchEntries.Count);
 
             for (int b = 0; b < batchEntries.Count; b++)
@@ -137,16 +140,13 @@ public sealed partial class DurableOutcomeWriter
 
                 if (entry.OutcomeKind == AllocationOutcomeKind.Succeeded && hasResults[idx] && item.Result is not null)
                 {
-                    context.Documents.Insert(new WorkflowResultDocument(
+                    context.Documents.Insert(WorkflowResultDocument.ForResult(
                         WorkflowResultDocument.Key(item.WorkId, revision),
                         item.Address,
                         intent.Run.ActivationId!,
                         intent.ResultSchema,
                         entry.ResultReference!,
-                        string.Empty)
-                    {
-                        Payload = item.Result.Value.Clone(),
-                    });
+                        item.Result.Value));
                 }
 
                 long activeGeneration = row.ActiveGeneration ?? item.Address.Generation;
@@ -166,6 +166,7 @@ public sealed partial class DurableOutcomeWriter
 
                 var notice = new OutcomeNotification(item.Address, item.WorkId, revision);
                 if (transactions.EagerBridge?.CanFuseContinuation(intent.Run) == true &&
+                    (fusedRuns ??= []).Add(WorkflowRunDocument.Key(intent.Run)) &&
                     this.TryGetFusedCoordinator() is { } coordinator)
                 {
                     fusable.Add(new FusableAppliedOutcome(

@@ -167,10 +167,15 @@ internal sealed class DurableStartBatch
                     first.Delivery,
                     null,
                     new(first.Principal.TenantId, first.Scope),
-                    (context, ct) => first.Coordinator.StageProducerStartBatchInTransactionAsync(
-                        context,
-                        entries.Select(e => e.Request).ToArray(),
-                        ct),
+                    async (context, ct) =>
+                    {
+                        var staged = await first.Coordinator.StageProducerStartBatchInTransactionAsync(
+                            context,
+                            entries.Select(e => e.Request).ToArray(),
+                            ct);
+                        ThrowIfCallerCanceled(entries);
+                        return staged;
+                    },
                     batchCt);
 
                 for (int i = 0; i < entries.Count; i++)
@@ -224,6 +229,30 @@ internal sealed class DurableStartBatch
             }
         }
     }
+
+    /// <summary>
+    /// Checks every caller's token at the commit point of the shared start transaction. A lone caller gets its
+    /// cancellation. In a shared batch the transaction is abandoned and split, so each start is retried alone and a caller
+    /// that canceled before commit never receives an accepted start.
+    /// </summary>
+    private static void ThrowIfCallerCanceled(List<Entry> entries)
+    {
+        if (entries.Count == 1)
+        {
+            entries[0].Request.CancellationToken.ThrowIfCancellationRequested();
+            return;
+        }
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].Request.CancellationToken.IsCancellationRequested)
+            {
+                throw new BatchCallerCanceledException();
+            }
+        }
+    }
+
+    private sealed class BatchCallerCanceledException() : Exception("A caller canceled before the shared start batch committed.");
 
     private sealed record Entry(ProducerStartBatchRequest Request, TaskCompletionSource<WorkflowStartResult> Reply);
 }
@@ -332,6 +361,11 @@ public sealed partial class DurableCoordinator
             {
                 poolList = [];
                 preparedByPool[route.Pool] = poolList;
+            }
+            else if (poolList[0].Visit.Route.Pending != route.Pending || poolList[0].Visit.Route.Limits != route.Limits)
+            {
+                fallbackIndices.Add(i);
+                continue;
             }
 
             poolList.Add(new PreparedBatchStart(i, req, inputs, cursor, cursorId, firstIntent, visitDoc));
@@ -548,6 +582,7 @@ public sealed partial class DurableCoordinator
                 await DeleteUnusedFreshGenerationsAsync(context.Transaction, freshToClean, token);
             }
 
+            context.SharesStagedWork = count > 1;
             for (int f = 0; f < fallbackIndices.Count; f++)
             {
                 int idx = fallbackIndices[f];

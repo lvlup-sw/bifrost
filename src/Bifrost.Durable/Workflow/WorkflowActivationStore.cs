@@ -384,43 +384,54 @@ internal static class WorkflowActivationStore
         }
 
         var runs = await query.LoadManyAsync<WorkflowRunDocument>(cancellationToken, candidateRunIds.Distinct());
-        WorkflowRunDocument? matchedRun = null;
+        var scopedRuns = new List<WorkflowRunDocument>();
         foreach (var candidateRun in runs)
         {
             if (candidateRun.Run.Tenant == address.Tenant &&
                 candidateRun.Run.Scope == address.Scope &&
                 candidateRun.Run.Generation == address.Generation)
             {
-                matchedRun = candidateRun;
-                break;
+                scopedRuns.Add(candidateRun);
             }
         }
 
-        if (matchedRun is null)
+        if (scopedRuns.Count == 0)
         {
             return null;
         }
 
-        if (IsCursorTableReady(dataSource, schema) && matchedRun.TerminalOutcome is null)
+        if (IsCursorTableReady(dataSource, schema))
         {
-            await using var cursorCmd = new NpgsqlCommand(
-                $"""
-                 SELECT revision, state::text, current_invocation, next_node, cursor_id, loop_iterations::text
-                 FROM {schema}.workflow_run_cursor
-                 WHERE id = $1
-                 """,
-                transaction.Connection,
-                transaction);
-            cursorCmd.Parameters.AddWithValue(matchedRun.Id);
-            await using var cursorReader = await cursorCmd.ExecuteReaderAsync(cancellationToken);
-            if (await cursorReader.ReadAsync(cancellationToken))
+            var liveIds = scopedRuns.Where(run => run.TerminalOutcome is null).Select(run => run.Id).ToArray();
+            if (liveIds.Length > 0)
             {
-                long cursorRev = cursorReader.GetInt64(0);
-                if (cursorRev > matchedRun.Revision)
+                await using var cursorCmd = new NpgsqlCommand(
+                    $"""
+                     SELECT revision, state::text, current_invocation, next_node, cursor_id, loop_iterations::text, id
+                     FROM {schema}.workflow_run_cursor
+                     WHERE id = ANY($1)
+                     """,
+                    transaction.Connection,
+                    transaction);
+                cursorCmd.Parameters.AddWithValue(liveIds);
+                await using var cursorReader = await cursorCmd.ExecuteReaderAsync(cancellationToken);
+                while (await cursorReader.ReadAsync(cancellationToken))
                 {
-                    matchedRun = ApplyCursorRow(matchedRun, cursorRev, cursorReader, 1);
+                    Guid cursorRunId = cursorReader.GetGuid(6);
+                    int index = scopedRuns.FindIndex(run => run.Id == cursorRunId);
+                    long cursorRev = cursorReader.GetInt64(0);
+                    if (index >= 0 && cursorRev > scopedRuns[index].Revision)
+                    {
+                        scopedRuns[index] = ApplyCursorRow(scopedRuns[index], cursorRev, cursorReader, 1);
+                    }
                 }
             }
+        }
+
+        var matchedRun = scopedRuns.Find(run => run.CurrentInvocation == address.InvocationId);
+        if (matchedRun is null)
+        {
+            return null;
         }
 
         if (matchedRun.CurrentInvocation != address.InvocationId ||
@@ -495,11 +506,16 @@ internal static class WorkflowActivationStore
         return stored?.CanonicalJson;
     }
 
+    /// <summary>
+    /// Compares a repeated start's state with the run's first state. A producer-started run keeps no seed document, so
+    /// its first state is read from the producer delivery that started it, found from <paramref name="service"/>.
+    /// </summary>
     internal static async ValueTask<bool> MatchesInitialStateAsync(
         IQuerySession session,
         WorkflowRunDocument existing,
         JsonElement candidateState,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? service = null)
     {
         if (!string.IsNullOrEmpty(existing.InitialState))
         {
@@ -510,7 +526,21 @@ internal static class WorkflowActivationStore
         }
 
         var seed = await session.LoadAsync<WorkflowRunSeedDocument>(existing.Id, cancellationToken);
-        return seed is not null && JsonElement.DeepEquals(seed.InitialState, candidateState);
+        if (seed is not null)
+        {
+            return JsonElement.DeepEquals(seed.InitialState, candidateState);
+        }
+
+        if (existing.ProducerOrigin is not { } origin || service is null)
+        {
+            return false;
+        }
+
+        var job = new Bifrost.Contracts.JobKeyV1(service, existing.Run.Workflow.Name, existing.Run.Workflow.Version);
+        var deliveryId = DurableStandaloneJobStore.DeliveryId(existing.Run.Tenant, "workflow", job, origin.DeliveryKey);
+        var delivery = await session.LoadAsync<WorkflowDeliveryDocument>(deliveryId, cancellationToken);
+        return delivery is not null && delivery.Run == existing.Run &&
+            delivery.InitialState is { } initial && JsonElement.DeepEquals(initial, candidateState);
     }
 
     internal static WorkflowVisitDocument ReconcileVisit(

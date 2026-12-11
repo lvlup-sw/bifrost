@@ -644,6 +644,32 @@ namespace Bifrost.Schema.Allocator.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Bifrost.Schema.Allocator.ShardHeldWork", b =>
+                {
+                    b.Property<string>("Pool")
+                        .HasColumnType("text")
+                        .HasColumnName("pool")
+                        .UseCollation("C");
+
+                    b.Property<string>("Tenant")
+                        .HasColumnType("text")
+                        .HasColumnName("tenant")
+                        .UseCollation("C");
+
+                    b.Property<Guid>("WorkId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("work_id");
+
+                    b.Property<Guid>("InvocationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("invocation_id");
+
+                    b.HasKey("Pool", "Tenant", "WorkId")
+                        .HasName("shard_held_work_pkey");
+
+                    b.ToTable("shard_held_work", "bifrost_allocation");
+                });
+
             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowKeyTurn", b =>
                 {
                     b.Property<string>("Pool").HasColumnType("text").HasColumnName("pool").UseCollation("C");

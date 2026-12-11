@@ -478,6 +478,7 @@ public sealed class DurableDispatchRoutes
             || route.Dependency is not null
             || route.DependencyQuota is not null
             || route.HandlerReentryPolicy is not null
+            || route.StandaloneRetry is { MaxAttempts: > 1 }
             || this.externalWork.ContainsKey(key)
             || this.dependencies.ContainsKey(key)
             || customLaunchers?.Find(route.Job.Name) is not null)
@@ -490,7 +491,32 @@ public sealed class DurableDispatchRoutes
             foreach (var activation in activations.Activations)
             {
                 if (string.Equals(activation.Manifest.GraphDigest, key.Graph, StringComparison.Ordinal)
-                    && InferenceCompletion.RequiresEvidence(activation.Manifest, key.Job))
+                    && (InferenceCompletion.RequiresEvidence(activation.Manifest, key.Job) || HasAuthoredRetry(activation, key.Job)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Finds an authored retry for the job in the activation. Direct execution commits the first failure, so a retried job
+    /// stays with the supervisor, which schedules the next attempt.
+    /// </summary>
+    private static bool HasAuthoredRetry(WorkflowActivation activation, VersionedKey job)
+    {
+        foreach (var workflow in activation.Coordinator.Workflows)
+        {
+            if (activation.FindWorkflow(workflow.Key) is not { } table)
+            {
+                continue;
+            }
+
+            foreach (var node in table.Nodes.Values)
+            {
+                if (node.Dispatch is { } dispatch && dispatch.Job == job && node.Retry is { MaxAttempts: > 1 })
                 {
                     return true;
                 }

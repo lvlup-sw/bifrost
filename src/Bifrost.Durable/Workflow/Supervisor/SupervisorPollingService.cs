@@ -142,6 +142,7 @@ internal sealed partial class SupervisorPollingService(
     // Each claim advances on its own: a slow or failing claim holds one of the parallel slots and never delays the lease
     // renewal of the others, because every launcher call is bounded below half the heartbeat lease. Results are applied
     // after the loop, so the owned-claim table is only touched by the poll loop itself.
+    // The retirement sweep runs before the direct-only return, so launches left from a supervised configuration still close.
     private async Task TickAsync(CancellationToken cancellationToken)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -157,13 +158,13 @@ internal sealed partial class SupervisorPollingService(
                 provider.GetService<RecoveryRuntimeSession>() is not null,
                 provider.GetService<Bifrost.Execution.Continuation.WorkflowActivationCatalog>())
             : routes.PoolsFor(graphs);
+        var supervisor = provider.GetRequiredService<AttemptSupervisor>();
+        await supervisor.SweepRetiredAsync(policy.ScanBatch, cancellationToken);
         if (directActive && pools.Length == 0 && this.claims.Count == 0)
         {
             return;
         }
 
-        var supervisor = provider.GetRequiredService<AttemptSupervisor>();
-        await supervisor.SweepRetiredAsync(policy.ScanBatch, cancellationToken);
         var owned = this.claims.Values.ToArray();
         var duration = provider.GetRequiredService<SupervisorLimits>().HeartbeatLease;
         var targets = new Dictionary<string, int>(StringComparer.Ordinal);

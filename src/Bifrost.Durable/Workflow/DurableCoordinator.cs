@@ -162,6 +162,11 @@ public sealed partial class DurableCoordinator(
                 (context, ct) => this.ResumeCoreAsync(context, notice, ct), cancellationToken));
     }
 
+    private string? ServiceOf(WorkflowRunDocument run) =>
+        run.Run.ActivationId is { } activationId && activations.Find(activationId) is { } activation
+            ? activation.Manifest.Service
+            : activations.Current.Manifest.Service;
+
     // All writers acquire the allocator's generation lock before loading mutable documents.
     // A repeat with the same identity, state and inputs is a duplicate whoever sends it: the first start's actor and
     // work class stay on the run, and a different actor is recorded in the run history.
@@ -177,7 +182,8 @@ public sealed partial class DurableCoordinator(
         {
             if (existing.Run with { ActivationId = requested.ActivationId } != requested ||
                 (requested.ActivationId is not null && existing.Run.ActivationId != requested.ActivationId) ||
-                !await WorkflowActivationStore.MatchesInitialStateAsync(context.Documents, existing, initialState, cancellationToken) ||
+                !await WorkflowActivationStore.MatchesInitialStateAsync(
+                    context.Documents, existing, initialState, cancellationToken, ServiceOf(existing)) ||
                 existing.Inputs != inputs)
             {
                 throw new WorkflowStartConflictException();
@@ -282,7 +288,17 @@ public sealed partial class DurableCoordinator(
             return new(ContinuationDisposition.Ignored);
         }
 
-        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
+        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken)
+            ?? await WorkflowActivationStore.TryReconstructDirectVisitAsync(
+                transactions.DataSource,
+                context.Transaction,
+                context.Documents,
+                transactions.DocumentStore.Options.DatabaseSchemaName,
+                address,
+                notice.WorkId,
+                activations,
+                routes,
+                cancellationToken);
         if (document is not null)
         {
             var preloadedRun = await WorkflowActivationStore.LoadRunWithCursorAsync(

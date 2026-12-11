@@ -57,6 +57,7 @@ internal static partial class RecoveryPostgresSnapshot
             .ToHashSet();
         var resultSchemas = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
         var receipts = new List<ResultReceipt>();
+        var runActivations = await ReadRunActivationsAsync(snapshot, schema, cancellationToken);
         await using (var readResults = Command(snapshot, $"SELECT data::text FROM {schema}.mt_doc_workflowresultdocument"))
         await using (var results = await readResults.ExecuteReaderAsync(cancellationToken))
         {
@@ -84,6 +85,7 @@ internal static partial class RecoveryPostgresSnapshot
                 }
                 else if (!directIntents.TryGetValue((address.Tenant, work), out var directAddr) ||
                          directAddr != address ||
+                         !runActivations.Contains((address.Tenant, address.Scope, address.Generation, activationId)) ||
                          !coveredActivations.Contains((address.Tenant, activationId)) ||
                          !coveredWorkerResultSchemas.Contains((address.Tenant, activationId)))
                 {
@@ -142,8 +144,63 @@ internal static partial class RecoveryPostgresSnapshot
         return new(definitions, registrations.ToImmutable());
     }
 
+    /// <summary>
+    /// Reads the activation of each run generation. A result whose visit document was elided is accepted only for the
+    /// activation that its own run generation pinned, so a result cannot move to another covered activation.
+    /// </summary>
+    private static async Task<HashSet<(string Tenant, string Scope, long Generation, string ActivationId)>> ReadRunActivationsAsync(
+        NpgsqlTransaction tx, string schema, CancellationToken cancellationToken)
+    {
+        const string diagnostic = "result-activation-uncovered";
+        var activations = new HashSet<(string, string, long, string)>();
+        await using (var exists = Command(tx, "SELECT to_regclass($1) IS NOT NULL"))
+        {
+            exists.Parameters.AddWithValue($"{schema}.mt_doc_workflowrundocument");
+            if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                return activations;
+            }
+        }
+
+        await using var command = Command(tx, $"SELECT data::text FROM {schema}.mt_doc_workflowrundocument");
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+        while (await rows.ReadAsync(cancellationToken))
+        {
+            using var document = Parse(rows.GetString(0), diagnostic);
+            var run = ReadMember(document.RootElement, "Run", diagnostic, insensitive: true);
+            var activation = ReadMember(run, "ActivationId", diagnostic, insensitive: true);
+            if (activation.ValueKind != JsonValueKind.String)
+            {
+                continue;
+            }
+
+            var generation = ReadMember(run, "Generation", diagnostic, insensitive: true);
+            if (generation.ValueKind != JsonValueKind.Number || !generation.TryGetInt64(out long number))
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            activations.Add((
+                ReadText(run, "Tenant", diagnostic, insensitive: true),
+                ReadText(run, "Scope", diagnostic, insensitive: true),
+                number,
+                activation.GetString()!));
+        }
+
+        return activations;
+    }
+
     private static async Task VerifyResultReceiptsAsync(NpgsqlTransaction tx, List<ResultReceipt> receipts, CancellationToken cancellationToken)
     {
+        bool hasOutcomeReader;
+        await using (var probe = Command(tx, "SELECT to_regprocedure('bifrost_allocation.read_work_outcomes(text,uuid)') IS NOT NULL"))
+        {
+            hasOutcomeReader = await probe.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        string outcomeSource = hasOutcomeReader
+            ? "CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(expected.tenant, expected.work_id) AS outcome"
+            : "JOIN bifrost_allocation.outcome AS outcome ON outcome.tenant = expected.tenant AND outcome.work_id = expected.work_id";
         for (int offset = 0; offset < receipts.Count; offset += 512)
         {
             int count = Math.Min(512, receipts.Count - offset);
@@ -166,11 +223,11 @@ internal static partial class RecoveryPostgresSnapshot
                 invocationIds[i] = row.Address.InvocationId;
             }
 
-            await using var command = Command(tx, """
+            await using var command = Command(tx, $"""
                 SELECT count(*)
                 FROM unnest($1::text[], $2::uuid[], $3::bigint[], $4::text[], $5::text[], $6::bigint[], $7::uuid[])
                      AS expected(tenant, work_id, revision, digest, scope, generation, invocation_id)
-                CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(expected.tenant, expected.work_id) AS outcome
+                {outcomeSource}
                 JOIN bifrost_allocation.intent AS intent
                   ON intent.tenant = expected.tenant AND intent.work_id = expected.work_id AND intent.scope = expected.scope
                  AND intent.generation = expected.generation AND intent.invocation_id = expected.invocation_id

@@ -66,6 +66,65 @@ internal static class CanonicalJsonDigest
         return Convert.ToHexStringLower(hash);
     }
 
+    /// <summary>Returns the canonical text whose UTF-8 SHA-256 is <see cref="ComputeHex"/> of the same element.</summary>
+    internal static string ComputeCanonicalText(JsonElement element)
+    {
+        if (element.ValueKind is JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null)
+        {
+            return Encoding.UTF8.GetString(JsonMarshal.GetRawUtf8Value(element));
+        }
+
+        var buffer = new ArrayBufferWriter<byte>(256);
+        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+        {
+            WriteCanonical(writer, element);
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    /// <summary>
+    /// Returns whether PostgreSQL <c>jsonb</c> stores the element so that it reads back with the same canonical digest.
+    /// It does not for a top-level <c>null</c>, a string or name with a NUL character, a number with an exponent, or a
+    /// negative zero, because <c>jsonb</c> rejects or rewrites those values.
+    /// </summary>
+    internal static bool JsonbPreserves(JsonElement element) =>
+        element.ValueKind != JsonValueKind.Null && JsonbPreservesValue(element);
+
+    private static bool JsonbPreservesValue(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var prop in element.EnumerateObject())
+                {
+                    if (prop.Name.Contains('\0', StringComparison.Ordinal) || !JsonbPreservesValue(prop.Value))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (!JsonbPreservesValue(item))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            case JsonValueKind.String:
+                return !element.GetString()!.Contains('\0', StringComparison.Ordinal);
+            case JsonValueKind.Number:
+                ReadOnlySpan<byte> raw = JsonMarshal.GetRawUtf8Value(element);
+                return raw.IndexOfAny((byte)'e', (byte)'E') < 0 && !(raw.Length > 1 && raw[0] == (byte)'-' && raw[1..].IndexOfAnyExcept((byte)'0', (byte)'.') < 0);
+            default:
+                return true;
+        }
+    }
+
     internal static string ComputeRawUtf8Hex(ReadOnlySpan<byte> rawUtf8)
     {
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];

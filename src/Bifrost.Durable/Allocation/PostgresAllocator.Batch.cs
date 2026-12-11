@@ -69,13 +69,8 @@ public sealed partial class PostgresAllocator
         ),
         pool_lock AS MATERIALIZED (
             SELECT p.pool,
-                   greatest(0, least($2::integer, $3::integer - (
-                       SELECT count(*)::integer FROM (
-                           SELECT 1 FROM bifrost_allocation.open_work AS oi
-                           WHERE oi.pool = p.pool
-                           LIMIT $3
-                       ) AS open_rows
-                   ))) AS room
+                   greatest(0, least($2::integer, $3::integer -
+                       bifrost_allocation.locked_open_work_count(p.pool, $3::integer))) AS room
             FROM bifrost_allocation.pool AS p
             WHERE p.pool = $1
               AND coalesce(p.virtual_policy, '') = 'fifo:1'
@@ -198,6 +193,7 @@ public sealed partial class PostgresAllocator
             FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::smallint[], $5::text[], $6::text[])
                 AS u(tn, wid, lid, kd, res, rsn), timing
             WHERE i.tenant = u.tn AND i.work_id = u.wid AND i.lease_id = u.lid AND i.outcome_kind IS NULL
+              AND i.lease_expires_at > timing.now
             RETURNING i.tenant, i.work_id, i.revision, u.kd, NULLIF(u.res, '') AS res, NULLIF(u.rsn, '') AS rsn, u.lid, timing.now, i.fast_claim, i.fast_lease_id
         ),
         written AS (
@@ -276,11 +272,8 @@ public sealed partial class PostgresAllocator
                             ELSE $8::integer END,
                         $10::integer - greatest(
                             0,
-                            (SELECT count(*)::integer FROM (
-                                SELECT 1 FROM bifrost_allocation.open_work AS oi
-                                WHERE oi.pool = $7
-                                LIMIT ($10::integer + 128)
-                            ) AS open_rows) - (SELECT count(*)::integer FROM comp_prior))))
+                            bifrost_allocation.locked_open_work_count($7, $10::integer + 128)
+                                - (SELECT count(*)::integer FROM comp_prior))))
             END::integer AS room
         ),
         grant_locked AS MATERIALIZED (

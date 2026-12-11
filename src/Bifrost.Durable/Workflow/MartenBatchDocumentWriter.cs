@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Marten;
 using Npgsql;
@@ -17,6 +19,8 @@ namespace Bifrost.Durable.Workflow;
 /// </summary>
 internal static class MartenBatchDocumentWriter
 {
+    private static readonly ConditionalWeakTable<IReadOnlyStoreOptions, ConcurrentDictionary<(Type Type, string Schema, string Table), bool>> PlainTables = new();
+
     internal static async Task FlushAsync(
         IDocumentStore store,
         IDocumentSession session,
@@ -37,6 +41,7 @@ internal static class MartenBatchDocumentWriter
             StageRunCursorTable(ref batch, transaction, schema, stagedRunCursors);
             StageGuidTable<WorkflowRunDocument>(
                 ref batch,
+                storeOptions,
                 serializer,
                 session,
                 transaction,
@@ -45,6 +50,7 @@ internal static class MartenBatchDocumentWriter
                 static d => d.Id);
             StageGuidTable<WorkflowRunSeedDocument>(
                 ref batch,
+                storeOptions,
                 serializer,
                 session,
                 transaction,
@@ -53,6 +59,7 @@ internal static class MartenBatchDocumentWriter
                 static d => d.Id);
             StageGuidTable<WorkflowVisitDocument>(
                 ref batch,
+                storeOptions,
                 serializer,
                 session,
                 transaction,
@@ -61,6 +68,7 @@ internal static class MartenBatchDocumentWriter
                 static d => d.Id);
             StageGuidTable<WorkflowDeliveryDocument>(
                 ref batch,
+                storeOptions,
                 serializer,
                 session,
                 transaction,
@@ -69,6 +77,7 @@ internal static class MartenBatchDocumentWriter
                 static d => d.Id);
             StageStringTable<WorkflowResultDocument>(
                 ref batch,
+                storeOptions,
                 serializer,
                 session,
                 transaction,
@@ -90,8 +99,23 @@ internal static class MartenBatchDocumentWriter
         }
     }
 
+    /// <summary>
+    /// Returns whether the host's Marten mapping for a document type is the plain table this writer targets: the default
+    /// name in the store schema and no duplicated fields. A host mapping that moves the table or adds columns keeps the
+    /// type on Marten's own save path, so the fast batch never writes rows that the mapped table cannot read.
+    /// </summary>
+    private static bool UsesPlainTable(IReadOnlyStoreOptions options, Type documentType, string schema, string tableName) =>
+        PlainTables.GetValue(options, static _ => new()).GetOrAdd((documentType, schema, tableName), key =>
+        {
+            var mapping = options.FindOrResolveDocumentType(key.Type);
+            return string.Equals(mapping.TableName.Schema, key.Schema, StringComparison.Ordinal) &&
+                string.Equals(mapping.TableName.Name, key.Table, StringComparison.Ordinal) &&
+                mapping is not Marten.Schema.DocumentMapping { DuplicatedFields.Count: > 0 };
+        });
+
     private static void StageGuidTable<TDoc>(
         ref NpgsqlBatch? batch,
+        IReadOnlyStoreOptions options,
         ISerializer serializer,
         IDocumentSession session,
         NpgsqlTransaction transaction,
@@ -100,6 +124,11 @@ internal static class MartenBatchDocumentWriter
         Func<TDoc, Guid> getId)
         where TDoc : notnull
     {
+        if (!UsesPlainTable(options, typeof(TDoc), schema, tableName))
+        {
+            return;
+        }
+
         var pending = session.PendingChanges;
         if (pending.DeletionsFor<TDoc>().Any())
         {
@@ -199,6 +228,7 @@ internal static class MartenBatchDocumentWriter
 
     private static void StageStringTable<TDoc>(
         ref NpgsqlBatch? batch,
+        IReadOnlyStoreOptions options,
         ISerializer serializer,
         IDocumentSession session,
         NpgsqlTransaction transaction,
@@ -207,6 +237,11 @@ internal static class MartenBatchDocumentWriter
         Func<TDoc, string> getId)
         where TDoc : notnull
     {
+        if (!UsesPlainTable(options, typeof(TDoc), schema, tableName))
+        {
+            return;
+        }
+
         var pending = session.PendingChanges;
         if (pending.DeletionsFor<TDoc>().Any())
         {

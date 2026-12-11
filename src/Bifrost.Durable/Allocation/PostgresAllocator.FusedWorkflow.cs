@@ -137,10 +137,7 @@ public sealed partial class PostgresAllocator
     private const string TryRecordAndLeaseDirectBatchSql = """
         WITH pool_state AS MATERIALIZED (
             SELECT p.pool,
-                   (SELECT count(*)::int FROM (
-                       SELECT 1 FROM bifrost_allocation.open_work AS oi
-                       WHERE oi.pool = p.pool
-                       LIMIT $12) AS po) AS open_pool
+                   bifrost_allocation.locked_open_work_count(p.pool, $12) AS open_pool
             FROM bifrost_allocation.pool AS p
             WHERE p.pool = $1
               AND p.workflow_capacity = $10
@@ -166,13 +163,9 @@ public sealed partial class PostgresAllocator
         ),
         tenant_open AS MATERIALIZED (
             SELECT dt.tenant,
-                   CASE WHEN $13 >= $12 THEN 0 ELSE (
-                       SELECT count(*)::int FROM (
-                           SELECT 1 FROM bifrost_allocation.open_work AS ti
-                           WHERE ti.pool = $1 AND ti.tenant = dt.tenant
-                             AND (ti.supervisor_retry_at IS NULL OR ti.supervisor_retry_at <= clock_timestamp())
-                           LIMIT $13) AS trows
-                   ) END AS open_cnt
+                   CASE WHEN $13 >= $12 THEN 0 ELSE
+                       bifrost_allocation.locked_open_tenant_count($1, dt.tenant, $13)
+                   END AS open_cnt
             FROM (SELECT DISTINCT tenant FROM candidates) AS dt
         ),
         gen_check AS MATERIALIZED (

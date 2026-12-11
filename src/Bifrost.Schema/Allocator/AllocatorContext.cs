@@ -25,6 +25,8 @@ internal partial class AllocatorContext : DbContext
 
     public virtual DbSet<OpenWork> OpenWorks { get; set; }
 
+    public virtual DbSet<ShardHeldWork> ShardHeldWorks { get; set; }
+
     public virtual DbSet<Outcome> Outcomes { get; set; }
 
     public virtual DbSet<Pool> Pools { get; set; }
@@ -242,6 +244,22 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.Version)
                 .ValueGeneratedNever()
                 .HasColumnName("version");
+        });
+
+        modelBuilder.Entity<ShardHeldWork>(entity =>
+        {
+            entity.HasKey(e => new { e.Pool, e.Tenant, e.WorkId }).HasName("shard_held_work_pkey");
+
+            entity.ToTable("shard_held_work", "bifrost_allocation");
+
+            entity.Property(e => e.Pool)
+                .UseCollation("C")
+                .HasColumnName("pool");
+            entity.Property(e => e.Tenant)
+                .UseCollation("C")
+                .HasColumnName("tenant");
+            entity.Property(e => e.WorkId).HasColumnName("work_id");
+            entity.Property(e => e.InvocationId).HasColumnName("invocation_id");
         });
 
         modelBuilder.Entity<OpenWork>(entity =>

@@ -209,6 +209,10 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     // Set by a typed start so an overloaded first visit refuses the start instead of opening a review case.
     internal bool RefuseOverloadedVisits { get; set; }
 
+    // Set while one transaction stages several producer starts. A refused start then fails the whole transaction, so the
+    // batch splits and retries each start alone, instead of discarding work that other starts staged.
+    internal bool SharesStagedWork { get; set; }
+
     // Drops what a refused start staged after its savepoint, so nothing of it runs when the transaction commits.
     internal void DiscardStagedWork()
     {

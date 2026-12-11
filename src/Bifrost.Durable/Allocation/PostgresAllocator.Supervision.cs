@@ -36,12 +36,18 @@ public sealed partial class PostgresAllocator
     {
         await using var command = Command(transaction, """
             SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.pool
-            FROM bifrost_allocation.open_work AS ow
+            FROM (
+                SELECT pool, tenant, work_id, invocation_id FROM bifrost_allocation.open_work
+                WHERE pool = ANY($1) AND work_id > $2
+                UNION ALL
+                SELECT pool, tenant, work_id, invocation_id FROM bifrost_allocation.shard_held_work
+                WHERE pool = ANY($1) AND work_id > $2
+            ) AS ow
             JOIN bifrost_allocation.intent AS i
                 ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
             JOIN bifrost_allocation.generation AS g
                 ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
-            WHERE ow.pool = ANY($1) AND ow.work_id > $2 AND i.outcome_kind IS NULL
+            WHERE i.outcome_kind IS NULL
                 AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= clock_timestamp())
                 AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
                 AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())

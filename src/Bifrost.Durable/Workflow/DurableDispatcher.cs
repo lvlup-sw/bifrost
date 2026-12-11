@@ -12,7 +12,11 @@ using Wolverine;
 
 namespace Bifrost.Durable.Workflow;
 
-internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document);
+internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document)
+{
+    /// <summary>True when the claim replaced an expired grant of a submission that refuses a replay after expiry.</summary>
+    internal bool RefusesReplay { get; init; }
+}
 
 /// <summary>Admits a persisted intent under the original operation key, payload and deadline.</summary>
 public sealed class DurableDispatcher(
@@ -168,10 +172,12 @@ public sealed class DurableDispatcher(
 
     internal async Task<SupervisedClaim?> GrantAndClaimAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
         TimeSpan duration, CancellationToken cancellationToken) =>
-        (await this.GrantAndClaimVisitAsync(pool, roles, duration, cancellationToken))?.Claim;
+        (await this.GrantAndClaimVisitAsync(pool, roles, duration, cancellationToken, supervised: true))?.Claim;
 
+    // supervised is true only for the attempt supervisor, which records a launch for each claim. Direct execution records no
+    // launch, so its leases stay unmarked and a stop never reads them as work that did not run.
     internal async Task<ClaimedStepVisit?> GrantAndClaimVisitAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
-        TimeSpan duration, CancellationToken cancellationToken)
+        TimeSpan duration, CancellationToken cancellationToken, bool supervised = false)
     {
         var candidates = new List<DispatchAddress>();
         await using (var query = transactions.DataSource.CreateCommand(SelectSupervisedPendingCandidatesSql))
@@ -203,7 +209,9 @@ public sealed class DurableDispatcher(
                             return null;
                         }
 
-                        var lease = await allocator.ClaimSupervisedAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, cancellationToken);
+                        var lease = supervised
+                            ? await allocator.ClaimSupervisedAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, cancellationToken)
+                            : await allocator.ClaimAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, cancellationToken);
                         if (lease is null)
                         {
                             return null;
@@ -243,7 +251,7 @@ public sealed class DurableDispatcher(
     internal async Task<IReadOnlyList<SupervisedClaim>?> GrantBatchAndClaimAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
         TimeSpan duration, int wanted, CancellationToken cancellationToken)
     {
-        var visits = await this.GrantBatchAndClaimVisitsAsync(pool, roles, duration, wanted, cancellationToken);
+        var visits = await this.GrantBatchAndClaimVisitsAsync(pool, roles, duration, wanted, cancellationToken, supervised: true);
         if (visits is null)
         {
             return null;
@@ -264,7 +272,7 @@ public sealed class DurableDispatcher(
     }
 
     internal async Task<IReadOnlyList<ClaimedStepVisit>?> GrantBatchAndClaimVisitsAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
-        TimeSpan duration, int wanted, CancellationToken cancellationToken)
+        TimeSpan duration, int wanted, CancellationToken cancellationToken, bool supervised = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(wanted);
         if (!transactions.BatchDispatchAvailable || transactions.DispatchRoutes?.GetBatchLimits(pool) is not { } limits)
@@ -274,7 +282,7 @@ public sealed class DurableDispatcher(
 
         if (transactions.FastPathEnabled)
         {
-            return await this.GrantBatchAndClaimVisitsFastAsync(pool, limits, roles, duration, wanted, cancellationToken);
+            return await this.GrantBatchAndClaimVisitsFastAsync(pool, limits, roles, duration, wanted, supervised, cancellationToken);
         }
 
         try
@@ -282,9 +290,17 @@ public sealed class DurableDispatcher(
             return await transactions.ExecuteScopedAsync<IReadOnlyList<ClaimedStepVisit>>(ExecutionTransaction.Admit, Guid.NewGuid(), null, null,
                 async (context, cancellationToken) =>
                 {
-                    await MarkSupervisedClaimsAsync(context.Transaction, true, cancellationToken);
+                    if (supervised)
+                    {
+                        await MarkSupervisedClaimsAsync(context.Transaction, true, cancellationToken);
+                    }
+
                     var grants = await allocator.GrantBatchAsync(context.Transaction, pool, wanted, limits, duration, cancellationToken);
-                    await MarkSupervisedClaimsAsync(context.Transaction, false, cancellationToken);
+                    if (supervised)
+                    {
+                        await MarkSupervisedClaimsAsync(context.Transaction, false, cancellationToken);
+                    }
+
                     if (grants.Count == 0)
                     {
                         return [];
@@ -336,6 +352,7 @@ public sealed class DurableDispatcher(
         IReadOnlyCollection<HostActivationCheck> roles,
         TimeSpan duration,
         int wanted,
+        bool supervised,
         CancellationToken cancellationToken)
     {
         try
@@ -351,9 +368,17 @@ public sealed class DurableDispatcher(
             }
 
             await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
-            await MarkSupervisedClaimsAsync(transaction, true, cancellationToken);
+            if (supervised)
+            {
+                await MarkSupervisedClaimsAsync(transaction, true, cancellationToken);
+            }
+
             var grants = await allocator.GrantBatchAsync(transaction, pool, wanted, limits, duration, cancellationToken);
-            await MarkSupervisedClaimsAsync(transaction, false, cancellationToken);
+            if (supervised)
+            {
+                await MarkSupervisedClaimsAsync(transaction, false, cancellationToken);
+            }
+
             if (grants.Count == 0)
             {
                 return [];
@@ -368,6 +393,7 @@ public sealed class DurableDispatcher(
             }
 
             bool skipPhaseRewrite = transactions.DirectStepHub?.IsDirectPool(pool) == true;
+            bool storedAny = false;
             var claims = new List<ClaimedStepVisit>(grants.Count);
             foreach (var grant in grants)
             {
@@ -384,15 +410,16 @@ public sealed class DurableDispatcher(
                     WakeToken = null,
                     CapacityRetry = false,
                 };
-                if (!skipPhaseRewrite)
+                if (!skipPhaseRewrite || visit.Origin is not null)
                 {
                     documents.Store(linked);
+                    storedAny = true;
                 }
 
                 claims.Add(new(new(visit.Visit.Intent.Address, grant.WorkId, lease.LeaseId), linked));
             }
 
-            if (!skipPhaseRewrite)
+            if (storedAny)
             {
                 await documents.SaveChangesAsync(cancellationToken);
             }

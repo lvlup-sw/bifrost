@@ -142,7 +142,11 @@ public sealed class DurableAgentRunner
         }
 
         AgentSessionLease? lease = null;
-        AgentToolSession? toolSession = this.CreateToolSession(context, turn, cancellationToken);
+        SessionLeaseRenewal? renewal = null;
+        Task renewing = Task.CompletedTask;
+        using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var turnToken = turnCts.Token;
+        AgentToolSession? toolSession = this.CreateToolSession(context, turn, turnToken);
         var memoScope = new AttemptStepMemoScope(context, turn.SessionId, toolSession);
         try
         {
@@ -150,8 +154,13 @@ public sealed class DurableAgentRunner
             if (priorState is null && this.options.SessionStore is { } store)
             {
                 var identity = new AgentSessionIdentity { Tenant = context.Tenant, SessionId = turn.SessionId }.Validate();
-                lease = await store.CheckOutAsync(identity, cancellationToken);
+                lease = await store.CheckOutAsync(identity, turnToken);
                 priorState = lease.SerializedSession;
+                if (store is IRenewableAgentSessionStore renewable)
+                {
+                    renewal = new SessionLeaseRenewal(renewable.LeaseDuration);
+                    renewing = renewal.RunAsync(renewable, lease, turnCts);
+                }
             }
 
             AgentSession session;
@@ -160,11 +169,11 @@ public sealed class DurableAgentRunner
                 session = await this.agent.DeserializeSessionAsync(
                     existing,
                     this.options.SessionSerializerOptions,
-                    cancellationToken);
+                    turnToken);
             }
             else
             {
-                session = await this.agent.CreateSessionAsync(cancellationToken);
+                session = await this.agent.CreateSessionAsync(turnToken);
             }
 
             AgentResponse response;
@@ -173,12 +182,12 @@ public sealed class DurableAgentRunner
                 var updates = new List<AgentResponseUpdate>();
                 using (AttemptStepMemoScope.Push(memoScope))
                 {
-                    await foreach (var update in this.agent.RunStreamingAsync(turn.Prompt, session, cancellationToken: cancellationToken))
+                    await foreach (var update in this.agent.RunStreamingAsync(turn.Prompt, session, cancellationToken: turnToken))
                     {
                         updates.Add(update);
                         if (onUpdate is not null)
                         {
-                            await onUpdate(update, cancellationToken);
+                            await onUpdate(update, turnToken);
                         }
                     }
                 }
@@ -189,16 +198,16 @@ public sealed class DurableAgentRunner
             {
                 using (AttemptStepMemoScope.Push(memoScope))
                 {
-                    response = await this.agent.RunAsync(turn.Prompt, session, cancellationToken: cancellationToken);
+                    response = await this.agent.RunAsync(turn.Prompt, session, cancellationToken: turnToken);
                 }
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
+            turnToken.ThrowIfCancellationRequested();
             var updatedSession = await this.agent.SerializeSessionAsync(
                 session,
                 this.options.SessionSerializerOptions,
-                cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
+                turnToken);
+            turnToken.ThrowIfCancellationRequested();
 
             var outcome = new AgentTurnOutcome(
                 turn.SessionId,
@@ -210,7 +219,14 @@ public sealed class DurableAgentRunner
                 memoScope.ReplayedToolCallCount);
             if (lease is not null && this.options.SessionStore is { } commitStore)
             {
-                await commitStore.CommitAsync(lease, updatedSession, cancellationToken);
+                if (renewal is not null)
+                {
+                    await renewal.StopAsync();
+                    await renewing;
+                    renewal.ThrowIfLost(lease);
+                }
+
+                await commitStore.CommitAsync(lease, updatedSession, turnToken);
                 if (storesSession && context.StepMemoizer is { } commitMemoizer)
                 {
                     await commitMemoizer.StoreIfAbsentAsync(
@@ -227,6 +243,12 @@ public sealed class DurableAgentRunner
             activity?.SetTag("bifrost.agent.replayed_tool_calls", memoScope.ReplayedToolCallCount);
             return outcome;
         }
+        catch (OperationCanceledException canceled) when (renewal?.Lost is not null && !cancellationToken.IsCancellationRequested)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, canceled.Message);
+            renewal.ThrowIfLost(lease!);
+            throw;
+        }
         catch (Exception ex)
         {
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
@@ -237,6 +259,12 @@ public sealed class DurableAgentRunner
             if (toolSession is not null)
             {
                 await toolSession.CloseAsync();
+            }
+
+            if (renewal is not null)
+            {
+                await renewal.StopAsync();
+                await renewing;
             }
 
             if (lease is not null && this.options.SessionStore is { } releaseStore)
@@ -291,5 +319,65 @@ public sealed class DurableAgentRunner
 
         public ValueTask<bool> IsAllowedAsync(AgentAttempt attempt, string requiredGrant, CancellationToken cancellationToken) =>
             ValueTask.FromResult(attempt.Authority.Grants.Contains(requiredGrant));
+    }
+
+    /// <summary>
+    /// Renews a session lease at a third of its duration while a turn runs. A failed renewal cancels the turn, and the runner
+    /// then reports the lost lease. The runner stops renewal before it commits or releases, so the revision and token fence
+    /// stay with the commit.
+    /// </summary>
+    private sealed class SessionLeaseRenewal
+    {
+        private readonly CancellationTokenSource stop = new();
+        private readonly TimeSpan interval;
+        private Exception? lost;
+
+        public SessionLeaseRenewal(TimeSpan leaseDuration) =>
+            this.interval = TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(10).Ticks, leaseDuration.Ticks / 3));
+
+        public Exception? Lost => Volatile.Read(ref this.lost);
+
+        public async Task StopAsync()
+        {
+            if (!this.stop.IsCancellationRequested)
+            {
+                await this.stop.CancelAsync();
+            }
+        }
+
+        public void ThrowIfLost(AgentSessionLease lease)
+        {
+            if (this.Lost is { } error)
+            {
+                throw new InvalidOperationException($"The session lease for '{lease.Session}' expired while the turn ran.", error);
+            }
+        }
+
+        public async Task RunAsync(IRenewableAgentSessionStore store, AgentSessionLease lease, CancellationTokenSource turn)
+        {
+            var token = this.stop.Token;
+            try
+            {
+                while (true)
+                {
+                    await Task.Delay(this.interval, token);
+                    await store.RenewLeaseAsync(lease, token);
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+            catch (Exception error)
+            {
+                Volatile.Write(ref this.lost, error);
+                try
+                {
+                    await turn.CancelAsync();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        }
     }
 }

@@ -138,7 +138,7 @@ public static class PostgresDurableAgentSessionStoreRegistration
 /// PostgreSQL-backed <see cref="IDurableAgentSessionStore"/> storing serialized Microsoft Agent Framework <c>AgentSession</c>
 /// snapshots in <c>bifrost_effects.agent_session</c> with expiring single-writer turn leases and optimistic revision fencing.
 /// </summary>
-public sealed class PostgresDurableAgentSessionStore : IDurableAgentSessionStore, IAsyncDisposable
+public sealed class PostgresDurableAgentSessionStore : IRenewableAgentSessionStore, IAsyncDisposable
 {
     private const string CheckOutSql = """
         WITH timing AS MATERIALIZED (
@@ -339,6 +339,9 @@ public sealed class PostgresDurableAgentSessionStore : IDurableAgentSessionStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = lease.LeaseToken });
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
+
+    /// <inheritdoc/>
+    public TimeSpan LeaseDuration => this.leaseDuration;
 
     /// <summary>
     /// Extends an active <paramref name="lease"/> by the store's configured <see cref="PostgresDurableAgentSessionStoreOptions.LeaseDuration"/>

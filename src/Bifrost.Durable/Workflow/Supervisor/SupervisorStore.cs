@@ -221,6 +221,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 }
 
                 var budget = await this.ReadBudgetAsync(context, cancellationToken);
+                long launchSpend = visit.Route.LaunchSpend ?? limits.LaunchSpend;
                 var throttled = last;
                 if (resume)
                 {
@@ -230,7 +231,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 }
 
                 if (budget.Cpu >= limits.CpuSlots || budget.Providers >= limits.ProviderPermits ||
-                    budget.Spend > limits.SpendLimit - limits.LaunchSpend)
+                    budget.Spend > limits.SpendLimit - launchSpend)
                 {
                     return new(SupervisorDisposition.Throttled, last);
                 }
@@ -288,7 +289,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 var request = new IsolatedWorkerRequest(id, claim.Address, effect, activation, executable,
                     intent.InputSchema, intent.ResultSchema, input, executionDeadline,
-                    limits.LaunchSpend)
+                    launchSpend)
                 {
                     SubmittedWork = visit.Origin is { } origin
                         ? new(claim.Address.Tenant, visit.FairnessKey, rerunDecision?.ToString("N") ?? origin.Key.DeliveryKey, executable.Handler, executable.Job.Version,
@@ -354,8 +355,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 await RecordSupervisorStateAsync(context.Transaction, launch, cancellationToken);
                 context.Documents.Insert(launch);
                 var reserved = resume
-                    ? new BudgetDelta(1, 0, -1, limits.LaunchSpend - throttled!.Request.SpendLimit + throttled.ActualSpend!.Value)
-                    : new BudgetDelta(1, 1, 0, limits.LaunchSpend);
+                    ? new BudgetDelta(1, 0, -1, launchSpend - throttled!.Request.SpendLimit + throttled.ActualSpend!.Value)
+                    : new BudgetDelta(1, 1, 0, launchSpend);
                 if (!await this.ChangeBudgetAsync(context, reserved, cancellationToken))
                 {
                     throw new BudgetExhaustedException(throttled);
@@ -437,7 +438,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             return now is not null && now < launch.Request.ExecutionDeadline && !(now >= launch.ExternalDeadline);
         }, cancellationToken);
 
-    private static async Task<bool> HasExpiredGrantAsync(NpgsqlTransaction tx, SupervisedClaim claim, CancellationToken cancellationToken)
+    internal static async Task<bool> HasExpiredGrantAsync(NpgsqlTransaction tx, SupervisedClaim claim, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("""
             SELECT EXISTS(SELECT FROM bifrost_allocation.attempt_event WHERE tenant=$1 AND work_id=$2 AND kind=2)

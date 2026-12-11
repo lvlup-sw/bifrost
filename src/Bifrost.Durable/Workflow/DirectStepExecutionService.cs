@@ -179,6 +179,7 @@ internal sealed partial class DirectStepExecutionService(
         var pumpDispatcher = pumpScope.ServiceProvider.GetRequiredService<DurableDispatcher>();
         var pumpWriter = pumpScope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
         using var slotReleased = new SemaphoreSlim(0);
+        using var handoffSlotReleased = new SemaphoreSlim(0);
         int inFlight = 0;
         var runningTasks = new ConcurrentDictionary<Guid, Task>();
         long idleSweepCounter = 0;
@@ -187,9 +188,38 @@ internal sealed partial class DirectStepExecutionService(
         int refillBatchFloor = Math.Max(1, Math.Min(32, maxInFlight / 4));
         TimeSpan refillCoalesceWait = TimeSpan.FromMilliseconds(1);
 
+        int ReserveSlots(int wanted)
+        {
+            while (true)
+            {
+                int current = Volatile.Read(ref inFlight);
+                int granted = Math.Min(wanted, maxInFlight - current);
+                if (granted <= 0)
+                {
+                    return 0;
+                }
+
+                if (Interlocked.CompareExchange(ref inFlight, current + granted, current) == current)
+                {
+                    return granted;
+                }
+            }
+        }
+
+        void ReleaseSlots(int count)
+        {
+            if (count <= 0)
+            {
+                return;
+            }
+
+            Interlocked.Add(ref inFlight, -count);
+            slotReleased.Release();
+            handoffSlotReleased.Release();
+        }
+
         void SpawnClaimedVisit(ClaimedStepVisit item)
         {
-            Interlocked.Increment(ref inFlight);
             Guid workId = item.Claim.WorkId;
             Task? task = null;
             task = this.ExecuteAndCompleteVisitAsync(
@@ -208,8 +238,7 @@ internal sealed partial class DirectStepExecutionService(
                         runningTasks.TryRemove(new KeyValuePair<Guid, Task>(workId, task));
                     }
 
-                    Interlocked.Decrement(ref inFlight);
-                    slotReleased.Release();
+                    ReleaseSlots(1);
                 });
             runningTasks[workId] = task;
         }
@@ -225,7 +254,10 @@ internal sealed partial class DirectStepExecutionService(
                     {
                         await foreach (var directClaim in reader.ReadAllAsync(stoppingToken))
                         {
-                            SpawnClaimedVisit(directClaim);
+                            if (await this.WaitForHandoffSlotAsync(directClaim, ReserveSlots, handoffSlotReleased, pollInterval, stoppingToken))
+                            {
+                                SpawnClaimedVisit(directClaim);
+                            }
                         }
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -260,7 +292,13 @@ internal sealed partial class DirectStepExecutionService(
                 }
 
                 long observedEpoch = wakeNotifier.ReadEpoch(pool);
-                IReadOnlyList<ClaimedStepVisit> claimed;
+                int reserved = ReserveSlots(Math.Min(room, 128));
+                if (reserved == 0)
+                {
+                    continue;
+                }
+
+                IReadOnlyList<ClaimedStepVisit> claimed = [];
                 try
                 {
                     claimed = await this.ClaimVisitsAsync(
@@ -269,7 +307,7 @@ internal sealed partial class DirectStepExecutionService(
                         pumpDispatcher,
                         pumpScope.ServiceProvider,
                         leaseDuration,
-                        Math.Min(room, 128),
+                        reserved,
                         idleSweepCounter,
                         ++claimAttempts,
                         stoppingToken);
@@ -283,6 +321,10 @@ internal sealed partial class DirectStepExecutionService(
                     LogPoolPumpFailure(logger, pool, error);
                     await Task.Delay(pollInterval, stoppingToken);
                     continue;
+                }
+                finally
+                {
+                    ReleaseSlots(reserved - claimed.Count);
                 }
 
                 if (claimed.Count == 0)
@@ -324,6 +366,53 @@ internal sealed partial class DirectStepExecutionService(
                 {
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Holds a committed handoff until the pool has a free slot. The renewal loop keeps the lease live while the claim waits.
+    /// Returns false when the lease is lost or the host stops before a slot is free.
+    /// </summary>
+    private async Task<bool> WaitForHandoffSlotAsync(
+        ClaimedStepVisit item,
+        Func<int, int> reserveSlots,
+        SemaphoreSlim slotReleased,
+        TimeSpan pollInterval,
+        CancellationToken stoppingToken)
+    {
+        if (reserveSlots(1) == 1)
+        {
+            return true;
+        }
+
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var waiting = new ActiveLease(item.Claim, waitCts);
+        this.activeLeases[item.Claim.WorkId] = waiting;
+        try
+        {
+            while (!waitCts.IsCancellationRequested)
+            {
+                if (reserveSlots(1) == 1)
+                {
+                    return true;
+                }
+
+                try
+                {
+                    await slotReleased.WaitAsync(pollInterval, waitCts.Token);
+                }
+                catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+                {
+                    return false;
+                }
+            }
+
+            stoppingToken.ThrowIfCancellationRequested();
+            return false;
+        }
+        finally
+        {
+            this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(item.Claim.WorkId, waiting));
         }
     }
 
@@ -444,8 +533,11 @@ internal sealed partial class DirectStepExecutionService(
                 continue;
             }
 
+            var reclaimed = new SupervisedClaim(candidate.Address, candidate.WorkId, lease.LeaseId);
+            bool refusesReplay = visit.Submission is { ReplayExpiredClaims: false } &&
+                await SupervisorStore.HasExpiredGrantAsync(tx, reclaimed, cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return new ClaimedStepVisit(new SupervisedClaim(candidate.Address, candidate.WorkId, lease.LeaseId), visit);
+            return new ClaimedStepVisit(reclaimed, visit) { RefusesReplay = refusesReplay };
         }
 
         return null;
@@ -475,6 +567,17 @@ internal sealed partial class DirectStepExecutionService(
                 await writer.CompleteClaimedVisitAsync(
                     item,
                     new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "MissingPinnedActivationOrExecutable"),
+                    result: null,
+                    stoppingToken);
+                wakeNotifier.PulseLocal(pool);
+                return;
+            }
+
+            if (item.RefusesReplay)
+            {
+                await writer.CompleteClaimedVisitAsync(
+                    item,
+                    new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "uncertain-effect"),
                     result: null,
                     stoppingToken);
                 wakeNotifier.PulseLocal(pool);
@@ -541,6 +644,17 @@ internal sealed partial class DirectStepExecutionService(
             };
 
             StepExecutionOutcome stepOutcome = await stepExecutor.ExecuteAsync(request, leaseCts.Token);
+            if (stepOutcome.YieldRecheckAt is { } deferredAt && visit.ExternalDeadline is { } yieldDeadline && deferredAt >= yieldDeadline)
+            {
+                await writer.CompleteClaimedVisitAsync(
+                    item,
+                    new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: SupervisorStore.DeferredPastDeadline),
+                    result: null,
+                    stoppingToken);
+                wakeNotifier.PulseLocal(pool);
+                return;
+            }
+
             if (stepOutcome.YieldRecheckAt is { } recheckAt)
             {
                 await ReleaseForRecheckAsync(dataSource, claim, recheckAt, stoppingToken);

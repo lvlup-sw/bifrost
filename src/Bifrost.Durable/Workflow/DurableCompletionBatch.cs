@@ -197,7 +197,7 @@ internal sealed class DurableCompletionBatch
             else
             {
                 first = initialFirst;
-                batchCancellation = first.Cancellation;
+                batchCancellation = CancellationToken.None;
             }
 
 #if NET11_0_OR_GREATER
@@ -391,7 +391,9 @@ internal sealed class DurableCompletionBatch
                 fastItems[i] = entries[i].FastCompletion!;
             }
 
-            return await fastItems[0].Writer.CompleteFastBatchInTransactionAsync(context, fastItems, ct);
+            var fastResults = await fastItems[0].Writer.CompleteFastBatchInTransactionAsync(context, fastItems, ct);
+            ThrowIfCallerCanceled(entries);
+            return fastResults;
         }
 
         var staged = new List<OutcomeResult>(entries.Count);
@@ -408,7 +410,30 @@ internal sealed class DurableCompletionBatch
             staged.Add(await item.Stage(context, ct));
         }
 
+        ThrowIfCallerCanceled(entries);
         return staged;
+    }
+
+    /// <summary>
+    /// Checks every caller's token at the commit point of a shared transaction. A lone caller gets its cancellation. In a
+    /// shared batch the transaction is abandoned and split, so each caller is retried alone with its own token and one
+    /// caller's cancellation never cancels or commits another caller's outcome.
+    /// </summary>
+    private static void ThrowIfCallerCanceled(List<Entry> entries)
+    {
+        if (entries.Count == 1)
+        {
+            entries[0].Cancellation.ThrowIfCancellationRequested();
+            return;
+        }
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].Cancellation.IsCancellationRequested)
+            {
+                throw new BatchCallerCanceledException();
+            }
+        }
     }
 
     private void Seal(List<Entry> entries)
@@ -421,6 +446,8 @@ internal sealed class DurableCompletionBatch
             }
         }
     }
+
+    private sealed class BatchCallerCanceledException() : Exception("A caller canceled before the shared batch committed.");
 
     private sealed record Entry(
         WorkflowTransactions Transactions,

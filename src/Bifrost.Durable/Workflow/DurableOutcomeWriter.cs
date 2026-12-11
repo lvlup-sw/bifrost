@@ -359,6 +359,18 @@ public sealed partial class DurableOutcomeWriter(
         var committed = effect is null
             ? await write(context, activeGeneration, staged, cancellationToken)
             : await CompleteEffectOutcomeAsync(context, address, activeGeneration, workId, staged, effect, write, cancellationToken);
+        if (committed.Status == OutcomeStatus.Conflict && hasResult && outcome.ResultReference is null &&
+            LegacyRawDigest(result!, resultDigest!) is { } legacyDigest)
+        {
+            var legacy = effect is null
+                ? await write(context, activeGeneration, staged with { ResultReference = legacyDigest }, cancellationToken)
+                : await CompleteEffectOutcomeAsync(context, address, activeGeneration, workId, staged with { ResultReference = legacyDigest }, effect, write, cancellationToken);
+            if (legacy.Status == OutcomeStatus.Duplicate)
+            {
+                committed = legacy;
+            }
+        }
+
         if (committed.Receipt?.Outcome.Kind != AllocationOutcomeKind.Succeeded)
         {
             hasResult = false;
@@ -407,12 +419,9 @@ public sealed partial class DurableOutcomeWriter(
 
         if (hasResult && result is not null)
         {
-            context.Documents.Insert(new WorkflowResultDocument(
+            context.Documents.Insert(WorkflowResultDocument.ForResult(
                 WorkflowResultDocument.Key(workId, receipt.Revision), address, intent.Run.ActivationId!,
-                intent.ResultSchema, receipt.Outcome.ResultReference!, string.Empty)
-            {
-                Payload = result.Value.Clone(),
-            });
+                intent.ResultSchema, receipt.Outcome.ResultReference!, result.Value));
             await context.ObserveWriteAsync("workflow-result", cancellationToken);
         }
 
@@ -534,6 +543,16 @@ public sealed partial class DurableOutcomeWriter(
             ? new OutcomeResult(OutcomeStatus.Conflict)
             : await write(context, activeGeneration, new(AllocationOutcomeKind.ReviewRequired,
                 Reason: "The activation's selected effect does not have an exact applied journal event."), cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns the raw-byte digest of a result when it differs from the canonical digest. A success recorded before the
+    /// canonical digest carries the raw digest in its receipt, so an exact retry of that success is matched against it.
+    /// </summary>
+    private static string? LegacyRawDigest(DurableTypedResult result, string canonicalDigest)
+    {
+        string raw = CanonicalJsonDigest.ComputeRawUtf8Hex(JsonMarshal.GetRawUtf8Value(result.Value));
+        return string.Equals(raw, canonicalDigest, StringComparison.Ordinal) ? null : raw;
     }
 
     private string? ValidateResult(DispatchIntent intent, AllocationOutcome outcome, DurableTypedResult? result) =>

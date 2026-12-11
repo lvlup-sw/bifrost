@@ -342,23 +342,21 @@ public static class DurableWorkflowRegistration
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         ArgumentNullException.ThrowIfNull(configureDataSource);
         var normalizedConnectionString = ApplyDefaultDataSourceSettings(connectionString).ConnectionString;
-        options.Services.AddKeyedSingleton<NpgsqlDataSource>(
+        options.Services.AddKeyedSingleton<ConfiguredWorkflowDataSources>(
             ListenerDataSource,
             (services, _) =>
             {
-                var listenerBuilder = new NpgsqlDataSourceBuilder(normalizedConnectionString);
-                configureDataSource(services, listenerBuilder);
-                listenerBuilder.ConnectionStringBuilder.Pooling = false;
-                listenerBuilder.ConnectionStringBuilder.NoResetOnClose = false;
-                listenerBuilder.ConnectionStringBuilder.MaxAutoPrepare = 0;
-                return listenerBuilder.Build();
+                var builder = new NpgsqlDataSourceBuilder(normalizedConnectionString);
+                configureDataSource(services, builder);
+                return new ConfiguredWorkflowDataSources(builder);
             });
+        options.Services.AddKeyedSingleton<NpgsqlDataSource>(
+            ListenerDataSource,
+            (services, _) => services.GetRequiredKeyedService<ConfiguredWorkflowDataSources>(ListenerDataSource).Listener);
         return options.UseBifrostWorkflowPostgresql(
             services =>
             {
-                var builder = new NpgsqlDataSourceBuilder(normalizedConnectionString);
-                configureDataSource(services, builder);
-                var source = builder.Build();
+                var source = services.GetRequiredKeyedService<ConfiguredWorkflowDataSources>(ListenerDataSource).Primary;
                 PostgresWakeNotifier.BindDedicatedListenerDataSource(
                     source, services.GetRequiredKeyedService<NpgsqlDataSource>(ListenerDataSource));
                 return source;
@@ -568,6 +566,10 @@ public static class DurableWorkflowRegistration
     /// connection string sets explicitly is kept. It also sets <see cref="NpgsqlConnectionStringBuilder.NoResetOnClose"/>
     /// unless the connection string sets it.
     /// </para>
+    /// <para>
+    /// An explicit <c>No Reset On Close=true</c> does not turn auto-prepare off. A host behind a transaction-pooling proxy sets
+    /// <c>Max Auto Prepare=0</c> in its connection string.
+    /// </para>
     /// <para>The connection-string overloads apply the same defaults, so a later change of the defaults reaches both.</para>
     /// </remarks>
     /// <param name="builder">The host's data source builder.</param>
@@ -642,5 +644,26 @@ public static class DurableWorkflowRegistration
     {
         services.TryAddSingleton(provider => PostgresWakeNotifier.SharedFor(DataSource(provider)));
         services.TryAddSingleton<IPoolWakeNotifier>(provider => provider.GetRequiredService<PostgresWakeNotifier>());
+    }
+
+    /// <summary>
+    /// Holds the primary and listener data sources built from one configured builder. The host callback runs once. The
+    /// listener is built second from the same builder, so it keeps the callback's providers but has no pooling, a reset on
+    /// close, and no auto-prepare.
+    /// </summary>
+    private sealed class ConfiguredWorkflowDataSources
+    {
+        public ConfiguredWorkflowDataSources(NpgsqlDataSourceBuilder builder)
+        {
+            this.Primary = builder.Build();
+            builder.ConnectionStringBuilder.Pooling = false;
+            builder.ConnectionStringBuilder.NoResetOnClose = false;
+            builder.ConnectionStringBuilder.MaxAutoPrepare = 0;
+            this.Listener = builder.Build();
+        }
+
+        public NpgsqlDataSource Primary { get; }
+
+        public NpgsqlDataSource Listener { get; }
     }
 }

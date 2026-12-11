@@ -304,7 +304,7 @@ public sealed partial class DurableCoordinator
                         grant.WorkClass,
                         skipExistingRunCheck: true);
                 }
-                catch (WorkflowStartOverloadedException)
+                catch (WorkflowStartOverloadedException) when (!context.SharesStagedWork)
                 {
                     await using var cleanup = new NpgsqlCommand(RollbackUnusedFreshGenerationSql, context.Transaction.Connection, context.Transaction);
                     cleanup.Parameters.AddWithValue(principal.TenantId);
@@ -373,7 +373,7 @@ public sealed partial class DurableCoordinator
             first = await this.StartCoreAsync(context, id, run, state, WorkflowActivationInputs.Capture(now, facts),
                 principal.ActorId, token, origin, generation, grant.WorkClass);
         }
-        catch (WorkflowStartOverloadedException)
+        catch (WorkflowStartOverloadedException) when (!context.SharesStagedWork)
         {
             await context.Transaction.RollbackAsync(savepoint, token);
             context.DiscardStagedWork();

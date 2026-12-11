@@ -14,7 +14,9 @@ namespace Bifrost.Schema.Allocator.Migrations;
 /// Moves open-work tracking out of partial indexes on <c>bifrost_allocation.intent</c> into <c>bifrost_allocation.open_work</c>
 /// so completion updates on <c>intent</c> touch zero indexed columns and execute as HOT updates, and keeps first-attempt
 /// <c>revision = 1</c> fast-claim outcomes virtual on <c>intent</c> until a subsequent revision, decision, or foreign-key
-/// consumer materializes the physical <c>bifrost_allocation.outcome</c> row.
+/// consumer materializes the physical <c>bifrost_allocation.outcome</c> row. Unfinished work held by a dispatch shard is
+/// tracked in <c>bifrost_allocation.shard_held_work</c>, outside the occupancy counts, so lease recovery and shard
+/// rebuilds still find it.
 /// </summary>
 [DbContext(typeof(AllocatorContext))]
 [Migration("20261204000032_HotCompletionsAndVirtualOutcomes")]
@@ -66,6 +68,21 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
                 table.PrimaryKey("open_work_pkey", x => new { x.pool, x.tenant, x.work_id });
             });
 
+        migrationBuilder.CreateTable(
+            name: "shard_held_work",
+            schema: "bifrost_allocation",
+            columns: table => new
+            {
+                pool = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                work_id = table.Column<Guid>(type: "uuid", nullable: false),
+                invocation_id = table.Column<Guid>(type: "uuid", nullable: false),
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("shard_held_work_pkey", x => new { x.pool, x.tenant, x.work_id });
+            });
+
         migrationBuilder.CreateIndex(
             name: "open_work_pool_fairness",
             schema: "bifrost_allocation",
@@ -82,6 +99,14 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
             SELECT i.pool, i.tenant, i.work_id, i.invocation_id, i.fairness_key, i.supervisor_retry_at
             FROM bifrost_allocation.intent AS i
             WHERE i.work_id IS NOT NULL AND i.outcome_kind IS NULL AND i.dispatch_shard IS NULL
+            ON CONFLICT (pool, tenant, work_id) DO NOTHING;
+
+            ALTER TABLE bifrost_allocation.shard_held_work SET (fillfactor = 50);
+
+            INSERT INTO bifrost_allocation.shard_held_work (pool, tenant, work_id, invocation_id)
+            SELECT i.pool, i.tenant, i.work_id, i.invocation_id
+            FROM bifrost_allocation.intent AS i
+            WHERE i.work_id IS NOT NULL AND i.outcome_kind IS NULL AND i.dispatch_shard IS NOT NULL
             ON CONFLICT (pool, tenant, work_id) DO NOTHING;
             """);
 
@@ -230,6 +255,16 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
                     DELETE FROM bifrost_allocation.open_work AS ow
                     USING closed
                     WHERE ow.pool = closed.pool AND ow.tenant = closed.tenant AND ow.work_id = closed.work_id;
+                END IF;
+                IF EXISTS (SELECT 1 FROM old_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NOT NULL) THEN
+                    WITH closed AS MATERIALIZED (
+                        SELECT DISTINCT o.pool, o.tenant, o.work_id
+                        FROM old_rows AS o
+                        WHERE o.work_id IS NOT NULL AND o.outcome_kind IS NULL AND o.dispatch_shard IS NOT NULL
+                    )
+                    DELETE FROM bifrost_allocation.shard_held_work AS sw
+                    USING closed
+                    WHERE sw.pool = closed.pool AND sw.tenant = closed.tenant AND sw.work_id = closed.work_id;
                 END IF;
                 RETURN NULL;
             END
@@ -385,6 +420,14 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
                     ON CONFLICT (pool, tenant, work_id) DO NOTHING;
                 END IF;
 
+                IF EXISTS (SELECT 1 FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NOT NULL) THEN
+                    INSERT INTO bifrost_allocation.shard_held_work (pool, tenant, work_id, invocation_id)
+                    SELECT n.pool, n.tenant, n.work_id, n.invocation_id
+                    FROM new_rows AS n
+                    WHERE n.work_id IS NOT NULL AND n.outcome_kind IS NULL AND n.dispatch_shard IS NOT NULL
+                    ON CONFLICT (pool, tenant, work_id) DO NOTHING;
+                END IF;
+
                 IF EXISTS (SELECT 1 FROM new_rows WHERE work_id IS NOT NULL AND NOT fast_claim) THEN
                     INSERT INTO bifrost_allocation.work_history (tenant, work_id, revision, kind, recorded_at, snapshot, from_admission)
                     SELECT n.tenant, n.work_id, 1, 'admitted', n.admitted_at,
@@ -445,6 +488,27 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
                     DELETE FROM bifrost_allocation.open_work AS ow
                     USING closed
                     WHERE ow.pool = closed.pool AND ow.tenant = closed.tenant AND ow.work_id = closed.work_id;
+                END IF;
+
+                IF EXISTS (SELECT 1 FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NOT NULL) THEN
+                    INSERT INTO bifrost_allocation.shard_held_work (pool, tenant, work_id, invocation_id)
+                    SELECT n.pool, n.tenant, n.work_id, n.invocation_id
+                    FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL OR dispatch_shard IS NULL) AS o
+                    JOIN (SELECT pool, tenant, work_id, invocation_id FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NOT NULL) AS n
+                        USING (tenant, invocation_id)
+                    ON CONFLICT (pool, tenant, work_id) DO NOTHING;
+                END IF;
+
+                IF EXISTS (SELECT 1 FROM old_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NOT NULL) THEN
+                    WITH released AS MATERIALIZED (
+                        SELECT DISTINCT o.pool, o.tenant, o.work_id
+                        FROM (SELECT pool, tenant, invocation_id, work_id FROM old_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NOT NULL) AS o
+                        JOIN (SELECT tenant, invocation_id FROM new_rows WHERE outcome_kind IS NOT NULL OR dispatch_shard IS NULL) AS n
+                            USING (tenant, invocation_id)
+                    )
+                    DELETE FROM bifrost_allocation.shard_held_work AS sw
+                    USING released
+                    WHERE sw.pool = released.pool AND sw.tenant = released.tenant AND sw.work_id = released.work_id;
                 END IF;
 
                 IF EXISTS (SELECT 1 FROM new_rows WHERE work_id IS NOT NULL AND NOT fast_claim) THEN
@@ -536,11 +600,14 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
             RETURNS integer
             LANGUAGE plpgsql AS $$
             DECLARE
+                idle_tenants text[];
+                idle_keys text[];
                 idle_locks bigint[];
+                held_locks bigint[];
                 swept integer := 0;
             BEGIN
-                SELECT array_agg(bifrost_allocation.turn_lock_id(c.pool, c.tenant, c.key))
-                INTO idle_locks
+                SELECT array_agg(c.tenant), array_agg(c.key), array_agg(bifrost_allocation.turn_lock_id(c.pool, c.tenant, c.key))
+                INTO idle_tenants, idle_keys, idle_locks
                 FROM (
                     SELECT t.pool, t.tenant, t.key
                     FROM bifrost_allocation.workflow_key_turn AS t
@@ -565,14 +632,15 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
                     RETURN 0;
                 END IF;
 
-                idle_locks := bifrost_allocation.claim_turn_locks(idle_locks, 'sweep');
-                IF cardinality(idle_locks) = 0 THEN
+                held_locks := bifrost_allocation.claim_turn_locks(idle_locks, 'sweep');
+                IF cardinality(held_locks) = 0 THEN
                     RETURN 0;
                 END IF;
 
                 DELETE FROM bifrost_allocation.workflow_key_turn AS t
-                WHERE t.pool = p_pool
-                  AND bifrost_allocation.turn_lock_id(t.pool, t.tenant, t.key) = ANY(idle_locks)
+                USING unnest(idle_tenants, idle_keys, idle_locks) AS c(tenant, key, lock_id)
+                WHERE t.pool = p_pool AND t.tenant = c.tenant AND t.key = c.key
+                  AND c.lock_id = ANY(held_locks)
                   AND NOT EXISTS (
                       SELECT 1 FROM bifrost_allocation.workflow_pending AS p
                       WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
@@ -588,6 +656,36 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
                 GET DIAGNOSTICS swept = ROW_COUNT;
 
                 RETURN swept;
+            END
+            $$;
+
+            CREATE OR REPLACE FUNCTION bifrost_allocation.locked_open_work_count(p_pool text, p_limit integer)
+            RETURNS integer
+            LANGUAGE plpgsql VOLATILE AS $$
+            DECLARE
+                open_count integer;
+            BEGIN
+                PERFORM 1 FROM bifrost_allocation.pool AS p WHERE p.pool = p_pool FOR NO KEY UPDATE OF p;
+                SELECT count(*)::integer INTO open_count
+                FROM (SELECT 1 FROM bifrost_allocation.open_work AS ow WHERE ow.pool = p_pool LIMIT greatest(0, p_limit)) AS r;
+                RETURN open_count;
+            END
+            $$;
+
+            CREATE OR REPLACE FUNCTION bifrost_allocation.locked_open_tenant_count(p_pool text, p_tenant text, p_limit integer)
+            RETURNS integer
+            LANGUAGE plpgsql VOLATILE AS $$
+            DECLARE
+                open_count integer;
+            BEGIN
+                PERFORM 1 FROM bifrost_allocation.pool AS p WHERE p.pool = p_pool FOR NO KEY UPDATE OF p;
+                SELECT count(*)::integer INTO open_count
+                FROM (
+                    SELECT 1 FROM bifrost_allocation.open_work AS ow
+                    WHERE ow.pool = p_pool AND ow.tenant = p_tenant
+                      AND (ow.supervisor_retry_at IS NULL OR ow.supervisor_retry_at <= clock_timestamp())
+                    LIMIT greatest(0, p_limit)) AS r;
+                RETURN open_count;
             END
             $$;
 
@@ -817,7 +915,7 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
                 rewritten := regexp_replace(
                     definition,
                     'FROM bifrost_allocation\.intent AS o\s+WHERE o\.pool = p_pool AND o\.work_id IS NOT NULL AND o\.outcome_kind IS NULL',
-                    'FROM bifrost_allocation.open_work AS ow JOIN bifrost_allocation.intent AS o ON o.tenant = ow.tenant AND o.invocation_id = ow.invocation_id WHERE ow.pool = p_pool AND o.work_id IS NOT NULL AND o.outcome_kind IS NULL');
+                    'FROM (SELECT ow.tenant, ow.invocation_id FROM bifrost_allocation.open_work AS ow WHERE ow.pool = p_pool UNION ALL SELECT sw.tenant, sw.invocation_id FROM bifrost_allocation.shard_held_work AS sw WHERE sw.pool = p_pool) AS ow JOIN bifrost_allocation.intent AS o ON o.tenant = ow.tenant AND o.invocation_id = ow.invocation_id WHERE o.pool = p_pool AND o.work_id IS NOT NULL AND o.outcome_kind IS NULL');
                 IF rewritten = definition THEN
                     RAISE EXCEPTION 'ensure_pool_shards does not have the expected open-work scan.';
                 END IF;
