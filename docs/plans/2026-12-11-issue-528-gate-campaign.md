@@ -1,0 +1,223 @@
+# Issue #528 gate campaign: test and experiment plan
+
+Date: 2026-12-11. Branch: `claude/workflow-group-commit-fusion-a7c947`. Refs #528, #525, and the roadmap in
+[`docs/designs/2026-12-10-restate-parity-roadmap.md`](../designs/2026-12-10-restate-parity-roadmap.md).
+
+This plan describes how we measure, change and accept work until every #528 gate passes. It replaces ad hoc
+benchmarking with a fixed protocol, a costed cloud test bed, and a ranked experiment backlog.
+
+## 1. Gates
+
+The gates come from the roadmap and #528. G3 baselines are from `e9d5dd90` (v4.2.0) on the i9-13900K host
+(`postgres-dispatch-2026-12-10-g3-host.json`).
+
+| Id | Gate | Target | v4.2.0 baseline | Required ratio |
+|---|---|---|---|---|
+| G-WFS | 3-step HTTP/2 server workflows, 2,048 runs | ≥ 3,667 runs/s (≥ 11,000 steps/s), spread ≤ 1.45x | 1,590 runs/s | 2.31x |
+| G-WFS-WAL | Server workflow WAL | ≤ 5,400 B/run | 12,993 B/run | 0.42x |
+| G-WFE | 3-step embedded workflows, 2,048 runs | ≥ 4,667 runs/s (≥ 14,000 steps/s), > G-WFS | 1,004 runs/s | 4.65x |
+| G-WFE-STMT | Embedded SQL statements | ≤ 0.20 statements/run | 5.80 statements/run | 0.03x |
+| G-LAT | Server HTTP/2 open loop at 1,000/s | p50 ≤ 7.5 ms, p99 ≤ 22 ms, 0/5 saturated | p50 11.56 ms | |
+| G-WAL | Server 20k drain WAL | ≤ 900 B/job | 1,525 B/job | 0.59x |
+
+Guard cells must not regress by more than 3% median: server and embedded drains (20k), latency at 100/s and 4,000/s,
+and the embedded `Fifo`, `Relaxed` and `KeyedRelaxed` drains.
+
+## 2. Where we stand
+
+Measured on 2026-12-11 on an Azure `Standard_D8ds_v5`: 3 interleaved rounds, 2,048 runs, store on CPUs 0–1,
+workers on CPUs 2–3, `fdatasync` 54–71 µs. Raw CSVs are kept with the session notes.
+
+| Gate | v4.2.0 on the VM | Branch on the VM | Ratio | Still needed |
+|---|---|---|---|---|
+| G-WFS | 657–672 runs/s | 804–907 runs/s | 1.28x | 1.80x more |
+| G-WFS-WAL | 12,955 B/run | 6,082 B/run | 0.47x | −11% |
+| G-WFE | 524–533 runs/s | 1,004–1,052 runs/s | 1.96x | 2.37x more |
+
+What limits each path now:
+
+- **Server:** worker CPU, 2.27 ms/run on the VM (2.65 at v4.2.0). Two worker vCPUs cap it near 880 runs/s there.
+  Store CPU fell from 1.67 to 0.60 ms/run and is no longer the limit.
+- **Embedded:** worker CPU, 1.6 ms/run (3.1 at v4.2.0), with store CPU at 1.2 ms/run close behind.
+- **Profiles (local, 20k runs, active samples only):** GC accounts for 39% (server) and 58% (embedded) of active
+  CPU, counted as threads parked for collection. Socket send and receive account for 37% and 21%. Monitor
+  contention accounts for 14% and 6%. Bifrost code itself is 5–7%. The next gains are allocation, I/O syscalls
+  and one contended lock, not algorithms.
+
+Benchmarks on the development workstation are not valid for gates. `/home` is btrfs with `discard=async`, and each
+cell creates and drops a database of several hundred MB. That queues gigabytes of TRIM work, and `fdatasync`
+drifts from 0.5 ms to 4 ms within an hour. The 16-producer cells are closed-loop, so throughput tracks that
+latency. The workstation stays useful for CPU-per-run, profiles and SQL microbenchmarks.
+
+## 3. Measurement protocol
+
+Every performance claim follows these rules. A result that breaks one is not reported.
+
+1. **A/B, never before/after.** Run the candidate and its baseline alternately on the same fresh store in the same
+   session: base, candidate, base, candidate. Never compare against a number from another session.
+2. **Fresh pinned store.** Use `compare.py`'s `Postgres` class: PostgreSQL 16, `fsync=on`,
+   `synchronous_commit=on`, `full_page_writes=on`, `wal_compression=lz4`. Pin the store to CPUs 0,1. Put data on
+   local SSD or NVMe with `--store-data-dir`.
+3. **Worker pinning as G3.** `taskset -c 2,3` with `DOTNET_PROCESSOR_COUNT=2`.
+4. **Record the disk.** Run `pg_test_fsync` (fdatasync) before and after each session. Discard the session if the
+   median moves by more than 25%.
+5. **Rounds.** Exploratory: 3 rounds at 2,048 runs. Acceptance: 5 rounds at 2,048 and 20,000 runs. Report
+   median, minimum, maximum and spread.
+6. **Decision rule.** Keep a change when its median gain is at least 3% and at least twice the session's
+   run-to-run coefficient of variation, with no guard-cell regression above 3%. Otherwise revert it, and record
+   the result either way.
+7. **Telemetry with every cell.** Commits/run, statements/run, WAL B/run, store CPU ms/run, worker CPU ms/run,
+   and `pg_stat_statements` top 10. For any WAL change, also a `pg_walinspect` breakdown taken inside the run
+   window (before the cell's `DROP DATABASE` recycles WAL).
+8. **Ratios, not absolutes, until certification.** Gates are judged as speedup over v4.2.0 on the same machine
+   until the certification run (section 6).
+
+## 4. Test beds and budget
+
+| Tier | Where | Use | Cost |
+|---|---|---|---|
+| T0 | Workstation | Build, unit and integration tests, CPU profiles, allocation profiles, pgbench SQL microbenchmarks | Free |
+| T1 | Azure `Standard_D8ds_v5`, regular, `centralus` (8 vCPU Xeon 8370C, 300 GB local SSD) | Daily A/B batches for candidates | $0.452/h |
+| T2 | Azure `Standard_FX8mds_v2`, regular (high-frequency cores, local NVMe) | Gate certification and the full `compare.py` engine session | $1.236/h |
+
+The subscription is the Visual Studio Enterprise subscription with $100 of credit. Spot capacity is refused for
+this subscription in every allowed region, so we plan on regular prices. It has 20 cores of quota per family per
+region (Ddsv5, FXmdsv2).
+
+Budget, with a hard stop at $90:
+
+| Item | Hours | Cost |
+|---|---|---|
+| T1 A/B batches: about 15 sessions of 2.5 h | 38 | $17 |
+| T2 baseline calibration: v4.2.0 and Restate on the same VM | 4 | $5 |
+| T2 certification runs: 3 full 5-round sessions of 5 h | 15 | $19 |
+| T2 exploratory checks on fast cores | 10 | $12 |
+| OS disks, public IPs, egress | | $5 |
+| Reserve | | $32 |
+| **Total** | | **≤ $90** |
+
+Every VM is created by one script, carries the tags `purpose` and `delete-after`, has SSH open only to the
+workstation's IP and an 08:00 UTC auto-shutdown, and is deleted by the same script when the batch ends. A
+leftover resource group is a bug. Check `az group list --tag purpose=bifrost-528-gate-bench` at the start of each
+day.
+
+## 5. Automation to build first
+
+1. **`scripts/bench/azure-gate.sh`** (new): `create <sku> <region>`, `prepare` (podman,
+   `aspnetcore-runtime-10.0`, data directory on the local disk), `push <bin-dir>...`, `ab <mode> <runs> <rounds>`,
+   `compare` (full `compare.py` session), `collect`, `delete`. It falls back across regions on `SkuNotAvailable`.
+2. **`verification/benchmarks/postgres-dispatch/ab.py`** (new): drives a fresh store and alternates any number of
+   bench binaries, records `pg_test_fsync`, and writes one CSV plus a median/spread summary that applies the
+   section 3 decision rule.
+3. **Scoreboard:** `docs/architecture/benchmarks/528-campaign.csv` with one row per experiment: id, commit, test
+   bed, cells, base median, candidate median, ratio, decision. This is the record of what was tried.
+4. **Allocation profiler:** extend the EventPipe sampler (CPU samples now) with `GCAllocationTick`, to rank
+   allocation sites per run.
+
+## 6. Certification run
+
+Run when the T1 ratios project to all of G-WFS, G-WFE and G-WFS-WAL with 10% margin. Use T2 with a full
+`compare.py` session, `--repeats 5`, `--worker-cpus 2,3`, `--store-data-dir` on local NVMe, and all engines
+(Bifrost server and embedded, Restate, DBOS), so parity is judged on one machine. A gate passes when its
+5-round median meets the ratio from section 1 against v4.2.0 run in the same session, and its absolute target
+after scaling by the measured v4.2.0 ratio between T2 and the G3 host. Publish the session's host.json, CSVs and
+summary under `docs/architecture/benchmarks/` with the immutable commit.
+
+## 7. Correctness gates for every change
+
+A performance change lands only with:
+
+- `dotnet build bifrost.slnx` clean (warnings are errors) and `bash scripts/ci/fast-gates.sh`.
+- `Bifrost.Server.Tests` (22), `Bifrost.Durable.Tests` (664: today 608 pass, 52 skip, 2 known failures, 2 flaky),
+  `Bifrost.Architecture.Tests`, and any project the change touches.
+- For allocator SQL or migration 0034: `PostgresAllocatorTests`, `StoreMigrationModelTests`,
+  `SchemaLineEndingTests`, and an updated `StoreShape.sql` digest.
+- PublicAPI baselines unchanged unless the change is intentionally public (U-9).
+
+Tests to add for work already on the branch, before any further performance work:
+
+| Area | Test |
+|---|---|
+| Embedded carrier hand-off | A step hand-off refuses an expired or reclaimed carrier lease and a bumped scope generation, and falls back cleanly |
+| Deferred carrier release | A crash between run settlement and slot release ends with the slot released (`Superseded`, `RunSettled`), and the step does not run again |
+| Carrier recovery | A host restart at step 2 and at step 3 of a carried run resumes the current step with the same effect id |
+| Mixed completion batch | A batch with carried and slow entries settles both in one transaction |
+| Server checkpoint rows | Rewind and step history read state from `workflow_checkpoint` rows. This covers the reader-key bug the inline compact entries had |
+| Start lanes | Two lanes with queued releases never over-admit a pool at capacity |
+
+Fix before more performance work. These failures predate this session's changes and come from the inherited
+T-01 to T-03 commits:
+
+- `Bifrost.Architecture.Tests` `PooledPostgresConnectionsNeverMutateSessionScopedState`. The server's prepared
+  lanes (`ServerWorkflowRuntime.GroupCommit.cs`) and `PostgresWorkDispatcher.cs` run session-level
+  `SET enable_seqscan = off; SET jit = off` on pooled connections that use `NoResetOnClose=true`, so the settings
+  leak to the connection's next user. Move them to function attributes or `set_config(..., true)` per
+  transaction, and A/B the change, because benchmark plans may depend on them today.
+- `GrantAuthorizedWorkflowAndInspectDeferredWorkflowPreserveStatusOrderingAndSharedPoolCaps` and
+  `PreparedShardSessionAndStripeShardedSqlInvariantsPreserveRankAssignedShardAndSentinels` ("different priority
+  topology"). Both fail on a fresh database at `5311abec` too.
+
+## 8. Experiment backlog
+
+Ordered by expected gain per hour. Each experiment states its hypothesis, metric and kill rule. Run cheap
+configuration experiments first, then allocation, then structure.
+
+### Server workflows: worker CPU 2.27 → ≤ 1.0 ms/run (VM), WAL 6,082 → ≤ 5,400 B/run
+
+| Id | Hypothesis | Change | Metric | Kill rule |
+|---|---|---|---|---|
+| S1 | GC parks threads 39% of active time | GC mode A/B: workstation concurrent (today), `gcServer=1`, DATAS, gen0 budget 32–128 MB | Worker CPU ms/run | Less than 5% gain on T1 |
+| S2 | One monitor costs 14% of active CPU | Attribute `Monitor.Enter_Slowpath` callers, then remove the shared lock (likely `ConcurrentDictionary.Count`, or a channel or dispatcher gate) | Contention share, worker CPU | Lock not in Bifrost code |
+| S3 | Per-run allocations dominate GC | Allocation profile; move state envelope, checkpoint, grant payload and NDJSON frame serialization to source-generated contexts with pooled buffers | Allocated bytes/run, worker CPU | Less than 10% allocation drop |
+| S4 | Sockets cost 37% of active CPU | Coalesce HTTP/2 NDJSON pushes per flush; let the start evaluate RPC batch across lanes; check Npgsql write coalescing for the three fused statements | Syscalls/run (`strace -c`), worker CPU | Less than 5% gain |
+| S5 | A start's evaluate RPC adds a hop per run | Evaluate `WorkflowStart` speculatively in the producer request when the evaluator is pure, keeping the RPC as fallback | Start p50, runs/s | Changes start semantics; needs design review first |
+| S6 | Lane cycle is still about 6 ms | Instrument cycle phases on T1; move post-commit dispatch off the lane; try two pool-slot lanes with net-zero counter deltas | Cycle ms, runs/s | Lock waits appear on the `pool` row |
+| W1 | Checkpoint rows repeat the run row | Write a compact checkpoint row (no state copy when the run row holds it; staged dispatch only when it changes) | WAL B/run | Rewind or history test fails |
+| W2 | `visited_nodes` grows the hot row | Derive visited nodes from checkpoint rows | WAL B/run | Reader cost rises |
+
+### Embedded workflows: worker 1.6 → ≤ 0.6, store 1.2 → ≤ 0.5 ms/run (VM)
+
+| Id | Hypothesis | Change | Metric | Kill rule |
+|---|---|---|---|---|
+| E1 | GC parks threads 58% of active time | gen0 budget (64 MB cut worker CPU 16% locally), Server GC, DATAS | Worker CPU | Less than 5% gain on T1 |
+| E2 | Marten documents dominate allocation and WAL | Serialize Marten documents without nulls and defaults; drop the route copy from deferred visit documents (1.9 KB each, 2.9 KB WAL/run) | WAL B/run, store CPU, worker CPU | Any Marten query reads a removed field |
+| E3 | Result documents per step are redundant on the fast path | Keep step results in the cursor checkpoint; write result documents at settlement | Statements/run, WAL | Inspection reads result documents mid-run |
+| E4 | Start costs five round trips | One pipelined batch per start: generation, admission with releases, run, cursor and delivery rows guarded on admission | Start latency, statements/run | Admission failures exceed 1% at capacity |
+| E5 | Small batches waste trigger fixed cost | Size start and completion batches adaptively (dwell only while a lane is busy) | Rows/statement, store CPU | Start p50 rises above 2x commit latency |
+| E6 | The counter trigger's guards are measurable | One-pass `log_admitted_work`. Measured −7% per completion statement, parked | Store CPU | Not worth a migration change alone; bundle with E7 |
+| E7 | The counter writes still serialize starts and settlements | Release striping (decrements to stripe rows, folded by the admitter) or terminal-to-start slot hand-over in the start lane | Lock waits, runs/s | Exact-count tests or capacity semantics change |
+| E8 | Statements/run is far from 0.20 | Fuse each completion batch (cursor, result, visit rows) into one statement; set planner options once per session, not per batch | Statements/run | No throughput gain |
+
+### Latency and drain gates
+
+| Id | Gate | Change | Metric |
+|---|---|---|---|
+| L1 | G-LAT | Work-conserving claim lanes with no dwell when a lane is idle (#525 §5) | p50 and p99 at 100, 1,000 and 4,000/s |
+| L2 | G-WAL | Lease state in place on `intent` with no `open_work` row on the hot path (roadmap analysis 2), measured with `pg_walinspect` | B/job at 20k |
+
+## 9. Loop and cadence
+
+Each working day:
+
+1. **Morning (T0):** profile the current branch, pick the top two or three backlog items, write their hypothesis
+   rows in the scoreboard.
+2. **Implement on T0:** run the correctness gates in section 7, and check CPU-per-run or SQL microbenchmarks
+   locally.
+3. **Afternoon (T1):** one A/B batch: create, push the candidate and branch-head binaries, 3 rounds per mode,
+   collect, delete. About 2.5 h, about $1.20.
+4. **Decide** with the section 3 rule. Commit kept changes with the A/B numbers in the commit message. Revert the
+   rest. Record both in the scoreboard.
+5. **Re-plan:** when a path's limiting resource changes (for example worker CPU to store CPU), re-profile and
+   re-rank its backlog.
+
+Weekly, or when the projections show 10% margin on all gates, run a T2 certification session.
+
+## 10. Exit and escalation
+
+- **Done:** one T2 certification session passes every gate in section 1 with no guard regression, all section 7
+  gates are green, and results are published.
+- **Escalate:** if after S1–S4 the server's worker CPU is still above 1.5 ms/run on T1, the HTTP/2 hop design
+  (RPC per start, NDJSON per step) needs a design review before more tuning. The same applies to embedded after
+  E1–E4 if store CPU is still above 0.8 ms/run: the Marten projection per run is then the limit, and moving the
+  fast path to the server's set-based kernel (#525 §4) becomes the next design step.
+- **Budget:** stop at $90 of the $100 credit. Past that, ask before any further cloud spend.
