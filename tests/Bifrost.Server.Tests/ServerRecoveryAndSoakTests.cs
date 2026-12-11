@@ -468,9 +468,9 @@ public sealed class ServerRecoveryAndSoakTests
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         TimeSpan totalDuration = ResolveSoakDuration();
-        const int windowCount = 6;
-        TimeSpan windowDuration = TimeSpan.FromMilliseconds(Math.Max(1500.0, totalDuration.TotalMilliseconds / windowCount));
+        const int minWindows = 6;
         const int concurrency = 12;
+        const int runsPerWorkerPerWindow = 3;
 
         await using var workerApp = await StartSdkWorkerAsync(
             configureOptions: opts => opts.DeploymentName = "dep-soak",
@@ -548,12 +548,12 @@ public sealed class ServerRecoveryAndSoakTests
 
         long totalCompletedRuns = 0;
         long runCounter = 0;
-        var heapPagesByWindow = new List<long>(windowCount);
-        var btreePagesByWindow = new List<long>(windowCount);
+        var heapPagesByWindow = new List<long>();
+        var btreePagesByWindow = new List<long>();
+        var overallSw = Stopwatch.StartNew();
 
-        for (int window = 0; window < windowCount; window++)
+        for (int window = 0; window < minWindows || overallSw.Elapsed < totalDuration; window++)
         {
-            var windowSw = Stopwatch.StartNew();
             var workers = new Task<long>[concurrency];
             for (int w = 0; w < concurrency; w++)
             {
@@ -561,7 +561,7 @@ public sealed class ServerRecoveryAndSoakTests
                 workers[w] = Task.Run(async () =>
                 {
                     long localCompleted = 0;
-                    while (windowSw.Elapsed < windowDuration || localCompleted < 2)
+                    for (int iter = 0; iter < runsPerWorkerPerWindow; iter++)
                     {
                         long seq = Interlocked.Increment(ref runCounter);
                         string scope = string.Create(CultureInfo.InvariantCulture, $"soak-w{currentWindow}-r{seq}");
@@ -601,7 +601,7 @@ public sealed class ServerRecoveryAndSoakTests
             btreePagesByWindow.Add(btreePages);
         }
 
-        await Assert.That(totalCompletedRuns).IsGreaterThanOrEqualTo(concurrency * windowCount * 2L);
+        await Assert.That(totalCompletedRuns).IsGreaterThanOrEqualTo(concurrency * minWindows * runsPerWorkerPerWindow);
 
         long warmupHeapCeiling = Math.Max(heapPagesByWindow[1], heapPagesByWindow[2]);
         long warmupBtreeCeiling = Math.Max(btreePagesByWindow[1], btreePagesByWindow[2]);
