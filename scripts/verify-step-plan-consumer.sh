@@ -71,7 +71,8 @@ for style in routes canonical; do
   config="$probe/$style/NuGet.Config"
   version=$(write_config "$packages" "$config")
   dotnet restore "$probe/$style/Consumer.csproj" --configfile "$config" "-p:BifrostProbeVersion=$version"
-  dotnet build "$probe/$style/Consumer.csproj" --no-restore -warnaserror -c Release "-p:BifrostProbeVersion=$version"
+  # The fixtures keep their pinned digest, so their dispatches have no review reducer. BF113 stays a warning, as in the generator tests.
+  dotnet build "$probe/$style/Consumer.csproj" --no-restore -warnaserror -warnNotAsError:BF113 -c Release "-p:BifrostProbeVersion=$version"
   dotnet "$probe/$style/bin/Release/net10.0/Consumer.dll" > "$probe/$style/contract.json"
 done
 
