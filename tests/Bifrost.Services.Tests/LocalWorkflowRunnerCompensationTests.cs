@@ -182,7 +182,8 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
                 static d => d
                     .Request("coord.req1", RequestOne)
                     .Deadline("coord.dl", FutureDeadline)
-                    .OnSuccess("coord.add.final", ApplyReserve, "join"))
+                    .OnSuccess("coord.add.final", ApplyReserve, "join")
+                    .OnFailure("coord.right.failed", KeepStateOnFailure))
             .JoinAll("join", null, "coord.merge", MergeArms, "left-after", "right");
 
         var compiled = ServiceCompiler.Compile(svc.Build()).Service!;
@@ -208,7 +209,6 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
             {
                 await leftStarted.Task.WaitAsync(ct);
                 events.Enqueue("right-failing");
-                releaseLeft.TrySetResult();
                 throw new InvalidOperationException("Right arm failed");
             })
             .Bind(typedUndo, "worker.undo", (_, input, _) =>
@@ -232,7 +232,8 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
             .Bind(typedFail, LocalCompJsonContext.Default.Int32, LocalCompJsonContext.Default.Int32)
             .Bind(typedUndo, LocalCompJsonContext.Default.Int32, LocalCompJsonContext.Default.Int32);
 
-        var runner = new LocalWorkflowRunner(compiled, new TestContinuationBindings(), dispatcher, jobs);
+        var bindings = new ReleasingContinuationBindings("coord.right.failed", releaseLeft);
+        var runner = new LocalWorkflowRunner(compiled, bindings, dispatcher, jobs);
         var result = await runner.RunAsync(
             new VersionedKey("fork-saga", 1),
             "tenant-a",
@@ -284,6 +285,29 @@ public sealed partial class LocalWorkflowRunnerCompensationTests
 
     private static SagaState MergeArms(SagaState seed, ImmutableArray<JoinedWorkflowArm<SagaState>> arms) =>
         seed with { Value = arms.Sum(a => a.State.Value) };
+
+    private static SagaState KeepStateOnFailure(SagaState state, DispatchFailure _) => state;
+
+    /// <summary>
+    /// Releases a held sibling only when the coordinator reduces the failure, so the fork has seen the failure
+    /// before the sibling can finish and ask for its next node.
+    /// </summary>
+    private sealed class ReleasingContinuationBindings(string releasingBinding, TaskCompletionSource release)
+        : IContinuationBindings
+    {
+        private readonly TestContinuationBindings inner = new();
+
+        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments)
+        {
+            if (!string.Equals(binding.Id, releasingBinding, StringComparison.Ordinal))
+            {
+                return this.inner.Invoke(binding, arguments);
+            }
+
+            release.TrySetResult();
+            return arguments[0];
+        }
+    }
 
     private sealed class TestContinuationBindings : IContinuationBindings
     {
