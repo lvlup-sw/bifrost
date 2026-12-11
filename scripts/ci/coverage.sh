@@ -53,6 +53,7 @@ fi
 # and Contracts.Tests runs in the contracts step.
 PROJECTS=(
   tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj
+  tests/Bifrost.Agents.AgentFramework.Npgsql.Tests/Bifrost.Agents.AgentFramework.Npgsql.Tests.csproj
   tests/Bifrost.Agents.AgentFramework.Tests/Bifrost.Agents.AgentFramework.Tests.csproj
   tests/Bifrost.Agents.Mcp.Tests/Bifrost.Agents.Mcp.Tests.csproj
   tests/Bifrost.Agents.Tests/Bifrost.Agents.Tests.csproj
@@ -74,6 +75,8 @@ PROJECTS=(
   tests/Bifrost.Quartz.Tests/Bifrost.Quartz.Tests.csproj
   tests/Bifrost.Rag.Tests/Bifrost.Rag.Tests.csproj
   tests/Bifrost.SampleCatalogs.Tests/Bifrost.SampleCatalogs.Tests.csproj
+  tests/Bifrost.Server.Sdk.Tests/Bifrost.Server.Sdk.Tests.csproj
+  tests/Bifrost.Server.Tests/Bifrost.Server.Tests.csproj
   tests/Bifrost.Services.Tests/Bifrost.Services.Tests.csproj
   tests/Bifrost.Templates.Tests/Bifrost.Templates.Tests.csproj
   tests/Bifrost.Testing.Tests/Bifrost.Testing.Tests.csproj
@@ -176,7 +179,7 @@ run_project() {
   local parallel=()
   case "$project" in
     */Bifrost.Durable.Tests.csproj) parallel=(--maximum-parallel-tests "$DURABLE_PARALLELISM") ;;
-    */Bifrost.Concurrency.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
+    */Bifrost.Concurrency.Tests.csproj|*/Bifrost.Server.Tests.csproj|*/Bifrost.Server.Sdk.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
     */Bifrost.Generators.Tests.csproj) parallel=(--maximum-parallel-tests "$GENERATOR_PARALLELISM") ;;
     */Bifrost.Generators.Behavioral.Tests.csproj|*/Bifrost.Ontology.Generators.Tests.csproj) parallel=(--maximum-parallel-tests "$BEHAVIORAL_PARALLELISM") ;;
   esac
@@ -223,12 +226,14 @@ project_index() {
 SOLO=(Bifrost.Concurrency.Tests Bifrost.Transport.Tests)
 LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
 LANE_ROSLYN=(Bifrost.Generators.Tests)
-LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
+LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Npgsql.Tests Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
   Bifrost.Architecture.Tests Bifrost.Caching.Fusion.Tests Bifrost.Durable.Redis.Tests Bifrost.EnumJson.SourceGeneration.Tests
-  Bifrost.Inspector.Tests Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests Bifrost.Rag.Tests Bifrost.Testing.Tests
+  Bifrost.Inspector.Tests Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests Bifrost.Rag.Tests
+  Bifrost.Server.Sdk.Tests Bifrost.Testing.Tests
   Bifrost.WorkerRunner.Docker.Tests Bifrost.WorkerRunner.Testing.Tests)
 LANE_CORE=(Bifrost.Tests Bifrost.Services.Tests Bifrost.Ontology.Tests Bifrost.Ontology.Generators.Tests
-  Bifrost.Ontology.MCP.Hosting.Tests Bifrost.Ontology.MCP.Tests Bifrost.Ontology.Npgsql.Tests Bifrost.SampleCatalogs.Tests)
+  Bifrost.Ontology.MCP.Hosting.Tests Bifrost.Ontology.MCP.Tests Bifrost.Ontology.Npgsql.Tests Bifrost.SampleCatalogs.Tests
+  Bifrost.Server.Tests)
 
 run_tests() {
   local results=$1 project

@@ -17,6 +17,7 @@ internal static class ServerMode
         builder.Services.AddBifrostServer(connectionString, options =>
         {
             options.DefaultHandlerBaseUri = new Uri("https://orders-worker:8443");
+            options.LeaseSigningKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
         });
         var app = builder.Build();
         app.MapBifrostServer();

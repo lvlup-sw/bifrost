@@ -23,6 +23,10 @@ internal sealed class RemoteAdmissionV1 : Microsoft.EntityFrameworkCore.Migratio
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.Sql("""
+            DROP INDEX IF EXISTS bifrost_allocation.workflow_pending_deadline;
+            CREATE INDEX workflow_pending_deadline
+                ON bifrost_allocation.workflow_pending (dispatch_deadline, position);
+
             CREATE OR REPLACE FUNCTION bifrost_allocation.remote_admission_contract_v1(
                 OUT major_version integer,
                 OUT minor_version integer)
@@ -105,23 +109,17 @@ internal sealed class RemoteAdmissionV1 : Microsoft.EntityFrameworkCore.Migratio
                     RETURN;
                 END IF;
 
-                INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy)
-                VALUES (p_pool, 65536, 65536, 'fifo:1')
-                ON CONFLICT (pool) DO UPDATE
-                SET workflow_capacity = coalesce(bifrost_allocation.pool.workflow_capacity, 65536),
-                    workflow_tenant_capacity = coalesce(bifrost_allocation.pool.workflow_tenant_capacity, 65536),
-                    virtual_policy = CASE
-                        WHEN bifrost_allocation.pool.workflow_capacity IS NULL AND bifrost_allocation.pool.relaxed_version = 0
-                            THEN coalesce(bifrost_allocation.pool.virtual_policy, 'fifo:1')
-                        ELSE bifrost_allocation.pool.virtual_policy
-                    END
-                WHERE bifrost_allocation.pool.workflow_capacity IS NULL;
-
-                SELECT coalesce(p.workflow_capacity, 65536), coalesce(p.workflow_tenant_capacity, 65536)
+                SELECT p.workflow_capacity, coalesce(p.workflow_tenant_capacity, p.workflow_capacity)
                 INTO v_pool_cap, v_tenant_cap
                 FROM bifrost_allocation.pool AS p
                 WHERE p.pool = p_pool
+                  AND p.workflow_capacity IS NOT NULL
                 FOR KEY SHARE;
+
+                IF v_pool_cap IS NULL THEN
+                    RAISE EXCEPTION 'BIFROST_UNPROVISIONED_POOL:%', coalesce(p_pool, '(null)')
+                        USING ERRCODE = '22023';
+                END IF;
 
                 INSERT INTO bifrost_allocation.intent
                     (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline, fairness_key, first_grant_after)

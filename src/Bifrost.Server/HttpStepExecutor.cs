@@ -89,8 +89,15 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     internal ServerStepStore StepStore => this.stepStore;
 
-    internal bool TryTakeTransportDropRetryable(Guid workId) =>
+    internal bool TryTakeRetryableFailure(Guid workId) =>
         this.transportDropRetryable.TryRemove(workId, out bool retryable) && retryable;
+
+    internal void ClearWorkArtifacts(Guid workId)
+    {
+        this.speculativeContinuations.TryRemove(workId, out _);
+        this.inferenceEvidence.TryRemove(workId, out _);
+        this.transportDropRetryable.TryRemove(workId, out _);
+    }
 
     /// <summary>Reads the most recent heartbeat timestamp observed on an active stream for <paramref name="workId"/>.</summary>
     /// <param name="workId">The active allocator work identifier.</param>
@@ -190,7 +197,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         this.transportDropRetryable.TryRemove(request.WorkId, out _);
 
         string jobKey = string.Create(CultureInfo.InvariantCulture, $"{request.Executable.Job.Name}@{request.Executable.Job.Version}");
-        Uri baseUri = this.endpointResolver.ResolveEndpoint(deploymentId, jobKey);
+        Uri baseUri = this.endpointResolver.ResolveEndpoint(request.Address.Tenant, deploymentId, jobKey);
         Uri executeUri = new(baseUri, "/bifrost/v1/steps:execute");
 
         string effectScope = request.EffectId.ToString("N");
@@ -208,6 +215,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         {
             Tenant = request.Address.Tenant,
             Scope = request.Address.Scope,
+            EffectScope = effectScope,
             InvocationId = request.Address.InvocationId,
             WorkId = request.WorkId,
             LeaseId = request.LeaseId,
@@ -322,7 +330,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
                     case StepMemoFrameV1 memo:
                         JsonElement memoElement = ToJsonElement(memo.Value);
-                        var (fenceStatus, _) = await this.stepStore.WriteFencedMemoAsync(
+                        var (fenceStatus, _, _) = await this.stepStore.WriteFencedMemoAsync(
                             leaseToken,
                             request.Address.Tenant,
                             effectScope,
@@ -341,6 +349,18 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                         break;
 
                     case StepYieldFrameV1 yielded:
+                        if (await this.stepStore.HasUnconfirmedExternalEffectsAsync(
+                            request.Address.Tenant,
+                            request.Address.InvocationId,
+                            request.WorkId,
+                            cancellationToken))
+                        {
+                            return new StepExecutionOutcome
+                            {
+                                Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
+                            };
+                        }
+
                         var recheckAt = DateTimeOffset.Parse(yielded.RecheckAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
                         return new StepExecutionOutcome
                         {
@@ -350,13 +370,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                         };
 
                     case StepCompletedFrameV1 completed:
-                        if ((completed.Outcome != StepAttemptOutcomeKindV1.Succeeded ||
-                             this.stepStore.MayHaveUnconfirmedEffects(request.WorkId)) &&
-                            await this.stepStore.HasUnconfirmedExternalEffectsAsync(
-                                request.Address.Tenant,
-                                request.Address.InvocationId,
-                                request.WorkId,
-                                cancellationToken))
+                        if (await this.stepStore.HasUnconfirmedExternalEffectsAsync(
+                            request.Address.Tenant,
+                            request.Address.InvocationId,
+                            request.WorkId,
+                            cancellationToken))
                         {
                             return new StepExecutionOutcome
                             {
@@ -386,6 +404,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                             };
                         }
 
+                        if (completed.Retryable == true)
+                        {
+                            this.transportDropRetryable[request.WorkId] = true;
+                        }
+
                         return new StepExecutionOutcome
                         {
                             Outcome = new AllocationOutcome(
@@ -393,6 +416,14 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                                 Reason: completed.FailureCode ?? completed.FailureMessage ?? "RemoteHandlerFailed"),
                         };
                 }
+            }
+
+            if (streamToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                return new StepExecutionOutcome
+                {
+                    Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "SupersededByOperatorGeneration"),
+                };
             }
 
             return await this.QuarantineOrFailAsync(request, "TruncatedHandlerStream", cancellationToken);
