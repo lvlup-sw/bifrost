@@ -53,8 +53,7 @@ public sealed partial class ServerWorkflowRuntime
             revision integer NOT NULL CHECK (revision >= 0),
             status text COLLATE "C" NOT NULL,
             current_node text COLLATE "C" NULL,
-            state_envelope jsonb NOT NULL,
-            loop_iterations jsonb NOT NULL,
+            state_envelope text NULL,
             visited_nodes jsonb NOT NULL,
             operation_key text COLLATE "C" NULL,
             started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -62,8 +61,8 @@ public sealed partial class ServerWorkflowRuntime
             PRIMARY KEY (tenant, workflow_name, workflow_version, scope)
         ) WITH (fillfactor = 50);
 
-        CREATE INDEX IF NOT EXISTS workflow_run_by_workflow_idx
-            ON bifrost_server.workflow_run (workflow_name, workflow_version, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS workflow_run_by_workflow_started_idx
+            ON bifrost_server.workflow_run (workflow_name, workflow_version, started_at DESC);
 
         CREATE INDEX IF NOT EXISTS workflow_run_running_idx
             ON bifrost_server.workflow_run (tenant, workflow_name, workflow_version, scope)
@@ -78,15 +77,15 @@ public sealed partial class ServerWorkflowRuntime
             revision integer NOT NULL,
             node_key text COLLATE "C" NOT NULL,
             effect_scope text COLLATE "C" NOT NULL,
-            state_envelope jsonb NOT NULL,
-            loop_iterations jsonb NOT NULL,
-            staged_dispatch jsonb NULL,
+            state_envelope text NOT NULL,
+            loop_iterations text NOT NULL,
+            staged_dispatch text NULL,
             recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             PRIMARY KEY (tenant, workflow_name, workflow_version, scope, revision)
         );
 
         ALTER TABLE bifrost_server.workflow_checkpoint
-            ADD COLUMN IF NOT EXISTS staged_dispatch jsonb NULL;
+            ADD COLUMN IF NOT EXISTS staged_dispatch text NULL;
 
         CREATE TABLE IF NOT EXISTS bifrost_server.workflow_operator_event (
             event_id bigserial PRIMARY KEY,
@@ -969,10 +968,17 @@ public sealed partial class ServerWorkflowRuntime
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT run_id, deployment_id, graph_digest, generation, revision, status, current_node,
-                   state_envelope::text, started_at, updated_at
-            FROM bifrost_server.workflow_run
-            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+            SELECT r.run_id, r.deployment_id, r.graph_digest, r.generation, r.revision, r.status, r.current_node,
+                   coalesce(r.state_envelope, cp.state_envelope), r.started_at, r.updated_at
+            FROM bifrost_server.workflow_run AS r
+            LEFT JOIN bifrost_server.workflow_checkpoint AS cp
+              ON r.state_envelope IS NULL
+             AND cp.tenant = r.tenant
+             AND cp.workflow_name = r.workflow_name
+             AND cp.workflow_version = r.workflow_version
+             AND cp.scope = r.scope
+             AND cp.revision = r.revision
+            WHERE r.tenant = $1 AND r.workflow_name = $2 AND r.workflow_version = $3 AND r.scope = $4
             """,
             connection);
         cmd.Parameters.AddWithValue(tenant);
@@ -1095,6 +1101,19 @@ public sealed partial class ServerWorkflowRuntime
         if (payload is null)
         {
             return new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "NullLeasePayload");
+        }
+
+        if (payload.CheckpointRevision is not null)
+        {
+            var hydrated = this.TakeLocalStepPayload(grant.Tenant, grant.InvocationId) is { } local
+                ? local with { HydratePriorMemos = payload.HydratePriorMemos }
+                : await this.HydrateStoredStepPayloadAsync(grant.Tenant, payload, cancellationToken);
+            if (hydrated is null)
+            {
+                return new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "StepCheckpointSuperseded");
+            }
+
+            payload = hydrated;
         }
 
         if (string.Equals(payload.Kind, "workflow-start", StringComparison.Ordinal))
@@ -1313,7 +1332,7 @@ public sealed partial class ServerWorkflowRuntime
                 WHERE workflow_name = $1 AND workflow_version = $2
                   AND ($4::text IS NULL OR tenant = $4::text)
                   AND status NOT IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
-                ORDER BY updated_at DESC
+                ORDER BY started_at DESC
                 LIMIT GREATEST(0, $3 - (SELECT count(*)::integer FROM open_runs))
             )
             SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
@@ -1324,7 +1343,7 @@ public sealed partial class ServerWorkflowRuntime
                 SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
                 FROM closed_runs
             ) AS combined
-            ORDER BY (combined.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')) DESC, combined.updated_at DESC
+            ORDER BY (combined.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')) DESC, combined.started_at DESC
             """,
             connection);
         cmd.Parameters.AddWithValue(workflow.Name);
@@ -1564,12 +1583,12 @@ public sealed partial class ServerWorkflowRuntime
                 INSERT INTO bifrost_server.workflow_run (
                     tenant, workflow_name, workflow_version, scope, run_id,
                     deployment_id, graph_digest, generation, revision, status, current_node,
-                    state_envelope, loop_iterations, visited_nodes, operation_key, started_at, updated_at
+                    state_envelope, visited_nodes, operation_key, started_at, updated_at
                 )
                 VALUES (
                     $1, $2, $3, $4, $5,
                     $6, $7, 1, 1, $8, $9,
-                    $10::jsonb, $11::jsonb, $12::jsonb, $13, clock_timestamp(), clock_timestamp()
+                    $10, $11::jsonb, $12, clock_timestamp(), clock_timestamp()
                 )
                 ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
                 """,
@@ -1585,7 +1604,6 @@ public sealed partial class ServerWorkflowRuntime
             insertCmd.Parameters.AddWithValue(status.ToString());
             insertCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)continuation.NextNode ?? DBNull.Value });
             insertCmd.Parameters.AddWithValue(stateJson);
-            insertCmd.Parameters.AddWithValue(loopsJson);
             insertCmd.Parameters.AddWithValue(visitedJson);
             insertCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)operationKey ?? DBNull.Value });
             inserted = await insertCmd.ExecuteNonQueryAsync(cancellationToken) == 1;
@@ -1678,6 +1696,14 @@ public sealed partial class ServerWorkflowRuntime
                 """
                 UPDATE bifrost_server.workflow_run
                 SET status = $5,
+                    state_envelope = coalesce(state_envelope, (
+                        SELECT cp.state_envelope
+                        FROM bifrost_server.workflow_checkpoint AS cp
+                        WHERE cp.tenant = workflow_run.tenant
+                          AND cp.workflow_name = workflow_run.workflow_name
+                          AND cp.workflow_version = workflow_run.workflow_version
+                          AND cp.scope = workflow_run.scope
+                          AND cp.revision = workflow_run.revision)),
                     revision = revision + 1,
                     updated_at = clock_timestamp()
                 WHERE tenant = $1
@@ -1866,7 +1892,7 @@ public sealed partial class ServerWorkflowRuntime
             {
                 await using var nextSigCmd = new NpgsqlCommand(
                     """
-                    SELECT s.signal_sequence, s.deduplication_id, s.signal_name, s.payload::text, s.awakeable_generation, r.loop_iterations::text
+                    SELECT s.signal_sequence, s.deduplication_id, s.signal_name, s.payload::text, s.awakeable_generation, cp.loop_iterations
                     FROM bifrost_server.workflow_signal AS s
                     LEFT JOIN bifrost_server.workflow_run AS r
                       ON r.tenant = s.tenant
@@ -1874,6 +1900,12 @@ public sealed partial class ServerWorkflowRuntime
                      AND r.workflow_version = s.workflow_version
                      AND r.scope = s.scope
                      AND r.revision = $5
+                    LEFT JOIN bifrost_server.workflow_checkpoint AS cp
+                      ON cp.tenant = r.tenant
+                     AND cp.workflow_name = r.workflow_name
+                     AND cp.workflow_version = r.workflow_version
+                     AND cp.scope = r.scope
+                     AND cp.revision = r.revision
                     WHERE s.tenant = $1
                       AND s.workflow_name = $2
                       AND s.workflow_version = $3
@@ -2046,8 +2078,7 @@ public sealed partial class ServerWorkflowRuntime
             SET revision = $7,
                 status = $8,
                 current_node = $9,
-                state_envelope = $10::jsonb,
-                loop_iterations = $11::jsonb,
+                state_envelope = $10,
                 visited_nodes = CASE
                     WHEN $9 IS NULL THEN visited_nodes
                     ELSE visited_nodes || to_jsonb(ARRAY[$9]::text[])
@@ -2060,12 +2091,12 @@ public sealed partial class ServerWorkflowRuntime
               AND generation = $5
               AND revision = $6
               AND status IN ('Running', 'Waiting')
-              AND ($12::uuid IS NULL OR EXISTS (
+              AND ($11::uuid IS NULL OR EXISTS (
                   SELECT 1
                   FROM bifrost_allocation.intent AS ai
                   WHERE ai.tenant = $1
-                    AND ai.work_id = $12::uuid
-                    AND ai.lease_id = $13::uuid
+                    AND ai.work_id = $11::uuid
+                    AND ai.lease_id = $12::uuid
                     AND ai.outcome_kind IS NULL
                     AND ai.lease_expires_at > clock_timestamp()
               ))
@@ -2082,7 +2113,6 @@ public sealed partial class ServerWorkflowRuntime
         updateCmd.Parameters.AddWithValue(nextStatus.ToString());
         updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)continuation.NextNode ?? DBNull.Value });
         updateCmd.Parameters.AddWithValue(stateJson);
-        updateCmd.Parameters.AddWithValue(loopsJson);
         updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)requiredWorkId ?? DBNull.Value });
         updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)requiredLeaseId ?? DBNull.Value });
 
@@ -2177,6 +2207,14 @@ public sealed partial class ServerWorkflowRuntime
             UPDATE bifrost_server.workflow_run
             SET status = 'Failed',
                 current_node = NULL,
+                state_envelope = coalesce(state_envelope, (
+                    SELECT cp.state_envelope
+                    FROM bifrost_server.workflow_checkpoint AS cp
+                    WHERE cp.tenant = workflow_run.tenant
+                      AND cp.workflow_name = workflow_run.workflow_name
+                      AND cp.workflow_version = workflow_run.workflow_version
+                      AND cp.scope = workflow_run.scope
+                      AND cp.revision = workflow_run.revision)),
                 revision = revision + 1,
                 updated_at = clock_timestamp()
             WHERE tenant = $1
@@ -2243,7 +2281,7 @@ public sealed partial class ServerWorkflowRuntime
             """
             INSERT INTO bifrost_server.workflow_checkpoint
                 (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             ON CONFLICT (tenant, workflow_name, workflow_version, scope, revision) DO UPDATE
             SET generation = EXCLUDED.generation,
                 node_key = EXCLUDED.node_key,
@@ -2264,7 +2302,7 @@ public sealed partial class ServerWorkflowRuntime
         cmd.Parameters.AddWithValue(effectScope);
         cmd.Parameters.AddWithValue(stateJson);
         cmd.Parameters.AddWithValue(loopsJson);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = (object?)stagedJson ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)stagedJson ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -2333,7 +2371,7 @@ public sealed partial class ServerWorkflowRuntime
             InvocationId: invocationId,
             Pool: this.options.DefaultPool,
             OperationKey: allocatorOperationKey,
-            Payload: JsonSerializer.Serialize(grantPayload, WireOptions),
+            Payload: this.StoreStepPayload(tenant, invocationId, grantPayload),
             Deadline: deadline)
         {
             FairnessKey = staged.FairnessKey,
@@ -2347,7 +2385,7 @@ public sealed partial class ServerWorkflowRuntime
         string GraphDigest,
         WorkflowTransitionTable? Table);
 
-    private sealed record DispatchedGrantPayload
+    internal sealed record DispatchedGrantPayload
     {
         [JsonPropertyName("kind")]
         public required string Kind { get; init; }
@@ -2389,7 +2427,12 @@ public sealed partial class ServerWorkflowRuntime
         public bool HydratePriorMemos { get; init; }
 
         [JsonPropertyName("input")]
-        public required JsonElement Input { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public JsonElement Input { get; init; }
+
+        [JsonPropertyName("checkpointRevision")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? CheckpointRevision { get; init; }
 
         [JsonPropertyName("continuationContext")]
         public StepContinuationContextV1? ContinuationContext { get; init; }
