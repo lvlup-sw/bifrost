@@ -20,6 +20,9 @@ The gates come from the roadmap and #528. G3 baselines are from `e9d5dd90` (v4.2
 | G-LAT | Server HTTP/2 open loop at 1,000/s | p50 ≤ 7.5 ms, p99 ≤ 22 ms, 0/5 saturated | p50 11.56 ms | |
 | G-WAL | Server 20k drain WAL | ≤ 900 B/job | 1,525 B/job | 0.59x |
 
+Protocol: `compare.py` runs each engine in one process with a 64-run cell before the measured cell. Runtime
+settings recommended for Bifrost hosts apply to v4.2.0 and the candidate alike (decided 2026-12-11).
+
 Guard cells must not regress by more than 3% median: server and embedded drains (20k), latency at 100/s and 4,000/s,
 and the embedded `Fifo`, `Relaxed` and `KeyedRelaxed` drains.
 
@@ -82,9 +85,28 @@ What the profiles (perf on the VM, inside the drain window only) showed:
 
 Two decisions follow, and section 10's escalation now applies to the embedded path:
 
-1. **Gate protocol.** Either keep the gate protocol and treat JIT settings (`TieredPGO`, ReadyToRun) as part of
-   the recommended server host configuration, or define G-WFS and G-WFE on a warm process. Both sides of the
-   ratio must use the same settings either way.
+1. **Gate protocol (decided 2026-12-11).** The gates keep `compare.py`'s protocol: one process per engine, a
+   64-run cell, then the measured cell. JIT settings (`TieredPGO`, ReadyToRun and similar) are part of the
+   recommended server host configuration. The v4.2.0 baseline and the candidate run with the same settings, and
+   the certification publishes them in host.json.
+
+   **Recommended host setting: `TieredPGO=false`** (`DOTNET_TieredPGO=0`). Measured on T1 under the gate
+   protocol, branch over v4.2.0 with the same setting on both sides:
+
+   | Setting | Server ratio | Embedded ratio | Branch server runs/s | Branch embedded runs/s |
+   |---|---|---|---|---|
+   | Defaults | 1.23x | 1.57x | 1,011 | 1,077 |
+   | `TieredPGO=0` | 1.47x | 1.59x | 1,752 | 1,429 |
+   | `TieredCompilation=0` | 1.49x | 1.55x | 1,594 | 1,463 |
+   | ReadyToRun | 1.28x | 1.87x | 1,087 | 1,365 |
+   | ReadyToRun + `TieredPGO=0` | 1.55x | 1.53x | 1,721 | 1,418 |
+   | `TC_CallCountingDelayMs=0` | 1.29x | 1.63x | 1,143 | 1,443 |
+
+   `TieredPGO=0` gives the best server throughput and near-best embedded throughput with one runtime setting.
+   ReadyToRun adds nothing on top of it, and `TieredCompilation=0` slows the server and startup. All later A/B
+   batches and the certification use it: `ab.py` arms carry `DOTNET_TieredPGO=0`, and `compare.py` takes
+   `--dotnet-env DOTNET_TieredPGO=0`.
+
 2. **Embedded design.** Warm store CPU is 1.21 ms/run after the inline change; 4.65x needs about 0.35 ms/run and
    0.20 statements/run (now 4.3). Tuning cannot close that. The options are E7 (stripe or hand over the pool
    counter) plus E2-E3 (smaller documents, fewer per step), or moving the embedded fast path onto the server's
@@ -159,7 +181,8 @@ day.
 ## 6. Certification run
 
 Run when the T1 ratios project to all of G-WFS, G-WFE and G-WFS-WAL with 10% margin. Use T2 with a full
-`compare.py` session, `--repeats 5`, `--worker-cpus 2,3`, `--store-data-dir` on local NVMe, and all engines
+`compare.py` session, `--repeats 5`, `--worker-cpus 2,3`, `--store-data-dir` on local NVMe,
+`--dotnet-env DOTNET_TieredPGO=0`, and all engines
 (Bifrost server and embedded, Restate, DBOS), so parity is judged on one machine. A gate passes when its
 5-round median meets the ratio from section 1 against v4.2.0 run in the same session, and its absolute target
 after scaling by the measured v4.2.0 ratio between T2 and the G3 host. Publish the session's host.json, CSVs and
@@ -170,13 +193,18 @@ summary under `docs/architecture/benchmarks/` with the immutable commit.
 A performance change lands only with:
 
 - `dotnet build bifrost.slnx` clean (warnings are errors) and `bash scripts/ci/fast-gates.sh`.
-- `Bifrost.Server.Tests` (22), `Bifrost.Durable.Tests` (664: today 608 pass, 52 skip, 2 known failures, 2 flaky),
-  `Bifrost.Architecture.Tests`, and any project the change touches.
+- `Bifrost.Server.Tests` (22) and `Bifrost.Durable.Tests` (673: 52 skip without the recovery-cluster fixtures)
+  with `BIFROST_ALLOCATION_TEST_CONN` set, plus `Bifrost.Architecture.Tests` and any project the change touches.
+  Without the variable the server's 14 database tests now report as skipped; before 2026-12-11 they returned early
+  and counted as passed. The HOT-ratio, wake-notifier and archived-journal tests can time out under the full
+  parallel run; rerun them alone before calling a failure.
 - For allocator SQL or migration 0034: `PostgresAllocatorTests`, `StoreMigrationModelTests`,
   `SchemaLineEndingTests`, and an updated `StoreShape.sql` digest.
 - PublicAPI baselines unchanged unless the change is intentionally public (U-9).
 
-Tests to add for work already on the branch, before any further performance work:
+Tests for work already on the branch. Added on 2026-12-11 (`WorkflowCoordinatorTests.CarrierLifecycle.cs`, the
+three-step test in `BifrostServerTests`) except the mixed completion batch: a carried and a slow completion cannot be
+put in one batch reliably through public flows, so that row stays open with the follow-up below.
 
 | Area | Test |
 |---|---|
@@ -187,8 +215,12 @@ Tests to add for work already on the branch, before any further performance work
 | Server checkpoint rows | Rewind and step history read state from `workflow_checkpoint` rows. This covers the reader-key bug the inline compact entries had |
 | Start lanes | Two lanes with queued releases never over-admit a pool at capacity |
 
-Fix before more performance work. These failures predate this session's changes and come from the inherited
-T-01 to T-03 commits:
+Open follow-up: a carried step settles only through the fused completion batch, and a completion that brings an
+effect, inference result or recovery fence gets no fast completion. Prove that a carried step can never carry one,
+or make that case fail loudly instead of returning `UnknownWork`.
+
+Fixed on 2026-12-11 (`76a1aad2`). These failures predated the session and came from the inherited T-01 to T-03
+commits:
 
 - `Bifrost.Architecture.Tests` `PooledPostgresConnectionsNeverMutateSessionScopedState`. The server's prepared
   lanes (`ServerWorkflowRuntime.GroupCommit.cs`) and `PostgresWorkDispatcher.cs` run session-level

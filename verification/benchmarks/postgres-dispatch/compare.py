@@ -227,6 +227,7 @@ def write_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str], 
         "repeats": args.repeats,
         "block_cooldown_seconds": args.block_cooldown_seconds,
         "order_seed": args.seed,
+        "dotnet_env": args.dotnet_env,
         "postgres_settings": POSTGRES_SETTINGS,
         "wal_segment_mb": args.wal_segment_mb,
         "warm_wal": args.warm_wal,
@@ -408,7 +409,14 @@ def main() -> None:
         "so WAL files are not copy-on-write; otherwise fdatasync latency drifts upward as a session recycles WAL.")
     parser.add_argument("--worker-cpus", default="2-5", help="CPU set for every worker, driver and SDK endpoint process.")
     parser.add_argument("--seed", type=int, default=None, help="Seed for the per-round engine order (recorded in host.json).")
-    parser.add_argument("--bifrost-workflow-depths", default="64,2048,20000", help="Runs per Bifrost workflow cell (or 'none' to skip the arm).")
+    parser.add_argument(
+        "--dotnet-env",
+        action="append",
+        default=[],
+        help="DOTNET_NAME=VALUE runtime setting for every .NET process in the session, e.g. DOTNET_TieredPGO=0 "
+        "(the recommended Bifrost host setting); repeatable and recorded in host.json.",
+    )
+    parser.add_argument("--bifrost-workflow-depths", default="64,2048", help="Runs per Bifrost workflow cell (or 'none' to skip the arm).")
     parser.add_argument("--latency-rates", default="100,1000,4000", help="Offered jobs/s for the paced-latency workload (or 'none' to skip it).")
     parser.add_argument("--resume-from-round", type=int, default=1, help="Rerun an interrupted session in OUT from this round, keeping the earlier rounds (reuses the recorded seed).")
     parser.add_argument("--latency-seconds", default="20", help="Measured seconds per latency cell, after a 3 s ramp.")
@@ -463,20 +471,13 @@ def main() -> None:
         raise RuntimeError(f"--worker-cpus {args.worker_cpus} names no CPU this process may use")
     pin = [taskset, "-c", args.worker_cpus]
     env = {**os.environ, "DOTNET_PROCESSOR_COUNT": str(worker_count), "GOMAXPROCS": str(worker_count)}
-    prebuilt = args.prebuilt.resolve() if args.prebuilt else None
-    if prebuilt:
-        manifest = verify_prebuilt(prebuilt)
-        bifrost_commit = manifest["commit"]
-        bifrost_describe = manifest["description"]
-        saved = out / "build.json"
-        if resuming and (not saved.exists() or json.loads(saved.read_text()) != manifest):
-            parser.error("Resumed rounds require identical prebuilt binaries")
-        shutil.copyfile(prebuilt / "build.json", saved)
-    else:
-        if resuming and (out / "build.json").exists():
-            parser.error("This session used --prebuilt")
-        bifrost_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-        bifrost_describe = capture(["git", "describe", "--tags", "--always", "--dirty"], cwd=ROOT)
+    for pair in args.dotnet_env:
+        key, _, value = pair.partition("=")
+        if not key.startswith("DOTNET_") or not value:
+            raise RuntimeError(f"--dotnet-env expects DOTNET_NAME=VALUE, got {pair!r}")
+        env[key] = value
+    bifrost_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    bifrost_describe = capture(["git", "describe", "--tags", "--always", "--dirty"], cwd=ROOT)
 
     run_bifrost = args.bifrost_modes.lower() != "none"
     server_mode_tokens = {m.strip().lower() for m in args.bifrost_server_modes.split(",") if m.strip()}
