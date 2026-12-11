@@ -31,6 +31,22 @@ Three places call it, so a branch fails before the push and not in the Buildkite
 The gates check `HEAD`, not the ref that the push names. `git push --no-verify` skips the
 pre-push hook. The Buildkite build is still the gate that counts.
 
+## PostgreSQL-backed tests
+
+The Durable, Quartz, Ontology.Npgsql, Caching.Fusion and other suites read their servers from
+connection variables such as `BIFROST_ALLOCATION_TEST_CONN`, and skip when the variables are not set.
+`scripts/ci/test-services.sh` starts the same pinned containers as the `coverage` step and prints
+the variables. It replaces the services of the checkout on each run, so no state stays between runs.
+
+```bash
+eval "$(scripts/ci/test-services.sh)"   # start the services and export their variables
+dotnet run --project tests/Bifrost.Durable.Tests/Bifrost.Durable.Tests.csproj
+scripts/ci/test-services.sh down        # remove the services of this checkout
+```
+
+Remit runs the same script as `verification.setup` and passes the variables to every test leg.
+A RESP image that cannot be pulled is left out with a warning, and its tests skip.
+
 ## What it reproduces
 
 | PR build | Local run |
