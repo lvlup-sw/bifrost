@@ -88,16 +88,34 @@ public sealed partial class ServerWorkflowRuntime
                    CASE WHEN inp.next_node <> '' THEN inp.effect_scope END,
                    NULLIF(inp.staged_json, '')::jsonb,
                    CASE WHEN inp.can_direct THEN inp.step1_work_id END,
-                   CASE
-                       WHEN inp.ckpt_json = '' THEN '[]'::jsonb
-                       ELSE jsonb_build_array(inp.ckpt_json::jsonb)
-                   END,
+                   '[]'::jsonb,
                    t.now, t.now
             FROM input AS inp
             CROSS JOIN timing AS t
             ORDER BY inp.tenant COLLATE "C", inp.wf_name COLLATE "C", inp.wf_ver, inp.scope COLLATE "C"
             ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
             RETURNING tenant, workflow_name, workflow_version, scope, started_at
+        ),
+        start_checkpoints AS (
+            INSERT INTO bifrost_server.workflow_checkpoint
+                (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+            SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, 1, 1, inp.next_node, inp.effect_scope,
+                   inp.state_json::jsonb, inp.loops_json::jsonb, NULLIF(inp.staged_json, '')::jsonb, ins.started_at
+            FROM input AS inp
+            JOIN inserted AS ins
+              ON ins.tenant = inp.tenant
+             AND ins.workflow_name = inp.wf_name
+             AND ins.workflow_version = inp.wf_ver
+             AND ins.scope = inp.scope
+            WHERE inp.next_node <> ''
+            ON CONFLICT (tenant, workflow_name, workflow_version, scope, revision) DO UPDATE
+            SET generation = EXCLUDED.generation,
+                node_key = EXCLUDED.node_key,
+                effect_scope = EXCLUDED.effect_scope,
+                state_envelope = EXCLUDED.state_envelope,
+                loop_iterations = EXCLUDED.loop_iterations,
+                staged_dispatch = EXCLUDED.staged_dispatch,
+                recorded_at = EXCLUDED.recorded_at
         ),
         direct_candidates AS (
             SELECT inp.ord, inp.tenant, inp.scope, inp.step1_inv_id, inp.step1_work_id, inp.step1_lease_id,
@@ -176,10 +194,6 @@ public sealed partial class ServerWorkflowRuntime
                 current_effect_scope = CASE WHEN inp.next_node <> '' THEN inp.effect_scope END,
                 staged_dispatch = NULLIF(inp.staged_json, '')::jsonb,
                 active_work_id = CASE WHEN inp.next_node = '' THEN NULL ELSE wr.active_work_id END,
-                checkpoints = CASE
-                    WHEN inp.ckpt_json = '' THEN wr.checkpoints
-                    ELSE wr.checkpoints || jsonb_build_array(inp.ckpt_json::jsonb)
-                END,
                 updated_at = clock_timestamp()
             FROM input AS inp
             WHERE wr.tenant = inp.tenant
@@ -199,6 +213,23 @@ public sealed partial class ServerWorkflowRuntime
                     AND ai.lease_expires_at > clock_timestamp()
               ))
             RETURNING inp.ord
+        ),
+        continuation_checkpoints AS (
+            INSERT INTO bifrost_server.workflow_checkpoint
+                (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+            SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.expected_gen, inp.next_rev, inp.next_node, inp.effect_scope,
+                   inp.state_json::jsonb, inp.loops_json::jsonb, NULLIF(inp.staged_json, '')::jsonb, clock_timestamp()
+            FROM input AS inp
+            JOIN updated AS upd ON upd.ord = inp.ord
+            WHERE inp.ckpt_json <> '' AND inp.next_node <> ''
+            ON CONFLICT (tenant, workflow_name, workflow_version, scope, revision) DO UPDATE
+            SET generation = EXCLUDED.generation,
+                node_key = EXCLUDED.node_key,
+                effect_scope = EXCLUDED.effect_scope,
+                state_envelope = EXCLUDED.state_envelope,
+                loop_iterations = EXCLUDED.loop_iterations,
+                staged_dispatch = EXCLUDED.staged_dispatch,
+                recorded_at = EXCLUDED.recorded_at
         )
         SELECT upd.ord FROM updated AS upd
         """;
@@ -312,7 +343,6 @@ public sealed partial class ServerWorkflowRuntime
                 current_effect_scope = inp.next_effect_scope,
                 staged_dispatch = inp.staged_json::jsonb,
                 active_work_id = inp.carrier_work_id,
-                checkpoints = wr.checkpoints || jsonb_build_array(inp.ckpt_json::jsonb),
                 updated_at = t.now
             FROM input AS inp
             JOIN rotated_intent AS ri ON ri.ord = inp.ord
@@ -325,6 +355,23 @@ public sealed partial class ServerWorkflowRuntime
               AND wr.revision = inp.expected_rev
               AND wr.status IN ('Running', 'Waiting')
             RETURNING inp.ord
+        ),
+        handoff_checkpoints AS (
+            INSERT INTO bifrost_server.workflow_checkpoint
+                (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+            SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.expected_gen, inp.expected_rev + 1, inp.next_node,
+                   inp.next_effect_scope, inp.state_json::jsonb, inp.loops_json::jsonb, inp.staged_json::jsonb, t.now
+            FROM input AS inp
+            JOIN updated_runs AS ur ON ur.ord = inp.ord
+            CROSS JOIN timing AS t
+            ON CONFLICT (tenant, workflow_name, workflow_version, scope, revision) DO UPDATE
+            SET generation = EXCLUDED.generation,
+                node_key = EXCLUDED.node_key,
+                effect_scope = EXCLUDED.effect_scope,
+                state_envelope = EXCLUDED.state_envelope,
+                loop_iterations = EXCLUDED.loop_iterations,
+                staged_dispatch = EXCLUDED.staged_dispatch,
+                recorded_at = EXCLUDED.recorded_at
         )
         SELECT ur.ord, ri.rotated_at
         FROM updated_runs AS ur
@@ -1882,6 +1929,24 @@ public sealed partial class ServerWorkflowRuntime
                 throw;
             }
 
+            // The batch is durable: answer the producers and step callers before dispatching, so their next request overlaps
+            // this lane's post-commit work instead of waiting for it.
+            for (int i = 0; i < startCount; i++)
+            {
+                if (startedTimes[i] is { } committedAt)
+                {
+                    this.CompleteStartedWaiter(startBatch[i], runIds[i], statuses[i], committedAt);
+                }
+            }
+
+            for (int j = 0; j < termCount; j++)
+            {
+                if (termApplied[j])
+                {
+                    terminalBatch[j].Tcs.TrySetResult(true);
+                }
+            }
+
             int transferCursor = 0;
             var terminalSlotTransferred = termCount > 0 ? new bool[termCount] : [];
 
@@ -2015,23 +2080,7 @@ public sealed partial class ServerWorkflowRuntime
                     this.PulseAttachWaiters(entry.Tenant, entry.WorkflowName, entry.WorkflowVersion, entry.Scope);
                 }
 
-                entry.Tcs.TrySetResult(new ServerWorkflowSnapshot
-                {
-                    RunId = runIds[i],
-                    Tenant = entry.Tenant,
-                    WorkflowName = entry.WorkflowName,
-                    WorkflowVersion = entry.WorkflowVersion,
-                    Scope = entry.Scope,
-                    DeploymentId = entry.Binding.DeploymentId,
-                    GraphDigest = entry.Binding.GraphDigest,
-                    Generation = 1,
-                    Revision = 1,
-                    Status = statuses[i],
-                    CurrentNode = entry.Continuation.NextNode,
-                    State = entry.Continuation.NextState,
-                    StartedAtUtc = startedAt,
-                    UpdatedAtUtc = startedAt,
-                });
+                this.CompleteStartedWaiter(entry, runIds[i], statuses[i], startedAt);
             }
             else
             {
@@ -2045,6 +2094,25 @@ public sealed partial class ServerWorkflowRuntime
             }
         }
     }
+
+    private void CompleteStartedWaiter(PendingWorkflowStart entry, Guid runId, ServerWorkflowRunStatus status, DateTimeOffset startedAt) =>
+        entry.Tcs.TrySetResult(new ServerWorkflowSnapshot
+        {
+            RunId = runId,
+            Tenant = entry.Tenant,
+            WorkflowName = entry.WorkflowName,
+            WorkflowVersion = entry.WorkflowVersion,
+            Scope = entry.Scope,
+            DeploymentId = entry.Binding.DeploymentId,
+            GraphDigest = entry.Binding.GraphDigest,
+            Generation = 1,
+            Revision = 1,
+            Status = status,
+            CurrentNode = entry.Continuation.NextNode,
+            State = entry.Continuation.NextState,
+            StartedAtUtc = startedAt,
+            UpdatedAtUtc = startedAt,
+        });
 
     private Task<FusedNextStepGrant?> EnqueueFusedStepHandoffAsync(
         AllocatedWorkGrant currentGrant,
