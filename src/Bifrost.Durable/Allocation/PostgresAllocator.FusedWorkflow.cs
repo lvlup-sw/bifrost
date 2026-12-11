@@ -59,7 +59,8 @@ public sealed partial class PostgresAllocator
         AllocationLimits limits,
         TimeSpan leaseDuration,
         IReadOnlyList<DirectLeaseCandidate> candidates,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<CompleteLeaseBatchEntry>? releasesFirst = null)
     {
         ArgumentNullException.ThrowIfNull(transaction);
         return TryRecordAndLeaseDirectBatchAsync(
@@ -70,7 +71,8 @@ public sealed partial class PostgresAllocator
             limits,
             leaseDuration,
             candidates,
-            cancellationToken);
+            cancellationToken,
+            releasesFirst);
     }
 
     internal static async Task<Dictionary<int, DateTimeOffset>> TryRecordAndLeaseDirectBatchAsync(
@@ -81,7 +83,8 @@ public sealed partial class PostgresAllocator
         AllocationLimits limits,
         TimeSpan leaseDuration,
         IReadOnlyList<DirectLeaseCandidate> candidates,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<CompleteLeaseBatchEntry>? releasesFirst = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
@@ -145,6 +148,33 @@ public sealed partial class PostgresAllocator
         AddIntervalParam(cmd, leaseDuration);
         AddTextParam(cmd, limits.OrderingIdentity);
         AddIntervalParam(cmd, limits.ReceiptRetention ?? TimeSpan.Zero);
+
+        if (releasesFirst is { Count: > 0 } && transaction is not null)
+        {
+            await using var batch = new NpgsqlBatch(connection, transaction);
+            var release = new NpgsqlBatchCommand(CompleteLeaseBatchSql);
+            AddCompleteLeaseBatchParameters(release.Parameters, releasesFirst);
+            batch.BatchCommands.Add(release);
+            var lease = new NpgsqlBatchCommand(TryRecordAndLeaseDirectBatchSql);
+            foreach (NpgsqlParameter parameter in cmd.Parameters)
+            {
+                lease.Parameters.Add(parameter.Clone());
+            }
+
+            batch.BatchCommands.Add(lease);
+            await using var batchReader = await batch.ExecuteReaderAsync(cancellationToken);
+            while (await batchReader.ReadAsync(cancellationToken))
+            {
+            }
+
+            await batchReader.NextResultAsync(cancellationToken);
+            while (await batchReader.ReadAsync(cancellationToken))
+            {
+                leased[batchReader.GetInt32(0)] = AsUtc(batchReader.GetDateTime(1));
+            }
+
+            return leased;
+        }
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -388,19 +418,9 @@ public sealed partial class PostgresAllocator
             EXISTS (SELECT 1 FROM ins_pending)
         """;
 
-    internal static async Task<CompleteLeaseBatchRow[]> CompleteLeaseBatchAsync(
-        NpgsqlTransaction transaction,
-        IReadOnlyList<CompleteLeaseBatchEntry> entries,
-        CancellationToken cancellationToken)
+    private static void AddCompleteLeaseBatchParameters(NpgsqlParameterCollection parameters, IReadOnlyList<CompleteLeaseBatchEntry> entries)
     {
-        ArgumentNullException.ThrowIfNull(transaction);
-        ArgumentNullException.ThrowIfNull(entries);
         int count = entries.Count;
-        if (count == 0)
-        {
-            return [];
-        }
-
         int[] ords = new int[count];
         string[] tenants = new string[count];
         string[] scopes = new string[count];
@@ -427,17 +447,33 @@ public sealed partial class PostgresAllocator
             reasons[i] = entry.Reason ?? string.Empty;
         }
 
+        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
+        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
+        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
+        parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
+        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
+        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = workIds });
+        parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = leaseIds });
+        parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = kinds });
+        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = resultRefs });
+        parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = reasons });
+    }
+
+    internal static async Task<CompleteLeaseBatchRow[]> CompleteLeaseBatchAsync(
+        NpgsqlTransaction transaction,
+        IReadOnlyList<CompleteLeaseBatchEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(entries);
+        int count = entries.Count;
+        if (count == 0)
+        {
+            return [];
+        }
+
         await using var cmd = Command(transaction, CompleteLeaseBatchSql);
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-        cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = workIds });
-        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = leaseIds });
-        cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = kinds });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = resultRefs });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = reasons });
+        AddCompleteLeaseBatchParameters(cmd.Parameters, entries);
 
         var rows = new CompleteLeaseBatchRow[count];
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);

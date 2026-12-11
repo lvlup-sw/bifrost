@@ -40,8 +40,11 @@ internal readonly record struct CarrierRelease(CompleteLeaseBatchEntry Entry, st
 internal sealed class DurableStartBatch
 {
     private const int DefaultMaxBatchSize = 32;
+
+    // Two lanes: one prepares its batch (generations, planning) while the other holds the pool row through its commit.
+    private const int StartLanes = 2;
     private readonly Lock gate = new();
-    private readonly SemaphoreSlim flushConcurrency = new(1, 1);
+    private readonly SemaphoreSlim flushConcurrency = new(StartLanes, StartLanes);
     private List<Entry>? collecting;
     private int activeSubmissions;
     private List<CarrierRelease>? pendingReleases;
@@ -98,10 +101,7 @@ internal sealed class DurableStartBatch
         }
     }
 
-    private static async Task ReleaseCarriersAsync(
-        WorkflowTransactionContext context,
-        List<CarrierRelease> releases,
-        CancellationToken cancellationToken)
+    internal static CompleteLeaseBatchEntry[] ReleaseEntries(List<CarrierRelease> releases)
     {
         var entries = new CompleteLeaseBatchEntry[releases.Count];
         for (int i = 0; i < releases.Count; i++)
@@ -109,7 +109,20 @@ internal sealed class DurableStartBatch
             entries[i] = releases[i].Entry;
         }
 
-        await PostgresAllocator.CompleteLeaseBatchAsync(context.Transaction, entries, cancellationToken);
+        return entries;
+    }
+
+    internal static async Task ReleaseCarriersAsync(
+        WorkflowTransactionContext context,
+        List<CarrierRelease> releases,
+        CancellationToken cancellationToken)
+    {
+        await PostgresAllocator.CompleteLeaseBatchAsync(context.Transaction, ReleaseEntries(releases), cancellationToken);
+        StageReleaseWakes(context, releases);
+    }
+
+    internal static void StageReleaseWakes(WorkflowTransactionContext context, List<CarrierRelease> releases)
+    {
         context.StagePoolWake(releases[0].Pool);
         for (int i = 1; i < releases.Count; i++)
         {
@@ -249,7 +262,7 @@ internal sealed class DurableStartBatch
     {
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         await this.flushConcurrency.WaitAsync();
-        bool ownsPermit = true;
+        bool held = true;
         try
         {
             lock (this.gate)
@@ -291,18 +304,11 @@ internal sealed class DurableStartBatch
                     first.Delivery,
                     null,
                     new(first.Principal.TenantId, first.Scope),
-                    async (context, ct) =>
-                    {
-                        if (releases is not null)
-                        {
-                            await ReleaseCarriersAsync(context, releases, ct);
-                        }
-
-                        return await first.Coordinator.StageProducerStartBatchInTransactionAsync(
-                            context,
-                            entries.Select(e => e.Request).ToArray(),
-                            ct);
-                    },
+                    (context, ct) => first.Coordinator.StageProducerStartBatchInTransactionAsync(
+                        context,
+                        entries.Select(e => e.Request).ToArray(),
+                        ct,
+                        releases),
                     batchCt);
                 releases = null;
 
@@ -345,7 +351,7 @@ internal sealed class DurableStartBatch
 
             if (splitEntries is not null)
             {
-                ownsPermit = false;
+                held = false;
                 this.flushConcurrency.Release();
                 foreach (var entry in splitEntries)
                 {
@@ -357,7 +363,7 @@ internal sealed class DurableStartBatch
         }
         finally
         {
-            if (ownsPermit)
+            if (held)
             {
                 this.flushConcurrency.Release();
             }
@@ -403,7 +409,8 @@ public sealed partial class DurableCoordinator
     internal async Task<WorkflowStartResult[]> StageProducerStartBatchInTransactionAsync(
         WorkflowTransactionContext context,
         IReadOnlyList<ProducerStartBatchRequest> items,
-        CancellationToken token)
+        CancellationToken token,
+        List<CarrierRelease>? releases = null)
     {
         int count = items.Count;
         var results = new WorkflowStartResult[count];
@@ -523,6 +530,7 @@ public sealed partial class DurableCoordinator
                         Guid.CreateVersion7());
                 }
 
+                // Settled runs' carrier rows go in the same round trip, just ahead of the admission that reuses their slots.
                 var directLeased = await PostgresAllocator.TryRecordAndLeaseDirectBatchAsync(
                     context.Transaction,
                     pool,
@@ -530,7 +538,13 @@ public sealed partial class DurableCoordinator
                     sampleRoute.Limits,
                     directLeaseDuration,
                     directCandidates,
-                    token);
+                    token,
+                    releases is null ? null : DurableStartBatch.ReleaseEntries(releases));
+                if (releases is not null)
+                {
+                    DurableStartBatch.StageReleaseWakes(context, releases);
+                    releases = null;
+                }
 
                 if (directLeased.Count > 0)
                 {
@@ -745,6 +759,11 @@ public sealed partial class DurableCoordinator
                     req.Origin,
                     token);
             }
+        }
+
+        if (releases is not null)
+        {
+            await DurableStartBatch.ReleaseCarriersAsync(context, releases, token);
         }
 
         return results;
