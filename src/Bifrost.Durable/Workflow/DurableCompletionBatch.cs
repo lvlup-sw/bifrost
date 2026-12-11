@@ -396,6 +396,11 @@ internal sealed class DurableCompletionBatch
             return fastResults;
         }
 
+        if (first.Transactions.FastPathEnabled && ContainsCarriedStep(entries))
+        {
+            return await ExecuteMixedEntriesAsync(first, entries, context, ct);
+        }
+
         var staged = new List<OutcomeResult>(entries.Count);
         foreach (var item in entries)
         {
@@ -414,26 +419,61 @@ internal sealed class DurableCompletionBatch
         return staged;
     }
 
-    /// <summary>
-    /// Checks every caller's token at the commit point of a shared transaction. A lone caller gets its cancellation. In a
-    /// shared batch the transaction is abandoned and split, so each caller is retried alone with its own token and one
-    /// caller's cancellation never cancels or commits another caller's outcome.
-    /// </summary>
-    private static void ThrowIfCallerCanceled(List<Entry> entries)
+    private static bool ContainsCarriedStep(List<Entry> entries)
     {
-        if (entries.Count == 1)
+        for (int i = 0; i < entries.Count; i++)
         {
-            entries[0].Cancellation.ThrowIfCancellationRequested();
-            return;
+            if (entries[i].FastCompletion?.Carrier is not null)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // A carried step can only settle through the fused batch, so a batch that also holds slow entries splits in one transaction.
+    private static async Task<List<OutcomeResult>> ExecuteMixedEntriesAsync(
+        Entry first,
+        List<Entry> entries,
+        WorkflowTransactionContext context,
+        CancellationToken ct)
+    {
+        var results = new OutcomeResult[entries.Count];
+        var fastIndices = new List<int>(entries.Count);
+        var fastItems = new List<FastBatchLeaseCompletion>(entries.Count);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].FastCompletion is { } fast)
+            {
+                fastIndices.Add(i);
+                fastItems.Add(fast);
+            }
+        }
+
+        var fastResults = await fastItems[0].Writer.CompleteFastBatchInTransactionAsync(context, fastItems, ct);
+        for (int i = 0; i < fastIndices.Count; i++)
+        {
+            results[fastIndices[i]] = fastResults[i];
         }
 
         for (int i = 0; i < entries.Count; i++)
         {
-            if (entries[i].Cancellation.IsCancellationRequested)
+            var item = entries[i];
+            if (item.FastCompletion is not null)
             {
-                throw new BatchCallerCanceledException();
+                continue;
             }
+
+            if (item != first)
+            {
+                await context.EnlistChildScopeAsync(new(item.Address.Tenant, item.Address.Scope), item.Address.InvocationId, ct);
+            }
+
+            results[i] = await item.Stage(context, ct);
         }
+
+        return [.. results];
     }
 
     private void Seal(List<Entry> entries)

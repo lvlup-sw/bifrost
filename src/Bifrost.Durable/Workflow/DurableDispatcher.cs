@@ -12,12 +12,11 @@ using Wolverine;
 
 namespace Bifrost.Durable.Workflow;
 
-internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document)
-{
-    /// <summary>True when the claim replaced an expired grant of a submission that refuses a replay after expiry.</summary>
-    internal bool RefusesReplay { get; init; }
-}
+/// <summary>The run-scoped allocator row a carried step runs under: its own invocation and work differ from the claim's.</summary>
+internal readonly record struct AllocatorCarrier(Guid InvocationId, Guid WorkId);
 
+internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document, AllocatorCarrier? Carrier = null)
+{
 /// <summary>Admits a persisted intent under the original operation key, payload and deadline.</summary>
 public sealed class DurableDispatcher(
     WorkflowTransactions transactions, PostgresAllocator allocator, TimeProvider? clock = null)
@@ -623,3 +622,8 @@ public sealed class DurableDispatcher(
         await context.ObserveWriteAsync("admission-retry", cancellationToken);
     }
 }
+
+    /// <summary>Gets the claim as the allocator knows it: the carrier row when the step is carried, else the step's own row.</summary>
+    internal SupervisedClaim AllocatorClaim => this.Carrier is { } carrier
+        ? new SupervisedClaim(this.Claim.Address with { InvocationId = carrier.InvocationId }, carrier.WorkId, this.Claim.LeaseId)
+        : this.Claim;

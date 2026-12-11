@@ -117,7 +117,7 @@ internal static class Program
             try
             {
                 await StartRunsAsync(app.Services, "warm", WarmupRuns);
-                await WaitStepsAsync(connection, WarmupRuns * Steps, TimeSpan.FromMinutes(2));
+                await WaitRunsAsync(connection, WarmupRuns, TimeSpan.FromMinutes(2));
                 await ExecAsync(connection, "VACUUM ANALYZE");
                 await Task.Delay(TimeSpan.FromMilliseconds(1200));
                 await ExecAsync(monitorConn, "CHECKPOINT");
@@ -128,7 +128,7 @@ internal static class Program
                 long start = Stopwatch.GetTimestamp();
                 await StartRunsAsync(app.Services, "run", runs);
                 await Console.Error.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"starts accepted after {Stopwatch.GetElapsedTime(start).TotalSeconds:F2}s"));
-                await WaitStepsAsync(connection, (WarmupRuns + runs) * Steps, TimeSpan.FromMinutes(30));
+                await WaitRunsAsync(connection, WarmupRuns + runs, TimeSpan.FromMinutes(30));
                 double seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
                 var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
                 var after = await ReadCountersAsync(monitorConn, dbName);
@@ -172,15 +172,18 @@ internal static class Program
         }));
     }
 
-    /// <summary>Waits until <paramref name="expected"/> step outcomes are durable in the allocator (5 ms poll).</summary>
-    private static async Task WaitStepsAsync(string connection, int expected, TimeSpan timeout)
+    /// <summary>
+    /// Waits until <paramref name="expected"/> runs are durably terminal (5 ms poll). Runs, not allocator rows, are the unit:
+    /// sequential direct steps share their run's allocator row, so a 3-step run can settle with one completed row.
+    /// </summary>
+    private static async Task WaitRunsAsync(string connection, int expected, TimeSpan timeout)
     {
         await using var conn = new NpgsqlConnection(connection.Replace("bifrost-worker", HarnessTag, StringComparison.Ordinal));
         await conn.OpenAsync();
         long start = Stopwatch.GetTimestamp();
         while (true)
         {
-            await using var cmd = new NpgsqlCommand($"/* {HarnessTag} */ SELECT count(*) FROM bifrost_allocation.intent WHERE outcome_kind IS NOT NULL", conn);
+            await using var cmd = new NpgsqlCommand($"/* {HarnessTag} */ SELECT count(*) FROM bench_docs.mt_doc_workflowrundocument WHERE data->>'TerminalOutcome' IS NOT NULL", conn);
             long done = (long)(await cmd.ExecuteScalarAsync())!;
             if (done >= expected)
             {
@@ -189,7 +192,7 @@ internal static class Program
 
             if (Stopwatch.GetElapsedTime(start) > timeout)
             {
-                throw new TimeoutException($"Timed out with {done}/{expected} step outcomes.");
+                throw new TimeoutException($"Timed out with {done}/{expected} terminal runs.");
             }
 
             await Task.Delay(5);

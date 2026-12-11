@@ -34,6 +34,9 @@ internal sealed record ProducerStartBatchRequest(
     WorkflowProducerOrigin Origin,
     CancellationToken CancellationToken);
 
+/// <summary>A settled run's carrier allocator row and the pool its slot returns to.</summary>
+internal readonly record struct CarrierRelease(CompleteLeaseBatchEntry Entry, string Pool);
+
 internal sealed class DurableStartBatch
 {
     private const int DefaultMaxBatchSize = 32;
@@ -41,6 +44,126 @@ internal sealed class DurableStartBatch
     private readonly SemaphoreSlim flushConcurrency = new(1, 1);
     private List<Entry>? collecting;
     private int activeSubmissions;
+    private List<CarrierRelease>? pendingReleases;
+    private WorkflowTransactions? releaseTransactions;
+    private bool releaseFlushQueued;
+
+    /// <summary>
+    /// Queues settled runs' carrier rows for release. The next start transaction releases them before it admits, so the one
+    /// start lane is the only in-process writer of the pool counters and settlement never waits behind an admission commit.
+    /// With no start in flight, a release-only transaction runs.
+    /// </summary>
+    internal void SubmitCarrierReleases(WorkflowTransactions transactions, List<CarrierRelease> releases)
+    {
+        bool kick;
+        lock (this.gate)
+        {
+            (this.pendingReleases ??= new List<CarrierRelease>(releases.Count)).AddRange(releases);
+            this.releaseTransactions = transactions;
+            kick = !this.releaseFlushQueued && this.collecting is null;
+            if (kick)
+            {
+                this.releaseFlushQueued = true;
+            }
+        }
+
+        if (kick)
+        {
+            _ = this.FlushReleasesAsync();
+        }
+    }
+
+    private List<CarrierRelease>? TakeReleases()
+    {
+        lock (this.gate)
+        {
+            var taken = this.pendingReleases;
+            this.pendingReleases = null;
+            return taken;
+        }
+    }
+
+    private void RequeueReleases(List<CarrierRelease> releases)
+    {
+        lock (this.gate)
+        {
+            if (this.pendingReleases is { } pending)
+            {
+                pending.AddRange(releases);
+            }
+            else
+            {
+                this.pendingReleases = releases;
+            }
+        }
+    }
+
+    private static async Task ReleaseCarriersAsync(
+        WorkflowTransactionContext context,
+        List<CarrierRelease> releases,
+        CancellationToken cancellationToken)
+    {
+        var entries = new CompleteLeaseBatchEntry[releases.Count];
+        for (int i = 0; i < releases.Count; i++)
+        {
+            entries[i] = releases[i].Entry;
+        }
+
+        await PostgresAllocator.CompleteLeaseBatchAsync(context.Transaction, entries, cancellationToken);
+        context.StagePoolWake(releases[0].Pool);
+        for (int i = 1; i < releases.Count; i++)
+        {
+            if (!string.Equals(releases[i].Pool, releases[i - 1].Pool, StringComparison.Ordinal))
+            {
+                context.StagePoolWake(releases[i].Pool);
+            }
+        }
+    }
+
+    private async Task FlushReleasesAsync()
+    {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        await this.flushConcurrency.WaitAsync();
+        List<CarrierRelease>? releases = null;
+        try
+        {
+            WorkflowTransactions? transactions;
+            lock (this.gate)
+            {
+                this.releaseFlushQueued = false;
+                releases = this.pendingReleases;
+                this.pendingReleases = null;
+                transactions = this.releaseTransactions;
+            }
+
+            if (releases is null || transactions is null)
+            {
+                return;
+            }
+
+            var first = releases[0].Entry.Address;
+            await transactions.ExecuteScopedAsync(
+                ExecutionTransaction.Outcome,
+                first.InvocationId,
+                null,
+                new(first.Tenant, first.Scope),
+                async (context, ct) =>
+                {
+                    await ReleaseCarriersAsync(context, releases, ct);
+                    return true;
+                },
+                CancellationToken.None);
+            releases = null;
+        }
+        catch (Exception) when (releases is not null)
+        {
+            this.RequeueReleases(releases);
+        }
+        finally
+        {
+            this.flushConcurrency.Release();
+        }
+    }
 
     public Task<WorkflowStartResult> SubmitAsync(ProducerStartBatchRequest request)
     {
@@ -160,6 +283,7 @@ internal sealed class DurableStartBatch
             var first = entries[0].Request;
             CancellationToken batchCt = entries.Count == 1 ? first.CancellationToken : CancellationToken.None;
             List<Entry>? splitEntries = null;
+            var releases = first.Transactions.FastPathEnabled ? this.TakeReleases() : null;
             try
             {
                 var results = await first.Transactions.ExecuteScopedAsync(
@@ -169,14 +293,18 @@ internal sealed class DurableStartBatch
                     new(first.Principal.TenantId, first.Scope),
                     async (context, ct) =>
                     {
-                        var staged = await first.Coordinator.StageProducerStartBatchInTransactionAsync(
+                        if (releases is not null)
+                        {
+                            await ReleaseCarriersAsync(context, releases, ct);
+                        }
+
+                        return await first.Coordinator.StageProducerStartBatchInTransactionAsync(
                             context,
                             entries.Select(e => e.Request).ToArray(),
                             ct);
-                        ThrowIfCallerCanceled(entries);
-                        return staged;
                     },
                     batchCt);
+                releases = null;
 
                 for (int i = 0; i < entries.Count; i++)
                 {
@@ -185,6 +313,12 @@ internal sealed class DurableStartBatch
             }
             catch (Exception error)
             {
+                if (releases is not null)
+                {
+                    this.RequeueReleases(releases);
+                    releases = null;
+                }
+
                 if (entries.Count > 1 && error is not WorkflowCommitUncertainException && error is not OperationCanceledException)
                 {
                     splitEntries = entries;
@@ -411,7 +545,6 @@ public sealed partial class DurableCoordinator
                         }
 
                         var req = ps.Request;
-                        StageDirectLeasedVisit(context, ps.Visit, directCandidates[p].WorkId, directCandidates[p].LeaseId, admittedAt);
                         var startedRun = new WorkflowRunDocument(
                             req.RunDocumentId,
                             req.Run,
@@ -431,6 +564,14 @@ public sealed partial class DurableCoordinator
                             WorkClass = req.Grant.WorkClass,
                         };
 
+                        // The started run is the first step's resident continuation, so step one hands off like every later step.
+                        StageDirectLeasedVisit(
+                            context,
+                            ps.Visit,
+                            directCandidates[p].WorkId,
+                            directCandidates[p].LeaseId,
+                            admittedAt,
+                            transactions.FastPathEnabled ? startedRun : null);
                         context.Documents.Insert(startedRun);
                         context.Documents.Insert(new WorkflowDeliveryDocument(req.Delivery, req.Run, req.DeliveryKey, req.StateSchema, req.Job.Service)
                         {

@@ -503,19 +503,23 @@ internal sealed partial class DirectStepExecutionService(
         await using var query = documents.QuerySession();
         foreach (var candidate in candidates)
         {
+            // The cursor decides where a carrier row's run stands: a later step resumes there even when the row's first
+            // visit was stored, and a settled run only needs its row released.
             var visit = await query.LoadAsync<WorkflowVisitDocument>(candidate.Address.InvocationId, cancellationToken);
-            if (visit is null)
+            var (reconstructed, carrier, runSettled) = await WorkflowActivationStore.TryReconstructDirectVisitAsync(
+                dataSource,
+                tx,
+                query,
+                documents.Options.DatabaseSchemaName,
+                candidate.Address,
+                candidate.WorkId,
+                activations,
+                routes,
+                cancellationToken,
+                carrierOnly: visit is not null);
+            if (visit is null || carrier is not null)
             {
-                visit = await WorkflowActivationStore.TryReconstructDirectVisitAsync(
-                    dataSource,
-                    tx,
-                    query,
-                    documents.Options.DatabaseSchemaName,
-                    candidate.Address,
-                    candidate.WorkId,
-                    activations,
-                    routes,
-                    cancellationToken);
+                visit = reconstructed;
             }
             else if (visit.Visit.WorkId is null && visit.PendingReserved)
             {
@@ -528,7 +532,26 @@ internal sealed partial class DirectStepExecutionService(
                 };
             }
 
-            if (visit is null || visit.Visit.Intent.Address != candidate.Address || visit.Visit.WorkId != candidate.WorkId
+            // A run that settled before its carrier row was released leaves the row open: release it, never re-run the step.
+            if (runSettled)
+            {
+                var settledLease = await allocator.ClaimAsync(tx, candidate.Address.Tenant, candidate.WorkId, leaseDuration, cancellationToken);
+                if (settledLease is null)
+                {
+                    continue;
+                }
+
+                await PostgresAllocator.CompleteLeaseBatchAsync(
+                    tx,
+                    [new CompleteLeaseBatchEntry(candidate.Address, candidate.WorkId, settledLease.LeaseId, AllocationOutcomeKind.Superseded, null, "RunSettled")],
+                    cancellationToken);
+                await tx.CommitAsync(cancellationToken);
+                return null;
+            }
+
+            var stepAddress = carrier is null ? candidate.Address : candidate.Address with { InvocationId = visit?.Id ?? Guid.Empty };
+            if (visit is null || visit.Visit.Intent.Address != stepAddress || visit.Visit.WorkId is not { } stepWorkId
+                || (carrier is null && stepWorkId != candidate.WorkId)
                 || !DurableDispatcher.CanDispatch(this.roles, visit))
             {
                 continue;
@@ -544,7 +567,7 @@ internal sealed partial class DirectStepExecutionService(
             bool refusesReplay = visit.Submission is { ReplayExpiredClaims: false } &&
                 await SupervisorStore.HasExpiredGrantAsync(tx, reclaimed, cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return new ClaimedStepVisit(reclaimed, visit) { RefusesReplay = refusesReplay };
+            return new ClaimedStepVisit(new SupervisedClaim(stepAddress, stepWorkId, lease.LeaseId), visit, carrier);
         }
 
         return null;
@@ -562,8 +585,9 @@ internal sealed partial class DirectStepExecutionService(
         Action onFinished)
     {
         var claim = item.Claim;
+        var allocatorClaim = item.AllocatorClaim;
         using var leaseCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        var active = new ActiveLease(claim, leaseCts);
+        var active = new ActiveLease(allocatorClaim, leaseCts);
         this.activeLeases[claim.WorkId] = active;
         try
         {
@@ -664,7 +688,7 @@ internal sealed partial class DirectStepExecutionService(
 
             if (stepOutcome.YieldRecheckAt is { } recheckAt)
             {
-                await ReleaseForRecheckAsync(dataSource, claim, recheckAt, stoppingToken);
+                await ReleaseForRecheckAsync(dataSource, allocatorClaim, recheckAt, stoppingToken);
                 wakeNotifier.PulseLocal(pool);
                 return;
             }
@@ -677,7 +701,7 @@ internal sealed partial class DirectStepExecutionService(
             {
                 try
                 {
-                    await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [claim], CancellationToken.None);
+                    await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [allocatorClaim], CancellationToken.None);
                 }
                 catch
                 {

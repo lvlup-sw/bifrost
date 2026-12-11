@@ -210,6 +210,7 @@ public sealed partial class WorkflowTransactions
         List<OutcomeNotification>? stagedOutcomeResumes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
+        List<CarrierRelease>? stagedCarrierReleases;
         await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         await using (var session = this.documents.LightweightSession(
@@ -274,6 +275,12 @@ public sealed partial class WorkflowTransactions
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
             stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
             stagedActivations = context.TakeStagedActivations();
+            stagedCarrierReleases = context.TakeStagedCarrierReleases();
+        }
+
+        if (stagedCarrierReleases is { Count: > 0 } && this.StartBatch is { } startBatch)
+        {
+            startBatch.SubmitCarrierReleases(this, stagedCarrierReleases);
         }
 
         await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations);

@@ -19,7 +19,8 @@ internal sealed record FastBatchLeaseCompletion(
     AllocationOutcome Outcome,
     DurableTypedResult? Result,
     Func<WorkflowTransactionContext, CancellationToken, Task<OutcomeResult>> FallbackStage,
-    WorkflowVisitDocument? PreloadedVisit = null);
+    WorkflowVisitDocument? PreloadedVisit = null,
+    AllocatorCarrier? Carrier = null);
 
 public sealed partial class DurableOutcomeWriter
 {
@@ -105,12 +106,17 @@ public sealed partial class DurableOutcomeWriter
             hasResults[i] = hasResult;
             batchIndices.Add(i);
             batchEntries.Add(new CompleteLeaseBatchEntry(
-                item.Address,
-                item.WorkId,
+                item.Carrier is { } carrier ? item.Address with { InvocationId = carrier.InvocationId } : item.Address,
+                item.Carrier?.WorkId ?? item.WorkId,
                 item.LeaseId,
                 item.Outcome.Kind,
                 digest,
                 item.Outcome.Reason));
+        }
+
+        if (batchEntries.Count > 0)
+        {
+            await this.CarryDirectSuccessorsAsync(context, items, visitById, batchIndices, batchEntries, hasResults, results, cancellationToken);
         }
 
         if (batchEntries.Count > 0)
@@ -365,6 +371,184 @@ public sealed partial class DurableOutcomeWriter
         return [.. results];
     }
 
+    // Hands each sequential direct step's successor the run's carrier allocator row instead of completing this step's row and
+    // leasing a new one: only the run cursor moves, so the pool counters and allocator indexes see no write. Items it hands
+    // off leave the batch; everything else, and any hand-off the fenced cursor update refuses, settles through the allocator.
+    private async Task CarryDirectSuccessorsAsync(
+        WorkflowTransactionContext context,
+        IReadOnlyList<FastBatchLeaseCompletion> items,
+        Dictionary<Guid, WorkflowVisitDocument> visitById,
+        List<int> batchIndices,
+        List<CompleteLeaseBatchEntry> batchEntries,
+        bool[] hasResults,
+        OutcomeResult[] results,
+        CancellationToken cancellationToken)
+    {
+        if (!transactions.FastPathEnabled ||
+            transactions.DirectStepHub is not { } hub ||
+            transactions.EagerBridge is not { } bridge ||
+            this.TryGetFusedCoordinator() is not { } coordinator)
+        {
+            return;
+        }
+
+        var store = transactions.DocumentStore;
+        string schema = store.Options.DatabaseSchemaName;
+        if (!(WorkflowActivationStore.IsCursorTableReady(transactions.DataSource, schema) || WorkflowActivationStore.IsCursorTableReady(store)) ||
+            !await WorkflowActivationStore.EnsureCarrierCursorReadyAsync(transactions.DataSource, context.Transaction, schema, cancellationToken))
+        {
+            return;
+        }
+
+        var now = transactions.Clock.GetUtcNow();
+        List<CarriedStep>? carried = null;
+        for (int b = 0; b < batchEntries.Count; b++)
+        {
+            var entry = batchEntries[b];
+            int idx = batchIndices[b];
+            var item = items[idx];
+            if (entry.OutcomeKind != AllocationOutcomeKind.Succeeded ||
+                !visitById.TryGetValue(item.Address.InvocationId, out var visit) ||
+                !IsCarriable(visit) ||
+                !bridge.CanFuseContinuation(visit.Visit.Intent.Run) ||
+                !hub.IsDirectPool(visit.Route.Pool) ||
+                !WorkflowActivationStore.TryTakeResidentContinuation(store, item.Address.InvocationId, out var resident))
+            {
+                continue;
+            }
+
+            var receipt = new AllocationOutcomeReceipt(1, new AllocationOutcome(entry.OutcomeKind, entry.ResultReference, entry.Reason), now);
+            var notice = new OutcomeNotification(item.Address, item.WorkId, receipt.Revision);
+            var plan = await coordinator.TryPlanResidentFastContinuationAsync(
+                context,
+                resident,
+                visit,
+                item.Address.Generation,
+                notice,
+                receipt,
+                BuildVerifiedOutcome(notice, receipt, visit.Visit.Intent.ResultSchema, item.Result),
+                cancellationToken);
+            bool handOff = plan?.DirectSuccessor is { } successor && CanCarry(visit, successor.Visit, now);
+            bool settle = plan is { DirectSuccessor: null, CommitTerminalSideEffectsAsync: not null } && transactions.StartBatch is not null;
+            if (!handOff && !settle)
+            {
+                WorkflowActivationStore.StageResidentContinuation(store, item.Address.InvocationId, resident);
+                continue;
+            }
+
+            (carried ??= new(batchEntries.Count)).Add(new CarriedStep(
+                b, idx, resident, plan!, handOff ? plan!.DirectSuccessor : null, receipt, handOff ? Guid.CreateVersion7() : null));
+        }
+
+        if (carried is null)
+        {
+            return;
+        }
+
+        var cursorEntries = new List<CarriedCursorEntry>(carried.Count);
+        for (int i = 0; i < carried.Count; i++)
+        {
+            var step = carried[i];
+            var item = items[step.ItemIndex];
+            var carrier = item.Carrier ?? new AllocatorCarrier(item.Address.InvocationId, item.WorkId);
+            var request = step.Successor is { } next ? DurableDispatchRoutes.Request(next.Visit) : null;
+            cursorEntries.Add(new CarriedCursorEntry(
+                step.Plan.ExpectedRun.Id,
+                item.Address.Tenant,
+                item.Address.Scope,
+                step.Plan.ExpectedRun.Run.Generation,
+                step.Plan.ExpectedRun.Revision,
+                step.Plan.AdvancedRun,
+                carrier.WorkId,
+                item.LeaseId,
+                step.StepWorkId,
+                request?.Payload,
+                request?.OperationKey,
+                request?.Deadline));
+        }
+
+        var moved = await WorkflowActivationStore.TryApplyCarriedCursorBatchAsync(context.Transaction, schema, cursorEntries, cancellationToken);
+        var handed = new List<int>(carried.Count);
+        for (int i = 0; i < carried.Count; i++)
+        {
+            var step = carried[i];
+            var item = items[step.ItemIndex];
+            if (!moved.Contains(step.Plan.ExpectedRun.Id))
+            {
+                WorkflowActivationStore.StageResidentContinuation(store, item.Address.InvocationId, step.Resident);
+                continue;
+            }
+
+            handed.Add(step.BatchPosition);
+            results[step.ItemIndex] = new OutcomeResult(OutcomeStatus.Applied, step.Receipt);
+            var intent = visitById[item.Address.InvocationId].Visit.Intent;
+            if (hasResults[step.ItemIndex] && item.Result is not null)
+            {
+                context.Documents.Insert(new WorkflowResultDocument(
+                    WorkflowResultDocument.Key(item.WorkId, step.Receipt.Revision),
+                    item.Address,
+                    intent.Run.ActivationId!,
+                    intent.ResultSchema,
+                    batchEntries[step.BatchPosition].ResultReference!,
+                    string.Empty)
+                {
+                    Payload = item.Result.Value.Clone(),
+                });
+            }
+
+            var carrier = item.Carrier ?? new AllocatorCarrier(item.Address.InvocationId, item.WorkId);
+            if (step.Successor is { } successor)
+            {
+                coordinator.StageDirectLeasedVisit(
+                    context,
+                    successor.Visit,
+                    step.StepWorkId!.Value,
+                    item.LeaseId,
+                    now,
+                    successor.NextResidentRun,
+                    successor.PriorDeferredVisits,
+                    carrier);
+                continue;
+            }
+
+            await step.Plan.CommitTerminalSideEffectsAsync!(context, cancellationToken);
+            var entry = batchEntries[step.BatchPosition];
+            context.StageCarrierRelease(new CarrierRelease(
+                entry with { Address = item.Address with { InvocationId = carrier.InvocationId }, WorkId = carrier.WorkId },
+                visitById[item.Address.InvocationId].Route.Pool));
+        }
+
+        handed.Sort();
+        for (int i = handed.Count - 1; i >= 0; i--)
+        {
+            batchEntries.RemoveAt(handed[i]);
+            batchIndices.RemoveAt(handed[i]);
+        }
+    }
+
+    private static bool IsCarriable(WorkflowVisitDocument visit) =>
+        visit.Origin is null &&
+        visit.ForkArm is null &&
+        visit.CompensationOf is null &&
+        visit.ExternalWork is null &&
+        visit.FairnessKey is null;
+
+    // The successor keeps the run's slot, so it must belong to the same pool and allocation class, carry no fairness key
+    // and still be admissible now.
+    private static bool CanCarry(WorkflowVisitDocument current, WorkflowVisitDocument successor, DateTimeOffset now)
+    {
+        if (!IsCarriable(successor) ||
+            !string.Equals(successor.Route.Pool, current.Route.Pool, StringComparison.Ordinal) ||
+            successor.Route.AllocationClass != current.Route.AllocationClass ||
+            successor.Route.Limits.FirstInFirstOut)
+        {
+            return false;
+        }
+
+        var request = DurableDispatchRoutes.Request(successor);
+        return request.Deadline > now && request.LatestExternalAdmission >= now;
+    }
+
     private static CommittedDispatchOutcome BuildVerifiedOutcome(
         OutcomeNotification notice,
         AllocationOutcomeReceipt receipt,
@@ -403,6 +587,15 @@ public sealed partial class DurableOutcomeWriter
         this.fusedCoordinator = created;
         return created;
     }
+
+    private readonly record struct CarriedStep(
+        int BatchPosition,
+        int ItemIndex,
+        ResidentContinuationSnapshot Resident,
+        ResidentFastPlanResult Plan,
+        PendingDirectSuccessor? Successor,
+        AllocationOutcomeReceipt Receipt,
+        Guid? StepWorkId);
 
     private readonly record struct FusableAppliedOutcome(
         DurableCoordinator Coordinator,

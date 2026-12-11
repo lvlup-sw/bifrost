@@ -82,7 +82,8 @@ public sealed partial class DurableOutcomeWriter(
         ArgumentOutOfRangeException.ThrowIfEqual(claim.LeaseId, Guid.Empty);
         return this.WriteAsync(claim.Address, claim.WorkId, outcome, result,
             this.LeaseWrite(claim.Address, claim.WorkId, claim.LeaseId),
-            cancellationToken, batchLeaseCompletion: true, fastLeaseId: claim.LeaseId, preloadedVisit: claimed.Document);
+            cancellationToken, batchLeaseCompletion: true, fastLeaseId: claim.LeaseId, preloadedVisit: claimed.Document,
+            carrier: claimed.Carrier);
     }
 
     /// <summary>Stages an outcome from the active worker lease in a PostgreSQL transaction that the caller owns.</summary>
@@ -274,19 +275,21 @@ public sealed partial class DurableOutcomeWriter(
         Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
         CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
         bool batchLeaseCompletion = false, RecoveryEpoch? recoveryFence = null, Guid? fastLeaseId = null,
-        WorkflowVisitDocument? preloadedVisit = null)
+        WorkflowVisitDocument? preloadedVisit = null, AllocatorCarrier? carrier = null)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
 
-        Task<OutcomeResult> Stage(WorkflowTransactionContext context, CancellationToken cancellationToken) =>
-            this.WriteInTransactionAsync(context, address, workId, outcome, result, write, cancellationToken, effect, inference, recoveryFence);
+        // A carried step has no allocator row of its own, so the per-visit stage cannot observe it: it settles in the batch or not at all.
+        Task<OutcomeResult> Stage(WorkflowTransactionContext context, CancellationToken cancellationToken) => carrier is null
+            ? this.WriteInTransactionAsync(context, address, workId, outcome, result, write, cancellationToken, effect, inference, recoveryFence)
+            : Task.FromResult(new OutcomeResult(OutcomeStatus.UnknownWork));
 
         if (batchLeaseCompletion && transactions.CompletionBatch is { } batch)
         {
             FastBatchLeaseCompletion? fastCompletion = fastLeaseId is { } validLease && effect is null && inference is null && recoveryFence is null
-                ? new FastBatchLeaseCompletion(this, address, workId, validLease, outcome, result, Stage, preloadedVisit)
+                ? new FastBatchLeaseCompletion(this, address, workId, validLease, outcome, result, Stage, preloadedVisit, carrier)
                 : null;
             return DurableExecutionTelemetry.ObserveOutcomeAsync(
                 () => batch.SubmitAsync(transactions, address, Stage, cancellationToken, fastCompletion));

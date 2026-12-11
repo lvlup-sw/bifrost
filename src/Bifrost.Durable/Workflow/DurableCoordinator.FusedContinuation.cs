@@ -407,14 +407,15 @@ public sealed partial class DurableCoordinator
         }
     }
 
-    private void StageDirectLeasedVisit(
+    internal void StageDirectLeasedVisit(
         WorkflowTransactionContext context,
         WorkflowVisitDocument visit,
         Guid workId,
         Guid leaseId,
         DateTimeOffset admittedAt,
         WorkflowRunDocument? nextResidentRun = null,
-        ImmutableArray<WorkflowVisitDocument> priorDeferredVisits = default)
+        ImmutableArray<WorkflowVisitDocument> priorDeferredVisits = default,
+        AllocatorCarrier? carrier = null)
     {
         var address = visit.Visit.Intent.Address;
         var receipt = new AllocationReceipt(address.InvocationId, workId, admittedAt);
@@ -461,6 +462,6 @@ public sealed partial class DurableCoordinator
         context.StageCommittedAdmission(new AdmissionResult(AdmissionStatus.Accepted, receipt));
         context.StageDirectStepClaim(
             visit.Route.Pool,
-            new ClaimedStepVisit(new SupervisedClaim(address, workId, leaseId), linked));
+            new ClaimedStepVisit(new SupervisedClaim(address, workId, leaseId), linked, carrier));
     }
 }
