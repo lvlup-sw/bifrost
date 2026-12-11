@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
@@ -11,6 +12,8 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
@@ -25,10 +28,7 @@ namespace Bifrost.Server;
 /// </summary>
 public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 {
-    private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
-    {
-        WriteIndented = false,
-    };
+    private static readonly JsonSerializerOptions WireOptions = CreateWireOptions();
 
     private readonly HttpClient httpClient;
     private readonly bool ownsHttpClient;
@@ -269,8 +269,13 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             ContinuationContext = continuationContext,
         };
 
-        byte[] utf8Body = JsonSerializer.SerializeToUtf8Bytes(payload, WireOptions);
-        httpRequest.Content = new ByteArrayContent(utf8Body);
+        using var pooledBody = new PooledUtf8BufferWriter(4096);
+        using (var utf8Writer = new Utf8JsonWriter(pooledBody))
+        {
+            JsonSerializer.Serialize(utf8Writer, payload, WireOptions);
+        }
+
+        httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
         httpRequest.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
         using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -479,6 +484,18 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
     }
 
+    private static JsonSerializerOptions CreateWireOptions()
+    {
+        var options = new JsonSerializerOptions(ContractsJson.Options)
+        {
+            WriteIndented = false,
+            TypeInfoResolver = JsonTypeInfoResolver.Combine(
+                ServerExecuteJsonContext.Default,
+                ContractsJson.Options.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver()),
+        };
+        return options;
+    }
+
     private static JsonElement ToJsonElement(object? raw)
     {
         if (raw is JsonElement element)
@@ -520,4 +537,63 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: fallbackReason),
         };
     }
+
+    private sealed class PooledUtf8BufferWriter : IBufferWriter<byte>, IDisposable
+    {
+        private byte[]? buffer;
+        private int written;
+
+        public PooledUtf8BufferWriter(int initialCapacity)
+        {
+            this.buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
+        }
+
+        public ReadOnlyMemory<byte> WrittenMemory => this.buffer.AsMemory(0, this.written);
+
+        public void Advance(int count) => this.written += count;
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            this.EnsureCapacity(sizeHint);
+            return this.buffer.AsMemory(this.written);
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0)
+        {
+            this.EnsureCapacity(sizeHint);
+            return this.buffer.AsSpan(this.written);
+        }
+
+        public void Dispose()
+        {
+            if (this.buffer is { } rented)
+            {
+                this.buffer = null;
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        private void EnsureCapacity(int sizeHint)
+        {
+            int needed = Math.Max(sizeHint, 256);
+            byte[] current = this.buffer!;
+            if (current.Length - this.written >= needed)
+            {
+                return;
+            }
+
+            int nextSize = Math.Max(current.Length * 2, this.written + needed);
+            byte[] grown = ArrayPool<byte>.Shared.Rent(nextSize);
+            current.AsSpan(0, this.written).CopyTo(grown);
+            this.buffer = grown;
+            ArrayPool<byte>.Shared.Return(current);
+        }
+    }
 }
+
+[JsonSourceGenerationOptions(
+    WriteIndented = false,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(StepExecuteRequestV1))]
+[JsonSerializable(typeof(StepStreamFrameV1))]
+internal sealed partial class ServerExecuteJsonContext : JsonSerializerContext;

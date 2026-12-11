@@ -45,16 +45,13 @@ public sealed partial class ServerWorkflowRuntime
                 AND NOT EXISTS (
                     SELECT 1
                     FROM bifrost_allocation.workflow_pending AS wp
-                    WHERE wp.tenant = r.tenant AND wp.invocation_id = i.invocation_id)) AS lease_recoverable,
-               (i.work_id IS NOT NULL AND i.outcome_kind IS NULL) AS has_open_intent,
-               cp.node_key,
-               cp.effect_scope,
-               cp.state_envelope::text,
-               cp.loop_iterations::text,
-               cp.staged_dispatch::text AS staged_json,
-               r.updated_at AS run_updated_at,
-               i.lease_expires_at,
-               i.first_grant_after
+                    WHERE wp.tenant = r.tenant AND wp.invocation_id = i.invocation_id)),
+               (i.work_id IS NOT NULL AND i.outcome_kind IS NULL),
+               COALESCE(r.current_node, cp.node_key),
+               COALESCE(r.current_effect_scope, cp.effect_scope),
+               COALESCE(r.state_envelope::text, cp.state_envelope::text),
+               COALESCE(r.loop_iterations::text, cp.loop_iterations::text),
+               COALESCE(r.staged_dispatch::text, cp.staged_dispatch::text)
         FROM bifrost_server.workflow_run AS r
         LEFT JOIN LATERAL (
             SELECT li.invocation_id,
@@ -72,11 +69,12 @@ public sealed partial class ServerWorkflowRuntime
               AND li.pool = $1
               AND li.work_id IS NOT NULL
               AND li.pruned_at IS NULL
-            ORDER BY li.admitted_at DESC
+            ORDER BY (li.work_id = r.active_work_id) DESC NULLS LAST, li.admitted_at DESC
             LIMIT 1
         ) AS i ON TRUE
         LEFT JOIN bifrost_server.workflow_checkpoint AS cp
-          ON cp.tenant = r.tenant
+          ON r.staged_dispatch IS NULL
+         AND cp.tenant = r.tenant
          AND cp.workflow_name = r.workflow_name
          AND cp.workflow_version = r.workflow_version
          AND cp.scope = r.scope
@@ -93,6 +91,7 @@ public sealed partial class ServerWorkflowRuntime
     private const string RotateLeaseForRetrySql = """
         UPDATE bifrost_allocation.intent
         SET lease_id = $4,
+            fast_lease_id = CASE WHEN fast_claim AND fast_lease_id IS NOT NULL THEN $4 ELSE fast_lease_id END,
             lease_expires_at = clock_timestamp() + $5
         WHERE tenant = $1
           AND work_id = $2
@@ -120,8 +119,9 @@ public sealed partial class ServerWorkflowRuntime
 
     private const string RotateLockedRecoveredIntentSql = """
         UPDATE bifrost_allocation.intent
-        SET lease_id = $3,
-            lease_expires_at = clock_timestamp() + $4,
+        SET lease_id = $4,
+            fast_lease_id = CASE WHEN fast_claim AND fast_lease_id IS NOT NULL THEN $4 ELSE fast_lease_id END,
+            lease_expires_at = clock_timestamp() + $5,
             first_grant_after = NULL,
             payload = $5,
             ever_leased = TRUE
@@ -310,6 +310,48 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
+        if (string.Equals(parsed.Kind, "workflow-step", StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(candidate.CheckpointStagedJson) &&
+            !string.IsNullOrWhiteSpace(candidate.CheckpointStateJson) &&
+            !string.IsNullOrWhiteSpace(candidate.CheckpointNodeKey))
+        {
+            var staged = JsonSerializer.Deserialize<StagedDispatchIntentV1>(candidate.CheckpointStagedJson, WireOptions);
+            var state = JsonSerializer.Deserialize<StateEnvelopeV1>(candidate.CheckpointStateJson, WireOptions);
+            var loops = !string.IsNullOrWhiteSpace(candidate.CheckpointLoopsJson)
+                ? JsonSerializer.Deserialize<Dictionary<string, int>>(candidate.CheckpointLoopsJson, WireOptions) ?? new Dictionary<string, int>(StringComparer.Ordinal)
+                : new Dictionary<string, int>(StringComparer.Ordinal);
+            if (staged is not null && state is not null)
+            {
+                parsed = parsed with
+                {
+                    DeploymentId = candidate.DeploymentId,
+                    GraphDigest = candidate.GraphDigest,
+                    WorkflowName = candidate.WorkflowName,
+                    WorkflowVersion = candidate.WorkflowVersion,
+                    WorkflowScope = candidate.Scope,
+                    Generation = candidate.Generation,
+                    JobName = staged.JobName,
+                    JobVersion = staged.JobVersion,
+                    OperationKey = staged.OperationKey,
+                    RequestSchemaId = staged.RequestSchemaId,
+                    EffectScope = candidate.CheckpointEffectScope ?? invocationId.ToString("N"),
+                    Input = ToJsonElement(staged.Request),
+                    ContinuationContext = new StepContinuationContextV1
+                    {
+                        WorkflowName = candidate.WorkflowName,
+                        WorkflowVersion = candidate.WorkflowVersion,
+                        Scope = candidate.Scope,
+                        DeploymentId = candidate.DeploymentId,
+                        GraphDigest = candidate.GraphDigest,
+                        CurrentNode = candidate.CheckpointNodeKey,
+                        ExpectedRunRevision = candidate.Revision,
+                        CurrentState = state,
+                        LoopIterations = loops,
+                    },
+                };
+            }
+        }
+
         var compactRecovered = CreateCompactGrantPayload(
             kind: parsed.Kind,
             deploymentId: parsed.DeploymentId,
@@ -423,7 +465,7 @@ public sealed partial class ServerWorkflowRuntime
         AllocationOutcome outcome;
         try
         {
-            outcome = await this.ExecuteDispatchedGrantAsync(grant, cancellationToken);
+            outcome = await this.ExecuteDispatchedGrantAsync(grant, cancellationToken, fromDispatcherWorker: false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

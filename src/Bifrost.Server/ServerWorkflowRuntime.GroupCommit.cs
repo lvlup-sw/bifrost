@@ -26,18 +26,22 @@ public sealed partial class ServerWorkflowRuntime
 {
     private const int MaxGroupCommitBatchSize = 128;
 
-    private const string BatchInsertWorkflowRunsUnnestSql = """
-        WITH input AS (
-            SELECT ord, tenant, wf_name, wf_ver, scope,
-                   ('wf:' || wf_name || '@' || wf_ver::text || ':' || scope) AS alloc_scope,
-                   run_id, dep_id, digest, status,
-                   next_node, state_json, loops_json, visited_json, op_key, effect_scope, staged_json
+    private const string BatchStartAndLeaseWorkflowRunsUnnestSql = """
+        WITH timing AS MATERIALIZED (
+            SELECT clock_timestamp() AS now
+        ),
+        input AS (
+            SELECT ord, tenant, wf_name, wf_ver, scope, run_id, dep_id, digest, status,
+                   next_node, state_json, loops_json, visited_json, op_key, effect_scope, staged_json,
+                   can_direct, step1_inv_id, step1_work_id, step1_lease_id, step1_op_key, step1_fp, step1_payload, step1_deadline
             FROM unnest(
                 $1::int[], $2::text[], $3::text[], $4::int[], $5::text[], $6::uuid[],
                 $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[],
-                $13::text[], $14::text[], $15::text[], $16::text[])
+                $13::text[], $14::text[], $15::text[], $16::text[],
+                $17::bool[], $18::uuid[], $19::uuid[], $20::uuid[], $21::text[], $22::bytea[], $23::text[], $24::timestamptz[])
                 AS u(ord, tenant, wf_name, wf_ver, scope, run_id, dep_id, digest, status,
-                     next_node, state_json, loops_json, visited_json, op_key, effect_scope, staged_json)
+                     next_node, state_json, loops_json, visited_json, op_key, effect_scope, staged_json,
+                     can_direct, step1_inv_id, step1_work_id, step1_lease_id, step1_op_key, step1_fp, step1_payload, step1_deadline)
         ),
         gen AS (
             INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
@@ -46,42 +50,110 @@ public sealed partial class ServerWorkflowRuntime
             ORDER BY d.tenant COLLATE "C", d.alloc_scope COLLATE "C"
             ON CONFLICT (tenant, scope) DO NOTHING
         ),
+        pool_ok AS MATERIALIZED (
+            SELECT p.pool,
+                   least($31::integer, greatest(0, $28::integer - (p.active_count + (
+                       SELECT count(*)::int FROM (
+                           SELECT 1 FROM bifrost_allocation.open_work AS oi
+                           WHERE oi.pool = $25::text
+                           LIMIT $28::integer
+                       ) AS po
+                   )))) AS room
+            FROM bifrost_allocation.pool AS p
+            WHERE $31::integer > 0
+              AND p.pool = $25::text
+              AND p.workflow_capacity = $26::integer
+              AND p.workflow_tenant_capacity = $27::integer
+              AND COALESCE(p.virtual_policy, '') = 'fifo:1'
+              AND p.relaxed_version = 0
+              AND coalesce(p.fairness_pending, 0) = 0
+              AND coalesce(p.fairness_concurrency, 0) = 0
+              AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $25::text)
+            FOR NO KEY UPDATE OF p
+        ),
         inserted AS MATERIALIZED (
             INSERT INTO bifrost_server.workflow_run (
                 tenant, workflow_name, workflow_version, scope, run_id,
                 deployment_id, graph_digest, generation, revision, status, current_node,
-                state_envelope, loop_iterations, visited_nodes, operation_key, started_at, updated_at
+                state_envelope, loop_iterations, visited_nodes, operation_key,
+                current_effect_scope, staged_dispatch, active_work_id, checkpoints,
+                started_at, updated_at
             )
-            SELECT tenant, wf_name, wf_ver, scope, run_id,
-                   dep_id, digest, 1, 1, status, NULLIF(next_node, ''),
-                   state_json::jsonb, loops_json::jsonb, visited_json::jsonb, NULLIF(op_key, ''),
-                   clock_timestamp(), clock_timestamp()
-            FROM input
-            ORDER BY tenant COLLATE "C", wf_name COLLATE "C", wf_ver, scope COLLATE "C"
+            SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.run_id,
+                   inp.dep_id, inp.digest, 1, 1, inp.status, NULLIF(inp.next_node, ''),
+                   inp.state_json::jsonb, inp.loops_json::jsonb, inp.visited_json::jsonb, NULLIF(inp.op_key, ''),
+                   CASE WHEN inp.next_node <> '' THEN inp.effect_scope END,
+                   NULLIF(inp.staged_json, '')::jsonb,
+                   CASE WHEN inp.can_direct THEN inp.step1_work_id END,
+                   CASE
+                       WHEN inp.next_node = '' THEN '[]'::jsonb
+                       ELSE jsonb_build_array(jsonb_build_object(
+                           'r', 1,
+                           'g', 1,
+                           'n', inp.next_node,
+                           'e', inp.effect_scope,
+                           's', inp.state_json::jsonb,
+                           'l', inp.loops_json::jsonb,
+                           'd', NULLIF(inp.staged_json, '')::jsonb,
+                           't', t.now))
+                   END,
+                   t.now, t.now
+            FROM input AS inp
+            CROSS JOIN timing AS t
+            ORDER BY inp.tenant COLLATE "C", inp.wf_name COLLATE "C", inp.wf_ver, inp.scope COLLATE "C"
             ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
             RETURNING tenant, workflow_name, workflow_version, scope, started_at
         ),
-        ckpt AS (
-            INSERT INTO bifrost_server.workflow_checkpoint
-                (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
-            SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, 1, 1, inp.next_node, inp.effect_scope,
-                   inp.state_json::jsonb, inp.loops_json::jsonb, NULLIF(inp.staged_json, '')::jsonb
+        direct_candidates AS (
+            SELECT inp.ord, inp.tenant, inp.scope, inp.step1_inv_id, inp.step1_work_id, inp.step1_lease_id,
+                   inp.step1_op_key, inp.step1_fp, inp.step1_payload, inp.step1_deadline,
+                   row_number() OVER (ORDER BY inp.ord) AS pool_rank,
+                   row_number() OVER (PARTITION BY inp.tenant ORDER BY inp.ord) AS tenant_rank
             FROM input AS inp
             JOIN inserted AS ins
               ON ins.tenant = inp.tenant
              AND ins.workflow_name = inp.wf_name
              AND ins.workflow_version = inp.wf_ver
              AND ins.scope = inp.scope
-            WHERE inp.next_node <> ''
-            ON CONFLICT (tenant, workflow_name, workflow_version, scope, revision) DO NOTHING
+            WHERE inp.can_direct
+        ),
+        tenant_open AS MATERIALIZED (
+            SELECT dt.tenant,
+                   CASE WHEN $29::integer >= $28::integer THEN 0 ELSE (
+                       coalesce((SELECT pta.active_count FROM bifrost_allocation.pool_tenant_active AS pta WHERE pta.pool = $25::text AND pta.tenant = dt.tenant), 0)
+                       + (SELECT count(*)::int FROM (
+                           SELECT 1 FROM bifrost_allocation.open_work AS ti
+                           WHERE ti.pool = $25::text AND ti.tenant = dt.tenant
+                             AND (ti.supervisor_retry_at IS NULL OR ti.supervisor_retry_at <= clock_timestamp())
+                           LIMIT $29::integer) AS trows)
+                   ) END AS open_cnt
+            FROM (SELECT DISTINCT tenant FROM direct_candidates) AS dt
+        ),
+        leased_step1 AS MATERIALIZED (
+            INSERT INTO bifrost_allocation.intent (
+                tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
+                deadline, work_id, admitted_at, lease_id, lease_expires_at, ever_leased, fast_claim, fast_lease_id)
+            SELECT dc.tenant, dc.step1_inv_id, dc.scope, 1, $25::text, dc.step1_op_key, dc.step1_fp, dc.step1_payload,
+                   dc.step1_deadline, dc.step1_work_id, t.now, dc.step1_lease_id, t.now + $30::interval, TRUE, TRUE, dc.step1_lease_id
+            FROM direct_candidates AS dc
+            CROSS JOIN pool_ok AS pok
+            CROSS JOIN timing AS t
+            JOIN tenant_open AS to_cnt ON to_cnt.tenant = dc.tenant
+            WHERE dc.pool_rank <= pok.room
+              AND (to_cnt.open_cnt + dc.tenant_rank) <= $29::integer
+            ORDER BY dc.tenant COLLATE "C", dc.step1_inv_id
+            ON CONFLICT DO NOTHING
+            RETURNING invocation_id, admitted_at
         )
-        SELECT inp.ord, ins.started_at
+        SELECT inp.ord, ins.started_at, ls.admitted_at
         FROM input AS inp
         LEFT JOIN inserted AS ins
           ON ins.tenant = inp.tenant
          AND ins.workflow_name = inp.wf_name
          AND ins.workflow_version = inp.wf_ver
          AND ins.scope = inp.scope
+        LEFT JOIN leased_step1 AS ls
+          ON ls.invocation_id = inp.step1_inv_id
         ORDER BY inp.ord
         """;
 
@@ -106,6 +178,21 @@ public sealed partial class ServerWorkflowRuntime
                     WHEN inp.next_node = '' THEN wr.visited_nodes
                     ELSE wr.visited_nodes || to_jsonb(ARRAY[inp.next_node]::text[])
                 END,
+                current_effect_scope = CASE WHEN inp.next_node <> '' THEN inp.effect_scope END,
+                staged_dispatch = NULLIF(inp.staged_json, '')::jsonb,
+                active_work_id = CASE WHEN inp.next_node = '' THEN NULL ELSE wr.active_work_id END,
+                checkpoints = CASE
+                    WHEN inp.next_node = '' THEN wr.checkpoints
+                    ELSE wr.checkpoints || jsonb_build_array(jsonb_build_object(
+                        'r', inp.next_rev,
+                        'g', inp.expected_gen,
+                        'n', inp.next_node,
+                        'e', inp.effect_scope,
+                        's', inp.state_json::jsonb,
+                        'l', inp.loops_json::jsonb,
+                        'd', NULLIF(inp.staged_json, '')::jsonb,
+                        't', clock_timestamp()))
+                END,
                 updated_at = clock_timestamp()
             FROM input AS inp
             WHERE wr.tenant = inp.tenant
@@ -125,22 +212,6 @@ public sealed partial class ServerWorkflowRuntime
                     AND ai.lease_expires_at > clock_timestamp()
               ))
             RETURNING inp.ord
-        ),
-        ckpt AS (
-            INSERT INTO bifrost_server.workflow_checkpoint
-                (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
-            SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.expected_gen, inp.next_rev,
-                   inp.next_node, inp.effect_scope, inp.state_json::jsonb, inp.loops_json::jsonb, NULLIF(inp.staged_json, '')::jsonb
-            FROM input AS inp
-            JOIN updated AS upd ON upd.ord = inp.ord
-            WHERE inp.next_node <> ''
-            ON CONFLICT (tenant, workflow_name, workflow_version, scope, revision) DO UPDATE
-            SET generation = EXCLUDED.generation,
-                node_key = EXCLUDED.node_key,
-                effect_scope = EXCLUDED.effect_scope,
-                state_envelope = EXCLUDED.state_envelope,
-                loop_iterations = EXCLUDED.loop_iterations,
-                staged_dispatch = EXCLUDED.staged_dispatch
         )
         SELECT upd.ord FROM updated AS upd
         """;
@@ -150,29 +221,57 @@ public sealed partial class ServerWorkflowRuntime
             SELECT clock_timestamp() AS now
         ),
         input AS (
-            SELECT ord, tenant, wf_name, wf_ver, scope,
-                   ('wf:' || wf_name || '@' || wf_ver::text || ':' || scope) AS alloc_scope,
-                   expected_gen, expected_rev,
-                   prev_work_id, prev_lease_id, prev_result_ref,
+            SELECT ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev,
+                   carrier_work_id, prev_lease_id,
                    next_node, state_json, loops_json, next_effect_scope, staged_json,
-                   next_inv_id, next_work_id, next_lease_id, next_op_key, next_fp, next_payload, next_deadline
+                   next_lease_id, next_deadline
             FROM unnest(
                 $1::int[], $2::text[], $3::text[], $4::int[], $5::text[], $6::bigint[], $7::int[],
-                $8::uuid[], $9::uuid[], $10::text[],
-                $11::text[], $12::text[], $13::text[], $14::text[], $15::text[],
-                $16::uuid[], $17::uuid[], $18::uuid[], $19::text[], $20::bytea[], $21::text[], $22::timestamptz[])
+                $8::uuid[], $9::uuid[],
+                $10::text[], $11::text[], $12::text[], $13::text[], $14::text[],
+                $15::uuid[], $16::timestamptz[])
                 AS u(ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev,
-                     prev_work_id, prev_lease_id, prev_result_ref,
+                     carrier_work_id, prev_lease_id,
                      next_node, state_json, loops_json, next_effect_scope, staged_json,
-                     next_inv_id, next_work_id, next_lease_id, next_op_key, next_fp, next_payload, next_deadline)
+                     next_lease_id, next_deadline)
         ),
-        gen_check AS MATERIALIZED (
-            SELECT g.tenant, g.scope, g.generation
-            FROM bifrost_allocation.generation AS g
-            JOIN (SELECT DISTINCT tenant, alloc_scope FROM input) AS dg
-              ON g.tenant = dg.tenant AND g.scope = dg.alloc_scope
-            ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
-            FOR SHARE OF g
+        locked_runs AS MATERIALIZED (
+            SELECT inp.ord
+            FROM bifrost_server.workflow_run AS wr
+            JOIN input AS inp
+              ON wr.tenant = inp.tenant
+             AND wr.workflow_name = inp.wf_name
+             AND wr.workflow_version = inp.wf_ver
+             AND wr.scope = inp.scope
+            WHERE wr.generation = inp.expected_gen
+              AND wr.revision = inp.expected_rev
+              AND wr.status IN ('Running', 'Waiting')
+            ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+            FOR NO KEY UPDATE OF wr
+        ),
+        rotated_intent AS MATERIALIZED (
+            UPDATE bifrost_allocation.intent AS i
+            SET lease_id = inp.next_lease_id,
+                fast_lease_id = CASE WHEN i.fast_claim AND i.fast_lease_id IS NOT NULL THEN inp.next_lease_id ELSE i.fast_lease_id END,
+                lease_expires_at = t.now + $17::interval,
+                deadline = inp.next_deadline,
+                external_recheck_at = NULL,
+                first_grant_after = NULL
+            FROM input AS inp
+            JOIN locked_runs AS lr ON lr.ord = inp.ord
+            CROSS JOIN timing AS t
+            WHERE i.tenant = inp.tenant
+              AND i.work_id = inp.carrier_work_id
+              AND i.outcome_kind IS NULL
+              AND i.lease_id = inp.prev_lease_id
+              AND i.lease_expires_at > t.now
+              AND EXISTS (
+                  SELECT 1
+                  FROM bifrost_allocation.generation AS g
+                  WHERE g.tenant = i.tenant
+                    AND g.scope = i.scope
+                    AND g.generation = inp.expected_gen)
+            RETURNING inp.ord, t.now AS rotated_at
         ),
         eligible AS MATERIALIZED (
             SELECT inp.ord
@@ -224,9 +323,21 @@ public sealed partial class ServerWorkflowRuntime
                 state_envelope = inp.state_json::jsonb,
                 loop_iterations = inp.loops_json::jsonb,
                 visited_nodes = wr.visited_nodes || to_jsonb(ARRAY[inp.next_node]::text[]),
+                current_effect_scope = inp.next_effect_scope,
+                staged_dispatch = inp.staged_json::jsonb,
+                active_work_id = inp.carrier_work_id,
+                checkpoints = wr.checkpoints || jsonb_build_array(jsonb_build_object(
+                    'r', inp.expected_rev + 1,
+                    'g', inp.expected_gen,
+                    'n', inp.next_node,
+                    'e', inp.next_effect_scope,
+                    's', inp.state_json::jsonb,
+                    'l', inp.loops_json::jsonb,
+                    'd', inp.staged_json::jsonb,
+                    't', t.now)),
                 updated_at = t.now
             FROM input AS inp
-            JOIN leased_next AS ln ON ln.invocation_id = inp.next_inv_id
+            JOIN rotated_intent AS ri ON ri.ord = inp.ord
             CROSS JOIN timing AS t
             WHERE wr.tenant = inp.tenant
               AND wr.workflow_name = inp.wf_name
@@ -234,9 +345,46 @@ public sealed partial class ServerWorkflowRuntime
               AND wr.scope = inp.scope
               AND wr.generation = inp.expected_gen
               AND wr.revision = inp.expected_rev
+              AND wr.status IN ('Running', 'Waiting')
             RETURNING inp.ord
+        )
+        SELECT ur.ord, ri.rotated_at
+        FROM updated_runs AS ur
+        JOIN rotated_intent AS ri ON ri.ord = ur.ord
+        ORDER BY ur.ord
+        """;
+
+    private const string BatchFusedTerminalStepUnnestSql = """
+        WITH timing AS MATERIALIZED (
+            SELECT clock_timestamp() AS now
         ),
-        completed_prev AS MATERIALIZED (
+        input AS (
+            SELECT ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev,
+                   carrier_work_id, prev_lease_id, prev_result_ref,
+                   status, state_json, loops_json
+            FROM unnest(
+                $1::int[], $2::text[], $3::text[], $4::int[], $5::text[], $6::bigint[], $7::int[],
+                $8::uuid[], $9::uuid[], $10::text[],
+                $11::text[], $12::text[], $13::text[])
+                AS u(ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev,
+                     carrier_work_id, prev_lease_id, prev_result_ref,
+                     status, state_json, loops_json)
+        ),
+        locked_runs AS MATERIALIZED (
+            SELECT inp.ord
+            FROM bifrost_server.workflow_run AS wr
+            JOIN input AS inp
+              ON wr.tenant = inp.tenant
+             AND wr.workflow_name = inp.wf_name
+             AND wr.workflow_version = inp.wf_ver
+             AND wr.scope = inp.scope
+            WHERE wr.generation = inp.expected_gen
+              AND wr.revision = inp.expected_rev
+              AND wr.status IN ('Running', 'Waiting')
+            ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+            FOR NO KEY UPDATE OF wr
+        ),
+        completed_intent AS MATERIALIZED (
             UPDATE bifrost_allocation.intent AS i
             SET external_recheck_at = NULL,
                 outcome_kind = 1,
@@ -247,43 +395,60 @@ public sealed partial class ServerWorkflowRuntime
                 result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(inp.prev_result_ref, '') ELSE i.result_reference END,
                 outcome_reason = NULL
             FROM input AS inp
-            JOIN updated_runs AS ur ON ur.ord = inp.ord
+            JOIN locked_runs AS lr ON lr.ord = inp.ord
             CROSS JOIN timing AS t
             WHERE i.tenant = inp.tenant
-              AND i.work_id = inp.prev_work_id
+              AND i.work_id = inp.carrier_work_id
               AND i.outcome_kind IS NULL
               AND i.lease_id = inp.prev_lease_id
+              AND i.lease_expires_at > t.now
+              AND EXISTS (
+                  SELECT 1
+                  FROM bifrost_allocation.generation AS g
+                  WHERE g.tenant = i.tenant
+                    AND g.scope = i.scope
+                    AND g.generation = inp.expected_gen)
             RETURNING inp.ord, i.tenant, i.work_id, i.revision, inp.prev_lease_id AS lid, inp.prev_result_ref AS res, i.fast_claim, i.fast_lease_id
         ),
-        prev_outcomes AS (
+        fallback_outcomes AS (
             INSERT INTO bifrost_allocation.outcome
                 (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
-            SELECT cp.tenant, cp.work_id, cp.revision, 1, NULLIF(cp.res, ''), NULL, cp.lid, t.now
-            FROM completed_prev AS cp
+            SELECT ci.tenant, ci.work_id, ci.revision, 1, NULLIF(ci.res, ''), NULL, ci.lid, t.now
+            FROM completed_intent AS ci
             CROSS JOIN timing AS t
-            WHERE NOT (cp.fast_claim AND cp.fast_lease_id IS NOT NULL AND cp.revision = 1)
+            WHERE NOT (ci.fast_claim AND ci.fast_lease_id IS NOT NULL AND ci.revision = 1)
         ),
-        ckpts AS (
-            INSERT INTO bifrost_server.workflow_checkpoint
-                (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
-            SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.expected_gen, inp.expected_rev + 1,
-                   inp.next_node, inp.next_effect_scope, inp.state_json::jsonb, inp.loops_json::jsonb, inp.staged_json::jsonb
+        updated_runs AS MATERIALIZED (
+            UPDATE bifrost_server.workflow_run AS wr
+            SET revision = inp.expected_rev + 1,
+                status = inp.status,
+                current_node = NULL,
+                state_envelope = inp.state_json::jsonb,
+                loop_iterations = inp.loops_json::jsonb,
+                current_effect_scope = NULL,
+                staged_dispatch = NULL,
+                active_work_id = NULL,
+                updated_at = t.now
             FROM input AS inp
-            JOIN completed_prev AS cp ON cp.ord = inp.ord
-            ON CONFLICT (tenant, workflow_name, workflow_version, scope, revision) DO UPDATE
-            SET generation = EXCLUDED.generation,
-                node_key = EXCLUDED.node_key,
-                effect_scope = EXCLUDED.effect_scope,
-                state_envelope = EXCLUDED.state_envelope,
-                loop_iterations = EXCLUDED.loop_iterations,
-                staged_dispatch = EXCLUDED.staged_dispatch
+            JOIN completed_intent AS ci ON ci.ord = inp.ord
+            CROSS JOIN timing AS t
+            WHERE wr.tenant = inp.tenant
+              AND wr.workflow_name = inp.wf_name
+              AND wr.workflow_version = inp.wf_ver
+              AND wr.scope = inp.scope
+              AND wr.generation = inp.expected_gen
+              AND wr.revision = inp.expected_rev
+              AND wr.status IN ('Running', 'Waiting')
+            RETURNING inp.ord
         )
-        SELECT inp.ord, ln.admitted_at
-        FROM input AS inp
-        JOIN leased_next AS ln ON ln.invocation_id = inp.next_inv_id
-        JOIN completed_prev AS cp ON cp.ord = inp.ord
-        ORDER BY inp.ord
+        SELECT ur.ord
+        FROM updated_runs AS ur
+        ORDER BY ur.ord
         """;
+
+    private const int MaxWorkflowFlushWorkers = 2;
+
+    private static readonly JsonElement EmptyObjectJsonElement = ParseEmptyObject();
 
     private readonly ConcurrentDictionary<(string Tenant, string Scope), byte> ensuredGenerationScopes = new();
     private readonly ConcurrentDictionary<string, byte> knownStartedRuns = new(StringComparer.Ordinal);
@@ -293,7 +458,7 @@ public sealed partial class ServerWorkflowRuntime
 
     private readonly Lock workflowStartGate = new();
     private readonly Queue<PendingWorkflowStart> workflowStartQueue = new();
-    private bool workflowStartActive;
+    private int workflowStartActiveWorkers;
 
     private readonly Lock continuationGate = new();
     private readonly Queue<PendingContinuationCas> continuationQueue = new();
@@ -301,11 +466,21 @@ public sealed partial class ServerWorkflowRuntime
 
     private readonly Lock fusedHandoffGate = new();
     private readonly Queue<PendingFusedStepHandoff> fusedHandoffQueue = new();
-    private bool fusedHandoffActive;
+    private int fusedHandoffActiveWorkers;
+
+    private readonly Lock fusedTerminalGate = new();
+    private readonly Queue<PendingFusedTerminalStep> fusedTerminalQueue = new();
+    private int fusedTerminalActiveWorkers;
 
     private int directSessionWarmed;
     private int directUnifiedLaneActive;
     private long lastDirectLaneCommitTicks;
+
+    private static JsonElement ParseEmptyObject()
+    {
+        using var doc = JsonDocument.Parse("{}");
+        return doc.RootElement.Clone();
+    }
 
     private string SharedStandaloneJobScope => $"jobs:{this.options.DefaultPool}";
 
@@ -1005,18 +1180,19 @@ public sealed partial class ServerWorkflowRuntime
             binding,
             continuation,
             tcs);
-        bool leader = false;
+        bool spawnWorker = false;
         lock (this.workflowStartGate)
         {
             this.workflowStartQueue.Enqueue(item);
-            if (!this.workflowStartActive)
+            if (this.workflowStartActiveWorkers == 0 ||
+                (this.workflowStartActiveWorkers < MaxWorkflowFlushWorkers && this.workflowStartQueue.Count >= 4))
             {
-                this.workflowStartActive = true;
-                leader = true;
+                this.workflowStartActiveWorkers++;
+                spawnWorker = true;
             }
         }
 
-        if (leader)
+        if (spawnWorker)
         {
             _ = this.DrainWorkflowStartCommitsAsync();
         }
@@ -1056,7 +1232,7 @@ public sealed partial class ServerWorkflowRuntime
 
                 if (batch.Count == 0)
                 {
-                    this.workflowStartActive = false;
+                    this.workflowStartActiveWorkers--;
                     return;
                 }
             }
@@ -1121,7 +1297,20 @@ public sealed partial class ServerWorkflowRuntime
         var opKeys = new string[count];
         var effectScopes = new string[count];
         var stagedJsons = new string[count];
+        var canDirect = new bool[count];
+        var step1InvIds = new Guid[count];
+        var step1WorkIds = new Guid[count];
+        var step1LeaseIds = new Guid[count];
+        var step1OpKeys = new string[count];
+        var step1Fps = new byte[count][];
+        var step1Payloads = new string[count];
+        var step1Deadlines = new DateTimeOffset[count];
+        var step1HydratedPayloads = new DispatchedGrantPayload?[count];
         var startedTimes = new DateTimeOffset?[count];
+        var leasedTimes = new DateTimeOffset?[count];
+
+        int directCandidateCount = 0;
+        DateTimeOffset fallbackDeadline = DateTimeOffset.UtcNow.AddHours(1);
 
         for (int i = 0; i < count; i++)
         {
@@ -1142,55 +1331,204 @@ public sealed partial class ServerWorkflowRuntime
             string[] visited = entry.Continuation.NextNode is not null ? [entry.Continuation.NextNode] : [];
             visitedJsons[i] = JsonSerializer.Serialize(visited, WireOptions);
             opKeys[i] = entry.OperationKey ?? string.Empty;
-            effectScopes[i] = Guid.CreateVersion7().ToString("N");
-            stagedJsons[i] = entry.Continuation.NextDispatch is not null
-                ? JsonSerializer.Serialize(entry.Continuation.NextDispatch, WireOptions)
-                : string.Empty;
-        }
 
-        await using (var connection = await this.dataSource.OpenConnectionAsync(CancellationToken.None))
-        await using (var cmd = new NpgsqlCommand(BatchInsertWorkflowRunsUnnestSql, connection))
-        {
-            cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
-            cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVers });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = runIds });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = depIds });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = digests });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = statusTexts });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = nextNodes });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stateJsons });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = loopsJsons });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = visitedJsons });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = opKeys });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = effectScopes });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stagedJsons });
+            Guid invId = Guid.CreateVersion7();
+            step1InvIds[i] = invId;
+            string effectScope = invId.ToString("N");
+            effectScopes[i] = effectScope;
 
-            await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
-            while (await reader.ReadAsync(CancellationToken.None))
+            if (entry.Continuation.NextDispatch is { } staged && entry.Continuation.NextNode is { } nodeKey)
             {
-                int ord = reader.GetInt32(0);
-                if (!await reader.IsDBNullAsync(1, CancellationToken.None))
+                stagedJsons[i] = JsonSerializer.Serialize(staged, WireOptions);
+                if (string.IsNullOrEmpty(staged.FairnessKey))
                 {
-                    startedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(1, CancellationToken.None);
+                    canDirect[i] = true;
+                    directCandidateCount++;
+                    step1WorkIds[i] = Guid.CreateVersion7();
+                    step1LeaseIds[i] = Guid.CreateVersion7();
+                    step1OpKeys[i] = staged.OperationKey;
+                    step1Deadlines[i] = DateTimeOffset.TryParse(staged.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDeadline)
+                        ? parsedDeadline
+                        : fallbackDeadline;
+
+                    var continuationContext = new StepContinuationContextV1
+                    {
+                        WorkflowName = entry.WorkflowName,
+                        WorkflowVersion = entry.WorkflowVersion,
+                        Scope = entry.Scope,
+                        DeploymentId = entry.Binding.DeploymentId,
+                        GraphDigest = entry.Binding.GraphDigest,
+                        CurrentNode = nodeKey,
+                        ExpectedRunRevision = 1,
+                        CurrentState = entry.Continuation.NextState,
+                        LoopIterations = entry.Continuation.LoopIterations,
+                    };
+
+                    var compactStep1 = CreateCompactGrantPayload(
+                        kind: "workflow-step",
+                        deploymentId: entry.Binding.DeploymentId,
+                        graphDigest: entry.Binding.GraphDigest,
+                        workflowName: entry.WorkflowName,
+                        workflowVersion: entry.WorkflowVersion,
+                        workflowScope: entry.Scope,
+                        generation: 1L,
+                        jobName: staged.JobName,
+                        jobVersion: staged.JobVersion,
+                        operationKey: staged.OperationKey,
+                        requestSchemaId: staged.RequestSchemaId,
+                        effectScope: effectScope,
+                        hydratePriorMemos: false,
+                        input: ToJsonElement(staged.Request),
+                        continuationContext: continuationContext,
+                        invocationId: invId,
+                        intentScope: entry.Scope);
+
+                    var carrierStub = new DispatchedGrantPayload
+                    {
+                        Kind = "workflow-step",
+                        WorkflowName = entry.WorkflowName,
+                        WorkflowVersion = entry.WorkflowVersion != 1 ? entry.WorkflowVersion : null,
+                        WorkflowScope = entry.Scope,
+                        JobName = string.Empty,
+                        OperationKey = string.Empty,
+                        Input = EmptyObjectJsonElement,
+                    };
+                    byte[] stubUtf8 = JsonSerializer.SerializeToUtf8Bytes(carrierStub, WireOptions);
+                    step1Fps[i] = SHA256.HashData(stubUtf8);
+                    step1Payloads[i] = Encoding.UTF8.GetString(stubUtf8);
+                    step1HydratedPayloads[i] = compactStep1 with
+                    {
+                        GraphDigest = entry.Binding.GraphDigest,
+                        EffectScope = effectScope,
+                        WorkflowScope = entry.Scope,
+                        WorkflowVersion = entry.WorkflowVersion,
+                        Generation = 1L,
+                    };
+                    continue;
                 }
             }
+            else
+            {
+                stagedJsons[i] = string.Empty;
+            }
+
+            canDirect[i] = false;
+            step1WorkIds[i] = Guid.Empty;
+            step1LeaseIds[i] = Guid.Empty;
+            step1OpKeys[i] = string.Empty;
+            step1Fps[i] = [];
+            step1Payloads[i] = string.Empty;
+            step1Deadlines[i] = fallbackDeadline;
         }
 
-        var dispatches = new List<AllocationRequest>(count);
-        for (int i = 0; i < count; i++)
+        object? directRunToken = null;
+        int reservedSlots = directCandidateCount > 0
+            ? this.dispatcher.TryReserveDirectSlots(directCandidateCount, out directRunToken)
+            : 0;
+
+        int dispatchedDirect = 0;
+        try
         {
-            var entry = batch[i];
-            this.knownStartedRuns.TryAdd(FormatRunWaiterKey(entry.Tenant, entry.WorkflowName, entry.WorkflowVersion, entry.Scope), 1);
-            if (startedTimes[i].HasValue)
+            var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
+            try
             {
-                string allocatorScope = FormatWorkflowAllocatorScope(entry.WorkflowName, entry.WorkflowVersion, entry.Scope);
-                this.ensuredGenerationScopes.TryAdd((entry.Tenant, allocatorScope), 1);
-                if (entry.Continuation.NextDispatch is { } nextDispatch && entry.Continuation.NextNode is not null)
+                await using var cmd = new NpgsqlCommand(BatchStartAndLeaseWorkflowRunsUnnestSql, connection);
+                cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
+                cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVers });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
+                cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = runIds });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = depIds });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = digests });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = statusTexts });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = nextNodes });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stateJsons });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = loopsJsons });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = visitedJsons });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = opKeys });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = effectScopes });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stagedJsons });
+                cmd.Parameters.Add(new NpgsqlParameter<bool[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Boolean, TypedValue = canDirect });
+                cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = step1InvIds });
+                cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = step1WorkIds });
+                cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = step1LeaseIds });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = step1OpKeys });
+                cmd.Parameters.Add(new NpgsqlParameter<byte[][]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, TypedValue = step1Fps });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = step1Payloads });
+                cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = step1Deadlines });
+                cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.options.DefaultPool });
+                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.pendingLimits.Pool });
+                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.pendingLimits.PerTenant });
+                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.allocationLimits.Pool });
+                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.allocationLimits.PerTenant });
+                cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.options.StepLeaseDuration });
+                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = reservedSlots });
+
+                await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
+                while (await reader.ReadAsync(CancellationToken.None))
                 {
-                    dispatches.Add(this.BuildWorkflowStepAllocation(
+                    int ord = reader.GetInt32(0);
+                    if (!await reader.IsDBNullAsync(1, CancellationToken.None))
+                    {
+                        startedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(1, CancellationToken.None);
+                    }
+
+                    if (!await reader.IsDBNullAsync(2, CancellationToken.None))
+                    {
+                        leasedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(2, CancellationToken.None);
+                    }
+                }
+
+                await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
+            }
+            catch
+            {
+                await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
+                throw;
+            }
+
+            var spillDispatches = new List<AllocationRequest>();
+            for (int i = 0; i < count; i++)
+            {
+                var entry = batch[i];
+                this.knownStartedRuns.TryAdd(FormatRunWaiterKey(entry.Tenant, entry.WorkflowName, entry.WorkflowVersion, entry.Scope), 1);
+                if (!startedTimes[i].HasValue)
+                {
+                    continue;
+                }
+
+                this.ensuredGenerationScopes.TryAdd((entry.Tenant, entry.Scope), 1);
+                if (leasedTimes[i] is { } admittedAt && directRunToken is not null)
+                {
+                    if (step1HydratedPayloads[i] is { } hydratedStep1)
+                    {
+                        this.CacheResidentGrantPayload(step1InvIds[i], hydratedStep1);
+                    }
+
+                    var lease = new AllocationLease(
+                        step1WorkIds[i],
+                        step1LeaseIds[i],
+                        admittedAt + this.options.StepLeaseDuration,
+                        step1Payloads[i]);
+                    var grant = new AllocatedWorkGrant(
+                        tenants[i],
+                        step1InvIds[i],
+                        step1WorkIds[i],
+                        admittedAt,
+                        lease);
+                    if (this.dispatcher.TryDispatchReservedDirectGrant(directRunToken, grant))
+                    {
+                        dispatchedDirect++;
+                    }
+                    else
+                    {
+                        reservedSlots--;
+                    }
+                }
+                else if (entry.Continuation.NextDispatch is { } nextDispatch && entry.Continuation.NextNode is not null)
+                {
+                    spillDispatches.Add(this.BuildWorkflowStepAllocation(
                         entry.Tenant,
                         entry.WorkflowName,
                         entry.WorkflowVersion,
@@ -1207,11 +1545,19 @@ public sealed partial class ServerWorkflowRuntime
                         hydratePriorMemos: false));
                 }
             }
-        }
 
-        if (dispatches.Count > 0)
+            if (spillDispatches.Count > 0)
+            {
+                await this.dispatcher.StartAndClaimAsync(spillDispatches, this.pendingLimits, CancellationToken.None);
+            }
+        }
+        finally
         {
-            await this.dispatcher.StartAndClaimAsync(dispatches, this.pendingLimits, CancellationToken.None);
+            int unused = reservedSlots - dispatchedDirect;
+            if (unused > 0 && directRunToken is not null)
+            {
+                this.dispatcher.ReleaseReservedDirectSlots(directRunToken, unused);
+            }
         }
 
         for (int i = 0; i < count; i++)
@@ -1272,18 +1618,19 @@ public sealed partial class ServerWorkflowRuntime
             previousResultReference,
             continuation,
             tcs);
-        bool leader = false;
+        bool spawnWorker = false;
         lock (this.fusedHandoffGate)
         {
             this.fusedHandoffQueue.Enqueue(item);
-            if (!this.fusedHandoffActive)
+            if (this.fusedHandoffActiveWorkers == 0 ||
+                (this.fusedHandoffActiveWorkers < MaxWorkflowFlushWorkers && this.fusedHandoffQueue.Count >= 4))
             {
-                this.fusedHandoffActive = true;
-                leader = true;
+                this.fusedHandoffActiveWorkers++;
+                spawnWorker = true;
             }
         }
 
-        if (leader)
+        if (spawnWorker)
         {
             _ = this.DrainFusedStepHandoffsAsync();
         }
@@ -1327,7 +1674,7 @@ public sealed partial class ServerWorkflowRuntime
 
                 if (batch.Count == 0)
                 {
-                    this.fusedHandoffActive = false;
+                    this.fusedHandoffActiveWorkers--;
                     return;
                 }
             }
@@ -1386,23 +1733,17 @@ public sealed partial class ServerWorkflowRuntime
         var scopes = new string[count];
         var expectedGens = new long[count];
         var expectedRevs = new int[count];
-        var prevWorkIds = new Guid[count];
+        var carrierWorkIds = new Guid[count];
         var prevLeaseIds = new Guid[count];
-        var prevResults = new string[count];
         var nextNodes = new string[count];
         var stateJsons = new string[count];
         var loopsJsons = new string[count];
         var nextEffectScopes = new string[count];
         var stagedJsons = new string[count];
-        var nextInvIds = new Guid[count];
-        var nextWorkIds = new Guid[count];
         var nextLeaseIds = new Guid[count];
-        var nextOpKeys = new string[count];
-        var nextFps = new byte[count][];
-        var nextPayloads = new string[count];
         var nextDeadlines = new DateTimeOffset[count];
         var nextPayloadObjects = new DispatchedGrantPayload[count];
-        var admittedTimes = new DateTimeOffset?[count];
+        var rotatedTimes = new DateTimeOffset?[count];
 
         for (int i = 0; i < count; i++)
         {
@@ -1416,7 +1757,8 @@ public sealed partial class ServerWorkflowRuntime
             string scope = entry.CurrentPayload.WorkflowScope!;
             long gen = entry.CurrentPayload.EffectiveGeneration;
             int expectedRev = entry.Continuation.ExpectedRunRevision;
-            Guid nextInvId = Guid.CreateVersion7();
+            Guid carrierInvId = entry.CurrentGrant.InvocationId;
+            Guid carrierWorkId = entry.CurrentGrant.WorkId;
             string nextEffectScope = Guid.CreateVersion7().ToString("N");
 
             var continuationContext = new StepContinuationContextV1
@@ -1448,11 +1790,9 @@ public sealed partial class ServerWorkflowRuntime
                 hydratePriorMemos: false,
                 input: ToJsonElement(staged.Request),
                 continuationContext: continuationContext,
-                invocationId: nextInvId,
+                invocationId: carrierInvId,
                 intentScope: scope);
 
-            byte[] nextPayloadUtf8 = JsonSerializer.SerializeToUtf8Bytes(compactPayloadObj, WireOptions);
-            string nextPayloadText = Encoding.UTF8.GetString(nextPayloadUtf8);
             var hydratedNextPayload = compactPayloadObj with
             {
                 GraphDigest = graphDigest,
@@ -1472,30 +1812,23 @@ public sealed partial class ServerWorkflowRuntime
             scopes[i] = scope;
             expectedGens[i] = gen;
             expectedRevs[i] = expectedRev;
-            prevWorkIds[i] = entry.CurrentGrant.WorkId;
+            carrierWorkIds[i] = carrierWorkId;
             prevLeaseIds[i] = entry.CurrentLease.LeaseId;
-            prevResults[i] = entry.PreviousResultReference;
             nextNodes[i] = nextNode;
             stateJsons[i] = JsonSerializer.Serialize(entry.Continuation.NextState, WireOptions);
             loopsJsons[i] = JsonSerializer.Serialize(entry.Continuation.LoopIterations, WireOptions);
             nextEffectScopes[i] = nextEffectScope;
             stagedJsons[i] = JsonSerializer.Serialize(staged, WireOptions);
-            nextInvIds[i] = nextInvId;
-            nextWorkIds[i] = Guid.CreateVersion7();
             nextLeaseIds[i] = Guid.CreateVersion7();
-            nextOpKeys[i] = gen > 1
-                ? string.Create(CultureInfo.InvariantCulture, $"{staged.OperationKey}:g{gen}")
-                : staged.OperationKey;
-            nextFps[i] = SHA256.HashData(nextPayloadUtf8);
-            nextPayloads[i] = nextPayloadText;
             nextDeadlines[i] = deadline;
             nextPayloadObjects[i] = hydratedNextPayload;
         }
 
         int appliedCount = 0;
-        await using (var connection = await this.dataSource.OpenConnectionAsync(CancellationToken.None))
-        await using (var cmd = new NpgsqlCommand(BatchFusedStepHandoffUnnestSql, connection))
+        var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
+        try
         {
+            await using var cmd = new NpgsqlCommand(BatchFusedStepHandoffUnnestSql, connection);
             cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
@@ -1503,31 +1836,31 @@ public sealed partial class ServerWorkflowRuntime
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
             cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = expectedGens });
             cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = expectedRevs });
-            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = prevWorkIds });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = carrierWorkIds });
             cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = prevLeaseIds });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = prevResults });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = nextNodes });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stateJsons });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = loopsJsons });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = nextEffectScopes });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stagedJsons });
-            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = nextInvIds });
-            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = nextWorkIds });
             cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = nextLeaseIds });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = nextOpKeys });
-            cmd.Parameters.Add(new NpgsqlParameter<byte[][]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, TypedValue = nextFps });
-            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = nextPayloads });
             cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = nextDeadlines });
-            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.options.DefaultPool });
             cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.options.StepLeaseDuration });
 
             await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
             while (await reader.ReadAsync(CancellationToken.None))
             {
                 int ord = reader.GetInt32(0);
-                admittedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(1, CancellationToken.None);
+                rotatedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(1, CancellationToken.None);
                 appliedCount++;
             }
+
+            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
+        }
+        catch
+        {
+            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
+            throw;
         }
 
         if (appliedCount > 0)
@@ -1538,25 +1871,227 @@ public sealed partial class ServerWorkflowRuntime
         for (int i = 0; i < count; i++)
         {
             var entry = batch[i];
-            if (admittedTimes[i] is { } admittedAt)
+            if (rotatedTimes[i] is { } rotatedAt)
             {
+                this.CacheResidentGrantPayload(entry.CurrentGrant.InvocationId, nextPayloadObjects[i]);
                 var nextLease = new AllocationLease(
-                    nextWorkIds[i],
+                    carrierWorkIds[i],
                     nextLeaseIds[i],
-                    admittedAt + this.options.StepLeaseDuration,
-                    nextPayloads[i]);
+                    rotatedAt + this.options.StepLeaseDuration,
+                    entry.CurrentLease.Payload);
                 var nextGrant = new AllocatedWorkGrant(
                     tenants[i],
-                    nextInvIds[i],
-                    nextWorkIds[i],
-                    admittedAt,
-                    nextLease);
+                    entry.CurrentGrant.InvocationId,
+                    carrierWorkIds[i],
+                    entry.CurrentGrant.AdmittedAt,
+                    nextLease)
+                {
+                    DirectSingleSlotRunToken = entry.CurrentGrant.DirectSingleSlotRunToken,
+                };
                 entry.Tcs.TrySetResult(new FusedNextStepGrant(nextGrant, nextLease, nextPayloadObjects[i]));
             }
             else
             {
                 entry.Tcs.TrySetResult(null);
             }
+        }
+    }
+
+    private Task<bool> EnqueueFusedTerminalStepAsync(
+        AllocatedWorkGrant currentGrant,
+        AllocationLease currentLease,
+        DispatchedGrantPayload currentPayload,
+        string previousResultReference,
+        SpeculativeContinuationV1 continuation,
+        ServerWorkflowRunStatus terminalStatus,
+        CancellationToken cancellationToken)
+    {
+        this.ValidateStateEnvelope(continuation.NextState);
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var item = new PendingFusedTerminalStep(
+            currentGrant,
+            currentLease,
+            currentPayload,
+            previousResultReference,
+            continuation,
+            terminalStatus,
+            tcs);
+        bool spawnWorker = false;
+        lock (this.fusedTerminalGate)
+        {
+            this.fusedTerminalQueue.Enqueue(item);
+            if (this.fusedTerminalActiveWorkers == 0 ||
+                (this.fusedTerminalActiveWorkers < MaxWorkflowFlushWorkers && this.fusedTerminalQueue.Count >= 4))
+            {
+                this.fusedTerminalActiveWorkers++;
+                spawnWorker = true;
+            }
+        }
+
+        if (spawnWorker)
+        {
+            _ = this.DrainFusedTerminalStepsAsync();
+        }
+
+        return tcs.Task.WaitAsync(cancellationToken);
+    }
+
+    private async Task DrainFusedTerminalStepsAsync()
+    {
+        var batch = new List<PendingFusedTerminalStep>(MaxGroupCommitBatchSize);
+        var deferred = new List<PendingFusedTerminalStep>();
+        var seenKeys = new HashSet<(string, string, int, string)>();
+        while (true)
+        {
+            batch.Clear();
+            deferred.Clear();
+            seenKeys.Clear();
+            lock (this.fusedTerminalGate)
+            {
+                while (batch.Count < MaxGroupCommitBatchSize && this.fusedTerminalQueue.TryDequeue(out var next))
+                {
+                    var key = (
+                        next.CurrentGrant.Tenant,
+                        next.CurrentPayload.WorkflowName!,
+                        next.CurrentPayload.EffectiveWorkflowVersion,
+                        next.CurrentPayload.WorkflowScope!);
+                    if (seenKeys.Add(key))
+                    {
+                        batch.Add(next);
+                    }
+                    else
+                    {
+                        deferred.Add(next);
+                    }
+                }
+
+                for (int i = 0; i < deferred.Count; i++)
+                {
+                    this.fusedTerminalQueue.Enqueue(deferred[i]);
+                }
+
+                if (batch.Count == 0)
+                {
+                    this.fusedTerminalActiveWorkers--;
+                    return;
+                }
+            }
+
+            if (batch.Count < 8)
+            {
+                await Task.Yield();
+                lock (this.fusedTerminalGate)
+                {
+                    deferred.Clear();
+                    while (batch.Count < MaxGroupCommitBatchSize && this.fusedTerminalQueue.TryDequeue(out var next))
+                    {
+                        var key = (
+                            next.CurrentGrant.Tenant,
+                            next.CurrentPayload.WorkflowName!,
+                            next.CurrentPayload.EffectiveWorkflowVersion,
+                            next.CurrentPayload.WorkflowScope!);
+                        if (seenKeys.Add(key))
+                        {
+                            batch.Add(next);
+                        }
+                        else
+                        {
+                            deferred.Add(next);
+                        }
+                    }
+
+                    for (int i = 0; i < deferred.Count; i++)
+                    {
+                        this.fusedTerminalQueue.Enqueue(deferred[i]);
+                    }
+                }
+            }
+
+            try
+            {
+                await this.FlushFusedTerminalStepBatchAsync(batch);
+            }
+            catch (Exception error)
+            {
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    batch[i].Tcs.TrySetException(error);
+                }
+            }
+        }
+    }
+
+    private async Task FlushFusedTerminalStepBatchAsync(List<PendingFusedTerminalStep> batch)
+    {
+        int count = batch.Count;
+        var ords = new int[count];
+        var tenants = new string[count];
+        var wfNames = new string[count];
+        var wfVers = new int[count];
+        var scopes = new string[count];
+        var expectedGens = new long[count];
+        var expectedRevs = new int[count];
+        var carrierWorkIds = new Guid[count];
+        var prevLeaseIds = new Guid[count];
+        var prevResults = new string[count];
+        var statusTexts = new string[count];
+        var stateJsons = new string[count];
+        var loopsJsons = new string[count];
+        var applied = new bool[count];
+
+        for (int i = 0; i < count; i++)
+        {
+            var entry = batch[i];
+            ords[i] = i;
+            tenants[i] = entry.CurrentGrant.Tenant;
+            wfNames[i] = entry.CurrentPayload.WorkflowName!;
+            wfVers[i] = entry.CurrentPayload.EffectiveWorkflowVersion;
+            scopes[i] = entry.CurrentPayload.WorkflowScope!;
+            expectedGens[i] = entry.CurrentPayload.EffectiveGeneration;
+            expectedRevs[i] = entry.Continuation.ExpectedRunRevision;
+            carrierWorkIds[i] = entry.CurrentGrant.WorkId;
+            prevLeaseIds[i] = entry.CurrentLease.LeaseId;
+            prevResults[i] = entry.PreviousResultReference;
+            statusTexts[i] = entry.TerminalStatus.ToString();
+            stateJsons[i] = JsonSerializer.Serialize(entry.Continuation.NextState, WireOptions);
+            loopsJsons[i] = JsonSerializer.Serialize(entry.Continuation.LoopIterations, WireOptions);
+        }
+
+        var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
+        try
+        {
+            await using var cmd = new NpgsqlCommand(BatchFusedTerminalStepUnnestSql, connection);
+            cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
+            cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = wfVers });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
+            cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = expectedGens });
+            cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = expectedRevs });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = carrierWorkIds });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = prevLeaseIds });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = prevResults });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = statusTexts });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stateJsons });
+            cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = loopsJsons });
+
+            await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
+            while (await reader.ReadAsync(CancellationToken.None))
+            {
+                applied[reader.GetInt32(0)] = true;
+            }
+
+            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
+        }
+        catch
+        {
+            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
+            throw;
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            batch[i].Tcs.TrySetResult(applied[i]);
         }
     }
 
@@ -1731,9 +2266,10 @@ public sealed partial class ServerWorkflowRuntime
             reqLeaseIds[i] = entry.RequiredLeaseId;
         }
 
-        await using (var connection = await this.dataSource.OpenConnectionAsync(CancellationToken.None))
-        await using (var cmd = new NpgsqlCommand(BatchUpdateContinuationsUnnestSql, connection))
+        var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
+        try
         {
+            await using var cmd = new NpgsqlCommand(BatchUpdateContinuationsUnnestSql, connection);
             cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
@@ -1756,6 +2292,13 @@ public sealed partial class ServerWorkflowRuntime
             {
                 applied[reader.GetInt32(0)] = true;
             }
+
+            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
+        }
+        catch
+        {
+            await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
+            throw;
         }
 
         var dispatches = new List<AllocationRequest>(count);
@@ -1874,6 +2417,17 @@ public sealed partial class ServerWorkflowRuntime
             : staged.OperationKey;
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
 
+        this.CacheResidentGrantPayload(
+            invocationId,
+            grantPayload with
+            {
+                GraphDigest = graphDigest,
+                EffectScope = effectScope,
+                WorkflowScope = scope,
+                WorkflowVersion = workflowVersion,
+                Generation = generation,
+            });
+
         return new AllocationRequest(
             Tenant: tenant,
             Scope: allocatorScope,
@@ -1920,10 +2474,46 @@ public sealed partial class ServerWorkflowRuntime
         SpeculativeContinuationV1 Continuation,
         TaskCompletionSource<FusedNextStepGrant?> Tcs);
 
+    private sealed record PendingFusedTerminalStep(
+        AllocatedWorkGrant CurrentGrant,
+        AllocationLease CurrentLease,
+        DispatchedGrantPayload CurrentPayload,
+        string PreviousResultReference,
+        SpeculativeContinuationV1 Continuation,
+        ServerWorkflowRunStatus TerminalStatus,
+        TaskCompletionSource<bool> Tcs);
+
     private sealed record FusedNextStepGrant(
         AllocatedWorkGrant NextGrant,
         AllocationLease NextLease,
         DispatchedGrantPayload NextPayload);
+
+    private async ValueTask<(NpgsqlConnection Connection, bool Rented)> OpenWorkflowBatchConnectionAsync()
+    {
+        if (this.directClaimSession is { } session)
+        {
+            return (await session.RentWorkflowBatchConnectionAsync(), true);
+        }
+
+        var conn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
+        await using (var initCmd = new NpgsqlCommand("SET enable_seqscan = off; SET jit = off;", conn))
+        {
+            await initCmd.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+
+        return (conn, false);
+    }
+
+    private async ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool rented, bool faulted)
+    {
+        if (rented && this.directClaimSession is { } session)
+        {
+            await session.ReturnWorkflowBatchConnectionAsync(connection, faulted);
+            return;
+        }
+
+        await connection.DisposeAsync();
+    }
 
     private sealed record PendingContinuationCas(
         string Tenant,
@@ -1944,7 +2534,9 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
 {
     public const int MaxDirectLaneBatchSize = 128;
 
+    private readonly ConcurrentBag<NpgsqlConnection> workflowBatchConnections = [];
     private readonly UnifiedDirectLane lane = new(dataSource);
+    private int disposed;
 
     public Task WarmAsync(CancellationToken cancellationToken) =>
         this.lane.WarmAsync(cancellationToken);
@@ -2016,8 +2608,48 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
             completeResults,
             cancellationToken);
 
-    public ValueTask DisposeAsync() =>
-        this.lane.DisposeAsync();
+    public async ValueTask<NpgsqlConnection> RentWorkflowBatchConnectionAsync()
+    {
+        while (this.workflowBatchConnections.TryTake(out var cached))
+        {
+            if (cached.State == ConnectionState.Open && Volatile.Read(ref this.disposed) == 0)
+            {
+                return cached;
+            }
+
+            await cached.DisposeAsync();
+        }
+
+        var conn = await dataSource.OpenConnectionAsync(CancellationToken.None);
+        await using (var initCmd = new NpgsqlCommand("SET enable_seqscan = off; SET jit = off;", conn))
+        {
+            await initCmd.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+
+        return conn;
+    }
+
+    public async ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool faulted)
+    {
+        if (faulted || connection.State != ConnectionState.Open || Volatile.Read(ref this.disposed) != 0)
+        {
+            await connection.DisposeAsync();
+            return;
+        }
+
+        this.workflowBatchConnections.Add(connection);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Interlocked.Exchange(ref this.disposed, 1);
+        while (this.workflowBatchConnections.TryTake(out var conn))
+        {
+            await conn.DisposeAsync();
+        }
+
+        await this.lane.DisposeAsync();
+    }
 
     private sealed class UnifiedDirectLane(NpgsqlDataSource laneDataSource) : IAsyncDisposable
     {

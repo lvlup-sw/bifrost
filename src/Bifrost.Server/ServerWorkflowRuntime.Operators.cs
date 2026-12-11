@@ -76,6 +76,7 @@ public sealed partial class ServerWorkflowRuntime
                 UPDATE bifrost_server.workflow_run
                 SET generation = $5,
                     status = 'Paused',
+                    active_work_id = NULL,
                     updated_at = clock_timestamp()
                 WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
                 """,
@@ -230,6 +231,7 @@ public sealed partial class ServerWorkflowRuntime
         int newRevision = current.Revision + 1;
         string stateJson = JsonSerializer.Serialize(nextState, WireOptions);
         string loopsJson = JsonSerializer.Serialize(nextLoops, WireOptions);
+        string? stagedJson = nextDispatch is not null ? JsonSerializer.Serialize(nextDispatch, WireOptions) : null;
 
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
@@ -248,6 +250,9 @@ public sealed partial class ServerWorkflowRuntime
                     current_node = $12,
                     state_envelope = $13::jsonb,
                     loop_iterations = $14::jsonb,
+                    current_effect_scope = $15,
+                    staged_dispatch = $16::jsonb,
+                    active_work_id = NULL,
                     updated_at = clock_timestamp()
                 WHERE tenant = $1
                   AND workflow_name = $2
@@ -270,9 +275,11 @@ public sealed partial class ServerWorkflowRuntime
             updateCmd.Parameters.AddWithValue(targetDeploymentId);
             updateCmd.Parameters.AddWithValue(targetGraphDigest);
             updateCmd.Parameters.AddWithValue(nextStatus.ToString());
-            updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)nextNode ?? DBNull.Value });
+            updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)nextNode ?? DBNull.Value });
             updateCmd.Parameters.AddWithValue(stateJson);
             updateCmd.Parameters.AddWithValue(loopsJson);
+            updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = string.IsNullOrWhiteSpace(nextNode) ? DBNull.Value : effectScope });
+            updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb, Value = (object?)stagedJson ?? DBNull.Value });
 
             int rows = await updateCmd.ExecuteNonQueryAsync(cancellationToken);
             if (rows == 0)
@@ -468,6 +475,7 @@ public sealed partial class ServerWorkflowRuntime
         int newRevision;
         string stateJson = JsonSerializer.Serialize(restoredState, WireOptions);
         string loopsJson = JsonSerializer.Serialize(restoredLoops, WireOptions);
+        string? restoredStagedJson = restoredDispatch is not null ? JsonSerializer.Serialize(restoredDispatch, WireOptions) : null;
 
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
@@ -496,6 +504,9 @@ public sealed partial class ServerWorkflowRuntime
                     state_envelope = $12::jsonb,
                     loop_iterations = $13::jsonb,
                     visited_nodes = visited_nodes || to_jsonb(ARRAY[$11]::text[]),
+                    current_effect_scope = $14,
+                    staged_dispatch = $15::jsonb,
+                    active_work_id = NULL,
                     updated_at = clock_timestamp()
                 WHERE tenant = $1
                   AND workflow_name = $2
@@ -518,6 +529,8 @@ public sealed partial class ServerWorkflowRuntime
             updateCmd.Parameters.AddWithValue(restoredNode);
             updateCmd.Parameters.AddWithValue(stateJson);
             updateCmd.Parameters.AddWithValue(loopsJson);
+            updateCmd.Parameters.AddWithValue(effectScope);
+            updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb, Value = (object?)restoredStagedJson ?? DBNull.Value });
 
             int rows = await updateCmd.ExecuteNonQueryAsync(cancellationToken);
             if (rows == 0)
@@ -885,13 +898,33 @@ public sealed partial class ServerWorkflowRuntime
         await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT revision, effect_scope, state_envelope::text, loop_iterations::text, staged_dispatch::text
-            FROM bifrost_server.workflow_checkpoint
-            WHERE tenant = $1
-              AND workflow_name = $2
-              AND workflow_version = $3
-              AND scope = $4
-              AND node_key = $5
+            SELECT revision, effect_scope, state_text, loops_text, staged_text
+            FROM (
+                SELECT (elem->>'r')::int AS revision,
+                       elem->>'e' AS effect_scope,
+                       (elem->'s')::text AS state_text,
+                       coalesce((elem->'l')::text, '{}') AS loops_text,
+                       CASE WHEN jsonb_typeof(elem->'d') = 'null' THEN NULL ELSE (elem->'d')::text END AS staged_text
+                FROM bifrost_server.workflow_run AS wr
+                CROSS JOIN LATERAL jsonb_array_elements(wr.checkpoints) AS elem
+                WHERE wr.tenant = $1
+                  AND wr.workflow_name = $2
+                  AND wr.workflow_version = $3
+                  AND wr.scope = $4
+                  AND (elem->>'n') = $5
+                UNION ALL
+                SELECT cp.revision,
+                       cp.effect_scope,
+                       cp.state_envelope::text AS state_text,
+                       cp.loop_iterations::text AS loops_text,
+                       cp.staged_dispatch::text AS staged_text
+                FROM bifrost_server.workflow_checkpoint AS cp
+                WHERE cp.tenant = $1
+                  AND cp.workflow_name = $2
+                  AND cp.workflow_version = $3
+                  AND cp.scope = $4
+                  AND cp.node_key = $5
+            ) AS all_ckpts
             ORDER BY revision DESC
             LIMIT 1
             """,

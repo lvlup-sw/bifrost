@@ -59,17 +59,44 @@ public sealed partial class ServerWorkflowRuntime
             loop_iterations jsonb NOT NULL,
             visited_nodes jsonb NOT NULL,
             operation_key text COLLATE "C" NULL,
+            current_effect_scope text COLLATE "C" NULL,
+            staged_dispatch jsonb NULL,
+            active_work_id uuid NULL,
+            checkpoints jsonb NOT NULL DEFAULT '[]'::jsonb,
             started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             PRIMARY KEY (tenant, workflow_name, workflow_version, scope)
-        ) WITH (fillfactor = 50);
+        ) WITH (fillfactor = 32);
+
+        ALTER TABLE bifrost_server.workflow_run
+            SET (fillfactor = 32),
+            ADD COLUMN IF NOT EXISTS current_effect_scope text COLLATE "C" NULL,
+            ADD COLUMN IF NOT EXISTS staged_dispatch jsonb NULL,
+            ADD COLUMN IF NOT EXISTS active_work_id uuid NULL,
+            ADD COLUMN IF NOT EXISTS checkpoints jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+        DO $$
+        BEGIN
+            IF EXISTS (
+                SELECT 1
+                FROM pg_indexes
+                WHERE schemaname = 'bifrost_server'
+                  AND indexname = 'workflow_run_by_workflow_idx'
+                  AND indexdef LIKE '%updated_at%') THEN
+                DROP INDEX bifrost_server.workflow_run_by_workflow_idx;
+            END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_indexes
+                WHERE schemaname = 'bifrost_server'
+                  AND indexname = 'workflow_run_running_idx') THEN
+                DROP INDEX bifrost_server.workflow_run_running_idx;
+            END IF;
+        END
+        $$;
 
         CREATE INDEX IF NOT EXISTS workflow_run_by_workflow_idx
-            ON bifrost_server.workflow_run (workflow_name, workflow_version, updated_at DESC);
-
-        CREATE INDEX IF NOT EXISTS workflow_run_running_idx
-            ON bifrost_server.workflow_run (tenant, workflow_name, workflow_version, scope)
-            WHERE status = 'Running';
+            ON bifrost_server.workflow_run (workflow_name, workflow_version, started_at DESC);
 
         CREATE TABLE IF NOT EXISTS bifrost_server.workflow_checkpoint (
             tenant text COLLATE "C" NOT NULL,
@@ -152,6 +179,7 @@ public sealed partial class ServerWorkflowRuntime
     private readonly AllocationLimits allocationLimits;
     private readonly ConcurrentDictionary<string, RegisteredWorkflowBinding> workflowsByKey = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Tenant, Guid InvocationId), int> attemptCounts = new();
+    private readonly ConcurrentDictionary<Guid, DispatchedGrantPayload> residentPayloadsByInvocation = new();
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<Guid, TaskCompletionSource<bool>>> attachWaiters = new(StringComparer.Ordinal);
 
     /// <summary>Initializes a new instance of the <see cref="ServerWorkflowRuntime"/> class.</summary>
@@ -374,6 +402,16 @@ public sealed partial class ServerWorkflowRuntime
             intentScope: jobScope);
         byte[] payloadUtf8 = JsonSerializer.SerializeToUtf8Bytes(envelope, WireOptions);
         string payloadText = Encoding.UTF8.GetString(payloadUtf8);
+        this.CacheResidentGrantPayload(
+            invocationId,
+            envelope with
+            {
+                GraphDigest = EmptyGraphDigest,
+                EffectScope = invocationId.ToString("N"),
+                WorkflowScope = jobScope,
+                WorkflowVersion = 1,
+                Generation = 1L,
+            });
         var allocation = new AllocationRequest(
             Tenant: tenant,
             Scope: jobScope,
@@ -499,6 +537,16 @@ public sealed partial class ServerWorkflowRuntime
                 intentScope: jobScope);
             byte[] payloadUtf8 = JsonSerializer.SerializeToUtf8Bytes(envelope, WireOptions);
             fingerprints[i] = SHA256.HashData(payloadUtf8);
+            this.CacheResidentGrantPayload(
+                invocationId,
+                envelope with
+                {
+                    GraphDigest = EmptyGraphDigest,
+                    EffectScope = invocationId.ToString("N"),
+                    WorkflowScope = jobScope,
+                    WorkflowVersion = 1,
+                    Generation = 1L,
+                });
             allocations[i] = new AllocationRequest(
                 Tenant: tenant,
                 Scope: jobScope,
@@ -1077,7 +1125,8 @@ public sealed partial class ServerWorkflowRuntime
 
     internal async ValueTask<AllocationOutcome> ExecuteDispatchedGrantAsync(
         AllocatedWorkGrant grant,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool fromDispatcherWorker = true)
     {
         if (grant.Lease is not { } lease || string.IsNullOrWhiteSpace(lease.Payload))
         {
@@ -1085,18 +1134,33 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         DispatchedGrantPayload? payload;
-        try
+        if (!this.residentPayloadsByInvocation.TryRemove(grant.InvocationId, out payload))
         {
-            payload = DeserializeAndHydrateGrantPayload(lease.Payload, grant.InvocationId, this.SharedStandaloneJobScope);
-        }
-        catch (JsonException)
-        {
-            return new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "MalformedLeasePayload");
+            try
+            {
+                payload = DeserializeAndHydrateGrantPayload(lease.Payload, grant.InvocationId, this.SharedStandaloneJobScope);
+            }
+            catch (JsonException)
+            {
+                return new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "MalformedLeasePayload");
+            }
         }
 
         if (payload is null)
         {
             return new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "NullLeasePayload");
+        }
+
+        if (string.Equals(payload.Kind, "workflow-step", StringComparison.Ordinal) &&
+            payload.ContinuationContext is null &&
+            !string.IsNullOrWhiteSpace(payload.WorkflowName) &&
+            !string.IsNullOrWhiteSpace(payload.WorkflowScope))
+        {
+            payload = await this.TryHydrateCarrierStepPayloadFromRunAsync(grant.Tenant, grant.InvocationId, payload, cancellationToken);
+            if (payload is null)
+            {
+                return new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "WorkflowRunNotRunning");
+            }
         }
 
         if (string.Equals(payload.Kind, "workflow-start", StringComparison.Ordinal))
@@ -1261,6 +1325,34 @@ public sealed partial class ServerWorkflowRuntime
                     }
                 }
 
+                if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
+                    speculative is { NextDispatch: null } &&
+                    string.IsNullOrEmpty(speculative.NextNode))
+                {
+                    var terminalStatus = DetermineStatusFromContinuation(speculative);
+                    if (IsTerminal(terminalStatus) &&
+                        await this.EnqueueFusedTerminalStepAsync(
+                            currentGrant,
+                            currentLease,
+                            currentPayload,
+                            resultText ?? string.Empty,
+                            speculative,
+                            terminalStatus,
+                            cancellationToken))
+                    {
+                        this.dispatcher.RecordInlineDispatcherCompletion(grant.DirectSingleSlotRunToken, fromDispatcherWorker);
+                        grant.CompletedInline = true;
+                        this.PulseAttachWaiters(
+                            currentGrant.Tenant,
+                            currentPayload.WorkflowName,
+                            currentPayload.EffectiveWorkflowVersion,
+                            currentPayload.WorkflowScope);
+                        return new AllocationOutcome(
+                            AllocationOutcomeKind.Succeeded,
+                            ResultReference: resultText);
+                    }
+                }
+
                 await this.ApplyWorkflowStepOutcomeAsync(
                     currentGrant,
                     currentLease,
@@ -1299,31 +1391,11 @@ public sealed partial class ServerWorkflowRuntime
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
-            WITH open_runs AS (
-                SELECT run_id, tenant, scope, generation, status, current_node, visited_nodes::text AS visited_json, started_at, updated_at
-                FROM bifrost_server.workflow_run
-                WHERE workflow_name = $1 AND workflow_version = $2
-                  AND ($4::text IS NULL OR tenant = $4::text)
-                  AND status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
-            ),
-            closed_runs AS (
-                SELECT run_id, tenant, scope, generation, status, current_node, visited_nodes::text AS visited_json, started_at, updated_at
-                FROM bifrost_server.workflow_run
-                WHERE workflow_name = $1 AND workflow_version = $2
-                  AND ($4::text IS NULL OR tenant = $4::text)
-                  AND status NOT IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
-                ORDER BY updated_at DESC
-                LIMIT GREATEST(0, $3 - (SELECT count(*)::integer FROM open_runs))
-            )
-            SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
-            FROM (
-                SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
-                FROM open_runs
-                UNION ALL
-                SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
-                FROM closed_runs
-            ) AS combined
-            ORDER BY (combined.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')) DESC, combined.updated_at DESC
+            SELECT run_id, tenant, scope, generation, status, current_node, visited_nodes::text, started_at, updated_at
+            FROM bifrost_server.workflow_run
+            WHERE workflow_name = $1 AND workflow_version = $2
+            ORDER BY started_at DESC
+            LIMIT $3
             """,
             connection);
         cmd.Parameters.AddWithValue(workflow.Name);
@@ -2162,6 +2234,9 @@ public sealed partial class ServerWorkflowRuntime
             UPDATE bifrost_server.workflow_run
             SET status = 'Failed',
                 current_node = NULL,
+                current_effect_scope = NULL,
+                staged_dispatch = NULL,
+                active_work_id = NULL,
                 revision = revision + 1,
                 updated_at = clock_timestamp()
             WHERE tenant = $1
@@ -2326,7 +2401,155 @@ public sealed partial class ServerWorkflowRuntime
             FairnessKey = staged.FairnessKey,
         };
 
+        this.CacheResidentGrantPayload(
+            invocationId,
+            grantPayload with
+            {
+                GraphDigest = graphDigest,
+                EffectScope = effectScope,
+                WorkflowScope = scope,
+                WorkflowVersion = workflowVersion,
+                Generation = generation,
+            });
+
         await this.dispatcher.StartAndClaimAsync([allocation], this.pendingLimits, cancellationToken);
+    }
+
+    internal void CacheResidentGrantPayload(Guid invocationId, DispatchedGrantPayload hydratedPayload)
+    {
+        if (this.residentPayloadsByInvocation.Count < 65_536)
+        {
+            this.residentPayloadsByInvocation[invocationId] = hydratedPayload;
+        }
+    }
+
+    /// <summary>
+    /// Synthesizes step-level execution history for a workflow run directly from <c>bifrost_server.workflow_checkpoint</c>
+    /// when a single carrier <c>bifrost_allocation.intent</c> row is rotated in place across sequential steps (<c>D-1</c>).
+    /// </summary>
+    internal async ValueTask<IReadOnlyList<(int Revision, long Generation, string NodeKey, string EffectScope, DateTimeOffset RecordedAtUtc)>> ReadSynthesizedStepWorkHistoryAsync(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        CancellationToken cancellationToken = default)
+    {
+        var entries = new List<(int, long, string, string, DateTimeOffset)>();
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT DISTINCT ON (revision) revision, generation, node_key, effect_scope, recorded_at
+            FROM (
+                SELECT (elem->>'r')::int AS revision,
+                       (elem->>'g')::bigint AS generation,
+                       elem->>'n' AS node_key,
+                       elem->>'e' AS effect_scope,
+                       (elem->>'t')::timestamptz AS recorded_at,
+                       1 AS src_ord
+                FROM bifrost_server.workflow_run AS wr
+                CROSS JOIN LATERAL jsonb_array_elements(wr.checkpoints) AS elem
+                WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
+                UNION ALL
+                SELECT cp.revision, cp.generation, cp.node_key, cp.effect_scope, cp.recorded_at, 0 AS src_ord
+                FROM bifrost_server.workflow_checkpoint AS cp
+                WHERE cp.tenant = $1 AND cp.workflow_name = $2 AND cp.workflow_version = $3 AND cp.scope = $4
+            ) AS all_ckpts
+            ORDER BY revision ASC, src_ord ASC
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(workflowName);
+        cmd.Parameters.AddWithValue(workflowVersion);
+        cmd.Parameters.AddWithValue(scope);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            entries.Add((
+                reader.GetInt32(0),
+                reader.GetInt64(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken)));
+        }
+
+        return entries;
+    }
+
+    private async ValueTask<DispatchedGrantPayload?> TryHydrateCarrierStepPayloadFromRunAsync(
+        string tenant,
+        Guid invocationId,
+        DispatchedGrantPayload stub,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT deployment_id, graph_digest, generation, revision, current_node, current_effect_scope,
+                   state_envelope::text, loop_iterations::text, staged_dispatch::text
+            FROM bifrost_server.workflow_run
+            WHERE tenant = $1
+              AND workflow_name = $2
+              AND workflow_version = $3
+              AND scope = $4
+              AND status = 'Running'
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(stub.WorkflowName!);
+        cmd.Parameters.AddWithValue(stub.EffectiveWorkflowVersion);
+        cmd.Parameters.AddWithValue(stub.WorkflowScope!);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        string deploymentId = reader.GetString(0);
+        string graphDigest = reader.GetString(1);
+        long generation = reader.GetInt64(2);
+        int revision = reader.GetInt32(3);
+        if (await reader.IsDBNullAsync(4, cancellationToken) || await reader.IsDBNullAsync(8, cancellationToken))
+        {
+            return null;
+        }
+
+        string currentNode = reader.GetString(4);
+        string effectScope = await reader.IsDBNullAsync(5, cancellationToken) ? invocationId.ToString("N") : reader.GetString(5);
+        var state = JsonSerializer.Deserialize<StateEnvelopeV1>(reader.GetString(6), WireOptions);
+        var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(reader.GetString(7), WireOptions)
+            ?? new Dictionary<string, int>(StringComparer.Ordinal);
+        var staged = JsonSerializer.Deserialize<StagedDispatchIntentV1>(reader.GetString(8), WireOptions);
+        if (state is null || staged is null)
+        {
+            return null;
+        }
+
+        return stub with
+        {
+            DeploymentId = deploymentId,
+            GraphDigest = graphDigest,
+            Generation = generation,
+            JobName = staged.JobName,
+            JobVersion = staged.JobVersion,
+            OperationKey = staged.OperationKey,
+            RequestSchemaId = staged.RequestSchemaId,
+            EffectScope = effectScope,
+            Input = ToJsonElement(staged.Request),
+            ContinuationContext = new StepContinuationContextV1
+            {
+                WorkflowName = stub.WorkflowName!,
+                WorkflowVersion = stub.EffectiveWorkflowVersion,
+                Scope = stub.WorkflowScope!,
+                DeploymentId = deploymentId,
+                GraphDigest = graphDigest,
+                CurrentNode = currentNode,
+                ExpectedRunRevision = revision,
+                CurrentState = state,
+                LoopIterations = loops,
+            },
+        };
     }
 
     internal static DispatchedGrantPayload CreateCompactGrantPayload(

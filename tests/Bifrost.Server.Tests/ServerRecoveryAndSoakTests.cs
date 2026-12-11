@@ -1088,6 +1088,124 @@ public sealed class ServerRecoveryAndSoakTests
         }
     }
 
+    [Test]
+    public async Task RotatedStepTwoUnconfirmedExternalEffectQuarantinesRunInReviewRequiredWithoutRotatingToStepThree()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var harness = new ServerLeaseFaultHarness();
+        var barrier = harness.StopAt(ServerLeaseCheckpoint.AfterEffectPermit, attempt: 1);
+        int step3Calls = 0;
+
+        await using var workerApp = await StartSdkWorkerAsync(
+            configureOptions: opts => opts.DeploymentName = "dep-rot-quarantine",
+            configureServices: services => services.AddHttpContextAccessor(),
+            configureHandlers: (registry, sp) =>
+            {
+                registry
+                    .AddWorkflowEvaluator("rot-effect-flow", 1, "recovery.state", 1, (item, _) =>
+                    {
+                        if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
+                        {
+                            return ValueTask.FromResult(new BindingEvaluateResultV1
+                            {
+                                ItemId = item.ItemId,
+                                Succeeded = true,
+                                Continuation = new SpeculativeContinuationV1
+                                {
+                                    ExpectedRunRevision = 0,
+                                    NextState = item.CurrentState!,
+                                    NextNode = "step-1",
+                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                    NextDispatch = MakeDispatch("rot-s1", new StepValue(10), "op-rot-s1"),
+                                },
+                            });
+                        }
+
+                        return ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false });
+                    })
+                    .AddJobHandler<StepValue, StepValue>("rot-s1", 1, (ctx, input, _) =>
+                    {
+                        int next = input.Value + 5;
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = next }, WireOptions)),
+                            NextNode = "step-2",
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            NextDispatch = MakeDispatch("rot-s2-effect", new StepValue(next), "op-rot-s2"),
+                        });
+                        return ValueTask.FromResult(new StepValue(next));
+                    })
+                    .AddJobHandler<StepValue, StepValue>("rot-s2-effect", 1, async (ctx, input, ct) =>
+                    {
+                        var httpAccessor = sp().GetRequiredService<IHttpContextAccessor>();
+                        var res = await ctx.ExecuteExternalEffectAsync<StepValue>(
+                            "wire:transfer:rot2",
+                            "bank.wires",
+                            input,
+                            async effectCt =>
+                            {
+                                await harness.ReachAsync(
+                                    ServerLeaseCheckpoint.AfterEffectPermit,
+                                    CaptureCredentials(ctx),
+                                    onInterruptAbort: () => httpAccessor.HttpContext?.Abort(),
+                                    cancellationToken: effectCt);
+                                return new StepValue(input.Value * 2);
+                            },
+                            cancellationToken: ct);
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = res.Value }, WireOptions)),
+                            NextNode = "step-3",
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            NextDispatch = MakeDispatch("rot-s3", res, "op-rot-s3"),
+                        });
+                        return res;
+                    })
+                    .AddJobHandler<StepValue, StepValue>("rot-s3", 1, (_, input, _) =>
+                    {
+                        Interlocked.Increment(ref step3Calls);
+                        return ValueTask.FromResult(input);
+                    });
+            });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterWorkflowRoute("dep-rot-quarantine", ServerWorkflowRuntime.EmptyGraphDigest, "rot-effect-flow", 1);
+
+        using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-rot-i4");
+        var startResp = await client.PostAsync(
+            "/bifrost/v1/workflows:start",
+            JsonContent(new ServerWorkflowStartRequest
+            {
+                WorkflowName = "rot-effect-flow",
+                WorkflowVersion = 1,
+                Scope = "run-rot-i4",
+                DeploymentId = "dep-rot-quarantine",
+                InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 10 }, WireOptions)),
+            }));
+        await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        _ = await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(10));
+        barrier.Interrupt();
+
+        var attachResp = await client.GetAsync("/bifrost/v1/workflows/rot-effect-flow/1/run-rot-i4:attach");
+        await Assert.That(attachResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
+            await attachResp.Content.ReadAsStreamAsync(),
+            WireOptions))!;
+
+        await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.ReviewRequired);
+        await Assert.That(Volatile.Read(ref step3Calls)).IsEqualTo(0);
+    }
+
     private static async Task<(long HeapPages, long BTreePages)> PrunePriorWindowAndMeasurePagesAsync(
         string connectionString,
         string tenant)

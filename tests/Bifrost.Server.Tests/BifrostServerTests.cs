@@ -894,6 +894,175 @@ public sealed class BifrostServerTests
         }
     }
 
+    [Test]
+    public async Task ThreeStepFusedWorkflowRotatesSingleCarrierIntentRowExecutesHotUpdatesOnWorkflowRunAndSynthesizesStepHistory()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+
+        await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
+        {
+            endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
+            {
+                var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var results = new List<BindingEvaluateResultV1>(batch.Items.Count);
+                foreach (var item in batch.Items)
+                {
+                    results.Add(new BindingEvaluateResultV1
+                    {
+                        ItemId = item.ItemId,
+                        Succeeded = true,
+                        Continuation = new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = 0,
+                            NextState = item.CurrentState!,
+                            NextNode = "step-1",
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                            NextDispatch = new StagedDispatchIntentV1
+                            {
+                                JobName = "hot-step-1",
+                                JobVersion = 1,
+                                Request = new { v = 1 },
+                                RequestSchemaId = "hot.step",
+                                OperationKey = $"op-{item.ItemId}-s1",
+                                DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
+                            },
+                        },
+                    });
+                }
+
+                http.Response.ContentType = "application/json";
+                await JsonSerializer.SerializeAsync(http.Response.Body, new BindingEvaluateBatchResponseV1 { ProtocolVersion = "1.0", Results = results }, WireOptions, http.RequestAborted);
+            });
+
+            endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
+            {
+                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                http.Response.StatusCode = StatusCodes.Status200OK;
+                http.Response.ContentType = "application/x-ndjson";
+
+                string? nextNode = req.JobName switch
+                {
+                    "hot-step-1" => "step-2",
+                    "hot-step-2" => "step-3",
+                    _ => null,
+                };
+                string? nextJob = req.JobName switch
+                {
+                    "hot-step-1" => "hot-step-2",
+                    "hot-step-2" => "hot-step-3",
+                    _ => null,
+                };
+                int stepNum = req.JobName switch
+                {
+                    "hot-step-1" => 1,
+                    "hot-step-2" => 2,
+                    _ => 3,
+                };
+
+                JsonElement nextStatePayload = JsonSerializer.SerializeToElement(new { step = stepNum }, WireOptions);
+                var nextEnvelope = MakeStateEnvelope(nextStatePayload);
+                var cont = new SpeculativeContinuationV1
+                {
+                    ExpectedRunRevision = req.ContinuationContext!.ExpectedRunRevision,
+                    NextState = nextEnvelope,
+                    NextNode = nextNode,
+                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                    NextDispatch = nextJob is null
+                        ? null
+                        : new StagedDispatchIntentV1
+                        {
+                            JobName = nextJob,
+                            JobVersion = 1,
+                            Request = new { v = stepNum + 1 },
+                            RequestSchemaId = "hot.step",
+                            OperationKey = $"{req.ContinuationContext.Scope}:{nextNode}",
+                            DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
+                        },
+                };
+
+                await WriteNdjsonFrameAsync(http.Response, new StepCompletedFrameV1
+                {
+                    Outcome = StepAttemptOutcomeKindV1.Succeeded,
+                    Result = nextStatePayload,
+                    ResultSchemaId = "hot.step",
+                    ResultDigest = ServerStepStore.ComputePrefixedSha256(nextStatePayload),
+                    SpeculativeContinuation = cont,
+                }, http.RequestAborted);
+            });
+        });
+
+        const int runCount = 24;
+        NpgsqlDataSource serverDataSource;
+        await using (var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, poolCapacity: 64))
+        {
+            serverDataSource = serverApp.App.Services.GetRequiredService<NpgsqlDataSource>();
+            var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+            runtime.RegisterWorkflowRoute("dep-hot-wf", ServerWorkflowRuntime.EmptyGraphDigest, "hot-three-step", 1);
+
+            var tasks = Enumerable.Range(0, runCount).Select(async i =>
+            {
+                string scope = $"hot-run-{i}";
+                var started = await runtime.StartWorkflowAsync("tenant-hot", new ServerWorkflowStartRequest
+                {
+                    WorkflowName = "hot-three-step",
+                    WorkflowVersion = 1,
+                    Scope = scope,
+                    DeploymentId = "dep-hot-wf",
+                    InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { step = 0 }, WireOptions)),
+                });
+                await Assert.That(started.Revision).IsGreaterThanOrEqualTo(1);
+                var settled = await runtime.AttachWorkflowAsync("tenant-hot", "hot-three-step", 1, scope);
+                await Assert.That(settled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+                await Assert.That(settled?.Revision).IsEqualTo(4);
+            });
+            await Task.WhenAll(tasks);
+
+            var stepHistory = await runtime.ReadSynthesizedStepWorkHistoryAsync("tenant-hot", "hot-three-step", 1, "hot-run-0");
+            await Assert.That(stepHistory.Count).IsEqualTo(3);
+            await Assert.That(stepHistory.Select(h => h.NodeKey).SequenceEqual(["step-1", "step-2", "step-3"])).IsTrue();
+            await Assert.That(stepHistory.Select(h => h.EffectScope).Distinct(StringComparer.Ordinal).Count()).IsEqualTo(3);
+        }
+
+        await serverDataSource.DisposeAsync();
+        NpgsqlConnection.ClearAllPools();
+        await using var conn = new NpgsqlConnection(db.ConnectionString);
+        await conn.OpenAsync();
+        await using (var statFlush = new NpgsqlCommand("SELECT pg_stat_clear_snapshot()", conn))
+        {
+            await statFlush.ExecuteNonQueryAsync();
+        }
+
+        await using var verifyCmd = new NpgsqlCommand(
+            """
+            SELECT
+                (SELECT indexdef FROM pg_indexes WHERE schemaname = 'bifrost_server' AND indexname = 'workflow_run_by_workflow_idx'),
+                (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-hot'),
+                (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-hot' AND outcome_kind = 1),
+                coalesce((SELECT n_tup_hot_upd FROM pg_stat_user_tables WHERE schemaname = 'bifrost_server' AND relname = 'workflow_run'), 0),
+                coalesce((SELECT n_tup_hot_upd FROM pg_stat_user_tables WHERE schemaname = 'bifrost_allocation' AND relname = 'intent'), 0)
+            """,
+            conn);
+        await using var reader = await verifyCmd.ExecuteReaderAsync();
+        await Assert.That(await reader.ReadAsync()).IsTrue();
+        string indexDef = reader.GetString(0);
+        int totalIntentRows = reader.GetInt32(1);
+        int completedIntentRows = reader.GetInt32(2);
+        long wfRunHotUpdates = reader.GetInt64(3);
+        long intentHotUpdates = reader.GetInt64(4);
+
+        await Assert.That(indexDef.Contains("started_at DESC", StringComparison.Ordinal)).IsTrue();
+        await Assert.That(indexDef.Contains("updated_at", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(totalIntentRows).IsEqualTo(runCount);
+        await Assert.That(completedIntentRows).IsEqualTo(runCount);
+        await Assert.That(wfRunHotUpdates).IsGreaterThanOrEqualTo(runCount * 2L);
+        await Assert.That(intentHotUpdates).IsGreaterThanOrEqualTo(runCount * 2L);
+    }
+
     private static string? GetBaseConnectionString() =>
         Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is { Length: > 0 } conn ? conn : null;
 
