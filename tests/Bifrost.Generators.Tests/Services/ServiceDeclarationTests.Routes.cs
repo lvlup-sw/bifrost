@@ -104,7 +104,7 @@ public sealed partial class ServiceDeclarationTests
                 $"public static string Project({state} state, CompletionReceipt receipt) => receipt.End; }}";
         }
 
-        return AssuranceReducers.AddToRoutes(source);
+        return source;
     }
 
     [Test]
