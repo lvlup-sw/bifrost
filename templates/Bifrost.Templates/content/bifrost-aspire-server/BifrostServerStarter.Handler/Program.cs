@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Server.Sdk;
@@ -45,6 +47,31 @@ builder.Services.AddBifrostHandlerSdk(
                                     OperationKey = "op-fulfill",
                                     DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
                                 },
+                            },
+                        });
+                    }
+
+                    if (item.EvaluateKind == BindingEvaluateKindV1.StepContinuation && item.Arguments is [var stepResult, ..])
+                    {
+                        JsonElement payload = JsonSerializer.SerializeToElement(stepResult);
+                        return ValueTask.FromResult(new BindingEvaluateResultV1
+                        {
+                            ItemId = item.ItemId,
+                            Succeeded = true,
+                            Continuation = new SpeculativeContinuationV1
+                            {
+                                ExpectedRunRevision = item.ExpectedRunRevision ?? 0,
+                                NextState = new StateEnvelopeV1
+                                {
+                                    SchemaId = ServerOrderCatalog.StateSchemaId,
+                                    SchemaVersion = 1,
+                                    Digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload.GetRawText()))),
+                                    Encoding = "inline",
+                                    MaxInlineBytes = 262_144,
+                                    Payload = payload,
+                                },
+                                NextNode = null,
+                                LoopIterations = item.LoopIterations ?? new Dictionary<string, int>(StringComparer.Ordinal),
                             },
                         });
                     }

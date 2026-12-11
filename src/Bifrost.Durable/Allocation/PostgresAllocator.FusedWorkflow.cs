@@ -401,6 +401,20 @@ public sealed partial class PostgresAllocator
             return true;
         }
 
+        if (pending.RoutePerTenant is not null || pending.ClassWatermarks is not null || pending.TenantClassWatermarks is not null)
+        {
+            return false;
+        }
+
+        var keys = new HashSet<(string Tenant, Guid InvocationId)>();
+        for (int i = 0; i < count; i++)
+        {
+            if (!keys.Add((requests[i].Tenant, requests[i].InvocationId)))
+            {
+                return false;
+            }
+        }
+
         int initialStripe = limits.FirstInFirstOut
             ? -10002
             : limits.VirtualPriority?.PoolWide == true

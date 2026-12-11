@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 
@@ -394,6 +395,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         var directGrants = new List<AllocatedWorkGrant>(reserved);
         bool committed = false;
         bool queuedAnyOverflow = false;
+        ExceptionDispatchInfo? overflowFailure = null;
         try
         {
             var allocator = new PostgresAllocator();
@@ -472,6 +474,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                             lease));
                     }
 
+                    committed = true;
                     var remainingOverflow = new List<AllocationRequest>(requests.Count - leasedSet.Count);
                     for (int i = 0; i < requests.Count; i++)
                     {
@@ -481,45 +484,51 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         }
                     }
 
-                    await using var remTx = await conn.BeginTransactionAsync(cancellationToken);
-                    bool remRecorded = this.topology is null &&
-                        this.limits.FairnessKey is null &&
-                        this.limits.MaximumAdmissionWindow is null &&
-                        await PostgresAllocator.TryRecordOverflowPendingBatchAsync(
-                            remTx,
-                            this.pool,
-                            pendingLimits,
-                            this.limits,
-                            remainingOverflow,
-                            cancellationToken);
-                    if (!remRecorded)
+                    try
                     {
-                        for (int i = 0; i < remainingOverflow.Count; i++)
-                        {
-                            var recorded = await allocator.RecordWorkflowIntentAsync(
+                        await using var remTx = await conn.BeginTransactionAsync(cancellationToken);
+                        bool remRecorded = this.topology is null &&
+                            this.limits.FairnessKey is null &&
+                            this.limits.MaximumAdmissionWindow is null &&
+                            await PostgresAllocator.TryRecordOverflowPendingBatchAsync(
                                 remTx,
-                                remainingOverflow[i],
+                                this.pool,
                                 pendingLimits,
-                                priority: 0,
                                 this.limits,
-                                cancellationToken,
-                                adoptExisting: false,
-                                sharePool: true);
-                            if (recorded == IntentStatus.Recorded)
+                                remainingOverflow,
+                                cancellationToken);
+                        if (!remRecorded)
+                        {
+                            for (int i = 0; i < remainingOverflow.Count; i++)
                             {
-                                remRecorded = true;
+                                var recorded = await allocator.RecordWorkflowIntentAsync(
+                                    remTx,
+                                    remainingOverflow[i],
+                                    pendingLimits,
+                                    priority: 0,
+                                    this.limits,
+                                    cancellationToken,
+                                    adoptExisting: false,
+                                    sharePool: true);
+                                if (recorded == IntentStatus.Recorded)
+                                {
+                                    remRecorded = true;
+                                }
                             }
                         }
-                    }
 
-                    if (remRecorded)
+                        if (remRecorded)
+                        {
+                            queuedAnyOverflow = true;
+                            await PostgresWakeNotifier.NotifyInTransactionAsync(remTx, this.pool, cancellationToken);
+                        }
+
+                        await remTx.CommitAsync(cancellationToken);
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
                     {
-                        queuedAnyOverflow = true;
-                        await PostgresWakeNotifier.NotifyInTransactionAsync(remTx, this.pool, cancellationToken);
+                        overflowFailure = ExceptionDispatchInfo.Capture(ex);
                     }
-
-                    await remTx.CommitAsync(cancellationToken);
-                    committed = true;
                 }
                 else
                 {
@@ -633,10 +642,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
             if (queuedAnyOverflow && Interlocked.Exchange(ref this.analyzedFirstOverflow, 1) == 0)
             {
-                await using var analyzeCmd = new NpgsqlCommand(
-                    "ANALYZE bifrost_allocation.workflow_pending, bifrost_allocation.intent",
-                    conn);
-                await analyzeCmd.ExecuteNonQueryAsync(CancellationToken.None);
+                _ = Task.Run(this.AnalyzeFirstOverflowAsync, CancellationToken.None);
             }
         }
         finally
@@ -681,7 +687,28 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             this.wakeNotifier?.PulseLocal(this.pool);
         }
 
+        overflowFailure?.Throw();
         return dispatched;
+    }
+
+    /// <summary>
+    /// Refreshes planner statistics once after the first overflow. It runs apart from admission, so a failure
+    /// here cannot hold back committed grants or change the admission result.
+    /// </summary>
+    private async Task AnalyzeFirstOverflowAsync()
+    {
+        try
+        {
+            await using var conn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
+            await using var analyzeCmd = new NpgsqlCommand(
+                "ANALYZE bifrost_allocation.workflow_pending, bifrost_allocation.intent",
+                conn);
+            await analyzeCmd.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException or TimeoutException or ObjectDisposedException)
+        {
+            Interlocked.Exchange(ref this.analyzedFirstOverflow, 0);
+        }
     }
 
     /// <summary>
@@ -1285,41 +1312,15 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                             continue;
                         }
 
-                        if (notifier is PostgresWakeNotifier { IsListening: true } pgIdle)
+                        bool wakeTimedOut = await this.WaitForShardPumpOrWakeAsync(
+                            state.PumpWake,
+                            pumpTicket,
+                            notifier,
+                            wakeEpoch,
+                            cancellationToken);
+                        if (wakeTimedOut)
                         {
-                            Task<bool> wakeSignal = pgIdle.GetWakeSignal(this.pool, wakeEpoch);
-                            if (!wakeSignal.IsCompleted)
-                            {
-                                _ = wakeSignal.ContinueWith(
-                                    static (_, target) => ((ResettableWakeSignal)target!).Pulse(),
-                                    state.PumpWake,
-                                    CancellationToken.None,
-                                    TaskContinuationOptions.ExecuteSynchronously,
-                                    TaskScheduler.Default);
-                                using var idleTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                                idleTimeoutCts.CancelAfter(this.GetEffectiveWakeDelay(notifier));
-                                try
-                                {
-                                    await state.PumpWake.WaitAsync(pumpTicket, idleTimeoutCts.Token);
-                                }
-                                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                                {
-                                    shortProbeWakeEpoch = -1L;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            bool wakeTimedOut = await this.WaitForShardPumpOrWakeAsync(
-                                state.PumpWake,
-                                pumpTicket,
-                                notifier,
-                                wakeEpoch,
-                                cancellationToken);
-                            if (wakeTimedOut)
-                            {
-                                shortProbeWakeEpoch = -1L;
-                            }
+                            shortProbeWakeEpoch = -1L;
                         }
                     }
                     else

@@ -1035,7 +1035,8 @@ public sealed partial class ServerWorkflowRuntime
 
                 if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
                     speculative is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } &&
-                    string.IsNullOrEmpty(nextDispatch.FairnessKey))
+                    string.IsNullOrEmpty(nextDispatch.FairnessKey) &&
+                    !IsStagedDeadlinePassed(nextDispatch, DateTimeOffset.UtcNow))
                 {
                     var fused = await this.EnqueueFusedStepHandoffAsync(
                         currentGrant,
@@ -1083,6 +1084,7 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     internal async ValueTask<IReadOnlyList<WorkflowInspectedRun>> ReadServerInspectedRunsAsync(
+        string? tenant,
         VersionedKey workflow,
         int maxRuns,
         CancellationToken cancellationToken)
@@ -1094,19 +1096,21 @@ public sealed partial class ServerWorkflowRuntime
             SELECT run_id, tenant, scope, generation, status, current_node, visited_nodes::text, started_at, updated_at
             FROM bifrost_server.workflow_run
             WHERE workflow_name = $1 AND workflow_version = $2
-            ORDER BY updated_at DESC
+              AND ($4::text IS NULL OR tenant = $4::text)
+            ORDER BY (status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')) DESC, updated_at DESC
             LIMIT $3
             """,
             connection);
         cmd.Parameters.AddWithValue(workflow.Name);
         cmd.Parameters.AddWithValue(workflow.Version);
         cmd.Parameters.AddWithValue(maxRuns);
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)tenant ?? DBNull.Value });
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             Guid runId = reader.GetGuid(0);
-            string tenant = reader.GetString(1);
+            string runTenant = reader.GetString(1);
             string scope = reader.GetString(2);
             long generation = reader.GetInt64(3);
             var status = Enum.Parse<ServerWorkflowRunStatus>(reader.GetString(4), ignoreCase: true);
@@ -1126,7 +1130,7 @@ public sealed partial class ServerWorkflowRuntime
             runs.Add(new WorkflowInspectedRun(
                 RunId: runId,
                 Workflow: workflow,
-                Tenant: tenant,
+                Tenant: runTenant,
                 Scope: scope,
                 Generation: generation,
                 NextNode: currentNode,
@@ -1157,6 +1161,14 @@ public sealed partial class ServerWorkflowRuntime
         cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
+
+    /// <summary>
+    /// Returns whether a staged dispatch deadline is already in the past. The fused handoff grants a
+    /// lease at once, so an expired successor takes the ordinary deadline path instead.
+    /// </summary>
+    private static bool IsStagedDeadlinePassed(StagedDispatchIntentV1 staged, DateTimeOffset now) =>
+        DateTimeOffset.TryParse(staged.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var deadline) &&
+        deadline <= now;
 
     private static bool IsTerminal(ServerWorkflowRunStatus status) =>
         status is ServerWorkflowRunStatus.Succeeded or ServerWorkflowRunStatus.Failed or ServerWorkflowRunStatus.Cancelled;
@@ -1518,15 +1530,22 @@ public sealed partial class ServerWorkflowRuntime
 
             string? dedupId = null;
             string? signalName = null;
+            string? loopsJson = null;
             JsonElement signalPayload = default;
             await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
             {
                 await using var nextSigCmd = new NpgsqlCommand(
                     """
-                    SELECT deduplication_id, signal_name, payload::text
-                    FROM bifrost_server.workflow_signal
-                    WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4 AND NOT consumed
-                    ORDER BY signal_sequence
+                    SELECT s.deduplication_id, s.signal_name, s.payload::text, r.loop_iterations::text
+                    FROM bifrost_server.workflow_signal AS s
+                    LEFT JOIN bifrost_server.workflow_run AS r
+                      ON r.tenant = s.tenant
+                     AND r.workflow_name = s.workflow_name
+                     AND r.workflow_version = s.workflow_version
+                     AND r.scope = s.scope
+                     AND r.revision = $5
+                    WHERE s.tenant = $1 AND s.workflow_name = $2 AND s.workflow_version = $3 AND s.scope = $4 AND NOT s.consumed
+                    ORDER BY s.signal_sequence
                     LIMIT 1
                     """,
                     conn);
@@ -1534,6 +1553,7 @@ public sealed partial class ServerWorkflowRuntime
                 nextSigCmd.Parameters.AddWithValue(workflowName);
                 nextSigCmd.Parameters.AddWithValue(workflowVersion);
                 nextSigCmd.Parameters.AddWithValue(scope);
+                nextSigCmd.Parameters.AddWithValue(current.Revision);
 
                 await using var reader = await nextSigCmd.ExecuteReaderAsync(cancellationToken);
                 if (await reader.ReadAsync(cancellationToken))
@@ -1542,6 +1562,7 @@ public sealed partial class ServerWorkflowRuntime
                     signalName = reader.GetString(1);
                     using var doc = JsonDocument.Parse(reader.GetString(2));
                     signalPayload = doc.RootElement.Clone();
+                    loopsJson = await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3);
                 }
             }
 
@@ -1549,6 +1570,14 @@ public sealed partial class ServerWorkflowRuntime
             {
                 return current;
             }
+
+            if (loopsJson is null)
+            {
+                continue;
+            }
+
+            var committedLoops = JsonSerializer.Deserialize<Dictionary<string, int>>(loopsJson, WireOptions)
+                ?? new Dictionary<string, int>(StringComparer.Ordinal);
 
             var evaluated = await this.remoteBindings.EvaluateItemAsync(
                 current.DeploymentId,
@@ -1563,7 +1592,7 @@ public sealed partial class ServerWorkflowRuntime
                     ExpectedRunRevision = current.Revision,
                     CurrentState = current.State,
                     Arguments = [JsonSerializer.SerializeToElement(new { signalName, payload = signalPayload }, WireOptions)],
-                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                    LoopIterations = committedLoops,
                     EvaluatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                 },
                 cancellationToken);
@@ -1961,7 +1990,7 @@ public sealed partial class ServerWorkflowRuntime
 /// </summary>
 internal sealed class ServerPostgresInspectionSource(
     NpgsqlDataSource dataSource,
-    ServerWorkflowRuntime runtime) : IWorkflowInspectionSource
+    ServerWorkflowRuntime runtime) : IWorkflowInspectionSource, ITenantFilteredWorkflowRunSource
 {
     private const string PoolConfigSql = """
         SELECT p.pool, p.workflow_capacity, p.workflow_tenant_capacity, p.relaxed_stripes
@@ -1987,7 +2016,14 @@ internal sealed class ServerPostgresInspectionSource(
         VersionedKey workflow,
         int maxRuns,
         CancellationToken cancellationToken = default) =>
-        runtime.ReadServerInspectedRunsAsync(workflow, maxRuns, cancellationToken);
+        runtime.ReadServerInspectedRunsAsync(null, workflow, maxRuns, cancellationToken);
+
+    public ValueTask<IReadOnlyList<WorkflowInspectedRun>> ReadWorkflowRunsForTenantAsync(
+        string tenant,
+        VersionedKey workflow,
+        int maxRuns,
+        CancellationToken cancellationToken = default) =>
+        runtime.ReadServerInspectedRunsAsync(tenant, workflow, maxRuns, cancellationToken);
 
     public async ValueTask<WorkflowInspectedPoolStore> ReadPoolStoreAsync(CancellationToken cancellationToken = default)
     {

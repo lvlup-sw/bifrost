@@ -135,7 +135,182 @@ public sealed class DuplicateAttemptStepKeyAnalyzerTests
         await Assert.That(diagnostics).IsEmpty();
     }
 
-    private static async Task<ImmutableArray<Diagnostic>> RunAnalyzerAsync(string source)
+    [Test]
+    public async Task UnrelatedTypeNamedJobAttemptContextProducesZeroDiagnostics()
+    {
+        const string source = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            namespace Application
+            {
+                public sealed class JobAttemptContext
+                {
+                    public Task RunAsync(string stepKey) => Task.CompletedTask;
+                }
+
+                public static class Jobs
+                {
+                    public static async Task RunTwiceAsync(JobAttemptContext ctx)
+                    {
+                        await ctx.RunAsync("charge");
+                        await ctx.RunAsync("charge");
+                    }
+                }
+            }
+            """;
+
+        var diagnostics = await RunAnalyzerAsync(source);
+        await Assert.That(diagnostics).IsEmpty();
+    }
+
+    [Test]
+    public async Task SameKeyInTwoMethodsOverOneContextFieldProducesZeroDiagnostics()
+    {
+        const string source = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            namespace Bifrost.Server.Sdk
+            {
+                public sealed class HandlerAttemptContext
+                {
+                    public ValueTask<T> RunAsync<T>(string stepKey, Func<CancellationToken, ValueTask<T>> action, string? schemaId = null, CancellationToken cancellationToken = default) =>
+                        action(cancellationToken);
+                }
+            }
+
+            namespace SampleWorker
+            {
+                using Bifrost.Server.Sdk;
+
+                public sealed class Handlers
+                {
+                    private readonly HandlerAttemptContext _ctx = new();
+
+                    public ValueTask<int> FirstAsync() => _ctx.RunAsync("charge", _ => ValueTask.FromResult(1));
+
+                    public ValueTask<int> SecondAsync() => _ctx.RunAsync("charge", _ => ValueTask.FromResult(2));
+                }
+            }
+            """;
+
+        var diagnostics = await RunAnalyzerAsync(source);
+        await Assert.That(diagnostics).IsEmpty();
+    }
+
+    [Test]
+    public async Task SameKeyOnContextsOfTwoDifferentInstancesProducesZeroDiagnostics()
+    {
+        const string source = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            namespace Bifrost.Server.Sdk
+            {
+                public sealed class HandlerAttemptContext
+                {
+                    public ValueTask<T> RunAsync<T>(string stepKey, Func<CancellationToken, ValueTask<T>> action, string? schemaId = null, CancellationToken cancellationToken = default) =>
+                        action(cancellationToken);
+                }
+            }
+
+            namespace SampleWorker
+            {
+                using Bifrost.Server.Sdk;
+
+                public sealed class Holder
+                {
+                    public HandlerAttemptContext Context { get; } = new();
+                }
+
+                public static class Handlers
+                {
+                    public static async ValueTask<int> HandleAsync(Holder first, Holder second)
+                    {
+                        int a = await first.Context.RunAsync("charge", _ => ValueTask.FromResult(1));
+                        int b = await second.Context.RunAsync("charge", _ => ValueTask.FromResult(2));
+                        return a + b;
+                    }
+                }
+            }
+            """;
+
+        var diagnostics = await RunAnalyzerAsync(source);
+        await Assert.That(diagnostics).IsEmpty();
+    }
+
+    [Test]
+    public async Task DuplicateKeyInStaticFieldHandlerLambdaReportsAgwf053Once()
+    {
+        const string source = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            namespace Bifrost.Server.Sdk
+            {
+                public sealed class HandlerAttemptContext
+                {
+                    public ValueTask<T> RunAsync<T>(string stepKey, Func<CancellationToken, ValueTask<T>> action, string? schemaId = null, CancellationToken cancellationToken = default) =>
+                        action(cancellationToken);
+                }
+            }
+
+            namespace SampleWorker
+            {
+                using Bifrost.Server.Sdk;
+
+                public static class Handlers
+                {
+                    private static readonly Func<HandlerAttemptContext, ValueTask<int>> Handler = async ctx =>
+                    {
+                        int a = await ctx.RunAsync("charge", _ => ValueTask.FromResult(1));
+                        int b = await ctx.RunAsync("charge", _ => ValueTask.FromResult(2));
+                        return a + b;
+                    };
+                }
+            }
+            """;
+
+        var diagnostics = await RunAnalyzerAsync(source);
+        await Assert.That(diagnostics.Length).IsEqualTo(1);
+        await Assert.That(diagnostics[0].Id).IsEqualTo(AgwfCodes.DuplicateAttemptStepKey);
+    }
+
+    [Test]
+    public async Task DuplicateKeyInMethodBesideTopLevelStatementsReportsAgwf053Once()
+    {
+        const string source = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+
+            using Bifrost.Execution;
+
+            System.Console.WriteLine("host");
+
+            public static class Handlers
+            {
+                public static async ValueTask<int> HandleAsync(JobAttemptContext ctx, System.Text.Json.Serialization.Metadata.JsonTypeInfo<int> typeInfo)
+                {
+                    int a = await ctx.RunAsync("charge", typeInfo, _ => ValueTask.FromResult(1));
+                    int b = await ctx.RunAsync("charge", typeInfo, _ => ValueTask.FromResult(2));
+                    return a + b;
+                }
+            }
+            """;
+
+        var diagnostics = await RunAnalyzerAsync(source, OutputKind.ConsoleApplication);
+        await Assert.That(diagnostics.Length).IsEqualTo(1);
+    }
+
+    private static async Task<ImmutableArray<Diagnostic>> RunAnalyzerAsync(
+        string source,
+        OutputKind outputKind = OutputKind.DynamicallyLinkedLibrary)
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
         string trustedAssemblies = (string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!;
@@ -150,7 +325,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzerTests
             "AnalyzerTestAssembly",
             [syntaxTree],
             references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            new CSharpCompilationOptions(outputKind));
 
         var withAnalyzers = compilation.WithAnalyzers([new DuplicateAttemptStepKeyAnalyzer()]);
         var diagnostics = await withAnalyzers.GetAnalyzerDiagnosticsAsync();
