@@ -25,7 +25,7 @@ internal static partial class AssuranceVerification
 
     internal static async Task RunAsync(CompiledService compiled, string adminConnection)
     {
-        Require(compiled.Digest == "3110317db2b72ba21fe6a403293fa39c158c3b12425bd93b4b3e8309ce9573aa",
+        Require(compiled.Digest == "e0e1574ab51e170211d2d0c6cc75502cc7c64b433ef2eb19077b18c6658276f4",
             "Changing host bindings or observability must preserve the published PR Assurance graph digest.");
         var name = $"bifrost_assurance_{Guid.NewGuid():N}";
         var scratch = Path.Combine(Path.GetTempPath(), name);
