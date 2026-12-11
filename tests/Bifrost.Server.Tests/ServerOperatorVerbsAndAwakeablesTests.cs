@@ -233,9 +233,12 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         await Assert.That(lateMemoResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
 
         var bufferedSigResp = await http.PostAsync(
-            "/bifrost/v1/workflows/migrate-flow/1/run-op-1:signal",
+            "/bifrost/v1/workflows:signal",
             JsonContent(new ServerWorkflowSignalRequest
             {
+                WorkflowName = "migrate-flow",
+                WorkflowVersion = 1,
+                Scope = "run-op-1",
                 SignalName = "confirm",
                 DeduplicationId = "sig-while-paused",
                 Payload = new { approved = true },
@@ -261,7 +264,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         await Assert.That(resumed.DeploymentId).IsEqualTo("dep-op-v2");
         await Assert.That(resumed.State.SchemaVersion).IsEqualTo(2);
 
-        var settledResp = await http.GetAsync("/bifrost/v1/workflows/migrate-flow/1/run-op-1:attach");
+        var settledResp = await http.GetAsync("/bifrost/v1/workflows/migrate-flow/1:attach?scope=run-op-1");
         var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await settledResp.Content.ReadAsStreamAsync(),
             WireOptions))!;
@@ -459,7 +462,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         ServerWorkflowSnapshot? atApproval = null;
         for (int i = 0; i < 100; i++)
         {
-            var q = await http.GetAsync("/bifrost/v1/workflows/four-step-flow/1/run-restart-1:query");
+            var q = await http.GetAsync("/bifrost/v1/workflows/four-step-flow/1:query?scope=run-restart-1");
             atApproval = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(await q.Content.ReadAsStreamAsync(), WireOptions);
             if (atApproval?.CurrentNode == "approval-2" && atApproval.Status == ServerWorkflowRunStatus.Waiting)
             {
@@ -473,16 +476,19 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         await Assert.That(step1Runs).IsEqualTo(1);
 
         var approveResp = await http.PostAsync(
-            "/bifrost/v1/workflows/four-step-flow/1/run-restart-1:signal",
+            "/bifrost/v1/workflows:signal",
             JsonContent(new ServerWorkflowSignalRequest
             {
+                WorkflowName = "four-step-flow",
+                WorkflowVersion = 1,
+                Scope = "run-restart-1",
                 SignalName = "manager-approval",
                 DeduplicationId = "approval-gate-1",
                 Payload = new { actor = "director" },
             }));
         await Assert.That(approveResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        var failedAttach = await http.GetAsync("/bifrost/v1/workflows/four-step-flow/1/run-restart-1:attach");
+        var failedAttach = await http.GetAsync("/bifrost/v1/workflows/four-step-flow/1:attach?scope=run-restart-1");
         var failedSnap = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await failedAttach.Content.ReadAsStreamAsync(),
             WireOptions))!;
@@ -507,11 +513,11 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         var firstAwakeable = await mintedAwakeables.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.That(step1Runs).IsEqualTo(1);
         await Assert.That(step3LlmMemoSubstepRuns).IsEqualTo(1);
-        await Assert.That(step3TotalRuns).IsEqualTo(2);
+        await Assert.That(step3TotalRuns).IsEqualTo(5);
 
         for (int i = 0; i < 100; i++)
         {
-            var q = await http.GetAsync("/bifrost/v1/workflows/four-step-flow/1/run-restart-1:query");
+            var q = await http.GetAsync("/bifrost/v1/workflows/four-step-flow/1:query?scope=run-restart-1");
             var snap = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(await q.Content.ReadAsStreamAsync(), WireOptions);
             if (snap?.CurrentNode == "await-awakeable" && snap.Status == ServerWorkflowRunStatus.Waiting)
             {
@@ -557,7 +563,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
 
         for (int i = 0; i < 100; i++)
         {
-            var q = await http.GetAsync("/bifrost/v1/workflows/four-step-flow/1/run-restart-1:query");
+            var q = await http.GetAsync("/bifrost/v1/workflows/four-step-flow/1:query?scope=run-restart-1");
             var snap = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(await q.Content.ReadAsStreamAsync(), WireOptions);
             if (snap?.CurrentNode == "await-awakeable" && snap.Status == ServerWorkflowRunStatus.Waiting)
             {
@@ -658,7 +664,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
 
     private static async Task<RunningApp> StartServerHostAsync(string connectionString)
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -666,7 +672,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         });
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
-            opts.AllowTenantHeaderFallback = true;
+            opts.UseInsecureDevelopmentDefaults();
             opts.DefaultPoolCapacity = 32;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
         });

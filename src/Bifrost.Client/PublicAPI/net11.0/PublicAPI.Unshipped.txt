@@ -130,3 +130,15 @@ Bifrost.Client.ClientWorkflowSnapshot.WorkflowName.init -> void
 Bifrost.Client.ClientWorkflowSnapshot.WorkflowVersion.get -> int
 Bifrost.Client.ClientWorkflowSnapshot.WorkflowVersion.init -> void
 static Bifrost.Client.AwakeableTokenCodec.DeriveCorrelationId(string! effectScope, string! signalName) -> string!
+Bifrost.Client.BifrostClient.AttachWorkflowAsync(string! workflowName, int workflowVersion, string! scope, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot?>!
+Bifrost.Client.BifrostClient.QueryWorkflowAsync(string! workflowName, int workflowVersion, string! scope, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot?>!
+Bifrost.Client.BifrostClient.ServerApiPrefix.get -> string!
+Bifrost.Client.BifrostClient.ServerApiPrefix.set -> void
+Bifrost.Client.BifrostClient.SignalWorkflowAsync(string! workflowName, int workflowVersion, string! scope, Bifrost.Client.ClientWorkflowSignalRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot!>!
+Bifrost.Client.ClientWorkflowSignalRequest
+Bifrost.Client.ClientWorkflowSignalRequest.DeduplicationId.get -> string!
+Bifrost.Client.ClientWorkflowSignalRequest.DeduplicationId.init -> void
+Bifrost.Client.ClientWorkflowSignalRequest.Payload.get -> object?
+Bifrost.Client.ClientWorkflowSignalRequest.Payload.init -> void
+Bifrost.Client.ClientWorkflowSignalRequest.SignalName.get -> string!
+Bifrost.Client.ClientWorkflowSignalRequest.SignalName.init -> void

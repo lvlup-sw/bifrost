@@ -274,7 +274,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
         ServerWorkflowSnapshot? settledWorkflow = null;
         for (int i = 0; i < 100; i++)
         {
-            using var q = await http.GetAsync("/bifrost/v1/workflows/order-fulfillment/1/order-commit-1:query");
+            using var q = await http.GetAsync("/bifrost/v1/workflows/order-fulfillment/1:query?scope=order-commit-1");
             if (q.StatusCode == HttpStatusCode.OK)
             {
                 settledWorkflow = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
@@ -450,7 +450,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
 
     private static async Task<HostedEndpoint> StartServerHostAsync(string connectionString)
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -458,7 +458,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
         });
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
-            opts.AllowTenantHeaderFallback = true;
+            opts.UseInsecureDevelopmentDefaults();
             opts.DefaultPoolCapacity = 16;
         });
 

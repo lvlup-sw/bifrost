@@ -423,7 +423,7 @@ internal static class Program
     private static async Task<RunningApp> StartServerAsync(string connectionString, int pendingCapacity)
     {
         _ = pendingCapacity;
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -432,7 +432,7 @@ internal static class Program
         });
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
-            opts.AllowTenantHeaderFallback = true;
+            opts.UseInsecureDevelopmentDefaults();
             opts.DefaultPoolCapacity = PoolWindow;
         });
         var app = builder.Build();

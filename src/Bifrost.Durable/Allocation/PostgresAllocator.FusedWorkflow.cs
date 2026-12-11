@@ -406,10 +406,12 @@ public sealed partial class PostgresAllocator
             return false;
         }
 
-        var keys = new HashSet<(string Tenant, Guid InvocationId)>();
+        var keys = new HashSet<(string Tenant, Guid InvocationId)>(count);
+        var opKeySet = new HashSet<(string Tenant, string Scope, string OperationKey)>(count);
         for (int i = 0; i < count; i++)
         {
-            if (!keys.Add((requests[i].Tenant, requests[i].InvocationId)))
+            var r = requests[i];
+            if (!keys.Add((r.Tenant, r.InvocationId)) || !opKeySet.Add((r.Tenant, r.Scope, r.OperationKey)))
             {
                 return false;
             }

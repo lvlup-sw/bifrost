@@ -29,6 +29,7 @@ public sealed class HandlerAttemptContext
 
     private readonly HttpClient? serverClient;
     private readonly Uri? serverBaseUri;
+    private readonly string serverApiPrefix;
     private readonly Func<StepStreamFrameV1, CancellationToken, ValueTask>? streamWriter;
     private WorkflowInferenceEvidenceV1? inferenceEvidence;
     private SpeculativeContinuationV1? speculativeContinuation;
@@ -39,15 +40,18 @@ public sealed class HandlerAttemptContext
     /// <param name="serverClient">Optional HTTP/2 client targeting <c>Bifrost.Server</c>.</param>
     /// <param name="serverBaseUri">Optional base URI of <c>Bifrost.Server</c> for unary callbacks.</param>
     /// <param name="streamWriter">Optional callback writing frames onto the active NDJSON response stream.</param>
+    /// <param name="serverApiPrefix">Relative API prefix where <c>Bifrost.Server</c> is mounted (defaults to <c>bifrost/v1</c>).</param>
     public HandlerAttemptContext(
         StepExecuteRequestV1 request,
         IRemoteAttemptStepMemoizer memoizer,
         HttpClient? serverClient = null,
         Uri? serverBaseUri = null,
-        Func<StepStreamFrameV1, CancellationToken, ValueTask>? streamWriter = null)
+        Func<StepStreamFrameV1, CancellationToken, ValueTask>? streamWriter = null,
+        string serverApiPrefix = "bifrost/v1")
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(memoizer);
+        ArgumentException.ThrowIfNullOrWhiteSpace(serverApiPrefix);
 
         this.Tenant = request.Tenant;
         this.InvocationId = request.InvocationId;
@@ -66,6 +70,7 @@ public sealed class HandlerAttemptContext
         this.StepMemoizer = memoizer;
         this.serverClient = serverClient;
         this.serverBaseUri = serverBaseUri;
+        this.serverApiPrefix = serverApiPrefix;
         this.streamWriter = streamWriter;
     }
 
@@ -235,7 +240,10 @@ public sealed class HandlerAttemptContext
             authActivity?.SetTag("bifrost.effect.key", effectKey);
             authActivity?.SetTag("bifrost.effect.resource", resource);
 
-            Uri authUri = new(this.serverBaseUri, "/bifrost/v1/effects:authorize");
+            Uri authUri = BifrostHandlerSdkRegistration.BuildServerCallbackUri(
+                this.serverBaseUri,
+                this.serverApiPrefix,
+                "effects:authorize");
             using var authHttp = new HttpRequestMessage(HttpMethod.Post, authUri)
             {
                 Version = HttpVersion.Version20,
@@ -300,7 +308,10 @@ public sealed class HandlerAttemptContext
         obsActivity?.SetTag("bifrost.effect.key", effectKey);
         obsActivity?.SetTag("bifrost.effect.permit.id", permit.PermitId);
 
-        Uri obsUri = new(this.serverBaseUri, "/bifrost/v1/effects:observe");
+        Uri obsUri = BifrostHandlerSdkRegistration.BuildServerCallbackUri(
+            this.serverBaseUri,
+            this.serverApiPrefix,
+            "effects:observe");
         using var obsHttp = new HttpRequestMessage(HttpMethod.Post, obsUri)
         {
             Version = HttpVersion.Version20,
@@ -382,7 +393,7 @@ public sealed class HandlerAttemptContext
 
     /// <summary>
     /// Mints a deterministic HMAC-authenticated <see cref="Awakeable{TPayload}"/> token fenced by <see cref="LeaseToken"/>
-    /// (<c>POST /bifrost/v1/awakeables:create</c>) so an external system can resolve or reject the named workflow signal.
+    /// (<c>POST /{prefix}/awakeables:create</c>) so an external system can resolve or reject the named workflow signal.
     /// </summary>
     /// <typeparam name="TPayload">The typed payload expected when resolving the awakeable.</typeparam>
     /// <param name="signalName">The named workflow signal declared on the downstream signal wait node.</param>
@@ -403,7 +414,10 @@ public sealed class HandlerAttemptContext
             throw new InvalidOperationException("BifrostHandlerSdkOptions.ServerBaseUri must be configured to mint signed awakeables.");
         }
 
-        Uri targetUri = new(this.serverBaseUri, "/bifrost/v1/awakeables:create");
+        Uri targetUri = BifrostHandlerSdkRegistration.BuildServerCallbackUri(
+            this.serverBaseUri,
+            this.serverApiPrefix,
+            "awakeables:create");
         using var httpRequest = new HttpRequestMessage(HttpMethod.Post, targetUri)
         {
             Version = HttpVersion.Version20,
@@ -463,7 +477,10 @@ public sealed class HandlerAttemptContext
 
         try
         {
-            Uri obsUri = new(this.serverBaseUri, "/bifrost/v1/effects:observe");
+            Uri obsUri = BifrostHandlerSdkRegistration.BuildServerCallbackUri(
+                this.serverBaseUri,
+                this.serverApiPrefix,
+                "effects:observe");
             using var obsHttp = new HttpRequestMessage(HttpMethod.Post, obsUri)
             {
                 Version = HttpVersion.Version20,

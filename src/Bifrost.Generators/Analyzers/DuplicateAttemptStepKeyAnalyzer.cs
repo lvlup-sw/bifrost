@@ -7,6 +7,8 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
+using System.Threading;
 using Bifrost.Generators.Diagnostics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -37,16 +39,43 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
 
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
-        context.RegisterSyntaxNodeAction(
-            AnalyzeExecutableRoot,
-            SyntaxKind.MethodDeclaration,
-            SyntaxKind.ConstructorDeclaration,
-            SyntaxKind.GlobalStatement,
-            SyntaxKind.VariableDeclarator,
-            SyntaxKind.PropertyDeclaration);
+        context.RegisterCompilationStartAction(static compilationContext =>
+        {
+            var jobAttemptContextType = ResolveAssemblyType(
+                compilationContext.Compilation,
+                "Bifrost.Execution.JobAttemptContext",
+                "Bifrost");
+            var handlerAttemptContextType = ResolveAssemblyType(
+                compilationContext.Compilation,
+                "Bifrost.Server.Sdk.HandlerAttemptContext",
+                "Bifrost.Server.Sdk");
+            if (jobAttemptContextType is null && handlerAttemptContextType is null)
+            {
+                return;
+            }
+
+            compilationContext.RegisterSyntaxNodeAction(
+                syntaxContext => AnalyzeExecutableRoot(syntaxContext, jobAttemptContextType, handlerAttemptContextType),
+                SyntaxKind.MethodDeclaration,
+                SyntaxKind.ConstructorDeclaration,
+                SyntaxKind.OperatorDeclaration,
+                SyntaxKind.ConversionOperatorDeclaration,
+                SyntaxKind.GetAccessorDeclaration,
+                SyntaxKind.SetAccessorDeclaration,
+                SyntaxKind.InitAccessorDeclaration,
+                SyntaxKind.AddAccessorDeclaration,
+                SyntaxKind.RemoveAccessorDeclaration,
+                SyntaxKind.GlobalStatement,
+                SyntaxKind.VariableDeclarator,
+                SyntaxKind.PropertyDeclaration,
+                SyntaxKind.IndexerDeclaration);
+        });
     }
 
-    private static void AnalyzeExecutableRoot(SyntaxNodeAnalysisContext context)
+    private static void AnalyzeExecutableRoot(
+        SyntaxNodeAnalysisContext context,
+        INamedTypeSymbol? jobAttemptContextType,
+        INamedTypeSymbol? handlerAttemptContextType)
     {
         if (context.Node is GlobalStatementSyntax &&
             context.Node.Parent is CompilationUnitSyntax unit)
@@ -75,7 +104,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
                 }
             }
 
-            InspectNodes(globals, context);
+            InspectNodes(globals, context, jobAttemptContextType, handlerAttemptContextType);
             return;
         }
 
@@ -86,7 +115,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            InspectNodes(new[] { (SyntaxNode)declarator.Initializer }, context);
+            InspectNodes(new[] { (SyntaxNode)declarator.Initializer }, context, jobAttemptContextType, handlerAttemptContextType);
             return;
         }
 
@@ -103,14 +132,32 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
                 roots.Add(property.ExpressionBody);
             }
 
-            InspectNodes(roots, context);
+            if (roots.Count > 0)
+            {
+                InspectNodes(roots, context, jobAttemptContextType, handlerAttemptContextType);
+            }
+
             return;
         }
 
-        InspectNodes(new[] { context.Node }, context);
+        if (context.Node is IndexerDeclarationSyntax indexer)
+        {
+            if (indexer.ExpressionBody is not null)
+            {
+                InspectNodes(new[] { (SyntaxNode)indexer.ExpressionBody }, context, jobAttemptContextType, handlerAttemptContextType);
+            }
+
+            return;
+        }
+
+        InspectNodes(new[] { context.Node }, context, jobAttemptContextType, handlerAttemptContextType);
     }
 
-    private static void InspectNodes(IEnumerable<SyntaxNode> roots, SyntaxNodeAnalysisContext context)
+    private static void InspectNodes(
+        IEnumerable<SyntaxNode> roots,
+        SyntaxNodeAnalysisContext context,
+        INamedTypeSymbol? jobAttemptContextType,
+        INamedTypeSymbol? handlerAttemptContextType)
     {
         Dictionary<string, HashSet<string>>? seenByOwner = null;
 
@@ -118,7 +165,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
         {
             foreach (var node in root.DescendantNodes())
             {
-                InspectInvocation(node, context, ref seenByOwner);
+                InspectInvocation(node, context, jobAttemptContextType, handlerAttemptContextType, ref seenByOwner);
             }
         }
     }
@@ -126,6 +173,8 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
     private static void InspectInvocation(
         SyntaxNode node,
         SyntaxNodeAnalysisContext context,
+        INamedTypeSymbol? jobAttemptContextType,
+        INamedTypeSymbol? handlerAttemptContextType,
         ref Dictionary<string, HashSet<string>>? seenByOwner)
     {
         context.CancellationToken.ThrowIfCancellationRequested();
@@ -135,7 +184,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (!IsRunAsyncSyntax(invocation.Expression, out var receiverExpression))
+        if (!IsRunAsyncSyntax(invocation, out var receiverExpression))
         {
             return;
         }
@@ -150,7 +199,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
         var containingType = method.ReducedFrom is not null
             ? (method.ReducedFrom.Parameters.Length > 0 ? method.ReducedFrom.Parameters[0].Type : method.ContainingType)
             : method.ContainingType;
-        if (!IsAttemptContextType(containingType))
+        if (!IsAttemptContextType(containingType, jobAttemptContextType, handlerAttemptContextType))
         {
             return;
         }
@@ -191,12 +240,21 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static bool IsRunAsyncSyntax(ExpressionSyntax expression, out ExpressionSyntax? receiver)
+    private static bool IsRunAsyncSyntax(InvocationExpressionSyntax invocation, out ExpressionSyntax? receiver)
     {
+        var expression = invocation.Expression;
         if (expression is MemberAccessExpressionSyntax memberAccess &&
             string.Equals(memberAccess.Name.Identifier.ValueText, "RunAsync", StringComparison.Ordinal))
         {
             receiver = memberAccess.Expression;
+            return true;
+        }
+
+        if (expression is MemberBindingExpressionSyntax memberBinding &&
+            string.Equals(memberBinding.Name.Identifier.ValueText, "RunAsync", StringComparison.Ordinal) &&
+            invocation.Parent is ConditionalAccessExpressionSyntax conditionalAccess)
+        {
+            receiver = conditionalAccess.Expression;
             return true;
         }
 
@@ -211,16 +269,35 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool IsAttemptContextType(ITypeSymbol? type)
+    private static INamedTypeSymbol? ResolveAssemblyType(
+        Compilation compilation,
+        string metadataName,
+        string expectedAssemblyName)
+    {
+        foreach (var candidate in compilation.GetTypesByMetadataName(metadataName))
+        {
+            if (string.Equals(candidate.ContainingAssembly?.Name, expectedAssemblyName, StringComparison.Ordinal))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsAttemptContextType(
+        ITypeSymbol? type,
+        INamedTypeSymbol? jobAttemptContextType,
+        INamedTypeSymbol? handlerAttemptContextType)
     {
         if (type is null)
         {
             return false;
         }
 
-        var name = type.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-        return string.Equals(name, "global::Bifrost.Execution.JobAttemptContext", StringComparison.Ordinal) ||
-            string.Equals(name, "global::Bifrost.Server.Sdk.HandlerAttemptContext", StringComparison.Ordinal);
+        var definition = type.OriginalDefinition;
+        return (jobAttemptContextType is not null && SymbolEqualityComparer.Default.Equals(definition, jobAttemptContextType)) ||
+            (handlerAttemptContextType is not null && SymbolEqualityComparer.Default.Equals(definition, handlerAttemptContextType));
     }
 
     private static ArgumentSyntax? FindStepKeyArgument(InvocationExpressionSyntax invocation, IMethodSymbol method)
@@ -253,21 +330,26 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
         ExpressionSyntax? receiver,
         SemanticModel semanticModel,
         ISymbol? fallbackSymbol,
-        System.Threading.CancellationToken cancellationToken)
+        CancellationToken cancellationToken)
     {
         if (receiver is null)
         {
-            return fallbackSymbol is null ? null : "this:" + fallbackSymbol.ToDisplayString();
+            return fallbackSymbol is null ? null : "this:" + SymbolKeyOf(fallbackSymbol.ContainingType ?? fallbackSymbol);
         }
 
         var unwrapped = UnwrapReceiver(receiver);
         if (unwrapped is ThisExpressionSyntax)
         {
-            return fallbackSymbol is null ? null : "this:" + fallbackSymbol.ToDisplayString();
+            return fallbackSymbol is null ? null : "this:" + SymbolKeyOf(fallbackSymbol.ContainingType ?? fallbackSymbol);
         }
 
         var receiverSymbol = semanticModel.GetSymbolInfo(unwrapped, cancellationToken).Symbol;
         if (receiverSymbol is not (IParameterSymbol or ILocalSymbol or IFieldSymbol or IPropertySymbol))
+        {
+            return null;
+        }
+
+        if (receiverSymbol is IPropertySymbol { IsIndexer: true })
         {
             return null;
         }
@@ -285,7 +367,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
 
     private static string SymbolKeyOf(ISymbol symbol) =>
         symbol.Kind + ":" + symbol.ToDisplayString() + "@" +
-        (symbol.Locations.Length > 0 ? symbol.Locations[0].SourceSpan.Start.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty);
+        (symbol.Locations.Length > 0 ? symbol.Locations[0].SourceSpan.Start.ToString(CultureInfo.InvariantCulture) : string.Empty);
 
     private static ExpressionSyntax UnwrapReceiver(ExpressionSyntax expression)
     {

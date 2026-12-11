@@ -219,9 +219,12 @@ public sealed class ServerDeploymentRegistryTests
         await Assert.That(v2StartsHandled).IsEqualTo(1);
 
         var sigRun1 = await client.PostAsync(
-            "/bifrost/v1/workflows/rollout-flow/1/run-pinned-to-v1:signal",
+            "/bifrost/v1/workflows:signal",
             JsonContent(new ServerWorkflowSignalRequest
             {
+                WorkflowName = "rollout-flow",
+                WorkflowVersion = 1,
+                Scope = "run-pinned-to-v1",
                 SignalName = "release",
                 DeduplicationId = "sig-release-1",
                 Payload = new { ok = true },
@@ -325,7 +328,7 @@ public sealed class ServerDeploymentRegistryTests
 
     private static async Task<RunningApp> StartServerHostAsync(string connectionString)
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -333,7 +336,7 @@ public sealed class ServerDeploymentRegistryTests
         });
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
-            opts.AllowTenantHeaderFallback = true;
+            opts.UseInsecureDevelopmentDefaults();
             opts.DefaultPoolCapacity = 32;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
         });

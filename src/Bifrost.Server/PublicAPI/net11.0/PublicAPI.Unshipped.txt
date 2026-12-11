@@ -2,6 +2,8 @@
 Bifrost.Server.BifrostServerOptions
 Bifrost.Server.BifrostServerOptions.AllowedHandlerCertificateSubjects.get -> System.Collections.Generic.ISet<string!>!
 Bifrost.Server.BifrostServerOptions.AllowedHandlerCertificateThumbprints.get -> System.Collections.Generic.ISet<string!>!
+Bifrost.Server.BifrostServerOptions.AllowEphemeralSigningKey.get -> bool
+Bifrost.Server.BifrostServerOptions.AllowEphemeralSigningKey.set -> void
 Bifrost.Server.BifrostServerOptions.AllowTenantHeaderFallback.get -> bool
 Bifrost.Server.BifrostServerOptions.AllowTenantHeaderFallback.set -> void
 Bifrost.Server.BifrostServerOptions.AttachPollInterval.get -> System.TimeSpan
@@ -23,6 +25,8 @@ Bifrost.Server.BifrostServerOptions.HandlerSignatureReplayWindow.get -> System.T
 Bifrost.Server.BifrostServerOptions.HandlerSignatureReplayWindow.set -> void
 Bifrost.Server.BifrostServerOptions.HandlerTransportSigningKey.get -> System.ReadOnlyMemory<byte>
 Bifrost.Server.BifrostServerOptions.HandlerTransportSigningKey.set -> void
+Bifrost.Server.BifrostServerOptions.HandlerUnaryTimeout.get -> System.TimeSpan
+Bifrost.Server.BifrostServerOptions.HandlerUnaryTimeout.set -> void
 Bifrost.Server.BifrostServerOptions.LeaseSigningKey.get -> System.ReadOnlyMemory<byte>
 Bifrost.Server.BifrostServerOptions.LeaseSigningKey.set -> void
 Bifrost.Server.BifrostServerOptions.MaxBindingBatchSize.get -> int
@@ -39,6 +43,7 @@ Bifrost.Server.BifrostServerOptions.TenantClaimType.get -> string!
 Bifrost.Server.BifrostServerOptions.TenantClaimType.set -> void
 Bifrost.Server.BifrostServerOptions.TenantHeaderName.get -> string!
 Bifrost.Server.BifrostServerOptions.TenantHeaderName.set -> void
+Bifrost.Server.BifrostServerOptions.UseInsecureDevelopmentDefaults() -> Bifrost.Server.BifrostServerOptions!
 Bifrost.Server.BifrostServerRegistration
 Bifrost.Server.BifrostServerSharedDatabaseAdmission
 Bifrost.Server.BifrostServerSharedDatabaseAdmission.AdmitJobAsync(Npgsql.NpgsqlTransaction! transaction, string! tenant, Bifrost.Server.ServerJobStartRequest! request, string? pool = null, System.DateTimeOffset? deadline = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Allocation.RemoteAdmissionReceipt!>
@@ -61,11 +66,11 @@ Bifrost.Server.HttpContextBifrostTenantContextAccessor.HttpContextBifrostTenantC
 Bifrost.Server.HttpContextBifrostTenantContextAccessor.ResolveAuthorizedTenant() -> string?
 Bifrost.Server.HttpRemoteContinuationBindings
 Bifrost.Server.HttpRemoteContinuationBindings.DisposeAsync() -> System.Threading.Tasks.ValueTask
-Bifrost.Server.HttpRemoteContinuationBindings.EvaluateItemAsync(string! deploymentId, string! graphDigest, Bifrost.Contracts.Generated.BindingEvaluateItemV1! item, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.Generated.BindingEvaluateResultV1!>
-Bifrost.Server.HttpRemoteContinuationBindings.EvaluateKeyOrPointerAsync(string! deploymentId, string! graphDigest, string! bindingId, System.Text.Json.JsonElement payload, System.DateTimeOffset evaluatedAtUtc, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<(string? Key, bool UsedPointerFastPath)>
-Bifrost.Server.HttpRemoteContinuationBindings.HttpRemoteContinuationBindings(System.Net.Http.HttpClient! httpClient, Bifrost.Server.IServerHandlerEndpointResolver! endpointResolver, int maxBatchSize = 128) -> void
-Bifrost.Server.HttpRemoteContinuationBindings.RegisterJsonPointerHint(string! deploymentId, string! bindingId, string! jsonPointer) -> void
-Bifrost.Server.HttpRemoteContinuationBindings.SendBatchAsync(Bifrost.Contracts.Generated.BindingEvaluateBatchRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.Generated.BindingEvaluateBatchResponseV1!>
+Bifrost.Server.HttpRemoteContinuationBindings.EvaluateItemAsync(string! tenant, string! deploymentId, string! graphDigest, Bifrost.Contracts.Generated.BindingEvaluateItemV1! item, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.Generated.BindingEvaluateResultV1!>
+Bifrost.Server.HttpRemoteContinuationBindings.EvaluateKeyOrPointerAsync(string! tenant, string! deploymentId, string! graphDigest, string! bindingId, System.Text.Json.JsonElement payload, System.DateTimeOffset evaluatedAtUtc, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<(string? Key, bool UsedPointerFastPath)>
+Bifrost.Server.HttpRemoteContinuationBindings.HttpRemoteContinuationBindings(System.Net.Http.HttpClient! httpClient, Bifrost.Server.IServerHandlerEndpointResolver! endpointResolver, int maxBatchSize = 128, System.TimeSpan? unaryTimeout = null) -> void
+Bifrost.Server.HttpRemoteContinuationBindings.RegisterJsonPointerHint(string! tenant, string! deploymentId, string! bindingId, string! jsonPointer) -> void
+Bifrost.Server.HttpRemoteContinuationBindings.SendBatchAsync(string! tenant, Bifrost.Contracts.Generated.BindingEvaluateBatchRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Contracts.Generated.BindingEvaluateBatchResponseV1!>
 Bifrost.Server.HttpStepExecutor
 Bifrost.Server.HttpStepExecutor.CancelActiveStreams(string! tenant, string! scope, long maxSupersededGeneration) -> int
 Bifrost.Server.HttpStepExecutor.Dispose() -> void
@@ -79,7 +84,15 @@ Bifrost.Server.IBifrostTenantContextAccessor
 Bifrost.Server.IBifrostTenantContextAccessor.EvaluateAuthorization(out string? tenant) -> Bifrost.Server.TenantAuthorizationVerdict
 Bifrost.Server.IBifrostTenantContextAccessor.ResolveAuthorizedTenant() -> string?
 Bifrost.Server.IServerHandlerEndpointResolver
-Bifrost.Server.IServerHandlerEndpointResolver.ResolveEndpoint(string? deploymentId, string? jobKey = null) -> System.Uri!
+Bifrost.Server.IServerHandlerEndpointResolver.ResolveEndpoint(string! tenant, string? deploymentId, string? jobKey = null) -> System.Uri!
+Bifrost.Server.JobAdmissionConflictException
+Bifrost.Server.JobAdmissionConflictException.JobAdmissionConflictException() -> void
+Bifrost.Server.JobAdmissionConflictException.JobAdmissionConflictException(string! message) -> void
+Bifrost.Server.JobAdmissionConflictException.JobAdmissionConflictException(string! message, System.Exception! innerException) -> void
+Bifrost.Server.JobAdmissionOverloadedException
+Bifrost.Server.JobAdmissionOverloadedException.JobAdmissionOverloadedException() -> void
+Bifrost.Server.JobAdmissionOverloadedException.JobAdmissionOverloadedException(string! message) -> void
+Bifrost.Server.JobAdmissionOverloadedException.JobAdmissionOverloadedException(string! message, System.Exception! innerException) -> void
 Bifrost.Server.LeaseFenceStatus
 Bifrost.Server.LeaseFenceStatus.Applied = 0 -> Bifrost.Server.LeaseFenceStatus
 Bifrost.Server.LeaseFenceStatus.Forbidden = 2 -> Bifrost.Server.LeaseFenceStatus
@@ -91,6 +104,8 @@ Bifrost.Server.RemoteExecutionAttemptStepMemoizer.StoreIfAbsentAsync(Bifrost.Exe
 Bifrost.Server.RemoteExecutionAttemptStepMemoizer.TryReadAsync(Bifrost.Execution.AttemptStepKey! key, string? expectedSchemaId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Text.Json.JsonElement?>
 Bifrost.Server.Rfc6901JsonPointer
 Bifrost.Server.ScopedLeaseTokenClaims
+Bifrost.Server.ScopedLeaseTokenClaims.EffectScope.get -> string!
+Bifrost.Server.ScopedLeaseTokenClaims.EffectScope.init -> void
 Bifrost.Server.ScopedLeaseTokenClaims.ExpiresAtUtc.get -> System.DateTimeOffset
 Bifrost.Server.ScopedLeaseTokenClaims.ExpiresAtUtc.init -> void
 Bifrost.Server.ScopedLeaseTokenClaims.Generation.get -> long
@@ -139,7 +154,7 @@ Bifrost.Server.ServerDeploymentRegistry.HydrateFromDatabaseAsync(System.Threadin
 Bifrost.Server.ServerDeploymentRegistry.ListDeploymentsAsync(string! tenant, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Bifrost.Server.ServerDeploymentStatus!>!>
 Bifrost.Server.ServerDeploymentRegistry.MarkDrainingAsync(string! tenant, string! deploymentId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Server.ServerDeploymentStatus?>
 Bifrost.Server.ServerDeploymentRegistry.RegisterDeploymentAsync(string! tenant, Bifrost.Server.ServerRegisterDeploymentRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Server.ServerDeploymentStatus!>
-Bifrost.Server.ServerDeploymentRegistry.ServerDeploymentRegistry(Npgsql.NpgsqlDataSource! dataSource, Bifrost.Server.ServerHandlerEndpointRegistry! endpointRegistry, Bifrost.Server.HttpRemoteContinuationBindings! remoteBindings, System.Net.Http.HttpClient! discoveryClient) -> void
+Bifrost.Server.ServerDeploymentRegistry.ServerDeploymentRegistry(Npgsql.NpgsqlDataSource! dataSource, Bifrost.Server.ServerHandlerEndpointRegistry! endpointRegistry, Bifrost.Server.HttpRemoteContinuationBindings! remoteBindings, System.Net.Http.HttpClient! discoveryClient, System.TimeSpan? unaryTimeout = null) -> void
 Bifrost.Server.ServerDeploymentStatus
 Bifrost.Server.ServerDeploymentStatus.ActiveLeasedSteps.get -> long
 Bifrost.Server.ServerDeploymentStatus.ActiveLeasedSteps.init -> void
@@ -166,9 +181,9 @@ Bifrost.Server.ServerDeploymentStatus.StateSchemaVersions.init -> void
 Bifrost.Server.ServerDeploymentStatus.Tenant.get -> string!
 Bifrost.Server.ServerDeploymentStatus.Tenant.init -> void
 Bifrost.Server.ServerHandlerEndpointRegistry
-Bifrost.Server.ServerHandlerEndpointRegistry.RegisterDeployment(string! deploymentId, System.Uri! baseUri) -> void
-Bifrost.Server.ServerHandlerEndpointRegistry.RegisterJob(string! jobKey, System.Uri! baseUri) -> void
-Bifrost.Server.ServerHandlerEndpointRegistry.ResolveEndpoint(string? deploymentId, string? jobKey = null) -> System.Uri!
+Bifrost.Server.ServerHandlerEndpointRegistry.RegisterDeployment(string! tenant, string! deploymentId, System.Uri! baseUri) -> void
+Bifrost.Server.ServerHandlerEndpointRegistry.RegisterJob(string! tenant, string! jobKey, System.Uri! baseUri) -> void
+Bifrost.Server.ServerHandlerEndpointRegistry.ResolveEndpoint(string! tenant, string? deploymentId, string? jobKey = null) -> System.Uri!
 Bifrost.Server.ServerHandlerEndpointRegistry.ServerHandlerEndpointRegistry(System.Uri? defaultUri = null) -> void
 Bifrost.Server.ServerHandlerEndpointRegistry.SetDefault(System.Uri! baseUri) -> void
 Bifrost.Server.ServerJobStartRequest
@@ -235,7 +250,7 @@ Bifrost.Server.ServerStepStore.HasUnconfirmedExternalEffectsAsync(string! tenant
 Bifrost.Server.ServerStepStore.LoadMemoSnapshotAsync(string! tenant, string! effectScope, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Bifrost.Contracts.Generated.HandlerMemoEntryV1!>!>
 Bifrost.Server.ServerStepStore.ObserveEffectAsync(Bifrost.Contracts.Generated.EffectObserveRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<(Bifrost.Server.LeaseFenceStatus Status, Bifrost.Contracts.Generated.EffectObserveResponseV1? Response)>
 Bifrost.Server.ServerStepStore.ServerStepStore(Npgsql.NpgsqlDataSource! dataSource, Bifrost.Server.ServerLeaseTokenCodec! tokenCodec, System.TimeProvider? clock = null) -> void
-Bifrost.Server.ServerStepStore.WriteFencedMemoAsync(string! leaseToken, string! tenant, string! effectScope, string! stepKey, string? schemaId, System.Text.Json.JsonElement value, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken), System.Guid? expectedInvocationId = null, System.Guid? expectedWorkId = null) -> System.Threading.Tasks.ValueTask<(Bifrost.Server.LeaseFenceStatus Status, System.Text.Json.JsonElement? StoredValue)>
+Bifrost.Server.ServerStepStore.WriteFencedMemoAsync(string! leaseToken, string! tenant, string! effectScope, string! stepKey, string? schemaId, System.Text.Json.JsonElement value, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken), System.Guid? expectedInvocationId = null, System.Guid? expectedWorkId = null) -> System.Threading.Tasks.ValueTask<(Bifrost.Server.LeaseFenceStatus Status, System.Text.Json.JsonElement? StoredValue, string? StoredSchemaId)>
 Bifrost.Server.ServerWorkflowPauseRequest
 Bifrost.Server.ServerWorkflowPauseRequest.Actor.get -> string?
 Bifrost.Server.ServerWorkflowPauseRequest.Actor.init -> void
@@ -243,6 +258,12 @@ Bifrost.Server.ServerWorkflowPauseRequest.ExpectedGeneration.get -> long?
 Bifrost.Server.ServerWorkflowPauseRequest.ExpectedGeneration.init -> void
 Bifrost.Server.ServerWorkflowPauseRequest.Reason.get -> string?
 Bifrost.Server.ServerWorkflowPauseRequest.Reason.init -> void
+Bifrost.Server.ServerWorkflowPauseRequest.Scope.get -> string?
+Bifrost.Server.ServerWorkflowPauseRequest.Scope.init -> void
+Bifrost.Server.ServerWorkflowPauseRequest.WorkflowName.get -> string?
+Bifrost.Server.ServerWorkflowPauseRequest.WorkflowName.init -> void
+Bifrost.Server.ServerWorkflowPauseRequest.WorkflowVersion.get -> int
+Bifrost.Server.ServerWorkflowPauseRequest.WorkflowVersion.init -> void
 Bifrost.Server.ServerWorkflowRestartRequest
 Bifrost.Server.ServerWorkflowRestartRequest.Actor.get -> string?
 Bifrost.Server.ServerWorkflowRestartRequest.Actor.init -> void
@@ -254,8 +275,14 @@ Bifrost.Server.ServerWorkflowRestartRequest.FromNode.get -> string!
 Bifrost.Server.ServerWorkflowRestartRequest.FromNode.init -> void
 Bifrost.Server.ServerWorkflowRestartRequest.Reason.get -> string?
 Bifrost.Server.ServerWorkflowRestartRequest.Reason.init -> void
+Bifrost.Server.ServerWorkflowRestartRequest.Scope.get -> string?
+Bifrost.Server.ServerWorkflowRestartRequest.Scope.init -> void
 Bifrost.Server.ServerWorkflowRestartRequest.TargetDeploymentId.get -> string?
 Bifrost.Server.ServerWorkflowRestartRequest.TargetDeploymentId.init -> void
+Bifrost.Server.ServerWorkflowRestartRequest.WorkflowName.get -> string?
+Bifrost.Server.ServerWorkflowRestartRequest.WorkflowName.init -> void
+Bifrost.Server.ServerWorkflowRestartRequest.WorkflowVersion.get -> int
+Bifrost.Server.ServerWorkflowRestartRequest.WorkflowVersion.init -> void
 Bifrost.Server.ServerWorkflowResumeRequest
 Bifrost.Server.ServerWorkflowResumeRequest.Actor.get -> string?
 Bifrost.Server.ServerWorkflowResumeRequest.Actor.init -> void
@@ -263,8 +290,14 @@ Bifrost.Server.ServerWorkflowResumeRequest.ExpectedGeneration.get -> long?
 Bifrost.Server.ServerWorkflowResumeRequest.ExpectedGeneration.init -> void
 Bifrost.Server.ServerWorkflowResumeRequest.Reason.get -> string?
 Bifrost.Server.ServerWorkflowResumeRequest.Reason.init -> void
+Bifrost.Server.ServerWorkflowResumeRequest.Scope.get -> string?
+Bifrost.Server.ServerWorkflowResumeRequest.Scope.init -> void
 Bifrost.Server.ServerWorkflowResumeRequest.TargetDeploymentId.get -> string?
 Bifrost.Server.ServerWorkflowResumeRequest.TargetDeploymentId.init -> void
+Bifrost.Server.ServerWorkflowResumeRequest.WorkflowName.get -> string?
+Bifrost.Server.ServerWorkflowResumeRequest.WorkflowName.init -> void
+Bifrost.Server.ServerWorkflowResumeRequest.WorkflowVersion.get -> int
+Bifrost.Server.ServerWorkflowResumeRequest.WorkflowVersion.init -> void
 Bifrost.Server.ServerWorkflowRunStatus
 Bifrost.Server.ServerWorkflowRunStatus.Cancelled = 6 -> Bifrost.Server.ServerWorkflowRunStatus
 Bifrost.Server.ServerWorkflowRunStatus.Failed = 4 -> Bifrost.Server.ServerWorkflowRunStatus
@@ -298,8 +331,14 @@ Bifrost.Server.ServerWorkflowSignalRequest.DeduplicationId.get -> string!
 Bifrost.Server.ServerWorkflowSignalRequest.DeduplicationId.init -> void
 Bifrost.Server.ServerWorkflowSignalRequest.Payload.get -> object?
 Bifrost.Server.ServerWorkflowSignalRequest.Payload.init -> void
+Bifrost.Server.ServerWorkflowSignalRequest.Scope.get -> string?
+Bifrost.Server.ServerWorkflowSignalRequest.Scope.init -> void
 Bifrost.Server.ServerWorkflowSignalRequest.SignalName.get -> string!
 Bifrost.Server.ServerWorkflowSignalRequest.SignalName.init -> void
+Bifrost.Server.ServerWorkflowSignalRequest.WorkflowName.get -> string?
+Bifrost.Server.ServerWorkflowSignalRequest.WorkflowName.init -> void
+Bifrost.Server.ServerWorkflowSignalRequest.WorkflowVersion.get -> int
+Bifrost.Server.ServerWorkflowSignalRequest.WorkflowVersion.init -> void
 Bifrost.Server.ServerWorkflowSignalWithStartRequest
 Bifrost.Server.ServerWorkflowSignalWithStartRequest.DeploymentId.get -> string?
 Bifrost.Server.ServerWorkflowSignalWithStartRequest.DeploymentId.init -> void

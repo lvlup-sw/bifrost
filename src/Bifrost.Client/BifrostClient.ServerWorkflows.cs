@@ -315,9 +315,41 @@ public sealed record ClientWorkflowSnapshot
     public required StateEnvelopeV1 State { get; init; }
 }
 
+/// <summary>Client request payload for <see cref="BifrostClient.SignalWorkflowAsync"/>.</summary>
+public sealed record ClientWorkflowSignalRequest
+{
+    /// <summary>Gets the signal name declared on the workflow graph.</summary>
+    [JsonPropertyName("signalName")]
+    public required string SignalName { get; init; }
+
+    /// <summary>Gets the idempotency key deduplicating repeated signal deliveries.</summary>
+    [JsonPropertyName("deduplicationId")]
+    public required string DeduplicationId { get; init; }
+
+    /// <summary>Gets the signal JSON payload.</summary>
+    [JsonPropertyName("payload")]
+    public object? Payload { get; init; }
+}
+
 public sealed partial class BifrostClient
 {
-    /// <summary>Atomically starts or signals a workflow run on <c>Bifrost.Server</c> (<c>POST /bifrost/v1/workflows:signal-with-start</c>).</summary>
+    private string serverApiPrefix = "bifrost/v1";
+
+    /// <summary>
+    /// Gets or sets the relative API route prefix used for <c>Bifrost.Server</c> workflow and awakeable operations
+    /// (defaults to <c>bifrost/v1</c>, preserving any mount path configured on <see cref="HttpClient.BaseAddress"/>).
+    /// </summary>
+    public string ServerApiPrefix
+    {
+        get => this.serverApiPrefix;
+        set
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            this.serverApiPrefix = value.Trim('/');
+        }
+    }
+
+    /// <summary>Atomically starts or signals a workflow run on <c>Bifrost.Server</c> (<c>POST {prefix}/workflows:signal-with-start</c>).</summary>
     /// <param name="request">The atomic signal-with-start request.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The committed workflow snapshot.</returns>
@@ -326,10 +358,81 @@ public sealed partial class BifrostClient
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return this.PostServerWorkflowVerbAsync("/bifrost/v1/workflows:signal-with-start", request, cancellationToken);
+        return this.PostServerWorkflowVerbAsync(this.BuildServerPath("workflows:signal-with-start"), request, cancellationToken);
     }
 
-    /// <summary>Resolves an external <see cref="Awakeable{TPayload}"/> token with <paramref name="payload"/> (<c>POST /bifrost/v1/awakeables:resolve</c>).</summary>
+    /// <summary>Delivers or FIFO-buffers a signal on an existing workflow run (<c>POST {prefix}/workflows:signal</c>).</summary>
+    /// <param name="workflowName">The workflow name.</param>
+    /// <param name="workflowVersion">The workflow version.</param>
+    /// <param name="scope">The workflow run scope.</param>
+    /// <param name="request">The signal name, deduplication key, and payload.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The updated workflow snapshot.</returns>
+    public Task<ClientWorkflowSnapshot> SignalWorkflowAsync(
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        ClientWorkflowSignalRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.SignalName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.DeduplicationId);
+        return this.PostServerWorkflowVerbAsync(
+            this.BuildServerPath("workflows:signal"),
+            new
+            {
+                workflowName,
+                workflowVersion,
+                scope,
+                signalName = request.SignalName,
+                deduplicationId = request.DeduplicationId,
+                payload = request.Payload,
+            },
+            cancellationToken);
+    }
+
+    /// <summary>Queries the latest committed state snapshot of a workflow run (<c>GET {prefix}/workflows/{workflowName}/{workflowVersion}:query?scope=...</c>).</summary>
+    /// <param name="workflowName">The workflow name.</param>
+    /// <param name="workflowVersion">The workflow version.</param>
+    /// <param name="scope">The workflow run scope.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The workflow snapshot, or <see langword="null"/> when not found.</returns>
+    public Task<ClientWorkflowSnapshot?> QueryWorkflowAsync(
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        string path = this.BuildServerPath(
+            $"workflows/{Uri.EscapeDataString(workflowName)}/{workflowVersion}:query?scope={Uri.EscapeDataString(scope)}");
+        return this.GetServerWorkflowSnapshotAsync(path, cancellationToken);
+    }
+
+    /// <summary>Durably attaches to a workflow run until it settles (<c>GET {prefix}/workflows/{workflowName}/{workflowVersion}:attach?scope=...</c>).</summary>
+    /// <param name="workflowName">The workflow name.</param>
+    /// <param name="workflowVersion">The workflow version.</param>
+    /// <param name="scope">The workflow run scope.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The settled workflow snapshot, or <see langword="null"/> when not found.</returns>
+    public Task<ClientWorkflowSnapshot?> AttachWorkflowAsync(
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        string path = this.BuildServerPath(
+            $"workflows/{Uri.EscapeDataString(workflowName)}/{workflowVersion}:attach?scope={Uri.EscapeDataString(scope)}");
+        return this.GetServerWorkflowSnapshotAsync(path, cancellationToken);
+    }
+
+    /// <summary>Resolves an external <see cref="Awakeable{TPayload}"/> token with <paramref name="payload"/> (<c>POST {prefix}/awakeables:resolve</c>).</summary>
     /// <typeparam name="TPayload">The typed resolution payload.</typeparam>
     /// <param name="awakeableId">The HMAC-signed awakeable identifier.</param>
     /// <param name="payload">The resolution payload.</param>
@@ -342,12 +445,12 @@ public sealed partial class BifrostClient
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(awakeableId);
         return this.PostServerWorkflowVerbAsync(
-            "/bifrost/v1/awakeables:resolve",
+            this.BuildServerPath("awakeables:resolve"),
             new { awakeableId, payload },
             cancellationToken);
     }
 
-    /// <summary>Rejects an external <see cref="Awakeable{TPayload}"/> token (<c>POST /bifrost/v1/awakeables:reject</c>).</summary>
+    /// <summary>Rejects an external <see cref="Awakeable{TPayload}"/> token (<c>POST {prefix}/awakeables:reject</c>).</summary>
     /// <param name="awakeableId">The HMAC-signed awakeable identifier.</param>
     /// <param name="errorCode">The machine-readable rejection error code.</param>
     /// <param name="reason">The diagnostic rejection reason.</param>
@@ -363,12 +466,12 @@ public sealed partial class BifrostClient
         ArgumentException.ThrowIfNullOrWhiteSpace(errorCode);
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
         return this.PostServerWorkflowVerbAsync(
-            "/bifrost/v1/awakeables:reject",
+            this.BuildServerPath("awakeables:reject"),
             new { awakeableId, errorCode, reason },
             cancellationToken);
     }
 
-    /// <summary>Pauses an active workflow run under generation fencing (<c>POST /bifrost/v1/workflows/{workflowName}/{workflowVersion}/{scope}:pause</c>).</summary>
+    /// <summary>Pauses an active workflow run under generation fencing (<c>POST {prefix}/workflows:pause</c>).</summary>
     /// <param name="workflowName">The workflow name.</param>
     /// <param name="workflowVersion">The workflow version.</param>
     /// <param name="scope">The workflow run scope.</param>
@@ -384,11 +487,22 @@ public sealed partial class BifrostClient
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
         ArgumentException.ThrowIfNullOrWhiteSpace(scope);
-        string path = $"/bifrost/v1/workflows/{Uri.EscapeDataString(workflowName)}/{workflowVersion}/{Uri.EscapeDataString(scope)}:pause";
-        return this.PostServerWorkflowVerbAsync(path, request ?? new ClientWorkflowPauseRequest(), cancellationToken);
+        var effective = request ?? new ClientWorkflowPauseRequest();
+        return this.PostServerWorkflowVerbAsync(
+            this.BuildServerPath("workflows:pause"),
+            new
+            {
+                workflowName,
+                workflowVersion,
+                scope,
+                expectedGeneration = effective.ExpectedGeneration,
+                reason = effective.Reason,
+                actor = effective.Actor,
+            },
+            cancellationToken);
     }
 
-    /// <summary>Resumes a paused workflow run, optionally migrating and upcasting onto <c>TargetDeploymentId</c>.</summary>
+    /// <summary>Resumes a paused workflow run, optionally migrating and upcasting onto <c>TargetDeploymentId</c> (<c>POST {prefix}/workflows:resume</c>).</summary>
     /// <param name="workflowName">The workflow name.</param>
     /// <param name="workflowVersion">The workflow version.</param>
     /// <param name="scope">The workflow run scope.</param>
@@ -404,11 +518,23 @@ public sealed partial class BifrostClient
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
         ArgumentException.ThrowIfNullOrWhiteSpace(scope);
-        string path = $"/bifrost/v1/workflows/{Uri.EscapeDataString(workflowName)}/{workflowVersion}/{Uri.EscapeDataString(scope)}:resume";
-        return this.PostServerWorkflowVerbAsync(path, request ?? new ClientWorkflowResumeRequest(), cancellationToken);
+        var effective = request ?? new ClientWorkflowResumeRequest();
+        return this.PostServerWorkflowVerbAsync(
+            this.BuildServerPath("workflows:resume"),
+            new
+            {
+                workflowName,
+                workflowVersion,
+                scope,
+                expectedGeneration = effective.ExpectedGeneration,
+                targetDeploymentId = effective.TargetDeploymentId,
+                reason = effective.Reason,
+                actor = effective.Actor,
+            },
+            cancellationToken);
     }
 
-    /// <summary>Restarts a workflow run from a historical node's <c>U-7</c> pre-step snapshot without replaying upstream code.</summary>
+    /// <summary>Restarts a workflow run from a historical node's <c>U-7</c> pre-step snapshot without replaying upstream code (<c>POST {prefix}/workflows:restart</c>).</summary>
     /// <param name="workflowName">The workflow name.</param>
     /// <param name="workflowVersion">The workflow version.</param>
     /// <param name="scope">The workflow run scope.</param>
@@ -425,8 +551,45 @@ public sealed partial class BifrostClient
         ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
         ArgumentException.ThrowIfNullOrWhiteSpace(scope);
         ArgumentNullException.ThrowIfNull(request);
-        string path = $"/bifrost/v1/workflows/{Uri.EscapeDataString(workflowName)}/{workflowVersion}/{Uri.EscapeDataString(scope)}:restart";
-        return this.PostServerWorkflowVerbAsync(path, request, cancellationToken);
+        return this.PostServerWorkflowVerbAsync(
+            this.BuildServerPath("workflows:restart"),
+            new
+            {
+                workflowName,
+                workflowVersion,
+                scope,
+                fromNode = request.FromNode,
+                clearMemos = request.ClearMemos,
+                expectedGeneration = request.ExpectedGeneration,
+                targetDeploymentId = request.TargetDeploymentId,
+                reason = request.Reason,
+                actor = request.Actor,
+            },
+            cancellationToken);
+    }
+
+    private string BuildServerPath(string suffix) =>
+        string.IsNullOrEmpty(this.serverApiPrefix) ? suffix : $"{this.serverApiPrefix}/{suffix}";
+
+    private async Task<ClientWorkflowSnapshot?> GetServerWorkflowSnapshotAsync(
+        string relativePath,
+        CancellationToken cancellationToken)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, relativePath)
+        {
+            Version = this.httpClient.DefaultRequestVersion,
+            VersionPolicy = this.httpClient.DefaultVersionPolicy,
+        };
+        using var resp = await this.httpClient.SendAsync(req, cancellationToken);
+        if (resp.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        resp.EnsureSuccessStatusCode();
+        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
+        return await JsonSerializer.DeserializeAsync<ClientWorkflowSnapshot>(stream, ServerWireDefaults.Options, cancellationToken)
+            ?? throw new HttpRequestException("Server returned an empty workflow snapshot response.");
     }
 
     private async Task<ClientWorkflowSnapshot> PostServerWorkflowVerbAsync<TBody>(

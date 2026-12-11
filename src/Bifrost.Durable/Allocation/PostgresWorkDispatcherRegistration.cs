@@ -33,7 +33,28 @@ public static partial class PostgresWorkDispatcherRegistration
         string pool,
         AllocationLimits limits,
         Func<IServiceProvider, AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler,
+        Action<PostgresWorkDispatcherOptions>? configure = null) =>
+        AddBifrostPostgresWorkDispatcherCore(services, pool, limits, handler, configure, dataSourceResolver: null);
+
+    internal static IServiceCollection AddBifrostPostgresWorkDispatcher(
+        this IServiceCollection services,
+        string pool,
+        AllocationLimits limits,
+        Func<IServiceProvider, AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler,
+        Func<IServiceProvider, NpgsqlDataSource> dataSourceResolver,
         Action<PostgresWorkDispatcherOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(dataSourceResolver);
+        return AddBifrostPostgresWorkDispatcherCore(services, pool, limits, handler, configure, dataSourceResolver);
+    }
+
+    private static IServiceCollection AddBifrostPostgresWorkDispatcherCore(
+        IServiceCollection services,
+        string pool,
+        AllocationLimits limits,
+        Func<IServiceProvider, AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler,
+        Action<PostgresWorkDispatcherOptions>? configure,
+        Func<IServiceProvider, NpgsqlDataSource>? dataSourceResolver)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
@@ -59,8 +80,10 @@ public static partial class PostgresWorkDispatcherRegistration
                     "without linking their workflow documents. Set DurableWorkflowOptions.BatchDispatch to grant durable pools in batches.");
             }
 
-            var dataSource = DurableWorkflowRegistration.TryGetDataSource(provider)
-                ?? provider.GetRequiredService<NpgsqlDataSource>();
+            var dataSource = dataSourceResolver is not null
+                ? dataSourceResolver(provider)
+                : DurableWorkflowRegistration.TryGetDataSource(provider)
+                    ?? provider.GetRequiredService<NpgsqlDataSource>();
             var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
             var effectiveOptions = resolved;
             if (effectiveOptions.WakeNotifier is null && provider.GetService<IPoolWakeNotifier>() is { } registeredWakeNotifier)

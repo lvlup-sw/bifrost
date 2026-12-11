@@ -173,7 +173,7 @@ public sealed class BifrostServerTests
         ServerWorkflowSnapshot? waitingSnapshot = null;
         for (int i = 0; i < 100; i++)
         {
-            var queryResp = await client.GetAsync("/bifrost/v1/workflows/checkout/1/order-101:query");
+            var queryResp = await client.GetAsync("/bifrost/v1/workflows/checkout/1:query?scope=order-101");
             await Assert.That(queryResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
             waitingSnapshot = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
                 await queryResp.Content.ReadAsStreamAsync(),
@@ -191,11 +191,14 @@ public sealed class BifrostServerTests
         await Assert.That(waitingSnapshot.CurrentNode).IsEqualTo("await-webhook");
         await Assert.That(waitingSnapshot.Revision).IsEqualTo(2);
 
-        var attachTask = client.GetAsync("/bifrost/v1/workflows/checkout/1/order-101:attach");
+        var attachTask = client.GetAsync("/bifrost/v1/workflows/checkout/1:attach?scope=order-101");
         var signalResp = await client.PostAsync(
-            "/bifrost/v1/workflows/checkout/1/order-101:signal",
+            "/bifrost/v1/workflows:signal",
             JsonContent(new ServerWorkflowSignalRequest
             {
+                WorkflowName = "checkout",
+                WorkflowVersion = 1,
+                Scope = "order-101",
                 SignalName = "payment-captured",
                 DeduplicationId = "sig-1",
                 Payload = new { captured = true },
@@ -228,7 +231,7 @@ public sealed class BifrostServerTests
             }));
         await Assert.That(swsResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        var swsAttach = await client.GetAsync("/bifrost/v1/workflows/checkout/1/order-202:attach");
+        var swsAttach = await client.GetAsync("/bifrost/v1/workflows/checkout/1:attach?scope=order-202");
         var swsSettled = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await swsAttach.Content.ReadAsStreamAsync(),
             WireOptions);
@@ -356,10 +359,11 @@ public sealed class BifrostServerTests
 
         var bindings = serverApp.App.Services.GetRequiredService<HttpRemoteContinuationBindings>();
         string digest = new('c', 64);
-        bindings.RegisterJsonPointerHint("dep-pointer", "fairness.tier", "/customer/tier");
+        bindings.RegisterJsonPointerHint("tenant-trace", "dep-pointer", "fairness.tier", "/customer/tier");
 
         JsonElement samplePayload = JsonSerializer.SerializeToElement(new { customer = new { tier = "gold" } });
         var (fastKey, usedFastPath) = await bindings.EvaluateKeyOrPointerAsync(
+            "tenant-trace",
             "dep-pointer",
             digest,
             "fairness.tier",
@@ -371,6 +375,7 @@ public sealed class BifrostServerTests
 
         var concurrentTasks = Enumerable.Range(0, 8)
             .Select(i => bindings.EvaluateItemAsync(
+                "tenant-trace",
                 "dep-batch",
                 digest,
                 new BindingEvaluateItemV1
@@ -691,7 +696,7 @@ public sealed class BifrostServerTests
         Uri workerBaseUri,
         Action<IServiceCollection>? extraServices = null)
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -703,7 +708,7 @@ public sealed class BifrostServerTests
 
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
-            opts.AllowTenantHeaderFallback = true;
+            opts.UseInsecureDevelopmentDefaults();
             opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = 32;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);

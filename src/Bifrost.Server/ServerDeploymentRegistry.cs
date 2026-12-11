@@ -160,6 +160,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private readonly HttpRemoteContinuationBindings remoteBindings;
     private readonly HttpClient discoveryClient;
     private readonly bool ownsClient;
+    private readonly TimeSpan unaryTimeout;
+    private readonly bool hasStaticDefaultEndpoint;
     private readonly object routingGate = new();
     private readonly Dictionary<(string Tenant, string DeploymentId), CachedDeployment> byId = new();
     private readonly HashSet<(string Tenant, string DeploymentId)> drainedIds = new();
@@ -171,12 +173,14 @@ public sealed class ServerDeploymentRegistry : IDisposable
     /// <param name="endpointRegistry">The HTTP/2 endpoint registry.</param>
     /// <param name="remoteBindings">The batched remote binding evaluator.</param>
     /// <param name="discoveryClient">The HTTP/2 client used to query <c>GET /bifrost/v1/discovery</c>.</param>
+    /// <param name="unaryTimeout">Optional per-request timeout for <c>/discovery</c> requests (defaults to 30 seconds).</param>
     public ServerDeploymentRegistry(
         NpgsqlDataSource dataSource,
         ServerHandlerEndpointRegistry endpointRegistry,
         HttpRemoteContinuationBindings remoteBindings,
-        HttpClient discoveryClient)
-        : this(dataSource, endpointRegistry, remoteBindings, discoveryClient, ownsClient: false)
+        HttpClient discoveryClient,
+        TimeSpan? unaryTimeout = null)
+        : this(dataSource, endpointRegistry, remoteBindings, discoveryClient, ownsClient: false, unaryTimeout ?? TimeSpan.FromSeconds(30), hasStaticDefaultEndpoint: false)
     {
     }
 
@@ -185,18 +189,23 @@ public sealed class ServerDeploymentRegistry : IDisposable
         ServerHandlerEndpointRegistry endpointRegistry,
         HttpRemoteContinuationBindings remoteBindings,
         HttpClient discoveryClient,
-        bool ownsClient)
+        bool ownsClient,
+        TimeSpan unaryTimeout,
+        bool hasStaticDefaultEndpoint)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(endpointRegistry);
         ArgumentNullException.ThrowIfNull(remoteBindings);
         ArgumentNullException.ThrowIfNull(discoveryClient);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(unaryTimeout, TimeSpan.Zero);
 
         this.dataSource = dataSource;
         this.endpointRegistry = endpointRegistry;
         this.remoteBindings = remoteBindings;
         this.discoveryClient = discoveryClient;
         this.ownsClient = ownsClient;
+        this.unaryTimeout = unaryTimeout;
+        this.hasStaticDefaultEndpoint = hasStaticDefaultEndpoint;
     }
 
     /// <summary>Hydrates all persisted deployments from <c>bifrost_server.deployment</c> on server startup.</summary>
@@ -272,8 +281,6 @@ public sealed class ServerDeploymentRegistry : IDisposable
         var upcasterMap = ValidateUpcasterGraph(manifest.Upcasters);
         var effectiveSchemas = BuildEffectiveSchemaVersions(compiledServices, manifest.Upcasters, request.StateSchemaVersions);
 
-        await this.ValidateStateCompatibilityAgainstExistingAsync(tenant, effectiveSchemas, upcasterMap, cancellationToken);
-
         string deploymentId = !string.IsNullOrWhiteSpace(request.DeploymentId)
             ? request.DeploymentId.Trim()
             : $"dep-{SanitizeIdSegment(manifest.DeploymentName)}-{combinedDigest[..12]}";
@@ -281,16 +288,32 @@ public sealed class ServerDeploymentRegistry : IDisposable
         string normalizedBaseUri = NormalizeBaseUri(request.BaseUri);
         string manifestJson = JsonSerializer.Serialize(manifest, WireOptions);
         string schemasJson = JsonSerializer.Serialize(effectiveSchemas, WireOptions);
+        string activatedName = manifest.DeploymentName;
+        HandlerDiscoveryManifestV1 activatedManifest = manifest;
+        IReadOnlyList<CompiledService> activatedServices = compiledServices;
+        Dictionary<string, int> activatedSchemas = effectiveSchemas;
         DateTimeOffset registeredAt;
         bool draining = false;
 
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
+            await using (var lockCmd = new NpgsqlCommand(
+                "SELECT pg_advisory_xact_lock(hashtext('bifrost_server.deployment'), hashtext($1))",
+                conn,
+                tx))
+            {
+                lockCmd.Parameters.AddWithValue(tenant);
+                await lockCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await ValidateStateCompatibilityAgainstExistingAsync(tx, tenant, effectiveSchemas, upcasterMap, cancellationToken);
+
             await using var existingCmd = new NpgsqlCommand(
                 """
                 SELECT base_uri, graph_digest, draining, registered_at,
-                       manifest = $3::jsonb AND state_schema_versions = $4::jsonb
+                       manifest = $3::jsonb AND state_schema_versions = $4::jsonb,
+                       deployment_name, manifest::text, state_schema_versions::text
                 FROM bifrost_server.deployment
                 WHERE tenant = $1 AND deployment_id = $2
                 FOR UPDATE
@@ -307,6 +330,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
             string? existingDigest = null;
             DateTimeOffset existingAt = default;
             bool sameMetadata = false;
+            string? persistedName = null;
+            string? persistedManifestJson = null;
+            string? persistedSchemasJson = null;
             await using (var reader = await existingCmd.ExecuteReaderAsync(cancellationToken))
             {
                 if (await reader.ReadAsync(cancellationToken))
@@ -317,6 +343,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     draining = reader.GetBoolean(2);
                     existingAt = await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
                     sameMetadata = reader.GetBoolean(4);
+                    persistedName = reader.GetString(5);
+                    persistedManifestJson = reader.GetString(6);
+                    persistedSchemasJson = reader.GetString(7);
                 }
             }
 
@@ -336,6 +365,18 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 }
 
                 registeredAt = existingAt;
+                if (persistedName is not null && persistedManifestJson is not null && persistedSchemasJson is not null)
+                {
+                    var loadedManifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(persistedManifestJson, WireOptions);
+                    if (loadedManifest is not null)
+                    {
+                        activatedName = persistedName;
+                        activatedManifest = loadedManifest;
+                        activatedServices = CompileAllServices(loadedManifest.ServiceDefinitionsJson, out _);
+                        activatedSchemas = JsonSerializer.Deserialize<Dictionary<string, int>>(persistedSchemasJson, WireOptions)
+                            ?? effectiveSchemas;
+                    }
+                }
             }
             else
             {
@@ -369,12 +410,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
         this.ActivateInMemory(
             tenant,
             deploymentId,
-            manifest.DeploymentName,
+            activatedName,
             new Uri(normalizedBaseUri, UriKind.Absolute),
             combinedDigest,
-            manifest,
-            compiledServices,
-            effectiveSchemas,
+            activatedManifest,
+            activatedServices,
+            activatedSchemas,
             draining,
             registeredAt);
 
@@ -422,6 +463,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             }
         }
 
+        this.RebuildTenantActiveJobEndpoints(tenant);
         return await this.GetDeploymentStatusAsync(tenant, deploymentId, cancellationToken);
     }
 
@@ -537,6 +579,170 @@ public sealed class ServerDeploymentRegistry : IDisposable
         if (this.ownsClient)
         {
             this.discoveryClient.Dispose();
+        }
+    }
+
+    internal async ValueTask<(bool Found, string DeploymentId, string GraphDigest, WorkflowTransitionTable? Table)> TryResolveWorkflowForNewStartAsync(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string? deploymentOverride,
+        CancellationToken cancellationToken)
+    {
+        if (this.ShouldSyncTenantFromDatabase(deploymentOverride))
+        {
+            await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
+        }
+
+        bool found = this.TryResolveWorkflowForNewStart(
+            tenant,
+            workflowName,
+            workflowVersion,
+            deploymentOverride,
+            out string deploymentId,
+            out string graphDigest,
+            out var table);
+        return (found, deploymentId, graphDigest, table);
+    }
+
+    internal async ValueTask<string?> TryResolveJobDeploymentForNewStartAsync(
+        string tenant,
+        string jobName,
+        int jobVersion,
+        string? deploymentOverride,
+        CancellationToken cancellationToken)
+    {
+        if (this.ShouldSyncTenantFromDatabase(deploymentOverride))
+        {
+            await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
+        }
+
+        return this.TryResolveJobDeploymentForNewStart(tenant, jobName, jobVersion, deploymentOverride);
+    }
+
+    internal async ValueTask<(string DeploymentId, string GraphDigest, int TargetSchemaVersion)> ValidateMigrationTargetAsync(
+        string tenant,
+        string targetDeploymentId,
+        string workflowName,
+        int workflowVersion,
+        string? currentNode,
+        StateEnvelopeV1 currentState,
+        CancellationToken cancellationToken)
+    {
+        await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
+        return this.ValidateMigrationTarget(tenant, targetDeploymentId, workflowName, workflowVersion, currentNode, currentState);
+    }
+
+    internal async Task SyncTenantFromDatabaseAsync(string tenant, CancellationToken cancellationToken)
+    {
+        List<string>? missingIds = null;
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using (var headCmd = new NpgsqlCommand(
+            """
+            SELECT deployment_id, draining
+            FROM bifrost_server.deployment
+            WHERE tenant = $1
+            ORDER BY registered_at ASC
+            """,
+            conn))
+        {
+            headCmd.Parameters.AddWithValue(tenant);
+            await using var reader = await headCmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                string depId = reader.GetString(0);
+                bool draining = reader.GetBoolean(1);
+                lock (this.routingGate)
+                {
+                    if (this.byId.TryGetValue((tenant, depId), out var cached))
+                    {
+                        if (draining && !cached.Draining)
+                        {
+                            this.drainedIds.Add((tenant, depId));
+                            this.byId[(tenant, depId)] = cached with { Draining = true };
+                        }
+                    }
+                    else
+                    {
+                        (missingIds ??= []).Add(depId);
+                    }
+                }
+            }
+        }
+
+        if (missingIds is { Count: > 0 })
+        {
+            await using var loadCmd = new NpgsqlCommand(
+                """
+                SELECT deployment_id, deployment_name, base_uri, graph_digest, manifest::text, state_schema_versions::text, draining, registered_at
+                FROM bifrost_server.deployment
+                WHERE tenant = $1 AND deployment_id = ANY($2::text[])
+                ORDER BY registered_at ASC
+                """,
+                conn);
+            loadCmd.Parameters.AddWithValue(tenant);
+            loadCmd.Parameters.AddWithValue(missingIds.ToArray());
+            await using var reader = await loadCmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                string depId = reader.GetString(0);
+                string depName = reader.GetString(1);
+                Uri baseUri = new(reader.GetString(2), UriKind.Absolute);
+                string graphDigest = reader.GetString(3);
+                string manifestJson = reader.GetString(4);
+                string schemasJson = reader.GetString(5);
+                bool draining = reader.GetBoolean(6);
+                DateTimeOffset registeredAt = await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken);
+
+                var manifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(manifestJson, WireOptions);
+                if (manifest is null)
+                {
+                    continue;
+                }
+
+                var schemaVersions = JsonSerializer.Deserialize<Dictionary<string, int>>(schemasJson, WireOptions)
+                    ?? new Dictionary<string, int>(StringComparer.Ordinal);
+                var compiled = CompileAllServices(manifest.ServiceDefinitionsJson, out _);
+                this.ActivateInMemory(tenant, depId, depName, baseUri, graphDigest, manifest, compiled, schemaVersions, draining, registeredAt);
+            }
+        }
+
+        this.RebuildTenantActiveJobEndpoints(tenant);
+    }
+
+    private bool ShouldSyncTenantFromDatabase(string? deploymentOverride)
+    {
+        if (!this.hasStaticDefaultEndpoint || !string.IsNullOrWhiteSpace(deploymentOverride))
+        {
+            return true;
+        }
+
+        lock (this.routingGate)
+        {
+            return this.byId.Count > 0;
+        }
+    }
+
+    private void RebuildTenantActiveJobEndpoints(string tenant)
+    {
+        lock (this.routingGate)
+        {
+            foreach (var ((jobTenant, jobKey), candidates) in this.jobDeployments)
+            {
+                if (!string.Equals(jobTenant, tenant, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                for (int i = candidates.Count - 1; i >= 0; i--)
+                {
+                    if (this.byId.TryGetValue((tenant, candidates[i]), out var dep) && !dep.Draining)
+                    {
+                        this.endpointRegistry.RegisterJob(tenant, jobKey, dep.BaseUri);
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -901,19 +1107,33 @@ public sealed class ServerDeploymentRegistry : IDisposable
         };
         BifrostServerTelemetry.InjectTraceContext(req, activity, out _, out _);
 
-        using var resp = await this.discoveryClient.SendAsync(req, cancellationToken);
-        if (!resp.IsSuccessStatusCode)
-        {
-            throw new DeploymentPreflightException(
-                $"Worker discovery endpoint '{discoveryUri}' returned HTTP {(int)resp.StatusCode}.");
-        }
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(this.unaryTimeout);
+        var effectiveToken = timeoutCts.Token;
 
-        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
-        return await JsonSerializer.DeserializeAsync<HandlerDiscoveryManifestV1>(stream, WireOptions, cancellationToken)
-            ?? throw new DeploymentPreflightException("Worker discovery endpoint returned a null manifest.");
+        try
+        {
+            using var resp = await this.discoveryClient.SendAsync(req, effectiveToken);
+            if (!resp.IsSuccessStatusCode)
+            {
+                throw new DeploymentPreflightException(
+                    $"Worker discovery endpoint '{discoveryUri}' returned HTTP {(int)resp.StatusCode}.");
+            }
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(effectiveToken);
+            return await JsonSerializer.DeserializeAsync<HandlerDiscoveryManifestV1>(stream, WireOptions, effectiveToken)
+                ?? throw new DeploymentPreflightException("Worker discovery endpoint returned a null manifest.");
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Worker discovery endpoint '{discoveryUri}' exceeded unary timeout ({this.unaryTimeout}).",
+                ex);
+        }
     }
 
-    private async Task ValidateStateCompatibilityAgainstExistingAsync(
+    private static async Task ValidateStateCompatibilityAgainstExistingAsync(
+        NpgsqlTransaction tx,
         string tenant,
         Dictionary<string, int> targetSchemas,
         Dictionary<(string SchemaId, int FromVersion), int> upcasterMap,
@@ -925,7 +1145,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
 
         var priorVersions = new HashSet<(string SchemaId, int Version)>();
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        var conn = tx.Connection!;
 
         await using (var depCmd = new NpgsqlCommand(
             """
@@ -933,7 +1153,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
             FROM bifrost_server.deployment
             WHERE tenant = $1 AND NOT draining
             """,
-            conn))
+            conn,
+            tx))
         {
             depCmd.Parameters.AddWithValue(tenant);
             await using var reader = await depCmd.ExecuteReaderAsync(cancellationToken);
@@ -956,7 +1177,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
             FROM bifrost_server.workflow_run
             WHERE tenant = $1 AND status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
             """,
-            conn))
+            conn,
+            tx))
         {
             runCmd.Parameters.AddWithValue(tenant);
             await using var reader = await runCmd.ExecuteReaderAsync(cancellationToken);
@@ -1001,14 +1223,14 @@ public sealed class ServerDeploymentRegistry : IDisposable
         bool draining,
         DateTimeOffset registeredAt)
     {
-        this.endpointRegistry.RegisterDeployment(deploymentId, baseUri);
+        this.endpointRegistry.RegisterDeployment(tenant, deploymentId, baseUri);
         if (manifest.Bindings is not null)
         {
             foreach (var binding in manifest.Bindings)
             {
                 if (!string.IsNullOrWhiteSpace(binding.JsonPointer))
                 {
-                    this.remoteBindings.RegisterJsonPointerHint(deploymentId, binding.BindingId, binding.JsonPointer);
+                    this.remoteBindings.RegisterJsonPointerHint(tenant, deploymentId, binding.BindingId, binding.JsonPointer);
                 }
             }
         }
@@ -1061,7 +1283,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 {
                     if (!draining)
                     {
-                        this.endpointRegistry.RegisterJob(jobKey, baseUri);
+                        this.endpointRegistry.RegisterJob(tenant, jobKey, baseUri);
                     }
 
                     if (!this.jobDeployments.TryGetValue((tenant, jobKey), out var list))

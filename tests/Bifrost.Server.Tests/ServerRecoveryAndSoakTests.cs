@@ -176,7 +176,7 @@ public sealed class ServerRecoveryAndSoakTests
         await Assert.That(parked.Attempt).IsEqualTo(1);
         barrier.Interrupt();
 
-        var attachResp = await client.GetAsync("/bifrost/v1/workflows/three-step-recovery/1/run-midstep-kill-1:attach");
+        var attachResp = await client.GetAsync("/bifrost/v1/workflows/three-step-recovery/1:attach?scope=run-midstep-kill-1");
         await Assert.That(attachResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await attachResp.Content.ReadAsStreamAsync(),
@@ -278,7 +278,7 @@ public sealed class ServerRecoveryAndSoakTests
         await Assert.That(parked.Attempt).IsEqualTo(1);
         barrier.Interrupt();
 
-        var attachResp = await client.GetAsync("/bifrost/v1/workflows/effect-kill-flow/1/charge-kill-1:attach");
+        var attachResp = await client.GetAsync("/bifrost/v1/workflows/effect-kill-flow/1:attach?scope=charge-kill-1");
         await Assert.That(attachResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await attachResp.Content.ReadAsStreamAsync(),
@@ -370,7 +370,7 @@ public sealed class ServerRecoveryAndSoakTests
         var zombie = attemptOnePoint.Credentials;
         barrier.Interrupt();
 
-        var settledResp = await client.GetAsync("/bifrost/v1/workflows/zombie-fence-flow/1/zombie-run-1:attach");
+        var settledResp = await client.GetAsync("/bifrost/v1/workflows/zombie-fence-flow/1:attach?scope=zombie-run-1");
         var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await settledResp.Content.ReadAsStreamAsync(),
             WireOptions))!;
@@ -856,7 +856,7 @@ public sealed class ServerRecoveryAndSoakTests
             "DELETE FROM bifrost_allocation.outcome WHERE tenant = $1",
             "DELETE FROM bifrost_allocation.open_work WHERE tenant = $1",
             "DELETE FROM bifrost_allocation.intent WHERE tenant = $1 AND outcome_kind IS NOT NULL",
-            "DELETE FROM bifrost_allocation.generation AS g WHERE g.tenant = $1 AND g.scope LIKE 'soak-%' AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i WHERE i.tenant = g.tenant AND i.scope = g.scope)",
+            "DELETE FROM bifrost_allocation.generation AS g WHERE g.tenant = $1 AND (g.scope LIKE 'soak-%' OR g.scope LIKE 'wf:%:soak-%') AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i WHERE i.tenant = g.tenant AND i.scope = g.scope)",
         ];
         foreach (string sql in pruneStatements)
         {
@@ -1025,7 +1025,7 @@ public sealed class ServerRecoveryAndSoakTests
 
     private static async Task<RunningApp> StartServerHostAsync(string connectionString, Uri workerBaseUri)
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -1034,7 +1034,7 @@ public sealed class ServerRecoveryAndSoakTests
 
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
-            opts.AllowTenantHeaderFallback = true;
+            opts.UseInsecureDevelopmentDefaults();
             opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = 32;
             opts.StepLeaseDuration = TimeSpan.FromMilliseconds(350);

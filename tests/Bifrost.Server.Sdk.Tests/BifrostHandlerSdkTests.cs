@@ -271,7 +271,7 @@ public sealed class BifrostHandlerSdkTests
             }));
         await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
 
-        var settledResp = await client.GetAsync("/bifrost/v1/workflows/payment-flow/1/pay-disconnect-1:attach");
+        var settledResp = await client.GetAsync("/bifrost/v1/workflows/payment-flow/1:attach?scope=pay-disconnect-1");
         await Assert.That(settledResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await settledResp.Content.ReadAsStreamAsync(),
@@ -549,7 +549,7 @@ public sealed class BifrostHandlerSdkTests
 
     private static async Task<RunningApp> StartServerHostAsync(string connectionString, Uri workerBaseUri)
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -561,7 +561,7 @@ public sealed class BifrostHandlerSdkTests
 
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
-            opts.AllowTenantHeaderFallback = true;
+            opts.UseInsecureDevelopmentDefaults();
             opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = 32;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);

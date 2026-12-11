@@ -4,8 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using System.Buffers.Binary;
-using System.Collections.Concurrent;
 using System.Data;
 using System.Security.Cryptography;
 using System.Text;
@@ -69,33 +67,36 @@ public sealed class ServerStepStore
             SELECT $1, $6, $7, $8, $9::jsonb
             FROM active_lease
             ON CONFLICT (tenant, effect_scope, step_key) DO NOTHING
-            RETURNING payload::text
+            RETURNING payload::text AS payload_text, schema_id
+        ),
+        existing AS (
+            SELECT m.payload::text AS payload_text, m.schema_id
+            FROM bifrost_effects.attempt_step_memo AS m
+            WHERE m.tenant = $1
+              AND m.effect_scope = $6
+              AND m.step_key = $7
+              AND EXISTS (SELECT 1 FROM active_lease)
         )
         SELECT
             EXISTS (SELECT 1 FROM active_lease),
-            COALESCE(
-                (SELECT payload FROM inserted),
-                (SELECT m.payload::text
-                 FROM bifrost_effects.attempt_step_memo AS m
-                 WHERE m.tenant = $1
-                   AND m.effect_scope = $6
-                   AND m.step_key = $7
-                   AND EXISTS (SELECT 1 FROM active_lease))
-            )
+            COALESCE((SELECT payload_text FROM inserted), (SELECT payload_text FROM existing)),
+            CASE
+                WHEN EXISTS (SELECT 1 FROM inserted) THEN (SELECT schema_id FROM inserted)
+                ELSE (SELECT schema_id FROM existing)
+            END
         """;
 
-    private const string ActiveLeaseCheckSql = """
-        SELECT EXISTS (
-            SELECT 1
-            FROM bifrost_allocation.intent
-            WHERE tenant = $1
-              AND invocation_id = $2
-              AND generation = $3
-              AND work_id = $4
-              AND lease_id = $5
-              AND outcome_kind IS NULL
-              AND lease_expires_at > clock_timestamp()
-        )
+    private const string LockActiveLeaseSql = """
+        SELECT 1
+        FROM bifrost_allocation.intent
+        WHERE tenant = $1
+          AND invocation_id = $2
+          AND generation = $3
+          AND work_id = $4
+          AND lease_id = $5
+          AND outcome_kind IS NULL
+          AND lease_expires_at > clock_timestamp()
+        FOR NO KEY UPDATE
         """;
 
     private const string HasUnconfirmedEffectSql = """
@@ -113,7 +114,6 @@ public sealed class ServerStepStore
     private readonly NpgsqlDataSource dataSource;
     private readonly ServerLeaseTokenCodec tokenCodec;
     private readonly TimeProvider clock;
-    private readonly ConcurrentDictionary<Guid, int> activePermitsByWorkId = new();
 
     /// <summary>Initializes a new instance of the <see cref="ServerStepStore"/> class.</summary>
     /// <param name="dataSource">The workload PostgreSQL data source.</param>
@@ -181,7 +181,7 @@ public sealed class ServerStepStore
     }
 
     /// <summary>
-    /// Persists a sub-step memo under the active lease token fence, rejecting expired or evicted zombie attempts.
+    /// Persists a sub-step memo under the active lease token fence, rejecting expired, evicted, or cross-effect-scope writes.
     /// </summary>
     /// <param name="leaseToken">The signed lease token.</param>
     /// <param name="tenant">The expected tenant.</param>
@@ -192,8 +192,8 @@ public sealed class ServerStepStore
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="expectedInvocationId">Optional expected invocation identifier verified against the lease token.</param>
     /// <param name="expectedWorkId">Optional expected work identifier verified against the lease token.</param>
-    /// <returns>The fence status and stored JSON payload when applied.</returns>
-    public async ValueTask<(LeaseFenceStatus Status, JsonElement? StoredValue)> WriteFencedMemoAsync(
+    /// <returns>The fence status, stored JSON payload, and stored schema identifier when applied.</returns>
+    public async ValueTask<(LeaseFenceStatus Status, JsonElement? StoredValue, string? StoredSchemaId)> WriteFencedMemoAsync(
         string leaseToken,
         string tenant,
         string effectScope,
@@ -204,10 +204,10 @@ public sealed class ServerStepStore
         Guid? expectedInvocationId = null,
         Guid? expectedWorkId = null)
     {
-        var check = this.VerifyTokenClaims(leaseToken, tenant, expectedInvocationId, expectedWorkId, out var claims);
+        var check = this.VerifyTokenClaims(leaseToken, tenant, effectScope, expectedInvocationId, expectedWorkId, out var claims);
         if (check != LeaseFenceStatus.Applied || claims is null)
         {
-            return (check, null);
+            return (check, null, null);
         }
 
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
@@ -217,7 +217,7 @@ public sealed class ServerStepStore
         command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = claims.Generation });
         command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = claims.WorkId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = claims.LeaseId });
-        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = effectScope });
+        command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = claims.EffectScope });
         command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = stepKey });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)schemaId ?? DBNull.Value });
         command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = value.GetRawText() });
@@ -225,12 +225,13 @@ public sealed class ServerStepStore
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken) || !reader.GetBoolean(0))
         {
-            return (LeaseFenceStatus.StaleLease, null);
+            return (LeaseFenceStatus.StaleLease, null, null);
         }
 
         string storedText = reader.GetString(1);
+        string? storedSchemaId = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetString(2);
         using var parsed = JsonDocument.Parse(storedText);
-        return (LeaseFenceStatus.Applied, parsed.RootElement.Clone());
+        return (LeaseFenceStatus.Applied, parsed.RootElement.Clone(), storedSchemaId);
     }
 
     /// <summary>
@@ -250,28 +251,28 @@ public sealed class ServerStepStore
             return (LeaseFenceStatus.Unauthorized, null);
         }
 
-        var check = this.VerifyTokenClaims(request.LeaseToken, request.Tenant, invocationId, workId, out var claims);
+        var check = this.VerifyTokenClaims(request.LeaseToken, request.Tenant, request.EffectScope, invocationId, workId, out var claims);
         if (check != LeaseFenceStatus.Applied || claims is null)
         {
             return (check, null);
         }
 
-        Guid occurrenceId = DeriveDeterministicGuid("effect-scope", request.Tenant, request.EffectScope);
-        Guid caseId = DeriveDeterministicGuid("effect-case", request.Tenant, claims.InvocationId.ToString("N"), occurrenceId.ToString("N"), request.EffectKey);
+        Guid occurrenceId = DeriveDeterministicGuid("effect-scope", claims.Tenant, claims.EffectScope);
+        Guid caseId = DeriveDeterministicGuid("effect-case", claims.Tenant, occurrenceId.ToString("N"), request.EffectKey);
         activity?.SetTag("bifrost.invocation.id", claims.InvocationId);
         activity?.SetTag("bifrost.work.id", claims.WorkId);
         activity?.SetTag("bifrost.effect.case.id", caseId);
 
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        if (!await IsLeaseActiveAsync(tx, claims, cancellationToken))
+        if (!await LockActiveLeaseAsync(tx, claims, cancellationToken))
         {
             return (LeaseFenceStatus.StaleLease, null);
         }
 
         await using var existingCmd = new NpgsqlCommand(
             """
-            SELECT revision, last_send_revision, observation, evidence, payload_digest
+            SELECT revision, last_send_revision, observation, evidence, payload_digest, invocation_id, work_id
             FROM bifrost_effects.review_case
             WHERE tenant = $1 AND case_id = $2
             FOR UPDATE
@@ -286,6 +287,8 @@ public sealed class ServerStepStore
         short? observation = null;
         string? evidence = null;
         string? storedDigest = null;
+        Guid existingInvocationId = default;
+        Guid existingWorkId = default;
         bool found = false;
         await using (var reader = await existingCmd.ExecuteReaderAsync(cancellationToken))
         {
@@ -297,46 +300,27 @@ public sealed class ServerStepStore
                 observation = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetInt16(2);
                 evidence = await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3);
                 storedDigest = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4);
+                existingInvocationId = reader.GetGuid(5);
+                existingWorkId = reader.GetGuid(6);
             }
         }
 
         if (!found)
         {
-            await using var insertCase = new NpgsqlCommand(
-                """
-                INSERT INTO bifrost_effects.review_case (
-                    tenant, scope, generation, invocation_id, case_id, work_id, kind,
-                    occurrence_id, item_key, destination, account, adapter_version, payload_digest,
-                    replay_ticks, first_send_at, replay_until, last_send_revision, created_at,
-                    revision, owner, observation, evidence, proof_revision
-                )
-                VALUES (
-                    $1, $2, $3, $4, $5, $6, $7,
-                    $8, $9, $10, $1, 'bifrost.handler.v1', $11,
-                    $12, clock_timestamp(), clock_timestamp() + interval '7 days', 1, clock_timestamp(),
-                    1, $13, NULL, NULL, NULL
-                )
-                """,
-                connection,
-                tx);
-            insertCase.Parameters.AddWithValue(claims.Tenant);
-            insertCase.Parameters.AddWithValue(claims.Scope);
-            insertCase.Parameters.AddWithValue(claims.Generation);
-            insertCase.Parameters.AddWithValue(claims.InvocationId);
-            insertCase.Parameters.AddWithValue(caseId);
-            insertCase.Parameters.AddWithValue(claims.WorkId);
-            insertCase.Parameters.AddWithValue(ExternalEffectKind);
-            insertCase.Parameters.AddWithValue(occurrenceId);
-            insertCase.Parameters.AddWithValue(request.EffectKey);
-            insertCase.Parameters.AddWithValue(request.Resource);
-            insertCase.Parameters.AddWithValue(request.PayloadDigest);
-            insertCase.Parameters.AddWithValue(DefaultReplayTicks);
-            insertCase.Parameters.AddWithValue(claims.LeaseId.ToString("N"));
-            await insertCase.ExecuteNonQueryAsync(cancellationToken);
+            await InsertReviewCaseAsync(
+                tx,
+                claims,
+                caseId,
+                occurrenceId,
+                request.EffectKey,
+                request.Resource,
+                request.PayloadDigest,
+                observation: null,
+                evidence: null,
+                cancellationToken);
 
             await AppendEffectEventAsync(tx, claims.Tenant, caseId, 1, claims.LeaseId, observation: null, proofRevision: null, "{\"event\":\"authorized\"}", cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            this.TrackPendingPermit(claims.WorkId);
             return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
             {
                 Disposition = EffectPermitDispositionV1.Granted,
@@ -347,8 +331,31 @@ public sealed class ServerStepStore
 
         if (!string.Equals(storedDigest, request.PayloadDigest, StringComparison.Ordinal))
         {
+            Guid conflictCaseId = DeriveDeterministicGuid(
+                "effect-conflict",
+                claims.Tenant,
+                caseId.ToString("N"),
+                claims.WorkId.ToString("N"),
+                request.PayloadDigest);
+            string conflictEvidence = JsonSerializer.Serialize(new
+            {
+                reason = "PayloadDigestMismatch",
+                originalCaseId = caseId.ToString("N"),
+                storedDigest,
+                requestedDigest = request.PayloadDigest,
+            });
+            await UpsertQuarantineReviewCaseAsync(
+                tx,
+                claims,
+                conflictCaseId,
+                occurrenceId,
+                request.EffectKey,
+                request.Resource,
+                request.PayloadDigest,
+                conflictEvidence,
+                cancellationToken);
+            await AppendEffectEventAsync(tx, claims.Tenant, conflictCaseId, 1, claims.LeaseId, ObservationUncertain, proofRevision: null, conflictEvidence, cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            this.TrackPendingPermit(claims.WorkId);
             return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
             {
                 Disposition = EffectPermitDispositionV1.QuarantinedReviewRequired,
@@ -386,6 +393,9 @@ public sealed class ServerStepStore
                     last_send_revision = $3,
                     work_id = $4,
                     owner = $5,
+                    invocation_id = $6,
+                    generation = $7,
+                    scope = $8,
                     observation = NULL,
                     evidence = NULL,
                     proof_revision = NULL
@@ -398,11 +408,13 @@ public sealed class ServerStepStore
             reopen.Parameters.AddWithValue(nextRev);
             reopen.Parameters.AddWithValue(claims.WorkId);
             reopen.Parameters.AddWithValue(claims.LeaseId.ToString("N"));
+            reopen.Parameters.AddWithValue(claims.InvocationId);
+            reopen.Parameters.AddWithValue(claims.Generation);
+            reopen.Parameters.AddWithValue(claims.Scope);
             await reopen.ExecuteNonQueryAsync(cancellationToken);
 
             await AppendEffectEventAsync(tx, claims.Tenant, caseId, nextRev, claims.LeaseId, observation: null, proofRevision: null, "{\"event\":\"reauthorized\"}", cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            this.TrackPendingPermit(claims.WorkId);
             return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
             {
                 Disposition = EffectPermitDispositionV1.Granted,
@@ -411,8 +423,31 @@ public sealed class ServerStepStore
             });
         }
 
+        if (existingInvocationId != claims.InvocationId || existingWorkId != claims.WorkId)
+        {
+            Guid reenterConflictCaseId = DeriveDeterministicGuid(
+                "effect-unconfirmed-reentry",
+                claims.Tenant,
+                caseId.ToString("N"),
+                claims.WorkId.ToString("N"));
+            string reentryEvidence = JsonSerializer.Serialize(new
+            {
+                reason = "PriorPermitUnconfirmed",
+                originalCaseId = caseId.ToString("N"),
+            });
+            await UpsertQuarantineReviewCaseAsync(
+                tx,
+                claims,
+                reenterConflictCaseId,
+                occurrenceId,
+                request.EffectKey,
+                request.Resource,
+                request.PayloadDigest,
+                reentryEvidence,
+                cancellationToken);
+        }
+
         await tx.CommitAsync(cancellationToken);
-        this.TrackPendingPermit(claims.WorkId);
         return (LeaseFenceStatus.Applied, new EffectAuthorizeResponseV1
         {
             Disposition = EffectPermitDispositionV1.QuarantinedReviewRequired,
@@ -440,12 +475,13 @@ public sealed class ServerStepStore
             return (LeaseFenceStatus.Unauthorized, null);
         }
 
-        var check = this.VerifyTokenClaims(request.LeaseToken, request.Tenant, invocationId, workId, out var claims);
+        var check = this.VerifyTokenClaims(request.LeaseToken, request.Tenant, expectedEffectScope: null, invocationId, workId, out var claims);
         if (check != LeaseFenceStatus.Applied || claims is null)
         {
             return (check, null);
         }
 
+        Guid occurrenceId = DeriveDeterministicGuid("effect-scope", claims.Tenant, claims.EffectScope);
         activity?.SetTag("bifrost.invocation.id", claims.InvocationId);
         activity?.SetTag("bifrost.work.id", claims.WorkId);
         activity?.SetTag("bifrost.effect.case.id", caseId);
@@ -464,7 +500,7 @@ public sealed class ServerStepStore
 
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        if (!await IsLeaseActiveAsync(tx, claims, cancellationToken))
+        if (!await LockActiveLeaseAsync(tx, claims, cancellationToken))
         {
             return (LeaseFenceStatus.StaleLease, null);
         }
@@ -476,7 +512,11 @@ public sealed class ServerStepStore
                 observation = $3,
                 evidence = $4,
                 proof_revision = CASE WHEN $3 = 2 THEN last_send_revision ELSE NULL END
-            WHERE tenant = $1 AND case_id = $2 AND item_key = $5
+            WHERE tenant = $1
+              AND case_id = $2
+              AND item_key = $5
+              AND occurrence_id = $6
+              AND work_id = $7
             RETURNING revision, proof_revision
             """,
             connection,
@@ -486,6 +526,8 @@ public sealed class ServerStepStore
         update.Parameters.AddWithValue(obsCode);
         update.Parameters.AddWithValue(evidenceJson);
         update.Parameters.AddWithValue(request.EffectKey);
+        update.Parameters.AddWithValue(occurrenceId);
+        update.Parameters.AddWithValue(claims.WorkId);
 
         long newRevision;
         long? proofRevision;
@@ -502,10 +544,6 @@ public sealed class ServerStepStore
 
         await AppendEffectEventAsync(tx, claims.Tenant, caseId, newRevision, claims.LeaseId, obsCode, proofRevision, evidenceJson, cancellationToken);
         await tx.CommitAsync(cancellationToken);
-        if (obsCode is ObservationApplied or ObservationAborted)
-        {
-            this.ReleasePendingPermit(claims.WorkId);
-        }
 
         return (LeaseFenceStatus.Applied, new EffectObserveResponseV1
         {
@@ -513,30 +551,6 @@ public sealed class ServerStepStore
             Quarantined = obsCode == ObservationUncertain,
             RecordedRevision = (int)Math.Clamp(newRevision, 1, int.MaxValue),
         });
-    }
-
-    internal bool MayHaveUnconfirmedEffects(Guid workId) =>
-        this.activePermitsByWorkId.ContainsKey(workId);
-
-    private void TrackPendingPermit(Guid workId) =>
-        this.activePermitsByWorkId.AddOrUpdate(workId, 1, static (_, count) => count + 1);
-
-    private void ReleasePendingPermit(Guid workId)
-    {
-        while (this.activePermitsByWorkId.TryGetValue(workId, out int current))
-        {
-            if (current <= 1)
-            {
-                if (this.activePermitsByWorkId.TryRemove(new KeyValuePair<Guid, int>(workId, current)))
-                {
-                    return;
-                }
-            }
-            else if (this.activePermitsByWorkId.TryUpdate(workId, current - 1, current))
-            {
-                return;
-            }
-        }
     }
 
     /// <summary>
@@ -562,18 +576,133 @@ public sealed class ServerStepStore
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    private static async Task<bool> IsLeaseActiveAsync(
+    internal static async ValueTask<bool> HasUnconfirmedExternalEffectsInTransactionAsync(
+        NpgsqlTransaction tx,
+        string tenant,
+        Guid invocationId,
+        Guid workId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(HasUnconfirmedEffectSql, tx.Connection, tx);
+        command.Parameters.AddWithValue(tenant);
+        command.Parameters.AddWithValue(invocationId);
+        command.Parameters.AddWithValue(workId);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    private static async Task InsertReviewCaseAsync(
+        NpgsqlTransaction tx,
+        ScopedLeaseTokenClaims claims,
+        Guid caseId,
+        Guid occurrenceId,
+        string effectKey,
+        string resource,
+        string payloadDigest,
+        short? observation,
+        string? evidence,
+        CancellationToken cancellationToken)
+    {
+        await using var insertCase = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_effects.review_case (
+                tenant, scope, generation, invocation_id, case_id, work_id, kind,
+                occurrence_id, item_key, destination, account, adapter_version, payload_digest,
+                replay_ticks, first_send_at, replay_until, last_send_revision, created_at,
+                revision, owner, observation, evidence, proof_revision
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7,
+                $8, $9, $10, $1, 'bifrost.handler.v1', $11,
+                $12, clock_timestamp(), clock_timestamp() + interval '7 days', 1, clock_timestamp(),
+                1, $13, $14, $15, NULL
+            )
+            """,
+            tx.Connection,
+            tx);
+        insertCase.Parameters.AddWithValue(claims.Tenant);
+        insertCase.Parameters.AddWithValue(claims.Scope);
+        insertCase.Parameters.AddWithValue(claims.Generation);
+        insertCase.Parameters.AddWithValue(claims.InvocationId);
+        insertCase.Parameters.AddWithValue(caseId);
+        insertCase.Parameters.AddWithValue(claims.WorkId);
+        insertCase.Parameters.AddWithValue(ExternalEffectKind);
+        insertCase.Parameters.AddWithValue(occurrenceId);
+        insertCase.Parameters.AddWithValue(effectKey);
+        insertCase.Parameters.AddWithValue(resource);
+        insertCase.Parameters.AddWithValue(payloadDigest);
+        insertCase.Parameters.AddWithValue(DefaultReplayTicks);
+        insertCase.Parameters.AddWithValue(claims.LeaseId.ToString("N"));
+        insertCase.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Smallint, Value = (object?)observation ?? DBNull.Value });
+        insertCase.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)evidence ?? DBNull.Value });
+        await insertCase.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async Task UpsertQuarantineReviewCaseAsync(
+        NpgsqlTransaction tx,
+        ScopedLeaseTokenClaims claims,
+        Guid caseId,
+        Guid occurrenceId,
+        string effectKey,
+        string resource,
+        string payloadDigest,
+        string evidence,
+        CancellationToken cancellationToken)
+    {
+        await using var upsert = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_effects.review_case (
+                tenant, scope, generation, invocation_id, case_id, work_id, kind,
+                occurrence_id, item_key, destination, account, adapter_version, payload_digest,
+                replay_ticks, first_send_at, replay_until, last_send_revision, created_at,
+                revision, owner, observation, evidence, proof_revision
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7,
+                $8, $9, $10, $1, 'bifrost.handler.v1', $11,
+                $12, clock_timestamp(), clock_timestamp() + interval '7 days', 1, clock_timestamp(),
+                1, $13, 1, $14, NULL
+            )
+            ON CONFLICT (tenant, case_id) DO UPDATE
+            SET invocation_id = EXCLUDED.invocation_id,
+                generation = EXCLUDED.generation,
+                work_id = EXCLUDED.work_id,
+                owner = EXCLUDED.owner,
+                observation = 1,
+                evidence = EXCLUDED.evidence,
+                revision = bifrost_effects.review_case.revision + 1
+            """,
+            tx.Connection,
+            tx);
+        upsert.Parameters.AddWithValue(claims.Tenant);
+        upsert.Parameters.AddWithValue(claims.Scope);
+        upsert.Parameters.AddWithValue(claims.Generation);
+        upsert.Parameters.AddWithValue(claims.InvocationId);
+        upsert.Parameters.AddWithValue(caseId);
+        upsert.Parameters.AddWithValue(claims.WorkId);
+        upsert.Parameters.AddWithValue(ExternalEffectKind);
+        upsert.Parameters.AddWithValue(occurrenceId);
+        upsert.Parameters.AddWithValue($"{effectKey}#conflict:{caseId:N}");
+        upsert.Parameters.AddWithValue(resource);
+        upsert.Parameters.AddWithValue(payloadDigest);
+        upsert.Parameters.AddWithValue(DefaultReplayTicks);
+        upsert.Parameters.AddWithValue(claims.LeaseId.ToString("N"));
+        upsert.Parameters.AddWithValue(evidence);
+        await upsert.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async Task<bool> LockActiveLeaseAsync(
         NpgsqlTransaction tx,
         ScopedLeaseTokenClaims claims,
         CancellationToken cancellationToken)
     {
-        await using var cmd = new NpgsqlCommand(ActiveLeaseCheckSql, tx.Connection, tx);
+        await using var cmd = new NpgsqlCommand(LockActiveLeaseSql, tx.Connection, tx);
         cmd.Parameters.AddWithValue(claims.Tenant);
         cmd.Parameters.AddWithValue(claims.InvocationId);
         cmd.Parameters.AddWithValue(claims.Generation);
         cmd.Parameters.AddWithValue(claims.WorkId);
         cmd.Parameters.AddWithValue(claims.LeaseId);
-        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken);
     }
 
     private static async Task AppendEffectEventAsync(
@@ -626,6 +755,7 @@ public sealed class ServerStepStore
     private LeaseFenceStatus VerifyTokenClaims(
         string? leaseToken,
         string expectedTenant,
+        string? expectedEffectScope,
         Guid? expectedInvocationId,
         Guid? expectedWorkId,
         out ScopedLeaseTokenClaims? claims)
@@ -637,6 +767,11 @@ public sealed class ServerStepStore
         }
 
         if (!string.Equals(claims!.Tenant, expectedTenant, StringComparison.Ordinal))
+        {
+            return LeaseFenceStatus.Forbidden;
+        }
+
+        if (expectedEffectScope is not null && !string.Equals(claims.EffectScope, expectedEffectScope, StringComparison.Ordinal))
         {
             return LeaseFenceStatus.Forbidden;
         }

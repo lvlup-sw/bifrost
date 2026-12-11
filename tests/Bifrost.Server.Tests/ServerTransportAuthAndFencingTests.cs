@@ -232,7 +232,7 @@ public sealed class ServerTransportAuthAndFencingTests
 
         var (liveLeaseToken, liveEffectScope, liveInvId, liveWorkId) = await activeStepEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        var crossTenantQuery = await betaHttp.GetAsync("/bifrost/v1/workflows/secure-flow/1/alpha-run-1:query");
+        var crossTenantQuery = await betaHttp.GetAsync("/bifrost/v1/workflows/secure-flow/1:query?scope=alpha-run-1");
         await Assert.That(crossTenantQuery.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
 
         var alphaInspectorWfs = await alphaHttp.GetAsync("/bifrost/api/workflows");
@@ -302,6 +302,7 @@ public sealed class ServerTransportAuthAndFencingTests
         {
             Tenant = "tenant-alpha",
             Scope = "alpha-run-1",
+            EffectScope = liveEffectScope,
             InvocationId = liveInvId,
             WorkId = liveWorkId,
             LeaseId = Guid.CreateVersion7(),
@@ -324,6 +325,7 @@ public sealed class ServerTransportAuthAndFencingTests
         {
             Tenant = "tenant-alpha",
             Scope = "alpha-run-1",
+            EffectScope = liveEffectScope,
             InvocationId = liveInvId,
             WorkId = liveWorkId,
             LeaseId = Guid.CreateVersion7(),
@@ -343,7 +345,7 @@ public sealed class ServerTransportAuthAndFencingTests
         await Assert.That(supersededGenResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
 
         releaseActiveStep.TrySetResult(true);
-        var settledResp = await alphaHttp.GetAsync("/bifrost/v1/workflows/secure-flow/1/alpha-run-1:attach");
+        var settledResp = await alphaHttp.GetAsync("/bifrost/v1/workflows/secure-flow/1:attach?scope=alpha-run-1");
         await Assert.That(settledResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await settledResp.Content.ReadAsStreamAsync(),

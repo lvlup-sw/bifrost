@@ -41,8 +41,17 @@ const Bifrost.Aspire.BifrostAspireExtensions.DeploymentIdVariable = "BIFROST_DEP
 const Bifrost.Aspire.BifrostAspireExtensions.MigrateOnStartupVariable = "BIFROST_MIGRATE_ON_STARTUP" -> string!
 const Bifrost.Aspire.BifrostAspireExtensions.PostgresConnectionVariable = "BIFROST_POSTGRES_CONNECTION" -> string!
 const Bifrost.Aspire.BifrostAspireExtensions.ServerUrlVariable = "BIFROST_SERVER_URL" -> string!
-const Bifrost.Aspire.BifrostServerResource.PrimaryEndpointName = "http" -> string!
-static Bifrost.Aspire.BifrostAspireExtensions.AddBifrostServer(this Aspire.Hosting.IDistributedApplicationBuilder! builder, string! name, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.IResourceWithConnectionString!>! database, int? http2Port = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<Bifrost.Aspire.BifrostServerResource!>!
-static Bifrost.Aspire.BifrostAspireExtensions.AddBifrostServer(this Aspire.Hosting.IDistributedApplicationBuilder! builder, string! name, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.IResourceWithConnectionString!>! database, string! projectPath, int? http2Port = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.Dotnet.DotnetProjectResource!>!
-static Bifrost.Aspire.BifrostAspireExtensions.WithBifrostServer<TDestination>(this Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>! builder, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.Dotnet.DotnetProjectResource!>! server, string! endpointName = "http", string? deploymentId = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>!
 static Bifrost.Aspire.BifrostAspireExtensions.WithBifrostServer<TDestination>(this Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>! builder, Aspire.Hosting.ApplicationModel.IResourceBuilder<Bifrost.Aspire.BifrostServerResource!>! server, string? deploymentId = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>!
+Bifrost.Aspire.BifrostServerEndpointOptions
+Bifrost.Aspire.BifrostServerEndpointOptions.BifrostServerEndpointOptions() -> void
+Bifrost.Aspire.BifrostServerEndpointOptions.Http2Port.get -> int?
+Bifrost.Aspire.BifrostServerEndpointOptions.Http2Port.set -> void
+Bifrost.Aspire.BifrostServerEndpointOptions.HttpPort.get -> int?
+Bifrost.Aspire.BifrostServerEndpointOptions.HttpPort.set -> void
+Bifrost.Aspire.BifrostServerResource.ManagementEndpoint.get -> Aspire.Hosting.ApplicationModel.EndpointReference!
+const Bifrost.Aspire.BifrostAspireExtensions.HandlerAdvertiseUrlVariable = "BIFROST_HANDLER_ADVERTISE_URL" -> string!
+const Bifrost.Aspire.BifrostServerResource.ManagementEndpointName = "http" -> string!
+const Bifrost.Aspire.BifrostServerResource.PrimaryEndpointName = "http2" -> string!
+static Bifrost.Aspire.BifrostAspireExtensions.AddBifrostServer(this Aspire.Hosting.IDistributedApplicationBuilder! builder, string! name, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.IResourceWithConnectionString!>! database, System.Action<Bifrost.Aspire.BifrostServerEndpointOptions!>? configureEndpoints = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<Bifrost.Aspire.BifrostServerResource!>!
+static Bifrost.Aspire.BifrostAspireExtensions.AddBifrostServer(this Aspire.Hosting.IDistributedApplicationBuilder! builder, string! name, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.IResourceWithConnectionString!>! database, string! projectPath, System.Action<Bifrost.Aspire.BifrostServerEndpointOptions!>? configureEndpoints = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.Dotnet.DotnetProjectResource!>!
+static Bifrost.Aspire.BifrostAspireExtensions.WithBifrostServer<TDestination>(this Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>! builder, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.Dotnet.DotnetProjectResource!>! server, string? deploymentId = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<TDestination>!

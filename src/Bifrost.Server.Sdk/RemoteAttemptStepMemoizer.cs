@@ -72,7 +72,7 @@ public interface IRemoteAttemptStepMemoizer
 
 /// <summary>
 /// HTTP/2 implementation of <see cref="IRemoteAttemptStepMemoizer"/> hydrated from
-/// <see cref="StepExecuteRequestV1.MemoSnapshot"/> and fenced via <c>POST /bifrost/v1/memos:write</c>.
+/// <see cref="StepExecuteRequestV1.MemoSnapshot"/> and fenced via <c>POST /{prefix}/memos:write</c>.
 /// </summary>
 public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
 {
@@ -86,6 +86,7 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
     private readonly string leaseToken;
     private readonly HttpClient? serverClient;
     private readonly Uri? serverBaseUri;
+    private readonly string serverApiPrefix;
     private readonly Func<StepMemoFrameV1, CancellationToken, ValueTask>? streamMemoSink;
     private readonly ConcurrentDictionary<string, CachedEntry> entries = new(StringComparer.Ordinal);
     private int replayedCount;
@@ -98,7 +99,8 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
     /// <param name="memoSnapshot">Optional inline memo entries delivered with the retry request.</param>
     /// <param name="serverClient">Optional HTTP/2 client targeting <c>Bifrost.Server</c>.</param>
     /// <param name="serverBaseUri">Optional base URI of <c>Bifrost.Server</c> for unary fenced writes.</param>
-    /// <param name="streamMemoSink">Optional callback emitting <see cref="StepMemoFrameV1"/> on the active NDJSON stream when no unary callback URI is configured.</param>
+    /// <param name="streamMemoSink">Optional callback emitting <see cref="StepMemoFrameV1"/> on the active NDJSON stream when explicitly enabled.</param>
+    /// <param name="serverApiPrefix">Relative API prefix where <c>Bifrost.Server</c> is mounted (defaults to <c>bifrost/v1</c>).</param>
     public RemoteAttemptStepMemoizer(
         string tenant,
         string effectScope,
@@ -106,17 +108,20 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
         IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot = null,
         HttpClient? serverClient = null,
         Uri? serverBaseUri = null,
-        Func<StepMemoFrameV1, CancellationToken, ValueTask>? streamMemoSink = null)
+        Func<StepMemoFrameV1, CancellationToken, ValueTask>? streamMemoSink = null,
+        string serverApiPrefix = "bifrost/v1")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(effectScope);
         ArgumentException.ThrowIfNullOrWhiteSpace(leaseToken);
+        ArgumentException.ThrowIfNullOrWhiteSpace(serverApiPrefix);
 
         this.tenant = tenant;
         this.effectScope = effectScope;
         this.leaseToken = leaseToken;
         this.serverClient = serverClient;
         this.serverBaseUri = serverBaseUri;
+        this.serverApiPrefix = serverApiPrefix;
         this.streamMemoSink = streamMemoSink;
 
         if (memoSnapshot is not null)
@@ -181,12 +186,16 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
         }
 
         JsonElement cloned = value.Clone();
+        string? effectiveSchemaId = schemaId;
         if (this.serverClient is not null && this.serverBaseUri is not null)
         {
             using var activity = BifrostHandlerSdkTelemetry.Source.StartActivity("bifrost.sdk.memo.write");
             activity?.SetTag("bifrost.step.key", key.StepKey);
 
-            Uri targetUri = new(this.serverBaseUri, "/bifrost/v1/memos:write");
+            Uri targetUri = BifrostHandlerSdkRegistration.BuildServerCallbackUri(
+                this.serverBaseUri,
+                this.serverApiPrefix,
+                "memos:write");
             using var httpRequest = new HttpRequestMessage(HttpMethod.Post, targetUri)
             {
                 Version = HttpVersion.Version20,
@@ -223,6 +232,13 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
             {
                 cloned = serverStored.Clone();
             }
+
+            if (!string.IsNullOrWhiteSpace(parsed?.SchemaId))
+            {
+                effectiveSchemaId = parsed.SchemaId;
+            }
+
+            ValidateSchema(key, effectiveSchemaId, schemaId);
         }
         else if (this.streamMemoSink is not null)
         {
@@ -236,8 +252,13 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
                 },
                 cancellationToken);
         }
+        else
+        {
+            throw new InvalidOperationException(
+                "BifrostHandlerSdkOptions.ServerBaseUri must be configured for fenced sub-step memo writes unless BifrostHandlerSdkOptions.AllowUnacknowledgedStreamMemos is explicitly enabled.");
+        }
 
-        var winner = this.entries.GetOrAdd(key.StepKey, new CachedEntry(cloned, schemaId, FromSnapshot: false));
+        var winner = this.entries.GetOrAdd(key.StepKey, new CachedEntry(cloned, effectiveSchemaId, FromSnapshot: false));
         ValidateSchema(key, winner.SchemaId, schemaId);
         return winner.Value;
     }
@@ -293,5 +314,8 @@ public sealed class RemoteAttemptStepMemoizer : IRemoteAttemptStepMemoizer
     {
         [JsonPropertyName("value")]
         public JsonElement Value { get; init; }
+
+        [JsonPropertyName("schemaId")]
+        public string? SchemaId { get; init; }
     }
 }

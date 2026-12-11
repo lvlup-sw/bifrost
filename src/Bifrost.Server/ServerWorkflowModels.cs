@@ -131,9 +131,21 @@ public sealed record ServerWorkflowStartRequest
     public SpeculativeContinuationV1? PrecomputedStart { get; init; }
 }
 
-/// <summary>Request body for <c>POST /bifrost/v1/workflows/{workflowName}/{version}/{scope}:signal</c>.</summary>
+/// <summary>Request body for <c>POST /bifrost/v1/workflows:signal</c>.</summary>
 public sealed record ServerWorkflowSignalRequest
 {
+    /// <summary>Gets the target workflow name when submitted over HTTP.</summary>
+    [JsonPropertyName("workflowName")]
+    public string? WorkflowName { get; init; }
+
+    /// <summary>Gets the target workflow version (defaults to <c>1</c>).</summary>
+    [JsonPropertyName("workflowVersion")]
+    public int WorkflowVersion { get; init; } = 1;
+
+    /// <summary>Gets the logical workflow run scope within the caller's tenant when submitted over HTTP.</summary>
+    [JsonPropertyName("scope")]
+    public string? Scope { get; init; }
+
     /// <summary>Gets the signal name declared on the workflow graph.</summary>
     [JsonPropertyName("signalName")]
     public required string SignalName { get; init; }
@@ -304,9 +316,71 @@ public sealed class WorkflowOperatorConflictException : InvalidOperationExceptio
     }
 }
 
-/// <summary>Request body for <c>POST /bifrost/v1/workflows/{workflowName}/{version}/{scope}:pause</c>.</summary>
+/// <summary>Thrown when a standalone job admission conflicts with an existing operation key under a different payload or parameters.</summary>
+public sealed class JobAdmissionConflictException : InvalidOperationException
+{
+    /// <summary>Initializes a new instance of the <see cref="JobAdmissionConflictException"/> class.</summary>
+    public JobAdmissionConflictException()
+        : base("Job admission conflicted with an existing operation key.")
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="JobAdmissionConflictException"/> class.</summary>
+    /// <param name="message">The conflict description.</param>
+    public JobAdmissionConflictException(string message)
+        : base(message)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="JobAdmissionConflictException"/> class.</summary>
+    /// <param name="message">The conflict description.</param>
+    /// <param name="innerException">The underlying exception.</param>
+    public JobAdmissionConflictException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
+
+/// <summary>Thrown when a standalone job admission exceeds the configured pending queue capacity.</summary>
+public sealed class JobAdmissionOverloadedException : InvalidOperationException
+{
+    /// <summary>Initializes a new instance of the <see cref="JobAdmissionOverloadedException"/> class.</summary>
+    public JobAdmissionOverloadedException()
+        : base("Pending job queue capacity has been reached.")
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="JobAdmissionOverloadedException"/> class.</summary>
+    /// <param name="message">The overload description.</param>
+    public JobAdmissionOverloadedException(string message)
+        : base(message)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="JobAdmissionOverloadedException"/> class.</summary>
+    /// <param name="message">The overload description.</param>
+    /// <param name="innerException">The underlying exception.</param>
+    public JobAdmissionOverloadedException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
+
+/// <summary>Request body for <c>POST /bifrost/v1/workflows:pause</c>.</summary>
 public sealed record ServerWorkflowPauseRequest
 {
+    /// <summary>Gets the target workflow name when submitted over HTTP.</summary>
+    [JsonPropertyName("workflowName")]
+    public string? WorkflowName { get; init; }
+
+    /// <summary>Gets the target workflow version (defaults to <c>1</c>).</summary>
+    [JsonPropertyName("workflowVersion")]
+    public int WorkflowVersion { get; init; } = 1;
+
+    /// <summary>Gets the logical workflow run scope within the caller's tenant when submitted over HTTP.</summary>
+    [JsonPropertyName("scope")]
+    public string? Scope { get; init; }
+
     /// <summary>Gets an optional expected generation fence.</summary>
     [JsonPropertyName("expectedGeneration")]
     public long? ExpectedGeneration { get; init; }
@@ -320,9 +394,21 @@ public sealed record ServerWorkflowPauseRequest
     public string? Actor { get; init; }
 }
 
-/// <summary>Request body for <c>POST /bifrost/v1/workflows/{workflowName}/{version}/{scope}:resume</c>.</summary>
+/// <summary>Request body for <c>POST /bifrost/v1/workflows:resume</c>.</summary>
 public sealed record ServerWorkflowResumeRequest
 {
+    /// <summary>Gets the target workflow name when submitted over HTTP.</summary>
+    [JsonPropertyName("workflowName")]
+    public string? WorkflowName { get; init; }
+
+    /// <summary>Gets the target workflow version (defaults to <c>1</c>).</summary>
+    [JsonPropertyName("workflowVersion")]
+    public int WorkflowVersion { get; init; } = 1;
+
+    /// <summary>Gets the logical workflow run scope within the caller's tenant when submitted over HTTP.</summary>
+    [JsonPropertyName("scope")]
+    public string? Scope { get; init; }
+
     /// <summary>Gets an optional expected generation fence.</summary>
     [JsonPropertyName("expectedGeneration")]
     public long? ExpectedGeneration { get; init; }
@@ -340,9 +426,21 @@ public sealed record ServerWorkflowResumeRequest
     public string? Actor { get; init; }
 }
 
-/// <summary>Request body for <c>POST /bifrost/v1/workflows/{workflowName}/{version}/{scope}:restart</c>.</summary>
+/// <summary>Request body for <c>POST /bifrost/v1/workflows:restart</c>.</summary>
 public sealed record ServerWorkflowRestartRequest
 {
+    /// <summary>Gets the target workflow name when submitted over HTTP.</summary>
+    [JsonPropertyName("workflowName")]
+    public string? WorkflowName { get; init; }
+
+    /// <summary>Gets the target workflow version (defaults to <c>1</c>).</summary>
+    [JsonPropertyName("workflowVersion")]
+    public int WorkflowVersion { get; init; } = 1;
+
+    /// <summary>Gets the logical workflow run scope within the caller's tenant when submitted over HTTP.</summary>
+    [JsonPropertyName("scope")]
+    public string? Scope { get; init; }
+
     /// <summary>Gets the historical workflow node key whose <c>U-7</c> pre-step snapshot should be restored.</summary>
     [JsonPropertyName("fromNode")]
     public required string FromNode { get; init; }

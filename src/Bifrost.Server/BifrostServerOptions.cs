@@ -20,9 +20,10 @@ namespace Bifrost.Server;
 /// </summary>
 public sealed class BifrostServerOptions
 {
-    private byte[] leaseSigningKey = RandomNumberGenerator.GetBytes(32);
+    private byte[] leaseSigningKey = [];
     private byte[] handlerTransportSigningKey = [];
     private TimeSpan handlerSignatureReplayWindow = TimeSpan.FromMinutes(5);
+    private TimeSpan handlerUnaryTimeout = TimeSpan.FromSeconds(30);
     private int maxInlineStateBytes = 262_144;
     private int maxBindingBatchSize = 128;
     private TimeSpan stepLeaseDuration = TimeSpan.FromSeconds(30);
@@ -40,7 +41,10 @@ public sealed class BifrostServerOptions
     /// <summary>Gets or sets the default handler base URI used when a job or deployment has no specific endpoint override.</summary>
     public Uri? DefaultHandlerBaseUri { get; set; }
 
-    /// <summary>Gets or sets the 32+-byte HMAC-SHA256 key used to sign scoped step lease tokens.</summary>
+    /// <summary>
+    /// Gets or sets the 32+-byte HMAC-SHA256 key used to sign scoped step lease tokens and durable awakeable tokens.
+    /// Production deployments must configure a persistent key (or set <c>BIFROST_SERVER_SIGNING_KEY</c>).
+    /// </summary>
     public ReadOnlyMemory<byte> LeaseSigningKey
     {
         get => this.leaseSigningKey;
@@ -52,6 +56,23 @@ public sealed class BifrostServerOptions
             }
 
             this.leaseSigningKey = value.ToArray();
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether an ephemeral per-process signing key is permitted when
+    /// <see cref="LeaseSigningKey"/> and <c>BIFROST_SERVER_SIGNING_KEY</c> are unset. Defaults to <see langword="false"/>.
+    /// </summary>
+    public bool AllowEphemeralSigningKey { get; set; }
+
+    /// <summary>Gets or sets the per-request deadline applied to unary HTTP/2 calls (<c>/discovery</c> and <c>/bindings:evaluate</c>).</summary>
+    public TimeSpan HandlerUnaryTimeout
+    {
+        get => this.handlerUnaryTimeout;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(value, TimeSpan.Zero, nameof(value));
+            this.handlerUnaryTimeout = value;
         }
     }
 
@@ -152,11 +173,47 @@ public sealed class BifrostServerOptions
     /// </summary>
     public bool AllowTenantHeaderFallback { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether ingress, operator, deployment, and inspection requests require an authenticated <c>ClaimsPrincipal</c> carrying <see cref="TenantClaimType"/>.</summary>
-    public bool RequireAuthenticatedCalls { get; set; }
+    /// <summary>
+    /// Gets or sets a value indicating whether ingress, operator, deployment, and inspection requests require an
+    /// authenticated <c>ClaimsPrincipal</c> carrying <see cref="TenantClaimType"/>. Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool RequireAuthenticatedCalls { get; set; } = true;
 
     /// <summary>Gets or sets an optional ASP.NET Core authorization policy name applied to <c>MapBifrostServer</c> ingress and operator routes.</summary>
     public string? AuthorizationPolicy { get; set; }
+
+    internal bool UsedInsecureDevelopmentDefaults { get; private set; }
+
+    /// <summary>
+    /// Enables local Development defaults (<see cref="RequireAuthenticatedCalls"/> = <see langword="false"/>,
+    /// <see cref="AllowTenantHeaderFallback"/> = <see langword="true"/>, <see cref="AllowEphemeralSigningKey"/> = <see langword="true"/>)
+    /// and populates an ephemeral signing key when none is configured. Throws at startup if used in <c>Production</c>.
+    /// </summary>
+    /// <returns>This <see cref="BifrostServerOptions"/> instance for chaining.</returns>
+    public BifrostServerOptions UseInsecureDevelopmentDefaults()
+    {
+        this.UsedInsecureDevelopmentDefaults = true;
+        this.RequireAuthenticatedCalls = false;
+        this.AllowTenantHeaderFallback = true;
+        this.AllowEphemeralSigningKey = true;
+        if (this.leaseSigningKey.Length < 32)
+        {
+            this.leaseSigningKey = RandomNumberGenerator.GetBytes(32);
+        }
+
+        return this;
+    }
+
+    internal ReadOnlyMemory<byte> ResolveOrGenerateEphemeralKey()
+    {
+        if (this.leaseSigningKey.Length >= 32)
+        {
+            return this.leaseSigningKey;
+        }
+
+        this.leaseSigningKey = RandomNumberGenerator.GetBytes(32);
+        return this.leaseSigningKey;
+    }
 
     /// <summary>
     /// Gets or sets an optional 32+-byte HMAC-SHA256 shared secret used to sign outbound <c>Bifrost.Server</c> requests to
@@ -203,21 +260,22 @@ public sealed class BifrostServerOptions
     public Func<HttpMessageHandler>? HandlerHttpMessageHandlerFactory { get; set; }
 }
 
-/// <summary>Resolves the HTTP/2 base URI of the Handler SDK worker serving a deployment or catalog job.</summary>
+/// <summary>Resolves the HTTP/2 base URI of the Handler SDK worker serving a deployment or catalog job for a tenant.</summary>
 public interface IServerHandlerEndpointResolver
 {
-    /// <summary>Resolves the base URI for <paramref name="deploymentId"/> or <paramref name="jobKey"/>.</summary>
+    /// <summary>Resolves the base URI for <paramref name="tenant"/> and <paramref name="deploymentId"/> or <paramref name="jobKey"/>.</summary>
+    /// <param name="tenant">The owning tenant identifier.</param>
     /// <param name="deploymentId">Optional pinned deployment identifier.</param>
     /// <param name="jobKey">Optional <c>name@version</c> job key.</param>
     /// <returns>The worker base URI.</returns>
-    Uri ResolveEndpoint(string? deploymentId, string? jobKey = null);
+    Uri ResolveEndpoint(string tenant, string? deploymentId, string? jobKey = null);
 }
 
-/// <summary>Thread-safe registry mapping deployment identifiers and <c>name@version</c> job keys to Handler SDK HTTP/2 base URIs.</summary>
+/// <summary>Thread-safe registry mapping tenant-scoped deployment identifiers and <c>name@version</c> job keys to Handler SDK HTTP/2 base URIs.</summary>
 public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolver
 {
-    private readonly ConcurrentDictionary<string, Uri> byDeployment = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Uri> byJob = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Tenant, string DeploymentId), Uri> byDeployment = new();
+    private readonly ConcurrentDictionary<(string Tenant, string JobKey), Uri> byJob = new();
     private Uri? defaultUri;
 
     /// <summary>Initializes a new instance of the <see cref="ServerHandlerEndpointRegistry"/> class.</summary>
@@ -235,35 +293,40 @@ public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolv
         this.defaultUri = baseUri;
     }
 
-    /// <summary>Registers <paramref name="baseUri"/> for an immutable <paramref name="deploymentId"/>.</summary>
+    /// <summary>Registers <paramref name="baseUri"/> for an immutable <paramref name="deploymentId"/> within <paramref name="tenant"/>.</summary>
+    /// <param name="tenant">The owning tenant identifier.</param>
     /// <param name="deploymentId">The deployment identifier.</param>
     /// <param name="baseUri">The worker base URI.</param>
-    public void RegisterDeployment(string deploymentId, Uri baseUri)
+    public void RegisterDeployment(string tenant, string deploymentId, Uri baseUri)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
         ArgumentNullException.ThrowIfNull(baseUri);
-        this.byDeployment[deploymentId] = baseUri;
+        this.byDeployment[(tenant, deploymentId)] = baseUri;
     }
 
-    /// <summary>Registers <paramref name="baseUri"/> for a <c>name@version</c> job key.</summary>
+    /// <summary>Registers <paramref name="baseUri"/> for a <c>name@version</c> job key within <paramref name="tenant"/>.</summary>
+    /// <param name="tenant">The owning tenant identifier.</param>
     /// <param name="jobKey">The <c>name@version</c> job identifier.</param>
     /// <param name="baseUri">The worker base URI.</param>
-    public void RegisterJob(string jobKey, Uri baseUri)
+    public void RegisterJob(string tenant, string jobKey, Uri baseUri)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(jobKey);
         ArgumentNullException.ThrowIfNull(baseUri);
-        this.byJob[jobKey] = baseUri;
+        this.byJob[(tenant, jobKey)] = baseUri;
     }
 
     /// <inheritdoc/>
-    public Uri ResolveEndpoint(string? deploymentId, string? jobKey = null)
+    public Uri ResolveEndpoint(string tenant, string? deploymentId, string? jobKey = null)
     {
-        if (!string.IsNullOrWhiteSpace(deploymentId) && this.byDeployment.TryGetValue(deploymentId, out var depUri))
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        if (!string.IsNullOrWhiteSpace(deploymentId) && this.byDeployment.TryGetValue((tenant, deploymentId), out var depUri))
         {
             return depUri;
         }
 
-        if (!string.IsNullOrWhiteSpace(jobKey) && this.byJob.TryGetValue(jobKey, out var jobUri))
+        if (!string.IsNullOrWhiteSpace(jobKey) && this.byJob.TryGetValue((tenant, jobKey), out var jobUri))
         {
             return jobUri;
         }
@@ -274,7 +337,7 @@ public sealed class ServerHandlerEndpointRegistry : IServerHandlerEndpointResolv
         }
 
         throw new InvalidOperationException(
-            $"No Handler SDK endpoint is registered for deployment '{deploymentId ?? "(none)"}' or job '{jobKey ?? "(none)"}'.");
+            $"No Handler SDK endpoint is registered for tenant '{tenant}', deployment '{deploymentId ?? "(none)"}', or job '{jobKey ?? "(none)"}'.");
     }
 }
 
@@ -288,6 +351,10 @@ public sealed record ScopedLeaseTokenClaims
     /// <summary>Gets the workflow or standalone scope.</summary>
     [JsonPropertyName("s")]
     public required string Scope { get; init; }
+
+    /// <summary>Gets the authorized effect scope for memo, external-effect, and awakeable operations.</summary>
+    [JsonPropertyName("es")]
+    public required string EffectScope { get; init; }
 
     /// <summary>Gets the invocation identifier.</summary>
     [JsonPropertyName("i")]
@@ -389,7 +456,10 @@ public sealed class ServerLeaseTokenCodec
             return false;
         }
 
-        if (parsed is null || string.IsNullOrWhiteSpace(parsed.Tenant) || parsed.Generation < 1)
+        if (parsed is null ||
+            string.IsNullOrWhiteSpace(parsed.Tenant) ||
+            string.IsNullOrWhiteSpace(parsed.EffectScope) ||
+            parsed.Generation < 1)
         {
             return false;
         }
