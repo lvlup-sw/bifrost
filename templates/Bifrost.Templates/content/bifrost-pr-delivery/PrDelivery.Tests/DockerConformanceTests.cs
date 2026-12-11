@@ -90,7 +90,7 @@ public sealed class DockerConformanceTests
                 nonce="$(printf '%s' "$request" | sed -n 's/.*"nonce":"\([0-9a-f]*\)".*/\1/p')"
                 printf '{"echo":"%s"}' "$nonce" > "${BIFROST_RESULT}"
                 """.ReplaceLineEndings("\n"));
-            Docker("build", "--quiet", "--tag", "pr-delivery-conformance-worker:test", context);
+            Docker("build", "--quiet", "--load", "--tag", "pr-delivery-conformance-worker:test", context);
             return "pr-delivery-conformance-worker@" + Docker("image", "inspect", "--format", "{{.Id}}", "pr-delivery-conformance-worker:test");
         }
 
