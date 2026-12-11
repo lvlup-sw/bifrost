@@ -49,6 +49,47 @@ cell creates and drops a database of several hundred MB. That queues gigabytes o
 drifts from 0.5 ms to 4 ms within an hour. The 16-producer cells are closed-loop, so throughput tracks that
 latency. The workstation stays useful for CPU-per-run, profiles and SQL microbenchmarks.
 
+### Update after the first T1 batch (2026-12-11, second session)
+
+Measured on a `Standard_D8ds_v5` with a Xeon Platinum 8573C (a newer CPU than the first session's 8370C), with
+`ab.py`, interleaved, on one fresh store per batch. Every ratio is against v4.2.0 run in the same batch with the same
+runtime settings. Raw results and the scoreboard rows are in `docs/architecture/benchmarks/528-campaign.csv`.
+
+| Protocol | Server ratio | Embedded ratio |
+|---|---|---|
+| Gate protocol (64-run warm-up, as `compare.py`), defaults | 1.31x | 1.44x |
+| Gate protocol, `TieredPGO=0` on both | 1.56x | 1.28x |
+| Warm (3 x 2,048-run warm-up), defaults | 1.60x | 1.30x |
+| Warm, `TieredPGO=0` on both | 1.82x | 1.12x |
+| Required | 2.31x | 4.65x |
+
+What the profiles (perf on the VM, inside the drain window only) showed:
+
+- **JIT, not GC.** GC settings (S1, E1) changed nothing on T1 and are killed. The local EventPipe "GC 39-58%"
+  counted threads parked during collection. On-CPU, the runtime's tiered-compilation thread uses 19-26% of the
+  server worker's two CPUs during the measured drain, promoting code that ran earlier (including EF Core schema
+  migration from the cell's setup). The server's worker CPU per run falls from 2.1 ms cold to 0.84 ms warm.
+  A 2,048-run cell after a 64-run warm-up therefore measures tier-up as much as Bifrost.
+- **Embedded is store-bound.** Warm, the worker uses less than one of its two CPUs, and store CPU per run was the
+  same on v4.2.0 and the branch (1.57 ms). About a quarter of store CPU was parse and plan of three
+  `LANGUAGE sql` allocator functions, which PostgreSQL re-plans on every call. Running them inline as prepared
+  statements (`1285f3e1`) cut store CPU by 19% and raised warm embedded throughput by 18.5%.
+- **The next embedded limit is the `pool` counter row.** Start lanes lock it (`FOR NO KEY UPDATE`) and carrier
+  releases update it; `log_lock_waits` shows waits on both. This is E7.
+- **A real server bug.** The step hand-off and continuation flushes returned their connection before disposing
+  the reader, so another flush failed with "Connection is busy" (HTTP 500 in 3 of 32 runs). Fixed in
+  `9a99f037`; 0 failures in 48 runs after.
+
+Two decisions follow, and section 10's escalation now applies to the embedded path:
+
+1. **Gate protocol.** Either keep the gate protocol and treat JIT settings (`TieredPGO`, ReadyToRun) as part of
+   the recommended server host configuration, or define G-WFS and G-WFE on a warm process. Both sides of the
+   ratio must use the same settings either way.
+2. **Embedded design.** Warm store CPU is 1.21 ms/run after the inline change; 4.65x needs about 0.35 ms/run and
+   0.20 statements/run (now 4.3). Tuning cannot close that. The options are E7 (stripe or hand over the pool
+   counter) plus E2-E3 (smaller documents, fewer per step), or moving the embedded fast path onto the server's
+   set-based kernel.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.
@@ -62,7 +103,8 @@ Every performance claim follows these rules. A result that breaks one is not rep
 4. **Record the disk.** Run `pg_test_fsync` (fdatasync) before and after each session. Discard the session if the
    median moves by more than 25%.
 5. **Rounds.** Exploratory: 3 rounds at 2,048 runs. Acceptance: 5 rounds at 2,048 and 20,000 runs. Report
-   median, minimum, maximum and spread.
+   median, minimum, maximum and spread. Run each batch twice: with `--warmup 64` (the gate protocol) and with
+   `--warmup 2048,2048,2048` (warm), because a change can help one and not the other.
 6. **Decision rule.** Keep a change when its median gain is at least 3% and at least twice the session's
    run-to-run coefficient of variation, with no guard-cell regression above 3%. Otherwise revert it, and record
    the result either way.
