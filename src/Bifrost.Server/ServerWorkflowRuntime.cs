@@ -33,6 +33,8 @@ namespace Bifrost.Server;
 /// </summary>
 public sealed partial class ServerWorkflowRuntime
 {
+    internal const string EmptyGraphDigest = "0000000000000000000000000000000000000000000000000000000000000000";
+
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
     {
         WriteIndented = false,
@@ -351,17 +353,25 @@ public sealed partial class ServerWorkflowRuntime
         string? resolvedDeploymentId = this.deploymentRegistry is not null
             ? await this.deploymentRegistry.TryResolveJobDeploymentForNewStartAsync(tenant, request.JobName, request.JobVersion, request.DeploymentId, cancellationToken)
             : request.DeploymentId;
-        var envelope = new DispatchedGrantPayload
-        {
-            Kind = "job",
-            DeploymentId = resolvedDeploymentId,
-            GraphDigest = "0000000000000000000000000000000000000000000000000000000000000000",
-            JobName = request.JobName,
-            JobVersion = request.JobVersion,
-            OperationKey = request.OperationKey,
-            EffectScope = effectGuid.ToString("N"),
-            Input = inputJson,
-        };
+        string jobScope = this.SharedStandaloneJobScope;
+        var envelope = CreateCompactGrantPayload(
+            kind: "job",
+            deploymentId: resolvedDeploymentId,
+            graphDigest: EmptyGraphDigest,
+            workflowName: null,
+            workflowVersion: 1,
+            workflowScope: null,
+            generation: 1,
+            jobName: request.JobName,
+            jobVersion: request.JobVersion,
+            operationKey: request.OperationKey,
+            requestSchemaId: null,
+            effectScope: invocationId.ToString("N"),
+            hydratePriorMemos: false,
+            input: inputJson,
+            continuationContext: null,
+            invocationId: invocationId,
+            intentScope: jobScope);
         byte[] payloadUtf8 = JsonSerializer.SerializeToUtf8Bytes(envelope, WireOptions);
         string payloadText = Encoding.UTF8.GetString(payloadUtf8);
         var allocation = new AllocationRequest(
@@ -453,7 +463,6 @@ public sealed partial class ServerWorkflowRuntime
         var allocations = new AllocationRequest[requests.Count];
         var fingerprints = new byte[requests.Count][];
         DateTimeOffset deadline = DateTimeOffset.UtcNow.AddHours(1);
-        string emptyDigest = new('0', 64);
         string jobScope = this.SharedStandaloneJobScope;
         bool allUnkeyed = true;
 
@@ -470,17 +479,24 @@ public sealed partial class ServerWorkflowRuntime
             string? resolvedDeploymentId = this.deploymentRegistry is not null
                 ? await this.deploymentRegistry.TryResolveJobDeploymentForNewStartAsync(tenant, req.JobName, req.JobVersion, req.DeploymentId, cancellationToken)
                 : req.DeploymentId;
-            var envelope = new DispatchedGrantPayload
-            {
-                Kind = "job",
-                DeploymentId = resolvedDeploymentId,
-                GraphDigest = emptyDigest,
-                JobName = req.JobName,
-                JobVersion = req.JobVersion,
-                OperationKey = req.OperationKey,
-                EffectScope = effectGuid.ToString("N"),
-                Input = ToJsonElement(req.Input),
-            };
+            var envelope = CreateCompactGrantPayload(
+                kind: "job",
+                deploymentId: resolvedDeploymentId,
+                graphDigest: EmptyGraphDigest,
+                workflowName: null,
+                workflowVersion: 1,
+                workflowScope: null,
+                generation: 1,
+                jobName: req.JobName,
+                jobVersion: req.JobVersion,
+                operationKey: req.OperationKey,
+                requestSchemaId: null,
+                effectScope: invocationId.ToString("N"),
+                hydratePriorMemos: false,
+                input: ToJsonElement(req.Input),
+                continuationContext: null,
+                invocationId: invocationId,
+                intentScope: jobScope);
             byte[] payloadUtf8 = JsonSerializer.SerializeToUtf8Bytes(envelope, WireOptions);
             fingerprints[i] = SHA256.HashData(payloadUtf8);
             allocations[i] = new AllocationRequest(
@@ -579,7 +595,8 @@ public sealed partial class ServerWorkflowRuntime
                         ORDER BY o.revision DESC
                         LIMIT 1)),
                    i.lease_id,
-                   i.lease_expires_at > clock_timestamp()
+                   i.lease_expires_at > clock_timestamp(),
+                   i.scope
             FROM bifrost_allocation.intent AS i
             WHERE i.tenant = $1 AND (i.invocation_id = $2 OR i.work_id = $2)
             LIMIT 1
@@ -601,8 +618,9 @@ public sealed partial class ServerWorkflowRuntime
         string? resultRef = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4);
         string? reason = await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetString(5);
         bool hasLease = !await reader.IsDBNullAsync(6, cancellationToken) && !await reader.IsDBNullAsync(7, cancellationToken) && reader.GetBoolean(7);
+        string intentScope = reader.GetString(8);
 
-        var payload = JsonSerializer.Deserialize<DispatchedGrantPayload>(payloadText, WireOptions);
+        var payload = DeserializeAndHydrateGrantPayload(payloadText, invocationId, intentScope);
         string status = outcomeKind switch
         {
             1 => "Succeeded",
@@ -1069,7 +1087,7 @@ public sealed partial class ServerWorkflowRuntime
         DispatchedGrantPayload? payload;
         try
         {
-            payload = JsonSerializer.Deserialize<DispatchedGrantPayload>(lease.Payload, WireOptions);
+            payload = DeserializeAndHydrateGrantPayload(lease.Payload, grant.InvocationId, this.SharedStandaloneJobScope);
         }
         catch (JsonException)
         {
@@ -1107,10 +1125,8 @@ public sealed partial class ServerWorkflowRuntime
                 static (_, prior) => prior + 1);
 
             Guid effectGuid = Guid.TryParse(currentPayload.EffectScope, out Guid parsedEffect) ? parsedEffect : currentGrant.InvocationId;
-            string addressScope = !string.IsNullOrWhiteSpace(currentPayload.WorkflowName) && !string.IsNullOrWhiteSpace(currentPayload.WorkflowScope)
-                ? FormatWorkflowAllocatorScope(currentPayload.WorkflowName, currentPayload.WorkflowVersion, currentPayload.WorkflowScope)
-                : (currentPayload.WorkflowScope ?? this.SharedStandaloneJobScope);
-            long generation = Math.Max(1L, currentPayload.Generation);
+            string addressScope = currentPayload.WorkflowScope ?? this.SharedStandaloneJobScope;
+            long generation = Math.Max(1L, currentPayload.Generation ?? 1L);
             string? effectiveDeploymentId = !string.IsNullOrWhiteSpace(currentPayload.DeploymentId)
                 ? currentPayload.DeploymentId
                 : this.deploymentRegistry is not null
@@ -1130,14 +1146,14 @@ public sealed partial class ServerWorkflowRuntime
                 AttemptId = Guid.CreateVersion7(),
                 EffectId = effectGuid,
                 ActivationId = effectiveDeploymentId ?? "server-v1",
-                GraphDigest = currentPayload.GraphDigest,
+                GraphDigest = currentPayload.EffectiveGraphDigest,
                 Executable = new ActivatedJobExecutable(
                     new VersionedKey(currentPayload.JobName, currentPayload.JobVersion),
                     currentPayload.JobName,
-                    currentPayload.GraphDigest,
-                    currentPayload.GraphDigest,
-                    currentPayload.GraphDigest,
-                    currentPayload.GraphDigest),
+                    currentPayload.EffectiveGraphDigest,
+                    currentPayload.EffectiveGraphDigest,
+                    currentPayload.EffectiveGraphDigest,
+                    currentPayload.EffectiveGraphDigest),
                 OperationKey = currentPayload.OperationKey,
                 InputSchema = currentPayload.RequestSchemaId ?? "bifrost.json",
                 InputUtf8 = ReadOnlyMemory<byte>.Empty,
@@ -1651,7 +1667,7 @@ public sealed partial class ServerWorkflowRuntime
     {
         string tenant = grant.Tenant;
         string workflowName = payload.WorkflowName!;
-        int workflowVersion = payload.WorkflowVersion;
+        int workflowVersion = payload.EffectiveWorkflowVersion;
         string scope = payload.WorkflowScope!;
 
         if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.ReviewRequired)
@@ -1684,15 +1700,9 @@ public sealed partial class ServerWorkflowRuntime
             quarantineCmd.Parameters.AddWithValue(workflowVersion);
             quarantineCmd.Parameters.AddWithValue(scope);
             quarantineCmd.Parameters.AddWithValue(ServerWorkflowRunStatus.ReviewRequired.ToString());
-            quarantineCmd.Parameters.AddWithValue(payload.Generation);
-            quarantineCmd.Parameters.AddWithValue(grant.WorkId);
-            quarantineCmd.Parameters.AddWithValue(lease.LeaseId);
-            int rows = await quarantineCmd.ExecuteNonQueryAsync(cancellationToken);
-            if (rows > 0)
-            {
-                this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
-            }
-
+            quarantineCmd.Parameters.AddWithValue(payload.EffectiveGeneration);
+            await quarantineCmd.ExecuteNonQueryAsync(cancellationToken);
+            this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
             return;
         }
 
@@ -1704,8 +1714,8 @@ public sealed partial class ServerWorkflowRuntime
                 workflowVersion,
                 scope,
                 payload.DeploymentId ?? "default",
-                payload.GraphDigest,
-                payload.Generation,
+                payload.EffectiveGraphDigest,
+                payload.EffectiveGeneration,
                 speculative.ExpectedRunRevision,
                 speculative,
                 cancellationToken,
@@ -1725,7 +1735,7 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             var current = await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
-            if (current is null || current.Generation != payload.Generation || IsTerminal(current.Status) || current.Status == ServerWorkflowRunStatus.Paused)
+            if (current is null || current.Generation != payload.EffectiveGeneration || IsTerminal(current.Status) || current.Status == ServerWorkflowRunStatus.Paused)
             {
                 return;
             }
@@ -1758,15 +1768,7 @@ public sealed partial class ServerWorkflowRuntime
 
             if (!evaluated.Succeeded || evaluated.Continuation is null)
             {
-                await this.MarkWorkflowFailedAsync(
-                    tenant,
-                    workflowName,
-                    workflowVersion,
-                    scope,
-                    payload.Generation,
-                    grant.WorkId,
-                    lease.LeaseId,
-                    cancellationToken);
+                await this.MarkWorkflowFailedAsync(tenant, workflowName, workflowVersion, scope, payload.EffectiveGeneration, cancellationToken);
                 return;
             }
 
@@ -1777,7 +1779,7 @@ public sealed partial class ServerWorkflowRuntime
                 scope,
                 current.DeploymentId,
                 current.GraphDigest,
-                payload.Generation,
+                payload.EffectiveGeneration,
                 current.Revision,
                 evaluated.Continuation,
                 cancellationToken,
@@ -2273,35 +2275,37 @@ public sealed partial class ServerWorkflowRuntime
             ? parsedDeadline
             : DateTimeOffset.UtcNow.AddHours(1);
 
-        var grantPayload = new DispatchedGrantPayload
+        var continuationContext = new StepContinuationContextV1
         {
-            Kind = "workflow-step",
-            DeploymentId = deploymentId,
-            GraphDigest = graphDigest,
             WorkflowName = workflowName,
             WorkflowVersion = workflowVersion,
-            WorkflowScope = scope,
-            Generation = generation,
-            JobName = staged.JobName,
-            JobVersion = staged.JobVersion,
-            OperationKey = staged.OperationKey,
-            RequestSchemaId = staged.RequestSchemaId,
-            EffectScope = effectScope,
-            HydratePriorMemos = hydratePriorMemos,
-            Input = ToJsonElement(staged.Request),
-            ContinuationContext = new StepContinuationContextV1
-            {
-                WorkflowName = workflowName,
-                WorkflowVersion = workflowVersion,
-                Scope = scope,
-                DeploymentId = deploymentId,
-                GraphDigest = graphDigest,
-                CurrentNode = currentNode,
-                ExpectedRunRevision = expectedRunRevision,
-                CurrentState = currentState,
-                LoopIterations = loopIterations,
-            },
+            Scope = scope,
+            DeploymentId = deploymentId,
+            GraphDigest = graphDigest,
+            CurrentNode = currentNode,
+            ExpectedRunRevision = expectedRunRevision,
+            CurrentState = currentState,
+            LoopIterations = loopIterations,
         };
+
+        var grantPayload = CreateCompactGrantPayload(
+            kind: "workflow-step",
+            deploymentId: deploymentId,
+            graphDigest: graphDigest,
+            workflowName: workflowName,
+            workflowVersion: workflowVersion,
+            workflowScope: scope,
+            generation: generation,
+            jobName: staged.JobName,
+            jobVersion: staged.JobVersion,
+            operationKey: staged.OperationKey,
+            requestSchemaId: staged.RequestSchemaId,
+            effectScope: effectScope,
+            hydratePriorMemos: hydratePriorMemos,
+            input: ToJsonElement(staged.Request),
+            continuationContext: continuationContext,
+            invocationId: invocationId,
+            intentScope: scope);
 
         string allocatorOperationKey = generation > 1
             ? string.Create(CultureInfo.InvariantCulture, $"{staged.OperationKey}:g{generation}")
@@ -2325,60 +2329,156 @@ public sealed partial class ServerWorkflowRuntime
         await this.dispatcher.StartAndClaimAsync([allocation], this.pendingLimits, cancellationToken);
     }
 
+    internal static DispatchedGrantPayload CreateCompactGrantPayload(
+        string kind,
+        string? deploymentId,
+        string? graphDigest,
+        string? workflowName,
+        int workflowVersion,
+        string? workflowScope,
+        long generation,
+        string jobName,
+        int jobVersion,
+        string operationKey,
+        string? requestSchemaId,
+        string? effectScope,
+        bool hydratePriorMemos,
+        JsonElement input,
+        StepContinuationContextV1? continuationContext,
+        Guid invocationId,
+        string intentScope)
+    {
+        string defaultEffectScope = invocationId.ToString("N");
+        string? compactDigest = string.IsNullOrEmpty(graphDigest) || string.Equals(graphDigest, EmptyGraphDigest, StringComparison.Ordinal)
+            ? null
+            : graphDigest;
+        string? compactEffectScope = string.IsNullOrEmpty(effectScope) || string.Equals(effectScope, defaultEffectScope, StringComparison.Ordinal)
+            ? null
+            : effectScope;
+        string? compactWorkflowScope = string.IsNullOrEmpty(workflowScope) || string.Equals(workflowScope, intentScope, StringComparison.Ordinal)
+            ? null
+            : workflowScope;
+
+        return new DispatchedGrantPayload
+        {
+            Kind = kind,
+            DeploymentId = string.IsNullOrEmpty(deploymentId) ? null : deploymentId,
+            GraphDigest = compactDigest,
+            WorkflowName = workflowName,
+            WorkflowVersion = workflowName is not null && workflowVersion != 1 ? workflowVersion : null,
+            WorkflowScope = compactWorkflowScope,
+            Generation = generation != 1L ? generation : null,
+            JobName = jobName,
+            JobVersion = jobVersion,
+            OperationKey = operationKey,
+            RequestSchemaId = string.IsNullOrEmpty(requestSchemaId) ? null : requestSchemaId,
+            EffectScope = compactEffectScope,
+            HydratePriorMemos = hydratePriorMemos,
+            Input = input,
+            ContinuationContext = continuationContext,
+        };
+    }
+
+    internal static DispatchedGrantPayload? DeserializeAndHydrateGrantPayload(
+        string json,
+        Guid invocationId,
+        string intentScope)
+    {
+        var raw = JsonSerializer.Deserialize<DispatchedGrantPayload>(json, WireOptions);
+        if (raw is null)
+        {
+            return null;
+        }
+
+        string effectiveScope = !string.IsNullOrEmpty(raw.WorkflowScope)
+            ? raw.WorkflowScope
+            : (raw.ContinuationContext?.Scope ?? intentScope);
+
+        return raw with
+        {
+            GraphDigest = string.IsNullOrEmpty(raw.GraphDigest) ? EmptyGraphDigest : raw.GraphDigest,
+            EffectScope = string.IsNullOrEmpty(raw.EffectScope) ? invocationId.ToString("N") : raw.EffectScope,
+            WorkflowScope = effectiveScope,
+            WorkflowVersion = raw.WorkflowVersion ?? 1,
+            Generation = raw.Generation ?? 1L,
+        };
+    }
+
     private sealed record RegisteredWorkflowBinding(
         string DeploymentId,
         string GraphDigest,
         WorkflowTransitionTable? Table);
 
-    private sealed record DispatchedGrantPayload
+    internal sealed record DispatchedGrantPayload
     {
         [JsonPropertyName("kind")]
         public required string Kind { get; init; }
 
         [JsonPropertyName("deploymentId")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? DeploymentId { get; init; }
 
         [JsonPropertyName("graphDigest")]
-        public required string GraphDigest { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? GraphDigest { get; init; }
 
         [JsonPropertyName("workflowName")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? WorkflowName { get; init; }
 
         [JsonPropertyName("workflowVersion")]
-        public int WorkflowVersion { get; init; } = 1;
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? WorkflowVersion { get; init; }
 
         [JsonPropertyName("workflowScope")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? WorkflowScope { get; init; }
 
         [JsonPropertyName("generation")]
-        public long Generation { get; init; } = 1;
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public long? Generation { get; init; }
 
         [JsonPropertyName("jobName")]
         public required string JobName { get; init; }
 
         [JsonPropertyName("jobVersion")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public int JobVersion { get; init; } = 1;
 
         [JsonPropertyName("operationKey")]
         public required string OperationKey { get; init; }
 
         [JsonPropertyName("requestSchemaId")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? RequestSchemaId { get; init; }
 
         [JsonPropertyName("effectScope")]
-        public required string EffectScope { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? EffectScope { get; init; }
 
         [JsonPropertyName("hydratePriorMemos")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool HydratePriorMemos { get; init; }
 
         [JsonPropertyName("input")]
         public required JsonElement Input { get; init; }
 
         [JsonPropertyName("continuationContext")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public StepContinuationContextV1? ContinuationContext { get; init; }
 
         [JsonPropertyName("workflowStart")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public ServerWorkflowStartRequest? WorkflowStart { get; init; }
+
+        [JsonIgnore]
+        public string EffectiveGraphDigest => string.IsNullOrEmpty(this.GraphDigest) ? EmptyGraphDigest : this.GraphDigest;
+
+        [JsonIgnore]
+        public int EffectiveWorkflowVersion => this.WorkflowVersion ?? 1;
+
+        [JsonIgnore]
+        public long EffectiveGeneration => Math.Max(1L, this.Generation ?? 1L);
     }
 }
 

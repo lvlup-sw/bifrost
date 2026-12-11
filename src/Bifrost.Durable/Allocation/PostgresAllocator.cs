@@ -136,7 +136,17 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    FROM (
                        SELECT tenant, fairness_key, supervisor_retry_at, true AS counts_pool FROM bifrost_allocation.open_work WHERE pool = $1
                        UNION ALL
-                       SELECT psk.tenant, psk.key AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                       SELECT pta.tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                       FROM bifrost_allocation.pool_tenant_active AS pta
+                       CROSS JOIN LATERAL generate_series(1, pta.active_count)
+                       WHERE pta.pool = $1 AND pta.active_count > 0
+                       UNION ALL
+                       SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+                       FROM bifrost_allocation.pool AS pl
+                       CROSS JOIN LATERAL generate_series(1, pl.active_count)
+                       WHERE pl.pool = $1 AND pl.active_count > 0
+                       UNION ALL
+                       SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
                        FROM bifrost_allocation.pool_shard_key AS psk
                        CROSS JOIN LATERAL generate_series(1, psk.active_count)
                        WHERE psk.pool = $1 AND psk.active_count > 0
@@ -160,7 +170,17 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         FROM (
             SELECT tenant, fairness_key, supervisor_retry_at, true AS counts_pool FROM bifrost_allocation.open_work WHERE pool = $1
             UNION ALL
-            SELECT psk.tenant, psk.key AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+            SELECT pta.tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+            FROM bifrost_allocation.pool_tenant_active AS pta
+            CROSS JOIN LATERAL generate_series(1, pta.active_count)
+            WHERE pta.pool = $1 AND pta.active_count > 0
+            UNION ALL
+            SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+            FROM bifrost_allocation.pool AS pl
+            CROSS JOIN LATERAL generate_series(1, pl.active_count)
+            WHERE pl.pool = $1 AND pl.active_count > 0
+            UNION ALL
+            SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
             FROM bifrost_allocation.pool_shard_key AS psk
             CROSS JOIN LATERAL generate_series(1, psk.active_count)
             WHERE psk.pool = $1 AND psk.active_count > 0
@@ -222,7 +242,17 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                 FROM (
                     SELECT tenant, fairness_key, supervisor_retry_at, true AS counts_pool FROM bifrost_allocation.open_work WHERE pool = $1
                     UNION ALL
-                    SELECT psk.tenant, psk.key AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                    SELECT pta.tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                    FROM bifrost_allocation.pool_tenant_active AS pta
+                    CROSS JOIN LATERAL generate_series(1, pta.active_count)
+                    WHERE pta.pool = $1 AND pta.active_count > 0
+                    UNION ALL
+                    SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+                    FROM bifrost_allocation.pool AS pl
+                    CROSS JOIN LATERAL generate_series(1, pl.active_count)
+                    WHERE pl.pool = $1 AND pl.active_count > 0
+                    UNION ALL
+                    SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
                     FROM bifrost_allocation.pool_shard_key AS psk
                     CROSS JOIN LATERAL generate_series(1, psk.active_count)
                     WHERE psk.pool = $1 AND psk.active_count > 0

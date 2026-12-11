@@ -66,7 +66,7 @@ POSTGRES_SETTINGS = {
     "fsync": "on",
     "synchronous_commit": "on",
     "full_page_writes": "on",
-    "wal_compression": "off",
+    "wal_compression": "lz4",
     "shared_buffers": "1GB",
     "max_wal_size": "4GB",
     "checkpoint_timeout": "30min",
@@ -421,14 +421,14 @@ def main() -> None:
     parser.add_argument("--warm-wal", action="store_true",
                         help="Measure a separately labelled warm store with recycled 16 MiB WAL segments and min_wal_size=512MB.")
     parser.add_argument("--block-cooldown-seconds", type=float, default=0.0, help="Idle seconds before each block so consumer NVMe volatile-cache flush budgets recover equally for every engine.")
+    parser.add_argument(
+        "--wal-compression",
+        default="lz4",
+        choices=("lz4", "pglz", "zstd", "off"),
+        help="PostgreSQL 16 wal_compression mode applied symmetrically to the shared PostgreSQL instance.",
+    )
     args = parser.parse_args()
-    global STORE_DATA_DIR
-    STORE_DATA_DIR = args.store_data_dir.resolve() if args.store_data_dir else None
-    if STORE_DATA_DIR is not None and not STORE_DATA_DIR.is_dir():
-        parser.error("--store-data-dir must be an existing directory")
     POSTGRES_SETTINGS["wal_compression"] = args.wal_compression
-    if args.warm_wal and args.wal_segment_mb != 16:
-        parser.error("--warm-wal requires 16 MiB WAL segments")
     resuming = args.resume_from_round > 1
     if resuming:
         # The per-round engine order comes from the seed, so a resumed session replays the orders the original drew.

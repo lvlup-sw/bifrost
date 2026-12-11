@@ -216,7 +216,8 @@ public sealed partial class PostgresAllocator
             relaxed_version = $4, relaxed_sizing_input = $5, relaxed_explicit = $6, relaxed_stripes = $7, virtual_policy = NULLIF($8, '')
         WHERE pool = $1 AND (
             (workflow_capacity IS NULL AND ($4 = 0 OR (
-                NOT EXISTS (SELECT 1 FROM bifrost_allocation.open_work AS i WHERE i.pool = $1)
+                active_count = 0
+                AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.open_work AS i WHERE i.pool = $1)
                 AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.pool_shard AS ps WHERE ps.pool = $1 AND ps.active_count > 0))))
             OR (workflow_capacity = $2 AND workflow_tenant_capacity = $3 AND COALESCE(virtual_policy, '') = $8 AND
                 (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($4, $5, $6, $7)))
@@ -238,7 +239,7 @@ public sealed partial class PostgresAllocator
         """;
 
     private const string PrecheckPoolFullSql = """
-        SELECT (SELECT count(*) FROM (
+        SELECT (p.active_count + (SELECT count(*) FROM (
             SELECT 1 FROM (
                 SELECT 1 FROM bifrost_allocation.open_work AS i WHERE i.pool = $1
                 UNION ALL
@@ -246,7 +247,7 @@ public sealed partial class PostgresAllocator
                 CROSS JOIN LATERAL generate_series(1, ps.active_count)
                 WHERE ps.pool = $1 AND ps.active_count > 0
             ) AS combined_open
-            LIMIT $9) AS open_rows) >= $9
+            LIMIT $9) AS open_rows)) >= $9
         FROM bifrost_allocation.pool AS p
         WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
             AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($2, $3, $4, $5)
@@ -292,11 +293,19 @@ public sealed partial class PostgresAllocator
 
     private const string SelectGlobalFifoWorkflowSql = $"""
         WITH activity AS MATERIALIZED (
-            SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
-                   sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
-            FROM bifrost_allocation.open_work
-            WHERE pool = $1 AND {HoldsTenantPlace}
-            GROUP BY tenant, coalesce(fairness_key, '')
+            SELECT tenant, lane_key, sum(cnt) AS key_active,
+                   sum(sum(cnt)) OVER (PARTITION BY tenant) AS tenant_active
+            FROM (
+                SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS cnt
+                FROM bifrost_allocation.open_work
+                WHERE pool = $1 AND {HoldsTenantPlace}
+                GROUP BY tenant, coalesce(fairness_key, '')
+                UNION ALL
+                SELECT pta.tenant, ''::text AS lane_key, pta.active_count::bigint AS cnt
+                FROM bifrost_allocation.pool_tenant_active AS pta
+                WHERE pta.pool = $1 AND pta.active_count > 0
+            ) AS act
+            GROUP BY tenant, lane_key
         ), fast AS MATERIALIZED (
             SELECT fq.tenant, fq.lane_key, fq.scope, fq.generation, fq.invocation_id
             FROM (
@@ -338,11 +347,19 @@ public sealed partial class PostgresAllocator
 
     private const string SelectGlobalRankWorkflowSql = $"""
         WITH activity AS MATERIALIZED (
-            SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
-                   sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
-            FROM bifrost_allocation.open_work
-            WHERE pool = $1 AND {HoldsTenantPlace}
-            GROUP BY tenant, coalesce(fairness_key, '')
+            SELECT tenant, lane_key, sum(cnt) AS key_active,
+                   sum(sum(cnt)) OVER (PARTITION BY tenant) AS tenant_active
+            FROM (
+                SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS cnt
+                FROM bifrost_allocation.open_work
+                WHERE pool = $1 AND {HoldsTenantPlace}
+                GROUP BY tenant, coalesce(fairness_key, '')
+                UNION ALL
+                SELECT pta.tenant, ''::text AS lane_key, pta.active_count::bigint AS cnt
+                FROM bifrost_allocation.pool_tenant_active AS pta
+                WHERE pta.pool = $1 AND pta.active_count > 0
+            ) AS act
+            GROUP BY tenant, lane_key
         ), fast AS MATERIALIZED (
             SELECT fq.tenant, fq.lane_key, fq.scope, fq.generation, fq.invocation_id
             FROM (
@@ -384,11 +401,19 @@ public sealed partial class PostgresAllocator
 
     private const string SelectRotatedExactWorkflowSql = $"""
         WITH activity AS MATERIALIZED (
-            SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
-                   sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
-            FROM bifrost_allocation.open_work
-            WHERE pool = $1 AND {HoldsTenantPlace}
-            GROUP BY tenant, coalesce(fairness_key, '')
+            SELECT tenant, lane_key, sum(cnt) AS key_active,
+                   sum(sum(cnt)) OVER (PARTITION BY tenant) AS tenant_active
+            FROM (
+                SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS cnt
+                FROM bifrost_allocation.open_work
+                WHERE pool = $1 AND {HoldsTenantPlace}
+                GROUP BY tenant, coalesce(fairness_key, '')
+                UNION ALL
+                SELECT pta.tenant, ''::text AS lane_key, pta.active_count::bigint AS cnt
+                FROM bifrost_allocation.pool_tenant_active AS pta
+                WHERE pta.pool = $1 AND pta.active_count > 0
+            ) AS act
+            GROUP BY tenant, lane_key
         ), turn_fast AS MATERIALIZED (
             SELECT t.tenant, t.key AS lane_key, h.deadline, h.scope, h.generation, h.invocation_id
             FROM bifrost_allocation.workflow_key_turn AS t
@@ -475,11 +500,19 @@ public sealed partial class PostgresAllocator
 
     private const string SelectRotatedRelaxedWorkflowSql = $"""
         WITH activity AS MATERIALIZED (
-            SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
-                   sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
-            FROM bifrost_allocation.open_work
-            WHERE pool = $1 AND {HoldsTenantPlace}
-            GROUP BY tenant, coalesce(fairness_key, '')
+            SELECT tenant, lane_key, sum(cnt) AS key_active,
+                   sum(sum(cnt)) OVER (PARTITION BY tenant) AS tenant_active
+            FROM (
+                SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS cnt
+                FROM bifrost_allocation.open_work
+                WHERE pool = $1 AND {HoldsTenantPlace}
+                GROUP BY tenant, coalesce(fairness_key, '')
+                UNION ALL
+                SELECT pta.tenant, ''::text AS lane_key, pta.active_count::bigint AS cnt
+                FROM bifrost_allocation.pool_tenant_active AS pta
+                WHERE pta.pool = $1 AND pta.active_count > 0
+            ) AS act
+            GROUP BY tenant, lane_key
         ), turn_fast AS MATERIALIZED (
             SELECT t.tenant, t.key AS lane_key, h.deadline, h.scope, h.generation, h.invocation_id
             FROM bifrost_allocation.workflow_key_turn AS t

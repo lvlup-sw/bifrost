@@ -31,11 +31,18 @@ internal partial class AllocatorContext : DbContext
 
     public virtual DbSet<Pool> Pools { get; set; }
 
+    public virtual DbSet<PoolTenantActive> PoolTenantActives { get; set; }
+
     public virtual DbSet<WorkflowPending> WorkflowPendings { get; set; }
 
     public virtual DbSet<WorkloadReceipt> WorkloadReceipts { get; set; }
 
     public virtual DbSet<ManagedEpoch> ManagedEpochs { get; set; }
+
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    {
+        configurationBuilder.Conventions.Remove(typeof(Microsoft.EntityFrameworkCore.Metadata.Conventions.ForeignKeyIndexConvention));
+    }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -165,15 +172,6 @@ internal partial class AllocatorContext : DbContext
                     "intent_virtual_outcome_check",
                     "(((completed_at IS NULL) AND (result_reference IS NULL) AND (outcome_reason IS NULL)) OR ((completed_at IS NOT NULL) AND (revision >= 1) AND (fast_lease_id IS NOT NULL) AND ((revision > 1) OR ((outcome_kind = 1) = (result_reference IS NOT NULL)))))");
             });
-
-            entity.HasIndex(e => new { e.Tenant, e.Pool, e.AdmittedAt, e.WorkId }, "intent_retained_pool_search")
-                .IsDescending(false, false, true, true)
-                .HasFilter("((work_id IS NOT NULL) AND (pruned_at IS NULL))")
-                .UseCollation(new[] { "C", "C", null!, null! });
-
-            entity.HasIndex(e => new { e.Tenant, e.Scope, e.Generation, e.AdmittedAt, e.WorkId }, "intent_retained_scope_search")
-                .HasFilter("((work_id IS NOT NULL) AND (pruned_at IS NULL))")
-                .UseCollation(new[] { "C", "C", null!, null!, null! });
 
             entity.HasIndex(e => new { e.Tenant, e.Pool, e.Scope, e.OperationKey }, "intent_tenant_pool_scope_operation_key_key").IsUnique();
 
@@ -344,12 +342,16 @@ internal partial class AllocatorContext : DbContext
                 table.HasCheckConstraint("pool_fairness_concurrency_check", "(fairness_concurrency > 0)");
                 table.HasCheckConstraint("pool_check1", "((fairness_pending IS NULL) = (fairness_concurrency IS NULL))");
                 table.HasCheckConstraint("pool_last_workflow_position_check", "(last_workflow_position >= 0)");
+                table.HasCheckConstraint("pool_active_count_check", "(active_count >= 0)");
                 table.HasCheckConstraint("pool_check2", "(((relaxed_version = 0) AND (relaxed_sizing_input = 0) AND (NOT relaxed_explicit) AND (relaxed_stripes = 0)) OR ((relaxed_version = 1) AND (relaxed_sizing_input > 0) AND (workflow_capacity IS NOT NULL) AND ((relaxed_stripes >= 1) AND (relaxed_stripes <= 1024)) AND ((relaxed_stripes & (relaxed_stripes - 1)) = 0)))");
             });
 
             entity.Property(e => e.Pool1)
                 .UseCollation("C")
                 .HasColumnName("pool");
+            entity.Property(e => e.ActiveCount)
+                .HasDefaultValueSql("0")
+                .HasColumnName("active_count");
             entity.Property(e => e.FairnessConcurrency).HasColumnName("fairness_concurrency");
             entity.Property(e => e.FairnessPending).HasColumnName("fairness_pending");
             entity.Property(e => e.LastWorkflowPosition).HasColumnName("last_workflow_position");
@@ -363,6 +365,18 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.VirtualPolicy).HasColumnName("virtual_policy");
             entity.Property(e => e.WorkflowCapacity).HasColumnName("workflow_capacity");
             entity.Property(e => e.WorkflowTenantCapacity).HasColumnName("workflow_tenant_capacity");
+        });
+
+        modelBuilder.Entity<PoolTenantActive>(entity =>
+        {
+            entity.ToTable("pool_tenant_active", "bifrost_allocation", table =>
+            {
+                table.HasCheckConstraint("pool_tenant_active_bounds_check", "(active_count >= 0)");
+            });
+            entity.HasKey(e => new { e.Pool, e.Tenant }).HasName("pool_tenant_active_pkey");
+            entity.Property(e => e.Pool).HasColumnName("pool").UseCollation("C");
+            entity.Property(e => e.Tenant).HasColumnName("tenant").UseCollation("C");
+            entity.Property(e => e.ActiveCount).HasDefaultValueSql("0").HasColumnName("active_count");
         });
 
         modelBuilder.Entity<PoolShard>(entity =>

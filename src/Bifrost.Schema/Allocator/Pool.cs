@@ -31,5 +31,7 @@ internal partial class Pool
 
     public long LastWorkflowPosition { get; set; }
 
+    public int ActiveCount { get; set; }
+
     public virtual ICollection<WorkflowPending> WorkflowPendings { get; set; } = new List<WorkflowPending>();
 }

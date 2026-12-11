@@ -838,6 +838,256 @@ public sealed class ServerRecoveryAndSoakTests
         _ = windowIndex;
     }
 
+    [Test]
+    public async Task CompactGrantPayloadOmitsDefaultDigestAndDerivableScopesAndRoundTripsIdenticallyWithLegacyPayload()
+    {
+        Guid jobInvocationId = Guid.CreateVersion7();
+        string standaloneScope = "server-jobs:server-default";
+        JsonElement input = JsonSerializer.SerializeToElement(new { amount = 42 }, WireOptions);
+
+        var compactJob = ServerWorkflowRuntime.CreateCompactGrantPayload(
+            kind: "job",
+            deploymentId: null,
+            graphDigest: ServerWorkflowRuntime.EmptyGraphDigest,
+            workflowName: null,
+            workflowVersion: 1,
+            workflowScope: null,
+            generation: 1L,
+            jobName: "echo-job",
+            jobVersion: 1,
+            operationKey: "op-compact-1",
+            requestSchemaId: null,
+            effectScope: jobInvocationId.ToString("N"),
+            hydratePriorMemos: false,
+            input: input,
+            continuationContext: null,
+            invocationId: jobInvocationId,
+            intentScope: standaloneScope);
+
+        string compactJson = JsonSerializer.Serialize(compactJob, WireOptions);
+        await Assert.That(compactJson.Contains("graphDigest", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(compactJson.Contains("effectScope", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(compactJson.Contains("workflowScope", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(compactJson.Contains("hydratePriorMemos", StringComparison.Ordinal)).IsFalse();
+
+        string legacyJson = JsonSerializer.Serialize(
+            new
+            {
+                kind = "job",
+                graphDigest = ServerWorkflowRuntime.EmptyGraphDigest,
+                workflowVersion = 1,
+                generation = 1L,
+                jobName = "echo-job",
+                jobVersion = 1,
+                operationKey = "op-compact-1",
+                effectScope = jobInvocationId.ToString("N"),
+                hydratePriorMemos = false,
+                input = new { amount = 42 },
+            },
+            WireOptions);
+
+        var fromCompact = ServerWorkflowRuntime.DeserializeAndHydrateGrantPayload(compactJson, jobInvocationId, standaloneScope)!;
+        var fromLegacy = ServerWorkflowRuntime.DeserializeAndHydrateGrantPayload(legacyJson, jobInvocationId, standaloneScope)!;
+
+        await Assert.That(fromCompact.EffectiveGraphDigest).IsEqualTo(fromLegacy.EffectiveGraphDigest);
+        await Assert.That(fromCompact.EffectScope).IsEqualTo(fromLegacy.EffectScope);
+        await Assert.That(fromCompact.WorkflowScope).IsEqualTo(fromLegacy.WorkflowScope);
+        await Assert.That(fromCompact.EffectiveWorkflowVersion).IsEqualTo(fromLegacy.EffectiveWorkflowVersion);
+        await Assert.That(fromCompact.EffectiveGeneration).IsEqualTo(fromLegacy.EffectiveGeneration);
+        await Assert.That(fromCompact.JobName).IsEqualTo(fromLegacy.JobName);
+        await Assert.That(fromCompact.OperationKey).IsEqualTo(fromLegacy.OperationKey);
+
+        Guid stepInvocationId = Guid.CreateVersion7();
+        string customDigest = new('a', 64);
+        string customEffect = Guid.CreateVersion7().ToString("N");
+        var explicitStep = ServerWorkflowRuntime.CreateCompactGrantPayload(
+            kind: "workflow-step",
+            deploymentId: "dep-custom",
+            graphDigest: customDigest,
+            workflowName: "order-wf",
+            workflowVersion: 3,
+            workflowScope: "order-scope-9",
+            generation: 2L,
+            jobName: "charge-step",
+            jobVersion: 2,
+            operationKey: "op-step-9",
+            requestSchemaId: "order.charge",
+            effectScope: customEffect,
+            hydratePriorMemos: true,
+            input: input,
+            continuationContext: null,
+            invocationId: stepInvocationId,
+            intentScope: "order-scope-9");
+
+        string explicitStepJson = JsonSerializer.Serialize(explicitStep, WireOptions);
+        await Assert.That(explicitStepJson.Contains("workflowScope", StringComparison.Ordinal)).IsFalse();
+        var hydratedExplicit = ServerWorkflowRuntime.DeserializeAndHydrateGrantPayload(explicitStepJson, stepInvocationId, "order-scope-9")!;
+        await Assert.That(hydratedExplicit.EffectiveGraphDigest).IsEqualTo(customDigest);
+        await Assert.That(hydratedExplicit.EffectScope).IsEqualTo(customEffect);
+        await Assert.That(hydratedExplicit.WorkflowScope).IsEqualTo("order-scope-9");
+        await Assert.That(hydratedExplicit.EffectiveWorkflowVersion).IsEqualTo(3);
+        await Assert.That(hydratedExplicit.EffectiveGeneration).IsEqualTo(2L);
+        await Assert.That(hydratedExplicit.DeploymentId).IsEqualTo("dep-custom");
+        await Assert.That(hydratedExplicit.JobVersion).IsEqualTo(2);
+        await Assert.That(hydratedExplicit.HydratePriorMemos).IsTrue();
+    }
+
+    [Test]
+    public async Task UnkeyedServerJobsSupersedeAndExpiredLeaseRecoveryPerformZeroOpenWorkWritesWhileMaintainingExactPoolCounters()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var parkedCancelStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCancelStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var workerApp = await StartSdkWorkerAsync(
+            configureOptions: opts => opts.DeploymentName = "dep-zero-open",
+            configureServices: null,
+            configureHandlers: (registry, _) =>
+            {
+                registry
+                    .AddJobHandler<StepValue, StepValue>("fast-echo", 1, (_, input, _) =>
+                        ValueTask.FromResult(new StepValue(input.Value + 1)))
+                    .AddWorkflowEvaluator("cancel-wf", 1, "recovery.state", 1, (item, _) =>
+                    {
+                        if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
+                        {
+                            return ValueTask.FromResult(new BindingEvaluateResultV1
+                            {
+                                ItemId = item.ItemId,
+                                Succeeded = true,
+                                Continuation = new SpeculativeContinuationV1
+                                {
+                                    ExpectedRunRevision = 0,
+                                    NextState = item.CurrentState!,
+                                    NextNode = "slow-node",
+                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                    NextDispatch = MakeDispatch("slow-cancellable-step", new StepValue(1), "op-cancel-s1"),
+                                },
+                            });
+                        }
+
+                        return ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false });
+                    })
+                    .AddJobHandler<StepValue, StepValue>("slow-cancellable-step", 1, async (_, input, ct) =>
+                    {
+                        parkedCancelStep.TrySetResult(true);
+                        await releaseCancelStep.Task.WaitAsync(ct);
+                        return input;
+                    });
+            });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        string defaultPool = serverApp.App.Services.GetRequiredService<BifrostServerOptions>().DefaultPool;
+        runtime.RegisterWorkflowRoute("dep-zero-open", ServerWorkflowRuntime.EmptyGraphDigest, "cancel-wf", 1);
+
+        try
+        {
+            var jobRequests = Enumerable.Range(0, 16)
+                .Select(i => new ServerJobStartRequest
+                {
+                    JobName = "fast-echo",
+                    JobVersion = 1,
+                    OperationKey = $"fast-echo-{i}",
+                    Input = new StepValue(i),
+                })
+                .ToArray();
+            IReadOnlyList<Guid> jobIds = await runtime.StartJobBatchAsync("tenant-zow", jobRequests);
+            await Assert.That(jobIds.Count).IsEqualTo(16);
+
+            for (int i = 0; i < jobIds.Count; i++)
+            {
+                ServerJobStatusReceipt? receipt = null;
+                for (int spin = 0; spin < 100; spin++)
+                {
+                    receipt = await runtime.GetJobStatusAsync("tenant-zow", jobIds[i]);
+                    if (receipt?.Status == "Succeeded")
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(15);
+                }
+
+                await Assert.That(receipt?.Status).IsEqualTo("Succeeded");
+            }
+
+            using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-zow");
+            var wfStartResp = await client.PostAsync(
+                "/bifrost/v1/workflows:start",
+                JsonContent(new ServerWorkflowStartRequest
+                {
+                    WorkflowName = "cancel-wf",
+                    WorkflowVersion = 1,
+                    Scope = "scope-cancel-zow",
+                    DeploymentId = "dep-zero-open",
+                    InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 1 }, WireOptions)),
+                }));
+            await Assert.That(wfStartResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+            await parkedCancelStep.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await using (var midConn = new NpgsqlConnection(db.ConnectionString))
+            {
+                await midConn.OpenAsync();
+                await using var midCmd = new NpgsqlCommand(
+                    "SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1",
+                    midConn);
+                midCmd.Parameters.AddWithValue(defaultPool);
+                int midActive = (int)(await midCmd.ExecuteScalarAsync())!;
+                await Assert.That(midActive).IsGreaterThanOrEqualTo(1);
+            }
+
+            var pauseResp = await client.PostAsync(
+                "/bifrost/v1/workflows/cancel-wf/1/scope-cancel-zow:pause",
+                JsonContent(new { actor = "op-test", reason = "verify-supersede-counter" }));
+            await Assert.That(pauseResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            releaseCancelStep.TrySetResult(true);
+
+            await using var verifyConn = new NpgsqlConnection(db.ConnectionString);
+            await verifyConn.OpenAsync();
+            for (int spin = 0; spin < 100; spin++)
+            {
+                await using var actCmd = new NpgsqlCommand(
+                    "SELECT coalesce((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), 0)",
+                    verifyConn);
+                actCmd.Parameters.AddWithValue(defaultPool);
+                if ((int)(await actCmd.ExecuteScalarAsync())! == 0)
+                {
+                    break;
+                }
+
+                await Task.Delay(20);
+            }
+
+            await using var finalCmd = new NpgsqlCommand(
+                """
+                SELECT
+                    coalesce((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), 0),
+                    coalesce((SELECT active_count FROM bifrost_allocation.pool_tenant_active WHERE pool = $1 AND tenant = 'tenant-zow'), 0),
+                    (SELECT count(*) FROM bifrost_allocation.open_work),
+                    coalesce((SELECT n_tup_ins + n_tup_del FROM pg_stat_user_tables WHERE schemaname = 'bifrost_allocation' AND relname = 'open_work'), 0)
+                """,
+                verifyConn);
+            finalCmd.Parameters.AddWithValue(defaultPool);
+            await using var reader = await finalCmd.ExecuteReaderAsync();
+            await Assert.That(await reader.ReadAsync()).IsTrue();
+            await Assert.That(reader.GetInt32(0)).IsEqualTo(0);
+            await Assert.That(reader.GetInt32(1)).IsEqualTo(0);
+            await Assert.That(reader.GetInt64(2)).IsEqualTo(0L);
+            await Assert.That(reader.GetInt64(3)).IsEqualTo(0L);
+        }
+        finally
+        {
+            releaseCancelStep.TrySetResult(true);
+        }
+    }
+
     private static async Task<(long HeapPages, long BTreePages)> PrunePriorWindowAndMeasurePagesAsync(
         string connectionString,
         string tenant)

@@ -42,163 +42,14 @@ internal readonly record struct BatchPendingIntentCandidate(
 public sealed partial class PostgresAllocator
 {
     private const string CompleteLeaseBatchSql = """
-        WITH input AS (
-            SELECT ord, tenant, scope, expected_gen, invocation_id, work_id, lease_id, outcome_kind, result_ref, reason
-            FROM unnest($1::int[], $2::text[], $3::text[], $4::bigint[], $5::uuid[], $6::uuid[], $7::uuid[], $8::int[], $9::text[], $10::text[])
-                AS u(ord, tenant, scope, expected_gen, invocation_id, work_id, lease_id, outcome_kind, result_ref, reason)
-        ),
-        locked_gen AS MATERIALIZED (
-            SELECT g.tenant, g.scope, g.generation AS active_gen
-            FROM bifrost_allocation.generation AS g
-            JOIN (SELECT DISTINCT tenant, scope FROM input) AS d
-              ON g.tenant = d.tenant AND g.scope = d.scope
-            ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
-            FOR SHARE OF g
-        ),
-        timing AS MATERIALIZED (
-            SELECT clock_timestamp() AS now
-        ),
-        current_intent AS MATERIALIZED (
-            SELECT inp.ord, inp.tenant, inp.scope, inp.expected_gen, inp.invocation_id, inp.work_id, inp.lease_id,
-                   inp.outcome_kind, inp.result_ref, inp.reason,
-                   lg.active_gen,
-                   i.generation AS visit_gen,
-                   i.work_id AS actual_work_id,
-                   i.outcome_kind AS existing_kind,
-                   i.lease_id AS active_lease_id,
-                   i.lease_expires_at,
-                   i.fast_claim AS was_fast_claim,
-                   i.fast_lease_id
-            FROM input AS inp
-            LEFT JOIN locked_gen AS lg ON lg.tenant = inp.tenant AND lg.scope = inp.scope
-            LEFT JOIN bifrost_allocation.intent AS i ON i.tenant = inp.tenant AND i.invocation_id = inp.invocation_id
-        ),
-        eligible AS MATERIALIZED (
-            SELECT ci.*, t.now
-            FROM current_intent AS ci
-            CROSS JOIN timing AS t
-            WHERE ci.active_gen = ci.expected_gen
-              AND ci.visit_gen = ci.expected_gen
-              AND ci.actual_work_id = ci.work_id
-              AND ci.existing_kind IS NULL
-              AND ci.active_lease_id = ci.lease_id
-              AND ci.lease_expires_at > t.now
-        ),
-        revised AS MATERIALIZED (
-            UPDATE bifrost_allocation.intent AS i
-            SET external_recheck_at = NULL,
-                outcome_kind = e.outcome_kind,
-                revision = i.revision + 1,
-                lease_id = NULL,
-                lease_expires_at = NULL,
-                completed_at = CASE WHEN i.revision = 0 AND e.was_fast_claim AND e.fast_lease_id IS NOT NULL THEN e.now ELSE i.completed_at END,
-                result_reference = CASE WHEN i.revision = 0 AND e.was_fast_claim AND e.fast_lease_id IS NOT NULL THEN NULLIF(e.result_ref, '') ELSE i.result_reference END,
-                outcome_reason = CASE WHEN i.revision = 0 AND e.was_fast_claim AND e.fast_lease_id IS NOT NULL THEN NULLIF(e.reason, '') ELSE i.outcome_reason END
-            FROM eligible AS e
-            WHERE i.tenant = e.tenant AND i.work_id = e.work_id
-              AND i.outcome_kind IS NULL AND i.lease_id = e.lease_id AND i.lease_expires_at > e.now
-            RETURNING e.ord, i.tenant, i.work_id, i.revision, e.outcome_kind, e.result_ref, e.reason, e.lease_id, e.now, e.was_fast_claim, e.fast_lease_id
-        ),
-        written AS (
-            INSERT INTO bifrost_allocation.outcome (
-                tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
-            SELECT r.tenant, r.work_id, r.revision, r.outcome_kind,
-                   NULLIF(r.result_ref, ''), NULLIF(r.reason, ''), r.lease_id, r.now
-            FROM revised AS r
-            WHERE NOT (r.was_fast_claim AND r.fast_lease_id IS NOT NULL AND r.revision = 1)
-            RETURNING tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at
-        ),
-        finished AS (
-            INSERT INTO bifrost_allocation.attempt_event (
-                tenant, work_id, sequence, attempt, kind, recorded_at, outcome_revision)
-            SELECT w.tenant, w.work_id, a.sequence + 1, a.attempt, 3, w.recorded_at, w.revision
-            FROM written AS w
-            JOIN revised AS r ON r.tenant = w.tenant AND r.work_id = w.work_id
-            CROSS JOIN LATERAL (
-                SELECT sequence, attempt, lease_fingerprint
-                FROM bifrost_allocation.attempt_event
-                WHERE tenant = w.tenant AND work_id = w.work_id
-                ORDER BY sequence DESC LIMIT 1
-            ) AS a
-            WHERE NOT r.was_fast_claim
-              AND a.lease_fingerprint = sha256(uuid_send(w.lease_id))
-        )
-        SELECT ci.ord,
-               ci.active_gen,
-               ci.visit_gen,
-               ci.actual_work_id,
-               r.revision,
-               r.now
-        FROM current_intent AS ci
-        LEFT JOIN revised AS r ON r.ord = ci.ord
-        ORDER BY ci.ord
+        SELECT ord, active_gen, visit_gen, actual_work_id, revision, recorded_at
+        FROM bifrost_allocation.complete_lease_batch_fast($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         """;
 
     private const string TryRecordAndLeaseDirectBatchSql = """
-        WITH pool_state AS MATERIALIZED (
-            SELECT p.pool,
-                   bifrost_allocation.locked_open_work_count(p.pool, $12) AS open_pool
-            FROM bifrost_allocation.pool AS p
-            WHERE p.pool = $1
-              AND p.workflow_capacity = $10
-              AND p.workflow_tenant_capacity = $11
-              AND COALESCE(p.virtual_policy, '') = $19
-              AND p.relaxed_version = 0
-              AND coalesce(p.fairness_pending, 0) = 0
-              AND coalesce(p.fairness_concurrency, 0) = 0
-              AND (NOT $14 OR NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1))
-            FOR NO KEY UPDATE OF p
-        ),
-        timing AS MATERIALIZED (
-            SELECT clock_timestamp() AS now
-        ),
-        candidates AS (
-            SELECT u.ord, u.tenant, u.invocation_id, u.scope, u.generation, u.op_key, u.fingerprint, u.payload,
-                   u.deadline, u.work_id, u.lease_id,
-                   row_number() OVER (ORDER BY u.ord) AS pool_rank,
-                   row_number() OVER (PARTITION BY u.tenant ORDER BY u.ord) AS tenant_rank
-            FROM unnest($2::int[], $3::text[], $4::uuid[], $5::text[], $6::bigint[], $7::text[], $8::bytea[], $9::text[],
-                        $15::timestamptz[], $16::uuid[], $17::uuid[])
-                AS u(ord, tenant, invocation_id, scope, generation, op_key, fingerprint, payload, deadline, work_id, lease_id)
-        ),
-        tenant_open AS MATERIALIZED (
-            SELECT dt.tenant,
-                   CASE WHEN $13 >= $12 THEN 0 ELSE
-                       bifrost_allocation.locked_open_tenant_count($1, dt.tenant, $13)
-                   END AS open_cnt
-            FROM (SELECT DISTINCT tenant FROM candidates) AS dt
-        ),
-        gen_check AS MATERIALIZED (
-            SELECT g.tenant, g.scope, g.generation
-            FROM bifrost_allocation.generation AS g
-            JOIN (SELECT DISTINCT tenant, scope FROM candidates) AS dg
-              ON g.tenant = dg.tenant AND g.scope = dg.scope
-            ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
-            FOR SHARE OF g
-        ),
-        inserted AS (
-            INSERT INTO bifrost_allocation.intent (
-                tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
-                deadline, work_id, admitted_at, lease_id, lease_expires_at, ever_leased, fast_claim, fast_lease_id,
-                receipt_replay_until)
-            SELECT c.tenant, c.invocation_id, c.scope, c.generation, $1, c.op_key, c.fingerprint, c.payload,
-                   c.deadline, c.work_id, t.now, c.lease_id, t.now + $18, TRUE, TRUE, c.lease_id,
-                   CASE WHEN $20 > interval '0' THEN t.now + $20 END
-            FROM candidates AS c
-            CROSS JOIN pool_state AS ps
-            CROSS JOIN timing AS t
-            JOIN tenant_open AS tob ON tob.tenant = c.tenant
-            JOIN gen_check AS gc ON gc.tenant = c.tenant AND gc.scope = c.scope AND gc.generation = c.generation
-            WHERE t.now < c.deadline
-              AND ps.open_pool + c.pool_rank <= $12
-              AND tob.open_cnt + c.tenant_rank <= $13
-            ON CONFLICT DO NOTHING
-            RETURNING tenant, invocation_id, work_id, admitted_at
-        )
-        SELECT c.ord, ins.admitted_at
-        FROM candidates AS c
-        JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id AND ins.work_id = c.work_id
-        ORDER BY c.ord
+        SELECT ord, admitted_at
+        FROM bifrost_allocation.try_record_and_lease_direct_batch_fast(
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
         """;
 
     internal static Task<Dictionary<int, DateTimeOffset>> TryRecordAndLeaseDirectBatchAsync(
@@ -482,56 +333,9 @@ public sealed partial class PostgresAllocator
     }
 
     private const string HandOffFreedSlotsBatchSql = """
-        WITH pool_state AS MATERIALIZED (
-            SELECT p.pool
-            FROM bifrost_allocation.pool AS p
-            WHERE p.pool = $1
-              AND p.workflow_capacity = $10
-              AND p.workflow_tenant_capacity = $11
-              AND COALESCE(p.virtual_policy, '') = $16
-              AND p.relaxed_version = 0
-              AND coalesce(p.fairness_pending, 0) = 0
-              AND coalesce(p.fairness_concurrency, 0) = 0
-            FOR KEY SHARE OF p
-        ),
-        timing AS MATERIALIZED (
-            SELECT clock_timestamp() AS now
-        ),
-        candidates AS (
-            SELECT u.ord, u.tenant, u.invocation_id, u.scope, u.generation, u.op_key, u.fingerprint, u.payload,
-                   u.deadline, u.work_id, u.lease_id
-            FROM unnest($2::int[], $3::text[], $4::uuid[], $5::text[], $6::bigint[], $7::text[], $8::bytea[], $9::text[],
-                        $12::timestamptz[], $13::uuid[], $14::uuid[])
-                AS u(ord, tenant, invocation_id, scope, generation, op_key, fingerprint, payload, deadline, work_id, lease_id)
-        ),
-        gen_check AS MATERIALIZED (
-            SELECT g.tenant, g.scope, g.generation
-            FROM bifrost_allocation.generation AS g
-            JOIN (SELECT DISTINCT tenant, scope FROM candidates) AS dg
-              ON g.tenant = dg.tenant AND g.scope = dg.scope
-            ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
-            FOR SHARE OF g
-        ),
-        inserted AS (
-            INSERT INTO bifrost_allocation.intent (
-                tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
-                deadline, work_id, admitted_at, lease_id, lease_expires_at, ever_leased, fast_claim, fast_lease_id,
-                receipt_replay_until)
-            SELECT c.tenant, c.invocation_id, c.scope, c.generation, $1, c.op_key, c.fingerprint, c.payload,
-                   c.deadline, c.work_id, t.now, c.lease_id, t.now + $15, TRUE, TRUE, c.lease_id,
-                   CASE WHEN $17 > interval '0' THEN t.now + $17 END
-            FROM candidates AS c
-            CROSS JOIN pool_state AS ps
-            CROSS JOIN timing AS t
-            JOIN gen_check AS gc ON gc.tenant = c.tenant AND gc.scope = c.scope AND gc.generation = c.generation
-            WHERE t.now < c.deadline
-            ON CONFLICT DO NOTHING
-            RETURNING tenant, invocation_id, work_id, admitted_at
-        )
-        SELECT c.ord, ins.admitted_at
-        FROM candidates AS c
-        JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id AND ins.work_id = c.work_id
-        ORDER BY c.ord
+        SELECT ord, admitted_at
+        FROM bifrost_allocation.handoff_freed_slots_batch_fast(
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
         """;
 
     private const string RecordConfiguredBatchWorkflowIntentFastSql = """

@@ -1308,7 +1308,7 @@ public sealed partial class ServerWorkflowRuntime
                     var key = (
                         next.CurrentGrant.Tenant,
                         next.CurrentPayload.WorkflowName!,
-                        next.CurrentPayload.WorkflowVersion,
+                        next.CurrentPayload.EffectiveWorkflowVersion,
                         next.CurrentPayload.WorkflowScope!);
                     if (seenKeys.Add(key))
                     {
@@ -1343,7 +1343,7 @@ public sealed partial class ServerWorkflowRuntime
                         var key = (
                             next.CurrentGrant.Tenant,
                             next.CurrentPayload.WorkflowName!,
-                            next.CurrentPayload.WorkflowVersion,
+                            next.CurrentPayload.EffectiveWorkflowVersion,
                             next.CurrentPayload.WorkflowScope!);
                         if (seenKeys.Add(key))
                         {
@@ -1410,46 +1410,57 @@ public sealed partial class ServerWorkflowRuntime
             var staged = entry.Continuation.NextDispatch!;
             string nextNode = entry.Continuation.NextNode!;
             string deploymentId = entry.CurrentPayload.DeploymentId ?? "default";
-            string graphDigest = entry.CurrentPayload.GraphDigest;
+            string graphDigest = entry.CurrentPayload.EffectiveGraphDigest;
             string wfName = entry.CurrentPayload.WorkflowName!;
-            int wfVer = entry.CurrentPayload.WorkflowVersion;
+            int wfVer = entry.CurrentPayload.EffectiveWorkflowVersion;
             string scope = entry.CurrentPayload.WorkflowScope!;
-            long gen = entry.CurrentPayload.Generation;
+            long gen = entry.CurrentPayload.EffectiveGeneration;
             int expectedRev = entry.Continuation.ExpectedRunRevision;
+            Guid nextInvId = Guid.CreateVersion7();
             string nextEffectScope = Guid.CreateVersion7().ToString("N");
 
-            var nextPayloadObj = new DispatchedGrantPayload
+            var continuationContext = new StepContinuationContextV1
             {
-                Kind = "workflow-step",
-                DeploymentId = deploymentId,
-                GraphDigest = graphDigest,
                 WorkflowName = wfName,
                 WorkflowVersion = wfVer,
-                WorkflowScope = scope,
-                Generation = gen,
-                JobName = staged.JobName,
-                JobVersion = staged.JobVersion,
-                OperationKey = staged.OperationKey,
-                RequestSchemaId = staged.RequestSchemaId,
-                EffectScope = nextEffectScope,
-                HydratePriorMemos = false,
-                Input = ToJsonElement(staged.Request),
-                ContinuationContext = new StepContinuationContextV1
-                {
-                    WorkflowName = wfName,
-                    WorkflowVersion = wfVer,
-                    Scope = scope,
-                    DeploymentId = deploymentId,
-                    GraphDigest = graphDigest,
-                    CurrentNode = nextNode,
-                    ExpectedRunRevision = expectedRev + 1,
-                    CurrentState = entry.Continuation.NextState,
-                    LoopIterations = entry.Continuation.LoopIterations,
-                },
+                Scope = scope,
+                DeploymentId = deploymentId,
+                GraphDigest = graphDigest,
+                CurrentNode = nextNode,
+                ExpectedRunRevision = expectedRev + 1,
+                CurrentState = entry.Continuation.NextState,
+                LoopIterations = entry.Continuation.LoopIterations,
             };
 
-            byte[] nextPayloadUtf8 = JsonSerializer.SerializeToUtf8Bytes(nextPayloadObj, WireOptions);
+            var compactPayloadObj = CreateCompactGrantPayload(
+                kind: "workflow-step",
+                deploymentId: deploymentId,
+                graphDigest: graphDigest,
+                workflowName: wfName,
+                workflowVersion: wfVer,
+                workflowScope: scope,
+                generation: gen,
+                jobName: staged.JobName,
+                jobVersion: staged.JobVersion,
+                operationKey: staged.OperationKey,
+                requestSchemaId: staged.RequestSchemaId,
+                effectScope: nextEffectScope,
+                hydratePriorMemos: false,
+                input: ToJsonElement(staged.Request),
+                continuationContext: continuationContext,
+                invocationId: nextInvId,
+                intentScope: scope);
+
+            byte[] nextPayloadUtf8 = JsonSerializer.SerializeToUtf8Bytes(compactPayloadObj, WireOptions);
             string nextPayloadText = Encoding.UTF8.GetString(nextPayloadUtf8);
+            var hydratedNextPayload = compactPayloadObj with
+            {
+                GraphDigest = graphDigest,
+                EffectScope = nextEffectScope,
+                WorkflowScope = scope,
+                WorkflowVersion = wfVer,
+                Generation = gen,
+            };
             DateTimeOffset deadline = DateTimeOffset.TryParse(staged.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDeadline)
                 ? parsedDeadline
                 : DateTimeOffset.UtcNow.AddHours(1);
@@ -1469,7 +1480,7 @@ public sealed partial class ServerWorkflowRuntime
             loopsJsons[i] = JsonSerializer.Serialize(entry.Continuation.LoopIterations, WireOptions);
             nextEffectScopes[i] = nextEffectScope;
             stagedJsons[i] = JsonSerializer.Serialize(staged, WireOptions);
-            nextInvIds[i] = Guid.CreateVersion7();
+            nextInvIds[i] = nextInvId;
             nextWorkIds[i] = Guid.CreateVersion7();
             nextLeaseIds[i] = Guid.CreateVersion7();
             nextOpKeys[i] = gen > 1
@@ -1478,7 +1489,7 @@ public sealed partial class ServerWorkflowRuntime
             nextFps[i] = SHA256.HashData(nextPayloadUtf8);
             nextPayloads[i] = nextPayloadText;
             nextDeadlines[i] = deadline;
-            nextPayloadObjects[i] = nextPayloadObj;
+            nextPayloadObjects[i] = hydratedNextPayload;
         }
 
         int appliedCount = 0;
@@ -1826,35 +1837,37 @@ public sealed partial class ServerWorkflowRuntime
             ? parsedDeadline
             : DateTimeOffset.UtcNow.AddHours(1);
 
-        var grantPayload = new DispatchedGrantPayload
+        var continuationContext = new StepContinuationContextV1
         {
-            Kind = "workflow-step",
-            DeploymentId = deploymentId,
-            GraphDigest = graphDigest,
             WorkflowName = workflowName,
             WorkflowVersion = workflowVersion,
-            WorkflowScope = scope,
-            Generation = generation,
-            JobName = staged.JobName,
-            JobVersion = staged.JobVersion,
-            OperationKey = staged.OperationKey,
-            RequestSchemaId = staged.RequestSchemaId,
-            EffectScope = effectScope,
-            HydratePriorMemos = hydratePriorMemos,
-            Input = ToJsonElement(staged.Request),
-            ContinuationContext = new StepContinuationContextV1
-            {
-                WorkflowName = workflowName,
-                WorkflowVersion = workflowVersion,
-                Scope = scope,
-                DeploymentId = deploymentId,
-                GraphDigest = graphDigest,
-                CurrentNode = currentNode,
-                ExpectedRunRevision = expectedRunRevision,
-                CurrentState = currentState,
-                LoopIterations = loopIterations,
-            },
+            Scope = scope,
+            DeploymentId = deploymentId,
+            GraphDigest = graphDigest,
+            CurrentNode = currentNode,
+            ExpectedRunRevision = expectedRunRevision,
+            CurrentState = currentState,
+            LoopIterations = loopIterations,
         };
+
+        var grantPayload = CreateCompactGrantPayload(
+            kind: "workflow-step",
+            deploymentId: deploymentId,
+            graphDigest: graphDigest,
+            workflowName: workflowName,
+            workflowVersion: workflowVersion,
+            workflowScope: scope,
+            generation: generation,
+            jobName: staged.JobName,
+            jobVersion: staged.JobVersion,
+            operationKey: staged.OperationKey,
+            requestSchemaId: staged.RequestSchemaId,
+            effectScope: effectScope,
+            hydratePriorMemos: hydratePriorMemos,
+            input: ToJsonElement(staged.Request),
+            continuationContext: continuationContext,
+            invocationId: invocationId,
+            intentScope: scope);
 
         string allocatorOperationKey = generation > 1
             ? string.Create(CultureInfo.InvariantCulture, $"{staged.OperationKey}:g{generation}")

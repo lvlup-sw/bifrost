@@ -144,11 +144,6 @@ public sealed partial class ServerWorkflowRuntime
               AND i.lease_id = $3
               AND i.outcome_kind IS NULL
             RETURNING i.tenant, i.work_id, i.revision
-        ),
-        removed_open AS (
-            DELETE FROM bifrost_allocation.open_work AS ow
-            USING updated AS u
-            WHERE ow.pool = $7 AND ow.tenant = u.tenant AND ow.work_id = u.work_id
         )
         INSERT INTO bifrost_allocation.outcome
             (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
@@ -303,7 +298,7 @@ public sealed partial class ServerWorkflowRuntime
         DispatchedGrantPayload? parsed;
         try
         {
-            parsed = JsonSerializer.Deserialize<DispatchedGrantPayload>(candidate.IntentPayloadJson!, WireOptions);
+            parsed = DeserializeAndHydrateGrantPayload(candidate.IntentPayloadJson!, invocationId, candidate.Scope);
         }
         catch (JsonException)
         {
@@ -315,7 +310,28 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
-        string updatedPayload = JsonSerializer.Serialize(parsed with { HydratePriorMemos = true }, WireOptions);
+        var compactRecovered = CreateCompactGrantPayload(
+            kind: parsed.Kind,
+            deploymentId: parsed.DeploymentId,
+            graphDigest: parsed.EffectiveGraphDigest,
+            workflowName: parsed.WorkflowName,
+            workflowVersion: parsed.EffectiveWorkflowVersion,
+            workflowScope: parsed.WorkflowScope,
+            generation: parsed.EffectiveGeneration,
+            jobName: parsed.JobName,
+            jobVersion: parsed.JobVersion,
+            operationKey: parsed.OperationKey,
+            requestSchemaId: parsed.RequestSchemaId,
+            effectScope: parsed.EffectScope,
+            hydratePriorMemos: true,
+            input: parsed.Input,
+            continuationContext: parsed.ContinuationContext,
+            invocationId: invocationId,
+            intentScope: candidate.Scope) with
+        {
+            WorkflowStart = parsed.WorkflowStart,
+        };
+        string updatedPayload = JsonSerializer.Serialize(compactRecovered, WireOptions);
         Guid newLeaseId = Guid.CreateVersion7();
         DateTimeOffset admittedAt;
         DateTimeOffset expiresAt;
@@ -436,7 +452,6 @@ public sealed partial class ServerWorkflowRuntime
         cmd.Parameters.AddWithValue(kindCode);
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)resultRef ?? DBNull.Value });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)reason ?? DBNull.Value });
-        cmd.Parameters.AddWithValue(this.options.DefaultPool);
         await cmd.ExecuteNonQueryAsync(CancellationToken.None);
     }
 
@@ -461,11 +476,6 @@ public sealed partial class ServerWorkflowRuntime
                   AND i.work_id = $2
                   AND i.outcome_kind IS NULL
                 RETURNING i.tenant, i.work_id, i.revision, $3::uuid AS lid
-            ),
-            removed_open AS (
-                DELETE FROM bifrost_allocation.open_work AS ow
-                USING updated AS u
-                WHERE ow.pool = $4 AND ow.tenant = u.tenant AND ow.work_id = u.work_id
             )
             INSERT INTO bifrost_allocation.outcome
                 (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
@@ -478,7 +488,6 @@ public sealed partial class ServerWorkflowRuntime
             quarantineIntent.Parameters.AddWithValue(candidate.Tenant);
             quarantineIntent.Parameters.AddWithValue(workId);
             quarantineIntent.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, Value = (object?)candidate.PriorLeaseId ?? DBNull.Value });
-            quarantineIntent.Parameters.AddWithValue(this.options.DefaultPool);
             await quarantineIntent.ExecuteNonQueryAsync(cancellationToken);
         }
 

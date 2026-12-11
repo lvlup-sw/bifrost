@@ -804,25 +804,19 @@ public sealed partial class ServerWorkflowRuntime
 
         await using (var supersedeCmd = new NpgsqlCommand(
             """
-            WITH superseded AS (
-                UPDATE bifrost_allocation.intent AS i
-                SET lease_id = NULL,
-                    lease_expires_at = NULL,
-                    outcome_kind = 5,
-                    revision = i.revision + 1,
-                    completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN clock_timestamp() ELSE i.completed_at END,
-                    result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULL ELSE i.result_reference END,
-                    outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN 'SupersededByOperator' ELSE i.outcome_reason END
-                WHERE i.tenant = $1
-                  AND i.scope = $2
-                  AND i.generation <= $3
-                  AND i.work_id IS NOT NULL
-                  AND i.outcome_kind IS NULL
-                RETURNING i.work_id
-            )
-            DELETE FROM bifrost_allocation.open_work AS ow
-            USING superseded AS s
-            WHERE ow.tenant = $1 AND ow.work_id = s.work_id
+            UPDATE bifrost_allocation.intent AS i
+            SET lease_id = NULL,
+                lease_expires_at = NULL,
+                outcome_kind = 5,
+                revision = i.revision + 1,
+                completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN clock_timestamp() ELSE i.completed_at END,
+                result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULL ELSE i.result_reference END,
+                outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN 'SupersededByOperator' ELSE i.outcome_reason END
+            WHERE i.tenant = $1
+              AND i.scope = $2
+              AND i.generation <= $3
+              AND i.work_id IS NOT NULL
+              AND i.outcome_kind IS NULL
             """,
             tx.Connection,
             tx))

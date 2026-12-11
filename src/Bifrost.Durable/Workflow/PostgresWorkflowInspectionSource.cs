@@ -35,16 +35,26 @@ internal sealed class PostgresWorkflowInspectionSource(
             WHERE i.outcome_kind IS NULL AND i.pruned_at IS NULL
             UNION ALL
             SELECT
-                sw.pool,
-                sw.tenant,
-                COALESCE(i.fairness_key, '(unkeyed)') AS fairness_key,
+                active_pta.pool,
+                active_pta.tenant,
+                '(unkeyed)' AS fairness_key,
                 CASE WHEN i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp() THEN 1 ELSE 0 END AS active_cnt,
                 CASE WHEN i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp() THEN 1 ELSE 0 END AS pending_cnt,
                 0::bigint AS completed_cnt,
                 0::bigint AS failed_cnt
-            FROM bifrost_allocation.shard_held_work sw
-            JOIN bifrost_allocation.intent i ON i.tenant = sw.tenant AND i.invocation_id = sw.invocation_id
-            WHERE i.outcome_kind IS NULL AND i.pruned_at IS NULL
+            FROM (
+                SELECT pta.pool, pta.tenant
+                FROM bifrost_allocation.pool_tenant_active pta
+                WHERE pta.active_count > 0
+                OFFSET 0
+            ) active_pta
+            CROSS JOIN LATERAL (
+                SELECT i.lease_id, i.lease_expires_at
+                FROM bifrost_allocation.intent i
+                WHERE i.tenant = active_pta.tenant AND i.pool = active_pta.pool
+                  AND i.work_id IS NOT NULL AND i.pruned_at IS NULL AND i.outcome_kind IS NULL
+                  AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL
+            ) i
             UNION ALL
             SELECT
                 q.pool,

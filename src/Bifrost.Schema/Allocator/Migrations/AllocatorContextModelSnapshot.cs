@@ -292,17 +292,6 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.HasKey("Tenant", "InvocationId")
                         .HasName("intent_pkey");
 
-                    b.HasIndex(new[] { "Tenant", "Pool", "AdmittedAt", "WorkId" }, "intent_retained_pool_search")
-                        .IsDescending(false, false, true, true)
-                        .HasFilter("((work_id IS NOT NULL) AND (pruned_at IS NULL))");
-
-                    NpgsqlIndexBuilderExtensions.UseCollation(b.HasIndex(new[] { "Tenant", "Pool", "AdmittedAt", "WorkId" }, "intent_retained_pool_search"), new[] { "C", "C", null!, null! });
-
-                    b.HasIndex(new[] { "Tenant", "Scope", "Generation", "AdmittedAt", "WorkId" }, "intent_retained_scope_search")
-                        .HasFilter("((work_id IS NOT NULL) AND (pruned_at IS NULL))");
-
-                    NpgsqlIndexBuilderExtensions.UseCollation(b.HasIndex(new[] { "Tenant", "Scope", "Generation", "AdmittedAt", "WorkId" }, "intent_retained_scope_search"), new[] { "C", "C", null!, null!, null! });
-
                     b.HasIndex(new[] { "Tenant", "Pool", "Scope", "OperationKey" }, "intent_tenant_pool_scope_operation_key_key")
                         .IsUnique();
 
@@ -542,6 +531,12 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnName("pool")
                         .UseCollation("C");
 
+                    b.Property<int>("ActiveCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("active_count")
+                        .HasDefaultValueSql("0");
+
                     b.Property<int?>("FairnessConcurrency")
                         .HasColumnType("integer")
                         .HasColumnName("fairness_concurrency");
@@ -592,6 +587,8 @@ namespace Bifrost.Schema.Allocator.Migrations
 
                     b.ToTable("pool", "bifrost_allocation", t =>
                         {
+                            t.HasCheckConstraint("pool_active_count_check", "(active_count >= 0)");
+
                             t.HasCheckConstraint("pool_check", "((workflow_capacity IS NULL) = (workflow_tenant_capacity IS NULL))");
 
                             t.HasCheckConstraint("pool_check1", "((fairness_pending IS NULL) = (fairness_concurrency IS NULL))");
@@ -644,30 +641,16 @@ namespace Bifrost.Schema.Allocator.Migrations
                         });
                 });
 
-            modelBuilder.Entity("Bifrost.Schema.Allocator.ShardHeldWork", b =>
+            modelBuilder.Entity("Bifrost.Schema.Allocator.PoolTenantActive", b =>
                 {
-                    b.Property<string>("Pool")
-                        .HasColumnType("text")
-                        .HasColumnName("pool")
-                        .UseCollation("C");
-
-                    b.Property<string>("Tenant")
-                        .HasColumnType("text")
-                        .HasColumnName("tenant")
-                        .UseCollation("C");
-
-                    b.Property<Guid>("WorkId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("work_id");
-
-                    b.Property<Guid>("InvocationId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("invocation_id");
-
-                    b.HasKey("Pool", "Tenant", "WorkId")
-                        .HasName("shard_held_work_pkey");
-
-                    b.ToTable("shard_held_work", "bifrost_allocation");
+                    b.Property<string>("Pool").HasColumnType("text").HasColumnName("pool").UseCollation("C");
+                    b.Property<string>("Tenant").HasColumnType("text").HasColumnName("tenant").UseCollation("C");
+                    b.Property<int>("ActiveCount").ValueGeneratedOnAdd().HasColumnType("integer").HasColumnName("active_count").HasDefaultValueSql("0");
+                    b.HasKey("Pool", "Tenant").HasName("pool_tenant_active_pkey");
+                    b.ToTable("pool_tenant_active", "bifrost_allocation", t =>
+                        {
+                            t.HasCheckConstraint("pool_tenant_active_bounds_check", "(active_count >= 0)");
+                        });
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowKeyTurn", b =>
