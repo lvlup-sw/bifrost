@@ -851,7 +851,7 @@ internal static class WorkflowDiagnostics
     public static readonly DiagnosticDescriptor DuplicateAttemptStepKey = new(
         id: AgwfCodes.DuplicateAttemptStepKey,
         title: "Duplicate literal attempt stepKey in handler",
-        messageFormat: "Attempt sub-step key '{0}' is used more than once in '{1}'. Each memoized RunAsync sub-step within a handler must use a distinct stepKey.",
+        messageFormat: "Handler '{0}' calls JobAttemptContext.RunAsync with duplicate literal stepKey '{1}'. Give each memoized sub-step in a handler a distinct stepKey so retry replay cannot collide.",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,

@@ -88,3 +88,4 @@ Bifrost.Client.RetryAfterHandler.RetryAfterHandler(System.TimeSpan budget, int m
 const Bifrost.Client.BifrostClient.ActivitySourceName = "Bifrost.Client" -> string!
 static Bifrost.Client.BifrostClient.CreateRequest<T>(Bifrost.Contracts.JobKeyV1! job, string! tenantId, string! invocationId, string! operationKey, long generation, string! inputSchema, T input, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>! inputType, System.DateTimeOffset admissionDeadline) -> Bifrost.Contracts.JobRequestV1!
 static Bifrost.Client.BifrostClient.ReadNdjsonAsync<TItem>(System.Net.Http.HttpResponseMessage! response, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TItem>! itemTypeInfo, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<TItem>!
+Bifrost.Client.BifrostClient.Jobs(System.Text.Json.Serialization.JsonSerializerContext! serializers) -> Bifrost.Contracts.IJobClient!

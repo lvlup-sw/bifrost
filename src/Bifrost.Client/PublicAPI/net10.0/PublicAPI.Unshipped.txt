@@ -25,7 +25,6 @@ Bifrost.Client.AwakeableTokenCodec
 Bifrost.Client.AwakeableTokenCodec.AwakeableTokenCodec(System.ReadOnlyMemory<byte> signingKey) -> void
 Bifrost.Client.AwakeableTokenCodec.Mint(Bifrost.Client.AwakeableClaims! claims) -> string!
 Bifrost.Client.AwakeableTokenCodec.TryValidate(string? awakeableId, out Bifrost.Client.AwakeableClaims? claims) -> bool
-Bifrost.Client.BifrostClient.Jobs(System.Text.Json.Serialization.JsonSerializerContext! serializers) -> Bifrost.Contracts.IJobClient!
 Bifrost.Client.BifrostClient.PauseWorkflowAsync(string! workflowName, int workflowVersion, string! scope, Bifrost.Client.ClientWorkflowPauseRequest? request = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot!>!
 Bifrost.Client.BifrostClient.RejectAwakeableAsync(string! awakeableId, string! errorCode, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot!>!
 Bifrost.Client.BifrostClient.ResolveAwakeableAsync<TPayload>(string! awakeableId, TPayload payload, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Client.ClientWorkflowSnapshot!>!

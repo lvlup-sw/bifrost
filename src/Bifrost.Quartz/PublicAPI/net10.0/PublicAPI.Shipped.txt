@@ -409,7 +409,6 @@ Bifrost.Quartz.PortableScheduleSourceSettings.LateThreshold.get -> System.TimeSp
 Bifrost.Quartz.PortableScheduleSourceSettings.LateThreshold.init -> void
 Bifrost.Quartz.PortableScheduleSourceSettings.MinimumCadence.get -> System.TimeSpan
 Bifrost.Quartz.PortableScheduleSourceSettings.MinimumCadence.init -> void
-Bifrost.Quartz.PortableScheduleSourceSettings.PortableScheduleSourceSettings(System.TimeSpan MinimumCadence, System.TimeSpan LateThreshold, System.TimeSpan DefaultAdmissionWindow) -> void
 Bifrost.Quartz.PortableScheduleTransfer
 Bifrost.Quartz.PortableScheduleTransfer.Decision.get -> System.Guid
 Bifrost.Quartz.PortableScheduleTransfer.Decision.init -> void
