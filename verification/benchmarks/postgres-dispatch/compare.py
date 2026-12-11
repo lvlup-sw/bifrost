@@ -48,7 +48,7 @@ DEFAULT_RESTATE_MODES = (
 )
 WORKFLOW_STEPS = 3
 # The paced-latency workload: each engine's headline arm under open-loop arrivals (see Shared/BenchLatency.cs).
-LATENCY_BIFROST_POLICIES = "Relaxed,Fifo"
+LATENCY_BIFROST_POLICIES = "Relaxed,Fifo,KeyedRelaxed"
 LATENCY_EXTERNAL_MODES = "tickerq-latency,hangfire-latency"
 LATENCY_RESTATE_MODES = "restate-latency"
 LATENCY_DBOS_MODES = "dbos-latency"
