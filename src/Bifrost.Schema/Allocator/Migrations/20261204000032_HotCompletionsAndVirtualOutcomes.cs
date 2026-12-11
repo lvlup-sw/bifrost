@@ -59,6 +59,7 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
                 work_id = table.Column<Guid>(type: "uuid", nullable: false),
                 invocation_id = table.Column<Guid>(type: "uuid", nullable: false),
                 fairness_key = table.Column<string>(type: "text", nullable: true, collation: "C"),
+                supervisor_retry_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
             },
             constraints: table =>
             {
@@ -77,8 +78,8 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
             ALTER TABLE bifrost_allocation.open_work SET (fillfactor = 50);
             ALTER TABLE bifrost_allocation.intent SET (fillfactor = 28);
 
-            INSERT INTO bifrost_allocation.open_work (pool, tenant, work_id, invocation_id, fairness_key)
-            SELECT i.pool, i.tenant, i.work_id, i.invocation_id, i.fairness_key
+            INSERT INTO bifrost_allocation.open_work (pool, tenant, work_id, invocation_id, fairness_key, supervisor_retry_at)
+            SELECT i.pool, i.tenant, i.work_id, i.invocation_id, i.fairness_key, i.supervisor_retry_at
             FROM bifrost_allocation.intent AS i
             WHERE i.work_id IS NOT NULL AND i.outcome_kind IS NULL AND i.dispatch_shard IS NULL
             ON CONFLICT (pool, tenant, work_id) DO NOTHING;
@@ -377,8 +378,8 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
             LANGUAGE plpgsql AS $$
             BEGIN
                 IF EXISTS (SELECT 1 FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL) THEN
-                    INSERT INTO bifrost_allocation.open_work (pool, tenant, work_id, invocation_id, fairness_key)
-                    SELECT n.pool, n.tenant, n.work_id, n.invocation_id, n.fairness_key
+                    INSERT INTO bifrost_allocation.open_work (pool, tenant, work_id, invocation_id, fairness_key, supervisor_retry_at)
+                    SELECT n.pool, n.tenant, n.work_id, n.invocation_id, n.fairness_key, n.supervisor_retry_at
                     FROM new_rows AS n
                     WHERE n.work_id IS NOT NULL AND n.outcome_kind IS NULL AND n.dispatch_shard IS NULL
                     ON CONFLICT (pool, tenant, work_id) DO NOTHING;
@@ -411,13 +412,28 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
                         FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL OR dispatch_shard IS NOT NULL) AS o
                         JOIN (SELECT tenant, invocation_id FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL) AS n
                             USING (tenant, invocation_id)) THEN
-                        INSERT INTO bifrost_allocation.open_work (pool, tenant, work_id, invocation_id, fairness_key)
-                        SELECT n.pool, n.tenant, n.work_id, n.invocation_id, n.fairness_key
+                        INSERT INTO bifrost_allocation.open_work (pool, tenant, work_id, invocation_id, fairness_key, supervisor_retry_at)
+                        SELECT n.pool, n.tenant, n.work_id, n.invocation_id, n.fairness_key, n.supervisor_retry_at
                         FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL OR dispatch_shard IS NOT NULL) AS o
-                        JOIN (SELECT pool, tenant, work_id, invocation_id, fairness_key FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL) AS n
+                        JOIN (SELECT pool, tenant, work_id, invocation_id, fairness_key, supervisor_retry_at FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL) AS n
                             USING (tenant, invocation_id)
                         ON CONFLICT (pool, tenant, work_id) DO NOTHING;
                     END IF;
+                END IF;
+
+                IF EXISTS (
+                    SELECT 1
+                    FROM old_rows AS o
+                    JOIN new_rows AS n USING (tenant, invocation_id)
+                    WHERE n.work_id IS NOT NULL AND n.outcome_kind IS NULL AND n.dispatch_shard IS NULL
+                      AND o.supervisor_retry_at IS DISTINCT FROM n.supervisor_retry_at) THEN
+                    UPDATE bifrost_allocation.open_work AS ow
+                    SET supervisor_retry_at = n.supervisor_retry_at
+                    FROM old_rows AS o
+                    JOIN new_rows AS n USING (tenant, invocation_id)
+                    WHERE n.work_id IS NOT NULL AND n.outcome_kind IS NULL AND n.dispatch_shard IS NULL
+                      AND o.supervisor_retry_at IS DISTINCT FROM n.supervisor_retry_at
+                      AND ow.pool = n.pool AND ow.tenant = n.tenant AND ow.work_id = n.work_id;
                 END IF;
 
                 IF EXISTS (SELECT 1 FROM new_rows WHERE work_id IS NOT NULL AND (outcome_kind IS NOT NULL OR dispatch_shard IS NOT NULL)) THEN
@@ -482,10 +498,34 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
                         JOIN old_rows AS o USING (tenant, invocation_id)
                         WHERE o.outcome_kind IS NULL AND n.outcome_kind IS NOT NULL
                           AND o.dispatch_shard IS NOT NULL AND n.dispatch_shard IS NOT NULL
+                          AND o.supervisor_retry_at IS NULL
                         GROUP BY o.pool, o.dispatch_shard, o.tenant, coalesce(o.fairness_key, '')
                     ) AS d
                     WHERE psk.pool = d.pool AND psk.shard = d.shard AND psk.tenant = d.tenant AND psk.key = d.key;
                     END IF;
+                END IF;
+
+                IF EXISTS (
+                    SELECT 1
+                    FROM old_rows AS o
+                    JOIN new_rows AS n USING (tenant, invocation_id)
+                    WHERE o.outcome_kind IS NULL AND n.outcome_kind IS NULL AND o.work_id IS NOT NULL
+                      AND o.dispatch_shard IS NOT NULL AND n.dispatch_shard = o.dispatch_shard
+                      AND (o.supervisor_retry_at IS NULL) <> (n.supervisor_retry_at IS NULL)) THEN
+                    UPDATE bifrost_allocation.pool_shard_key AS psk
+                    SET active_count = greatest(0, psk.active_count + d.delta)
+                    FROM (
+                        SELECT o.pool, o.dispatch_shard::integer AS shard, o.tenant, coalesce(o.fairness_key, '') AS key,
+                               sum(CASE WHEN n.supervisor_retry_at IS NULL THEN 1 ELSE -1 END)::integer AS delta
+                        FROM old_rows AS o
+                        JOIN new_rows AS n USING (tenant, invocation_id)
+                        WHERE o.outcome_kind IS NULL AND n.outcome_kind IS NULL AND o.work_id IS NOT NULL
+                          AND o.dispatch_shard IS NOT NULL AND n.dispatch_shard = o.dispatch_shard
+                          AND (o.supervisor_retry_at IS NULL) <> (n.supervisor_retry_at IS NULL)
+                        GROUP BY o.pool, o.dispatch_shard, o.tenant, coalesce(o.fairness_key, '')
+                    ) AS d
+                    WHERE psk.pool = d.pool AND psk.shard = d.shard AND psk.tenant = d.tenant AND psk.key = d.key
+                      AND d.delta <> 0;
                 END IF;
 
                 RETURN NULL;
@@ -761,6 +801,17 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
             DECLARE
                 definition text;
                 rewritten text;
+                holds text := '\(i\.supervisor_retry_at IS NULL OR i\.supervisor_retry_at <= clock_timestamp\(\)\)';
+                busy_read text := 'SELECT coalesce\(array_agg\(i\.tenant\) FILTER \(WHERE ' || holds || '\), ''\{\}''\), '
+                    || 'coalesce\(array_agg\(coalesce\(i\.fairness_key, ''''\)\) FILTER \(WHERE ' || holds || '\), ''\{\}''\)';
+                intent_scan text := '\s+FROM bifrost_allocation\.intent AS i\s+WHERE i\.pool = p_pool AND i\.work_id IS NOT NULL AND i\.outcome_kind IS NULL;';
+                open_scan text := ' FROM (SELECT i.tenant, coalesce(i.fairness_key, '''') AS lane, '
+                    || '(i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= clock_timestamp()) AS holds, true AS counts_pool '
+                    || 'FROM bifrost_allocation.open_work AS i WHERE i.pool = p_pool '
+                    || 'UNION ALL SELECT psk.tenant, psk.key, true, false FROM bifrost_allocation.pool_shard_key AS psk '
+                    || 'CROSS JOIN LATERAL generate_series(1, psk.active_count) WHERE psk.pool = p_pool AND psk.active_count > 0 '
+                    || 'UNION ALL SELECT NULL::text, NULL::text, false, true FROM bifrost_allocation.pool_shard AS ps '
+                    || 'CROSS JOIN LATERAL generate_series(1, ps.active_count) WHERE ps.pool = p_pool AND ps.active_count > 0) AS b;';
             BEGIN
                 definition := pg_get_functiondef('bifrost_allocation.ensure_pool_shards'::regproc);
                 rewritten := regexp_replace(
@@ -783,11 +834,18 @@ internal sealed class HotCompletionsAndVirtualOutcomes : Microsoft.EntityFramewo
                 definition := rewritten;
                 rewritten := regexp_replace(
                     definition,
-                    'SELECT coalesce\(array_agg\(i\.tenant\), ''\{\}''\), coalesce\(array_agg\(coalesce\(i\.fairness_key, ''''\)\), ''\{\}''\)\s+INTO busy_tenants, busy_lanes\s+FROM bifrost_allocation\.intent AS i\s+WHERE i\.pool = p_pool AND i\.work_id IS NOT NULL AND i\.outcome_kind IS NULL;',
-                    'SELECT coalesce(array_agg(b.tenant), ''{}''), coalesce(array_agg(b.lane), ''{}'') INTO busy_tenants, busy_lanes FROM (SELECT i.tenant, coalesce(i.fairness_key, '''') AS lane FROM bifrost_allocation.open_work AS i WHERE i.pool = p_pool UNION ALL SELECT psk.tenant, psk.key AS lane FROM bifrost_allocation.pool_shard_key AS psk CROSS JOIN LATERAL generate_series(1, psk.active_count) WHERE psk.pool = p_pool AND psk.active_count > 0) AS b;',
-                    'g');
+                    busy_read || ', count\(\*\)::integer\s+INTO busy_tenants, busy_lanes, active_total' || intent_scan,
+                    'SELECT coalesce(array_agg(b.tenant) FILTER (WHERE b.holds), ''{}''), coalesce(array_agg(b.lane) FILTER (WHERE b.holds), ''{}''), (count(*) FILTER (WHERE b.counts_pool))::integer INTO busy_tenants, busy_lanes, active_total' || open_scan);
                 IF rewritten = definition THEN
-                    RAISE EXCEPTION 'grant_workflow_batch does not have the expected busy_tenants open-work scan.';
+                    RAISE EXCEPTION 'grant_workflow_batch does not have the expected first busy_tenants scan.';
+                END IF;
+                definition := rewritten;
+                rewritten := regexp_replace(
+                    definition,
+                    busy_read || '\s+INTO busy_tenants, busy_lanes' || intent_scan,
+                    'SELECT coalesce(array_agg(b.tenant) FILTER (WHERE b.holds), ''{}''), coalesce(array_agg(b.lane) FILTER (WHERE b.holds), ''{}'') INTO busy_tenants, busy_lanes' || open_scan);
+                IF rewritten = definition OR rewritten ~ intent_scan THEN
+                    RAISE EXCEPTION 'grant_workflow_batch does not have the expected second busy_tenants scan.';
                 END IF;
                 EXECUTE rewritten;
 

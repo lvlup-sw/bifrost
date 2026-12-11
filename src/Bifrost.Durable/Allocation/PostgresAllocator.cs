@@ -130,16 +130,21 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                clock_timestamp() > $10,
                $11 IS NOT NULL AND ($9 - clock_timestamp()) > $11,
                NOT $12 OR (
-                   SELECT count(*) >= $13
-                       OR count(*) FILTER (WHERE i.tenant = $14) >= $15
-                       OR ($16 IS NOT NULL AND count(*) FILTER (WHERE i.tenant = $14 AND i.fairness_key = $16) >= $8)
+                   SELECT count(*) FILTER (WHERE i.counts_pool) >= $13
+                       OR count(*) FILTER (WHERE i.tenant = $14 AND {HoldsTenantPlaceOfI}) >= $15
+                       OR ($16 IS NOT NULL AND count(*) FILTER (WHERE i.tenant = $14 AND i.fairness_key = $16 AND {HoldsTenantPlaceOfI}) >= $8)
                    FROM (
-                       SELECT tenant, fairness_key FROM bifrost_allocation.open_work WHERE pool = $1
+                       SELECT tenant, fairness_key, supervisor_retry_at, true AS counts_pool FROM bifrost_allocation.open_work WHERE pool = $1
                        UNION ALL
-                       SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key
+                       SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
                        FROM bifrost_allocation.pool_shard_key AS psk
                        CROSS JOIN LATERAL generate_series(1, psk.active_count)
                        WHERE psk.pool = $1 AND psk.active_count > 0
+                       UNION ALL
+                       SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+                       FROM bifrost_allocation.pool_shard AS ps
+                       CROSS JOIN LATERAL generate_series(1, ps.active_count)
+                       WHERE ps.pool = $1 AND ps.active_count > 0
                    ) AS i)
         FROM bifrost_allocation.pool AS p
         WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
@@ -148,17 +153,22 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         """;
 
     private const string CheckCapacitySql = $"""
-        SELECT count(*) < $3 AND count(*) FILTER (WHERE tenant = $2 AND {HoldsTenantPlace}) < $4 AND
+        SELECT count(*) FILTER (WHERE counts_pool) < $3 AND count(*) FILTER (WHERE tenant = $2 AND {HoldsTenantPlace}) < $4 AND
                    ($6 IS NULL OR count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6 AND {HoldsTenantPlace}) < $7),
                clock_timestamp() >= $5, clock_timestamp() > $8,
                $9 IS NOT NULL AND ($5 - clock_timestamp()) > $9
         FROM (
-            SELECT tenant, fairness_key FROM bifrost_allocation.open_work WHERE pool = $1
+            SELECT tenant, fairness_key, supervisor_retry_at, true AS counts_pool FROM bifrost_allocation.open_work WHERE pool = $1
             UNION ALL
-            SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key
+            SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
             FROM bifrost_allocation.pool_shard_key AS psk
             CROSS JOIN LATERAL generate_series(1, psk.active_count)
             WHERE psk.pool = $1 AND psk.active_count > 0
+            UNION ALL
+            SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+            FROM bifrost_allocation.pool_shard AS ps
+            CROSS JOIN LATERAL generate_series(1, ps.active_count)
+            WHERE ps.pool = $1 AND ps.active_count > 0
         ) AS combined_open
         """;
 
@@ -206,16 +216,21 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    timing.now
             FROM timing,
             LATERAL (
-                SELECT count(*) AS total_open,
-                       count(*) FILTER (WHERE tenant = $2) AS tenant_open,
-                       count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6) AS key_open
+                SELECT count(*) FILTER (WHERE counts_pool) AS total_open,
+                       count(*) FILTER (WHERE tenant = $2 AND {HoldsTenantPlace}) AS tenant_open,
+                       count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6 AND {HoldsTenantPlace}) AS key_open
                 FROM (
-                    SELECT tenant, fairness_key FROM bifrost_allocation.open_work WHERE pool = $1
+                    SELECT tenant, fairness_key, supervisor_retry_at, true AS counts_pool FROM bifrost_allocation.open_work WHERE pool = $1
                     UNION ALL
-                    SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key
+                    SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
                     FROM bifrost_allocation.pool_shard_key AS psk
                     CROSS JOIN LATERAL generate_series(1, psk.active_count)
                     WHERE psk.pool = $1 AND psk.active_count > 0
+                    UNION ALL
+                    SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+                    FROM bifrost_allocation.pool_shard AS ps
+                    CROSS JOIN LATERAL generate_series(1, ps.active_count)
+                    WHERE ps.pool = $1 AND ps.active_count > 0
                 ) AS combined_open
             ) AS open_counts
         ),

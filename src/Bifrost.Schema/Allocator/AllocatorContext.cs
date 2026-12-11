@@ -262,6 +262,7 @@ internal partial class AllocatorContext : DbContext
                 .HasColumnName("tenant");
             entity.Property(e => e.WorkId).HasColumnName("work_id");
             entity.Property(e => e.InvocationId).HasColumnName("invocation_id");
+            entity.Property(e => e.SupervisorRetryAt).HasColumnName("supervisor_retry_at");
             entity.Property(e => e.FairnessKey)
                 .UseCollation("C")
                 .HasColumnName("fairness_key");

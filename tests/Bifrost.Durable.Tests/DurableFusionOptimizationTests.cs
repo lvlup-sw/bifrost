@@ -2258,10 +2258,10 @@ public sealed class DurableFusionOptimizationTests
             }
 
             if (sql.Contains("SELECT clock_timestamp() >= $9", StringComparison.Ordinal) ||
-                sql.Contains("SELECT count(*) < $3 AND count(*) FILTER", StringComparison.Ordinal))
+                sql.Contains("SELECT count(*) FILTER (WHERE counts_pool) < $3 AND count(*) FILTER", StringComparison.Ordinal))
             {
                 int[] oids = [OidBool, OidBool, OidBool, OidBool];
-                bool isCapacity = sql.Contains("SELECT count(*) < $3", StringComparison.Ordinal);
+                bool isCapacity = sql.Contains("SELECT count(*) FILTER (WHERE counts_pool) < $3", StringComparison.Ordinal);
                 return execute
                     ? new(oids, [[EncodeBool(isCapacity), EncodeBool(false), EncodeBool(false), EncodeBool(false)]], "SELECT 1")
                     : new(oids, [], "SELECT 0");

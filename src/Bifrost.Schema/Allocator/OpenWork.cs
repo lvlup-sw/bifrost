@@ -15,4 +15,6 @@ internal partial class OpenWork
     public Guid InvocationId { get; set; }
 
     public string? FairnessKey { get; set; }
+
+    public DateTime? SupervisorRetryAt { get; set; }
 }

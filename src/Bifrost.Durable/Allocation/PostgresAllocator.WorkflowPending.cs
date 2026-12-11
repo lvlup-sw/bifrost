@@ -295,7 +295,7 @@ public sealed partial class PostgresAllocator
             SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                    sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
             FROM bifrost_allocation.open_work
-            WHERE pool = $1
+            WHERE pool = $1 AND {HoldsTenantPlace}
             GROUP BY tenant, coalesce(fairness_key, '')
         ), fast AS MATERIALIZED (
             SELECT fq.tenant, fq.lane_key, fq.scope, fq.generation, fq.invocation_id
@@ -341,7 +341,7 @@ public sealed partial class PostgresAllocator
             SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                    sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
             FROM bifrost_allocation.open_work
-            WHERE pool = $1
+            WHERE pool = $1 AND {HoldsTenantPlace}
             GROUP BY tenant, coalesce(fairness_key, '')
         ), fast AS MATERIALIZED (
             SELECT fq.tenant, fq.lane_key, fq.scope, fq.generation, fq.invocation_id
@@ -387,7 +387,7 @@ public sealed partial class PostgresAllocator
             SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                    sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
             FROM bifrost_allocation.open_work
-            WHERE pool = $1
+            WHERE pool = $1 AND {HoldsTenantPlace}
             GROUP BY tenant, coalesce(fairness_key, '')
         ), turn_fast AS MATERIALIZED (
             SELECT t.tenant, t.key AS lane_key, h.deadline, h.scope, h.generation, h.invocation_id
@@ -478,7 +478,7 @@ public sealed partial class PostgresAllocator
             SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                    sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
             FROM bifrost_allocation.open_work
-            WHERE pool = $1
+            WHERE pool = $1 AND {HoldsTenantPlace}
             GROUP BY tenant, coalesce(fairness_key, '')
         ), turn_fast AS MATERIALIZED (
             SELECT t.tenant, t.key AS lane_key, h.deadline, h.scope, h.generation, h.invocation_id

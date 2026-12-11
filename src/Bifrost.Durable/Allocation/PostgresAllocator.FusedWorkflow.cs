@@ -169,6 +169,7 @@ public sealed partial class PostgresAllocator
                        SELECT count(*)::int FROM (
                            SELECT 1 FROM bifrost_allocation.open_work AS ti
                            WHERE ti.pool = $1 AND ti.tenant = dt.tenant
+                             AND (ti.supervisor_retry_at IS NULL OR ti.supervisor_retry_at <= clock_timestamp())
                            LIMIT $13) AS trows
                    ) END AS open_cnt
             FROM (SELECT DISTINCT tenant FROM candidates) AS dt

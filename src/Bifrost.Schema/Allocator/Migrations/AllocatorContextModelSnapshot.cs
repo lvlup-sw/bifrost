@@ -440,6 +440,10 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("invocation_id");
 
+                    b.Property<DateTime?>("SupervisorRetryAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("supervisor_retry_at");
+
                     b.HasKey("Pool", "Tenant", "WorkId")
                         .HasName("open_work_pkey");
 
