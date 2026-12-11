@@ -1,0 +1,38 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "HandlerBindingDescriptorV1.json",
+    "type": "object",
+    "properties": {
+        "bindingId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Binding identifier matching `BindingReference.Id`."
+        },
+        "inputSchemas": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Ordered input schema identifiers."
+        },
+        "outputSchema": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Output schema identifier."
+        },
+        "jsonPointer": {
+            "type": "string",
+            "pattern": "^(/([^/~]|~[01])*)*$",
+            "description": "Optional compiler-emitted RFC 6901 JSON Pointer (for example, `\"/customer/tier\"`) for zero-hop key extraction."
+        }
+    },
+    "required": [
+        "bindingId",
+        "inputSchemas",
+        "outputSchema"
+    ],
+    "description": "Exported binding descriptor in `HandlerDiscoveryManifestV1`, carrying optional\ncompiler-emitted `B3-lite` RFC 6901 JSON Pointer hints (`R2`).",
+    "additionalProperties": true
+}

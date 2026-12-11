@@ -523,7 +523,7 @@ public static class RecordEmitter
         var emitProps = isUnionArm
             ? doc.Properties.Where(p => !string.Equals(p.WireName, binding!.DiscriminatorName, StringComparison.Ordinal)).ToList()
             : doc.Properties;
-        var validatedReferenceProperties = doc.Closed || doc.TypeName.StartsWith("Action", StringComparison.Ordinal)
+        var validatedReferenceProperties = doc.Validated || doc.TypeName.StartsWith("Action", StringComparison.Ordinal)
             ? emitProps
                 .Where(property => property.Required && IsReferenceProperty(property, docs))
                 .ToList()
@@ -540,7 +540,7 @@ public static class RecordEmitter
             .Where(item => item.RequiresNonWhitespace)
             .ToList();
         var constrainedProperties = emitProps
-            .Where(p => (doc.Closed && p.ConstValue is not null)
+            .Where(p => (doc.Validated && p.ConstValue is not null)
                 || (p.MinLength is not null && !(p.MinLength <= 1 && p.Pattern == ContainsNonWhitespacePattern)))
             .ToList();
 
@@ -603,7 +603,7 @@ public static class RecordEmitter
             sb.Append("    public ").Append(clrType).Append(' ').Append(propName)
               .Append(" { get; init; }");
 
-            if (doc.Closed && prop.ConstValue is not null)
+            if (doc.Validated && prop.ConstValue is not null)
             {
                 sb.Append(" = ").Append(JsonSerializer.Serialize(prop.ConstValue)).Append(';');
             }
@@ -985,6 +985,13 @@ public static class RecordEmitter
         public bool Closed { get; init; }
 
         /// <summary>
+        /// Whether the schema declares <c>additionalProperties</c> as a boolean. A closed
+        /// schema and an explicitly open schema both get required-reference and const
+        /// validation; only a closed schema rejects unmapped members.
+        /// </summary>
+        public bool Validated { get; init; }
+
+        /// <summary>
         /// The JSON scalar type represented by a named scalar-alias schema. This lets
         /// constrained TypeSpec scalars retain their primitive CLR representation when
         /// another schema references them.
@@ -1081,6 +1088,7 @@ public static class RecordEmitter
                     Description = description,
                     Properties = props,
                     Closed = root.TryGetProperty("additionalProperties", out var additional) && additional.ValueKind == JsonValueKind.False,
+                    Validated = additional.ValueKind is JsonValueKind.False or JsonValueKind.True,
                 };
             }
 

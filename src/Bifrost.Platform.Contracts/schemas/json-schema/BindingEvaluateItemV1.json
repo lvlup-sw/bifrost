@@ -1,0 +1,92 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "BindingEvaluateItemV1.json",
+    "type": "object",
+    "properties": {
+        "itemId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Caller-assigned correlation key within the batch."
+        },
+        "evaluateKind": {
+            "$ref": "BindingEvaluateKindV1.json",
+            "description": "Transition class to evaluate."
+        },
+        "workflowName": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Target workflow name for coordinator transitions."
+        },
+        "workflowVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Target workflow version (`>= 1`) for coordinator transitions."
+        },
+        "jobName": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Target job name for standalone submission or fairness projections."
+        },
+        "jobVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Target job version (`>= 1`) for standalone submission projections."
+        },
+        "bindingId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Optional explicit binding identifier from `CoordinatorManifest` or `DispatcherManifest`."
+        },
+        "currentNode": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Current workflow node key at which the transition applies."
+        },
+        "expectedRunRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Expected cursor revision for the resulting `SpeculativeContinuationV1`."
+        },
+        "targetSchemaVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Target state schema version when `evaluateKind` is `\"upcast_and_prepare\"`."
+        },
+        "currentState": {
+            "$ref": "StateEnvelopeV1.json",
+            "description": "Current `U-7` workflow state snapshot when evaluating a stateful transition."
+        },
+        "arguments": {
+            "type": "array",
+            "items": {},
+            "description": "Ordered JSON arguments supplied to the reducer or projection (for example, signal payload or arm states)."
+        },
+        "loopIterations": {
+            "$ref": "RecordInt32.json",
+            "description": "Active loop iteration counters keyed by loop node identifier."
+        },
+        "evaluatedAtUtc": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Deterministic UTC evaluation timestamp supplied by the server."
+        }
+    },
+    "required": [
+        "itemId",
+        "evaluateKind",
+        "arguments",
+        "evaluatedAtUtc"
+    ],
+    "description": "One pure evaluation item inside a batched `POST /bifrost/v1/bindings:evaluate` request.",
+    "additionalProperties": true
+}

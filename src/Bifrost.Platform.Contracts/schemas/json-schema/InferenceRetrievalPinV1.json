@@ -1,0 +1,31 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "InferenceRetrievalPinV1.json",
+    "type": "object",
+    "properties": {
+        "indexVersion": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Pinned retrieval index version."
+        },
+        "retrievalProfile": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Named retrieval profile applied to the query."
+        },
+        "retrievalModel": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Optional embedding or reranker model identifier."
+        }
+    },
+    "required": [
+        "indexVersion",
+        "retrievalProfile"
+    ],
+    "description": "Retrieval profile pin recorded inside `WorkflowInferenceEvidenceV1`.",
+    "additionalProperties": true
+}

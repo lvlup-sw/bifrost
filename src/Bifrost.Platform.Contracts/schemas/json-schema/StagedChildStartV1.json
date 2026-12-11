@@ -1,0 +1,37 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "StagedChildStartV1.json",
+    "type": "object",
+    "properties": {
+        "workflowName": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Target child workflow name."
+        },
+        "workflowVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Target child workflow version (`>= 1`)."
+        },
+        "childScope": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Child workflow scope."
+        },
+        "initialState": {
+            "$ref": "StateEnvelopeV1.json",
+            "description": "Projected initial `U-7` state for the child run."
+        }
+    },
+    "required": [
+        "workflowName",
+        "workflowVersion",
+        "childScope",
+        "initialState"
+    ],
+    "description": "Successor subworkflow start pre-staged when a continuation enters `NodeKind.Child`.",
+    "additionalProperties": true
+}

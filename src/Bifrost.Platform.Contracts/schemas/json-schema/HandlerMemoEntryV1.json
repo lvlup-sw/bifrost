@@ -1,0 +1,36 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "HandlerMemoEntryV1.json",
+    "type": "object",
+    "properties": {
+        "stepKey": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Logical sub-step key within `(tenant, effectScope)`."
+        },
+        "schemaId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Optional portable schema identifier recorded with the memo."
+        },
+        "digest": {
+            "type": "string",
+            "minLength": 71,
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "Canonical SHA-256 digest of `value` (`sha256:<64 lowercase hex>`)."
+        },
+        "value": {
+            "description": "Memoized JSON value replayed by `JobAttemptContext.RunAsync<T>`."
+        }
+    },
+    "required": [
+        "stepKey",
+        "digest",
+        "value"
+    ],
+    "description": "One previously committed sub-step memo hydrated inline on `attempt > 1` (`R5`).",
+    "additionalProperties": true
+}

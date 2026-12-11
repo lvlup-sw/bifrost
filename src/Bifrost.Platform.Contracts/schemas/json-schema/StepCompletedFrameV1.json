@@ -1,0 +1,60 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "StepCompletedFrameV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "completed",
+            "description": "Frame discriminator (`completed`)."
+        },
+        "outcome": {
+            "$ref": "StepAttemptOutcomeKindV1.json",
+            "description": "Whether the job handler succeeded or failed with a domain/application error."
+        },
+        "result": {
+            "description": "Serialized `TResult` JSON value when `outcome` is `\"succeeded\"`."
+        },
+        "resultSchemaId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Portable schema identifier for `result`."
+        },
+        "resultDigest": {
+            "type": "string",
+            "minLength": 71,
+            "maxLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "Canonical SHA-256 digest of `result` (`sha256:<64 lowercase hex>`)."
+        },
+        "failureCode": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Machine-readable failure code when `outcome` is `\"failed\"`."
+        },
+        "failureMessage": {
+            "type": "string",
+            "description": "Diagnostic failure summary when `outcome` is `\"failed\"`."
+        },
+        "retryable": {
+            "type": "boolean",
+            "description": "Whether a failed attempt is eligible for automatic retry policy evaluation."
+        },
+        "inferenceEvidence": {
+            "$ref": "WorkflowInferenceEvidenceV1.json",
+            "description": "Optional authenticated inference provenance recorded alongside the result."
+        },
+        "speculativeContinuation": {
+            "$ref": "SpeculativeContinuationV1.json",
+            "description": "Optional `B1` speculative workflow continuation tagged with `expectedRunRevision`."
+        }
+    },
+    "required": [
+        "kind",
+        "outcome"
+    ],
+    "description": "`kind: \"completed\"` NDJSON terminal frame carrying the step outcome, optional\n`WorkflowInferenceEvidenceV1`, and optional `B1` speculative continuation (`R2`, `R6`).",
+    "additionalProperties": true
+}
