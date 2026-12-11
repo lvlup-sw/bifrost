@@ -1,2 +1,1 @@
 #nullable enable
-*REMOVED*Bifrost.Agents.AgentFramework.AgentSessionIdentity.AgentSessionIdentity(string! Tenant, string! SessionId) -> void

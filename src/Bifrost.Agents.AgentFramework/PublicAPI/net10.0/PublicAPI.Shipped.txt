@@ -2,7 +2,6 @@
 Bifrost.Agents.AgentFramework.AgentFrameworkTelemetry
 Bifrost.Agents.AgentFramework.AgentSessionIdentity
 Bifrost.Agents.AgentFramework.AgentSessionIdentity.AgentSessionIdentity() -> void
-Bifrost.Agents.AgentFramework.AgentSessionIdentity.AgentSessionIdentity(string! Tenant, string! SessionId) -> void
 Bifrost.Agents.AgentFramework.AgentSessionIdentity.SessionId.get -> string!
 Bifrost.Agents.AgentFramework.AgentSessionIdentity.SessionId.init -> void
 Bifrost.Agents.AgentFramework.AgentSessionIdentity.Tenant.get -> string!
