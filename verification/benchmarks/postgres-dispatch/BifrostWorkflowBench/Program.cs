@@ -124,6 +124,8 @@ internal static class Program
                 await ExecAsync(monitorConn, "SELECT pg_stat_statements_reset()");
                 var before = await ReadCountersAsync(monitorConn, dbName);
                 var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
+                string walConn = connection.Replace("bifrost-worker", HarnessTag, StringComparison.Ordinal);
+                string? walStart = await BenchWal.MarkAsync(walConn);
 
                 long start = Stopwatch.GetTimestamp();
                 await StartRunsAsync(app.Services, "run", runs);
@@ -132,6 +134,7 @@ internal static class Program
                 double seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
                 var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
                 var after = await ReadCountersAsync(monitorConn, dbName);
+                await BenchWal.ReportAsync(walConn, walStart, runs, string.Create(CultureInfo.InvariantCulture, $"workflow/{runs}"));
                 double n = runs;
                 return string.Create(CultureInfo.InvariantCulture,
                     $"bifrost-workflow,Bifrost-workflow,{runs},{seconds:F4},{n / seconds:F1},{seconds:F4},{n / seconds:F1},{seconds:F4},{n / seconds:F1}," +

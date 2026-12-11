@@ -47,7 +47,7 @@ Every engine has a vendor-default arm and arms matched to Bifrost's in-flight li
 ## Layout
 
 - `BifrostBench/`: the Bifrost arms. Set `BIFROST_BENCH_TRACE=1` to print the statements each timed drain ran, `BIFROST_BENCH_TRACE_INNER=1` to include statements inside PL/pgSQL functions, and `BIFROST_BENCH_WAL=1` to print the physical WAL of the drain by record type (`pg_walinspect`).
-- `BifrostWorkflowBench/`: the Bifrost arm of the workflow workload (a generated three-step durable workflow under supervisor polling).
+- `BifrostWorkflowBench/`: the Bifrost arm of the workflow workload (a generated three-step durable workflow under supervisor polling). `BifrostWorkflowBench/` and the `workflow` mode of `BifrostServerBench/` print the WAL of the timed window by relation and record type with `BIFROST_BENCH_WAL=1` (`Shared/BenchWal.cs`, `pg_walinspect`).
 - `ExternalSchedulersBench/`: TickerQ and Hangfire (one child process per cell: warm, park, gate and count in one process) and the Restate driver. `--restate-env <mode>` prints the server environment for a Restate mode.
 - `RestateGoBench/`: the official-Go-SDK Restate endpoint, driven by `ExternalSchedulersBench` through its control port.
 - `DbosBench/`: the DBOS arms (Go 1.26+).

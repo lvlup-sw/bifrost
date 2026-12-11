@@ -207,6 +207,7 @@ internal static class Program
             await CheckpointAndResetCountersAsync(monitorConn);
             var before = await ReadCountersAsync(monitorConn, dbName);
             var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
+            string? walStart = await BenchWal.MarkAsync(harnessConn);
 
             long startTick = Stopwatch.GetTimestamp();
             await StartWorkflowRunsOverHttp2Async(http, "run", runs);
@@ -221,6 +222,7 @@ internal static class Program
 
             await Task.Delay(TimeSpan.FromMilliseconds(300));
             await TraceStatementsAsync(monitorConn, dbName, $"workflow/{runs}");
+            await BenchWal.ReportAsync(harnessConn, walStart, runs, $"workflow/{runs}");
             var after = await ReadCountersAsync(monitorConn, dbName);
             double n = runs;
 

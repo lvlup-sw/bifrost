@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
+    <Compile Include="../Shared/BenchWal.cs" Link="Shared/BenchWal.cs" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <ProjectReference Include="../../../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
     <ProjectReference Include="../../../../src/Bifrost.Generators/Bifrost.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
