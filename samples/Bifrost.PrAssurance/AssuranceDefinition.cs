@@ -127,6 +127,9 @@ internal static partial class AssuranceDefinition
                 new("assurance.operation", [StateSchema], PlatformSchemas.OperationKey),
                 new("assurance.deadline", [StateSchema], PlatformSchemas.Instant),
                 new("assurance.select-evidence", [StateSchema, ResultSchema], StateSchema),
+                new("assurance.await-review", [StateSchema, PlatformSchemas.ReviewRequired], StateSchema),
+                new("assurance.review-failed", [StateSchema, PlatformSchemas.Failure], StateSchema),
+                new("assurance.review-cancelled", [StateSchema, PlatformSchemas.Cancellation], StateSchema),
                 new("assurance.emit-review-assessed", [StateSchema, TerminalEmission.ReceiptSchema], AssuranceCaseHandler.Assessed),
                 new("assurance.emit-patch-authorized", [RepairFinding.StateSchema, TerminalEmission.ReceiptSchema], AssuranceCaseHandler.Authorized),
                 new("assurance.emit-repair-closed", [RepairFinding.StateSchema, TerminalEmission.ReceiptSchema], AssuranceCaseHandler.Closed),
@@ -134,9 +137,13 @@ internal static partial class AssuranceDefinition
                 new("repair.operation", [RepairFinding.StateSchema], PlatformSchemas.OperationKey),
                 new("repair.deadline", [RepairFinding.StateSchema], PlatformSchemas.Instant),
                 new("repair.attach-patch", [RepairFinding.StateSchema, RepairFinding.ResultSchema], RepairFinding.StateSchema),
+                new("repair.await-review", [RepairFinding.StateSchema, PlatformSchemas.ReviewRequired], RepairFinding.StateSchema),
+                new("repair.patch-failed", [RepairFinding.StateSchema, PlatformSchemas.Failure], RepairFinding.StateSchema),
+                new("repair.patch-cancelled", [RepairFinding.StateSchema, PlatformSchemas.Cancellation], RepairFinding.StateSchema),
             ],
             [StateSchema, InputSchema, ResultSchema, RepairFinding.StateSchema, RepairFinding.InputSchema, RepairFinding.ResultSchema,
-                PlatformSchemas.OperationKey, PlatformSchemas.Instant, TerminalEmission.ReceiptSchema, AssuranceCaseHandler.Assessed,
+                PlatformSchemas.OperationKey, PlatformSchemas.Instant, PlatformSchemas.ReviewRequired, PlatformSchemas.Failure,
+                PlatformSchemas.Cancellation, TerminalEmission.ReceiptSchema, AssuranceCaseHandler.Assessed,
                 AssuranceCaseHandler.Authorized, AssuranceCaseHandler.Closed], [TerminalEmission.Capability], []);
 
         private readonly AssuranceDefinitionContinuationBindings generated = new(AssuranceJson.Options);
