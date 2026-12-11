@@ -298,4 +298,81 @@ public sealed class TaskLedgerAllocationTests
         await Assert.That(ledger.Tasks[0].Status).IsEqualTo(WorkflowTaskStatus.Pending);
         await Assert.That(updatedLedger.Tasks[0].Status).IsEqualTo(WorkflowTaskStatus.Completed);
     }
+
+    /// <summary>
+    /// Verifies that a steady-state append allocates less than 200 bytes, because the ledger keeps its digest inline
+    /// and makes no hash string until a caller reads <see cref="TaskLedger.ContentHash"/>.
+    /// </summary>
+    [Test]
+    public async Task WithTask_SteadyStateAppend_AllocatesUnder200Bytes()
+    {
+        var tasks = new List<TaskEntry>();
+        for (var i = 0; i < 100; i++)
+        {
+            tasks.Add(TaskEntry.CreateWithId($"task-{i}", $"Task {i}: Implementation task", priority: i % 5));
+        }
+
+        var ledger = TaskLedger.Create("Allocation check", tasks);
+        var appended = TaskEntry.Create("New task for allocation measurement", priority: 1);
+        for (var i = 0; i < 16; i++)
+        {
+            _ = ledger.WithTask(appended);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var result = ledger.WithTask(appended);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        await Assert.That(result.Tasks.Count).IsEqualTo(101);
+        await Assert.That(allocated).IsLessThan(200L);
+    }
+
+    /// <summary>
+    /// Verifies that the hash text made on first read equals the eagerly computed content hash of the same content.
+    /// </summary>
+    [Test]
+    public async Task ContentHash_FirstReadAfterAppend_EqualsComputedContentHash()
+    {
+        var ledger = TaskLedger.Create("Original request", [TaskEntry.CreateWithId("task-1", "Task 1")]);
+
+        var updated = (TaskLedger)ledger.WithTask(TaskEntry.CreateWithId("task-2", "Task 2"));
+        var expected = TaskLedger.ComputeContentHash(updated.OriginalRequest, updated.Tasks);
+
+        await Assert.That(updated.ContentHash).IsEqualTo(expected);
+        await Assert.That(updated.ContentHash).IsEqualTo(expected);
+        await Assert.That(updated.VerifyIntegrity()).IsTrue();
+    }
+
+    /// <summary>
+    /// Verifies that replacing the tasks of an appended ledger before anyone reads its hash still fails the integrity
+    /// check, because the digest describes the content at append time.
+    /// </summary>
+    [Test]
+    public async Task VerifyIntegrity_TasksReplacedBeforeHashRead_ReturnsFalse()
+    {
+        var ledger = TaskLedger.Create("Original request", [TaskEntry.CreateWithId("task-1", "Task 1")]);
+        var appended = (TaskLedger)ledger.WithTask(TaskEntry.CreateWithId("task-2", "Task 2"));
+
+        var tampered = appended with { Tasks = [TaskEntry.CreateWithId("task-1", "Tampered")] };
+
+        await Assert.That(tampered.VerifyIntegrity()).IsFalse();
+        await Assert.That(tampered.ContentHash).IsEqualTo(TaskLedger.ComputeContentHash(appended.OriginalRequest, appended.Tasks));
+    }
+
+    /// <summary>
+    /// Verifies that a content hash set by the caller wins over the inline digest and fails integrity when it is wrong.
+    /// </summary>
+    [Test]
+    public async Task ContentHash_SetByCaller_WinsOverInlineDigest()
+    {
+        var ledger = (TaskLedger)TaskLedger.Create("Original request", [TaskEntry.CreateWithId("task-1", "Task 1")])
+            .WithTask(TaskEntry.CreateWithId("task-2", "Task 2"));
+        var forged = new string('0', 64);
+
+        var overridden = ledger with { ContentHash = forged };
+
+        await Assert.That(overridden.ContentHash).IsEqualTo(forged);
+        await Assert.That(overridden.VerifyIntegrity()).IsFalse();
+        await Assert.That(ledger.VerifyIntegrity()).IsTrue();
+    }
 }
