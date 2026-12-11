@@ -12,6 +12,9 @@ using Bifrost.Services.Compilation;
 using Bifrost.Services.Scheduling;
 using R = Bifrost.Services.Routes;
 
+// These catalogs do not exercise review; BF113 asks production catalogs for an onReviewRequired reducer.
+#pragma warning disable BF113
+
 namespace Bifrost.Durable.Tests;
 
 [Service("scheduled-flows")]
@@ -84,7 +87,7 @@ public sealed partial class ScheduleJournalTests
     [Test]
     public async Task GeneratedLocalBindingsStartOneWorkflowRunPerOccurrence()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ct = timeout.Token;
         var compiled = ScheduledFlows.CompiledService;
         var calls = new ConcurrentQueue<(int Input, string Tenant)>();

@@ -208,9 +208,9 @@ public sealed partial class PostgresAllocatorTests
             var pending = operation(transaction);
             try
             {
-                await Task.WhenAny(barrier.Reached, pending).WaitAsync(TimeSpan.FromSeconds(6));
+                await Task.WhenAny(barrier.Reached, pending).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(6)));
                 barrier.Interrupt();
-                await pending.WaitAsync(TimeSpan.FromSeconds(6));
+                await pending.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(6)));
                 throw new InvalidOperationException($"The expected interruption after '{write}' did not occur.");
             }
             catch (CheckpointInterruptedException exception)

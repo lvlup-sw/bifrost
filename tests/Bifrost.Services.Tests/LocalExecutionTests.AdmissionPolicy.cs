@@ -122,7 +122,7 @@ public sealed partial class LocalExecutionTests
                 }
 
                 return input;
-            }, [], new(2, TimeSpan.FromMinutes(1), TimeSpan.Zero, _ => true));
+            }, [], new() { MaximumAttempts = 2, Budget = TimeSpan.FromMinutes(1), Delay = TimeSpan.Zero, ShouldRetry = _ => true });
         using var host = builder.Build();
         await host.StartAsync();
         using var caller = new CancellationTokenSource();
@@ -169,7 +169,7 @@ public sealed partial class LocalExecutionTests
                 }
 
                 return input;
-            }, [], new(2, TimeSpan.FromMinutes(1), TimeSpan.Zero, _ => true));
+            }, [], new() { MaximumAttempts = 2, Budget = TimeSpan.FromMinutes(1), Delay = TimeSpan.Zero, ShouldRetry = _ => true });
         using var host = builder.Build();
         await host.StartAsync();
         var local = host.Services.GetRequiredService<LocalDispatcher>();

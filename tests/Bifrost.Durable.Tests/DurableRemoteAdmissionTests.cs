@@ -17,7 +17,7 @@ public sealed partial class WorkflowCoordinatorTests
         var run = fixture.NewRun();
         var intent = (await fixture.Coordinator.StartAsync(run, Json(27), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var portable = ToWire(intent);
-        var producer = new RemoteJobPrincipal(run.Tenant, "producer");
+        var producer = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
         var denied = producer with { ActorId = "untrusted" };
         var foreign = producer with { TenantId = "other-tenant" };
         await Assert.That((await fixture.Remote.SubmitAsync(denied, portable)).Disposition).IsEqualTo(RemoteJobAdmissionDisposition.NotFound);

@@ -12,6 +12,8 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
+using Npgsql;
+
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>Checks a result with the schema reader pinned by an activation.</summary>
@@ -24,6 +26,20 @@ public interface IDurableResultReader
 
 /// <summary>Application data to commit as a successful job result.</summary>
 public sealed record DurableTypedResult(string Schema, JsonElement Value);
+
+/// <summary>An outcome staged in a caller-owned PostgreSQL transaction and its post-commit delivery.</summary>
+/// <param name="Outcome">How the completion resolved. The receipt becomes durable only when the caller commits.</param>
+/// <param name="Commit">Delivery to run after the caller's commit succeeds.</param>
+public sealed record PostgresOutcomeCompletion(OutcomeResult Outcome, CallerTransactionCommit Commit)
+{
+    /// <summary>Gets whether the lease's outcome is staged now or was already recorded with the same facts.</summary>
+    /// <remarks>
+    /// A host writes its own success record only when this is <see langword="true"/>. It is also <see langword="true"/>
+    /// for <see cref="OutcomeStatus.Duplicate"/>, the answer to a retry after an ambiguous commit, so the host's record
+    /// must be idempotent.
+    /// </remarks>
+    public bool IsRecorded => this.Outcome.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate;
+}
 
 /// <summary>Commits a lease or operator outcome and its revision notification together.</summary>
 public sealed class DurableOutcomeWriter(
@@ -51,16 +67,66 @@ public sealed class DurableOutcomeWriter(
         DispatchAddress address, Guid workId, Guid leaseId, AllocationOutcome outcome, DurableTypedResult? result,
         RecoveryEpoch? recoveryFence, CancellationToken cancellationToken) =>
         this.WriteAsync(address, workId, outcome, result,
-            (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
-                context.Transaction, address, activeGeneration, workId, leaseId, staged, cancellationToken),
+            this.LeaseWrite(address, workId, leaseId),
             cancellationToken, batchLeaseCompletion: true, recoveryFence: recoveryFence);
+
+    /// <summary>Stages an outcome from the active worker lease in a PostgreSQL transaction that the caller owns.</summary>
+    /// <remarks>
+    /// <para>
+    /// Bifrost uses the caller's connection and transaction for every read and write and never commits, rolls back or
+    /// disposes them. The transaction must be read-committed, on the durable store's database, and used by one call at a
+    /// time. The role needs the same grants as the durable store role. Hosts protected by an independent recovery
+    /// session reject this path, and the completion batch is not used.
+    /// </para>
+    /// <para>
+    /// The lease fence, result validation, result document and outcome notice are the same as for the overload without a
+    /// transaction. A stale lease stages nothing: check <see cref="PostgresOutcomeCompletion.IsRecorded"/> before writing
+    /// a success record. The completion holds the work row lock until the caller commits or rolls back, so lease
+    /// reclaim waits for the caller. A rollback leaves no outcome, and the same lease can complete again while it is
+    /// valid. After the commit, call <see cref="CallerTransactionCommit.AfterCommitAsync"/> to deliver the notice
+    /// promptly. If the host skips it, outbox recovery delivers the notice.
+    /// </para>
+    /// <para>
+    /// If this method throws, the caller rolls back. Bifrost also tries to undo its staged writes to a savepoint as
+    /// defense in depth. Keep the transaction shorter than the lease, for example with
+    /// <c>idle_in_transaction_session_timeout</c>. Each call takes one savepoint, so prefer one completion per
+    /// transaction.
+    /// </para>
+    /// </remarks>
+    /// <param name="transaction">The caller's open read-committed transaction on the durable database.</param>
+    /// <param name="address">The dispatched visit.</param>
+    /// <param name="workId">The allocated work.</param>
+    /// <param name="leaseId">Fence token of the worker attempt.</param>
+    /// <param name="outcome">The worker's disposition.</param>
+    /// <param name="result">The typed result, required for success and refused otherwise.</param>
+    /// <param name="cancellationToken">Cancels the call. A canceled call stages nothing.</param>
+    /// <returns>The staged outcome and its post-commit delivery.</returns>
+    public async Task<PostgresOutcomeCompletion> CompleteAsync(
+        NpgsqlTransaction transaction, DispatchAddress address, Guid workId, Guid leaseId, AllocationOutcome outcome,
+        DurableTypedResult? result = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentNullException.ThrowIfNull(outcome);
+        ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
+        var (completed, commit) = await transactions.ExecuteInCallerTransactionAsync(
+            ExecutionTransaction.Outcome, address.InvocationId, transaction,
+            (context, token) => this.WriteInTransactionAsync(context, address, workId, outcome, result,
+                this.LeaseWrite(address, workId, leaseId), token, refill: false),
+            cancellationToken);
+        return new(completed, commit.Then(() => _ = DurableExecutionTelemetry.ObserveOutcomeAsync(() => Task.FromResult(completed))));
+    }
+
+    private Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> LeaseWrite(
+        DispatchAddress address, Guid workId, Guid leaseId) =>
+        (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
+            context.Transaction, address, activeGeneration, workId, leaseId, staged, cancellationToken);
 
     internal Task<OutcomeResult> CompleteWithEffectAsync(
         DispatchAddress address, Guid workId, Guid leaseId, DurableTypedResult result, WorkflowEffectIntent effect,
         CancellationToken cancellationToken, RecoveryEpoch? recoveryFence = null) =>
         this.WriteAsync(address, workId, new AllocationOutcome(AllocationOutcomeKind.Succeeded), result,
-            (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
-                context.Transaction, address, activeGeneration, workId, leaseId, staged, cancellationToken),
+            this.LeaseWrite(address, workId, leaseId),
             cancellationToken, effect, recoveryFence: recoveryFence);
 
     internal Task<OutcomeResult> CompleteInferenceAsync(
@@ -216,7 +282,7 @@ public sealed class DurableOutcomeWriter(
         WorkflowTransactionContext context, DispatchAddress address, Guid workId, AllocationOutcome outcome,
         DurableTypedResult? result, Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
         CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
-        RecoveryEpoch? recoveryFence = null)
+        RecoveryEpoch? recoveryFence = null, bool refill = true)
     {
         if (recoveryFence is not null && outcome.Kind == AllocationOutcomeKind.Succeeded && context.PermitEpoch != recoveryFence)
         {
@@ -324,7 +390,7 @@ public sealed class DurableOutcomeWriter(
 
         if (committed.Status == OutcomeStatus.Applied && observed.CurrentOutcome is null && observed.ActiveGeneration == address.Generation && transactions.CapacityWakes is { } wakes)
         {
-            await wakes.NotifyAsync(context, document, workId, this.dispatcher, allocator, transactions.RefillSlot, cancellationToken);
+            await wakes.NotifyAsync(context, document, workId, this.dispatcher, allocator, refill ? transactions.RefillSlot : null, cancellationToken);
         }
 
         if (document.Origin is not null)

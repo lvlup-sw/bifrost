@@ -149,9 +149,7 @@ public sealed class RelationAuthorizationTests
 
         var actions = await query.GetValidActionsAsync(
             Owner,
-            "authorization",
-            nameof(AuthorizationOrder),
-            "order-1");
+            new OntologyNodeRef { Domain = "authorization", ObjectTypeName = nameof(AuthorizationOrder), Key = "order-1" });
 
         await Assert.That(actions.Select(action => action.Name)).IsEquivalentTo(["view"]);
     }
@@ -169,9 +167,7 @@ public sealed class RelationAuthorizationTests
 
         var actions = await query.GetValidActionsAsync(
             Owner,
-            "authorization",
-            nameof(AuthorizationOrder),
-            "order-1");
+            new OntologyNodeRef { Domain = "authorization", ObjectTypeName = nameof(AuthorizationOrder), Key = "order-1" });
 
         await Assert.That(actions.Select(action => action.Name)).IsEquivalentTo(["update", "view"]);
     }
@@ -184,14 +180,10 @@ public sealed class RelationAuthorizationTests
 
         var candidates = await query.GetCandidateActionsAsync(
             Owner,
-            "authorization",
-            nameof(AuthorizationOrder),
-            "order-1");
+            new OntologyNodeRef { Domain = "authorization", ObjectTypeName = nameof(AuthorizationOrder), Key = "order-1" });
         var valid = await query.GetValidActionsAsync(
             Owner,
-            "authorization",
-            nameof(AuthorizationOrder),
-            "order-1");
+            new OntologyNodeRef { Domain = "authorization", ObjectTypeName = nameof(AuthorizationOrder), Key = "order-1" });
 
         var update = candidates.Single(candidate => candidate.Action.Name == "update");
         await Assert.That(update.Availability).IsEqualTo(ActionAvailability.Indeterminate);
@@ -212,14 +204,10 @@ public sealed class RelationAuthorizationTests
 
         var candidates = await query.GetCandidateActionsAsync(
             principal,
-            "poly",
-            "PolyOrder",
-            "order-1");
+            new OntologyNodeRef { Domain = "poly", ObjectTypeName = "PolyOrder", Key = "order-1" });
         var valid = await query.GetValidActionsAsync(
             principal,
-            "poly",
-            "PolyOrder",
-            "order-1");
+            new OntologyNodeRef { Domain = "poly", ObjectTypeName = "PolyOrder", Key = "order-1" });
 
         var inspect = candidates.Single(candidate => candidate.Action.Name == "inspect");
         await Assert.That(inspect.Availability).IsEqualTo(ActionAvailability.Indeterminate);
@@ -296,20 +284,12 @@ public sealed class RelationAuthorizationTests
         provider.Seed(new AuthorizationSpace("space-1"), string.Empty);
         provider.Seed(new AuthorizationUser("user-1"), string.Empty);
         await provider.RelateAsync(
-            nameof(AuthorizationOrder),
-            "order-1",
-            "space",
-            nameof(AuthorizationSpace),
-            "space-1");
+            new RelateRequest { SourceDescriptor = nameof(AuthorizationOrder), SourceId = "order-1", LinkName = "space", TargetDescriptor = nameof(AuthorizationSpace), TargetId = "space-1" });
 
         if (includeOwnerRelation)
         {
             await provider.RelateAsync(
-                nameof(AuthorizationSpace),
-                "space-1",
-                "owner",
-                nameof(AuthorizationUser),
-                "user-1");
+                new RelateRequest { SourceDescriptor = nameof(AuthorizationSpace), SourceId = "space-1", LinkName = "owner", TargetDescriptor = nameof(AuthorizationUser), TargetId = "user-1" });
         }
 
         return provider;

@@ -35,7 +35,7 @@ public static partial class JobHttpEndpoints
         }
 
         var store = context.RequestServices.GetRequiredService<IRemoteJobRerunLineage>();
-        var lineage = await store.FindRerunLineageAsync(new(principal.TenantId, principal.ActorId), job, workId, context.RequestAborted);
+        var lineage = await store.FindRerunLineageAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, job, workId, context.RequestAborted);
         if (lineage is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;

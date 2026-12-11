@@ -48,7 +48,7 @@ internal static class ScheduledVisitProof
         await first.StartAsync(ct);
         await using var scope = first.Services.CreateAsyncScope();
         var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
-        var blocker = ((JobStartResult.Accepted)await client.StartJobAsync(job, 9199, "schedule-blocker", ct)).Receipt;
+        var blocker = ((JobStartResult<int>.Accepted)await client.StartJobAsync(job, 9199, "schedule-blocker", ct)).Receipt;
         var delay = TimeSpan.FromSeconds(3);
         var live = TimeSpan.FromSeconds(30);
         var epoch = DateTimeOffset.UtcNow;

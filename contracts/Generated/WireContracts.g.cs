@@ -360,7 +360,8 @@ public sealed record JobPoolSearchV1(
     DateTimeOffset AdmittedBefore,
     long Limit,
     JobStateV1? State = null,
-    string? Cursor = null);
+    string? Cursor = null,
+    bool? AllVersions = null);
 
 /// <summary>A portable job submission. Input is validated by the declared application schema.</summary>
 public sealed record JobRequestV1(
@@ -415,7 +416,8 @@ public sealed record JobScopeSearchV1(
     DateTimeOffset AdmittedBefore,
     long Limit,
     JobStateV1? State = null,
-    string? Cursor = null);
+    string? Cursor = null,
+    bool? AllVersions = null);
 
 /// <summary>Recover an accepted standalone start within the authenticated caller's tenant.</summary>
 public sealed record JobStartKeyV1(
@@ -661,6 +663,25 @@ public enum OutcomeKindV1
     ReviewRequired,
 }
 
+/// <summary>The authorized tenant's backlog and retained work counts in one physical pool, across every job of the service.</summary>
+public sealed record PoolTenantCountsV1(
+    long SchemaVersion,
+    string Service,
+    string TenantId,
+    string PhysicalPool,
+    long ReservedPending,
+    long AdmittedPending,
+    long Running,
+    long ReviewRequired,
+    long Succeeded,
+    long Failed,
+    long Cancelled,
+    long Superseded,
+    long Waiting,
+    long RetryScheduled,
+    long RetryDue,
+    long Unclassified);
+
 /// <summary>Retained record of the decision that admitted a job.</summary>
 public sealed record ReceiptV1(
     long SchemaVersion,
@@ -717,7 +738,8 @@ public sealed record ScheduleDescriptorV1(
     long Generation,
     long Revision,
     DateTimeOffset? LastFiredAt = null,
-    DateTimeOffset? NextFireAt = null);
+    DateTimeOffset? NextFireAt = null,
+    string? Tenant = null);
 
 /// <summary>A bounded page of authorized calendar descriptors. The opaque continuation is exclusive.</summary>
 public sealed record ScheduleDiscoveryPageV1(
@@ -734,7 +756,8 @@ public sealed record ScheduleDiscoveryQueryV1(
     string Tenant,
     string? Name = null,
     long? Limit = null,
-    string? Cursor = null);
+    string? Cursor = null,
+    bool? AllTenants = null);
 
 /// <summary>The last committed delivery disposition of a recorded occurrence.</summary>
 /// <summary>Allowed ScheduleOccurrenceStatusV1 wire values.</summary>
@@ -845,6 +868,41 @@ public sealed record ScheduleOperatorRequestV1(
     ScheduleOccurrenceStatusV1? Status = null,
     string? Cursor = null);
 
+/// <summary>Whether the reading host can resume runs of an activation.</summary>
+/// <summary>Allowed WorkflowActivationStandingV1 wire values.</summary>
+public enum WorkflowActivationStandingV1
+{
+    /// <summary>Wire value current.</summary>
+    [JsonStringEnumMemberName("current")]
+    Current,
+    /// <summary>Wire value retained.</summary>
+    [JsonStringEnumMemberName("retained")]
+    Retained,
+    /// <summary>Wire value notServed.</summary>
+    [JsonStringEnumMemberName("notServed")]
+    NotServed,
+}
+
+/// <summary>Unfinished runs of one workflow version on one activation.</summary>
+public sealed record WorkflowRunCensusEntryV1(
+    string GraphDigest,
+    string Workflow,
+    long WorkflowVersion,
+    WorkflowActivationStandingV1 Standing,
+    long Unfinished,
+    long Sleeping,
+    long AwaitingSignal,
+    long AwaitingApproval,
+    string? ActivationId = null);
+
+/// <summary>The unfinished runs of a service, grouped by activation and workflow version, for a drain before a graph change.</summary>
+public sealed record WorkflowRunCensusV1(
+    long SchemaVersion,
+    string Service,
+    WorkflowRunCensusEntryV1[] Entries,
+    string? TenantId = null,
+    string? ActivationId = null);
+
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -912,6 +970,7 @@ public sealed record ScheduleOperatorRequestV1(
 [JsonSerializable(typeof(LegacyWorkStopReceipt))]
 [JsonSerializable(typeof(LegacyWorkStopState))]
 [JsonSerializable(typeof(OutcomeKindV1))]
+[JsonSerializable(typeof(PoolTenantCountsV1))]
 [JsonSerializable(typeof(ReceiptV1))]
 [JsonSerializable(typeof(RoleBindingV1))]
 [JsonSerializable(typeof(ScheduleCadenceV1))]
@@ -924,4 +983,7 @@ public sealed record ScheduleOperatorRequestV1(
 [JsonSerializable(typeof(ScheduleOperatorActionV1))]
 [JsonSerializable(typeof(ScheduleOperatorReceiptV1))]
 [JsonSerializable(typeof(ScheduleOperatorRequestV1))]
+[JsonSerializable(typeof(WorkflowActivationStandingV1))]
+[JsonSerializable(typeof(WorkflowRunCensusEntryV1))]
+[JsonSerializable(typeof(WorkflowRunCensusV1))]
 internal sealed partial class WireJsonContext : JsonSerializerContext;

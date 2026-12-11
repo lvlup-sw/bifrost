@@ -23,7 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(service: CompileChildWorkflow());
         var run = fixture.NewRun();
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var principal = new RemoteJobPrincipal(run.Tenant, "original-actor");
+        var principal = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "original-actor" };
         fixture.Fault.Cut(ExecutionTransaction.Request, "workflow-child-start");
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.StartAuthenticatedAsync(principal, run, Json(2), inputs));
         using (var documents = fixture.Documents.QuerySession())
@@ -94,7 +94,7 @@ public sealed partial class WorkflowCoordinatorTests
         using var documents = fixture.Documents.QuerySession();
         var call = (await documents.LoadAsync<WorkflowChildCallDocument>(parent.CursorId!.Value))!;
         var child = (await fixture.ReadRunAsync(call.Child))!;
-        using var noGrants = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var noGrants = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Coordinator.DecideApprovalAsync(call.Child, child.CursorId!.Value,
             new(Guid.NewGuid(), "operator", true, new HashSet<string>()), noGrants.Token));
         var approved = await fixture.Coordinator.DecideApprovalAsync(call.Child, child.CursorId!.Value,

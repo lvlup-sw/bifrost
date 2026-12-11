@@ -6,6 +6,8 @@
   <ItemGroup>
     <Compile Include="../Bifrost.Concurrency.Tests/HistoryTools.cs" Link="HistoryTools.cs" />
     <EmbeddedResource Include="scheduler-coalesce-replay.json" LogicalName="scheduler-coalesce-replay.json" />
+    <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
+    <Using Include="Bifrost.Tests.Shared" />
     <PackageReference Include="TUnit" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <ProjectReference Include="../../src/Bifrost/Bifrost.csproj" />

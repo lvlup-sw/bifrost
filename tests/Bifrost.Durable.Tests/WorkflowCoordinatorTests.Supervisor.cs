@@ -109,7 +109,7 @@ public sealed partial class WorkflowCoordinatorTests
         var claim = await StartSupervisedAsync(fixture);
         var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent;
         var job = ToWire(visit).Job;
-        var principal = new RemoteJobPrincipal(claim.Address.Tenant, "producer");
+        var principal = new RemoteJobPrincipal { TenantId = claim.Address.Tenant, ActorId = "producer" };
         async Task<JobTenantCountsV1> CountsAsync() => (await client.ReadTenantCountsAsync(job, principal.TenantId, pool))!;
         async Task FindAsync(JobStateV1 state)
         {
@@ -145,7 +145,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(observed.RecheckAt).IsEqualTo(deadline);
             await Assert.That(observed.Observations).IsEqualTo((long)poll + 1);
             await Assert.That(observed.Reason).IsEqualTo("renderer busy");
-            await Assert.That(await fixture.ExternalWaitHistory.ReadAsync(new("foreign", "producer"), job, claim.WorkId, 0, 5)).IsNull();
+            await Assert.That(await fixture.ExternalWaitHistory.ReadAsync(new() { TenantId = "foreign", ActorId = "producer" }, job, claim.WorkId, 0, 5)).IsNull();
 
             var page = await client.FindExternalWaitHistoryAsync(principal.TenantId, job, claim.WorkId, limit: 1);
             var wired = page!.Entries.Single();
@@ -285,7 +285,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
         var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent;
-        var principal = new RemoteJobPrincipal(claim.Address.Tenant, "producer");
+        var principal = new RemoteJobPrincipal { TenantId = claim.Address.Tenant, ActorId = "producer" };
         var job = ToWire(visit).Job;
         var original = await supervisor.AdvanceAsync(claim);
         runner.Fail(original.LaunchId!.Value);
@@ -681,13 +681,13 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<SupervisedClaim> StartSupervisedAsync(Fixture fixture, string tenant = "tenant-test")
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(tenant), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var work = await fixture.WaitForAsync("supervised visit admission", async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
         return (await fixture.Supervisor.ClaimAsync(intent.Address, work, timeout.Token))!;
     }
 
-    private sealed class SupervisorRunner : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler, IIsolatedInferenceArtifactStore
+    private sealed partial class SupervisorRunner : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler, IIsolatedInferenceArtifactStore
     {
         private readonly ConcurrentDictionary<Guid, (IsolatedWorkerRequest Request, IsolatedWorkerObservation Observation)> launches = new();
         private readonly ConcurrentDictionary<Guid, (WorkerResultArtifact Artifact, byte[] Bytes)> inference = new();
@@ -699,6 +699,8 @@ public sealed partial class WorkflowCoordinatorTests
         public RecoveryEpoch? ExpectedRecoveryEpoch { get; init; }
 
         public bool LoseResponse { get; init; } = true;
+
+        public TimeSpan? CallTimeout { get; init; }
 
         public bool ConfirmStop { get; set; } = true;
 
@@ -820,6 +822,8 @@ public sealed partial class WorkflowCoordinatorTests
         public void Fail(Guid launchId) => this.Observe(launchId, new(IsolatedWorkerState.Failed));
 
         public void Defer(Guid launchId, DateTimeOffset retryAt) => this.Observe(launchId, IsolatedWorkerObservation.Deferred(retryAt));
+
+        public void DeferWithoutATime(Guid launchId) => this.Observe(launchId, new(IsolatedWorkerState.Deferred));
 
         public void Unknown(Guid launchId, DateTimeOffset? recheckAt = null) =>
             this.Observe(launchId, new IsolatedWorkerObservation(IsolatedWorkerState.Unknown) { RecheckAt = recheckAt });

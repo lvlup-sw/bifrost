@@ -659,13 +659,11 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// so its endpoint-first ordering is preserved without writing a row.
     /// </para>
     /// </remarks>
-    public async Task RelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken cancellationToken = default)
+    public async Task RelateAsync(RelateRequest relation, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(srcDescriptor);
-        ArgumentNullException.ThrowIfNull(srcId);
-        ArgumentNullException.ThrowIfNull(linkName);
-        ArgumentNullException.ThrowIfNull(tgtDescriptor);
-        ArgumentNullException.ThrowIfNull(tgtId);
+        ArgumentNullException.ThrowIfNull(relation);
+        var (srcDescriptor, srcId, linkName, tgtDescriptor, tgtId) =
+            (relation.SourceDescriptor, relation.SourceId, relation.LinkName, relation.TargetDescriptor, relation.TargetId);
 
         var source = ResolveRelateEndpoint(_graph, srcDescriptor);
         var target = ResolveRelateEndpoint(_graph, tgtDescriptor);
@@ -794,13 +792,11 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// business ids. Removing a relation that does not exist deletes zero rows —
     /// a no-op (no throw). INV-2: raw Npgsql only.
     /// </remarks>
-    public async Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken cancellationToken = default)
+    public async Task UnrelateAsync(RelateRequest relation, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(srcDescriptor);
-        ArgumentNullException.ThrowIfNull(srcId);
-        ArgumentNullException.ThrowIfNull(linkName);
-        ArgumentNullException.ThrowIfNull(tgtDescriptor);
-        ArgumentNullException.ThrowIfNull(tgtId);
+        ArgumentNullException.ThrowIfNull(relation);
+        var (srcDescriptor, srcId, linkName, tgtDescriptor, tgtId) =
+            (relation.SourceDescriptor, relation.SourceId, relation.LinkName, relation.TargetDescriptor, relation.TargetId);
 
         var source = ResolveRelateEndpoint(_graph, srcDescriptor);
         var target = ResolveRelateEndpoint(_graph, tgtDescriptor);
@@ -1020,21 +1016,19 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// <remarks>
     /// DR-4/DR-8 (Ontology Edge Foundation, t11): removes an ATTRIBUTED relation
     /// from its T8 association-OBJECT table. Symmetric with the attributed
-    /// <see cref="RelateAsync{TRel}(string, string, string, string, string, string, TRel, CancellationToken)"/>:
+    /// <see cref="RelateAsync{TRel}(RelateRequest, string, TRel, CancellationToken)"/>:
     /// deletes the single association row keyed on the association's BUSINESS id
     /// (its <c>data->>'key'</c> field). Removing an association that does not
     /// exist deletes zero rows — a no-op (no throw), mirroring the in-memory
     /// store's attributed-unrelate posture. INV-2: raw Npgsql only.
     /// </remarks>
-    public async Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, string associationId, CancellationToken cancellationToken = default)
+    public async Task UnrelateAsync(RelateRequest relation, RelationAssociation association, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(srcDescriptor);
-        ArgumentNullException.ThrowIfNull(srcId);
-        ArgumentNullException.ThrowIfNull(linkName);
-        ArgumentNullException.ThrowIfNull(tgtDescriptor);
-        ArgumentNullException.ThrowIfNull(tgtId);
-        ArgumentNullException.ThrowIfNull(associationDescriptor);
-        ArgumentNullException.ThrowIfNull(associationId);
+        ArgumentNullException.ThrowIfNull(relation);
+        var (srcDescriptor, srcId, linkName, tgtDescriptor, tgtId) =
+            (relation.SourceDescriptor, relation.SourceId, relation.LinkName, relation.TargetDescriptor, relation.TargetId);
+        ArgumentNullException.ThrowIfNull(association);
+        var (associationDescriptor, associationId) = (association.Descriptor, association.Id);
 
         var plan = ResolveAssociationRelate(_graph, associationDescriptor, srcDescriptor, tgtDescriptor);
 
@@ -1078,14 +1072,12 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// association descriptor's endpoints (INV-8: identity by descriptor name,
     /// never <c>typeof</c>). INV-2: raw Npgsql only.
     /// </remarks>
-    public async Task RelateAsync<TRel>(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, TRel association, CancellationToken cancellationToken = default)
+    public async Task RelateAsync<TRel>(RelateRequest relation, string associationDescriptor, TRel association, CancellationToken cancellationToken = default)
         where TRel : class
     {
-        ArgumentNullException.ThrowIfNull(srcDescriptor);
-        ArgumentNullException.ThrowIfNull(srcId);
-        ArgumentNullException.ThrowIfNull(linkName);
-        ArgumentNullException.ThrowIfNull(tgtDescriptor);
-        ArgumentNullException.ThrowIfNull(tgtId);
+        ArgumentNullException.ThrowIfNull(relation);
+        var (srcDescriptor, srcId, linkName, tgtDescriptor, tgtId) =
+            (relation.SourceDescriptor, relation.SourceId, relation.LinkName, relation.TargetDescriptor, relation.TargetId);
         ArgumentNullException.ThrowIfNull(associationDescriptor);
         ArgumentNullException.ThrowIfNull(association);
 

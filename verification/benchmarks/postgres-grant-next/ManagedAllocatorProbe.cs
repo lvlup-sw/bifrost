@@ -195,7 +195,7 @@ public class ManagedAllocatorProbe : IDisposable
             .Select(i => new ScheduledPendingIdentity(Tenant, Scope, 1, Guid.NewGuid(), $"sched-op-{i}"))
             .ToArray();
 
-        this.samplePrincipal = new RemoteJobPrincipal(Tenant, "actor-bench");
+        this.samplePrincipal = new RemoteJobPrincipal { TenantId = Tenant, ActorId = "actor-bench" };
         this.sampleJobKey = new JobKeyV1("bench-svc", "bench-job", 1);
         string bigJson = "{\"blob\":\"" + new string('x', 1_049_000) + "\"}";
         this.oversizedDoc = JsonDocument.Parse(bigJson);

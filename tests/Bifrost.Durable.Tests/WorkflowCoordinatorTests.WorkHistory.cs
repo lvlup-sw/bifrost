@@ -14,7 +14,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task WorkIdOutcomeHistoryPagesOnlyCommittedOutcomesWithinTheCurrentVisitScope()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(25)));
         var ct = timeout.Token;
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled,

@@ -16,8 +16,8 @@ public sealed partial class TransportTests
         var client = new JobClient(new BifrostClient(http), TransportTestJsonContext.Default.Options);
         var handle = new JobHandle<ExportInput, string>(Job, InputSchema, "exports.output.v1");
         var accepted = await client.StartJobAsync(handle, new ExportInput("batch", 1), "delivery");
-        await Assert.That(accepted).IsEqualTo(new JobStartResult.Accepted(store.Receipt, false));
-        await Assert.That(await client.RecoverAsync(handle, "delivery")).IsEqualTo(new JobStartResult.Accepted(store.Receipt, true));
+        await Assert.That(accepted).IsEqualTo(new JobStartResult<string>.Accepted(handle.Ticket(store.Receipt), store.Receipt, false));
+        await Assert.That(await client.RecoverAsync(handle, "delivery")).IsEqualTo(new JobStartResult<string>.Accepted(handle.Ticket(store.Receipt), store.Receipt, true));
         await Assert.That((await client.GetStatusAsync(handle.Ticket(store.Receipt)))?.Receipt).IsEqualTo(store.Receipt);
         using var foreign = Http(app, "tenant-b");
         var foreignClient = new BifrostClient(foreign);
@@ -26,7 +26,7 @@ public sealed partial class TransportTests
 
         var wrongSchema = handle with { InputSchema = "wrong" };
         await Assert.That(await client.StartJobAsync(wrongSchema, new ExportInput("batch", 1), "delivery"))
-            .IsEqualTo(new JobStartResult.Rejected(JobStartFailure.InvalidRequest));
+            .IsEqualTo(new JobStartResult<string>.Rejected(JobStartFailure.InvalidRequest));
         using var anonymous = Http(app, null);
         await Assert.That(await new BifrostClient(anonymous).RecoverAsync(new(1, Job, "delivery")))
             .IsEqualTo(new JobStartResult.Rejected(JobStartFailure.Unauthenticated));
@@ -38,7 +38,7 @@ public sealed partial class TransportTests
             Guid.NewGuid().ToString("N"), 1, Now, Now.AddHours(1));
 
         public ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal principal, JobStartV1 start, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<JobStartResult>(principal == new RemoteJobPrincipal("tenant-a", "producer") &&
+            ValueTask.FromResult<JobStartResult>(principal == new RemoteJobPrincipal { TenantId = "tenant-a", ActorId = "producer" } &&
                 start.Job == Job && start.DeliveryKey == this.Receipt.OperationKey && start.InputSchema == InputSchema
                 ? new JobStartResult.Accepted(this.Receipt, false) : new JobStartResult.Rejected(JobStartFailure.InvalidRequest));
 

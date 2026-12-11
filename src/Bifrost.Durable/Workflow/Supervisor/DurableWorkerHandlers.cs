@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Contracts;
@@ -17,16 +18,24 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 public static class DurableWorkerRegistration
 {
     /// <summary>Registers typed invocation for launches accepted by the trusted isolation provider.</summary>
+    /// <remarks>Declare the worker capabilities, when the activation needs them, with <see cref="DurableWorkerHandlerBuilder.WithCapabilities"/>.</remarks>
     public static DurableWorkerHandlerBuilder AddBifrostDurableWorker(this IServiceCollection services, WorkerManifest role,
-        ActivationManifest activation, IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerOptions serializers,
-        IReadOnlySet<string>? capabilities = null)
+        ActivationManifest activation, IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerOptions serializers)
     {
-        var builder = new DurableWorkerHandlerBuilder(services, role, activation, deployed, serializers, capabilities);
+        var builder = new DurableWorkerHandlerBuilder(services, role, activation, deployed, serializers);
         services.AddSingleton(provider => builder.Build(
             provider.GetRequiredService<IServiceScopeFactory>(),
             provider.GetService<IAttemptStepMemoizer>()));
         services.AddHostedService<WorkerStartup>();
         return builder;
+    }
+
+    /// <summary>Registers typed invocation with the application's source-generated JSON metadata.</summary>
+    public static DurableWorkerHandlerBuilder AddBifrostDurableWorker(this IServiceCollection services, WorkerManifest role,
+        ActivationManifest activation, IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerContext serializers)
+    {
+        ArgumentNullException.ThrowIfNull(serializers);
+        return services.AddBifrostDurableWorker(role, activation, deployed, serializers.Options);
     }
 
     private sealed class WorkerStartup(IServiceProvider services) : IHostedService
@@ -43,28 +52,75 @@ public static class DurableWorkerRegistration
 }
 
 /// <summary>Collects the same typed job handles and scoped handlers used for local execution.</summary>
+/// <remarks>
+/// A worker serves its current activation and every activation registered with <see cref="Retain"/>. A handler bound for a
+/// job serves that job in each registered activation whose worker role declares the same job version and schemas. A job
+/// that only a retained role declares binds with that retained catalog's handle. Startup fails when any registered role
+/// has a job that no binding serves.
+/// </remarks>
 public sealed class DurableWorkerHandlerBuilder
 {
-    private readonly WorkerManifest role;
-    private readonly ActivationManifest activation;
-    private readonly ActivatedJobExecutable[] deployed;
+    private readonly List<ServedActivation> activations = [];
     private readonly JsonSerializerOptions serializers;
-    private readonly IReadOnlySet<string>? capabilities;
-    private readonly Dictionary<VersionedKey, IHandlerBinding> registrations = [];
+    private IReadOnlySet<string>? capabilities;
+    private readonly Dictionary<(VersionedKey Key, string Input, string Result), IHandlerBinding> registrations = [];
 
     internal DurableWorkerHandlerBuilder(IServiceCollection services, WorkerManifest role, ActivationManifest activation,
-        IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerOptions serializers, IReadOnlySet<string>? capabilities)
+        IEnumerable<ActivatedJobExecutable> deployed, JsonSerializerOptions serializers)
     {
         this.Services = services;
-        this.role = role;
-        this.activation = activation;
-        this.deployed = deployed.ToArray();
+        this.activations.Add(new(role, activation, deployed.ToArray()));
         this.serializers = serializers;
-        this.capabilities = capabilities;
     }
 
     /// <summary>Gets the worker host's service collection.</summary>
     public IServiceCollection Services { get; }
+
+    /// <summary>Serves launches of an older activation of the same service beside the current one.</summary>
+    /// <remarks>
+    /// Retain the activation that the coordinator retains in its <see cref="Execution.Continuation.WorkflowActivationCatalog"/>,
+    /// so runs started on the older graph can finish after the graph changes. A handler bound once runs for every served
+    /// activation that declares its job with the same schemas, so a retained launch runs the current handler code. The attempt
+    /// context still reports the retained executable. A handler that must keep the old behavior reads the activation from its context.
+    /// </remarks>
+    /// <param name="role">The retained graph's worker role manifest.</param>
+    /// <param name="activation">The retained activation that its runs are pinned to.</param>
+    /// <param name="deployed">The executables deployed for the retained activation's jobs.</param>
+    /// <returns>The same builder.</returns>
+    /// <exception cref="ArgumentException">The role belongs to another service or graph, or the activation is already served.</exception>
+    public DurableWorkerHandlerBuilder Retain(WorkerManifest role, ActivationManifest activation, IEnumerable<ActivatedJobExecutable> deployed)
+    {
+        ArgumentNullException.ThrowIfNull(role);
+        ArgumentNullException.ThrowIfNull(activation);
+        ArgumentNullException.ThrowIfNull(deployed);
+        var current = this.activations[0];
+        if (role.Header.ServiceKey != current.Role.Header.ServiceKey || activation.Service != current.Activation.Service)
+        {
+            throw new ArgumentException("A retained worker role must belong to the same service as the current role.", nameof(role));
+        }
+
+        if (activation.GraphDigest != role.Header.GraphDigest)
+        {
+            throw new ArgumentException("The retained activation does not belong to the retained worker role's graph.", nameof(activation));
+        }
+
+        if (this.activations.Any(served => served.Activation.Identity == activation.Identity))
+        {
+            throw new ArgumentException("The worker already serves this activation.", nameof(activation));
+        }
+
+        this.activations.Add(new(role, activation, deployed.ToArray()));
+        return this;
+    }
+
+    /// <summary>Declares the capabilities that this worker host provides. A later call replaces an earlier one.</summary>
+    /// <remarks>The worker admits only launches whose activation requires capabilities from this set.</remarks>
+    public DurableWorkerHandlerBuilder WithCapabilities(IReadOnlySet<string> capabilities)
+    {
+        ArgumentNullException.ThrowIfNull(capabilities);
+        this.capabilities = capabilities;
+        return this;
+    }
 
     /// <summary>Selects the generated handle for a scoped isolated worker.</summary>
     public ScopedDurableJobBinding<TRequest, TResult> For<TRequest, TResult>(JobHandle<TRequest, TResult> job) =>
@@ -93,54 +149,86 @@ public sealed class DurableWorkerHandlerBuilder
     {
         ArgumentNullException.ThrowIfNull(handle);
         ArgumentNullException.ThrowIfNull(handler);
-        var contract = this.role.Jobs.SingleOrDefault(job => job.Key.Name == handle.Key.Job && job.Key.Version == handle.Key.Version);
-        if (handle.Key.Service != this.role.Header.ServiceKey || contract?.InputSchema != handle.InputSchema || contract.ResultSchema != handle.ResultSchema)
+        var contract = this.activations.Select(served => Declared(served.Role, handle.Key.Job, handle.Key.Version, handle.InputSchema, handle.ResultSchema))
+            .FirstOrDefault(found => found is not null);
+        if (handle.Key.Service != this.activations[0].Role.Header.ServiceKey || contract is null)
         {
             throw new ArgumentException("The typed job handle does not match this worker manifest.", nameof(handle));
         }
 
         var typed = new TypedJob<TRequest, TResult>(contract.Key, new(handle.InputSchema), new(handle.ResultSchema));
-        var executable = this.activation.GetExecutable(contract.Key);
         var input = (JsonTypeInfo<TRequest>)this.serializers.GetTypeInfo(typeof(TRequest));
         var output = (JsonTypeInfo<TResult>)this.serializers.GetTypeInfo(typeof(TResult));
-        this.registrations.Add(contract.Key, new HandlerBinding<TRequest, TResult>(typed, contract, executable, input, output, handler, policy, resume));
+        this.registrations.Add((contract.Key, contract.InputSchema, contract.ResultSchema), new HandlerBinding<TRequest, TResult>(typed, input, output, handler, policy, resume));
         return this;
     }
 
     internal DurableWorkerHandlers Build(IServiceScopeFactory scopes, IAttemptStepMemoizer? stepMemoizer = null)
     {
-        var worker = new WorkerBindings(this.role, this.role.Header.GraphDigest, this.activation, this.deployed, this.capabilities);
-        foreach (var registration in this.registrations.Values)
+        var invokers = new List<(string Activation, DurableJobInvoker Invoker)>();
+        foreach (var served in this.activations)
         {
-            registration.Register(worker, scopes);
+            var worker = new WorkerBindings(served.Role, served.Role.Header.GraphDigest, served.Activation, served.Deployed, this.capabilities);
+            var bound = new List<(IHandlerBinding Binding, WorkerJobContract Contract)>();
+            foreach (var contract in served.Role.Jobs)
+            {
+                if (this.registrations.TryGetValue((contract.Key, contract.InputSchema, contract.ResultSchema), out var registration) &&
+                    registration.Serves(contract))
+                {
+                    registration.Register(worker, contract, scopes);
+                    bound.Add((registration, contract));
+                }
+            }
+
+            BoundWorker built;
+            try
+            {
+                built = worker.Build();
+            }
+            catch (InvalidOperationException missing) when (!ReferenceEquals(served, this.activations[0]))
+            {
+                throw new InvalidOperationException($"{missing.Message} Retained activation {served.Activation.Identity} needs a handler for each of its jobs.", missing);
+            }
+
+            invokers.AddRange(bound.Select(entry =>
+                (served.Activation.Identity, entry.Binding.CreateInvoker(built, entry.Contract, served.Activation.GetExecutable(entry.Contract.Key)))));
         }
 
-        var bound = worker.Build();
-        return new(this.activation.Identity, this.registrations.Values.Select(registration => registration.CreateInvoker(bound)), stepMemoizer);
+        return new(invokers, stepMemoizer);
     }
+
+    private static WorkerJobContract? Declared(WorkerManifest role, string job, long version, string inputSchema, string resultSchema) =>
+        role.Jobs.SingleOrDefault(contract => contract.Key.Name == job && contract.Key.Version == version &&
+            contract.InputSchema == inputSchema && contract.ResultSchema == resultSchema);
+
+    private sealed record ServedActivation(WorkerManifest Role, ActivationManifest Activation, ActivatedJobExecutable[] Deployed);
 
     private interface IHandlerBinding
     {
-        void Register(WorkerBindings worker, IServiceScopeFactory scopes);
+        bool Serves(WorkerJobContract contract);
 
-        DurableJobInvoker CreateInvoker(BoundWorker worker);
+        void Register(WorkerBindings worker, WorkerJobContract contract, IServiceScopeFactory scopes);
+
+        DurableJobInvoker CreateInvoker(BoundWorker worker, WorkerJobContract contract, ActivatedJobExecutable executable);
     }
 
-    private sealed record HandlerBinding<TRequest, TResult>(TypedJob<TRequest, TResult> Job, WorkerJobContract Contract,
-        ActivatedJobExecutable Executable, JsonTypeInfo<TRequest> Input, JsonTypeInfo<TResult> Output,
-        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> Handler, string? Policy,
-        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>>? Resume) : IHandlerBinding
+    private sealed record HandlerBinding<TRequest, TResult>(TypedJob<TRequest, TResult> Job, JsonTypeInfo<TRequest> Input,
+        JsonTypeInfo<TResult> Output, Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> Handler,
+        string? Policy, Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>>? Resume) : IHandlerBinding
     {
-        public void Register(WorkerBindings worker, IServiceScopeFactory scopes) =>
-            worker.Bind(this.Job, this.Contract.Handler.Id, async (context, request, ct) =>
+        public bool Serves(WorkerJobContract contract) =>
+            contract.InputSchema == this.Job.Input.Id && contract.ResultSchema == this.Job.Result.Id;
+
+        public void Register(WorkerBindings worker, WorkerJobContract contract, IServiceScopeFactory scopes) =>
+            worker.Bind(this.Job, contract.Handler.Id, async (context, request, ct) =>
             {
                 await using var scope = scopes.CreateAsyncScope();
                 var execute = context.PreviousYield is null ? Handler : Resume ?? throw new InvalidOperationException("No resume binding.");
                 return await execute(scope.ServiceProvider, request, context, ct);
             });
 
-        public DurableJobInvoker CreateInvoker(BoundWorker worker) => new(this.Contract, Policy,
-            worker.CreateJsonInvoker(this.Job, this.Input, this.Output, this.Executable.InputReaderDigest, this.Executable.ResultReaderDigest));
+        public DurableJobInvoker CreateInvoker(BoundWorker worker, WorkerJobContract contract, ActivatedJobExecutable executable) => new(contract, Policy,
+            worker.CreateJsonInvoker(this.Job, this.Input, this.Output, executable.InputReaderDigest, executable.ResultReaderDigest));
     }
 }
 
@@ -170,24 +258,28 @@ internal sealed record DurableJobInvoker(WorkerJobContract Job, string? Policy, 
 /// <summary>Runs a scoped typed handler on an isolated worker after the provider accepts its fenced launch.</summary>
 public sealed class DurableWorkerHandlers
 {
-    private readonly string activation;
-    private readonly FrozenDictionary<VersionedKey, DurableJobInvoker> jobs;
+    private readonly FrozenDictionary<string, FrozenDictionary<VersionedKey, DurableJobInvoker>> activations;
     private readonly IAttemptStepMemoizer? stepMemoizer;
 
-    internal DurableWorkerHandlers(string activation, IEnumerable<DurableJobInvoker> jobs, IAttemptStepMemoizer? stepMemoizer = null)
+    internal DurableWorkerHandlers(IEnumerable<(string Activation, DurableJobInvoker Invoker)> jobs, IAttemptStepMemoizer? stepMemoizer = null)
     {
-        this.activation = activation;
-        this.jobs = jobs.ToFrozenDictionary(job => job.Job.Key);
+        this.activations = jobs.GroupBy(job => job.Activation, StringComparer.Ordinal).ToFrozenDictionary(
+            group => group.Key, group => group.ToFrozenDictionary(job => job.Invoker.Job.Key, job => job.Invoker), StringComparer.Ordinal);
         this.stepMemoizer = stepMemoizer;
     }
 
     /// <summary>Validates the issued execution identity and schemas and serializes the typed result for the trusted provider.</summary>
+    /// <remarks>
+    /// A handler that defers its attempt throws <see cref="JobDeferredException"/> out of this call. The provider reports it as
+    /// <see cref="IsolatedWorkerObservation.Deferred"/> with the exception's time and reason, not as a failure.
+    /// </remarks>
     public ValueTask<JsonElement> InvokeAsync(IsolatedWorkerRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.WorkId == Guid.Empty || request.Address.InvocationId == Guid.Empty || request.EffectId == Guid.Empty ||
-            request.LaunchId == Guid.Empty || request.OperationKey is null || request.ActivationId != this.activation ||
-            !this.jobs.TryGetValue(request.Executable.Job, out var handler) ||
+            request.LaunchId == Guid.Empty || request.OperationKey is null || request.ActivationId is null ||
+            !this.activations.TryGetValue(request.ActivationId, out var jobs) ||
+            !jobs.TryGetValue(request.Executable.Job, out var handler) ||
             request.HandlerReentryPolicy != handler.Policy || (request.PreviousYield.HasValue && handler.Policy is null) ||
             request.InputSchema != handler.Job.InputSchema || request.ResultSchema != handler.Job.ResultSchema)
         {

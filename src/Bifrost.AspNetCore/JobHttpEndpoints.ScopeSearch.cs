@@ -82,9 +82,15 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteWorkflowWorkSearch>();
+        if (search.AllVersions == true && reader is LocalWorkManagement)
+        {
+            response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
         var query = new WorkflowWorkSearchQuery(search.Job, search.Scope, search.Generation, search.AdmittedFrom,
-            search.AdmittedBefore, checked((int)search.Limit), after) { State = search.State };
-        var page = await reader.SearchAsync(new(principal.TenantId, principal.ActorId), query, context.RequestAborted);
+            search.AdmittedBefore, checked((int)search.Limit), after) { State = search.State, AllVersions = search.AllVersions == true };
+        var page = await reader.SearchAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, query, context.RequestAborted);
         if (page is null)
         {
             response.StatusCode = StatusCodes.Status404NotFound;
@@ -97,10 +103,10 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var result = new JobScopeSearchPageV1(1, [.. page.Items],
+        var result = new JobScopeSearchPageV1(1, ReadableVersions(context, principal, search.Job, page.Items),
             page.NextAfterWorkId is { } next ? protector.Protect(next.ToString("N")) : null);
         if (!JobHttpProtocol.Matches(search, result) ||
-            (page.NextAfterWorkId is { } continuation && result.Items[^1].Receipt.WorkId != continuation.ToString("N")) ||
+            (page.NextAfterWorkId is { } continuation && search.AllVersions != true && result.Items[^1].Receipt.WorkId != continuation.ToString("N")) ||
             (after is { } position && result.Items.Any(item => item.Receipt.WorkId == position.ToString("N"))))
         {
             throw new InvalidOperationException("The job store returned invalid scoped work search results.");

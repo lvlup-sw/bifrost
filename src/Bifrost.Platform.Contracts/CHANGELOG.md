@@ -15,6 +15,45 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.28.0]
+
+This release changes the .NET surface of the job client and the remote admission contracts. The JSON wire format and the schemas do not change (#449).
+
+### Changed
+
+- **Breaking:** `RemoteJobPrincipal` has required `TenantId` and `ActorId` init properties. The positional constructor is removed.
+- **Breaking:** `IJobClient.StartJobAsync` and `RecoverAsync` return `JobStartResult<TResult>`. Its `Accepted` case carries the typed `JobTicket<TResult>`, the receipt and `Replayed`. The `Rejected` case carries the failure and the optional retry delay.
+- **Breaking:** `EffectReviewTarget` has required `Job`, `WorkId`, `CaseId` and `DecisionId` init properties. `IRemoteJobExternalRerun.IssueExternalRerunAsync` takes the principal, the `EffectReviewTarget`, the case revision and the request.
+- **Breaking:** `IRemoteJobEffectFreeRerun.IssueEffectFreeRerunAsync` takes the principal, a new `EffectFreeRerunTarget` (`Job`, `WorkId`, `DecisionId`) and the request.
+
+## [0.26.0]
+
+This release adds a service-wide calendar listing to schedule discovery. Every change is additive. The minor follows 0.24.0 and 0.25.0, which other changes in flight take.
+
+### Added
+
+- `ScheduleDiscoveryQueryV1.allTenants` lists the service's calendars in every tenant, in (tenant, name) order. It needs a service-wide listing grant and no `name`.
+- `ScheduleDescriptorV1.tenant` names the owning tenant. Only an all-tenants page sets it.
+
+## [0.25.0]
+
+This release adds the reads that a host needs to change a deployed workflow. Every change is additive.
+
+### Added
+
+- `PoolTenantCountsV1` counts the authorized tenant's backlog and retained work in one physical pool, across every job of the service.
+- `WorkflowRunCensusV1` and `WorkflowRunCensusEntryV1` list a service's unfinished runs by activation and workflow version, for a drain before a graph change.
+- `WorkflowActivationStandingV1` says whether the reading host can resume runs of an activation.
+- `JobScopeSearchV1.allVersions` and `JobPoolSearchV1.allVersions` find work of every version of the job name. Each item carries its own version.
+
+## [0.24.0]
+
+This release adds the operator resolution of reviewed work that has no effect case. Every change is additive.
+
+### Added
+
+- `RemoteJobWorkReviewResolution`, `RemoteJobReviewOutcome`, `RemoteJobWorkReviewResolutionStatus` and `IRemoteJobWorkReviewResolution` let an operator fail or cancel retained work that waits in review.
+
 ## [0.23.0]
 
 This release adds schedule occurrence history to the schedule operator wire format. Every change is additive.

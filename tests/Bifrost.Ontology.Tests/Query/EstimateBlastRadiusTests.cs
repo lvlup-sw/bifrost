@@ -283,7 +283,7 @@ public class EstimateBlastRadiusTests
     public async Task EstimateBlastRadius_SingleDomainSeed_ReturnsLocalScope()
     {
         var query = CreateQuery(new BrTradingOnePairOntology());
-        var seed = new OntologyNodeRef("trading", "BrPosition");
+        var seed = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "BrPosition" };
 
         var result = query.EstimateBlastRadius([seed]);
 
@@ -297,8 +297,8 @@ public class EstimateBlastRadiusTests
     public async Task EstimateBlastRadius_MultipleObjectTypesOneDomain_ReturnsDomainScope()
     {
         var query = CreateQuery(new BrTradingMultiTypeOntology());
-        var seedAccount = new OntologyNodeRef("trading", "BrAccount");
-        var seedOrder = new OntologyNodeRef("trading", "BrOrder");
+        var seedAccount = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "BrAccount" };
+        var seedOrder = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "BrOrder" };
 
         var result = query.EstimateBlastRadius([seedAccount, seedOrder]);
 
@@ -310,7 +310,7 @@ public class EstimateBlastRadiusTests
     public async Task EstimateBlastRadius_AcrossCrossDomainLink_ReturnsCrossDomainScope()
     {
         var query = CreateQuery(new BrTradingForCrossOntology(), new BrMarketDataOntology());
-        var seed = new OntologyNodeRef("trading", "BrPosition");
+        var seed = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "BrPosition" };
 
         var result = query.EstimateBlastRadius([seed]);
 
@@ -326,7 +326,7 @@ public class EstimateBlastRadiusTests
             new BrFourPortfolioOntology(),
             new BrFourMarketDataOntology(),
             new BrFourAuditOntology());
-        var seed = new OntologyNodeRef("trading", "BrPosition");
+        var seed = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "BrPosition" };
 
         var result = query.EstimateBlastRadius([seed]);
 
@@ -342,8 +342,8 @@ public class EstimateBlastRadiusTests
     public async Task EstimateBlastRadius_SameInputs_DeterministicOutput()
     {
         var query = CreateQuery(new BrTradingMultiTypeOntology());
-        var seedAccount = new OntologyNodeRef("trading", "BrAccount");
-        var seedOrder = new OntologyNodeRef("trading", "BrOrder");
+        var seedAccount = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "BrAccount" };
+        var seedOrder = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "BrOrder" };
 
         var first = query.EstimateBlastRadius([seedAccount, seedOrder]);
         var second = query.EstimateBlastRadius([seedAccount, seedOrder]);
@@ -371,7 +371,7 @@ public class EstimateBlastRadiusTests
     public async Task EstimateBlastRadius_MaxExpansionDegree_StopsExpansion()
     {
         var query = CreateQuery(new BrChainOntology());
-        var seed = new OntologyNodeRef("chain", "BrChainA");
+        var seed = new OntologyNodeRef { Domain = "chain", ObjectTypeName = "BrChainA" };
 
         var result = query.EstimateBlastRadius(
             [seed],
@@ -388,7 +388,7 @@ public class EstimateBlastRadiusTests
     public async Task EstimateBlastRadius_GraphWithCycle_TerminatesAndReturnsBoundedSet()
     {
         var query = CreateQuery(new BrCycleOntology());
-        var seed = new OntologyNodeRef("cycle", "BrCycle1");
+        var seed = new OntologyNodeRef { Domain = "cycle", ObjectTypeName = "BrCycle1" };
 
         var result = query.EstimateBlastRadius([seed]);
 

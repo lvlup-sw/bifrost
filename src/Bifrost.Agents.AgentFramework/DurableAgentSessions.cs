@@ -13,10 +13,14 @@ namespace Bifrost.Agents.AgentFramework;
 /// <summary>
 /// Authoritative partition key combining a Bifrost tenant and an application conversation session identifier.
 /// </summary>
-/// <param name="Tenant">The authoritative tenant identifier.</param>
-/// <param name="SessionId">The conversation session identifier within <paramref name="Tenant"/>.</param>
-public readonly record struct AgentSessionIdentity(string Tenant, string SessionId)
+public readonly record struct AgentSessionIdentity
 {
+    /// <summary>Gets the authoritative tenant identifier.</summary>
+    public required string Tenant { get; init; }
+
+    /// <summary>Gets the conversation session identifier within <see cref="Tenant"/>.</summary>
+    public required string SessionId { get; init; }
+
     /// <summary>Validates that both <see cref="Tenant"/> and <see cref="SessionId"/> are non-empty.</summary>
     /// <returns>This validated session identity.</returns>
     public AgentSessionIdentity Validate()

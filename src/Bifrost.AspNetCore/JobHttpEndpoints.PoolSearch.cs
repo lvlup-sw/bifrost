@@ -77,9 +77,9 @@ public static partial class JobHttpEndpoints
             protector = protector.CreateProtector(JobHttpProtocol.ClassSearchSegment(selectedClass));
         }
 
-        var caller = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
+        var caller = new RemoteJobPrincipal { TenantId = principal.TenantId, ActorId = principal.ActorId };
         var filters = new WorkflowPoolWorkSearchQuery(search.Job, search.PhysicalPool, search.AdmittedFrom,
-            search.AdmittedBefore, checked((int)search.Limit)) { State = search.State, WorkClass = workClass };
+            search.AdmittedBefore, checked((int)search.Limit)) { State = search.State, WorkClass = workClass, AllVersions = search.AllVersions == true };
         WorkflowPoolWorkSearchCursor? after = null;
         if (search.Cursor is { } token)
         {
@@ -96,6 +96,12 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = services.GetRequiredService<IRemoteWorkflowPoolWorkSearch>();
+        if (search.AllVersions == true && reader is LocalWorkManagement)
+        {
+            response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
         var page = await reader.SearchAsync(caller, filters with { Cursor = after }, ct);
         if (page is null)
         {
@@ -109,11 +115,11 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var result = new JobPoolSearchPageV1(1, search.PhysicalPool, [.. page.Items],
+        var result = new JobPoolSearchPageV1(1, search.PhysicalPool, ReadableVersions(context, principal, search.Job, page.Items),
             page.Next is { } next ? protector.Protect(next.WorkId.ToString("N")) : null);
         if (!JobHttpProtocol.Matches(search, result) ||
             (page.Next is { } continuation && (continuation.Principal != caller || continuation.Filter != filters ||
-                result.Items[^1].Receipt.WorkId != continuation.WorkId.ToString("N"))) ||
+                (search.AllVersions != true && result.Items[^1].Receipt.WorkId != continuation.WorkId.ToString("N")))) ||
             (after is { } position && result.Items.Any(item => item.Receipt.WorkId == position.WorkId.ToString("N"))))
         {
             throw new InvalidOperationException("The job store returned invalid pool work search results.");

@@ -17,7 +17,7 @@ public sealed class LocalScheduleRetentionTests
     [Test]
     public async Task HostedRetentionCompactsConfirmedDeliveriesAndPreservesReplay()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(12)));
         var ct = timeout.Token;
         var anchor = DateTimeOffset.UnixEpoch;
         var interval = TimeSpan.FromMinutes(5);

@@ -67,7 +67,7 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var caller = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
+        var caller = new RemoteJobPrincipal { TenantId = principal.TenantId, ActorId = principal.ActorId };
         var filter = search with { Cursor = null };
         var protector = context.RequestServices.GetRequiredService<IDataProtectionProvider>().CreateProtector("Bifrost.ArchiveSearch.v1",
             caller.TenantId, caller.ActorId, Convert.ToHexStringLower(SHA256.HashData(WireJson.Serialize(filter))));

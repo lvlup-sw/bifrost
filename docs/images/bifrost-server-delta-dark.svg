@@ -1,0 +1,226 @@
+<svg viewBox="0 0 1280 730" width="1280" height="730" role="img" aria-labelledby="bs-dark-title bs-dark-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="bs-dark-title">Bifrost Server: what changes from the in-process runtime</title>
+  <desc id="bs-dark-desc">The README's job diagram redrawn for the proposed Bifrost Server, with each change marked. The four stages are unchanged. The Bifrost lane becomes a set of stateless server replicas, and admission, the dispatch policy, schedules and the durable workflow stay in it. Your handler moves out of process into a new handlers lane: a new remote step executor sends one step request per attempt over HTTP/2 and receives the new state plus its routing. A new deployment registration writes handler deployments and registered graphs to PostgreSQL, which stays the only stateful component. The durable workflow now runs registered graphs, and large state is stored by digest. Optionally the app still admits work in its own PostgreSQL transaction.</desc>
+  <style>
+    .paper { fill: #1B2550; }
+    .mask { fill: #1B2550; }
+    .zone { fill: none; stroke-width: 1; }
+    .zone-o { stroke: #4A5690; stroke-opacity: 0.9; }
+    .zone-b { stroke: #ED8236; stroke-opacity: 0.75; stroke-dasharray: 4 4; }
+    .zone-c { stroke: #6F7AAE; stroke-opacity: 0.8; stroke-dasharray: 4 4; }
+    .n { fill: #26326A; stroke: #C9CDE0; stroke-width: 1.15; }
+    .n-input { fill: #212E5E; stroke: #8F97BD; stroke-width: 1.1; }
+    .n-opt { fill: #1E2957; stroke: #8F97BD; stroke-width: 1.1; stroke-dasharray: 4 3; }
+    .n-store { fill: #2E3A73; stroke: #8F97BD; stroke-width: 1; }
+    .n-focal { fill: #3D3552; stroke: #ED8236; stroke-width: 1.6; }
+    .tt { font: 600 20px Georgia, serif; fill: #FCF9F4; letter-spacing: -0.015em; }
+    .kicker { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #ED8236; letter-spacing: 0.12em; }
+    .pill-bg { fill: #2E3A73; }
+    .pill-num { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #ED8236; text-anchor: middle; }
+    .stg { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #ED8236; letter-spacing: 0.08em; }
+    .zl { font: 700 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #FCF9F4; letter-spacing: 0.1em; }
+    .zsub { font: 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; }
+    .eb { font: 700 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #ED8236; text-anchor: middle; }
+    .nm { font: 700 16px "Figtree", ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #FCF9F4; text-anchor: middle; }
+    .sb { font: 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; text-anchor: middle; }
+    .lb { font: 600 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; letter-spacing: 0.06em; }
+    .lb-main { font: 700 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #ED8236; letter-spacing: 0.06em; }
+    .lg { font: 12px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #C9CDE0; }
+    .ar-main { fill: none; stroke: #ED8236; stroke-width: 1.9; }
+    .ar-sec { fill: none; stroke: #8F97BD; stroke-width: 1.2; stroke-dasharray: 5 4; }
+    .ah-main { fill: #ED8236; }
+    .ah-sec { fill: #8F97BD; }
+    .hair { stroke: #4A5690; stroke-width: 1; }
+    .lvlup-body { fill: #FAF7F2; }
+    .lvlup-shade { fill: #E2DACD; }
+    .lvlup-wing { fill: #E45A22; }
+    .lvlup-wing-shade { fill: #C0450C; }
+    .zone-h { stroke: #ED8236; stroke-width: 1.6; }
+    .n-new { fill: #26326A; stroke: #ED8236; stroke-width: 1.6; stroke-dasharray: 6 3; }
+    .n-store-new { fill: #2E3A73; stroke: #ED8236; stroke-width: 1.6; stroke-dasharray: 6 3; }
+    .bd-new { fill: #ED8236; }
+    .bd-mov { fill: #C9CDE0; }
+    .bd-chg { fill: #1B2550; stroke: #ED8236; stroke-width: 1; }
+    .bt { font: 700 9.5px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.08em; text-anchor: middle; }
+    .bt-new { fill: #1B2550; } .bt-mov { fill: #1B2550; } .bt-chg { fill: #ED8236; }
+    .ghost { fill: none; stroke: #6F7AAE; stroke-width: 1; stroke-dasharray: 2 3; }
+    .gt { font: italic 11px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; fill: #8F97BD; text-anchor: middle; }
+  </style>
+
+  <defs>
+    <marker id="bs-dark-arrow-main" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="ah-main" points="0 0, 8 3, 0 6"/></marker>
+    <marker id="bs-dark-arrow-sec" markerWidth="7" markerHeight="5" refX="6" refY="2.5" orient="auto"><polygon class="ah-sec" points="0 0, 7 2.5, 0 5"/></marker>
+    <clipPath id="bs-dark-lvlup-body-clip"><path d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/></clipPath>
+    <clipPath id="bs-dark-lvlup-underside-zone"><path d="M-8 -8L72 -8L72 72L-8 72ZM-8 72L-8 55L19 28L24 33L24 72Z" clip-rule="evenodd"/></clipPath>
+    <clipPath id="bs-dark-lvlup-wing-clip"><path d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/></clipPath>
+  </defs>
+
+  <rect class="paper" width="1280" height="730"/>
+
+  <!-- Masthead: Bifrost mark, title, BIFROST BY LVLUP kicker, lvlup Split-Wing mark -->
+  <g transform="translate(16, 12) scale(0.25)">
+    <rect width="128" height="128" rx="28" fill="#212E5E"/>
+    <path fill="#ED8236" d="M 16.2 47.2 Q 64 31.2 111.8 47.2 Q 114.5 48.1 113.5 50.8 L 111.8 56.6 Q 111.0 59.2 108.3 58.3 Q 64 43.6 19.7 58.3 Q 17.0 59.2 16.2 56.6 L 14.5 50.8 Q 13.5 48.1 16.2 47.2 Z"/>
+    <path fill="#FCF9F4" fill-rule="evenodd" d="M 15 66.5 Q 15 64.2 17.2 63.5 Q 64 48.5 110.8 63.5 Q 113 64.2 113 66.5 L 113 97.5 Q 113 101 109.5 101 L 97.5 101 Q 94.2 101 93.7 97.8 C 89 72, 39 72, 34.3 97.8 Q 33.8 101 30.5 101 L 18.5 101 Q 15 101 15 97.5 Z M 24.5 70.2 Q 34 66.8 44 64.8 L 44 75.5 C 36.2 78.5, 29.5 83.8, 24.5 90.5 Z M 103.5 70.2 Q 94 66.8 84 64.8 L 84 75.5 C 91.8 78.5, 98.5 83.8, 103.5 90.5 Z"/>
+  </g>
+  <text class="tt" x="60" y="35">Bifrost Server: what changes from the in-process runtime</text>
+  <text class="kicker" x="1232" y="32" text-anchor="end">BIFROST BY LVLUP</text>
+  <g transform="translate(1242, 16) scale(0.34375)">
+    <path class="lvlup-body" d="M14.23 40.23L7.77 33.77Q6 32 7.77 30.23L15.73 22.27Q17.5 20.5 19.27 22.27L38.23 41.23Q40 43 40 45.5L40 55.5Q40 58 37.5 58L26.5 58Q24 58 24 55.5L24 36.5Q24 34 22.23 35.77L17.77 40.23Q16 42 14.23 40.23Z"/>
+    <path class="lvlup-wing" d="M23.77 14.23L30.23 7.77Q32 6 33.77 7.77L56.23 30.23Q58 32 56.23 33.77L49.77 40.23Q48 42 46.23 40.23L23.77 17.77Q22 16 23.77 14.23Z"/>
+    <g clip-path="url(#bs-dark-lvlup-body-clip)" class="lvlup-shade">
+      <path d="M-8 -8L72 -8L72 72L-8 72ZM3.77 30.77L10.23 37.23Q12 39 13.77 37.23L18.23 32.77Q20 31 20 33.5L20 52.5Q20 55 22.5 55L33.5 55Q36 55 36 52.5L36 42.5Q36 40 34.23 38.23L15.27 19.27Q13.5 17.5 11.73 19.27L3.77 27.23Q2 29 3.77 30.77Z" fill-rule="evenodd" clip-path="url(#bs-dark-lvlup-underside-zone)"/>
+      <path d="M12.5 38.5L18.73 32.27Q20.5 30.5 22.27 32.27L22.94 32.94Q24 34 24 35.5L24 46L4 46Z"/>
+    </g>
+    <path class="lvlup-wing-shade" d="M-8 -8L72 -8L72 72L-8 72ZM26.23 4.77L19.77 11.23Q18 13 19.77 14.77L42.23 37.23Q44 39 45.77 37.23L52.23 30.77Q54 29 52.23 27.23L29.77 4.77Q28 3 26.23 4.77Z" fill-rule="evenodd" clip-path="url(#bs-dark-lvlup-wing-clip)"/>
+  </g>
+  <line class="hair" x1="16" y1="54" x2="1264" y2="54"/>
+
+  <rect class="pill-bg" x="160" y="69" width="26" height="17" rx="8.5"/>
+  <text class="pill-num" x="173" y="81">01</text>
+  <text class="stg" x="193" y="81">SUBMIT</text>
+  <rect class="pill-bg" x="408" y="69" width="26" height="17" rx="8.5"/>
+  <text class="pill-num" x="421" y="81">02</text>
+  <text class="stg" x="441" y="81">ADMIT</text>
+  <rect class="pill-bg" x="616" y="69" width="26" height="17" rx="8.5"/>
+  <text class="pill-num" x="629" y="81">03</text>
+  <text class="stg" x="649" y="81">DISPATCH &amp; RUN</text>
+  <rect class="pill-bg" x="1040" y="69" width="26" height="17" rx="8.5"/>
+  <text class="pill-num" x="1053" y="81">04</text>
+  <text class="stg" x="1073" y="81">COMMIT &amp; RESUME</text>
+  <rect class="zone zone-o" x="16" y="96" width="1248" height="112" rx="10"/>
+  <text class="zl" x="30" y="148">CALLERS</text>
+  <text class="zsub" x="30" y="165">your app</text>
+  <text class="zsub" x="30" y="180">reviewers</text>
+  <rect class="zone zone-b" x="16" y="228" width="1248" height="132" rx="10"/>
+  <text class="zl" x="30" y="284">BIFROST</text>
+  <text class="zl" x="30" y="300">SERVER</text>
+  <text class="zsub" x="30" y="317">stateless replicas</text>
+  <text class="zsub" x="30" y="332">was: in process</text>
+  <rect class="zone zone-h" x="16" y="380" width="1248" height="112" rx="10"/>
+  <text class="zl" x="30" y="420">HANDLERS</text>
+  <text class="zsub" x="30" y="437">your services</text>
+  <text class="zsub" x="30" y="452">any language,</text>
+  <text class="zsub" x="30" y="467">Lambda, Cloud Run</text>
+  <rect class="zone zone-c" x="16" y="512" width="1248" height="112" rx="10"/>
+  <text class="zl" x="30" y="564">POSTGRESQL</text>
+  <text class="zsub" x="30" y="581">only stateful part</text>
+  <text class="zsub" x="30" y="596">app's or dedicated</text>
+  <path class="ar-sec" d="M440,258 V186 Q440,178 432,178 H376" marker-end="url(#bs-dark-arrow-sec)"/>
+  <path class="ar-sec" d="M1192,194 V258" marker-end="url(#bs-dark-arrow-sec)"/>
+  <path class="ar-sec" d="M160,186 H158 Q154,186 154,190 V610 Q154,616 160,616 H440 Q448,616 448,610 V606" marker-end="url(#bs-dark-arrow-sec)"/>
+  <path class="ar-sec" d="M268,472 V512" marker-end="url(#bs-dark-arrow-sec)"/>
+  <path class="ar-main" d="M376,154 H488 Q496,154 496,162 V258" marker-end="url(#bs-dark-arrow-main)"/>
+  <path class="ar-main" d="M376,294 H408" marker-end="url(#bs-dark-arrow-main)"/>
+  <path class="ar-main" d="M496,330 V540" marker-end="url(#bs-dark-arrow-main)"/>
+  <path class="ar-main" d="M704,540 V330" marker-end="url(#bs-dark-arrow-main)"/>
+  <path class="ar-main" d="M792,294 H856" marker-end="url(#bs-dark-arrow-main)"/>
+  <path class="ar-main" d="M900,330 V408" marker-end="url(#bs-dark-arrow-main)"/>
+  <path class="ar-main" d="M964,408 V330" marker-end="url(#bs-dark-arrow-main)"/>
+  <path class="ar-main" d="M1008,318 H1016 Q1024,318 1024,326 V540" marker-end="url(#bs-dark-arrow-main)"/>
+  <path class="ar-main" d="M1144,540 V330" marker-end="url(#bs-dark-arrow-main)"/>
+  <path class="ar-main" d="M1072,258 V226 Q1072,218 1064,218 H560 Q552,218 552,226 V258" marker-end="url(#bs-dark-arrow-main)"/>
+  <rect class="mask" x="406.4" y="130" width="51.2" height="16" rx="2"/>
+  <text class="lb-main" x="432" y="142" text-anchor="middle">SUBMIT</text>
+  <rect class="mask" x="377.6" y="210" width="58.4" height="16" rx="2"/>
+  <text class="lb" x="432" y="222" text-anchor="end">RECEIPT</text>
+  <rect class="mask" x="771.6" y="196" width="72.8" height="16" rx="2"/>
+  <text class="lb-main" x="808" y="208" text-anchor="middle">STEP JOBS</text>
+  <rect class="mask" x="1122.4" y="210" width="65.6" height="16" rx="2"/>
+  <text class="lb" x="1184" y="222" text-anchor="end">SIGN-OFF</text>
+  <rect class="mask" x="500.0" y="362" width="51.2" height="16" rx="2"/>
+  <text class="lb-main" x="504" y="374" text-anchor="start">ACCEPT</text>
+  <rect class="mask" x="708.0" y="362" width="51.2" height="16" rx="2"/>
+  <text class="lb-main" x="712" y="374" text-anchor="start">NOTIFY</text>
+  <rect class="mask" x="802.0" y="270" width="44.0" height="16" rx="2"/>
+  <text class="lb-main" x="824" y="282" text-anchor="middle">LEASE</text>
+  <rect class="mask" x="859.2" y="362" width="36.8" height="16" rx="2"/>
+  <text class="lb-main" x="892" y="374" text-anchor="end">STEP</text>
+  <rect class="mask" x="968.0" y="362" width="116.0" height="16" rx="2"/>
+  <text class="lb-main" x="972" y="374" text-anchor="start">STATE + ROUTING</text>
+  <rect class="mask" x="1028.0" y="494" width="51.2" height="16" rx="2"/>
+  <text class="lb-main" x="1032" y="506" text-anchor="start">COMMIT</text>
+  <rect class="mask" x="1148.0" y="494" width="51.2" height="16" rx="2"/>
+  <text class="lb-main" x="1152" y="506" text-anchor="start">OUTBOX</text>
+  <rect class="mask" x="272.0" y="488" width="65.6" height="16" rx="2"/>
+  <text class="lb" x="276" y="500" text-anchor="start">REGISTER</text>
+  <rect class="mask" x="249.2" y="608" width="101.6" height="16" rx="2"/>
+  <text class="lb" x="300" y="620" text-anchor="middle">SAME-TX ADMIT</text>
+  <rect class="mask" x="160" y="130" width="216" height="64" rx="8"/>
+  <rect class="n-input" x="160" y="130" width="216" height="64" rx="8"/>
+  <text class="nm" x="268.0" y="160.0">On-demand call</text>
+  <text class="sb" x="268.0" y="179.0">Bifrost.Client or HTTP</text>
+  <rect class="bd-chg" x="312.8" y="122" width="55.2" height="16" rx="8"/>
+  <text class="bt bt-chg" x="340.4" y="133.5">CHANGED</text>
+  <rect class="mask" x="1040" y="130" width="208" height="64" rx="8"/>
+  <rect class="n-opt" x="1040" y="130" width="208" height="64" rx="8"/>
+  <text class="nm" x="1144.0" y="160.0">Reviewer sign-off</text>
+  <text class="sb" x="1144.0" y="179.0">approve or reject</text>
+  <rect class="mask" x="160" y="258" width="216" height="72" rx="8"/>
+  <rect class="n" x="160" y="258" width="216" height="72" rx="8"/>
+  <text class="eb" x="268.0" y="278">Bifrost.Quartz</text>
+  <text class="nm" x="268.0" y="300">Schedules</text>
+  <text class="sb" x="268.0" y="318">cron, interval, one-shot</text>
+  <rect class="mask" x="408" y="258" width="176" height="72" rx="8"/>
+  <rect class="n" x="408" y="258" width="176" height="72" rx="8"/>
+  <text class="nm" x="496.0" y="292.0">Admission</text>
+  <text class="sb" x="496.0" y="311.0">run, queue or refuse</text>
+  <rect class="mask" x="616" y="258" width="176" height="72" rx="8"/>
+  <rect class="n-focal" x="616" y="258" width="176" height="72" rx="8"/>
+  <text class="nm" x="704.0" y="292.0">Dispatch policy</text>
+  <text class="sb" x="704.0" y="311.0">picks the next job</text>
+  <rect class="mask" x="856" y="258" width="152" height="72" rx="8"/>
+  <rect class="n-new" x="856" y="258" width="152" height="72" rx="8"/>
+  <text class="eb" x="932.0" y="278">HTTP/2</text>
+  <text class="nm" x="932.0" y="300">Step executor</text>
+  <text class="sb" x="932.0" y="318">one call / attempt</text>
+  <rect class="bd-new" x="971.2" y="250" width="28.8" height="16" rx="8"/>
+  <text class="bt bt-new" x="985.6" y="261.5">NEW</text>
+  <rect class="mask" x="1040" y="258" width="208" height="72" rx="8"/>
+  <rect class="n" x="1040" y="258" width="208" height="72" rx="8"/>
+  <text class="eb" x="1144.0" y="278">ServiceDefinition</text>
+  <text class="nm" x="1144.0" y="300">Durable workflow</text>
+  <text class="sb" x="1144.0" y="318">runs registered graphs</text>
+  <rect class="bd-chg" x="1184.8" y="250" width="55.2" height="16" rx="8"/>
+  <text class="bt bt-chg" x="1212.4" y="261.5">CHANGED</text>
+  <rect class="mask" x="160" y="408" width="216" height="64" rx="8"/>
+  <rect class="n-new" x="160" y="408" width="216" height="64" rx="8"/>
+  <text class="nm" x="268.0" y="438.0">Register deployment</text>
+  <text class="sb" x="268.0" y="457.0">handler URL or ARN</text>
+  <rect class="bd-new" x="339.2" y="400" width="28.8" height="16" rx="8"/>
+  <text class="bt bt-new" x="353.6" y="411.5">NEW</text>
+  <rect class="mask" x="856" y="408" width="152" height="72" rx="8"/>
+  <rect class="n" x="856" y="408" width="152" height="72" rx="8"/>
+  <text class="eb" x="932.0" y="428">handler SDK</text>
+  <text class="nm" x="932.0" y="450">Your handler</text>
+  <text class="sb" x="932.0" y="468">step + bindings</text>
+  <rect class="bd-mov" x="958.0" y="400" width="42.0" height="16" rx="8"/>
+  <text class="bt bt-mov" x="979.0" y="411.5">MOVED</text>
+  <rect class="mask" x="160" y="540" width="216" height="64" rx="8"/>
+  <rect class="n-store-new" x="160" y="540" width="216" height="64" rx="8"/>
+  <text class="nm" x="268.0" y="570.0">Deployments, graphs</text>
+  <text class="sb" x="268.0" y="589.0">pinned digests, drain</text>
+  <rect class="bd-new" x="339.2" y="532" width="28.8" height="16" rx="8"/>
+  <text class="bt bt-new" x="353.6" y="543.5">NEW</text>
+  <rect class="mask" x="408" y="540" width="384" height="64" rx="8"/>
+  <rect class="n-store" x="408" y="540" width="384" height="64" rx="8"/>
+  <text class="nm" x="600.0" y="570.0">Accepted jobs and receipts</text>
+  <text class="sb" x="600.0" y="589.0">queue rows, delivery-key lookups</text>
+  <rect class="mask" x="856" y="540" width="392" height="64" rx="8"/>
+  <rect class="n-store" x="856" y="540" width="392" height="64" rx="8"/>
+  <text class="nm" x="1052.0" y="570.0">Run state and outbox</text>
+  <text class="sb" x="1052.0" y="589.0">large state stored by digest</text>
+  <rect class="bd-chg" x="1184.8" y="532" width="55.2" height="16" rx="8"/>
+  <text class="bt bt-chg" x="1212.4" y="543.5">CHANGED</text>
+  <line class="hair" x1="16" y1="648" x2="1264" y2="648"/>
+  <text class="lg" x="16" y="676" letter-spacing="0.12em">KEY</text>
+  <rect class="bd-new" x="64" y="664" width="40" height="16" rx="8"/><text class="bt bt-new" x="84" y="675.5">NEW</text>
+  <text class="lg" x="112" y="676">not in the README runtime</text>
+  <rect class="bd-mov" x="320" y="664" width="54" height="16" rx="8"/><text class="bt bt-mov" x="347" y="675.5">MOVED</text>
+  <text class="lg" x="382" y="676">out of process</text>
+  <rect class="bd-chg" x="508" y="664" width="68" height="16" rx="8"/><text class="bt bt-chg" x="542" y="675.5">CHANGED</text>
+  <text class="lg" x="584" y="676">same part, new contract</text>
+  <path class="ar-main" d="M800,672 H828"/><text class="lg" x="836" y="676">main flow</text>
+  <path class="ar-sec" d="M932,672 H960"/><text class="lg" x="968" y="676">reply, human or optional step</text>
+  <text class="lg" x="16" y="708">Unmarked parts are unchanged. Same four stages. Each step is one request out and one response back, and PostgreSQL is still the only durable store.</text>
+</svg>

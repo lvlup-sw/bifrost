@@ -11,8 +11,17 @@ using Bifrost.Services.Compilation;
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>Database-wide start rate and live operations for one named resource in a dispatcher document store.</summary>
-public sealed record DurableDependencyQuota(int MaximumConcurrent, int Burst, decimal StartsPerSecond)
+public sealed record DurableDependencyQuota
 {
+    /// <summary>Gets the maximum number of live operations on the resource across the store.</summary>
+    public required int MaximumConcurrent { get; init; }
+
+    /// <summary>Gets the number of starts the rate limiter allows at once.</summary>
+    public required int Burst { get; init; }
+
+    /// <summary>Gets the sustained start rate per second.</summary>
+    public required decimal StartsPerSecond { get; init; }
+
     internal void Validate()
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaximumConcurrent);

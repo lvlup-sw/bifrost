@@ -7,6 +7,8 @@
     <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" Targets="GetBifrostAnalyzerFiles" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <Compile Include="../../verification/benchmarks/postgres-grant-next/HostedGrantExperiment.cs" Link="HostedGrantExperiment.cs" />
     <Compile Include="../Shared/BifrostOperatorParity.cs" Link="BifrostOperatorParity.cs" />
+    <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
+    <Using Include="Bifrost.Tests.Shared" />
     <EmbeddedResource Include="../Bifrost.Quartz.Tests/Fixtures/BifrostInboxRetention.sql" LogicalName="Archive.Legacy.sql" />
     <EmbeddedResource Include="../../docs/architecture/examples/pr-assurance-terminal-v2.json" LogicalName="Terminal.Wire.json" />
     <EmbeddedResource Include="Fixtures/ArchivedPortableJournal.sql" LogicalName="Archive.Portable.sql" />

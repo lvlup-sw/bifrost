@@ -18,7 +18,7 @@ using var scope = provider.CreateScope();
 var port = scope.ServiceProvider.GetRequiredKeyedService<IRemoteJobAdmission>(job);
 var request = new JobRequestV1(1, job, "tenant", "invocation", "operation", 1, "probe.number",
     JsonSerializer.SerializeToElement(-1, ProbeJson.Default.Int32), DateTimeOffset.UtcNow.AddHours(1));
-var decision = await port.SubmitAsync(new RemoteJobPrincipal("tenant", "producer"), request);
+var decision = await port.SubmitAsync(new RemoteJobPrincipal { TenantId = "tenant", ActorId = "producer" }, request);
 if (decision.Disposition != RemoteJobAdmissionDisposition.InvalidPayload)
 {
     throw new InvalidOperationException("Worker-only admission accepted invalid input.");

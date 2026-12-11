@@ -8,8 +8,20 @@ public delegate ValueTask<TResult> LocalJobHandler<TRequest, TResult>(IServicePr
 public delegate LocalJobHandler<TRequest, TResult> LocalJobDecorator<TRequest, TResult>(LocalJobHandler<TRequest, TResult> next);
 
 /// <summary>One retry owner for an idempotent local binding. All attempts and delays share the total budget.</summary>
-public sealed record LocalHandlerRetry(int MaximumAttempts, TimeSpan Budget, TimeSpan Delay, Func<Exception, bool> ShouldRetry)
+public sealed record LocalHandlerRetry
 {
+    /// <summary>Gets the maximum number of attempts, including the first.</summary>
+    public required int MaximumAttempts { get; init; }
+
+    /// <summary>Gets the total time that all attempts and delays share.</summary>
+    public required TimeSpan Budget { get; init; }
+
+    /// <summary>Gets the delay before the second attempt.</summary>
+    public required TimeSpan Delay { get; init; }
+
+    /// <summary>Gets the predicate that selects the exceptions to retry.</summary>
+    public required Func<Exception, bool> ShouldRetry { get; init; }
+
     /// <summary>An optional cooperative timeout inside the total budget, starting anew for each attempt.</summary>
     public TimeSpan? PerAttemptTimeout { get; init; }
 

@@ -345,11 +345,11 @@ public class InMemoryTraversalIdentityTests
 
         IObjectSetWriter writer = provider;
         await writer.RelateAsync(
-            nameof(AliasNode), "x", AliasedEdgeOntology.LinkName, nameof(AliasNode), "y1",
+            new RelateRequest { SourceDescriptor = nameof(AliasNode), SourceId = "x", LinkName = AliasedEdgeOntology.LinkName, TargetDescriptor = nameof(AliasNode), TargetId = "y1" },
             AliasedEdgeOntology.EdgeDescriptor,
             new AliasEdge("e1", new AliasNode("x"), new AliasNode("y1"), "active"));
         await writer.RelateAsync(
-            nameof(AliasNode), "x", AliasedEdgeOntology.LinkName, nameof(AliasNode), "y2",
+            new RelateRequest { SourceDescriptor = nameof(AliasNode), SourceId = "x", LinkName = AliasedEdgeOntology.LinkName, TargetDescriptor = nameof(AliasNode), TargetId = "y2" },
             AliasedEdgeOntology.EdgeDescriptor,
             new AliasEdge("e2", new AliasNode("x"), new AliasNode("y2"), "inactive"));
 
@@ -394,7 +394,7 @@ public class InMemoryTraversalIdentityTests
 
         IObjectSetWriter writer = provider;
         await writer.RelateAsync(
-            nameof(NarrowNode), "x", NarrowableNodeOntology.LinkName, nameof(NarrowNode), "y");
+            new RelateRequest { SourceDescriptor = nameof(NarrowNode), SourceId = "x", LinkName = NarrowableNodeOntology.LinkName, TargetDescriptor = nameof(NarrowNode), TargetId = "y" });
 
         var result = await query
             .GetObjectSet<NarrowNode>(nameof(NarrowNode))

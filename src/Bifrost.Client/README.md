@@ -10,12 +10,11 @@ Start the documents job on a host that maps `MapBifrostJobHttp` (see the [LevelU
 ```csharp
 var jobs = new BifrostClient(http).Jobs(AppJson.Default);
 var start = await jobs.StartJobAsync(Documents.Jobs.RenderV1, new RenderRequest("invoice-42"), "invoice-42", cancellationToken);
-if (start is not JobStartResult.Accepted { Receipt: var receipt })
+if (start is not JobStartResult<Pdf>.Accepted { Ticket: var ticket })
 {
     return null;
 }
 
-var ticket = Documents.Jobs.RenderV1.Ticket(receipt);
 var status = await jobs.GetStatusAsync(ticket, cancellationToken);
 ```
 
@@ -94,4 +93,4 @@ Existing native receipts can have `recordedFromAdmission: false`; earlier mutati
 
 Use `ScheduleOperatorActionV1.History` to read typed changes. Pass both `Through` and `HistoryId` from the previous response as `After` and `HistoryId`. A partial page identifies an expired cursor, a different calendar incarnation, or a pre-v11 history prefix that was never recorded. Local history follows the process lifetime and the configured event-log capacity. PostgreSQL retains 1,024 changes per calendar across normal host restarts. Read `Occurrence` for the original work identity and current delivery disposition.
 
-For an approved historical handoff, call `client.Operations.StopImportedWorkAsync(tenant, originalWork, sourceRevision, nativeRevision, decisionId, reason)`. Keep both observed revisions and reuse the decision ID after a lost response. The response contains the native stop audit. A changed revision or handoff pin yields a conflict. A missing binding or grant yields `NotFound`.
+For an approved historical handoff, call `client.Operations.StopImportedWorkAsync(tenant, new ImportedWorkStop { Work = originalWork, SourceRevision = sourceRevision, NativeRevision = nativeRevision, Decision = decisionId, Reason = reason })`. Keep both observed revisions and reuse the decision ID after a lost response. The response contains the native stop audit. A changed revision or handoff pin yields a conflict. A missing binding or grant yields `NotFound`.

@@ -60,7 +60,7 @@ public sealed partial class AgentStepMemoizationTests
             tools: [lookupTool],
             authorizer: authorizer);
 
-        var authority = new AgentAuthority("tenant-a", "operator-1", ["records.read"]);
+        var authority = new AgentAuthority { Tenant = "tenant-a", Actor = "operator-1", Grants = ["records.read"] };
         var attempt1 = new AgentAttempt(binding.Identity, authority, "inv-1", 1, "launch-1", effect: "effect-shared")
         {
             StepMemoizer = memoizer,
@@ -96,7 +96,7 @@ public sealed partial class AgentStepMemoizationTests
     {
         var binding = InferenceWorkerTests.CreateBinding("memo-cancel", 1);
         var memoizer = new InMemoryAttemptStepMemoizer();
-        var authority = new AgentAuthority("tenant-a", "operator-1", ["records.read"]);
+        var authority = new AgentAuthority { Tenant = "tenant-a", Actor = "operator-1", Grants = ["records.read"] };
         var attempt = new AgentAttempt(binding.Identity, authority, "inv-1", 1, "launch-1", effect: "effect-cancel")
         {
             StepMemoizer = memoizer,
@@ -155,7 +155,7 @@ public sealed partial class AgentStepMemoizationTests
             new AgentLimits { EvidenceItems = 0, EvidenceBytes = 0, ToolCalls = 0 },
             AgentMemoTestJsonContext.Default.String,
             AgentMemoTestJsonContext.Default.String);
-        var authority = new AgentAuthority("tenant-a", "operator-1", []);
+        var authority = new AgentAuthority { Tenant = "tenant-a", Actor = "operator-1", Grants = [] };
 
         var first = await worker.RunAsync(
             "alpha",

@@ -30,7 +30,7 @@ internal static class PerVisitExternalPolicy
         async Task<JobDependencyHistoryV1> Page(Guid id, long after = 0, int take = 200) =>
             await history.FindDependencyHistoryAsync(principal, job.Key, id, after, take, ct) ?? throw new InvalidOperationException("Missing work history.");
         async Task<Guid> Submit(int value) =>
-            Guid.Parse(((JobStartResult.Accepted)await client.StartJobAsync(job, value, "policy-" + value, ct)).Receipt.WorkId);
+            Guid.Parse(((JobStartResult<int>.Accepted)await client.StartJobAsync(job, value, "policy-" + value, ct)).Receipt.WorkId);
         await using var read = new NpgsqlConnection(database);
         await read.OpenAsync(ct);
         async Task Parked(Guid work, bool held)
@@ -44,7 +44,7 @@ internal static class PerVisitExternalPolicy
             while (await state.ExecuteScalarAsync(ct) is not true) await Task.Delay(25, ct);
         }
 
-        if (await client.StartJobAsync(job, 5004, "policy-overflow", ct) is not JobStartResult.Rejected { Reason: JobStartFailure.InvalidRequest })
+        if (await client.StartJobAsync(job, 5004, "policy-overflow", ct) is not JobStartResult<int>.Rejected { Reason: JobStartFailure.InvalidRequest })
             throw new InvalidOperationException("Unrepresentable lifetime issued work or escaped as a server error.");
         var retained = await Submit(5000);
         using (var first = build(changed, true))
@@ -55,8 +55,8 @@ internal static class PerVisitExternalPolicy
             var active = await Page(retained);
             if (!active.PermitHeld || !active.RecordedFromFirstLaunch || !active.Entries.Any(e => e.State == JobWorkerLaunchStateV1.ExternalWait && e.PermitHeld))
                 throw new InvalidOperationException("The parked retained permit was missing from its committed revision.");
-            if (await history.FindDependencyHistoryAsync(new("foreign", principal.ActorId), job.Key, retained, 0, 1, ct) is not null ||
-                await history.FindDependencyHistoryAsync(new(principal.TenantId, "denied"), job.Key, retained, 0, 1, ct) is not null)
+            if (await history.FindDependencyHistoryAsync(new() { TenantId = "foreign", ActorId = principal.ActorId }, job.Key, retained, 0, 1, ct) is not null ||
+                await history.FindDependencyHistoryAsync(new() { TenantId = principal.TenantId, ActorId = "denied" }, job.Key, retained, 0, 1, ct) is not null)
                 throw new InvalidOperationException("A foreign or forbidden reader received permit history.");
             await first.StopAsync(ct);
         }
@@ -67,7 +67,7 @@ internal static class PerVisitExternalPolicy
         await using (var replay = recovered.Services.CreateAsyncScope())
         {
             var replayClient = replay.ServiceProvider.GetRequiredService<IJobClient>();
-            var old = (JobStartResult.Accepted)await replayClient.StartJobAsync(job, 5000, "policy-5000", ct);
+            var old = (JobStartResult<int>.Accepted)await replayClient.StartJobAsync(job, 5000, "policy-5000", ct);
             if (!old.Replayed || Guid.Parse(old.Receipt.WorkId) != retained) throw new InvalidOperationException("Lost retained-work identity.");
         }
 

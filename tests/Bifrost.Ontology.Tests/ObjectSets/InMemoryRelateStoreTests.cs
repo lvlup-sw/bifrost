@@ -70,7 +70,7 @@ public class InMemoryRelateStoreTests
         var provider = SeededProvider("a", "b");
         IObjectSetWriter writer = provider;
 
-        await writer.RelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" });
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
 
         await Assert.That(rows).HasCount().EqualTo(1);
@@ -89,9 +89,9 @@ public class InMemoryRelateStoreTests
     {
         var provider = SeededProvider("a", "b");
         IObjectSetWriter writer = provider;
-        await writer.RelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" });
 
-        await writer.UnrelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b");
+        await writer.UnrelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" });
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
 
         await Assert.That(rows).IsEmpty();
@@ -112,8 +112,8 @@ public class InMemoryRelateStoreTests
         var provider = SeededProvider("a", "b");
         IObjectSetWriter writer = provider;
 
-        await writer.RelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b");
-        await writer.RelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" });
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
 
         await Assert.That(rows).HasCount().EqualTo(1);
@@ -129,7 +129,7 @@ public class InMemoryRelateStoreTests
         var provider = SeededProvider("a", "b");
         IObjectSetWriter writer = provider;
 
-        await writer.UnrelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b");
+        await writer.UnrelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" });
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
 
         await Assert.That(rows).IsEmpty();
@@ -150,10 +150,10 @@ public class InMemoryRelateStoreTests
         var provider = SeededProvider("src", "delta", "alpha", "charlie", "bravo");
         IObjectSetWriter writer = provider;
 
-        await writer.RelateAsync(nameof(RelateNode), "src", "links_to", nameof(RelateNode), "delta");
-        await writer.RelateAsync(nameof(RelateNode), "src", "links_to", nameof(RelateNode), "alpha");
-        await writer.RelateAsync(nameof(RelateNode), "src", "links_to", nameof(RelateNode), "charlie");
-        await writer.RelateAsync(nameof(RelateNode), "src", "links_to", nameof(RelateNode), "bravo");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "src", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "delta" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "src", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "alpha" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "src", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "charlie" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "src", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "bravo" });
 
         var rows = provider.GetRelations(nameof(RelateNode), "src", "links_to");
 
@@ -178,7 +178,7 @@ public class InMemoryRelateStoreTests
         IObjectSetWriter writer = provider;
 
         await Assert.That(async () =>
-                await writer.RelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "ghost"))
+                await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "ghost" }))
             .Throws<RelationEndpointNotFoundException>();
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
@@ -201,7 +201,7 @@ public class InMemoryRelateStoreTests
         IObjectSetWriter writer = provider;
 
         await Assert.That(async () =>
-                await writer.RelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "a"))
+                await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "a" }))
             .Throws<SelfLoopNotAllowedException>();
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
@@ -219,7 +219,7 @@ public class InMemoryRelateStoreTests
         var provider = SelfLoopAllowedProvider("a");
         IObjectSetWriter writer = provider;
 
-        await writer.RelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "a");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "a" });
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
         await Assert.That(rows).HasCount().EqualTo(1);
@@ -246,8 +246,9 @@ public class InMemoryRelateStoreTests
         var association = new RelateAssociation("emp-1", new RelateNode("a"), new RelateNode("b"), "manages");
 
         await writer.RelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", association);
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            "RelateAssociation",
+            association);
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
         await Assert.That(rows).HasCount().EqualTo(1);
@@ -284,11 +285,13 @@ public class InMemoryRelateStoreTests
         var association = new RelateAssociation("emp-1", new RelateNode("a"), new RelateNode("b"), "manages");
 
         await writer.RelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", association);
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            "RelateAssociation",
+            association);
         await writer.RelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", association);
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            "RelateAssociation",
+            association);
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
         await Assert.That(rows).HasCount().EqualTo(1);
@@ -324,12 +327,13 @@ public class InMemoryRelateStoreTests
         IObjectSetWriter writer = provider;
         var association = new RelateAssociation("emp-1", new RelateNode("a"), new RelateNode("b"), "manages");
 
-        await writer.RelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" });
         await writer.RelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", association);
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            "RelateAssociation",
+            association);
 
-        await writer.UnrelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b");
+        await writer.UnrelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" });
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
         await Assert.That(rows).HasCount().EqualTo(1);
@@ -356,12 +360,13 @@ public class InMemoryRelateStoreTests
         var association = new RelateAssociation("emp-1", new RelateNode("a"), new RelateNode("b"), "manages");
 
         await writer.RelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", association);
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            "RelateAssociation",
+            association);
 
         await writer.UnrelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", "emp-1");
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            new RelationAssociation { Descriptor = "RelateAssociation", Id = "emp-1" });
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
         await Assert.That(rows).IsEmpty();
@@ -387,17 +392,19 @@ public class InMemoryRelateStoreTests
         var first = new RelateAssociation("emp-1", new RelateNode("a"), new RelateNode("b"), "manages");
         var second = new RelateAssociation("emp-2", new RelateNode("a"), new RelateNode("b"), "mentors");
 
-        await writer.RelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" });
         await writer.RelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", first);
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            "RelateAssociation",
+            first);
         await writer.RelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", second);
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            "RelateAssociation",
+            second);
 
         await writer.UnrelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", "emp-1");
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            new RelationAssociation { Descriptor = "RelateAssociation", Id = "emp-1" });
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
         await Assert.That(rows).HasCount().EqualTo(2);
@@ -436,12 +443,13 @@ public class InMemoryRelateStoreTests
         var association = new RelateAssociation("emp-1", new RelateNode("a"), new RelateNode("b"), "manages");
 
         await writer.RelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", association);
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            "RelateAssociation",
+            association);
 
         await writer.UnrelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "c",
-            "RelateAssociation", "emp-1");
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "c" },
+            new RelationAssociation { Descriptor = "RelateAssociation", Id = "emp-1" });
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
         await Assert.That(rows).HasCount().EqualTo(1);
@@ -469,12 +477,13 @@ public class InMemoryRelateStoreTests
         var association = new RelateAssociation("emp-1", new RelateNode("a"), new RelateNode("b"), "manages");
 
         await writer.RelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", association);
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            "RelateAssociation",
+            association);
 
         await writer.UnrelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", "emp-1");
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            new RelationAssociation { Descriptor = "RelateAssociation", Id = "emp-1" });
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
         await Assert.That(rows).IsEmpty();
@@ -499,7 +508,7 @@ public class InMemoryRelateStoreTests
         await cts.CancelAsync();
 
         await Assert.That(async () =>
-                await writer.RelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b", cts.Token))
+                await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" }, cts.Token))
             .Throws<OperationCanceledException>();
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
@@ -518,8 +527,10 @@ public class InMemoryRelateStoreTests
 
         await Assert.That(async () =>
                 await writer.RelateAsync(
-                    nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-                    "RelateAssociation", association, cts.Token))
+                    new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+                    "RelateAssociation",
+                    association,
+                    cts.Token))
             .Throws<OperationCanceledException>();
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
@@ -535,12 +546,12 @@ public class InMemoryRelateStoreTests
     {
         var provider = SeededProvider("a", "b");
         IObjectSetWriter writer = provider;
-        await writer.RelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" });
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
         await Assert.That(async () =>
-                await writer.UnrelateAsync(nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b", cts.Token))
+                await writer.UnrelateAsync(new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" }, cts.Token))
             .Throws<OperationCanceledException>();
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
@@ -554,15 +565,17 @@ public class InMemoryRelateStoreTests
         var provider = SeededProvider("a", "b");
         IObjectSetWriter writer = provider;
         await writer.RelateAsync(
-            nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-            "RelateAssociation", new RelateAssociation("emp-1", new RelateNode("a"), new RelateNode("b"), "manages"));
+            new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+            "RelateAssociation",
+            new RelateAssociation("emp-1", new RelateNode("a"), new RelateNode("b"), "manages"));
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
         await Assert.That(async () =>
                 await writer.UnrelateAsync(
-                    nameof(RelateNode), "a", "links_to", nameof(RelateNode), "b",
-                    "RelateAssociation", "emp-1", cts.Token))
+                    new RelateRequest { SourceDescriptor = nameof(RelateNode), SourceId = "a", LinkName = "links_to", TargetDescriptor = nameof(RelateNode), TargetId = "b" },
+                    new RelationAssociation { Descriptor = "RelateAssociation", Id = "emp-1" },
+                    cts.Token))
             .Throws<OperationCanceledException>();
 
         var rows = provider.GetRelations(nameof(RelateNode), "a", "links_to");
@@ -598,5 +611,20 @@ public class InMemoryRelateStoreTests
         }
 
         return provider;
+    }
+
+    /// <summary>
+    /// Verifies that the record forms refuse a null relation or association.
+    /// </summary>
+    [Test]
+    public async Task RecordForms_NullRequest_ThrowArgumentNull()
+    {
+        var writer = new InMemoryObjectSetProvider();
+        var relation = new RelateRequest { SourceDescriptor = "A", SourceId = "a", LinkName = "links_to", TargetDescriptor = "B", TargetId = "b" };
+
+        var relate = await Assert.ThrowsAsync<ArgumentNullException>(async () => await writer.RelateAsync(null!));
+        await Assert.That(relate!.ParamName).IsEqualTo("relation");
+        var unrelate = await Assert.ThrowsAsync<ArgumentNullException>(async () => await writer.UnrelateAsync(relation, (RelationAssociation)null!));
+        await Assert.That(unrelate!.ParamName).IsEqualTo("association");
     }
 }

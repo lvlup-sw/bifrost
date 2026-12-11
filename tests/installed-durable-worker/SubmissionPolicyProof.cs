@@ -37,7 +37,7 @@ internal static class SubmissionPolicyProof
         await using var clock = new NpgsqlCommand("SELECT clock_timestamp()", db);
         firstGrant = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(ct))!).AddSeconds(7).AddTicks(3);
         async Task<ReceiptV1> Submit(int value) =>
-            ((JobStartResult.Accepted)await client.StartJobAsync(job, value, "submission-" + value, ct)).Receipt;
+            ((JobStartResult<int>.Accepted)await client.StartJobAsync(job, value, "submission-" + value, ct)).Receipt;
         static DispatchAddress Address(ReceiptV1 receipt)
         {
             var invocation = Guid.Parse(receipt.InvocationId);
@@ -54,9 +54,9 @@ internal static class SubmissionPolicyProof
             await tx.CommitAsync(ct);
         }
 
-        if (await client.StartJobAsync(job, 9002, "expired", ct) is not JobStartResult.Rejected { Reason: JobStartFailure.Expired } ||
-            await client.StartJobAsync(job, 9003, "over", ct) is not JobStartResult.Rejected { Reason: JobStartFailure.InvalidRequest } ||
-            await client.StartJobAsync(job, 9001, "submission-9000", ct) is not JobStartResult.Rejected { Reason: JobStartFailure.Conflict })
+        if (await client.StartJobAsync(job, 9002, "expired", ct) is not JobStartResult<int>.Rejected { Reason: JobStartFailure.Expired } ||
+            await client.StartJobAsync(job, 9003, "over", ct) is not JobStartResult<int>.Rejected { Reason: JobStartFailure.InvalidRequest } ||
+            await client.StartJobAsync(job, 9001, "submission-9000", ct) is not JobStartResult<int>.Rejected { Reason: JobStartFailure.Conflict })
             throw new InvalidOperationException("Exclusive deadline, immutable inputs or authored retry ceiling was bypassed.");
         var declined = await Submit(9001);
         var allowed = await Submit(9004);
@@ -77,7 +77,7 @@ internal static class SubmissionPolicyProof
         await using var resumed = second.Services.CreateAsyncScope();
         var client2 = resumed.ServiceProvider.GetRequiredService<IJobClient>();
         var supervisor2 = resumed.ServiceProvider.GetRequiredService<AttemptSupervisor>();
-        if (await client2.StartJobAsync(job, 9000, "submission-9000", ct) is not JobStartResult.Accepted { Replayed: true } replay ||
+        if (await client2.StartJobAsync(job, 9000, "submission-9000", ct) is not JobStartResult<int>.Accepted { Replayed: true } replay ||
             replay.Receipt != delayed || before != projections) throw new InvalidOperationException("Restart changed issued policy.");
         foreach (var (receipt, expected) in new[] { (declined, JobStateV1.ReviewRequired), (allowed, JobStateV1.Succeeded), (delayed, JobStateV1.Succeeded) })
         {

@@ -25,7 +25,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task RerunLineageRequiresCurrentVisibilityOfTheChildParentAndRoot()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(55)));
         var ct = timeout.Token;
         var rights = new FixtureLineageAccess();
         var auditRights = new FixtureAuditAccess();
@@ -86,19 +86,22 @@ public sealed partial class WorkflowCoordinatorTests
         var reviewed = new JobEffectFreeRerunRequestV1(1, "Retry exact reviewed effect-free work.");
         var rerunClient = new BifrostEffectFreeRerunClient(operatorHttp);
         await Assert.That((await new BifrostEffectFreeRerunClient(producerHttp)
-            .IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
+            .IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = childClaim.WorkId, DecisionId = decision }, reviewed, ct)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
         await Assert.That((await new BifrostEffectFreeRerunClient(foreignHttp)
-            .IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
+            .IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = childClaim.WorkId, DecisionId = decision }, reviewed, ct)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
         rights.DeniedInvocation = childClaim.Address.InvocationId;
-        await Assert.That((await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).Status)
+        await Assert.That((await rerunClient.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = childClaim.WorkId, DecisionId = decision }, reviewed, ct)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
         rights.DeniedInvocation = null;
-        await Assert.That((await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed with { ExpectedRevision = 2 }, ct)).Status)
+        await Assert.That((await rerunClient.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = childClaim.WorkId, DecisionId = decision }, reviewed with { ExpectedRevision = 2 }, ct)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
 
         string rerunPath = $"bifrost/v1/jobs/by-work/{job.Service}/{job.Job}/{job.Version}/{childClaim.WorkId:N}/effect-free-reruns/{decision:N}";
-        var deniedTransfer = await new BifrostClient(producerHttp).IssueExternalRerunAsync(job, childClaim.WorkId, decision,
-            Guid.NewGuid(), 1, new(1, "Scoped external transfer"), ct);
+        var deniedTransfer = await new BifrostClient(producerHttp).IssueExternalRerunAsync(
+            new EffectReviewTarget { Job = job, WorkId = childClaim.WorkId, CaseId = Guid.NewGuid(), DecisionId = decision },
+            1,
+            new(1, "Scoped external transfer"),
+            ct);
         await Assert.That(deniedTransfer.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
 
         foreach (string invalid in new[]
@@ -114,10 +117,10 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await RefuseRerunAuditAsync(operatorHttp, "invoice-v2", childClaim.WorkId, decision);
-        var issued = await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed, ct);
+        var issued = await rerunClient.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = childClaim.WorkId, DecisionId = decision }, reviewed, ct);
         await Assert.That(issued.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
-        await Assert.That(await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).IsEqualTo(issued);
-        await Assert.That((await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed with { Reason = "Changed reason" }, ct)).Status)
+        await Assert.That(await rerunClient.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = childClaim.WorkId, DecisionId = decision }, reviewed, ct)).IsEqualTo(issued);
+        await Assert.That((await rerunClient.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = childClaim.WorkId, DecisionId = decision }, reviewed with { Reason = "Changed reason" }, ct)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
         var replacement = (await fixture.ReadVisitAsync(childClaim.Address.InvocationId))!.IssuedRerun!.Receipt;
         var workId = replacement.Allocation.WorkId;
@@ -184,7 +187,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await ReadLegacyAsync(producerHttp, workId)).RootWorkId).IsNull();
 
         rerunRights.RemoteAllowed = false;
-        await Assert.That((await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).Status)
+        await Assert.That((await rerunClient.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = childClaim.WorkId, DecisionId = decision }, reviewed, ct)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
 
         await Assert.That(await lineageClient.FindRerunLineageAsync(job, child.Allocation.WorkId, ct))
@@ -241,7 +244,7 @@ public sealed partial class WorkflowCoordinatorTests
             rights.BeforeVisitAccess = null;
             await using var stopScope = app.Services.CreateAsyncScope();
             var stop = stopScope.ServiceProvider.GetRequiredService<IRemoteJobWorkStop>();
-            var stopped = await stop.RequestStopAsync(new(original.Address.Tenant, "different-actor"), job, workId,
+            var stopped = await stop.RequestStopAsync(new() { TenantId = original.Address.Tenant, ActorId = "different-actor" }, job, workId,
                 stopDecision, "Stop while a historical status read is in progress.", ct);
             await Assert.That(stopped.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         }
@@ -300,7 +303,7 @@ public sealed partial class WorkflowCoordinatorTests
         async Task<WorkflowWorkRerunReceipt> RerunAsync(SupervisedClaim claim)
         {
             await MarkForRerunAsync(claim);
-            var result = await reruns.IssueAsync(new(claim.Address.Tenant, "operator"),
+            var result = await reruns.IssueAsync(new() { TenantId = claim.Address.Tenant, ActorId = "operator" },
                 new(claim.Address, claim.WorkId, Guid.NewGuid(), 1, "Retry verified effect-free work."), ct);
             await Assert.That(result.Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
             return result.Receipt!;

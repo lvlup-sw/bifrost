@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <PackageReference Include="LevelUp.Bifrost.WorkerRunner.Testing" />
+    <ProjectReference Include="../PrDelivery.Coordinator/PrDelivery.Coordinator.csproj" />
+    <ProjectReference Include="../PrDelivery.Worker/PrDelivery.Worker.csproj" />
+  </ItemGroup>
+</Project>

@@ -33,7 +33,7 @@ internal sealed class AssuranceProducer : IDurableWorkflowStartPolicy
         }
 
         this.authorized = snapshot;
-        this.Principal = new(snapshot.Tenant, actor);
+        this.Principal = new() { TenantId = snapshot.Tenant, ActorId = actor };
     }
 
     internal void AuthorizeRepair(RepairState state, string actor)

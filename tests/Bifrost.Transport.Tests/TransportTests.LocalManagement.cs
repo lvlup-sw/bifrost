@@ -71,6 +71,7 @@ public sealed partial class TransportTests
         await Assert.That(counts!.ReservedPending).IsEqualTo(2L);
         var query = new JobPoolSearchV1(1, jobKey, "tenant-a", "shared", start, start.AddMinutes(1), 1);
         var page = (await client.SearchPoolAsync(query))!;
+        await Assert.That(async () => await client.SearchPoolAsync(query with { AllVersions = true })).Throws<HttpRequestException>();
         await Assert.That(page.Items.Single().Receipt.WorkId).IsEqualTo(last.WorkId.ToString("N"));
         var next = (await client.SearchPoolAsync(query with { Cursor = page.Cursor }))!;
         await Assert.That(next.Items.Single().Receipt.WorkId).IsEqualTo(first.WorkId.ToString("N"));
@@ -98,7 +99,7 @@ public sealed partial class TransportTests
         var failed = local.TryDispatchRetained(typed, uncertain, TransportTestJsonContext.Default.ExportInput).Ticket!;
         await Assert.ThrowsAsync<InvalidOperationException>(() => failed.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
         await Assert.That((await client.FindStatusByWorkIdAsync(jobKey, failed.WorkId))!.State).IsEqualTo(JobStateV1.Failed);
-        var deniedRerun = await issue.IssueAsync(jobKey, failed.WorkId, Guid.NewGuid(), new(1, "absence unproven"));
+        var deniedRerun = await issue.IssueAsync(new EffectFreeRerunTarget { Job = jobKey, WorkId = failed.WorkId, DecisionId = Guid.NewGuid() }, new(1, "absence unproven"));
         await Assert.That(deniedRerun.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);
 
         local.SetPoolConcurrencyTarget("shared", 0);
@@ -122,7 +123,7 @@ public sealed partial class TransportTests
         await Assert.That((await stop.RequestStopAsync(jobKey, bounded.WorkId, cancelId, maximum)).Audit!.DecisionReason).IsEqualTo(maximum);
         var rerunId = Guid.NewGuid();
         Assert.Throws<ArgumentException>(() => local.TryRerunStoppedWork("shared", "tenant-a", bounded.WorkId, new(rerunId, 2, "producer", maximum + "a")));
-        await Assert.That((await issue.IssueAsync(jobKey, bounded.WorkId, rerunId, new(1, maximum))).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
+        await Assert.That((await issue.IssueAsync(new EffectFreeRerunTarget { Job = jobKey, WorkId = bounded.WorkId, DecisionId = rerunId }, new(1, maximum))).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
 
         var abandoned = CreateWork("tenant-a", "host-abort");
         var beforeAbort = (await client.ReadTenantCountsAsync(jobKey, "tenant-a", "shared"))!;
@@ -132,7 +133,7 @@ public sealed partial class TransportTests
         await Assert.That(cancelled.Items.Any(item => Guid.Parse(item.Receipt.WorkId) == abandoned.WorkId)).IsTrue();
         await Assert.That((await client.ReadTenantCountsAsync(jobKey, "tenant-a", "shared"))!.Cancelled)
             .IsGreaterThan(beforeAbort.Cancelled);
-        await Assert.That((await issue.IssueAsync(jobKey, abandoned.WorkId, Guid.NewGuid(), new(1, "no operator decision"))).Status)
+        await Assert.That((await issue.IssueAsync(new EffectFreeRerunTarget { Job = jobKey, WorkId = abandoned.WorkId, DecisionId = Guid.NewGuid() }, new(1, "no operator decision"))).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);
 
         (Guid WorkId, Guid InvocationId) CreateWork(string tenant, string key)

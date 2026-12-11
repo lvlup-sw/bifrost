@@ -59,7 +59,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return;
         }
 
-        var principal = new RemoteJobPrincipal(occurrence.Scope.Tenant, $"schedule:{occurrence.Scope.Key}");
+        var principal = new RemoteJobPrincipal { TenantId = occurrence.Scope.Tenant, ActorId = $"schedule:{occurrence.Scope.Key}" };
         var job = new JobKeyV1(occurrence.Scope.Service, occurrence.Job.Name, occurrence.Job.Version);
         var grant = new DurableWorkflowStartGrant(JobStartAccess.Allowed, NoStartFacts,
             $"schedule-{occurrence.Scope.Key}-{occurrence.Id}", 1);

@@ -17,7 +17,7 @@ internal static class DurableScalingBacklog
             authenticateTenant(tenant);
             await using var actor = services.CreateAsyncScope();
             var client = actor.ServiceProvider.GetRequiredService<IJobClient>();
-            var accepted = (JobStartResult.Accepted)await client.StartJobAsync(job, value, "backlog-" + value, ct);
+            var accepted = (JobStartResult<int>.Accepted)await client.StartJobAsync(job, value, "backlog-" + value, ct);
             return Guid.Parse(accepted.Receipt.WorkId);
         }
 

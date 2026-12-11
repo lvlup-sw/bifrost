@@ -1,23 +1,65 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- templates/Directory.Build.props stops the root props, so this project states its own package metadata.
+       The release packs bifrost.slnx with MinVerVersionOverride, and that value is the package version. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <PackageType>Template</PackageType>
     <PackageId>LevelUp.Bifrost.Templates</PackageId>
+    <Version Condition="'$(MinVerVersionOverride)' != ''">$(MinVerVersionOverride)</Version>
     <Title>Bifrost Project Templates</Title>
     <Authors>Levelup Software</Authors>
-    <Description>Starter templates for Bifrost durable workflows, keyed fairness pools, and .NET Aspire orchestration.</Description>
-    <PackageTags>dotnet-new;templates;bifrost;aspire;workflow</PackageTags>
+    <Company>Levelup Software</Company>
+    <Copyright>Copyright (c) 2025-2026 Levelup Software</Copyright>
+    <Description>Starter templates for Bifrost durable workflows: an Aspire service with a keyed fairness pool, and a pull request workflow with an isolated worker and a publisher fenced on the head.</Description>
+    <PackageTags>dotnet-new;templates;bifrost;aspire;workflow;pull-request</PackageTags>
+    <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeContentInPack>true</IncludeContentInPack>
     <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
     <ContentTargetFolders>content</ContentTargetFolders>
     <NoDefaultExcludes>true</NoDefaultExcludes>
+    <EnableDefaultItems>false</EnableDefaultItems>
     <NoWarn>$(NoWarn);NU5128</NoWarn>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true' Or '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
   <ItemGroup>
-    <Content Include="content\**\*" Exclude="content\**\bin\**;content\**\obj\**" />
-    <Compile Remove="**\*" />
-    <None Include="README.md" Pack="true" PackagePath="\" />
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="11.0.101" PrivateAssets="all" />
   </ItemGroup>
+  <ItemGroup>
+    <Content Include="content\**\*" Exclude="content\**\bin\**;content\**\obj\**;content\**\.delivery\**;content\*\.template.config\template.json" Pack="true" PackagePath="content/" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="..\..\LICENSE-APACHE" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="..\..\NOTICE" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="..\..\THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="\" Visible="false" />
+    <TemplateConfig Include="content\*\.template.config\template.json" />
+  </ItemGroup>
+
+  <!-- Each template's BifrostVersion parameter defaults to this package's version, so a generated solution references
+       the packages released with the template. The stamped copy replaces the source file in the package. -->
+  <Target Name="StampTemplateVersions" BeforeTargets="_GetPackageFiles">
+    <PropertyGroup>
+      <_StampDirectory>$(IntermediateOutputPath)stamped/</_StampDirectory>
+    </PropertyGroup>
+    <ItemGroup>
+      <_TemplateConfig Include="@(TemplateConfig)">
+        <TemplateName>$([System.IO.Path]::GetFileName($([System.IO.Path]::GetDirectoryName($([System.IO.Path]::GetDirectoryName('%(FullPath)'))))))</TemplateName>
+      </_TemplateConfig>
+    </ItemGroup>
+    <WriteLinesToFile
+      File="$(_StampDirectory)%(_TemplateConfig.TemplateName)/template.json"
+      Lines="$([System.Text.RegularExpressions.Regex]::Replace($([System.IO.File]::ReadAllText('%(_TemplateConfig.FullPath)')), '(&quot;BifrostVersion&quot;[^}]*?&quot;defaultValue&quot;:\s*&quot;)[^&quot;]*(&quot;)', '${1}$(PackageVersion)${2}'))"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Content Include="$(_StampDirectory)%(_TemplateConfig.TemplateName)/template.json"
+               Pack="true"
+               PackagePath="content/%(_TemplateConfig.TemplateName)/.template.config/template.json" />
+    </ItemGroup>
+  </Target>
 </Project>

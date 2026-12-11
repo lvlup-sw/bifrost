@@ -166,8 +166,8 @@ public class InstanceAnchoredTraversalTests
         provider.Seed(new TravNode("c"), "c", nameof(TravNode));
 
         IObjectSetWriter writer = provider;
-        await writer.RelateAsync(nameof(TravNode), "x", "link", nameof(TravNode), "a");
-        await writer.RelateAsync(nameof(TravNode), "x", "link", nameof(TravNode), "b");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = "a" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = "b" });
 
         var traversed = query
             .GetObjectSet<TravNode>(nameof(TravNode))
@@ -228,11 +228,13 @@ public class InstanceAnchoredTraversalTests
 
         IObjectSetWriter writer = provider;
         await writer.RelateAsync(
-            nameof(TravNode), "x", "link", nameof(TravNode), "y1",
-            "TravEdge", new TravEdge("e1", new TravNode("x"), new TravNode("y1"), "active"));
+            new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = "y1" },
+            "TravEdge",
+            new TravEdge("e1", new TravNode("x"), new TravNode("y1"), "active"));
         await writer.RelateAsync(
-            nameof(TravNode), "x", "link", nameof(TravNode), "y2",
-            "TravEdge", new TravEdge("e2", new TravNode("x"), new TravNode("y2"), "inactive"));
+            new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = "y2" },
+            "TravEdge",
+            new TravEdge("e2", new TravNode("x"), new TravNode("y2"), "inactive"));
 
         var edges = query
             .GetObjectSet<TravNode>(nameof(TravNode))
@@ -283,11 +285,13 @@ public class InstanceAnchoredTraversalTests
 
         IObjectSetWriter writer = provider;
         await writer.RelateAsync(
-            nameof(TravNode), "x1", "link", nameof(TravNode), "y",
-            "TravEdge", new TravEdge("e1", new TravNode("x1"), new TravNode("y"), "active"));
+            new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x1", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = "y" },
+            "TravEdge",
+            new TravEdge("e1", new TravNode("x1"), new TravNode("y"), "active"));
         await writer.RelateAsync(
-            nameof(TravNode), "x2", "link", nameof(TravNode), "y",
-            "TravEdge", new TravEdge("e2", new TravNode("x2"), new TravNode("y"), "active"));
+            new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x2", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = "y" },
+            "TravEdge",
+            new TravEdge("e2", new TravNode("x2"), new TravNode("y"), "active"));
 
         var sourceFar = await query
             .GetObjectSet<TravNode>(nameof(TravNode))
@@ -380,8 +384,8 @@ public class SymbolKeyOnlyTraversalTests
         provider.Seed(new PolyglotNode("c"), "c", Descriptor);
 
         IObjectSetWriter writer = provider;
-        await writer.RelateAsync(Descriptor, "node:x", LinkName, Descriptor, "node:a");
-        await writer.RelateAsync(Descriptor, "node:x", LinkName, Descriptor, "node:b");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = Descriptor, SourceId = "node:x", LinkName = LinkName, TargetDescriptor = Descriptor, TargetId = "node:a" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = Descriptor, SourceId = "node:x", LinkName = LinkName, TargetDescriptor = Descriptor, TargetId = "node:b" });
 
         var traversed = query
             .GetObjectSet<PolyglotNode>(Descriptor)
@@ -505,8 +509,9 @@ public class SymbolKeyOnlyAssociationDegradesTests
 
         IObjectSetWriter writer = provider;
         await writer.RelateAsync(
-            NodeDescriptor, "x", LinkName, NodeDescriptor, "y",
-            EdgeDescriptor, new PolyglotNode("e1"));
+            new RelateRequest { SourceDescriptor = NodeDescriptor, SourceId = "x", LinkName = LinkName, TargetDescriptor = NodeDescriptor, TargetId = "y" },
+            EdgeDescriptor,
+            new PolyglotNode("e1"));
 
         var traversed = await query
             .GetObjectSet<PolyglotNode>(NodeDescriptor)

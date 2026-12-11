@@ -269,7 +269,7 @@ public class DetectPatternViolationsTests
     public async Task DetectPatternViolations_WriteToComputedProperty_ReturnsErrorViolation()
     {
         var query = CreateQuery(new PvComputedOntology());
-        var subject = new OntologyNodeRef("trading", "PvTrade", "trade-1");
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "PvTrade", Key = "trade-1" };
         var action = new ProposedAction(
             ActionName: "Adjust",
             Subject: subject,
@@ -288,7 +288,7 @@ public class DetectPatternViolationsTests
     public async Task DetectPatternViolations_NoComputedWrite_ReturnsNoComputedViolation()
     {
         var query = CreateQuery(new PvComputedOntology());
-        var subject = new OntologyNodeRef("trading", "PvTrade", "trade-1");
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "PvTrade", Key = "trade-1" };
         var action = new ProposedAction(
             ActionName: "Adjust",
             Subject: subject,
@@ -306,7 +306,7 @@ public class DetectPatternViolationsTests
     public async Task DetectPatternViolations_LinkWithoutMatchingExtensionPoint_ReturnsErrorViolation()
     {
         var query = CreateQuery(new PvExtensionPointOntology());
-        var subject = new OntologyNodeRef("trading", "PvLinkSource", "src-1");
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "PvLinkSource", Key = "src-1" };
         var action = new ProposedAction(
             ActionName: "CreateLink",
             Subject: subject,
@@ -326,7 +326,7 @@ public class DetectPatternViolationsTests
     public async Task DetectPatternViolations_LinkTargetWithoutExtensionPointConstraint_ReturnsNoViolation()
     {
         var query = CreateQuery(new PvCleanOntology());
-        var subject = new OntologyNodeRef("trading", "PvTrade", "trade-1");
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "PvTrade", Key = "trade-1" };
         var action = new ProposedAction("Submit", subject, null);
         var intent = new DesignIntent([subject], [action], null);
 
@@ -343,7 +343,7 @@ public class DetectPatternViolationsTests
     public async Task DetectPatternViolations_CreatesLinkedWithoutSiblingHasOne_StillFlagsMissingExtensionPoint()
     {
         var query = CreateQuery(new PvCreatesLinkedNoHasOneOntology());
-        var subject = new OntologyNodeRef("trading", "PvLinkSource", "src-1");
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "PvLinkSource", Key = "src-1" };
         var action = new ProposedAction(
             ActionName: "CreateLink",
             Subject: subject,
@@ -363,7 +363,7 @@ public class DetectPatternViolationsTests
     public async Task DetectPatternViolations_PreconditionReferencesMissingProperty_ReturnsErrorViolation()
     {
         var query = CreateQuery(new PvPreconditionMissingFixture());
-        var subject = new OntologyNodeRef("trading", "PvTrade", "trade-1");
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "PvTrade", Key = "trade-1" };
         var action = new ProposedAction("Submit", subject, null);
         var intent = new DesignIntent([subject], [action], null);
 
@@ -378,7 +378,7 @@ public class DetectPatternViolationsTests
     public async Task DetectPatternViolations_PreconditionPropertyOnAcceptsType_ReturnsNoPreconditionViolation()
     {
         var query = CreateQuery(new PvPreconditionPresentOntology());
-        var subject = new OntologyNodeRef("trading", "PvTrade", "trade-1");
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "PvTrade", Key = "trade-1" };
         var action = new ProposedAction("Submit", subject, null);
         var intent = new DesignIntent([subject], [action], null);
 
@@ -394,7 +394,7 @@ public class DetectPatternViolationsTests
     public async Task DetectPatternViolations_UnreachableInitialState_ReturnsWarningViolation()
     {
         var query = CreateQuery(new PvUnreachableInitialOntology());
-        var subject = new OntologyNodeRef("lifecycle", "PvLifecycleEntity", null);
+        var subject = new OntologyNodeRef { Domain = "lifecycle", ObjectTypeName = "PvLifecycleEntity", Key = null };
         var intent = new DesignIntent([subject], [], null);
 
         var violations = query.DetectPatternViolations([subject], intent);
@@ -408,7 +408,7 @@ public class DetectPatternViolationsTests
     public async Task DetectPatternViolations_ReachableInitialState_ReturnsNoLifecycleViolation()
     {
         var query = CreateQuery(new PvReachableInitialOntology());
-        var subject = new OntologyNodeRef("lifecycle", "PvLifecycleEntity", null);
+        var subject = new OntologyNodeRef { Domain = "lifecycle", ObjectTypeName = "PvLifecycleEntity", Key = null };
         var intent = new DesignIntent([subject], [], null);
 
         var violations = query.DetectPatternViolations([subject], intent);
@@ -422,7 +422,7 @@ public class DetectPatternViolationsTests
     public async Task DetectPatternViolations_AllPatternsClean_ReturnsEmpty()
     {
         var query = CreateQuery(new PvCleanOntology());
-        var subject = new OntologyNodeRef("trading", "PvTrade", "trade-1");
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "PvTrade", Key = "trade-1" };
         var action = new ProposedAction("Submit", subject, null);
         var intent = new DesignIntent([subject], [action], null);
 
@@ -435,7 +435,7 @@ public class DetectPatternViolationsTests
     public async Task DetectPatternViolations_MultipleEqualKeyedViolations_PreservesDeterministicEmissionOrder()
     {
         var query = CreateQuery(new PvComputedOntology());
-        var subject = new OntologyNodeRef("trading", "PvTrade", "trade-1");
+        var subject = new OntologyNodeRef { Domain = "trading", ObjectTypeName = "PvTrade", Key = "trade-1" };
         var actions = new List<ProposedAction>(40);
         for (var i = 0; i < 40; i++)
         {

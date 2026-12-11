@@ -35,7 +35,7 @@ public sealed partial class WorkflowCoordinatorTests
             configureProducer: services =>
             {
                 services.AddSingleton<IDurableWorkflowStartPolicy>(new ProducerPolicy());
-                services.AddScoped(_ => new RemoteJobPrincipal(tenant, "author"));
+                services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
                 services.AddDurableWorkflowStarts(JsonSerializerOptions.Web);
             });
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
@@ -91,7 +91,7 @@ public sealed partial class WorkflowCoordinatorTests
             configureProducer: services =>
             {
                 services.AddSingleton<IDurableWorkflowStartPolicy>(new ProducerPolicy());
-                services.AddScoped(_ => new RemoteJobPrincipal(tenant, "author"));
+                services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
                 services.AddDurableWorkflowStarts(JsonSerializerOptions.Web);
             });
         await using var scope = fixture.OpenEffectScope();
@@ -144,9 +144,9 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync();
         var run = fixture.NewRun();
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var scheduled = (await fixture.Coordinator.StartAuthenticatedAsync(new RemoteJobPrincipal(run.Tenant, "scheduled-batch"), run, Json(7), window))!;
+        var scheduled = (await fixture.Coordinator.StartAuthenticatedAsync(new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "scheduled-batch" }, run, Json(7), window))!;
 
-        var repeated = await fixture.Coordinator.StartAuthenticatedAsync(new RemoteJobPrincipal(run.Tenant, "interactive-user"), run, Json(7), window);
+        var repeated = await fixture.Coordinator.StartAuthenticatedAsync(new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "interactive-user" }, run, Json(7), window);
         await Assert.That(repeated?.InvocationId).IsEqualTo(scheduled.InvocationId);
         var again = await fixture.Coordinator.StartAsync(run, Json(7), window, WorkflowWorkClass.Interactive);
         await Assert.That(again?.InvocationId).IsEqualTo(scheduled.InvocationId);
@@ -158,6 +158,6 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await Assert.That(async () => await fixture.Coordinator.StartAuthenticatedAsync(
-            new RemoteJobPrincipal(run.Tenant, "interactive-user"), run, Json(8), window)).Throws<WorkflowStartConflictException>();
+            new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "interactive-user" }, run, Json(8), window)).Throws<WorkflowStartConflictException>();
     }
 }

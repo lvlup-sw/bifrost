@@ -66,11 +66,7 @@ public class OntologyMcpAndTraversalBenchmarks
             var status = (i & 1) == 0 ? "active" : "archived";
             var weight = (i % 8) + 1;
             writer.RelateAsync(
-                nameof(BenchNode),
-                "node-0000",
-                "related",
-                nameof(BenchNode),
-                targetId,
+                new RelateRequest { SourceDescriptor = nameof(BenchNode), SourceId = "node-0000", LinkName = "related", TargetDescriptor = nameof(BenchNode), TargetId = targetId },
                 "BenchEdge",
                 new BenchEdge($"edge-{i:D4}", status, "tier-a", weight)).GetAwaiter().GetResult();
         }
@@ -81,7 +77,7 @@ public class OntologyMcpAndTraversalBenchmarks
         var edgeFiltered = new FilterExpression(edgeHop, (BenchEdge e) => e.Status == "active");
         chainedTraversal = new TraverseLinkExpression(edgeFiltered, "To", typeof(BenchNode), nameof(BenchNode));
 
-        var targetNodeRef = new OntologyNodeRef("bench", nameof(BenchNode), "node-0000");
+        var targetNodeRef = new OntologyNodeRef { Domain = "bench", ObjectTypeName = nameof(BenchNode), Key = "node-0000" };
         validationIntent = new DesignIntent(
             AffectedNodes: [targetNodeRef],
             Actions:

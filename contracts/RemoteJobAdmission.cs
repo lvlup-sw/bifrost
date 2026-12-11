@@ -3,7 +3,14 @@ using Bifrost.Contracts;
 namespace Bifrost.Execution;
 
 /// <summary>The tenant and actor established by the host's authorization policy.</summary>
-public sealed record RemoteJobPrincipal(string TenantId, string ActorId);
+public sealed record RemoteJobPrincipal
+{
+    /// <summary>Gets the authoritative tenant partition.</summary>
+    public required string TenantId { get; init; }
+
+    /// <summary>Gets the authenticated actor within the tenant.</summary>
+    public required string ActorId { get; init; }
+}
 
 /// <summary>The authoritative decision for a remote job admission or lookup.</summary>
 public enum RemoteJobAdmissionDisposition

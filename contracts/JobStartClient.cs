@@ -69,6 +69,19 @@ public abstract record JobStartResult
     public sealed record Rejected(JobStartFailure Reason, TimeSpan? RetryAfter = null) : JobStartResult;
 }
 
+/// <summary>The typed ticket of an accepted start, or the reason the carrier rejected it.</summary>
+/// <typeparam name="TResult">The result type that the job declares.</typeparam>
+public abstract record JobStartResult<TResult>
+{
+    private JobStartResult() { }
+
+    /// <summary>A new admission or an authorized read of its retained receipt, with the ticket that names its work.</summary>
+    public sealed record Accepted(JobTicket<TResult> Ticket, ReceiptV1 Receipt, bool Replayed) : JobStartResult<TResult>;
+
+    /// <summary>The decision and optional capacity retry delay returned by the carrier.</summary>
+    public sealed record Rejected(JobStartFailure Reason, TimeSpan? RetryAfter = null) : JobStartResult<TResult>;
+}
+
 /// <summary>Standalone operations bound to the authenticated scope by the host or HTTP client.</summary>
 public interface IJobStartTransport
 {
@@ -89,15 +102,20 @@ public interface IJobStartTransport
 public sealed record JobObservation<TResult>(OutcomeKindV1 Outcome, TResult? Value, ArtifactRefV1? Artifact, long Revision);
 
 /// <summary>The application-facing standalone producer bound to an authenticated scope.</summary>
-/// <remarks>Reads take a <see cref="JobTicket{TResult}"/>, which names the job, its work and its result type.</remarks>
+/// <remarks>
+/// An accepted start or recovery returns a <see cref="JobTicket{TResult}"/>. Reads take that ticket, which names the job, its work
+/// and its result type.
+/// </remarks>
 public interface IJobClient
 {
     /// <summary>Starts or replays a typed job with a stable delivery key.</summary>
-    ValueTask<JobStartResult> StartJobAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, TRequest request,
+    /// <exception cref="InvalidDataException">The carrier accepted the start with a receipt for another job or with no valid work ID.</exception>
+    ValueTask<JobStartResult<TResult>> StartJobAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, TRequest request,
         string deliveryKey, CancellationToken cancellationToken = default);
 
     /// <summary>Looks up an authorized receipt after a lost response.</summary>
-    ValueTask<JobStartResult> RecoverAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, string deliveryKey,
+    /// <exception cref="InvalidDataException">The carrier returned a receipt for another job or with no valid work ID.</exception>
+    ValueTask<JobStartResult<TResult>> RecoverAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, string deliveryKey,
         CancellationToken cancellationToken = default);
 
     /// <summary>Reads the typed terminal output of the work when it is available to the caller.</summary>
@@ -111,7 +129,7 @@ public interface IJobClient
 public sealed class JobClient(IJobStartTransport transport, JsonSerializerOptions serializers) : IJobClient
 {
     /// <inheritdoc/>
-    public ValueTask<JobStartResult> StartJobAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, TRequest request,
+    public async ValueTask<JobStartResult<TResult>> StartJobAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, TRequest request,
         string deliveryKey, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(job);
@@ -125,14 +143,14 @@ public sealed class JobClient(IJobStartTransport transport, JsonSerializerOption
         }
         catch (JsonException)
         {
-            return ValueTask.FromResult<JobStartResult>(new JobStartResult.Rejected(JobStartFailure.InvalidRequest));
+            return new JobStartResult<TResult>.Rejected(JobStartFailure.InvalidRequest);
         }
 
-        return transport.StartAsync(start, cancellationToken);
+        return Typed(job, await transport.StartAsync(start, cancellationToken));
     }
 
     /// <inheritdoc/>
-    public ValueTask<JobStartResult> RecoverAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, string deliveryKey,
+    public async ValueTask<JobStartResult<TResult>> RecoverAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, string deliveryKey,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(job);
@@ -144,10 +162,10 @@ public sealed class JobClient(IJobStartTransport transport, JsonSerializerOption
         }
         catch (JsonException)
         {
-            return ValueTask.FromResult<JobStartResult>(new JobStartResult.Rejected(JobStartFailure.InvalidRequest));
+            return new JobStartResult<TResult>.Rejected(JobStartFailure.InvalidRequest);
         }
 
-        return transport.RecoverAsync(key, cancellationToken);
+        return Typed(job, await transport.RecoverAsync(key, cancellationToken));
     }
 
     /// <inheritdoc/>
@@ -177,5 +195,30 @@ public sealed class JobClient(IJobStartTransport transport, JsonSerializerOption
     {
         ArgumentNullException.ThrowIfNull(ticket);
         return transport.GetStatusAsync(ticket.Job, ticket.WorkId, cancellationToken);
+    }
+
+    /// <summary>Maps a carrier result to the typed result and parses the work ID of an accepted receipt one time.</summary>
+    private static JobStartResult<TResult> Typed<TRequest, TResult>(JobHandle<TRequest, TResult> job, JobStartResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        switch (result)
+        {
+            case JobStartResult.Accepted accepted:
+                JobTicket<TResult> ticket;
+                try
+                {
+                    ticket = job.Ticket(accepted.Receipt);
+                }
+                catch (ArgumentException exception)
+                {
+                    throw new InvalidDataException("The carrier returned a receipt that does not match the declared job or that carries no valid work ID.", exception);
+                }
+
+                return new JobStartResult<TResult>.Accepted(ticket, accepted.Receipt, accepted.Replayed);
+            case JobStartResult.Rejected rejected:
+                return new JobStartResult<TResult>.Rejected(rejected.Reason, rejected.RetryAfter);
+            default:
+                throw new InvalidDataException("The carrier returned an unknown start result.");
+        }
     }
 }

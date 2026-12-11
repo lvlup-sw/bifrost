@@ -22,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task ADeferredScheduledVisitIsDeliveredUnderTheReboundDigestOnceCapacityExists()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
         var ct = timeout.Token;
         var serviceKey = "rebind-" + Guid.NewGuid().ToString("N");
         var before = CompileRebindService(serviceKey, attempts: 2);

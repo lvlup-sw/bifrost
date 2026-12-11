@@ -111,11 +111,11 @@ public sealed class OntologyP22Tests
         provider.Seed(new P22Customer("cust-2"), "cust-2", nameof(P22Customer));
         provider.Seed(new P22Customer("cust-3"), "cust-3", nameof(P22Customer));
 
-        await writer.RelateAsync(nameof(P22Order), "ord-1", "customers", nameof(P22Customer), "cust-2");
-        await writer.RelateAsync(nameof(P22Order), "ord-1", "customers", nameof(P22Customer), "cust-1");
-        await writer.RelateAsync(nameof(P22Order), "ord-1", "customers", nameof(P22Customer), "cust-2");
-        await writer.RelateAsync(nameof(P22Order), "ord-1", "customers", nameof(P22Customer), "cust-3");
-        await writer.RelateAsync(nameof(P22Order), "ord-1", "customers", nameof(P22Customer), "cust-1");
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(P22Order), SourceId = "ord-1", LinkName = "customers", TargetDescriptor = nameof(P22Customer), TargetId = "cust-2" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(P22Order), SourceId = "ord-1", LinkName = "customers", TargetDescriptor = nameof(P22Customer), TargetId = "cust-1" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(P22Order), SourceId = "ord-1", LinkName = "customers", TargetDescriptor = nameof(P22Customer), TargetId = "cust-2" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(P22Order), SourceId = "ord-1", LinkName = "customers", TargetDescriptor = nameof(P22Customer), TargetId = "cust-3" });
+        await writer.RelateAsync(new RelateRequest { SourceDescriptor = nameof(P22Order), SourceId = "ord-1", LinkName = "customers", TargetDescriptor = nameof(P22Customer), TargetId = "cust-1" });
 
         var expr = new TraverseLinkExpression(
             new RootExpression(typeof(P22Order), nameof(P22Order)),

@@ -22,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(true)]
     public async Task ReviewedProducerChildRetainsItsOriginAndReplaysOnlyTheGrantedDecision(bool scheduled)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(45)));
         var ct = timeout.Token;
         var service = Service.Create("one-job-" + Guid.NewGuid().ToString("N"));
         var schema = new Schema<int>(Schema);
@@ -61,7 +61,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         await using var firstScope = fixture.OpenEffectScope();
         var store = firstScope.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
-        var caller = new RemoteJobPrincipal("rerun-" + Guid.NewGuid().ToString("N"), "author");
+        var caller = new RemoteJobPrincipal { TenantId = "rerun-" + Guid.NewGuid().ToString("N"), ActorId = "author" };
         var request = new JobStartV1(1, key, "invoice", job.InputSchema, Json(2));
         var journal = firstScope.ServiceProvider.GetRequiredService<PostgresWorkflowScheduleJournal>();
         await journal.InitializeAsync(ct);

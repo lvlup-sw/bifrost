@@ -11,25 +11,38 @@ namespace Bifrost.Agents.Workers;
 /// <remarks>Build this value from the admitted execution scope. Do not bind it from tool arguments or model output.</remarks>
 public sealed class AgentAuthority
 {
-    /// <summary>Copies the trusted identity and its grants into an immutable scope.</summary>
-    public AgentAuthority(string tenant, string actor, IEnumerable<string> grants)
+    /// <summary>The authoritative tenant partition.</summary>
+    public required string Tenant
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
-        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
-        ArgumentNullException.ThrowIfNull(grants);
-        this.Tenant = tenant;
-        this.Actor = actor;
-        this.Grants = grants.ToImmutableHashSet(StringComparer.Ordinal);
+        get;
+        init
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value, nameof(Tenant));
+            field = value;
+        }
     }
 
-    /// <summary>The authoritative tenant partition.</summary>
-    public string Tenant { get; }
-
     /// <summary>The authenticated actor within the tenant.</summary>
-    public string Actor { get; }
+    public required string Actor
+    {
+        get;
+        init
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value, nameof(Actor));
+            field = value;
+        }
+    }
 
-    /// <summary>The grants available to this authenticated execution.</summary>
-    public ImmutableHashSet<string> Grants { get; }
+    /// <summary>The grants available to this authenticated execution. The set compares grants by ordinal value.</summary>
+    public required ImmutableHashSet<string> Grants
+    {
+        get;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value, nameof(Grants));
+            field = value.WithComparer(StringComparer.Ordinal);
+        }
+    }
 }
 
 /// <summary>Identifies a claimed attempt of a specific workflow invocation and generation.</summary>

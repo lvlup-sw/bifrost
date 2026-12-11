@@ -56,10 +56,10 @@ internal static class BifrostOperatorParity
         var issuer = new BifrostEffectFreeRerunClient(http);
         var action = Guid.NewGuid();
         var request = new JobEffectFreeRerunRequestV1(1, "never started");
-        var result = await issuer.IssueAsync(job, workId, action, request);
+        var result = await issuer.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = workId, DecisionId = action }, request);
         await Assert.That(result.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
-        await Assert.That(await issuer.IssueAsync(job, workId, action, request)).IsEqualTo(result);
-        await Assert.That((await issuer.IssueAsync(job, workId, Guid.NewGuid(), request)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
+        await Assert.That(await issuer.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = workId, DecisionId = action }, request)).IsEqualTo(result);
+        await Assert.That((await issuer.IssueAsync(new EffectFreeRerunTarget { Job = job, WorkId = workId, DecisionId = Guid.NewGuid() }, request)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
         var audit = (await new BifrostWorkActionAuditClient(http).GetActionAuditAsync(job, workId, action))!;
         await Assert.That(audit.DecisionReason).IsEqualTo(request.Reason);
         await Assert.That(audit.CommittedRevision).IsEqualTo(2L);

@@ -5,12 +5,16 @@ using Bifrost.Services.Routes;
 namespace Bifrost.Samples.OrderExport;
 
 internal sealed record PrepareExportState(ExportState Export, bool PreviewRequested, int RowCount = 0,
-    long TotalQuantity = 0, int GroupCount = 0, int CheckedRows = 0, ExportResult? Preview = null);
+    long TotalQuantity = 0, int GroupCount = 0, int CheckedRows = 0, ExportResult? Preview = null, string? PendingReview = null);
 
 internal sealed record GroupingState(ImmutableArray<OrderRow> Rows, int Count = 0);
 
 internal static class ExportPreparation
 {
+    [Binding("orders.prepare.await-review")]
+    internal static PrepareExportState AwaitReview(PrepareExportState state, DispatchReviewRequired review) =>
+        state with { PendingReview = review.Code };
+
     [Binding("orders.prepare.load-window")]
     internal static PrepareExportState LoadWindow(PrepareExportState state) => state with { RowCount = state.Export.Rows.Length };
 
@@ -75,7 +79,7 @@ internal static class ExportPreparation
     [Binding("orders.prepare.attach-preview")]
     internal static PrepareExportState AttachPreview(PrepareExportState state, ExportResult result) =>
         result.Artifact.MediaType == "application/json" && result.Source == state.Export.Source && result.Rows == state.RowCount
-            ? state with { Preview = result }
+            ? state with { Preview = result, PendingReview = null }
             : throw new InvalidOperationException("The preview must describe the pinned export.");
 
     [Binding("orders.prepare.release-preview")]
@@ -83,5 +87,5 @@ internal static class ExportPreparation
 
     [Binding("orders.prepare.attach-file")]
     internal static PrepareExportState AttachFile(PrepareExportState state, ExportResult result) =>
-        state with { Export = OrderExportDefinition.Record(state.Export, result) };
+        state with { Export = OrderExportDefinition.Record(state.Export, result), PendingReview = null };
 }
