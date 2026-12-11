@@ -70,5 +70,5 @@
         "payloadDigest"
     ],
     "description": "Unary request body for `POST /bifrost/v1/effects:authorize`, acquiring a durable\n`WorkflowEffectJournal` permit before executing a non-idempotent external mutation (`R5`).",
-    "additionalProperties": false
+    "additionalProperties": true
 }

@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { EffectObservationDispositionV1Schema } from "./EffectObservationDispositionV1.js";
 
-export const EffectObserveRequestV1Schema = z.strictObject({
+export const EffectObserveRequestV1Schema = z.looseObject({
     "protocolVersion": z.literal("1.0"),
     "tenant": z.string().min(1).regex(new RegExp("\\S")),
     "invocationId": z.string().min(1).regex(new RegExp("\\S")),

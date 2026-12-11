@@ -38,5 +38,5 @@
         "value"
     ],
     "description": "`kind: \"memo\"` NDJSON frame persisting a `JobAttemptContext.RunAsync<T>` sub-step\noutcome under the active attempt's `leaseToken` fence (`R5`).",
-    "additionalProperties": false
+    "additionalProperties": true
 }

@@ -62,5 +62,5 @@
         "upcasters"
     ],
     "description": "Discovery manifest returned by a Handler SDK worker (`GET /bifrost/v1/discovery`)\nwhen an immutable deployment is registered with `Bifrost.Server` (`B3`).",
-    "additionalProperties": false
+    "additionalProperties": true
 }

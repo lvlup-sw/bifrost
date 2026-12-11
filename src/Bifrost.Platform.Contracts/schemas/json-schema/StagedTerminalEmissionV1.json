@@ -40,5 +40,5 @@
         "payload"
     ],
     "description": "Named `End` terminal message emission pre-staged when a continuation reaches an emitting terminal node.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

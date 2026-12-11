@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const StateEnvelopeV1Schema = z.strictObject({
+export const StateEnvelopeV1Schema = z.looseObject({
     "schemaId": z.string().min(1).regex(new RegExp("\\S")),
     "schemaVersion": z.int().min(1).max(2147483647),
     "digest": z.string().min(71).max(71).regex(new RegExp("^sha256:[0-9a-f]{64}$")),

@@ -17,7 +17,6 @@ namespace Bifrost.Contracts.Generated;
 /// Blob tiering and client-side payload encryption are deferred past 4.2.0; v1 pins
 /// `encoding` to `&quot;inline&quot;` and enforces an inline UTF-8 payload cap of 262,144 bytes (256 KiB).
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StateEnvelopeV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

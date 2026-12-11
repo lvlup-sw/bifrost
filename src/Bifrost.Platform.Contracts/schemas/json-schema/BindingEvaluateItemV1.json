@@ -88,5 +88,5 @@
         "evaluatedAtUtc"
     ],
     "description": "One pure evaluation item inside a batched `POST /bifrost/v1/bindings:evaluate` request.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

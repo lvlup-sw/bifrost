@@ -47,5 +47,5 @@
         "sha256"
     ],
     "description": "Citation / retrieval source digest recorded inside `WorkflowInferenceEvidenceV1`.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

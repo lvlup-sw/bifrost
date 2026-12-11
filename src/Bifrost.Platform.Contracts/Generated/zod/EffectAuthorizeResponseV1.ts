@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { EffectPermitDispositionV1Schema } from "./EffectPermitDispositionV1.js";
 
-export const EffectAuthorizeResponseV1Schema = z.strictObject({
+export const EffectAuthorizeResponseV1Schema = z.looseObject({
     "disposition": EffectPermitDispositionV1Schema,
     "permitId": z.string().min(1).regex(new RegExp("\\S")),
     "fenceRevision": z.int().min(1).max(2147483647),

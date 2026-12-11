@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const HandlerBindingDescriptorV1Schema = z.strictObject({
+export const HandlerBindingDescriptorV1Schema = z.looseObject({
     "bindingId": z.string().min(1).regex(new RegExp("\\S")),
     "inputSchemas": z.array(z.string()),
     "outputSchema": z.string().min(1).regex(new RegExp("\\S")),

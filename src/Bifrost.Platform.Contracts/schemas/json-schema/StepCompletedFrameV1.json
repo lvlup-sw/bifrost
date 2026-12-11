@@ -56,5 +56,5 @@
         "outcome"
     ],
     "description": "`kind: \"completed\"` NDJSON terminal frame carrying the step outcome, optional\n`WorkflowInferenceEvidenceV1`, and optional `B1` speculative continuation (`R2`, `R6`).",
-    "additionalProperties": false
+    "additionalProperties": true
 }

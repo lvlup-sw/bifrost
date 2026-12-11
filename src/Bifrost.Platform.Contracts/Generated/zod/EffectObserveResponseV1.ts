@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const EffectObserveResponseV1Schema = z.strictObject({
+export const EffectObserveResponseV1Schema = z.looseObject({
     "acknowledged": z.boolean(),
     "quarantined": z.boolean(),
     "recordedRevision": z.int().min(1).max(2147483647),

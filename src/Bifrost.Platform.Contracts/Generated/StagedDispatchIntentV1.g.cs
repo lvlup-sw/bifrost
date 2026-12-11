@@ -14,7 +14,6 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// Successor `Dispatch` intent pre-staged inside `SpeculativeContinuationV1` or `BindingEvaluateResultV1`.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StagedDispatchIntentV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

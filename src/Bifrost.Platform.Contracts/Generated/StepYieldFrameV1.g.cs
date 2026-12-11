@@ -15,7 +15,6 @@ namespace Bifrost.Contracts.Generated;
 /// `kind: &quot;yield&quot;` NDJSON terminal frame mapping `DurableHandlerYield` so the worker
 /// releases its execution slot and allocator lease until `recheckAtUtc` (`R6`).
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StepYieldFrameV1 : StepStreamFrameV1, IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const HandlerUpcasterDescriptorV1Schema = z.strictObject({
+export const HandlerUpcasterDescriptorV1Schema = z.looseObject({
     "schemaId": z.string().min(1).regex(new RegExp("\\S")),
     "fromVersion": z.int().min(1).max(2147483647),
     "toVersion": z.int().min(2).max(2147483647),

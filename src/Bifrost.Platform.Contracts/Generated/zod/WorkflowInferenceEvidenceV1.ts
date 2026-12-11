@@ -9,7 +9,7 @@ import { z } from "zod";
 import { InferenceRetrievalPinV1Schema } from "./InferenceRetrievalPinV1.js";
 import { InferenceSourceEvidenceV1Schema } from "./InferenceSourceEvidenceV1.js";
 
-export const WorkflowInferenceEvidenceV1Schema = z.strictObject({
+export const WorkflowInferenceEvidenceV1Schema = z.looseObject({
     "actor": z.string().min(1).regex(new RegExp("\\S")),
     "modelId": z.string().min(1).regex(new RegExp("\\S")),
     "retrieval": InferenceRetrievalPinV1Schema.optional(),

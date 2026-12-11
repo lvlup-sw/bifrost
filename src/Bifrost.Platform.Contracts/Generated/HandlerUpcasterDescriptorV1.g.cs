@@ -14,7 +14,6 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// Declared `IWorkflowStateUpcaster` step advertised during deployment discovery (`B3`, `B4`).
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record HandlerUpcasterDescriptorV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

@@ -27,5 +27,5 @@
         "retrievalProfile"
     ],
     "description": "Retrieval profile pin recorded inside `WorkflowInferenceEvidenceV1`.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

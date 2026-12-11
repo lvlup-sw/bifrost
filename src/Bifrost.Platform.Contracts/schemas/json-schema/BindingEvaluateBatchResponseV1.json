@@ -22,5 +22,5 @@
         "results"
     ],
     "description": "Batched unary response body from `POST /bifrost/v1/bindings:evaluate` (`B2`).",
-    "additionalProperties": false
+    "additionalProperties": true
 }

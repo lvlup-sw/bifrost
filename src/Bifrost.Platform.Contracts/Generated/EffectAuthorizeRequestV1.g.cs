@@ -15,7 +15,6 @@ namespace Bifrost.Contracts.Generated;
 /// Unary request body for `POST /bifrost/v1/effects:authorize`, acquiring a durable
 /// `WorkflowEffectJournal` permit before executing a non-idempotent external mutation (`R5`).
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record EffectAuthorizeRequestV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

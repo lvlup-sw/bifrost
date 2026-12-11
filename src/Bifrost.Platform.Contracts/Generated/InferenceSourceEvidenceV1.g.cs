@@ -14,7 +14,6 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// Citation / retrieval source digest recorded inside `WorkflowInferenceEvidenceV1`.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record InferenceSourceEvidenceV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

@@ -32,5 +32,5 @@
         "value"
     ],
     "description": "One previously committed sub-step memo hydrated inline on `attempt > 1` (`R5`).",
-    "additionalProperties": false
+    "additionalProperties": true
 }

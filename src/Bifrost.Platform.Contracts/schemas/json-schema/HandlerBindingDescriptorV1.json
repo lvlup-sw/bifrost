@@ -34,5 +34,5 @@
         "outputSchema"
     ],
     "description": "Exported binding descriptor in `HandlerDiscoveryManifestV1`, carrying optional\ncompiler-emitted `B3-lite` RFC 6901 JSON Pointer hints (`R2`).",
-    "additionalProperties": false
+    "additionalProperties": true
 }

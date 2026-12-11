@@ -15,7 +15,6 @@ namespace Bifrost.Contracts.Generated;
 /// Exported binding descriptor in `HandlerDiscoveryManifestV1`, carrying optional
 /// compiler-emitted `B3-lite` RFC 6901 JSON Pointer hints (`R2`).
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record HandlerBindingDescriptorV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

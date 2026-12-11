@@ -6,6 +6,6 @@
 
 import { z } from "zod";
 
-export const BindingEvaluateKindV1Schema = z.enum(["workflow_start", "step_continuation", "signal_delivered", "signal_timed_out", "approval_decided", "sleep_wake", "child_completed", "fork_join_merge", "failure_or_compensation", "prepare_compensation", "upcast_and_prepare", "standalone_submission", "schedule_occurrence"]);
+export const BindingEvaluateKindV1Schema = z.enum(["workflow_start", "step_continuation", "signal_delivered", "signal_timed_out", "approval_decided", "sleep_wake", "child_completed", "fork_join_merge", "failure_or_compensation", "prepare_compensation", "upcast_and_prepare", "standalone_submission", "schedule_occurrence", "supervised_dispatch_policy"]);
 
 export type BindingEvaluateKindV1 = z.infer<typeof BindingEvaluateKindV1Schema>;

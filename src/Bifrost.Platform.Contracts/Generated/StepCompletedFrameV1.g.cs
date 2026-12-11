@@ -15,7 +15,6 @@ namespace Bifrost.Contracts.Generated;
 /// `kind: &quot;completed&quot;` NDJSON terminal frame carrying the step outcome, optional
 /// `WorkflowInferenceEvidenceV1`, and optional `B1` speculative continuation (`R2`, `R6`).
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StepCompletedFrameV1 : StepStreamFrameV1, IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

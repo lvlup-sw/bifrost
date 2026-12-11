@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const StagedDispatchIntentV1Schema = z.strictObject({
+export const StagedDispatchIntentV1Schema = z.looseObject({
     "jobName": z.string().min(1).regex(new RegExp("\\S")),
     "jobVersion": z.int().min(1).max(2147483647),
     "request": z.unknown(),

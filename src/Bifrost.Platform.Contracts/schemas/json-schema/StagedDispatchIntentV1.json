@@ -58,5 +58,5 @@
         "deadlineUtc"
     ],
     "description": "Successor `Dispatch` intent pre-staged inside `SpeculativeContinuationV1` or `BindingEvaluateResultV1`.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

@@ -15,7 +15,6 @@ namespace Bifrost.Contracts.Generated;
 /// Request body for `POST /bifrost/v1/steps:execute` over HTTP/2.
 /// Server-initiated cancellation resets the HTTP/2 stream (`RST_STREAM` `CANCEL`).
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StepExecuteRequestV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

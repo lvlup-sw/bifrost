@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { SpeculativeContinuationV1Schema } from "./SpeculativeContinuationV1.js";
 
-export const BindingEvaluateResultV1Schema = z.strictObject({
+export const BindingEvaluateResultV1Schema = z.looseObject({
     "itemId": z.string().min(1).regex(new RegExp("\\S")),
     "succeeded": z.boolean(),
     "continuation": SpeculativeContinuationV1Schema.optional(),

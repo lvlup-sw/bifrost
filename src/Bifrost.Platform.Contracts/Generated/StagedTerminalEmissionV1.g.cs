@@ -14,7 +14,6 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// Named `End` terminal message emission pre-staged when a continuation reaches an emitting terminal node.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StagedTerminalEmissionV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

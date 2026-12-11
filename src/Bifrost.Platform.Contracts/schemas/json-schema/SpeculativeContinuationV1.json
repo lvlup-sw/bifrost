@@ -48,5 +48,5 @@
         "loopIterations"
     ],
     "description": "Precomputed `B1` / `B2` workflow continuation transition.\n\nWhen returned on `StepCompletedFrameV1`, `Bifrost.Server` commits the step outcome\nunconditionally and applies this continuation in the same single-RTT SQL CTE if and\nonly if `workflow_run_cursor.revision == expectedRunRevision`.",
-    "additionalProperties": false
+    "additionalProperties": true
 }

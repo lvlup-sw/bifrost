@@ -14,7 +14,6 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// One previously committed sub-step memo hydrated inline on `attempt &gt; 1` (`R5`).
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record HandlerMemoEntryV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

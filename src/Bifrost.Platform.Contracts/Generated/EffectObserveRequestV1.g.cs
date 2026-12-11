@@ -17,7 +17,6 @@ namespace Bifrost.Contracts.Generated;
 /// `effects:observe` commits `&quot;applied&quot;` or `&quot;aborted&quot;`, the server quarantines
 /// the visit in `ReviewRequired`.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record EffectObserveRequestV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

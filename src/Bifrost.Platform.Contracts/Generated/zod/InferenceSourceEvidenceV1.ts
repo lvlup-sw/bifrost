@@ -6,7 +6,7 @@
 
 import { z } from "zod";
 
-export const InferenceSourceEvidenceV1Schema = z.strictObject({
+export const InferenceSourceEvidenceV1Schema = z.looseObject({
     "source": z.string().min(1).regex(new RegExp("\\S")),
     "revision": z.string().min(1).regex(new RegExp("\\S")),
     "sha256": z.string().min(64).max(64).regex(new RegExp("^[0-9a-f]{64}$")),

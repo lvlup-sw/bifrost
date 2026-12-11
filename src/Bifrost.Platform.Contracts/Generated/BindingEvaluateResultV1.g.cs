@@ -14,7 +14,6 @@ namespace Bifrost.Contracts.Generated;
 /// <summary>
 /// One evaluation result corresponding to an item in `BindingEvaluateBatchRequestV1`.
 /// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record BindingEvaluateResultV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
     /// <summary>

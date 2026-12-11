@@ -9,7 +9,7 @@ import { z } from "zod";
 import { HandlerMemoEntryV1Schema } from "./HandlerMemoEntryV1.js";
 import { StepContinuationContextV1Schema } from "./StepContinuationContextV1.js";
 
-export const StepExecuteRequestV1Schema = z.strictObject({
+export const StepExecuteRequestV1Schema = z.looseObject({
     "protocolVersion": z.literal("1.0"),
     "tenant": z.string().min(1).regex(new RegExp("\\S")),
     "invocationId": z.string().min(1).regex(new RegExp("\\S")),

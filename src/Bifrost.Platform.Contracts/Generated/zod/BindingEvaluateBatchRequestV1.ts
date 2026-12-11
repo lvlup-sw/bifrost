@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { BindingEvaluateItemV1Schema } from "./BindingEvaluateItemV1.js";
 
-export const BindingEvaluateBatchRequestV1Schema = z.strictObject({
+export const BindingEvaluateBatchRequestV1Schema = z.looseObject({
     "protocolVersion": z.literal("1.0"),
     "deploymentId": z.string().min(1).regex(new RegExp("\\S")),
     "graphDigest": z.string().min(64).max(64).regex(new RegExp("^[0-9a-f]{64}$")),
