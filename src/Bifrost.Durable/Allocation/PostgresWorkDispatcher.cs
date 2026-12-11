@@ -2851,7 +2851,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         NpgsqlParameter<ArraySegment<string>> Results,
         NpgsqlParameter<ArraySegment<string>> Reasons);
 
-    private static CompletionSegmentParameters AddCompletionSegmentParameters(NpgsqlCommand command)
+    private static CompletionSegmentParameters AddCompletionSegmentParameters(NpgsqlCommand command) =>
+        AddCompletionSegmentParameters(command.Parameters);
+
+    private static CompletionSegmentParameters AddCompletionSegmentParameters(PlannerPinnedCommand command) =>
+        AddCompletionSegmentParameters(command.Parameters);
+
+    private static CompletionSegmentParameters AddCompletionSegmentParameters(NpgsqlParameterCollection parameters)
     {
         var tenants = new NpgsqlParameter<ArraySegment<string>>
         {
@@ -2883,12 +2889,12 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
             TypedValue = ArraySegment<string>.Empty,
         };
-        command.Parameters.Add(tenants);
-        command.Parameters.Add(workIds);
-        command.Parameters.Add(leaseIds);
-        command.Parameters.Add(kinds);
-        command.Parameters.Add(results);
-        command.Parameters.Add(reasons);
+        parameters.Add(tenants);
+        parameters.Add(workIds);
+        parameters.Add(leaseIds);
+        parameters.Add(kinds);
+        parameters.Add(results);
+        parameters.Add(reasons);
         return new CompletionSegmentParameters(tenants, workIds, leaseIds, kinds, results, reasons);
     }
 
@@ -3088,11 +3094,6 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             CancellationToken cancellationToken = default,
             bool warmPlpgsqlPlans = false)
         {
-            await using (var initCmd = new NpgsqlCommand("SET jit = off;", connection))
-            {
-                await initCmd.ExecuteNonQueryAsync(cancellationToken);
-            }
-
             int keyCap = limits.FairnessKey?.Concurrency ?? 0;
             TimeSpan retention = limits.ReceiptRetention ?? TimeSpan.Zero;
 
@@ -3438,17 +3439,17 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     internal sealed class PreparedBatchSession : IAsyncDisposable
     {
         private readonly NpgsqlConnection connection;
-        private readonly NpgsqlCommand grantCommand;
+        private readonly PlannerPinnedCommand grantCommand;
         private readonly NpgsqlParameter<int> grantWantedParam;
-        private readonly NpgsqlCommand? fastWakeLockCommand;
+        private readonly PlannerPinnedCommand? fastWakeLockCommand;
         private readonly NpgsqlParameter<int>? fastWakeWantedParam;
-        private readonly NpgsqlCommand? fastWakeFinalizeSucceededCommand;
-        private readonly NpgsqlCommand? fastWakeFinalizeLeaseCommand;
-        private readonly NpgsqlCommand completeCommand;
+        private readonly PlannerPinnedCommand? fastWakeFinalizeSucceededCommand;
+        private readonly PlannerPinnedCommand? fastWakeFinalizeLeaseCommand;
+        private readonly PlannerPinnedCommand completeCommand;
         private readonly CompletionSegmentParameters completeParams;
-        private readonly NpgsqlCommand inlineCompleteCommand;
+        private readonly PlannerPinnedCommand inlineCompleteCommand;
         private readonly CompletionSegmentParameters inlineCompleteParams;
-        private readonly NpgsqlCommand handoffCommand;
+        private readonly PlannerPinnedCommand handoffCommand;
         private readonly CompletionSegmentParameters handoffCompletionParams;
         private readonly NpgsqlParameter<int> handoffMaxGrantsParam;
         private readonly NpgsqlParameter<bool> handoffReplaceAcceptedParam;
@@ -3458,17 +3459,17 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
         private PreparedBatchSession(
             NpgsqlConnection connection,
-            NpgsqlCommand grantCommand,
+            PlannerPinnedCommand grantCommand,
             NpgsqlParameter<int> grantWantedParam,
-            NpgsqlCommand? fastWakeLockCommand,
+            PlannerPinnedCommand? fastWakeLockCommand,
             NpgsqlParameter<int>? fastWakeWantedParam,
-            NpgsqlCommand? fastWakeFinalizeSucceededCommand,
-            NpgsqlCommand? fastWakeFinalizeLeaseCommand,
-            NpgsqlCommand completeCommand,
+            PlannerPinnedCommand? fastWakeFinalizeSucceededCommand,
+            PlannerPinnedCommand? fastWakeFinalizeLeaseCommand,
+            PlannerPinnedCommand completeCommand,
             CompletionSegmentParameters completeParams,
-            NpgsqlCommand inlineCompleteCommand,
+            PlannerPinnedCommand inlineCompleteCommand,
             CompletionSegmentParameters inlineCompleteParams,
-            NpgsqlCommand handoffCommand,
+            PlannerPinnedCommand handoffCommand,
             CompletionSegmentParameters handoffCompletionParams,
             NpgsqlParameter<int> handoffMaxGrantsParam,
             NpgsqlParameter<bool> handoffReplaceAcceptedParam,
@@ -3506,12 +3507,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             CancellationToken cancellationToken = default,
             bool warmPlpgsqlPlans = false)
         {
-            await using (var initCmd = new NpgsqlCommand("SET enable_seqscan = off; SET jit = off;", connection))
-            {
-                await initCmd.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            var grant = new NpgsqlCommand(
+            var grant = new PlannerPinnedCommand(
                 asynchronousGrantCommit ? PostgresAllocator.WithAsynchronousCommit(PostgresAllocator.GrantBatchSql) : PostgresAllocator.GrantBatchSql,
                 connection);
             grant.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
@@ -3519,10 +3515,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             grant.Parameters.Add(grantWanted);
             AddConstantPolicyParameters(grant, limits, topology, leaseDuration);
 
-            NpgsqlCommand? fastWakeLock = null;
+            PlannerPinnedCommand? fastWakeLock = null;
             NpgsqlParameter<int>? fastWakeWanted = null;
-            NpgsqlCommand? fastWakeSucceeded = null;
-            NpgsqlCommand? fastWakeLease = null;
+            PlannerPinnedCommand? fastWakeSucceeded = null;
+            PlannerPinnedCommand? fastWakeLease = null;
             TimeSpan retention = limits.ReceiptRetention ?? TimeSpan.Zero;
             if (limits.FirstInFirstOut &&
                 limits.PerTenant >= limits.Pool &&
@@ -3530,14 +3526,14 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 limits.MaximumAdmissionWindow is null &&
                 topology is null)
             {
-                fastWakeLock = new NpgsqlCommand(PostgresAllocator.LockWakeFifoSql, connection);
+                fastWakeLock = new PlannerPinnedCommand(PostgresAllocator.LockWakeFifoSql, connection);
                 fastWakeLock.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
                 fastWakeWanted = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
                 fastWakeLock.Parameters.Add(fastWakeWanted);
                 fastWakeLock.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = limits.Pool });
                 fastWakeLock.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
 
-                fastWakeSucceeded = new NpgsqlCommand(PostgresAllocator.FinalizeWakeFifoSucceededSql, connection);
+                fastWakeSucceeded = new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoSucceededSql, connection);
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [] });
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
@@ -3546,7 +3542,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [] });
                 fastWakeSucceeded.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
 
-                fastWakeLease = new NpgsqlCommand(PostgresAllocator.FinalizeWakeFifoLeaseSql, connection);
+                fastWakeLease = new PlannerPinnedCommand(PostgresAllocator.FinalizeWakeFifoLeaseSql, connection);
                 fastWakeLease.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = [] });
                 fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
                 fastWakeLease.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = [] });
@@ -3556,13 +3552,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 fastWakeLease.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = retention });
             }
 
-            var complete = new NpgsqlCommand(PostgresAllocator.CompleteBatchSql, connection);
+            var complete = new PlannerPinnedCommand(PostgresAllocator.CompleteBatchSql, connection);
             var completeSegments = AddCompletionSegmentParameters(complete);
 
-            var inlineComplete = new NpgsqlCommand(PostgresAllocator.CompleteInlineClaimSql, connection);
+            var inlineComplete = new PlannerPinnedCommand(PostgresAllocator.CompleteInlineClaimSql, connection);
             var inlineCompleteSegments = AddCompletionSegmentParameters(inlineComplete);
 
-            var handoff = new NpgsqlCommand(
+            var handoff = new PlannerPinnedCommand(
                 fastWakeLock is not null ? PostgresAllocator.HandoffFastFifoSql : PostgresAllocator.HandoffBatchSql,
                 connection);
             var handoffSegments = AddCompletionSegmentParameters(handoff);
@@ -4027,7 +4023,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         }
 
         private static void AddConstantPolicyParameters(
-            NpgsqlCommand command,
+            PlannerPinnedCommand command,
             AllocationLimits limits,
             RelaxedDispatchTopology? topology,
             TimeSpan leaseDuration)

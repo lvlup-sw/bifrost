@@ -1773,6 +1773,7 @@ public sealed partial class ServerWorkflowRuntime
                 {
                     await using var tx = await connection.BeginTransactionAsync(CancellationToken.None);
                     await using var pgBatch = new NpgsqlBatch(connection, tx);
+                    PlannerPinnedCommand.AddPin(pgBatch);
 
                     var termCmd = new NpgsqlBatchCommand(BatchFusedTerminalStepUnnestSql);
                     PopulateTerminalBatchParameters(
@@ -1825,6 +1826,7 @@ public sealed partial class ServerWorkflowRuntime
 
                     await using (var reader = await pgBatch.ExecuteReaderAsync(CancellationToken.None))
                     {
+                        await PlannerPinnedCommand.SkipPinAsync(reader, CancellationToken.None);
                         while (await reader.ReadAsync(CancellationToken.None))
                         {
                             termApplied[reader.GetInt32(0)] = true;
@@ -1852,7 +1854,7 @@ public sealed partial class ServerWorkflowRuntime
                 }
                 else if (termCount > 0)
                 {
-                    await using var cmd = new NpgsqlCommand(BatchFusedTerminalStepUnnestSql, connection);
+                    await using var cmd = new PlannerPinnedCommand(BatchFusedTerminalStepUnnestSql, connection);
                     PopulateTerminalBatchParameters(
                         cmd.Parameters,
                         termOrds,
@@ -1876,7 +1878,7 @@ public sealed partial class ServerWorkflowRuntime
                 }
                 else
                 {
-                    await using var cmd = new NpgsqlCommand(BatchStartAndLeaseWorkflowRunsUnnestSql, connection);
+                    await using var cmd = new PlannerPinnedCommand(BatchStartAndLeaseWorkflowRunsUnnestSql, connection);
                     this.PopulateStartBatchParameters(
                         cmd.Parameters,
                         ords,
@@ -2355,7 +2357,7 @@ public sealed partial class ServerWorkflowRuntime
         var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
         try
         {
-            await using var cmd = new NpgsqlCommand(BatchFusedStepHandoffUnnestSql, connection);
+            await using var cmd = new PlannerPinnedCommand(BatchFusedStepHandoffUnnestSql, connection);
             cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
@@ -2611,7 +2613,7 @@ public sealed partial class ServerWorkflowRuntime
         var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
         try
         {
-            await using var cmd = new NpgsqlCommand(BatchUpdateContinuationsUnnestSql, connection);
+            await using var cmd = new PlannerPinnedCommand(BatchUpdateContinuationsUnnestSql, connection);
             cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
             cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = wfNames });
@@ -2839,11 +2841,6 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         var conn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
-        await using (var initCmd = new NpgsqlCommand("SET enable_seqscan = off; SET jit = off;", conn))
-        {
-            await initCmd.ExecuteNonQueryAsync(CancellationToken.None);
-        }
-
         return (conn, false);
     }
 
@@ -2963,13 +2960,7 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
             await cached.DisposeAsync();
         }
 
-        var conn = await dataSource.OpenConnectionAsync(CancellationToken.None);
-        await using (var initCmd = new NpgsqlCommand("SET enable_seqscan = off; SET jit = off;", conn))
-        {
-            await initCmd.ExecuteNonQueryAsync(CancellationToken.None);
-        }
-
-        return conn;
+        return await dataSource.OpenConnectionAsync(CancellationToken.None);
     }
 
     public async ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool faulted)
@@ -3016,9 +3007,9 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
         private readonly string[] compResultsBuffer = new string[MaxDirectLaneBatchSize];
 
         private NpgsqlConnection? connection;
-        private NpgsqlCommand? claimCommand;
-        private NpgsqlCommand? completeCommand;
-        private NpgsqlCommand? fusedCommand;
+        private PlannerPinnedCommand? claimCommand;
+        private PlannerPinnedCommand? completeCommand;
+        private PlannerPinnedCommand? fusedCommand;
         private int lastClaimCount;
         private int lastCompCount;
 
@@ -3267,7 +3258,7 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
             }
         }
 
-        private static void AddClaimParameters(NpgsqlCommand cmd)
+        private static void AddClaimParameters(PlannerPinnedCommand cmd)
         {
             cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty });
             cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ArraySegment<int>.Empty });
@@ -3288,7 +3279,7 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
             cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 });
         }
 
-        private static void AddCompParameters(NpgsqlCommand cmd)
+        private static void AddCompParameters(PlannerPinnedCommand cmd)
         {
             cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ArraySegment<int>.Empty });
             cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = ArraySegment<string>.Empty });
@@ -3298,7 +3289,7 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
         }
 
         private static void BindClaimParameters(
-            NpgsqlCommand cmd,
+            PlannerPinnedCommand cmd,
             string pool,
             int count,
             int[] ords,
@@ -3337,7 +3328,7 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
         }
 
         private static void BindCompParameters(
-            NpgsqlCommand cmd,
+            PlannerPinnedCommand cmd,
             int offset,
             int count,
             int[] ords,
@@ -3419,20 +3410,16 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
         {
             await this.CloseQuietlyAsync();
             var conn = await laneDataSource.OpenConnectionAsync(cancellationToken);
-            await using (var initCmd = new NpgsqlCommand("SET enable_seqscan = off; SET jit = off;", conn))
-            {
-                await initCmd.ExecuteNonQueryAsync(cancellationToken);
-            }
 
-            var claimCmd = new NpgsqlCommand(PostgresAllocator.TryClaimBatchFifoUnnestSql, conn);
+            var claimCmd = new PlannerPinnedCommand(PostgresAllocator.TryClaimBatchFifoUnnestSql, conn);
             AddClaimParameters(claimCmd);
             await claimCmd.PrepareAsync(cancellationToken);
 
-            var compCmd = new NpgsqlCommand(PostgresAllocator.CompleteBatchFifoSucceededUnnestSql, conn);
+            var compCmd = new PlannerPinnedCommand(PostgresAllocator.CompleteBatchFifoSucceededUnnestSql, conn);
             AddCompParameters(compCmd);
             await compCmd.PrepareAsync(cancellationToken);
 
-            var fusedCmd = new NpgsqlCommand(PostgresAllocator.CompleteAndClaimBatchFifoUnnestSql, conn);
+            var fusedCmd = new PlannerPinnedCommand(PostgresAllocator.CompleteAndClaimBatchFifoUnnestSql, conn);
             AddClaimParameters(fusedCmd);
             AddCompParameters(fusedCmd);
             await fusedCmd.PrepareAsync(cancellationToken);

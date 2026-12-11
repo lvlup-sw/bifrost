@@ -1484,8 +1484,11 @@ public sealed class PostgresAllocatorOptimizationTests
                 return new RowSpec([OidInt8], [[EncodeInt8(this.GenerationValue)]], "SELECT 1");
             }
 
-            if (sql.Contains("SELECT (SELECT count(*) FROM (", StringComparison.Ordinal)
-                && sql.Contains("LIMIT $9) AS open_rows) >= $9", StringComparison.Ordinal))
+            // The pool-full precheck: open rows (plus, since migration 0034, the pool's resident active_count)
+            // compared with the ceiling in $9.
+            if (sql.Contains("FROM bifrost_allocation.open_work AS i WHERE i.pool = $1", StringComparison.Ordinal)
+                && sql.Contains("AS open_rows", StringComparison.Ordinal)
+                && sql.Contains(">= $9", StringComparison.Ordinal))
             {
                 int ceiling = boundParams.Length > 8 && boundParams[8].Length == 4
                     ? BinaryPrimitives.ReadInt32BigEndian(boundParams[8])
