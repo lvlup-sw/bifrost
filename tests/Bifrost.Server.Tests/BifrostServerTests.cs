@@ -37,10 +37,8 @@ public sealed class BifrostServerTests
     [Test]
     public async Task ServerExecutesTwoStepWorkflowSignalsQueriesAndAttachesOverHttp2()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         int bindingBatchRequests = 0;
@@ -241,10 +239,8 @@ public sealed class BifrostServerTests
     [Test]
     public async Task BatchedBindingsCoalesceAndPointerHintsAvoidRemoteCallsAndTracesSpanEndToEnd()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         var recordedActivities = new ConcurrentBag<Activity>();
@@ -435,10 +431,8 @@ public sealed class BifrostServerTests
     [Test]
     public async Task TenantScopedInspectionIsolatesWorkflowRunsAndPoolSlicesBehindDurableInspector()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
@@ -545,10 +539,8 @@ public sealed class BifrostServerTests
     [Test]
     public async Task CancellingStepExecutionResetsHttp2StreamAndAbortsWorkerRequest()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         var workerStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -630,10 +622,8 @@ public sealed class BifrostServerTests
     [Test]
     public async Task PreparedDirectClaimAndCompleteLanesHandleConcurrentBurstAndDeferredDispatchWithoutPendingRows()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         int executedSteps = 0;
@@ -735,10 +725,8 @@ public sealed class BifrostServerTests
     [Test]
     public async Task StartJobBatchDirectLeasesMonotonicBoundaryTableAndSpillsOverflowInFifoOrder()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         TaskCompletionSource<bool> releaseWorkers = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -897,10 +885,8 @@ public sealed class BifrostServerTests
     [Test]
     public async Task ThreeStepFusedWorkflowRotatesSingleCarrierIntentRowExecutesHotUpdatesOnWorkflowRunAndSynthesizesStepHistory()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
 
@@ -1026,6 +1012,34 @@ public sealed class BifrostServerTests
             await Assert.That(stepHistory.Count).IsEqualTo(3);
             await Assert.That(stepHistory.Select(h => h.NodeKey).SequenceEqual(["step-1", "step-2", "step-3"])).IsTrue();
             await Assert.That(stepHistory.Select(h => h.EffectScope).Distinct(StringComparer.Ordinal).Count()).IsEqualTo(3);
+
+            // Group commit appends one workflow_checkpoint row per step instead of rewriting an inline array on the
+            // run row, and a rewind restores its state from those rows.
+            await using (var checkpointConn = await serverDataSource.OpenConnectionAsync())
+            {
+                await using var checkpointCmd = new NpgsqlCommand(
+                    """
+                    SELECT (SELECT jsonb_array_length(wr.checkpoints) FROM bifrost_server.workflow_run AS wr
+                            WHERE wr.tenant = 'tenant-hot' AND wr.workflow_name = 'hot-three-step' AND wr.scope = 'hot-run-0'),
+                           (SELECT string_agg(cp.node_key, ',' ORDER BY cp.revision) FROM bifrost_server.workflow_checkpoint AS cp
+                            WHERE cp.tenant = 'tenant-hot' AND cp.workflow_name = 'hot-three-step' AND cp.scope = 'hot-run-0')
+                    """,
+                    checkpointConn);
+                await using var checkpointReader = await checkpointCmd.ExecuteReaderAsync();
+                await Assert.That(await checkpointReader.ReadAsync()).IsTrue();
+                await Assert.That(checkpointReader.GetInt32(0)).IsEqualTo(0);
+                await Assert.That(checkpointReader.GetString(1)).IsEqualTo("step-1,step-2,step-3");
+            }
+
+            var restarted = await runtime.RestartWorkflowAsync(
+                "tenant-hot",
+                "hot-three-step",
+                1,
+                "hot-run-0",
+                new ServerWorkflowRestartRequest { FromNode = "step-2", Reason = "rewind from a checkpoint row" });
+            await Assert.That(restarted.Generation).IsEqualTo(2);
+            var resettled = await runtime.AttachWorkflowAsync("tenant-hot", "hot-three-step", 1, "hot-run-0");
+            await Assert.That(resettled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         }
 
         await serverDataSource.DisposeAsync();
@@ -1057,8 +1071,9 @@ public sealed class BifrostServerTests
 
         await Assert.That(indexDef.Contains("started_at DESC", StringComparison.Ordinal)).IsTrue();
         await Assert.That(indexDef.Contains("updated_at", StringComparison.Ordinal)).IsFalse();
-        await Assert.That(totalIntentRows).IsEqualTo(runCount);
-        await Assert.That(completedIntentRows).IsEqualTo(runCount);
+        // One carrier row per run, plus one for the rewound run's second generation.
+        await Assert.That(totalIntentRows).IsEqualTo(runCount + 1);
+        await Assert.That(completedIntentRows).IsEqualTo(runCount + 1);
         await Assert.That(wfRunHotUpdates).IsGreaterThanOrEqualTo(runCount * 2L);
         await Assert.That(intentHotUpdates).IsGreaterThanOrEqualTo(runCount * 2L);
     }

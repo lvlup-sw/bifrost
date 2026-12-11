@@ -51,10 +51,8 @@ public sealed class ServerRecoveryAndSoakTests
     [Test]
     public async Task MidStepStreamAbortReclaimsLeaseHydratesInlineMemoSnapshotAndCompletesWithoutDuplicateSubstepOrForkedCursor()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         var harness = new ServerLeaseFaultHarness();
@@ -208,10 +206,8 @@ public sealed class ServerRecoveryAndSoakTests
     [Test]
     public async Task StreamKillBetweenEffectPermitAndObservationQuarantinesWorkflowInReviewRequiredWithZeroDuplicateExternalCalls()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         var harness = new ServerLeaseFaultHarness();
@@ -302,10 +298,8 @@ public sealed class ServerRecoveryAndSoakTests
     [Test]
     public async Task DelayedZombieLeaseCallbacksFailClosedWithConflictAcrossMemosEffectsAndAwakeablesAfterLeaseRotation()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         var harness = new ServerLeaseFaultHarness();
@@ -472,10 +466,8 @@ public sealed class ServerRecoveryAndSoakTests
     [Test]
     public async Task ContinuousWorkflowSoakSustainsZeroForkedCursorsZeroLostStepsAndFlatHeapAndBTreePageCounts()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         TimeSpan totalDuration = ResolveSoakDuration();
@@ -629,10 +621,8 @@ public sealed class ServerRecoveryAndSoakTests
     [Test]
     public async Task ExpiredInFlightWorkflowLeaseRecoversAcrossServerRestartWithInlineMemoReplay()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         var harness = new ServerLeaseFaultHarness();
@@ -935,10 +925,8 @@ public sealed class ServerRecoveryAndSoakTests
     [Test]
     public async Task UnkeyedServerJobsSupersedeAndExpiredLeaseRecoveryPerformZeroOpenWorkWritesWhileMaintainingExactPoolCounters()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         var parkedCancelStep = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1091,10 +1079,8 @@ public sealed class ServerRecoveryAndSoakTests
     [Test]
     public async Task RotatedStepTwoUnconfirmedExternalEffectQuarantinesRunInReviewRequiredWithoutRotatingToStepThree()
     {
-        if (GetBaseConnectionString() is not { } baseConn)
-        {
-            return;
-        }
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         var harness = new ServerLeaseFaultHarness();
