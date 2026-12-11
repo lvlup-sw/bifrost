@@ -154,6 +154,8 @@ public sealed partial class PostgresAllocatorTests
 
         await Assert.That(completed).IsEqualTo((long)(trickle + backlog));
         await Assert.That(handled.Count).IsEqualTo(trickle + backlog);
+        await Assert.That(handled.Values.All(static n => n == 1)).IsTrue();
+        await Assert.That(dispatcher.LowDepthExpansions).IsGreaterThanOrEqualTo(1L);
         await using var census = new NpgsqlCommand(
             """
             SELECT
@@ -168,6 +170,119 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(reader.GetInt64(0)).IsEqualTo(0L);
         await Assert.That(reader.GetInt64(1)).IsEqualTo(0L);
         await Assert.That(reader.GetInt64(2)).IsEqualTo(2L);
+    }
+
+    /// <remarks>
+    /// Twelve reservations sit on the first stripe of shard 0 and twelve on the last stripe of shard 1. Shard 0 first
+    /// grants its own twelve. A collapsed handoff that completes those twelve then grants the twelve of shard 1 and
+    /// charges them to shard 0. Shard 1's row does not change.
+    /// </remarks>
+    [Test]
+    public async Task HandoffRelaxedShardBatch_CollapsedSession_GrantsOtherShardStripesOnCallingShard()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var connection = await dataSource.OpenConnectionAsync();
+        string pool = $"collapse-handoff-{Guid.NewGuid():N}";
+        await this.SeedCollapsePoolAsync(dataSource, connection, pool, 24);
+        await using (var skew = new NpgsqlCommand(
+            """
+            UPDATE bifrost_allocation.workflow_pending AS p
+            SET dispatch_stripe = CASE WHEN p.priority % 2 = 0 THEN s.lo ELSE s.hi END
+            FROM (SELECT min(stripe_start) AS lo, max(stripe_end) AS hi FROM bifrost_allocation.pool_shard WHERE pool = $1) AS s
+            WHERE p.pool = $1
+            """,
+            connection))
+        {
+            skew.Parameters.AddWithValue(pool);
+            await skew.ExecuteNonQueryAsync();
+        }
+
+        var tenants = new List<string>();
+        var workIds = new List<Guid>();
+        var leaseIds = new List<Guid>();
+        await using (var grant = new NpgsqlCommand(
+            """
+            SELECT tenant, work_id, lease_id FROM bifrost_allocation.grant_relaxed_shard_batch(
+                $1, 0, 12, 0, interval '0', NULL::interval, true, interval '5 minutes')
+            """,
+            connection))
+        {
+            grant.Parameters.AddWithValue(pool);
+            await using var granted = await grant.ExecuteReaderAsync();
+            while (await granted.ReadAsync())
+            {
+                tenants.Add(granted.GetString(0));
+                workIds.Add(granted.GetGuid(1));
+                leaseIds.Add(granted.GetGuid(2));
+            }
+        }
+
+        await Assert.That(leaseIds.Count).IsEqualTo(12);
+        await SetCollapseAsync(connection, pool, collapsed: true);
+        int handedOff;
+        await using (var handoff = new NpgsqlCommand(
+            """
+            SELECT count(*) FILTER (WHERE NOT h.finished)::integer
+            FROM bifrost_allocation.handoff_relaxed_shard_batch(
+                $2, $3, $4, array_fill(1::smallint, ARRAY[cardinality($2)]), array_fill('result'::text, ARRAY[cardinality($2)]),
+                array_fill(''::text, ARRAY[cardinality($2)]), $1, 0, 12, false, 0, interval '0', NULL::interval, true,
+                interval '5 minutes') AS h
+            """,
+            connection))
+        {
+            handoff.Parameters.AddWithValue(pool);
+            handoff.Parameters.AddWithValue(tenants.ToArray());
+            handoff.Parameters.AddWithValue(workIds.ToArray());
+            handoff.Parameters.AddWithValue(leaseIds.ToArray());
+            handedOff = (int)(await handoff.ExecuteScalarAsync())!;
+        }
+
+        await SetCollapseAsync(connection, pool, collapsed: false);
+        await Assert.That(handedOff).IsEqualTo(12);
+
+        await using var census = new NpgsqlCommand(
+            """
+            SELECT
+                (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1),
+                (SELECT active_count FROM bifrost_allocation.pool_shard WHERE pool = $1 AND shard = 0),
+                (SELECT active_count FROM bifrost_allocation.pool_shard WHERE pool = $1 AND shard = 1)
+            """,
+            connection);
+        census.Parameters.AddWithValue(pool);
+        await using var reader = await census.ExecuteReaderAsync();
+        await reader.ReadAsync();
+        await Assert.That(reader.GetInt64(0)).IsEqualTo(0L);
+        await Assert.That(reader.GetInt32(1)).IsEqualTo(12);
+        await Assert.That(reader.GetInt32(2)).IsEqualTo(0);
+    }
+
+    /// <remarks>
+    /// The shards split the tenant and key capacities, so a collapsed pump on such a pool would stay below the configured
+    /// concurrency. Only a live run on an unkeyed pool whose tenant limit covers the pool limit collapses.
+    /// </remarks>
+    [Test]
+    [Arguments(32, false, false, 2, true)]
+    [Arguments(31, false, false, 2, false)]
+    [Arguments(32, true, false, 2, false)]
+    [Arguments(32, false, true, 2, false)]
+    [Arguments(32, false, false, 1, false)]
+    public async Task CanCollapseLowDepth_PoolShape_CollapsesOnlyWithoutSplitLimits(
+        int perTenant, bool keyed, bool drain, int shards, bool expected)
+    {
+        await using var dataSource = await this.StartAsync();
+        var limits = CollapseLimits with
+        {
+            PerTenant = perTenant,
+            FairnessKey = keyed ? new DurableFairnessLimits { Pending = 64, Concurrency = 4 } : null,
+        };
+        await using var dispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            $"collapse-shape-{Guid.NewGuid():N}",
+            limits,
+            (_, _) => ValueTask.FromResult(Success),
+            new PostgresWorkDispatcherOptions { WorkerCount = 4, PrefetchPerWorker = 7, MaxShardSessions = 2 });
+
+        await Assert.That(dispatcher.CanCollapseLowDepth(drain, shards)).IsEqualTo(expected);
     }
 
     private static async Task SetCollapseAsync(NpgsqlConnection connection, string pool, bool collapsed)
