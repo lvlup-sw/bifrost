@@ -252,12 +252,11 @@ public sealed partial class ServerWorkflowRuntime
               AND i.outcome_kind IS NULL
               AND i.lease_id = inp.prev_lease_id
               AND i.lease_expires_at > t.now
-              AND EXISTS (
-                  SELECT 1
+              AND (
+                  SELECT g.generation
                   FROM bifrost_allocation.generation AS g
                   WHERE g.tenant = i.tenant
-                    AND g.scope = i.scope
-                    AND g.generation = inp.expected_gen)
+                    AND g.scope = i.scope) = inp.expected_gen
             RETURNING inp.ord, t.now AS rotated_at
         ),
         eligible AS MATERIALIZED (
@@ -381,12 +380,11 @@ public sealed partial class ServerWorkflowRuntime
               AND i.outcome_kind IS NULL
               AND i.lease_id = inp.prev_lease_id
               AND i.lease_expires_at > t.now
-              AND EXISTS (
-                  SELECT 1
+              AND (
+                  SELECT g.generation
                   FROM bifrost_allocation.generation AS g
                   WHERE g.tenant = i.tenant
-                    AND g.scope = i.scope
-                    AND g.generation = inp.expected_gen)
+                    AND g.scope = i.scope) = inp.expected_gen
             RETURNING inp.ord, i.tenant, i.work_id, i.revision, inp.prev_lease_id AS lid, inp.prev_result_ref AS res, i.fast_claim, i.fast_lease_id
         ),
         fallback_outcomes AS (
