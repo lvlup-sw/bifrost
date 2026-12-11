@@ -9,6 +9,8 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ## [Unreleased]
 
+## [4.1.0-rc.8] - 2026-12-11
+
 ### Public API freeze for GA (#449)
 
 This section removes the last positional strings and same-type pairs from the public surface. Each change is a source break with no shim. The JSON wire format does not change. See `docs/handoffs/2026-12-10-public-api-freeze.md` for each before and after form.
@@ -1943,7 +1945,8 @@ First stable release of the Bifrost library for building production-grade agenti
 - Transactional outbox pattern
 - Time-travel debugging via event replay
 
-[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.1.0-rc.7...HEAD
+[Unreleased]: https://github.com/lvlup-sw/bifrost/compare/v4.1.0-rc.8...HEAD
+[4.1.0-rc.8]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.8
 [4.1.0-rc.7]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.7
 [4.1.0-rc.6]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.6
 [4.1.0-rc.5]: https://github.com/lvlup-sw/bifrost/releases/tag/v4.1.0-rc.5
