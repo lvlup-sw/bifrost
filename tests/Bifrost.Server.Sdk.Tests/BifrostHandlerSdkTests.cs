@@ -561,6 +561,7 @@ public sealed class BifrostHandlerSdkTests
 
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
+            opts.AllowTenantHeaderFallback = true;
             opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = 32;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
@@ -655,7 +656,11 @@ public sealed class BifrostHandlerSdkTests
 
         public async ValueTask DisposeAsync()
         {
-            NpgsqlConnection.ClearAllPools();
+            using (var pooled = new NpgsqlConnection(this.ConnectionString))
+            {
+                NpgsqlConnection.ClearPool(pooled);
+            }
+
             await using var conn = new NpgsqlConnection(this.adminConnectionString);
             await conn.OpenAsync();
             await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.dbName}\" WITH (FORCE)", conn);

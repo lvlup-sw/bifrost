@@ -202,6 +202,11 @@ public sealed class TenantScopedWorkflowInspectionSource : IWorkflowInspectionSo
         CancellationToken cancellationToken = default)
     {
         string tenant = this.RequireAuthorizedTenant();
+        if (this.inner is ITenantFilteredWorkflowRunSource tenantFiltered)
+        {
+            return await tenantFiltered.ReadWorkflowRunsForTenantAsync(tenant, workflow, maxRuns, cancellationToken);
+        }
+
         var all = await this.inner.ReadWorkflowRunsAsync(workflow, maxRuns, cancellationToken);
         return all.Where(run => string.Equals(run.Tenant, tenant, StringComparison.Ordinal)).ToArray();
     }
@@ -279,4 +284,23 @@ public sealed class TenantScopedWorkflowInspectionSource : IWorkflowInspectionSo
 
         throw error;
     }
+}
+
+/// <summary>
+/// An inspection source that filters workflow runs by tenant before it applies the run limit,
+/// so runs of other tenants cannot take the places of the caller's runs.
+/// </summary>
+internal interface ITenantFilteredWorkflowRunSource
+{
+    /// <summary>Reads the newest runs of <paramref name="tenant"/>, open runs first.</summary>
+    /// <param name="tenant">The authorized tenant.</param>
+    /// <param name="workflow">The workflow name and version.</param>
+    /// <param name="maxRuns">The most runs to return.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The runs of the tenant.</returns>
+    ValueTask<IReadOnlyList<WorkflowInspectedRun>> ReadWorkflowRunsForTenantAsync(
+        string tenant,
+        VersionedKey workflow,
+        int maxRuns,
+        CancellationToken cancellationToken = default);
 }

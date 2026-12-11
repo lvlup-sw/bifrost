@@ -108,8 +108,7 @@ public static class BifrostHandlerTransportSecurity
 
         long nowSeconds = nowUtc.ToUnixTimeSeconds();
         long maxSkewSeconds = Math.Max(1L, (long)Math.Ceiling(replayWindow.TotalSeconds));
-        long delta = Math.Abs(nowSeconds - unixSeconds);
-        if (delta > maxSkewSeconds)
+        if (unixSeconds < nowSeconds - maxSkewSeconds || unixSeconds > nowSeconds + maxSkewSeconds)
         {
             return false;
         }

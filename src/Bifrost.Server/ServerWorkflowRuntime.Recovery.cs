@@ -23,6 +23,7 @@ namespace Bifrost.Server;
 public sealed partial class ServerWorkflowRuntime
 {
     private const string ScanRecoverableRunningWorkflowsSql = """
+        SELECT * FROM (
         SELECT r.tenant,
                r.workflow_name,
                r.workflow_version,
@@ -31,7 +32,7 @@ public sealed partial class ServerWorkflowRuntime
                r.graph_digest,
                r.generation,
                r.revision,
-               r.updated_at <= clock_timestamp() - $2,
+               r.updated_at <= clock_timestamp() - $2 AS checkpoint_stale,
                i.invocation_id,
                i.work_id,
                i.lease_id,
@@ -44,13 +45,14 @@ public sealed partial class ServerWorkflowRuntime
                 AND NOT EXISTS (
                     SELECT 1
                     FROM bifrost_allocation.workflow_pending AS wp
-                    WHERE wp.tenant = r.tenant AND wp.invocation_id = i.invocation_id)),
-               (i.work_id IS NOT NULL AND i.outcome_kind IS NULL),
+                    WHERE wp.tenant = r.tenant AND wp.invocation_id = i.invocation_id)) AS lease_recoverable,
+               (i.work_id IS NOT NULL AND i.outcome_kind IS NULL) AS has_open_intent,
                cp.node_key,
                cp.effect_scope,
                cp.state_envelope::text,
                cp.loop_iterations::text,
-               cp.staged_dispatch::text
+               cp.staged_dispatch::text AS staged_json,
+               r.updated_at AS run_updated_at
         FROM bifrost_server.workflow_run AS r
         LEFT JOIN LATERAL (
             SELECT li.invocation_id,
@@ -79,6 +81,10 @@ public sealed partial class ServerWorkflowRuntime
          AND cp.revision = r.revision
          AND cp.generation = r.generation
         WHERE r.status = 'Running'
+        ) AS q
+        WHERE q.lease_recoverable IS TRUE
+           OR (q.has_open_intent IS NOT TRUE AND q.checkpoint_stale AND q.staged_json IS NOT NULL)
+        ORDER BY q.run_updated_at, q.tenant, q.scope
         LIMIT 64
         """;
 
@@ -333,7 +339,8 @@ public sealed partial class ServerWorkflowRuntime
             new AllocationLease(workId, newLeaseId, expiresAt, updatedPayload));
 
         Guid taskKey = workId;
-        Task workerTask = Task.Run(
+        Task? workerTask = null;
+        var pending = new Task<Task>(
             async () =>
             {
                 try
@@ -342,11 +349,13 @@ public sealed partial class ServerWorkflowRuntime
                 }
                 finally
                 {
-                    this.activeRecoveredTasks.TryRemove(taskKey, out _);
+                    this.activeRecoveredTasks.TryRemove(new KeyValuePair<Guid, Task>(taskKey, workerTask!));
                 }
             },
             CancellationToken.None);
+        workerTask = pending.Unwrap();
         this.activeRecoveredTasks[taskKey] = workerTask;
+        pending.Start(TaskScheduler.Default);
     }
 
     private async Task RunRecoveredGrantAsync(

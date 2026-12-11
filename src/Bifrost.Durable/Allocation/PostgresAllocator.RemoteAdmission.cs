@@ -100,7 +100,8 @@ public sealed partial class PostgresAllocator
         var version = clientVersion ?? RemoteAdmissionContractVersion.V1;
         byte[] fingerprint = Fingerprint(request);
 
-        await using var command = Command(transaction, AdmitRemoteV1Sql);
+        var connection = transaction.Connection ?? throw new InvalidOperationException("The transaction must be active.");
+        await using var command = new NpgsqlCommand(AdmitRemoteV1Sql, connection, transaction);
         AddIntParam(command, version.Major);
         AddIntParam(command, version.Minor);
         AddTextParam(command, request.Tenant);

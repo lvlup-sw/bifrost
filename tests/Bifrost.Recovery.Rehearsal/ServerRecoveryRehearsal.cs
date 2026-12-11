@@ -469,6 +469,7 @@ internal static class ServerRecoveryRehearsal
 
         serverBuilder.Services.AddBifrostServer(connectionString, opts =>
         {
+            opts.AllowTenantHeaderFallback = true;
             opts.DefaultHandlerBaseUri = workerUri;
             opts.DefaultPoolCapacity = 16;
             opts.StepLeaseDuration = TimeSpan.FromMilliseconds(300);
