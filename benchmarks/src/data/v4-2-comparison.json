@@ -1,0 +1,69 @@
+{
+  "release": "4.2.0",
+  "commit": "e9d5dd90f9150188a48677b206b167391c530c72",
+  "describe": "v4.1.0-rc.7-27-ge9d5dd90",
+  "host": "Intel Core i9-13900K, Linux 7.3.8, Podman 6.2.1, .NET 11.0.100, Go 1.27.4",
+  "pinning": "store on CPUs 0,1 with 4 GiB; workers on CPUs 2,3 with DOTNET_PROCESSOR_COUNT=2 and GOMAXPROCS=2",
+  "durability": "PostgreSQL 16, fsync=on, synchronous_commit=on, full_page_writes=on; restate-server 1.8.1 with loglet WAL fsync on",
+  "repeats": 5,
+  "sources": {
+    "g3": "docs/architecture/benchmarks/postgres-dispatch-2026-12-10-g3-summary.csv",
+    "g3Latency": "docs/architecture/benchmarks/postgres-dispatch-2026-12-10-g3-latency-summary.csv",
+    "phase1": "docs/architecture/benchmarks/postgres-dispatch-2026-12-10-phase1-summary.csv",
+    "phase1Latency": "docs/architecture/benchmarks/postgres-dispatch-2026-12-10-phase1-latency-summary.csv",
+    "breadth": "docs/architecture/benchmarks/postgres-dispatch-2026-12-09-summary.csv"
+  },
+  "drain20k": [
+    { "id": "bifrost-fifo-hosted", "name": "Bifrost Fifo", "note": "embedded, in-process .NET", "kind": "embedded", "session": "phase1", "median": 24064.5, "min": 9944.3, "max": 24348.7, "storeCpuMs": 0.0319, "workerCpuMs": 0.0049, "walSyncsPerJob": 0.016, "walBytesPerJob": 969.3 },
+    { "id": "bifrost-relaxed-hosted", "name": "Bifrost Relaxed", "note": "embedded, in-process .NET", "kind": "embedded", "session": "phase1", "median": 20267.5, "min": 15329.2, "max": 21048.2, "storeCpuMs": 0.0765, "workerCpuMs": 0.0043, "walSyncsPerJob": 0.0316, "walBytesPerJob": 1287.7 },
+    { "id": "bifrost-server", "name": "Bifrost.Server", "note": "HTTP/2 loopback", "kind": "server", "session": "g3", "median": 14347.2, "min": 9713.5, "max": 14371.9, "storeCpuMs": 0.0464, "workerCpuMs": 0.0394, "walSyncsPerJob": 0.0069, "walBytesPerJob": 1525.4 },
+    { "id": "restate-default", "name": "Restate 1.8.1", "note": "HTTP/2 loopback", "kind": "rival", "session": "g3", "median": 6224.7, "min": 5969.6, "max": 10093.9, "storeCpuMs": 0.142, "workerCpuMs": 0.0928, "walSyncsPerJob": 0.0563, "walBytesPerJob": 800.9 },
+    { "id": "dbos-default", "name": "DBOS 1.10.0", "note": "in-process Go", "kind": "rival", "session": "g3", "median": 4458.7, "min": 4077.2, "max": 4575.4, "storeCpuMs": 0.3353, "workerCpuMs": 0.0459, "walSyncsPerJob": 0.0242, "walBytesPerJob": 1656.7 }
+  ],
+  "burst": {
+    "server": { "jobs64": 4076.4, "jobs2048": 11702.9 },
+    "restate": { "jobs64": 4475.5, "jobs2048": 10524.2 }
+  },
+  "workflow2048": [
+    { "id": "restate-workflow", "name": "Restate 1.8.1", "note": "HTTP/2 loopback", "kind": "rival", "session": "g3", "runsPerSec": 5682.6, "stepsPerSec": 17047.7, "storeCpuMs": 0.2832, "workerCpuMs": 0.0679, "walBytesPerRun": 2813.4 },
+    { "id": "bifrost-server-workflow", "name": "Bifrost.Server", "note": "HTTP/2 loopback", "kind": "server", "session": "g3", "runsPerSec": 1590.2, "stepsPerSec": 4770.6, "storeCpuMs": 0.8357, "workerCpuMs": 0.7029, "walBytesPerRun": 12992.6 },
+    { "id": "dbos-workflow", "name": "DBOS 1.10.0", "note": "in-process Go", "kind": "rival", "session": "g3", "runsPerSec": 1231.0, "stepsPerSec": 3693.0, "storeCpuMs": 0.7898, "workerCpuMs": 0.2015, "walBytesPerRun": 3251.4 },
+    { "id": "bifrost-workflow", "name": "Bifrost embedded", "note": "in-process .NET", "kind": "embedded", "session": "phase1", "runsPerSec": 1004.0, "stepsPerSec": 3011.9, "storeCpuMs": 0.829, "workerCpuMs": 0.7544, "walBytesPerRun": 10799.6 }
+  ],
+  "latency": [
+    { "offered": 100, "arms": [
+      { "id": "bifrost-server", "name": "Bifrost.Server", "kind": "server", "p50": 5.68, "p99": 9.51, "saturated": 0 },
+      { "id": "bifrost-fifo", "name": "Bifrost embedded", "kind": "embedded", "p50": 5.28, "p99": 8.0, "saturated": 0 },
+      { "id": "restate-latency", "name": "Restate", "kind": "rival", "p50": 8.84, "p99": 43.14, "saturated": 0 }
+    ], "offScale": { "name": "DBOS", "p50": 529.8, "p99": 1040.27, "saturated": 0 } },
+    { "offered": 1000, "arms": [
+      { "id": "bifrost-server", "name": "Bifrost.Server", "kind": "server", "p50": 11.56, "p99": 23.81, "saturated": 0 },
+      { "id": "bifrost-fifo", "name": "Bifrost embedded", "kind": "embedded", "p50": 6.27, "p99": 10.95, "saturated": 0 },
+      { "id": "restate-latency", "name": "Restate", "kind": "rival", "p50": 8.05, "p99": 56.05, "saturated": 0 }
+    ], "offScale": { "name": "DBOS", "p50": 649.69, "p99": 1104.01, "saturated": 0 } },
+    { "offered": 4000, "arms": [
+      { "id": "bifrost-server", "name": "Bifrost.Server", "kind": "server", "p50": 15.15, "p99": 24.06, "saturated": 0 },
+      { "id": "bifrost-fifo", "name": "Bifrost embedded", "kind": "embedded", "p50": 5.87, "p99": 10.33, "saturated": 0 },
+      { "id": "restate-latency", "name": "Restate", "kind": "rival", "p50": 44.08, "p99": 83.69, "saturated": 0 }
+    ], "offScale": { "name": "DBOS", "p50": 1288.01, "p99": 10600.08, "saturated": 3 } }
+  ],
+  "keyed20k": {
+    "current": [
+      { "id": "bifrost-keyed-relaxed-hosted", "name": "Bifrost KeyedRelaxed", "note": "embedded, in-process .NET", "kind": "embedded", "median": 17208.7, "min": 14760.1, "max": 17385.3 },
+      { "id": "restate-keyed-rules", "name": "Restate keyed-rules", "note": "HTTP/2 loopback", "kind": "rival", "median": 1934.7, "min": 1287.3, "max": 2665.4 }
+    ],
+    "breadth": [
+      { "id": "bifrost-keyed-relaxed-default", "name": "Bifrost KeyedRelaxed", "note": "embedded, pre-4.2.0", "kind": "embedded", "median": 7362.4, "min": 7195.3, "max": 7980.5 },
+      { "id": "dbos-keyed-poll10", "name": "DBOS keyed-poll10", "note": "in-process Go", "kind": "rival", "median": 2849.2, "min": 2276.7, "max": 3459.8 },
+      { "id": "restate-keyed-rules", "name": "Restate keyed-rules", "note": "HTTP/2 loopback", "kind": "rival", "median": 2297.2, "min": 2190.9, "max": 2630.0 }
+    ]
+  },
+  "breadthDrain20k": [
+    { "id": "bifrost-relaxed-default", "name": "Bifrost Relaxed", "note": "embedded, pre-4.2.0", "kind": "embedded", "median": 12576.2, "min": 11125.3, "max": 12833.7 },
+    { "id": "warp-dispatcher-prefetch-w10", "name": "Warp", "note": "prefetch, 10 workers", "kind": "rival", "median": 9290.2, "min": 8592.5, "max": 10227.0 },
+    { "id": "restate-default", "name": "Restate 1.8.1", "note": "HTTP/2 loopback", "kind": "rival", "median": 4784.8, "min": 4477.9, "max": 6239.1 },
+    { "id": "dbos-default", "name": "DBOS 1.10.0", "note": "in-process Go", "kind": "rival", "median": 4111.7, "min": 3750.0, "max": 4247.9 },
+    { "id": "tickerq-live", "name": "TickerQ 10.3", "note": "live AddBatchAsync", "kind": "rival", "median": 2972.0, "min": 2741.2, "max": 3127.8 },
+    { "id": "hangfire-w128", "name": "Hangfire 1.8", "note": "128 workers", "kind": "rival", "median": 275.6, "min": 266.8, "max": 282.8 }
+  ]
+}
