@@ -647,6 +647,107 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(grants).IsEqualTo(1);
         await Assert.That(handoffs).IsGreaterThan(0);
     }
+
+    [Test]
+    public async Task LowDepthShardedRelaxedNotifyWakeClaimsCrossStripeImmediatelyAfterEmptyOwnStripeHandoff()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        await using var dataSource = NpgsqlDataSource.Create(database.ConnectionString);
+        string pool = $"relaxed-lowdepth-{Guid.NewGuid():N}";
+        string scopeName = $"scope-{pool}";
+        var limits = new AllocationLimits
+        {
+            Pool = 32,
+            PerTenant = 32,
+            RelaxedPriority = new(4, 16),
+        };
+        var pendingLimits = new WorkflowPendingLimits { Pool = 256, PerTenant = 256 };
+        var deadline = DateTimeOffset.UtcNow.AddHours(1);
+
+        await using (var conn = await dataSource.OpenConnectionAsync())
+        {
+            await using var setup = await conn.BeginTransactionAsync();
+            await this.allocator.InitializeAsync(setup);
+            await this.allocator.SetGenerationAsync(setup, "tenant", scopeName, 1);
+            var seedReq = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, "seed-0", "{\"wave\":0}", deadline);
+            var seedStatus = await this.allocator.RecordWorkflowIntentAsync(setup, seedReq, pendingLimits, 0, limits);
+            await Assert.That(seedStatus).IsEqualTo(IntentStatus.Recorded);
+            await setup.CommitAsync();
+        }
+
+        const int totalItems = 25;
+        var waveStarted = new TaskCompletionSource<bool>[totalItems];
+        var releaseWave = new TaskCompletionSource<bool>[totalItems];
+        for (int i = 0; i < totalItems; i++)
+        {
+            waveStarted[i] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            releaseWave[i] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        int currentWave = -1;
+        await using var dispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            limits,
+            async (_, ct) =>
+            {
+                int idx = Interlocked.Increment(ref currentWave);
+                if (idx < totalItems)
+                {
+                    waveStarted[idx].TrySetResult(true);
+                    await releaseWave[idx].Task.WaitAsync(ct);
+                }
+
+                return Success;
+            },
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 8,
+                PrefetchPerWorker = 3,
+                MaxShardSessions = 4,
+                CompletionFlushInterval = TimeSpan.FromMilliseconds(5),
+                PollDelay = TimeSpan.FromSeconds(5),
+            });
+
+        await dispatcher.WarmAsync();
+        if (dispatcher.ActiveWakeNotifier is PostgresWakeNotifier wake)
+        {
+            await wake.WaitUntilListeningOrDisabledAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+        }
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Task<long> runTask = dispatcher.RunUntilCompletedAsync(totalItems, cts.Token);
+
+        await using var producer = await dataSource.OpenConnectionAsync(cts.Token);
+        var maxWaveLatency = TimeSpan.Zero;
+        for (int w = 0; w < totalItems - 1; w++)
+        {
+            await waveStarted[w].Task.WaitAsync(cts.Token);
+            var sw = Stopwatch.StartNew();
+
+            await using (var tx = await producer.BeginTransactionAsync(cts.Token))
+            {
+                var nextReq = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, $"wave-{w + 1}", $"{{\"wave\":{w + 1}}}", deadline);
+                var status = await this.allocator.RecordWorkflowIntentAsync(tx, nextReq, pendingLimits, 0, limits, cts.Token);
+                await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
+                await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, cts.Token);
+                await tx.CommitAsync(cts.Token);
+            }
+
+            releaseWave[w].TrySetResult(true);
+            await waveStarted[w + 1].Task.WaitAsync(cts.Token);
+            sw.Stop();
+            if (sw.Elapsed > maxWaveLatency)
+            {
+                maxWaveLatency = sw.Elapsed;
+            }
+        }
+
+        releaseWave[totalItems - 1].TrySetResult(true);
+        long completed = await runTask;
+        await Assert.That(completed).IsEqualTo(totalItems);
+        await Assert.That(maxWaveLatency).IsLessThan(TimeSpan.FromMilliseconds(200));
+    }
 }
 
 file static class AdmissionStepExtensions

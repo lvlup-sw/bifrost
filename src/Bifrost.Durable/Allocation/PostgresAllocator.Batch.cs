@@ -69,12 +69,238 @@ public sealed partial class PostgresAllocator
         FROM bifrost_allocation.grant_workflow_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         """;
 
-    /// <summary>Claims the next <c>$2</c> eligible <c>Fifo</c> rows of pool <c>$1</c> in position order.</summary>
-    /// <remarks>
-    /// Migration 36 pins the generic plan and locks both the pending row and its intent.
-    /// Under READ COMMITTED the statement snapshot can predate a wait on the pool lock.
-    /// The row locks force a recheck before an inline handler can run a step already leased by another host.
-    /// </remarks>
+    internal const string TryClaimBatchFifoUnnestSql = """
+        WITH pool_ok AS MATERIALIZED (
+            SELECT p.pool,
+                   greatest(0, $11::integer - (
+                       SELECT count(*)::int FROM (
+                           SELECT 1 FROM bifrost_allocation.open_work AS oi
+                           WHERE oi.pool = $1::text
+                           LIMIT $11::integer
+                       ) AS po
+                   )) AS room
+            FROM bifrost_allocation.pool AS p
+            WHERE p.pool = $1::text
+              AND p.workflow_capacity = $9::integer
+              AND p.workflow_tenant_capacity = $10::integer
+              AND COALESCE(p.virtual_policy, '') = 'fifo:1'
+              AND p.relaxed_version = 0
+              AND coalesce(p.fairness_pending, 0) = 0
+              AND coalesce(p.fairness_concurrency, 0) = 0
+              AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1::text)
+            FOR SHARE OF p
+        ),
+        timing AS MATERIALIZED (
+            SELECT clock_timestamp() AS now
+        ),
+        candidates AS (
+            SELECT u.ord, u.tenant, u.scope, u.generation, u.invocation_id, u.op_key, u.fingerprint, u.payload,
+                   u.deadline, u.work_id, u.lease_id,
+                   row_number() OVER (ORDER BY u.ord) AS pool_rank,
+                   row_number() OVER (PARTITION BY u.tenant ORDER BY u.ord) AS tenant_rank
+            FROM unnest($2::int[], $3::text[], $4::text[], $5::bigint[], $6::uuid[], $7::text[], $8::bytea[],
+                        $12::text[], $13::timestamptz[], $14::uuid[], $15::uuid[])
+                AS u(ord, tenant, scope, generation, invocation_id, op_key, fingerprint, payload, deadline, work_id, lease_id)
+        ),
+        tenant_open AS MATERIALIZED (
+            SELECT dt.tenant,
+                   CASE WHEN $17::integer >= $11::integer THEN 0 ELSE (
+                       SELECT count(*)::int FROM (
+                           SELECT 1 FROM bifrost_allocation.open_work AS ti
+                           WHERE ti.pool = $1::text AND ti.tenant = dt.tenant
+                             AND (ti.supervisor_retry_at IS NULL OR ti.supervisor_retry_at <= clock_timestamp())
+                           LIMIT $17::integer) AS trows
+                   ) END AS open_cnt
+            FROM (SELECT DISTINCT tenant FROM candidates) AS dt
+        ),
+        gen_ok AS MATERIALIZED (
+            SELECT g.tenant, g.scope, g.generation
+            FROM bifrost_allocation.generation AS g
+            JOIN (SELECT DISTINCT tenant, scope FROM candidates) AS dg
+              ON g.tenant = dg.tenant AND g.scope = dg.scope
+            ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
+            FOR SHARE OF g
+        ),
+        inserted AS (
+            INSERT INTO bifrost_allocation.intent (
+                tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
+                deadline, work_id, admitted_at, lease_id, lease_expires_at, ever_leased, fast_claim, fast_lease_id)
+            SELECT c.tenant, c.invocation_id, c.scope, c.generation, $1::text, c.op_key, c.fingerprint, c.payload,
+                   c.deadline, c.work_id, t.now, c.lease_id, t.now + $16::interval, TRUE, TRUE, c.lease_id
+            FROM candidates AS c
+            CROSS JOIN pool_ok AS po
+            CROSS JOIN timing AS t
+            JOIN tenant_open AS tob ON tob.tenant = c.tenant
+            JOIN gen_ok AS g ON g.tenant = c.tenant AND g.scope = c.scope AND g.generation = c.generation
+            WHERE po.room >= c.pool_rank
+              AND tob.open_cnt + c.tenant_rank <= $17::integer
+              AND t.now < c.deadline
+            ON CONFLICT DO NOTHING
+            RETURNING tenant, invocation_id, admitted_at
+        )
+        SELECT c.ord, ins.admitted_at
+        FROM candidates AS c
+        JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id
+        ORDER BY c.ord
+        """;
+
+    internal const string CompleteBatchFifoSucceededUnnestSql = """
+        /* complete_workflow_batch */
+        WITH timing AS MATERIALIZED (
+            SELECT clock_timestamp() AS now
+        ),
+        input AS (
+            SELECT u.ord, u.tenant, u.work_id, u.lease_id, u.res
+            FROM unnest($1::int[], $2::text[], $3::uuid[], $4::uuid[], $5::text[])
+                AS u(ord, tenant, work_id, lease_id, res)
+        ),
+        upd AS MATERIALIZED (
+            UPDATE bifrost_allocation.intent AS i
+            SET external_recheck_at = NULL,
+                outcome_kind = 1,
+                revision = i.revision + 1,
+                lease_id = NULL,
+                lease_expires_at = NULL,
+                completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN timing.now ELSE i.completed_at END,
+                result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(inp.res, '') ELSE i.result_reference END,
+                outcome_reason = NULL
+            FROM input AS inp, timing
+            WHERE i.tenant = inp.tenant
+              AND i.work_id = inp.work_id
+              AND i.lease_id = inp.lease_id
+              AND i.outcome_kind IS NULL
+              AND i.lease_expires_at > timing.now
+              AND EXISTS (
+                  SELECT 1
+                  FROM bifrost_allocation.generation AS g
+                  WHERE g.tenant = i.tenant
+                    AND g.scope = i.scope
+                    AND g.generation = i.generation)
+            RETURNING inp.ord, i.tenant, i.work_id, i.revision, i.fast_claim, i.fast_lease_id, inp.res, inp.lease_id AS req_lease_id, timing.now
+        ),
+        written AS (
+            INSERT INTO bifrost_allocation.outcome
+                (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
+            SELECT tenant, work_id, revision, 1, NULLIF(res, ''), NULL, req_lease_id, now
+            FROM upd
+            WHERE NOT (fast_claim AND fast_lease_id IS NOT NULL AND revision = 1)
+        )
+        SELECT ord FROM upd
+        """;
+
+    internal const string CompleteAndClaimBatchFifoUnnestSql = """
+        WITH timing AS MATERIALIZED (
+            SELECT clock_timestamp() AS now
+        ),
+        comp_input AS (
+            SELECT u.ord, u.tenant, u.work_id, u.lease_id, u.res
+            FROM unnest($18::int[], $19::text[], $20::uuid[], $21::uuid[], $22::text[])
+                AS u(ord, tenant, work_id, lease_id, res)
+        ),
+        comp_upd AS MATERIALIZED (
+            UPDATE bifrost_allocation.intent AS i
+            SET external_recheck_at = NULL,
+                outcome_kind = 1,
+                revision = i.revision + 1,
+                lease_id = NULL,
+                lease_expires_at = NULL,
+                completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN timing.now ELSE i.completed_at END,
+                result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF(inp.res, '') ELSE i.result_reference END,
+                outcome_reason = NULL
+            FROM comp_input AS inp, timing
+            WHERE i.tenant = inp.tenant
+              AND i.work_id = inp.work_id
+              AND i.lease_id = inp.lease_id
+              AND i.outcome_kind IS NULL
+              AND i.lease_expires_at > timing.now
+              AND EXISTS (
+                  SELECT 1
+                  FROM bifrost_allocation.generation AS g
+                  WHERE g.tenant = i.tenant
+                    AND g.scope = i.scope
+                    AND g.generation = i.generation)
+            RETURNING inp.ord, i.tenant, i.work_id, i.revision, i.fast_claim, i.fast_lease_id, inp.res, inp.lease_id AS req_lease_id, timing.now
+        ),
+        comp_written AS (
+            INSERT INTO bifrost_allocation.outcome
+                (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
+            SELECT tenant, work_id, revision, 1, NULLIF(res, ''), NULL, req_lease_id, now
+            FROM comp_upd
+            WHERE NOT (fast_claim AND fast_lease_id IS NOT NULL AND revision = 1)
+        ),
+        pool_ok AS MATERIALIZED (
+            SELECT p.pool,
+                   greatest(0, $11::integer - greatest(0, (
+                       SELECT count(*)::int FROM (
+                           SELECT 1 FROM bifrost_allocation.open_work AS oi
+                           WHERE oi.pool = $1::text
+                           LIMIT ($11::integer + 128)
+                       ) AS po
+                   ) - (SELECT count(*)::int FROM comp_upd))) AS room
+            FROM bifrost_allocation.pool AS p
+            WHERE p.pool = $1::text
+              AND p.workflow_capacity = $9::integer
+              AND p.workflow_tenant_capacity = $10::integer
+              AND COALESCE(p.virtual_policy, '') = 'fifo:1'
+              AND p.relaxed_version = 0
+              AND coalesce(p.fairness_pending, 0) = 0
+              AND coalesce(p.fairness_concurrency, 0) = 0
+              AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1::text)
+            FOR SHARE OF p
+        ),
+        candidates AS (
+            SELECT u.ord, u.tenant, u.scope, u.generation, u.invocation_id, u.op_key, u.fingerprint, u.payload,
+                   u.deadline, u.work_id, u.lease_id,
+                   row_number() OVER (ORDER BY u.ord) AS pool_rank,
+                   row_number() OVER (PARTITION BY u.tenant ORDER BY u.ord) AS tenant_rank
+            FROM unnest($2::int[], $3::text[], $4::text[], $5::bigint[], $6::uuid[], $7::text[], $8::bytea[],
+                        $12::text[], $13::timestamptz[], $14::uuid[], $15::uuid[])
+                AS u(ord, tenant, scope, generation, invocation_id, op_key, fingerprint, payload, deadline, work_id, lease_id)
+        ),
+        tenant_open AS MATERIALIZED (
+            SELECT dt.tenant,
+                   CASE WHEN $17::integer >= $11::integer THEN 0 ELSE greatest(0, (
+                       SELECT count(*)::int FROM (
+                           SELECT 1 FROM bifrost_allocation.open_work AS ti
+                           WHERE ti.pool = $1::text AND ti.tenant = dt.tenant
+                             AND (ti.supervisor_retry_at IS NULL OR ti.supervisor_retry_at <= clock_timestamp())
+                           LIMIT ($17::integer + 128)) AS trows
+                   ) - (SELECT count(*)::int FROM comp_upd AS cu WHERE cu.tenant = dt.tenant)) END AS open_cnt
+            FROM (SELECT DISTINCT tenant FROM candidates) AS dt
+        ),
+        gen_ok AS MATERIALIZED (
+            SELECT g.tenant, g.scope, g.generation
+            FROM bifrost_allocation.generation AS g
+            JOIN (SELECT DISTINCT tenant, scope FROM candidates) AS dg
+              ON g.tenant = dg.tenant AND g.scope = dg.scope
+            ORDER BY g.tenant COLLATE "C", g.scope COLLATE "C"
+            FOR SHARE OF g
+        ),
+        inserted AS (
+            INSERT INTO bifrost_allocation.intent (
+                tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
+                deadline, work_id, admitted_at, lease_id, lease_expires_at, ever_leased, fast_claim, fast_lease_id)
+            SELECT c.tenant, c.invocation_id, c.scope, c.generation, $1::text, c.op_key, c.fingerprint, c.payload,
+                   c.deadline, c.work_id, t.now, c.lease_id, t.now + $16::interval, TRUE, TRUE, c.lease_id
+            FROM candidates AS c
+            CROSS JOIN pool_ok AS po
+            CROSS JOIN timing AS t
+            JOIN tenant_open AS tob ON tob.tenant = c.tenant
+            JOIN gen_ok AS g ON g.tenant = c.tenant AND g.scope = c.scope AND g.generation = c.generation
+            WHERE po.room >= c.pool_rank
+              AND tob.open_cnt + c.tenant_rank <= $17::integer
+              AND t.now < c.deadline
+            ON CONFLICT DO NOTHING
+            RETURNING tenant, invocation_id, admitted_at
+        )
+        SELECT TRUE AS is_complete, cu.ord, cu.now AS ts
+        FROM comp_upd AS cu
+        UNION ALL
+        SELECT FALSE AS is_complete, c.ord, ins.admitted_at AS ts
+        FROM candidates AS c
+        JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id
+        """;
+
     internal const string LockWakeFifoSql = """
         SELECT tenant, invocation_id, work_id, admitted_at, lease_id, payload, lease_expires_at
         FROM bifrost_allocation.lock_wake_fifo($1, $2, $3, $4)

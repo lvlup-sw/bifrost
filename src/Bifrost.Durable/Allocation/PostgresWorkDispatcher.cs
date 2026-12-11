@@ -215,46 +215,61 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         this.RecordCompletions(count);
     }
 
-    internal bool TryReserveSingleDirectSlot([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken)
+    internal bool TryReserveSingleDirectSlot([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken) =>
+        this.TryReserveDirectSlots(1, out runToken) == 1;
+
+    internal int TryReserveDirectSlots(int requestedCount, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken)
     {
-        var activeRun = Volatile.Read(ref this.activeBatchRun);
-        if (activeRun is not null &&
-            Volatile.Read(ref activeRun.Accepting) != 0 &&
-            this.topology is null &&
-            this.limits.FairnessKey is null &&
-            this.limits.MaximumAdmissionWindow is null)
+        if (requestedCount > 0)
         {
-            while (Volatile.Read(ref activeRun.Accepting) != 0)
+            var activeRun = Volatile.Read(ref this.activeBatchRun);
+            if (activeRun is not null &&
+                Volatile.Read(ref activeRun.Accepting) != 0 &&
+                this.topology is null &&
+                this.limits.FairnessKey is null &&
+                this.limits.MaximumAdmissionWindow is null)
             {
-                int currentOut = Volatile.Read(ref activeRun.State.OutstandingLeases);
-                int windowFree = Math.Max(0, this.targetWindow - currentOut);
-                if (activeRun.ExpectedCompletions is { } cap)
+                while (Volatile.Read(ref activeRun.Accepting) != 0)
                 {
-                    long remainingCap = cap - (Interlocked.Read(ref activeRun.State.RunApplied) + currentOut);
-                    windowFree = (int)Math.Clamp(remainingCap, 0L, windowFree);
-                }
+                    int currentOut = Volatile.Read(ref activeRun.State.OutstandingLeases);
+                    int windowFree = Math.Max(0, this.targetWindow - currentOut);
+                    if (activeRun.ExpectedCompletions is { } cap)
+                    {
+                        long remainingCap = cap - (Interlocked.Read(ref activeRun.State.RunApplied) + currentOut);
+                        windowFree = (int)Math.Clamp(remainingCap, 0L, windowFree);
+                    }
 
-                if (windowFree <= 0)
-                {
-                    break;
-                }
+                    int want = Math.Min(requestedCount, windowFree);
+                    if (want <= 0)
+                    {
+                        break;
+                    }
 
-                if (Interlocked.CompareExchange(ref activeRun.State.OutstandingLeases, currentOut + 1, currentOut) == currentOut)
-                {
-                    runToken = activeRun;
-                    return true;
+                    if (Interlocked.CompareExchange(ref activeRun.State.OutstandingLeases, currentOut + want, currentOut) == currentOut)
+                    {
+                        runToken = activeRun;
+                        return want;
+                    }
                 }
             }
         }
 
         runToken = null;
-        return false;
+        return 0;
     }
 
-    internal void ReleaseReservedDirectSlot(object runToken)
+    internal void ReleaseReservedDirectSlot(object runToken) =>
+        this.ReleaseReservedDirectSlots(runToken, 1);
+
+    internal void ReleaseReservedDirectSlots(object runToken, int count)
     {
+        if (count <= 0)
+        {
+            return;
+        }
+
         var activeRun = (ActiveBatchRun)runToken;
-        Interlocked.Decrement(ref activeRun.State.OutstandingLeases);
+        Interlocked.Add(ref activeRun.State.OutstandingLeases, -count);
         if (Volatile.Read(ref activeRun.State.PendingOverflowSeen) != 0)
         {
             activeRun.State.PumpWake.Pulse();
@@ -282,13 +297,24 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         return false;
     }
 
-    internal void RecordDirectSingleCompletion(object runToken)
+    internal void RecordDirectSingleCompletion(object runToken) =>
+        this.RecordDirectCompletions(runToken, 1);
+
+    internal void RecordDirectCompletions(object runToken, int count)
     {
+        if (count <= 0)
+        {
+            return;
+        }
+
         var activeRun = (ActiveBatchRun)runToken;
-        Interlocked.Decrement(ref activeRun.State.OutstandingLeases);
-        Interlocked.Increment(ref activeRun.State.RunApplied);
-        this.RecordCompletions(1);
-        activeRun.State.PumpWake.Pulse();
+        Interlocked.Add(ref activeRun.State.OutstandingLeases, -count);
+        Interlocked.Add(ref activeRun.State.RunApplied, count);
+        this.RecordCompletions(count);
+        if (Volatile.Read(ref activeRun.State.PendingOverflowSeen) != 0)
+        {
+            activeRun.State.PumpWake.Pulse();
+        }
     }
 
     /// <summary>Return unused slots first. Observers can submit new work as soon as this publishes progress.</summary>
@@ -1482,7 +1508,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         while (this.ShouldCoalesceMore(buffer.Count, state, liveArrivals))
         {
             bool waitingForArrivalOnly = Volatile.Read(ref state.OutstandingLeases) - buffer.Count <= 0;
-            TimeSpan budget = waitingForArrivalOnly ? liveCap : this.options.CompletionFlushInterval;
+            TimeSpan budget = waitingForArrivalOnly || liveArrivals ? liveCap : this.options.CompletionFlushInterval;
             var remaining = budget - Stopwatch.GetElapsedTime(startTimestamp);
             if (remaining <= TimeSpan.Zero)
             {
@@ -1708,6 +1734,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 int shardFlush = Math.Max(1, Math.Min(shardBatchCap, shardWindow));
                 pumps[s] = RunMonitoredPumpAsync(
                     s,
+                    actualShards,
                     Math.Max(1, shardWindow),
                     shardFlush,
                     sessions[s]!,
@@ -1720,14 +1747,14 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             }
 
             async Task RunMonitoredPumpAsync(
-                int idx, int sw, int sf, PreparedShardSession sess,
+                int idx, int shardCount, int sw, int sf, PreparedShardSession sess,
                 ConcurrentPriorityQueue<ShardedWorkItem, long> wq,
                 ChannelReader<AllocationCompletionItem> cr,
                 ShardedPumpState st, bool swd, long? ec, CancellationToken cancellationToken)
             {
                 try
                 {
-                    await this.RunShardPumpAsync(idx, sw, sf, sess, wq, cr, st, swd, ec, cancellationToken);
+                    await this.RunShardPumpAsync(idx, shardCount, sw, sf, sess, wq, cr, st, swd, ec, cancellationToken);
                 }
                 catch
                 {
@@ -1849,6 +1876,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     /// </remarks>
     private async Task RunShardPumpAsync(
         int shardIndex,
+        int actualShards,
         int shardWindow,
         int shardFlushThreshold,
         PreparedShardSession session,
@@ -1867,6 +1895,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         bool collapseOwner = shardIndex == 0 && this.CanCollapseLowDepth(stopWhenDrained, state.PumpWakes.Length);
         bool sessionCollapsed = false;
         bool acceptingNewWork = true;
+        int lowDepthThreshold = 4;
 
         long shortProbeEpoch = -1L;
         long shortProbeWakeEpoch = -1L;
@@ -1904,7 +1933,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             }
 
             if (pendingCompletions.Count > 0 &&
-                this.ShouldCoalesceShardMore(pendingCompletions.Count, shardIndex, shardFlushThreshold, state))
+                this.ShouldCoalesceShardMore(pendingCompletions.Count, shardIndex, shardFlushThreshold, stopWhenDrained, lowDepthThreshold, state))
             {
                 try
                 {
@@ -1913,6 +1942,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         pendingCompletions,
                         shardIndex,
                         shardFlushThreshold,
+                        stopWhenDrained,
+                        lowDepthThreshold,
                         state,
                         acceptingNewWork ? cancellationToken : CancellationToken.None);
                 }
@@ -2020,11 +2051,16 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     this.RecordCompletions(appliedNow);
                 }
 
-                shortProbeEpoch = exhaustedHandoff ? epochAfterHandoff : -1L;
-                shortProbeWakeEpoch = !stopWhenDrained && exhaustedHandoff && this.wakeNotifier is not null
+                bool lowDepthCrossStripeEligible = !stopWhenDrained &&
+                    actualShards > 1 &&
+                    remainingTotal < lowDepthThreshold &&
+                    (this.wakeNotifier is null || preHandoffWakeEpoch != shortProbeWakeEpoch);
+                shortProbeEpoch = exhaustedHandoff && !lowDepthCrossStripeEligible ? epochAfterHandoff : -1L;
+                shortProbeWakeEpoch = !stopWhenDrained && exhaustedHandoff && !lowDepthCrossStripeEligible && this.wakeNotifier is not null
                     ? preHandoffWakeEpoch
                     : -1L;
                 if (!stopWhenDrained &&
+                    actualShards == 1 &&
                     reservedBudget > 0 &&
                     handoffGranted.Length == 0 &&
                     remainingTotal == 0 &&
@@ -2052,7 +2088,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     state.PulseWorkers();
                 }
 
-                if (remainingTotal == 0)
+                if (remainingTotal == 0 || lowDepthCrossStripeEligible)
                 {
                     state.PulseOtherPumps(shardIndex);
                 }
@@ -2301,7 +2337,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                             wakeEpoch,
                             this.GetEffectiveWakeDelay(notifier),
                             cancellationToken);
-                        if (!woken &&
+                        if (woken && actualShards > 1 && Volatile.Read(ref state.TotalOutstandingLeases) < lowDepthThreshold)
+                        {
+                            state.PulseOtherPumps(shardIndex);
+                        }
+                        else if (!woken &&
                             await this.HasPendingOnIdleFallbackAsync(session, state, currentActivityEpoch, wakeEpoch, cancellationToken))
                         {
                             forceFallbackProbe = true;
@@ -2486,9 +2526,16 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         int bufferedCompletions,
         int shardIndex,
         int shardFlushThreshold,
+        bool stopWhenDrained,
+        int lowDepthThreshold,
         ShardedPumpState state)
     {
         if (bufferedCompletions >= shardFlushThreshold || bufferedCompletions >= this.options.CompletionBatchSize)
+        {
+            return false;
+        }
+
+        if (!stopWhenDrained && Volatile.Read(ref state.TotalOutstandingLeases) < lowDepthThreshold)
         {
             return false;
         }
@@ -2507,13 +2554,15 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         List<AllocationCompletionItem> buffer,
         int shardIndex,
         int shardFlushThreshold,
+        bool stopWhenDrained,
+        int lowDepthThreshold,
         ShardedPumpState state,
         CancellationToken cancellationToken)
     {
         if (this.options.PrefetchPerWorker == 0)
         {
             long strictStart = Stopwatch.GetTimestamp();
-            for (int spin = 0; spin < 3 && this.ShouldCoalesceShardMore(buffer.Count, shardIndex, shardFlushThreshold, state); spin++)
+            for (int spin = 0; spin < 3 && this.ShouldCoalesceShardMore(buffer.Count, shardIndex, shardFlushThreshold, stopWhenDrained, lowDepthThreshold, state); spin++)
             {
                 await Task.Yield();
                 while (buffer.Count < this.options.CompletionBatchSize && reader.TryRead(out var item))
@@ -2527,7 +2576,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 TimeSpan strictCap = TimeSpan.FromTicks(Math.Min(
                     TimeSpan.FromMicroseconds(500).Ticks,
                     this.options.CompletionFlushInterval.Ticks));
-                while (this.ShouldCoalesceShardMore(buffer.Count, shardIndex, shardFlushThreshold, state))
+                while (this.ShouldCoalesceShardMore(buffer.Count, shardIndex, shardFlushThreshold, stopWhenDrained, lowDepthThreshold, state))
                 {
                     var remaining = strictCap - Stopwatch.GetElapsedTime(strictStart);
                     if (remaining <= TimeSpan.Zero)
@@ -2559,10 +2608,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             return;
         }
 
+        TimeSpan coalesceBudget = stopWhenDrained
+            ? this.options.CompletionFlushInterval
+            : TimeSpan.FromTicks(Math.Min(TimeSpan.FromMilliseconds(1).Ticks, this.options.CompletionFlushInterval.Ticks));
         long startTimestamp = Stopwatch.GetTimestamp();
-        while (this.ShouldCoalesceShardMore(buffer.Count, shardIndex, shardFlushThreshold, state))
+        while (this.ShouldCoalesceShardMore(buffer.Count, shardIndex, shardFlushThreshold, stopWhenDrained, lowDepthThreshold, state))
         {
-            var remaining = this.options.CompletionFlushInterval - Stopwatch.GetElapsedTime(startTimestamp);
+            var remaining = coalesceBudget - Stopwatch.GetElapsedTime(startTimestamp);
             if (remaining <= TimeSpan.Zero)
             {
                 break;
@@ -2922,6 +2974,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             CancellationToken cancellationToken = default,
             bool warmPlpgsqlPlans = false)
         {
+            await using (var initCmd = new NpgsqlCommand("SET jit = off;", connection))
+            {
+                await initCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
             int keyCap = limits.FairnessKey?.Concurrency ?? 0;
             TimeSpan retention = limits.ReceiptRetention ?? TimeSpan.Zero;
 
@@ -3335,6 +3392,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             CancellationToken cancellationToken = default,
             bool warmPlpgsqlPlans = false)
         {
+            await using (var initCmd = new NpgsqlCommand("SET enable_seqscan = off; SET jit = off;", connection))
+            {
+                await initCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
             var grant = new NpgsqlCommand(
                 asynchronousGrantCommit ? PostgresAllocator.WithAsynchronousCommit(PostgresAllocator.GrantBatchSql) : PostgresAllocator.GrantBatchSql,
                 connection);

@@ -451,18 +451,21 @@ public sealed partial class ServerWorkflowRuntime
 
         var ids = new Guid[requests.Count];
         var allocations = new AllocationRequest[requests.Count];
+        var fingerprints = new byte[requests.Count][];
         DateTimeOffset deadline = DateTimeOffset.UtcNow.AddHours(1);
         string emptyDigest = new('0', 64);
         string jobScope = this.SharedStandaloneJobScope;
+        bool allUnkeyed = true;
 
         for (int i = 0; i < requests.Count; i++)
         {
             var req = requests[i];
-            ArgumentNullException.ThrowIfNull(req);
-            ArgumentException.ThrowIfNullOrWhiteSpace(req.JobName);
-            ArgumentException.ThrowIfNullOrWhiteSpace(req.OperationKey);
-            Guid invocationId = DeriveDeterministicJobGuid("job-inv", tenant, this.options.DefaultPool, jobScope, req.OperationKey);
-            Guid effectGuid = DeriveDeterministicJobGuid("job-effect", tenant, this.options.DefaultPool, jobScope, req.OperationKey);
+            if (!string.IsNullOrEmpty(req.FairnessKey))
+            {
+                allUnkeyed = false;
+            }
+
+            Guid invocationId = Guid.CreateVersion7();
             ids[i] = invocationId;
             string? resolvedDeploymentId = this.deploymentRegistry is not null
                 ? await this.deploymentRegistry.TryResolveJobDeploymentForNewStartAsync(tenant, req.JobName, req.JobVersion, req.DeploymentId, cancellationToken)
@@ -478,6 +481,8 @@ public sealed partial class ServerWorkflowRuntime
                 EffectScope = effectGuid.ToString("N"),
                 Input = ToJsonElement(req.Input),
             };
+            byte[] payloadUtf8 = JsonSerializer.SerializeToUtf8Bytes(envelope, WireOptions);
+            fingerprints[i] = SHA256.HashData(payloadUtf8);
             allocations[i] = new AllocationRequest(
                 Tenant: tenant,
                 Scope: jobScope,
@@ -485,7 +490,7 @@ public sealed partial class ServerWorkflowRuntime
                 InvocationId: invocationId,
                 Pool: this.options.DefaultPool,
                 OperationKey: req.OperationKey,
-                Payload: JsonSerializer.Serialize(envelope, WireOptions),
+                Payload: Encoding.UTF8.GetString(payloadUtf8),
                 Deadline: deadline)
             {
                 FairnessKey = req.FairnessKey,
@@ -493,34 +498,13 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         await this.EnsureScopeCachedAsync(tenant, jobScope, cancellationToken);
-        var (_, outcomes) = await this.dispatcher.StartAndClaimWithOutcomesAsync(allocations, this.pendingLimits, cancellationToken);
-        for (int i = 0; i < outcomes.Count; i++)
+        if (allUnkeyed)
         {
-            var status = outcomes[i];
-            if (status == IntentStatus.Conflict &&
-                await this.IsIdempotentStandaloneJobReplayAsync(
-                    tenant,
-                    jobScope,
-                    ids[i],
-                    requests[i].OperationKey,
-                    SHA256.HashData(Encoding.UTF8.GetBytes(allocations[i].Payload)),
-                    requests[i].FairnessKey,
-                    cancellationToken))
-            {
-                status = IntentStatus.Duplicate;
-            }
-
-            if (status == IntentStatus.PendingOverloaded)
-            {
-                throw new JobAdmissionOverloadedException(
-                    $"Pending queue capacity exceeded on pool '{this.options.DefaultPool}' for tenant '{tenant}'.");
-            }
-
-            if (status is not (IntentStatus.Recorded or IntentStatus.Duplicate))
-            {
-                throw new JobAdmissionConflictException(
-                    $"Job operation key '{requests[i].OperationKey}' conflicted with an existing admission in tenant '{tenant}' ({status}).");
-            }
+            await this.AdmitDirectOrSpillBatchAsync(allocations, fingerprints, cancellationToken);
+        }
+        else
+        {
+            await this.dispatcher.StartAndClaimAsync(allocations, this.pendingLimits, cancellationToken);
         }
 
         return ids;
@@ -1271,15 +1255,14 @@ public sealed partial class ServerWorkflowRuntime
             }
             else if (grant.DirectSingleSlotRunToken is { } directRunToken &&
                      stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
-                     this.directClaimSession is not null &&
-                     await this.directClaimSession.TryCompleteSingleSucceededAsync(
+                     await this.CompleteDirectJobSucceededAsync(
+                         directRunToken,
                          currentGrant.Tenant,
                          currentGrant.WorkId,
                          currentLease.LeaseId,
                          string.IsNullOrEmpty(resultText) ? "{}" : resultText,
                          cancellationToken))
             {
-                this.dispatcher.RecordDirectSingleCompletion(directRunToken);
                 grant.CompletedInline = true;
             }
 

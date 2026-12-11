@@ -627,6 +627,273 @@ public sealed class BifrostServerTests
         await Assert.That(aborted).IsTrue();
     }
 
+    [Test]
+    public async Task PreparedDirectClaimAndCompleteLanesHandleConcurrentBurstAndDeferredDispatchWithoutPendingRows()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        int executedSteps = 0;
+
+        await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
+        {
+            endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
+            {
+                Interlocked.Increment(ref executedSteps);
+                _ = await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted);
+                http.Response.StatusCode = StatusCodes.Status200OK;
+                http.Response.ContentType = "application/x-ndjson";
+                JsonElement resVal = JsonSerializer.SerializeToElement(new { ok = true });
+                await WriteNdjsonFrameAsync(http.Response, new StepCompletedFrameV1
+                {
+                    Outcome = StepAttemptOutcomeKindV1.Succeeded,
+                    Result = resVal,
+                    ResultSchemaId = "jobs.echo",
+                    ResultDigest = ServerStepStore.ComputePrefixedSha256(resVal),
+                }, http.RequestAborted);
+            });
+        });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, poolCapacity: 128);
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+
+        const int burstSize = 16;
+        var admitTasks = Enumerable.Range(0, burstSize).Select(i =>
+            runtime.StartJobDeferredDispatchAsync(
+                "tenant-lanes",
+                new ServerJobStartRequest
+                {
+                    JobName = "echo-lane",
+                    JobVersion = 1,
+                    OperationKey = $"op-lane-{i}",
+                    Input = new { index = i },
+                },
+                CancellationToken.None).AsTask()).ToArray();
+
+        var admitted = await Task.WhenAll(admitTasks);
+        await Assert.That(admitted.Length).IsEqualTo(burstSize);
+        for (int i = 0; i < admitted.Length; i++)
+        {
+            await Assert.That(admitted[i].PostResponseDispatch is not null).IsTrue();
+        }
+
+        await Assert.That(Volatile.Read(ref executedSteps)).IsEqualTo(0);
+        await using (var verifyConn = new NpgsqlConnection(db.ConnectionString))
+        {
+            await verifyConn.OpenAsync();
+            await using var countCmd = new NpgsqlCommand(
+                """
+                SELECT (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-lanes' AND work_id IS NOT NULL AND lease_id IS NOT NULL AND fast_claim),
+                       (SELECT count(*)::int FROM bifrost_allocation.workflow_pending WHERE tenant = 'tenant-lanes')
+                """,
+                verifyConn);
+            await using var reader = await countCmd.ExecuteReaderAsync();
+            await reader.ReadAsync();
+            await Assert.That(reader.GetInt32(0)).IsEqualTo(burstSize);
+            await Assert.That(reader.GetInt32(1)).IsEqualTo(0);
+        }
+
+        for (int i = 0; i < admitted.Length; i++)
+        {
+            admitted[i].PostResponseDispatch!();
+        }
+
+        var receipts = admitted.Select(x => x.Receipt).ToArray();
+
+        var deadline = Stopwatch.StartNew();
+        while (deadline.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            bool allDone = true;
+            for (int i = 0; i < receipts.Length; i++)
+            {
+                var status = await runtime.GetJobStatusAsync("tenant-lanes", receipts[i].InvocationId);
+                if (status is not { Status: "Succeeded" })
+                {
+                    allDone = false;
+                    break;
+                }
+            }
+
+            if (allDone)
+            {
+                break;
+            }
+
+            await Task.Delay(15);
+        }
+
+        for (int i = 0; i < receipts.Length; i++)
+        {
+            var finalStatus = await runtime.GetJobStatusAsync("tenant-lanes", receipts[i].InvocationId);
+            await Assert.That(finalStatus?.Status).IsEqualTo("Succeeded");
+        }
+    }
+
+    [Test]
+    public async Task StartJobBatchDirectLeasesMonotonicBoundaryTableAndSpillsOverflowInFifoOrder()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        TaskCompletionSource<bool> releaseWorkers = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
+        {
+            endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
+            {
+                _ = await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted);
+                await releaseWorkers.Task.WaitAsync(http.RequestAborted);
+                http.Response.StatusCode = StatusCodes.Status200OK;
+                http.Response.ContentType = "application/x-ndjson";
+                JsonElement resVal = JsonSerializer.SerializeToElement(new { ok = true });
+                await WriteNdjsonFrameAsync(http.Response, new StepCompletedFrameV1
+                {
+                    Outcome = StepAttemptOutcomeKindV1.Succeeded,
+                    Result = resVal,
+                    ResultSchemaId = "jobs.boundary",
+                    ResultDigest = ServerStepStore.ComputePrefixedSha256(resVal),
+                }, http.RequestAborted);
+            });
+        });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, poolCapacity: 128);
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+
+        string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
+        int zeroBatchSqlCount = 0;
+        using (var listener = new ActivityListener
+        {
+            ShouldListenTo = static source => source.Name == "Npgsql",
+            Sample = static (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.GetTagItem("db.namespace") is string ns &&
+                    string.Equals(ns, databaseName, StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref zeroBatchSqlCount);
+                }
+            },
+        })
+        {
+            ActivitySource.AddActivityListener(listener);
+            var emptyIds = await runtime.StartJobBatchAsync("tenant-boundary-0", []);
+            await Assert.That(emptyIds.Count).IsEqualTo(0);
+            await Assert.That(Volatile.Read(ref zeroBatchSqlCount)).IsEqualTo(0);
+        }
+
+        (int Submitted, int ExpectedDirectLeased, int ExpectedPending)[] cases =
+        [
+            (1, 1, 0),
+            (5, 5, 0),
+            (127, 127, 0),
+            (128, 128, 0),
+            (129, 128, 1),
+            (255, 128, 127),
+            (256, 128, 128),
+        ];
+
+        foreach (var (submitted, expectedDirect, expectedPending) in cases)
+        {
+            Volatile.Write(ref releaseWorkers, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+            string tenant = $"tenant-b-{submitted}";
+            var batchRequests = Enumerable.Range(0, submitted).Select(i => new ServerJobStartRequest
+            {
+                JobName = "boundary-job",
+                JobVersion = 1,
+                OperationKey = $"op-{submitted}-{i}",
+                Input = new { ord = i },
+            }).ToArray();
+
+            var ids = await runtime.StartJobBatchAsync(tenant, batchRequests);
+            await Assert.That(ids.Count).IsEqualTo(submitted);
+
+            await using (var conn = new NpgsqlConnection(db.ConnectionString))
+            {
+                await conn.OpenAsync();
+                await using var inspectCmd = new NpgsqlCommand(
+                    """
+                    SELECT (SELECT count(*)::int
+                            FROM bifrost_allocation.intent
+                            WHERE tenant = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL),
+                           (SELECT count(*)::int
+                            FROM bifrost_allocation.workflow_pending
+                            WHERE tenant = $1)
+                    """,
+                    conn);
+                inspectCmd.Parameters.AddWithValue(tenant);
+                await using (var reader = await inspectCmd.ExecuteReaderAsync())
+                {
+                    await reader.ReadAsync();
+                    await Assert.That(reader.GetInt32(0)).IsEqualTo(expectedDirect);
+                    await Assert.That(reader.GetInt32(1)).IsEqualTo(expectedPending);
+                }
+
+                if (expectedPending > 0)
+                {
+                    await using var orderCmd = new NpgsqlCommand(
+                        """
+                        SELECT invocation_id
+                        FROM bifrost_allocation.workflow_pending
+                        WHERE tenant = $1
+                        ORDER BY position
+                        """,
+                        conn);
+                    orderCmd.Parameters.AddWithValue(tenant);
+                    var pendingIds = new List<Guid>(expectedPending);
+                    await using (var orderReader = await orderCmd.ExecuteReaderAsync())
+                    {
+                        while (await orderReader.ReadAsync())
+                        {
+                            pendingIds.Add(orderReader.GetGuid(0));
+                        }
+                    }
+
+                    await Assert.That(pendingIds.Count).IsEqualTo(expectedPending);
+                    for (int p = 0; p < expectedPending; p++)
+                    {
+                        await Assert.That(pendingIds[p]).IsEqualTo(ids[expectedDirect + p]);
+                    }
+                }
+            }
+
+            Volatile.Read(ref releaseWorkers).TrySetResult(true);
+            var drainTimer = Stopwatch.StartNew();
+            while (drainTimer.Elapsed < TimeSpan.FromSeconds(15))
+            {
+                await using var conn = new NpgsqlConnection(db.ConnectionString);
+                await conn.OpenAsync();
+                await using var doneCmd = new NpgsqlCommand(
+                    "SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = $1 AND outcome_kind = 1",
+                    conn);
+                doneCmd.Parameters.AddWithValue(tenant);
+                int completed = (int)(await doneCmd.ExecuteScalarAsync())!;
+                if (completed == submitted)
+                {
+                    break;
+                }
+
+                await Task.Delay(15);
+            }
+
+            await using (var finalConn = new NpgsqlConnection(db.ConnectionString))
+            {
+                await finalConn.OpenAsync();
+                await using var verifyDone = new NpgsqlCommand(
+                    "SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = $1 AND outcome_kind = 1",
+                    finalConn);
+                verifyDone.Parameters.AddWithValue(tenant);
+                int finalCompleted = (int)(await verifyDone.ExecuteScalarAsync())!;
+                await Assert.That(finalCompleted).IsEqualTo(submitted);
+            }
+        }
+    }
+
     private static string? GetBaseConnectionString() =>
         Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is { Length: > 0 } conn ? conn : null;
 
@@ -694,7 +961,8 @@ public sealed class BifrostServerTests
     private static async Task<RunningApp> StartServerHostAsync(
         string connectionString,
         Uri workerBaseUri,
-        Action<IServiceCollection>? extraServices = null)
+        Action<IServiceCollection>? extraServices = null,
+        int poolCapacity = 32)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
@@ -710,7 +978,7 @@ public sealed class BifrostServerTests
         {
             opts.UseInsecureDevelopmentDefaults();
             opts.DefaultHandlerBaseUri = workerBaseUri;
-            opts.DefaultPoolCapacity = 32;
+            opts.DefaultPoolCapacity = poolCapacity;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
         });
         extraServices?.Invoke(builder.Services);
