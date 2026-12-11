@@ -44,6 +44,7 @@ public sealed class SessionStateOnPooledConnectionsTests
     /// Verifies that no C# SQL literal in <c>src/</c> mutates session-scoped PostgreSQL state on pooled connections,
     /// except <c>PostgresWakeNotifier</c>'s dedicated listener, the transaction-ID-tagged <c>bifrost.turn_lock_high</c>,
     /// and the pool-tagged <c>bifrost.relaxed_collapse</c> that each shard session clears when it opens and closes.
+    /// The set_config rule balances nested parentheses, but a string literal with an unbalanced parenthesis hides a match.
     /// </summary>
     [Test]
     public async Task PooledPostgresConnectionsNeverMutateSessionScopedState()
@@ -127,7 +128,7 @@ public sealed class SessionStateOnPooledConnectionsTests
             .Because("the scan must locate PostgresWakeNotifier's LISTEN literal so the rule cannot silently go blind");
         await Assert.That(seenAllowedTurnLockHigh).IsGreaterThan(0)
             .Because("the scan must locate bifrost.turn_lock_high in Allocator migrations so set_config(..., false) coverage is proven");
-        await Assert.That(seenAllowedRelaxedCollapse).IsGreaterThan(0)
+        await Assert.That(seenAllowedRelaxedCollapse).IsEqualTo(1)
             .Because("the scan must see the pool-tagged bifrost.relaxed_collapse setting through its nested parentheses");
         await Assert.That(violations).IsEmpty()
             .Because($"NoResetOnClose=true requires zero session-scoped state on pooled connections:\n{RepoTree.Format(violations)}");
