@@ -135,8 +135,8 @@ public sealed class DuplicateAttemptStepKeyAnalyzer : DiagnosticAnalyzer
                 context.ReportDiagnostic(Diagnostic.Create(
                     WorkflowDiagnostics.DuplicateAttemptStepKey,
                     stepKeyArg.Expression.GetLocation(),
-                    stepKey,
-                    containerDisplay));
+                    containerDisplay,
+                    stepKey));
             }
         }
     }

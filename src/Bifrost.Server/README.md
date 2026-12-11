@@ -2,6 +2,18 @@
 
 Stateless ASP.NET Core server host for Bifrost durable workflows and dispatched jobs over PostgreSQL.
 
+## Getting started
+
+<!-- snippet: server-host -->
+```csharp
+builder.Services.AddBifrostServer(connectionString, options =>
+{
+    options.DefaultHandlerBaseUri = new Uri("https://orders-worker:8443");
+});
+var app = builder.Build();
+app.MapBifrostServer();
+```
+
 ## Capabilities
 
 - Stateless HTTP/2 ingress and admin endpoints (`start`, durable `attach`, `signal`, `signal-with-start`, and direct PostgreSQL `query` of committed `U-7` state snapshots).
