@@ -425,6 +425,12 @@ internal static class Program
         _ = pendingCapacity;
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
+        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_SERVER_LOG") == "1")
+        {
+            // Opt-in: server errors to stderr, to diagnose a failed cell without changing a measured run.
+            builder.Logging.AddSimpleConsole().SetMinimumLevel(LogLevel.Warning);
+        }
+
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.Limits.Http2.MaxStreamsPerConnection = 128;
