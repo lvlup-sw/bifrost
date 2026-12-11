@@ -1,0 +1,448 @@
+---
+import Layout from '../layouts/Layout.astro';
+import LatencyDots from '../components/LatencyDots.astro';
+import RankedBars from '../components/RankedBars.astro';
+import type { RankedBar } from '../components/RankedBars.astro';
+import data from '../data/v4-2-comparison.json';
+
+type Kind = RankedBar['kind'];
+const kindOf = (kind: string): Kind => {
+  if (kind === 'server' || kind === 'embedded' || kind === 'rival') {
+    return kind;
+  }
+  throw new Error(`v4-2: unknown arm kind '${kind}'`);
+};
+const byId = <T extends { id: string }>(arms: T[], id: string): T => {
+  const arm = arms.find((candidate) => candidate.id === id);
+  if (!arm) {
+    throw new Error(`v4-2: arm '${id}' is missing from v4-2-comparison.json`);
+  }
+  return arm;
+};
+
+const whole = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const ratio = (a: number, b: number) => `${(a / b).toFixed(2)}×`;
+const ms = (value: number) => `${value.toFixed(2)} ms`;
+
+const server = byId(data.drain20k, 'bifrost-server');
+const restate = byId(data.drain20k, 'restate-default');
+const dbos = byId(data.drain20k, 'dbos-default');
+const fifo = byId(data.drain20k, 'bifrost-fifo-hosted');
+const cpu = (arm: { storeCpuMs: number; workerCpuMs: number }) => arm.storeCpuMs + arm.workerCpuMs;
+const serverFlow = byId(data.workflow2048, 'bifrost-server-workflow');
+const restateFlow = byId(data.workflow2048, 'restate-workflow');
+const latencyAt = (offered: number, id: string) => {
+  const group = data.latency.find((candidate) => candidate.offered === offered);
+  if (!group) {
+    throw new Error(`v4-2: no latency cell at ${offered}/s`);
+  }
+  return byId(group.arms, id);
+};
+const s100 = latencyAt(100, 'bifrost-server');
+const r100 = latencyAt(100, 'restate-latency');
+const s1k = latencyAt(1000, 'bifrost-server');
+const r1k = latencyAt(1000, 'restate-latency');
+const s4k = latencyAt(4000, 'bifrost-server');
+const r4k = latencyAt(4000, 'restate-latency');
+
+if (server.median <= restate.median || s4k.p99 >= r4k.p99) {
+  throw new Error('v4-2: the heading claims Bifrost.Server leads Restate on drain and 4,000/s p99, but the data disagrees');
+}
+if (data.latency.some((group) => group.arms.some((arm) => arm.saturated !== 0))) {
+  throw new Error('v4-2: a plotted latency cell fell behind arrivals, so its percentiles describe a queue');
+}
+
+/** Every measured Restate head-to-head, with the winner taken from the data rather than written by hand. */
+const headToHead = [
+  { measure: '20,000-job drain', bifrost: server.median, restate: restate.median, unit: '/s', higherWins: true },
+  { measure: '2,048-job drain', bifrost: data.burst.server.jobs2048, restate: data.burst.restate.jobs2048, unit: '/s', higherWins: true },
+  { measure: '64-job burst', bifrost: data.burst.server.jobs64, restate: data.burst.restate.jobs64, unit: '/s', higherWins: true },
+  { measure: 'CPU per job, store + worker', bifrost: cpu(server), restate: cpu(restate), unit: ' ms', higherWins: false },
+  { measure: 'WAL syncs per job', bifrost: server.walSyncsPerJob, restate: restate.walSyncsPerJob, unit: '', higherWins: false },
+  { measure: 'Bytes written per job', bifrost: server.walBytesPerJob, restate: restate.walBytesPerJob, unit: ' B', higherWins: false },
+  { measure: 'p99 at 100/s', bifrost: s100.p99, restate: r100.p99, unit: ' ms', higherWins: false },
+  { measure: 'p50 at 1,000/s', bifrost: s1k.p50, restate: r1k.p50, unit: ' ms', higherWins: false },
+  { measure: 'p99 at 1,000/s', bifrost: s1k.p99, restate: r1k.p99, unit: ' ms', higherWins: false },
+  { measure: 'p50 at 4,000/s', bifrost: s4k.p50, restate: r4k.p50, unit: ' ms', higherWins: false },
+  { measure: 'p99 at 4,000/s', bifrost: s4k.p99, restate: r4k.p99, unit: ' ms', higherWins: false },
+  { measure: '3-step workflow, steps/s', bifrost: serverFlow.stepsPerSec, restate: restateFlow.stepsPerSec, unit: '/s', higherWins: true },
+  { measure: 'CPU per workflow run', bifrost: cpu(serverFlow), restate: cpu(restateFlow), unit: ' ms', higherWins: false },
+].map((row) => {
+  const bifrostWins = row.higherWins ? row.bifrost > row.restate : row.bifrost < row.restate;
+  const factor = Math.max(row.bifrost, row.restate) / Math.min(row.bifrost, row.restate);
+  const show = (value: number) =>
+    row.unit === ' ms' ? value.toFixed(row.measure.startsWith('CPU') ? 3 : 2) + row.unit
+    : row.unit === '' ? value.toFixed(4)
+    : whole.format(value) + row.unit;
+  return { ...row, bifrostWins, factor, bifrostText: show(row.bifrost), restateText: show(row.restate) };
+});
+const losses = headToHead.filter((row) => !row.bifrostWins).length;
+
+const drainRows: RankedBar[] = data.drain20k.map((arm) => ({
+  name: arm.name,
+  note: arm.note,
+  kind: kindOf(arm.kind),
+  value: arm.median,
+  min: arm.min,
+  max: arm.max,
+  label: `${whole.format(arm.median)}/s`,
+  title: `median ${whole.format(arm.median)}/s, five runs ${whole.format(arm.min)}–${whole.format(arm.max)}/s`,
+}));
+const cpuRows: RankedBar[] = data.drain20k.map((arm) => ({
+  name: arm.name,
+  note: arm.note,
+  kind: kindOf(arm.kind),
+  value: arm.storeCpuMs,
+  extra: arm.workerCpuMs,
+  label: `${cpu(arm).toFixed(3)} ms`,
+  title: `store ${arm.storeCpuMs} ms + worker ${arm.workerCpuMs} ms`,
+}));
+const rangeRows = (arms: { name: string; note: string; kind: string; median: number; min: number; max: number }[]): RankedBar[] =>
+  arms.map((arm) => ({
+    name: arm.name,
+    note: arm.note,
+    kind: kindOf(arm.kind),
+    value: arm.median,
+    min: arm.min,
+    max: arm.max,
+    label: `${whole.format(arm.median)}/s`,
+    title: `median ${whole.format(arm.median)}/s, five runs ${whole.format(arm.min)}–${whole.format(arm.max)}/s`,
+  }));
+const keyedCurrent = rangeRows(data.keyed20k.current);
+const keyedBreadth = rangeRows(data.keyed20k.breadth);
+const keyedMax = Math.max(...[...data.keyed20k.current, ...data.keyed20k.breadth].map((arm) => arm.max));
+const flowRows: RankedBar[] = data.workflow2048.map((arm) => ({
+  name: arm.name,
+  note: `${arm.note}, ${whole.format(arm.runsPerSec)} runs/s`,
+  kind: kindOf(arm.kind),
+  value: arm.stepsPerSec,
+  label: `${whole.format(arm.stepsPerSec)}/s`,
+  title: `${whole.format(arm.stepsPerSec)} steps/s, ${whole.format(arm.runsPerSec)} runs/s`,
+}));
+const fieldRows = rangeRows(data.breadthDrain20k);
+const fieldLead = byId(data.breadthDrain20k, 'bifrost-relaxed-default').median;
+const fieldRivals = data.breadthDrain20k.filter((arm) => arm.kind === 'rival');
+if (fieldRivals.some((arm) => arm.median >= fieldLead)) {
+  throw new Error('v4-2: the wider-field note claims Bifrost leads every engine, but the data disagrees');
+}
+
+const dbosOff = data.latency.map((group) => group.offScale);
+const sourceUrl = (path: string) => `https://github.com/lvlup-sw/bifrost/blob/main/${path}`;
+const methodologyUrl =
+  'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/postgres-dispatch-comparison.md';
+---
+
+<Layout
+  title="Bifrost 4.2.0 benchmarks"
+  description="Bifrost 4.2.0 against Restate, DBOS, Warp, TickerQ and Hangfire: drain throughput, CPU per job, latency, fairness and workflows on PostgreSQL 16."
+>
+  <div class="v42">
+    <section class="page-intro">
+      <h1>Bifrost.Server drains {ratio(server.median, restate.median)} faster than Restate over HTTP/2, on stock PostgreSQL.</h1>
+      <p>
+        Bifrost {data.release} adds a stateless HTTP/2 server beside the embedded .NET runtime. Both keep all state in
+        PostgreSQL. Every engine in the first five figures ran on one host on 2026-12-10, median of {data.repeats}{' '}
+        interleaved rounds, with full durability. Whiskers show the slowest and fastest run.
+      </p>
+      <div class="kpis">
+        <div class="kpi"><b>{whole.format(server.median)}/s</b><span>Bifrost.Server 20,000-job drain. Restate: {whole.format(restate.median)}/s</span></div>
+        <div class="kpi"><b>{whole.format(fifo.median)}/s</b><span>Embedded Bifrost 20,000-job drain, in-process .NET</span></div>
+        <div class="kpi"><b>{ms(s4k.p99)}</b><span>Bifrost.Server p99 at 4,000/s. Restate: {ms(r4k.p99)}</span></div>
+        <div class="kpi"><b>{ratio(restateFlow.stepsPerSec, serverFlow.stepsPerSec)}</b><span>Restate's lead on 3-step workflows</span></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="drain-title">
+      <h2 id="drain-title">20,000-job drain throughput</h2>
+      <p class="panel-subtitle">
+        Jobs completed durably per second, higher is better. Bifrost.Server is {ratio(server.median, dbos.median)} faster
+        than DBOS, which runs in process. The embedded arms come from a second session on the same host and commit.
+      </p>
+      <div class="legend">
+        <span><i class="sw sw-server"></i>Bifrost.Server, HTTP/2</span>
+        <span><i class="sw sw-embedded"></i>Bifrost embedded, in-process</span>
+        <span><i class="sw sw-rival"></i>Other engines</span>
+      </div>
+      <RankedBars rows={drainRows} />
+    </section>
+
+    <section class="panel" aria-labelledby="cpu-title">
+      <h2 id="cpu-title">CPU per job at 20,000 jobs</h2>
+      <p class="panel-subtitle">
+        Milliseconds of CPU per completed job, lower is better. The solid bar is the store (the PostgreSQL or
+        restate-server container); the pale extension is the worker process.
+      </p>
+      <RankedBars rows={cpuRows} />
+    </section>
+
+    <section class="panel" aria-labelledby="latency-title">
+      <h2 id="latency-title">Open-loop latency, due time to durable completion</h2>
+      <p class="panel-subtitle">
+        Filled dot is p50, ring is p99, log scale. Every plotted cell kept up with arrivals in all five runs. DBOS is off
+        this scale: p50 {ms(dbosOff[0].p50)} at 100/s and {ms(dbosOff[1].p50)} at 1,000/s, because its queue polls once a
+        second, and it fell behind in {dbosOff[2].saturated} of {data.repeats} runs at 4,000/s.
+      </p>
+      <div class="legend">
+        <span><i class="sw sw-server"></i>Bifrost.Server, HTTP/2</span>
+        <span><i class="sw sw-embedded"></i>Bifrost embedded (Fifo)</span>
+        <span><i class="sw sw-rival"></i>Restate, HTTP/2</span>
+      </div>
+      <LatencyDots groups={data.latency.map((group) => ({ offered: group.offered, arms: group.arms.map((arm) => ({ ...arm, kind: kindOf(arm.kind) })) }))} />
+    </section>
+
+    <section class="panel" aria-labelledby="h2h-title">
+      <h2 id="h2h-title">Restate head-to-head, HTTP/2 on both sides</h2>
+      <p class="panel-subtitle">
+        Bifrost.Server against restate-server 1.8.1, same host, same session. Restate leads on {losses} of{' '}
+        {headToHead.length} measures, mostly multi-step workflows and bytes written: it journals all three steps in one
+        RocksDB log, while PostgreSQL writes 8 KiB pages.
+      </p>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>Measure</th><th class="num">Bifrost.Server</th><th class="num">Restate</th><th>Leader</th></tr>
+          </thead>
+          <tbody>
+            {
+              headToHead.map((row) => (
+                <tr>
+                  <td>{row.measure}</td>
+                  <td class="num">{row.bifrostText}</td>
+                  <td class="num">{row.restateText}</td>
+                  <td class:list={[row.bifrostWins ? 'lead-bifrost' : 'lead-restate']}>
+                    {row.bifrostWins ? 'Bifrost' : 'Restate'}, {row.factor.toFixed(2)}×
+                  </td>
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+      </div>
+      <p class="fine">
+        Keyed fairness is not in this table: the session has no Bifrost.Server keyed arm. The next figure compares
+        embedded Bifrost instead, and says so.
+      </p>
+    </section>
+
+    <section class="panel" aria-labelledby="fair-title">
+      <h2 id="fair-title">8-key capped fairness, 20,000 jobs</h2>
+      <p class="panel-subtitle">
+        Jobs per second with the backlog spread over eight keys, each capped. Left: 4.2.0, embedded Bifrost against Restate
+        over HTTP/2. Right: the 2026-12-09 six-engine session on a different 4-vCPU Xeon host with pre-4.2.0 Bifrost, where
+        every engine ran in the same rounds.
+      </p>
+      <div class="split">
+        <div><h3>4.2.0, 2026-12-10</h3><RankedBars rows={keyedCurrent} scaleMax={keyedMax} /></div>
+        <div><h3>Same-session field, 2026-12-09</h3><RankedBars rows={keyedBreadth} scaleMax={keyedMax} /></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="flow-title">
+      <h2 id="flow-title">Durable three-step workflows, 2,048 runs</h2>
+      <p class="panel-subtitle">
+        Durable steps per second. Bifrost.Server writes {whole.format(serverFlow.walBytesPerRun)} bytes of WAL per run;
+        Restate writes {whole.format(restateFlow.walBytesPerRun)}.
+      </p>
+      <RankedBars rows={flowRows} />
+    </section>
+
+    <section class="panel" aria-labelledby="field-title">
+      <h2 id="field-title">The wider field: Warp, TickerQ and Hangfire</h2>
+      <p class="panel-subtitle">
+        20,000-job drain from the 2026-12-09 six-engine session, the only session with all six engines. It ran on a
+        4-vCPU Xeon host with pre-4.2.0 Bifrost, so compare ratios inside this figure, not its rates with the figures
+        above. Bifrost leads Warp by {ratio(fieldLead, byId(data.breadthDrain20k, 'warp-dispatcher-prefetch-w10').median)}.
+      </p>
+      <RankedBars rows={fieldRows} />
+    </section>
+
+    <section class="panel" aria-labelledby="v42-method-title">
+      <h2 id="v42-method-title">How we measured</h2>
+      <dl class="method">
+        <dt>Commit</dt>
+        <dd><code>{data.describe}</code></dd>
+        <dt>Host</dt>
+        <dd>{data.host}</dd>
+        <dt>Pinning</dt>
+        <dd>{data.pinning}</dd>
+        <dt>Durability</dt>
+        <dd>{data.durability}</dd>
+        <dt>Raw data</dt>
+        <dd class="sources">
+          {Object.values(data.sources).map((path) => <a href={sourceUrl(path)}>{path.split('/').pop()}</a>)}
+        </dd>
+      </dl>
+      <p class="fine"><a href={methodologyUrl}>Full methodology and per-engine notes</a></p>
+    </section>
+  </div>
+</Layout>
+
+<style>
+  .v42 {
+    --rival: #8a8496;
+  }
+
+  .page-intro h1 {
+    margin: 2rem 0 0.75rem;
+    font-size: clamp(1.8rem, 3.4vw, 2.6rem);
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    line-height: 1.08;
+    text-wrap: balance;
+  }
+
+  .page-intro p {
+    max-width: 70ch;
+    color: var(--muted);
+  }
+
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    gap: 0.75rem;
+    margin-top: 1.5rem;
+  }
+
+  .kpi {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 0.9rem 1rem;
+  }
+
+  .kpi b {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: clamp(1.5rem, 3vw, 2rem);
+    color: var(--ember);
+    white-space: nowrap;
+  }
+
+  .kpi span {
+    font-size: 0.875rem;
+    color: var(--muted);
+  }
+
+  .panel h2 {
+    margin: 0;
+    font-size: 1.2rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+
+  .panel .panel-subtitle {
+    margin: 0.25rem 0 1rem;
+    max-width: 85ch;
+  }
+
+  .panel h3 {
+    margin: 0 0 0.6rem;
+    font-size: 0.95rem;
+  }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 1.2rem;
+    margin: 0 0 0.9rem;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+
+  .sw {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-right: 0.4rem;
+    border-radius: 3px;
+    vertical-align: -1px;
+  }
+
+  .sw-server {
+    background: var(--ember);
+  }
+
+  .sw-embedded {
+    background: repeating-linear-gradient(135deg, var(--ember) 0 3px, color-mix(in srgb, var(--ember) 55%, var(--surface)) 3px 5px);
+  }
+
+  .sw-rival {
+    background: var(--rival);
+  }
+
+  .split {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr));
+    gap: 1.5rem;
+  }
+
+  .table-scroll {
+    overflow-x: auto;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.875rem;
+  }
+
+  th,
+  td {
+    padding: 0.55rem 0.6rem;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+  }
+
+  th {
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .num {
+    text-align: right;
+    font-family: var(--font-mono);
+    white-space: nowrap;
+  }
+
+  .lead-bifrost {
+    color: var(--success);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .lead-restate {
+    color: var(--danger);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .fine {
+    margin: 0.9rem 0 0;
+    color: var(--muted);
+    font-size: 0.8rem;
+  }
+
+  .method {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.5rem 1.5rem;
+    margin: 0;
+    font-size: 0.9rem;
+  }
+
+  .method dt {
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  .method dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .sources {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+  }
+</style>
