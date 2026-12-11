@@ -315,8 +315,8 @@ public sealed partial class ServerWorkflowRuntime
             !string.IsNullOrWhiteSpace(candidate.CheckpointStateJson) &&
             !string.IsNullOrWhiteSpace(candidate.CheckpointNodeKey))
         {
-            var staged = JsonSerializer.Deserialize<StagedDispatchIntentV1>(candidate.CheckpointStagedJson, WireOptions);
-            var state = JsonSerializer.Deserialize<StateEnvelopeV1>(candidate.CheckpointStateJson, WireOptions);
+            var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson);
+            var state = DeserializeStoredStateEnvelope(candidate.CheckpointStateJson);
             var loops = !string.IsNullOrWhiteSpace(candidate.CheckpointLoopsJson)
                 ? JsonSerializer.Deserialize<Dictionary<string, int>>(candidate.CheckpointLoopsJson, WireOptions) ?? new Dictionary<string, int>(StringComparer.Ordinal)
                 : new Dictionary<string, int>(StringComparer.Ordinal);
@@ -562,8 +562,8 @@ public sealed partial class ServerWorkflowRuntime
         RecoverableWorkflowCandidate candidate,
         CancellationToken cancellationToken)
     {
-        var staged = JsonSerializer.Deserialize<StagedDispatchIntentV1>(candidate.CheckpointStagedJson!, WireOptions);
-        var stateEnvelope = JsonSerializer.Deserialize<StateEnvelopeV1>(candidate.CheckpointStateJson!, WireOptions);
+        var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson!);
+        var stateEnvelope = DeserializeStoredStateEnvelope(candidate.CheckpointStateJson!);
         if (staged is null || stateEnvelope is null)
         {
             return;

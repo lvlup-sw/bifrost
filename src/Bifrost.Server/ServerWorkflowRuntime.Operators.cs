@@ -898,13 +898,14 @@ public sealed partial class ServerWorkflowRuntime
         await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT revision, effect_scope, state_text, loops_text, staged_text
+            SELECT revision, effect_scope, state_text, loops_text, staged_text, elem_text
             FROM (
                 SELECT (elem->>'r')::int AS revision,
                        elem->>'e' AS effect_scope,
                        (elem->'s')::text AS state_text,
                        coalesce((elem->'l')::text, '{}') AS loops_text,
-                       CASE WHEN jsonb_typeof(elem->'d') = 'null' THEN NULL ELSE (elem->'d')::text END AS staged_text
+                       CASE WHEN jsonb_typeof(elem->'d') = 'null' THEN NULL ELSE (elem->'d')::text END AS staged_text,
+                       elem::text AS elem_text
                 FROM bifrost_server.workflow_run AS wr
                 CROSS JOIN LATERAL jsonb_array_elements(wr.checkpoints) AS elem
                 WHERE wr.tenant = $1
@@ -917,7 +918,8 @@ public sealed partial class ServerWorkflowRuntime
                        cp.effect_scope,
                        cp.state_envelope::text AS state_text,
                        cp.loop_iterations::text AS loops_text,
-                       cp.staged_dispatch::text AS staged_text
+                       cp.staged_dispatch::text AS staged_text,
+                       NULL::text AS elem_text
                 FROM bifrost_server.workflow_checkpoint AS cp
                 WHERE cp.tenant = $1
                   AND cp.workflow_name = $2
@@ -943,14 +945,59 @@ public sealed partial class ServerWorkflowRuntime
 
         int rev = reader.GetInt32(0);
         string effectScope = reader.GetString(1);
-        var state = JsonSerializer.Deserialize<StateEnvelopeV1>(reader.GetString(2), WireOptions)!;
+        if (!await reader.IsDBNullAsync(5, cancellationToken))
+        {
+            return ParseInlineCheckpointElement(rev, effectScope, reader.GetString(5));
+        }
+
+        var state = DeserializeStoredStateEnvelope(reader.GetString(2))!;
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(reader.GetString(3), WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
         StagedDispatchIntentV1? staged = await reader.IsDBNullAsync(4, cancellationToken)
             ? null
-            : JsonSerializer.Deserialize<StagedDispatchIntentV1>(reader.GetString(4), WireOptions);
+            : DeserializeStoredStagedDispatch(reader.GetString(4));
 
         return new StoredCheckpoint(rev, effectScope, state, loops, staged);
+    }
+
+    private static StoredCheckpoint ParseInlineCheckpointElement(int revision, string effectScope, string elemJson)
+    {
+        using var doc = JsonDocument.Parse(elemJson);
+        var root = doc.RootElement;
+        StateEnvelopeV1 state;
+        if (root.TryGetProperty("i", out var schemaIdProp) && schemaIdProp.ValueKind == JsonValueKind.String)
+        {
+            JsonElement payload = root.TryGetProperty("p", out var pProp) ? pProp.Clone() : default;
+            state = new StateEnvelopeV1
+            {
+                SchemaId = schemaIdProp.GetString()!,
+                SchemaVersion = 1,
+                Digest = ServerStepStore.ComputePrefixedSha256(payload),
+                Encoding = "inline",
+                MaxInlineBytes = 262_144,
+                Payload = payload,
+            };
+        }
+        else
+        {
+            state = DeserializeStoredStateEnvelope(root.GetProperty("s").GetRawText())!;
+        }
+
+        Dictionary<string, int> loops = root.TryGetProperty("l", out var lProp) && lProp.ValueKind == JsonValueKind.Object
+            ? JsonSerializer.Deserialize<Dictionary<string, int>>(lProp.GetRawText(), WireOptions) ?? new Dictionary<string, int>(StringComparer.Ordinal)
+            : new Dictionary<string, int>(StringComparer.Ordinal);
+
+        StagedDispatchIntentV1? staged = null;
+        if (root.TryGetProperty("c", out var cProp) && cProp.ValueKind == JsonValueKind.Object)
+        {
+            staged = HydrateCompactStagedDispatchElement(cProp);
+        }
+        else if (root.TryGetProperty("d", out var dProp) && dProp.ValueKind == JsonValueKind.Object)
+        {
+            staged = DeserializeStoredStagedDispatch(dProp.GetRawText());
+        }
+
+        return new StoredCheckpoint(revision, effectScope, state, loops, staged);
     }
 
     private async ValueTask<(LeaseFenceStatus Status, ServerWorkflowSnapshot? Snapshot)> CompleteAwakeableCoreAsync(

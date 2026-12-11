@@ -1047,7 +1047,7 @@ public sealed partial class ServerWorkflowRuntime
         DateTimeOffset startedAt = await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken);
         DateTimeOffset updatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(9, cancellationToken);
 
-        var envelope = JsonSerializer.Deserialize<StateEnvelopeV1>(stateJson, WireOptions)
+        var envelope = DeserializeStoredStateEnvelope(stateJson)
             ?? throw new InvalidOperationException("Stored workflow state_envelope could not be deserialized.");
 
         return new ServerWorkflowSnapshot
@@ -1331,22 +1331,19 @@ public sealed partial class ServerWorkflowRuntime
                 {
                     var terminalStatus = DetermineStatusFromContinuation(speculative);
                     if (IsTerminal(terminalStatus) &&
+                        (!fromDispatcherWorker || grant.DirectSingleSlotRunToken is not null || this.dispatcher.AvailableDirectSlots >= 0) &&
                         await this.EnqueueFusedTerminalStepAsync(
+                            grant,
                             currentGrant,
                             currentLease,
                             currentPayload,
                             resultText ?? string.Empty,
                             speculative,
                             terminalStatus,
+                            fromDispatcherWorker,
                             cancellationToken))
                     {
-                        this.dispatcher.RecordInlineDispatcherCompletion(grant.DirectSingleSlotRunToken, fromDispatcherWorker);
                         grant.CompletedInline = true;
-                        this.PulseAttachWaiters(
-                            currentGrant.Tenant,
-                            currentPayload.WorkflowName,
-                            currentPayload.EffectiveWorkflowVersion,
-                            currentPayload.WorkflowScope);
                         return new AllocationOutcome(
                             AllocationOutcomeKind.Succeeded,
                             ResultReference: resultText);
@@ -2441,10 +2438,10 @@ public sealed partial class ServerWorkflowRuntime
             SELECT DISTINCT ON (revision) revision, generation, node_key, effect_scope, recorded_at
             FROM (
                 SELECT (elem->>'r')::int AS revision,
-                       (elem->>'g')::bigint AS generation,
+                       coalesce((elem->>'g')::bigint, 1) AS generation,
                        elem->>'n' AS node_key,
                        elem->>'e' AS effect_scope,
-                       (elem->>'t')::timestamptz AS recorded_at,
+                       CASE WHEN elem ? 'm' THEN to_timestamp((elem->>'m')::double precision / 1000.0) ELSE (elem->>'t')::timestamptz END AS recorded_at,
                        1 AS src_ord
                 FROM bifrost_server.workflow_run AS wr
                 CROSS JOIN LATERAL jsonb_array_elements(wr.checkpoints) AS elem
@@ -2517,10 +2514,10 @@ public sealed partial class ServerWorkflowRuntime
 
         string currentNode = reader.GetString(4);
         string effectScope = await reader.IsDBNullAsync(5, cancellationToken) ? invocationId.ToString("N") : reader.GetString(5);
-        var state = JsonSerializer.Deserialize<StateEnvelopeV1>(reader.GetString(6), WireOptions);
+        var state = DeserializeStoredStateEnvelope(reader.GetString(6));
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(reader.GetString(7), WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
-        var staged = JsonSerializer.Deserialize<StagedDispatchIntentV1>(reader.GetString(8), WireOptions);
+        var staged = DeserializeStoredStagedDispatch(reader.GetString(8));
         if (state is null || staged is null)
         {
             return null;
@@ -2627,6 +2624,237 @@ public sealed partial class ServerWorkflowRuntime
         };
     }
 
+    internal static string SerializeCarrierStubPayload(string workflowName, int workflowVersion) =>
+        JsonSerializer.Serialize(
+            new DispatchedGrantPayload
+            {
+                Kind = "workflow-step",
+                WorkflowName = workflowName,
+                WorkflowVersion = workflowVersion != 1 ? workflowVersion : null,
+            },
+            WireOptions);
+
+    internal static string SerializeStoredStateEnvelope(StateEnvelopeV1 state)
+    {
+        JsonElement payloadEl = ToJsonElement(state.Payload);
+        if (string.Equals(state.Encoding, "inline", StringComparison.Ordinal) &&
+            state.MaxInlineBytes == 262_144 &&
+            string.Equals(state.Digest, ServerStepStore.ComputePrefixedSha256(payloadEl), StringComparison.Ordinal))
+        {
+            return JsonSerializer.Serialize(
+                new CompactStoredStateEnvelope
+                {
+                    SchemaId = state.SchemaId,
+                    SchemaVersion = state.SchemaVersion,
+                    Payload = payloadEl,
+                },
+                WireOptions);
+        }
+
+        return JsonSerializer.Serialize(state, WireOptions);
+    }
+
+    internal static StateEnvelopeV1? DeserializeStoredStateEnvelope(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (root.TryGetProperty("digest", out _))
+        {
+            return JsonSerializer.Deserialize<StateEnvelopeV1>(json, WireOptions);
+        }
+
+        string schemaId = root.GetProperty("schemaId").GetString()!;
+        int schemaVersion = root.TryGetProperty("schemaVersion", out var verProp) ? verProp.GetInt32() : 1;
+        JsonElement payload = root.TryGetProperty("payload", out var pProp) ? pProp.Clone() : default;
+        return new StateEnvelopeV1
+        {
+            SchemaId = schemaId,
+            SchemaVersion = schemaVersion,
+            Digest = ServerStepStore.ComputePrefixedSha256(payload),
+            Encoding = "inline",
+            MaxInlineBytes = 262_144,
+            Payload = payload,
+        };
+    }
+
+    internal static string SerializeStoredStagedDispatch(StagedDispatchIntentV1 staged) =>
+        JsonSerializer.Serialize(
+            new CompactStoredStagedDispatch
+            {
+                JobName = staged.JobName,
+                JobVersion = staged.JobVersion != 1 ? staged.JobVersion : null,
+                OperationKey = staged.OperationKey,
+                RequestSchemaId = staged.RequestSchemaId,
+                DeadlineUtc = staged.DeadlineUtc,
+                Request = ToJsonElement(staged.Request),
+                FairnessKey = string.IsNullOrEmpty(staged.FairnessKey) ? null : staged.FairnessKey,
+                Pool = string.IsNullOrEmpty(staged.Pool) ? null : staged.Pool,
+            },
+            WireOptions);
+
+    internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (root.TryGetProperty("jobName", out _))
+        {
+            return JsonSerializer.Deserialize<StagedDispatchIntentV1>(json, WireOptions);
+        }
+
+        return HydrateCompactStagedDispatchElement(root);
+    }
+
+    internal static string SerializeCompactCheckpointEntry(
+        int revision,
+        long generation,
+        string nodeKey,
+        string effectScope,
+        StateEnvelopeV1 state,
+        IReadOnlyDictionary<string, int>? loops,
+        StagedDispatchIntentV1? staged,
+        DateTimeOffset recordedAtUtc)
+    {
+        JsonElement payloadEl = ToJsonElement(state.Payload);
+        bool canInlineCompactState =
+            state.SchemaVersion == 1 &&
+            string.Equals(state.Encoding, "inline", StringComparison.Ordinal) &&
+            state.MaxInlineBytes == 262_144 &&
+            string.Equals(state.Digest, ServerStepStore.ComputePrefixedSha256(payloadEl), StringComparison.Ordinal);
+
+        CompactStoredStagedDispatch? compactStaged = staged is null
+            ? null
+            : new CompactStoredStagedDispatch
+            {
+                JobName = staged.JobName,
+                JobVersion = staged.JobVersion != 1 ? staged.JobVersion : null,
+                OperationKey = staged.OperationKey,
+                RequestSchemaId = staged.RequestSchemaId,
+                DeadlineUtc = staged.DeadlineUtc,
+                Request = ToJsonElement(staged.Request),
+                FairnessKey = string.IsNullOrEmpty(staged.FairnessKey) ? null : staged.FairnessKey,
+                Pool = string.IsNullOrEmpty(staged.Pool) ? null : staged.Pool,
+            };
+
+        var entry = new CompactStoredCheckpointEntry
+        {
+            Revision = revision,
+            Generation = generation != 1L ? generation : null,
+            NodeKey = nodeKey,
+            EffectScope = effectScope,
+            StateSchemaId = canInlineCompactState ? state.SchemaId : null,
+            StatePayload = canInlineCompactState ? payloadEl : null,
+            FullState = canInlineCompactState ? null : state,
+            Loops = loops is { Count: > 0 } ? loops : null,
+            CompactDispatch = compactStaged,
+            RecordedEpochMs = recordedAtUtc.ToUnixTimeMilliseconds(),
+        };
+        return JsonSerializer.Serialize(entry, WireOptions);
+    }
+
+    private static StagedDispatchIntentV1 HydrateCompactStagedDispatchElement(JsonElement el) =>
+        new()
+        {
+            JobName = el.GetProperty("j").GetString()!,
+            JobVersion = el.TryGetProperty("v", out var vProp) && vProp.ValueKind == JsonValueKind.Number ? vProp.GetInt32() : 1,
+            OperationKey = el.GetProperty("k").GetString()!,
+            RequestSchemaId = el.GetProperty("s").GetString()!,
+            DeadlineUtc = el.GetProperty("u").GetString()!,
+            Request = el.TryGetProperty("q", out var qProp) ? qProp.Clone() : default(JsonElement),
+            FairnessKey = el.TryGetProperty("f", out var fProp) && fProp.ValueKind == JsonValueKind.String ? fProp.GetString() : null,
+            Pool = el.TryGetProperty("o", out var oProp) && oProp.ValueKind == JsonValueKind.String ? oProp.GetString() : null,
+        };
+
+    private sealed record CompactStoredStateEnvelope
+    {
+        [JsonPropertyName("schemaId")]
+        public required string SchemaId { get; init; }
+
+        [JsonPropertyName("schemaVersion")]
+        public required int SchemaVersion { get; init; }
+
+        [JsonPropertyName("payload")]
+        public required JsonElement Payload { get; init; }
+    }
+
+    private sealed record CompactStoredStagedDispatch
+    {
+        [JsonPropertyName("j")]
+        public required string JobName { get; init; }
+
+        [JsonPropertyName("v")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? JobVersion { get; init; }
+
+        [JsonPropertyName("k")]
+        public required string OperationKey { get; init; }
+
+        [JsonPropertyName("s")]
+        public required string RequestSchemaId { get; init; }
+
+        [JsonPropertyName("u")]
+        public required string DeadlineUtc { get; init; }
+
+        [JsonPropertyName("q")]
+        public required JsonElement Request { get; init; }
+
+        [JsonPropertyName("f")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? FairnessKey { get; init; }
+
+        [JsonPropertyName("o")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Pool { get; init; }
+    }
+
+    private sealed record CompactStoredCheckpointEntry
+    {
+        [JsonPropertyName("r")]
+        public required int Revision { get; init; }
+
+        [JsonPropertyName("g")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public long? Generation { get; init; }
+
+        [JsonPropertyName("n")]
+        public required string NodeKey { get; init; }
+
+        [JsonPropertyName("e")]
+        public required string EffectScope { get; init; }
+
+        [JsonPropertyName("i")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? StateSchemaId { get; init; }
+
+        [JsonPropertyName("p")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public JsonElement? StatePayload { get; init; }
+
+        [JsonPropertyName("s")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public StateEnvelopeV1? FullState { get; init; }
+
+        [JsonPropertyName("l")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyDictionary<string, int>? Loops { get; init; }
+
+        [JsonPropertyName("c")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public CompactStoredStagedDispatch? CompactDispatch { get; init; }
+
+        [JsonPropertyName("m")]
+        public required long RecordedEpochMs { get; init; }
+    }
+
     private sealed record RegisteredWorkflowBinding(
         string DeploymentId,
         string GraphDigest,
@@ -2662,14 +2890,30 @@ public sealed partial class ServerWorkflowRuntime
         public long? Generation { get; init; }
 
         [JsonPropertyName("jobName")]
-        public required string JobName { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? RawJobName { get; init; }
+
+        [JsonIgnore]
+        public string JobName
+        {
+            get => this.RawJobName ?? string.Empty;
+            init => this.RawJobName = string.IsNullOrEmpty(value) ? null : value;
+        }
 
         [JsonPropertyName("jobVersion")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public int JobVersion { get; init; } = 1;
 
         [JsonPropertyName("operationKey")]
-        public required string OperationKey { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? RawOperationKey { get; init; }
+
+        [JsonIgnore]
+        public string OperationKey
+        {
+            get => this.RawOperationKey ?? string.Empty;
+            init => this.RawOperationKey = string.IsNullOrEmpty(value) ? null : value;
+        }
 
         [JsonPropertyName("requestSchemaId")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -2684,7 +2928,8 @@ public sealed partial class ServerWorkflowRuntime
         public bool HydratePriorMemos { get; init; }
 
         [JsonPropertyName("input")]
-        public required JsonElement Input { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public JsonElement Input { get; init; }
 
         [JsonPropertyName("continuationContext")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

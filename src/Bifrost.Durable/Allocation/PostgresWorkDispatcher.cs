@@ -90,9 +90,81 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     private long completedCount;
     private WarmSessions? warmSessions;
     private ActiveBatchRun? activeBatchRun;
+    private volatile TaskCompletionSource<bool>? directSlotReleasedSignal;
 
     /// <summary>Gets the wake notifier this dispatcher waits through, if any.</summary>
     internal IPoolWakeNotifier? ActiveWakeNotifier => this.wakeNotifier;
+
+    internal int AvailableDirectSlots
+    {
+        get
+        {
+            var activeRun = Volatile.Read(ref this.activeBatchRun);
+            if (activeRun is null ||
+                Volatile.Read(ref activeRun.Accepting) == 0 ||
+                this.topology is not null ||
+                this.limits.FairnessKey is not null ||
+                this.limits.MaximumAdmissionWindow is not null)
+            {
+                return -1;
+            }
+
+            int currentOut = Volatile.Read(ref activeRun.State.OutstandingLeases);
+            int windowFree = Math.Max(0, this.targetWindow - currentOut);
+            if (activeRun.ExpectedCompletions is { } cap)
+            {
+                long remainingCap = cap - (Interlocked.Read(ref activeRun.State.RunApplied) + currentOut);
+                windowFree = (int)Math.Clamp(remainingCap, 0L, windowFree);
+            }
+
+            return windowFree;
+        }
+    }
+
+    internal bool HasOverflowPendingWork
+    {
+        get
+        {
+            var activeRun = Volatile.Read(ref this.activeBatchRun);
+            return activeRun is not null && Volatile.Read(ref activeRun.State.PendingOverflowSeen) != 0;
+        }
+    }
+
+    internal async Task WaitForDirectSlotReleaseAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        if (this.AvailableDirectSlots != 0 || timeout <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        var current = this.directSlotReleasedSignal;
+        if (current is null || current.Task.IsCompleted)
+        {
+            var created = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            current = Interlocked.CompareExchange(ref this.directSlotReleasedSignal, created, current) ?? created;
+        }
+
+        if (this.AvailableDirectSlots != 0)
+        {
+            return;
+        }
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(timeout);
+        try
+        {
+            await current.Task.WaitAsync(cts.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private void PulseDirectSlotWaiters()
+    {
+        var waiter = Interlocked.Exchange(ref this.directSlotReleasedSignal, null);
+        waiter?.TrySetResult(true);
+    }
 
     /// <summary>Initializes a dispatcher bound to one physical PostgreSQL pool and policy configuration.</summary>
     /// <param name="dataSource">Data source for the allocator PostgreSQL database.</param>
@@ -267,10 +339,34 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
         var activeRun = (ActiveBatchRun)runToken;
         Interlocked.Add(ref activeRun.State.OutstandingLeases, -count);
+        this.PulseDirectSlotWaiters();
         if (Volatile.Read(ref activeRun.State.PendingOverflowSeen) != 0)
         {
             activeRun.State.PumpWake.Pulse();
         }
+    }
+
+    internal void RecordDirectCompletionTransferringSlot(object runToken)
+    {
+        var activeRun = (ActiveBatchRun)runToken;
+        Interlocked.Increment(ref activeRun.State.RunApplied);
+        this.RecordCompletions(1);
+    }
+
+    internal bool TryAcquireAlreadyLeasedDirectSlot([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken)
+    {
+        var activeRun = Volatile.Read(ref this.activeBatchRun);
+        if (activeRun is not null &&
+            Volatile.Read(ref activeRun.Accepting) != 0 &&
+            this.topology is null)
+        {
+            Interlocked.Increment(ref activeRun.State.OutstandingLeases);
+            runToken = activeRun;
+            return true;
+        }
+
+        runToken = null;
+        return false;
     }
 
     internal bool TryDispatchReservedDirectGrant(object runToken, AllocatedWorkGrant grant)
@@ -343,6 +439,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     private void RecordCompletions(long count)
     {
         long total = Interlocked.Add(ref this.completedCount, count);
+        this.PulseDirectSlotWaiters();
         List<TaskCompletionSource<long>>? ready = null;
         lock (this.completionWaitersGate)
         {
