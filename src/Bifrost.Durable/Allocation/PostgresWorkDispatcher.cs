@@ -85,6 +85,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     private static readonly long IdleTurnSweepTicks = Stopwatch.Frequency;
     private List<(long Target, TaskCompletionSource<long> Signal)>? completionWaiters;
     private long completedCount;
+    private long lowDepthCollapses;
+    private long lowDepthExpansions;
     private int analyzedFirstOverflow;
     private WarmSessions? warmSessions;
     private ActiveBatchRun? activeBatchRun;
@@ -133,6 +135,12 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
     /// <summary>Total number of outcomes durably applied by this dispatcher instance.</summary>
     public long CompletedCount => Volatile.Read(ref this.completedCount);
+
+    /// <summary>Gets how many times a live sharded Relaxed run collapsed to one shard pump after it fanned out.</summary>
+    internal long LowDepthCollapses => Interlocked.Read(ref this.lowDepthCollapses);
+
+    /// <summary>Gets how many times a collapsed sharded Relaxed run fanned out to every shard pump again.</summary>
+    internal long LowDepthExpansions => Interlocked.Read(ref this.lowDepthExpansions);
 
     internal Task<long> WaitForCompletedCountAsync(long targetCount, CancellationToken cancellationToken = default)
     {
@@ -1825,8 +1833,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     {
         var pendingCompletions = new List<AllocationCompletionItem>(this.options.CompletionBatchSize);
         var grantBuffer = new List<ShardedWorkItem>(shardWindow);
-        int lowDepthYield = Math.Max(1, shardWindow / 4);
-        int expandYield = Math.Max(lowDepthYield + 1, shardWindow / 2);
+        int grantCap = Math.Max(2, this.options.MaxGrantBatchSize);
+        int lowDepthYield = Math.Max(1, Math.Min(shardWindow / 4, grantCap / 2));
+        int expandYield = Math.Min(grantCap, Math.Max(lowDepthYield + 1, shardWindow / 2));
         bool collapseOwner = shardIndex == 0 && this.CanCollapseLowDepth(stopWhenDrained, state.PumpWakes.Length);
         bool sessionCollapsed = false;
         bool acceptingNewWork = true;
@@ -1972,9 +1981,10 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
 
                 bool exhaustedHandoff = reservedBudget > 0 && handoffGranted.Length < reservedBudget;
-                if (handoffGranted.Length >= expandYield)
+                if (handoffGranted.Length >= expandYield ||
+                    (collapseOwner && Volatile.Read(ref state.ShardOutstanding[shardIndex]) >= shardWindow))
                 {
-                    ExpandFromLowDepth(state, shardIndex);
+                    this.ExpandFromLowDepth(state, shardIndex);
                 }
 
                 long epochAfterHandoff = Interlocked.Increment(ref state.ActivityEpoch);
@@ -2143,13 +2153,17 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         }
                     }
 
-                    if (grantBuffer.Count >= expandYield)
+                    if (grantBuffer.Count >= expandYield ||
+                        (collapseOwner && currentShardOpen + grantBuffer.Count >= shardWindow))
                     {
-                        ExpandFromLowDepth(state, shardIndex);
+                        this.ExpandFromLowDepth(state, shardIndex);
                     }
                     else if (collapseOwner && reserved >= lowDepthYield && grantBuffer.Count < lowDepthYield)
                     {
-                        Volatile.Write(ref state.Collapsed, 1);
+                        if (Interlocked.Exchange(ref state.Collapsed, 1) == 0)
+                        {
+                            Interlocked.Increment(ref this.lowDepthCollapses);
+                        }
                     }
 
                     if (grantBuffer.Count > 0)
@@ -2219,8 +2233,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     continue;
                 }
 
-                if (parked && Volatile.Read(ref state.Collapsed) != 0)
+                if (parked)
                 {
+                    if (Volatile.Read(ref state.Collapsed) == 0)
+                    {
+                        continue;
+                    }
+
                     await state.PumpWakes[shardIndex].WaitAsync(pumpTicket, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
@@ -2290,19 +2309,22 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
     /// <summary>
     /// Returns whether a run can collapse to one shard pump at low depth: a live run with more than one shard on a pool
-    /// without fairness keys, whose per-shard key capacity would bound one pump below the pool's key concurrency.
+    /// without fairness keys and without a tenant limit below the pool limit. The shards split the key and tenant
+    /// capacities, so on other pools one collapsed pump stays below the configured concurrency.
     /// </summary>
-    private bool CanCollapseLowDepth(bool stopWhenDrained, int shardCount) =>
-        !stopWhenDrained && shardCount > 1 && this.limits.FairnessKey is null;
+    internal bool CanCollapseLowDepth(bool stopWhenDrained, int shardCount) =>
+        !stopWhenDrained && shardCount > 1 && this.limits.FairnessKey is null && this.limits.PerTenant >= this.limits.Pool;
 
     /// <summary>
-    /// Ends the low-depth collapse after a grant or handoff that filled half a shard window, and wakes the parked pumps
+    /// Ends the low-depth collapse after a grant or handoff that filled half a shard window or the collapsed shard's
+    /// whole window, and wakes the parked pumps
     /// so each grants its own stripes again.
     /// </summary>
-    private static void ExpandFromLowDepth(ShardedPumpState state, int shardIndex)
+    private void ExpandFromLowDepth(ShardedPumpState state, int shardIndex)
     {
         if (Volatile.Read(ref state.Collapsed) != 0 && Interlocked.Exchange(ref state.Collapsed, 0) != 0)
         {
+            Interlocked.Increment(ref this.lowDepthExpansions);
             state.PulseOtherPumps(shardIndex);
         }
     }
@@ -3073,6 +3095,17 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         public async ValueTask DisposeAsync()
         {
             this.completionBuffers.ClearReferences();
+            if (this.collapseParam.TypedValue && this.collapseCommand.Connection is { State: System.Data.ConnectionState.Open })
+            {
+                try
+                {
+                    await this.SetCollapsedAsync(false, CancellationToken.None);
+                }
+                catch (NpgsqlException)
+                {
+                }
+            }
+
             await this.grantCommand.DisposeAsync();
             await this.completeCommand.DisposeAsync();
             await this.handoffCommand.DisposeAsync();
