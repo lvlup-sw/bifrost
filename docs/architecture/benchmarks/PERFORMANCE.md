@@ -37,6 +37,10 @@ The [optimization plan](../../plans/2026-12-11-postgres-dispatch-optimization.md
 
 For this three-step graph, multiply completed workflows/s by three to report logical steps/s. Use store CPU, statements and WAL per completed workflow to explain throughput. Require <7,500 WAL bytes/workflow and aim for ≤5,000. See the [benchmark protocol](../../../verification/benchmarks/postgres-dispatch/README.md#workloads) for timing and CSV fields.
 
+### Azure controls after the kernel rebase
+
+After migration 0038, [five matched rounds](2026-12-11-post-sync-controls.md) confirmed the workflow regressions at both depths. At 20,000 runs, embedded completed 1,344 workflows/s and HTTP/2 completed 1,950. The unconfigured hosted dispatcher reached 20,630 FIFO and 19,154 Relaxed jobs/s. Neither workflow transport recovered within 3% of the pre-sync control. Keep the phase 7 comparison open.
+
 ### Azure controls before the kernel rebase
 
 The [fixed-window comparison](2026-12-11-fixed-windows.md) separates hosted defaults from short-handler tuning. The [workflow diagnostics](2026-12-11-workflow-screen.md) include a missing terminal event. Keep the public defaults unchanged until both measures qualify in phase 7 on the combined stack.
