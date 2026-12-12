@@ -31,30 +31,46 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, IReadOnlyCollection<string> pools, Guid after, int limit, CancellationToken cancellationToken)
     {
         await using var command = Command(transaction, """
-            SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.pool
-            FROM (
-                SELECT pool, tenant, work_id, invocation_id FROM bifrost_allocation.open_work
-                WHERE pool = ANY($1) AND work_id > $2
+            WITH candidate_intents AS (
+                SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.pool
+                FROM (
+                    SELECT tenant, invocation_id, work_id FROM bifrost_allocation.open_work
+                    WHERE pool = ANY($1) AND work_id > $2
+                    UNION ALL
+                    SELECT tenant, invocation_id, work_id FROM bifrost_allocation.shard_held_work
+                    WHERE pool = ANY($1) AND work_id > $2
+                ) AS ow
+                JOIN bifrost_allocation.intent AS i
+                    ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
+                WHERE i.outcome_kind IS NULL
+                    AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= clock_timestamp())
+                    AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
+                    AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())
                 UNION ALL
-                SELECT pool, tenant, work_id, invocation_id FROM bifrost_allocation.shard_held_work
-                WHERE pool = ANY($1) AND work_id > $2
-                UNION ALL
-                SELECT i.pool, i.tenant, i.work_id, i.invocation_id
-                FROM bifrost_allocation.pool_tenant_active AS pta
-                JOIN bifrost_allocation.intent AS i ON i.tenant = pta.tenant AND i.pool = pta.pool
-                WHERE pta.pool = ANY($1) AND pta.active_count > 0 AND i.work_id > $2
-                  AND i.pruned_at IS NULL AND i.outcome_kind IS NULL AND i.dispatch_shard IS NULL
-                  AND i.fast_claim AND i.fairness_key IS NULL
-            ) AS ow
-            JOIN bifrost_allocation.intent AS i
-                ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
+                SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.pool
+                FROM (
+                    SELECT pta.pool, pta.tenant
+                    FROM bifrost_allocation.pool_tenant_active AS pta
+                    WHERE pta.pool = ANY($1) AND pta.active_count > 0
+                    OFFSET 0
+                ) AS active_pta
+                CROSS JOIN LATERAL (
+                    SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.pool
+                    FROM bifrost_allocation.intent AS i
+                    WHERE i.tenant = active_pta.tenant AND i.pool = active_pta.pool
+                        AND i.work_id IS NOT NULL AND i.pruned_at IS NULL
+                        AND i.work_id > $2 AND i.outcome_kind IS NULL
+                        AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL
+                        AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= clock_timestamp())
+                        AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
+                        AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())
+                ) AS i
+            )
+            SELECT ci.tenant, ci.scope, ci.generation, ci.invocation_id, ci.work_id, ci.pool
+            FROM candidate_intents AS ci
             JOIN bifrost_allocation.generation AS g
-                ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
-            WHERE i.outcome_kind IS NULL
-                AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= clock_timestamp())
-                AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
-                AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())
-            ORDER BY ow.work_id
+                ON g.tenant = ci.tenant AND g.scope = ci.scope AND g.generation = ci.generation
+            ORDER BY ci.work_id
             LIMIT $3
             """, pools.ToArray(), after, limit);
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
