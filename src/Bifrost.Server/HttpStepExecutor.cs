@@ -39,7 +39,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     private readonly ConcurrentDictionary<Guid, WorkflowInferenceEvidenceV1> inferenceEvidence = new();
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> latestHeartbeats = new();
     private readonly ConcurrentDictionary<Guid, ActiveStreamEntry> activeStreams = new();
-    private readonly ConcurrentDictionary<Guid, bool> transportDropRetryable = new();
 
     /// <summary>Initializes a new instance of the <see cref="HttpStepExecutor"/> class.</summary>
     /// <param name="httpClient">The HTTP/2 client used to invoke Handler SDK endpoints.</param>
@@ -95,14 +94,16 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// </summary>
     internal Func<StepExecutionRequest, StepContinuationContextV1?, JsonElement?, (JsonElement Result, SpeculativeContinuationV1? Continuation)>? InProcessHandler { get; set; }
 
-    internal bool TryTakeRetryableFailure(Guid workId) =>
-        this.transportDropRetryable.TryRemove(workId, out bool retryable) && retryable;
-
-    internal void ClearWorkArtifacts(Guid workId)
+    /// <summary>
+    /// A recovered lease may reuse the work ID while the previous HTTP response is still in flight.
+    /// Keep the runtime's continuation and retry decision with the attempt that received them.
+    /// Only public executor calls publish results through the work-ID lookup API.
+    /// </summary>
+    internal sealed class AttemptArtifacts
     {
-        this.speculativeContinuations.TryRemove(workId, out _);
-        this.inferenceEvidence.TryRemove(workId, out _);
-        this.transportDropRetryable.TryRemove(workId, out _);
+        internal SpeculativeContinuationV1? Continuation { get; set; }
+
+        internal bool Retryable { get; set; }
     }
 
     /// <summary>Reads the most recent heartbeat timestamp observed on an active stream for <paramref name="workId"/>.</summary>
@@ -186,6 +187,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             continuationContext,
             preParsedInput: null,
             checkSuccessInWorkflowLane: false,
+            attempt: null,
             cancellationToken,
             hydratePriorMemos);
     }
@@ -201,17 +203,21 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         StepContinuationContextV1? continuationContext,
         JsonElement? preParsedInput,
         bool checkSuccessInWorkflowLane,
+        AttemptArtifacts? attempt,
         CancellationToken cancellationToken = default,
         bool hydratePriorMemos = false)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(attemptNumber, 1);
-        this.transportDropRetryable.TryRemove(request.WorkId, out _);
 
         if (this.InProcessHandler is { } inProcess)
         {
             var (inProcessResult, inProcessContinuation) = inProcess(request, continuationContext, preParsedInput);
-            if (inProcessContinuation is not null)
+            if (attempt is not null)
+            {
+                attempt.Continuation = inProcessContinuation;
+            }
+            else if (inProcessContinuation is not null)
             {
                 this.speculativeContinuations[request.WorkId] = inProcessContinuation;
             }
@@ -327,6 +333,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                     request,
                     $"HandlerHttpStatus{statusCode}",
                     streamToken,
+                    attempt,
                     retryableStatus);
             }
 
@@ -415,14 +422,22 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                             };
                         }
 
-                        if (completed.InferenceEvidence is not null)
+                        if (attempt is not null)
                         {
-                            this.inferenceEvidence[request.WorkId] = completed.InferenceEvidence;
+                            attempt.Continuation = completed.SpeculativeContinuation;
+                            attempt.Retryable = completed.Outcome != StepAttemptOutcomeKindV1.Succeeded && completed.Retryable == true;
                         }
-
-                        if (completed.SpeculativeContinuation is not null)
+                        else
                         {
-                            this.speculativeContinuations[request.WorkId] = completed.SpeculativeContinuation;
+                            if (completed.InferenceEvidence is not null)
+                            {
+                                this.inferenceEvidence[request.WorkId] = completed.InferenceEvidence;
+                            }
+
+                            if (completed.SpeculativeContinuation is not null)
+                            {
+                                this.speculativeContinuations[request.WorkId] = completed.SpeculativeContinuation;
+                            }
                         }
 
                         if (completed.Outcome == StepAttemptOutcomeKindV1.Succeeded)
@@ -435,11 +450,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                                 Outcome = new AllocationOutcome(AllocationOutcomeKind.Succeeded),
                                 Result = new DurableTypedResult(completed.ResultSchemaId ?? request.ResultSchema, resultJson),
                             };
-                        }
-
-                        if (completed.Retryable == true)
-                        {
-                            this.transportDropRetryable[request.WorkId] = true;
                         }
 
                         return new StepExecutionOutcome
@@ -459,7 +469,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 };
             }
 
-            return await this.QuarantineOrFailAsync(request, "TruncatedHandlerStream", cancellationToken);
+            return await this.QuarantineOrFailAsync(request, "TruncatedHandlerStream", cancellationToken, attempt);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -488,7 +498,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
 
             activity?.SetStatus(ActivityStatusCode.Error, error.Message);
-            return await this.QuarantineOrFailAsync(request, error.GetType().Name, CancellationToken.None);
+            return await this.QuarantineOrFailAsync(request, error.GetType().Name, CancellationToken.None, attempt);
         }
         finally
         {
@@ -540,6 +550,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         StepExecutionRequest request,
         string fallbackReason,
         CancellationToken cancellationToken,
+        AttemptArtifacts? attempt,
         bool retryableTransportLoss = true)
     {
         bool unconfirmed = await this.stepStore.HasUnconfirmedExternalEffectsAsync(
@@ -555,9 +566,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             };
         }
 
-        if (retryableTransportLoss)
+        if (attempt is not null)
         {
-            this.transportDropRetryable[request.WorkId] = true;
+            attempt.Retryable = retryableTransportLoss;
         }
 
         return new StepExecutionOutcome

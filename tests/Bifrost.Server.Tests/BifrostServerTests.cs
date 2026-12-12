@@ -537,6 +537,105 @@ public sealed class BifrostServerTests
     }
 
     [Test]
+    public async Task RecoveredWorkflowLeaseCannotConsumeThePreviousAttemptsContinuation()
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var worker = await StartLoopbackHttp2AppAsync(app =>
+        {
+            app.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
+            {
+                var req = await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted);
+                if (req!.Attempt == 1)
+                {
+                    firstStarted.TrySetResult();
+                    await releaseFirst.Task.WaitAsync(TimeSpan.FromSeconds(15), http.RequestAborted);
+                }
+                else if (req.Attempt == 3)
+                {
+                    http.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    return;
+                }
+
+                var value = JsonSerializer.SerializeToElement(req.Attempt);
+                http.Response.ContentType = "application/x-ndjson";
+                await WriteNdjsonFrameAsync(http.Response, new StepCompletedFrameV1
+                {
+                    Outcome = StepAttemptOutcomeKindV1.Succeeded,
+                    Result = value,
+                    ResultSchemaId = "bifrost.json",
+                    ResultDigest = ServerStepStore.ComputePrefixedSha256(value),
+                    SpeculativeContinuation = new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = 1,
+                        NextState = MakeStateEnvelope(value),
+                        NextNode = $"attempt-{req.Attempt}",
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                    },
+                }, http.RequestAborted);
+            });
+        });
+        await using var server = await StartServerHostAsync(db.ConnectionString, worker.BaseUri);
+        var executor = server.App.Services.GetRequiredService<HttpStepExecutor>();
+        Guid invocationId = Guid.CreateVersion7();
+        Guid workId = Guid.CreateVersion7();
+        string digest = new('d', 64);
+        var prior = new Bifrost.Durable.Workflow.StepExecutionRequest
+        {
+            Address = new Bifrost.Execution.Continuation.DispatchAddress("tenant-lease", "scope-1", 1, invocationId),
+            WorkId = workId,
+            LeaseId = Guid.CreateVersion7(),
+            AttemptId = Guid.CreateVersion7(),
+            EffectId = invocationId,
+            ActivationId = "dep-lease",
+            GraphDigest = digest,
+            Executable = new ActivatedJobExecutable(
+                new VersionedKey("lease-job", 1),
+                "lease-job",
+                digest,
+                digest,
+                digest,
+                digest),
+            OperationKey = "op-lease",
+            InputSchema = "bifrost.json",
+            InputUtf8 = Encoding.UTF8.GetBytes("{}"),
+            ResultSchema = "bifrost.json",
+            ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(5),
+        };
+        var recovered = prior with { AttemptId = Guid.CreateVersion7(), LeaseId = Guid.CreateVersion7() };
+
+        // The new lease finishes first. The old response arrives before the host consumes the new continuation.
+        var current = new HttpStepExecutor.AttemptArtifacts();
+        var late = new HttpStepExecutor.AttemptArtifacts();
+        var first = executor.ExecuteCoreInternalAsync(prior, 1, null, null, null, true, late).AsTask();
+        try
+        {
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await executor.ExecuteCoreInternalAsync(recovered, 2, null, null, null, true, current);
+        }
+        finally
+        {
+            releaseFirst.TrySetResult();
+        }
+
+        await first;
+        var failed = new HttpStepExecutor.AttemptArtifacts();
+        await executor.ExecuteCoreInternalAsync(recovered with { AttemptId = Guid.CreateVersion7() }, 3, null, null, null, true, failed);
+        await Assert.That(failed.Retryable).IsTrue();
+        await Assert.That(failed.Continuation).IsNull();
+        await Assert.That(current.Retryable).IsFalse();
+        await Assert.That(current.Continuation?.NextNode).IsEqualTo("attempt-2");
+        await Assert.That(late.Continuation?.NextNode).IsEqualTo("attempt-1");
+        await Assert.That(executor.TryTakeSpeculativeContinuation(workId, out _)).IsFalse();
+
+        await executor.ExecuteAsync(prior);
+        await Assert.That(executor.TryTakeSpeculativeContinuation(workId, out var published)).IsTrue();
+        await Assert.That(published?.NextNode).IsEqualTo("attempt-1");
+    }
+
+    [Test]
     public async Task CancellingStepExecutionResetsHttp2StreamAndAbortsWorkerRequest()
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");

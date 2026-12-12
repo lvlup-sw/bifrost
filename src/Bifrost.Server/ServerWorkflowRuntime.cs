@@ -1093,29 +1093,18 @@ public sealed partial class ServerWorkflowRuntime
                 currentPayload.WorkflowName is not null &&
                 currentPayload.WorkflowScope is not null;
             bool checkSuccessInLane = workflowStep && currentGrant.KernelLease;
-            StepExecutionOutcome stepOutcome;
-            bool retryableFailure = false;
-            SpeculativeContinuationV1? speculative = null;
-            try
-            {
-                stepOutcome = await this.stepExecutor.ExecuteCoreInternalAsync(
-                    stepRequest,
-                    attemptNumber,
-                    effectiveDeploymentId,
-                    currentPayload.ContinuationContext,
-                    currentPayload.Input,
-                    checkSuccessInLane,
-                    cancellationToken,
-                    hydratePriorMemos: currentPayload.HydratePriorMemos);
-
-                retryableFailure = this.stepExecutor.TryTakeRetryableFailure(currentGrant.WorkId);
-                this.stepExecutor.TryTakeSpeculativeContinuation(currentGrant.WorkId, out speculative);
-                _ = this.stepExecutor.TryTakeInferenceEvidence(currentGrant.WorkId, out _);
-            }
-            finally
-            {
-                this.stepExecutor.ClearWorkArtifacts(currentGrant.WorkId);
-            }
+            var attempt = new HttpStepExecutor.AttemptArtifacts();
+            var stepOutcome = await this.stepExecutor.ExecuteCoreInternalAsync(
+                stepRequest,
+                attemptNumber,
+                effectiveDeploymentId,
+                currentPayload.ContinuationContext,
+                currentPayload.Input,
+                checkSuccessInLane,
+                attempt,
+                cancellationToken,
+                hydratePriorMemos: currentPayload.HydratePriorMemos);
+            var speculative = attempt.Continuation;
 
             if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Superseded)
             {
@@ -1123,7 +1112,7 @@ public sealed partial class ServerWorkflowRuntime
                 return stepOutcome.Outcome;
             }
 
-            if (retryableFailure &&
+            if (attempt.Retryable &&
                 stepOutcome.Outcome.Kind == AllocationOutcomeKind.Failed &&
                 attemptNumber < 4)
             {
