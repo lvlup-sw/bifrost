@@ -56,10 +56,9 @@ internal static partial class Program
             .Where(p => string.Equals(policyFilter, "all", StringComparison.OrdinalIgnoreCase)
                 || policyFilter.Split(',').Any(f => string.Equals(p, f, StringComparison.OrdinalIgnoreCase)))
             .ToArray();
-        string[] modes = allModes
-            .Where(m => (string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase) && m is not "asyncgrant" and not "latency" && (m == "hosted" || !HostedModes.Contains(m)))
-                || modeFilter.Split(',').Any(f => string.Equals(m, f, StringComparison.OrdinalIgnoreCase)))
-            .ToArray();
+        string[] modes = string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase)
+            ? allModes.Where(m => m is not "asyncgrant" and not "latency" && (m == "hosted" || !HostedModes.Contains(m))).ToArray()
+            : RequestedModes(modeFilter, allModes);
 
         await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
         await EmitLineAsync(
@@ -102,6 +101,16 @@ internal static partial class Program
                 }
             }
         }
+    }
+
+    /// <summary>Preserve the caller's order so alternating the arms also reverses their storage history.</summary>
+    private static string[] RequestedModes(string filter, string[] supported)
+    {
+        var names = supported.ToDictionary(m => m, StringComparer.OrdinalIgnoreCase);
+        return filter.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(m => names.TryGetValue(m, out string? name) ? name : throw new ArgumentException($"Unknown mode '{m}'.", nameof(filter)))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
     }
 
     private static async Task EmitLineAsync(StreamWriter? writer, string line)
