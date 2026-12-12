@@ -37,8 +37,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     private readonly ServerLeaseTokenCodec tokenCodec;
     private readonly ConcurrentDictionary<Guid, SpeculativeContinuationV1> speculativeContinuations = new();
     private readonly ConcurrentDictionary<Guid, WorkflowInferenceEvidenceV1> inferenceEvidence = new();
-    private readonly ConcurrentDictionary<Guid, DateTimeOffset> latestHeartbeats = new();
-    private readonly ConcurrentDictionary<Guid, ActiveStreamEntry> activeStreams = new();
+    private readonly Lock heartbeatGate = new();
+    private readonly Dictionary<Guid, Dictionary<CancellationTokenSource, DateTimeOffset>> latestHeartbeats = new();
+    private readonly ConcurrentDictionary<CancellationTokenSource, ActiveStreamEntry> activeStreams = new();
 
     /// <summary>Initializes a new instance of the <see cref="HttpStepExecutor"/> class.</summary>
     /// <param name="httpClient">The HTTP/2 client used to invoke Handler SDK endpoints.</param>
@@ -110,8 +111,20 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// <param name="workId">The active allocator work identifier.</param>
     /// <param name="observedAtUtc">The latest worker heartbeat timestamp.</param>
     /// <returns><see langword="true"/> if at least one heartbeat frame has arrived on the stream.</returns>
-    public bool TryGetLatestHeartbeat(Guid workId, out DateTimeOffset observedAtUtc) =>
-        this.latestHeartbeats.TryGetValue(workId, out observedAtUtc);
+    public bool TryGetLatestHeartbeat(Guid workId, out DateTimeOffset observedAtUtc)
+    {
+        lock (this.heartbeatGate)
+        {
+            if (this.latestHeartbeats.TryGetValue(workId, out var streams))
+            {
+                observedAtUtc = streams.Values.Max();
+                return true;
+            }
+        }
+
+        observedAtUtc = default;
+        return false;
+    }
 
     /// <summary>
     /// Resets (<c>RST_STREAM CANCEL</c>) all in-flight HTTP/2 <c>steps:execute</c> streams for <c>(tenant, scope)</c>
@@ -136,7 +149,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             {
                 try
                 {
-                    entry.Cts.Cancel();
+                    pair.Key.Cancel();
                     cancelled++;
                 }
                 catch (ObjectDisposedException)
@@ -313,11 +326,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
         using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var streamToken = streamCts.Token;
-        this.activeStreams[request.WorkId] = new ActiveStreamEntry(
+        bool hasHeartbeat = false;
+        this.activeStreams[streamCts] = new ActiveStreamEntry(
             request.Address.Tenant,
             request.Address.Scope,
-            request.Address.Generation,
-            streamCts);
+            request.Address.Generation);
 
         try
         {
@@ -362,7 +375,17 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                     case StepHeartbeatFrameV1 heartbeat:
                         if (DateTimeOffset.TryParse(heartbeat.ObservedAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var hbTime))
                         {
-                            this.latestHeartbeats[request.WorkId] = hbTime;
+                            lock (this.heartbeatGate)
+                            {
+                                if (!this.latestHeartbeats.TryGetValue(request.WorkId, out var streams))
+                                {
+                                    streams = new();
+                                    this.latestHeartbeats.Add(request.WorkId, streams);
+                                }
+
+                                streams[streamCts] = hbTime;
+                                hasHeartbeat = true;
+                            }
                         }
 
                         break;
@@ -502,16 +525,27 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
         finally
         {
-            this.activeStreams.TryRemove(request.WorkId, out _);
-            this.latestHeartbeats.TryRemove(request.WorkId, out _);
+            this.activeStreams.TryRemove(streamCts, out _);
+            if (hasHeartbeat)
+            {
+                lock (this.heartbeatGate)
+                {
+                    var streams = this.latestHeartbeats[request.WorkId];
+                    streams.Remove(streamCts);
+                    if (streams.Count == 0)
+                    {
+                        this.latestHeartbeats.Remove(request.WorkId);
+                    }
+                }
+            }
         }
     }
 
-    private sealed record ActiveStreamEntry(
-        string Tenant,
-        string Scope,
-        long Generation,
-        CancellationTokenSource Cts);
+    /// <summary>
+    /// A work ID can have overlapping leases during recovery. The linked cancellation source
+    /// identifies the actual HTTP stream, even when the caller reuses the request.
+    /// </summary>
+    private readonly record struct ActiveStreamEntry(string Tenant, string Scope, long Generation);
 
     /// <inheritdoc/>
     public void Dispose()

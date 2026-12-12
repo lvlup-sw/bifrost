@@ -636,12 +636,22 @@ public sealed class BifrostServerTests
     }
 
     [Test]
-    public async Task CancellingStepExecutionResetsHttp2StreamAndAbortsWorkerRequest()
+    public Task CancellingStepExecutionResetsHttp2StreamAndAbortsWorkerRequest() =>
+        VerifyStreamCancellationAsync(overlap: false);
+
+    [Test]
+    public Task CompletingOneLeaseLeavesTheOtherStreamForOperatorCancellation() =>
+        VerifyStreamCancellationAsync(overlap: true);
+
+    private static async Task VerifyStreamCancellationAsync(bool overlap)
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         string baseConn = GetBaseConnectionString()!;
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int streams = 0;
+        var heartbeat = DateTimeOffset.UtcNow;
         var workerStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var workerAborted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -652,11 +662,19 @@ public sealed class BifrostServerTests
                 _ = await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted);
                 http.Response.StatusCode = StatusCodes.Status200OK;
                 http.Response.ContentType = "application/x-ndjson";
+                int stream = Interlocked.Increment(ref streams);
                 await WriteNdjsonFrameAsync(http.Response, new StepHeartbeatFrameV1
                 {
-                    ObservedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    ObservedAtUtc = heartbeat.AddSeconds(stream).ToString("O", CultureInfo.InvariantCulture),
                 }, http.RequestAborted);
-                workerStarted.TrySetResult(true);
+                if (stream == 1)
+                {
+                    workerStarted.TrySetResult(true);
+                }
+                else
+                {
+                    secondStarted.TrySetResult();
+                }
 
                 try
                 {
@@ -675,32 +693,43 @@ public sealed class BifrostServerTests
         using var cts = new CancellationTokenSource();
         Guid invocationId = Guid.CreateVersion7();
         Guid workId = Guid.CreateVersion7();
-        var execTask = executor.ExecuteAsync(
-            new Bifrost.Durable.Workflow.StepExecutionRequest
-            {
-                Address = new Bifrost.Execution.Continuation.DispatchAddress("tenant-cancel", "scope-1", 1, invocationId),
-                WorkId = workId,
-                LeaseId = Guid.CreateVersion7(),
-                AttemptId = Guid.CreateVersion7(),
-                EffectId = invocationId,
-                ActivationId = "dep-cancel",
-                GraphDigest = new string('d', 64),
-                Executable = new ActivatedJobExecutable(
-                    new VersionedKey("long-job", 1),
-                    "long-job",
-                    new string('d', 64),
-                    new string('d', 64),
-                    new string('d', 64),
-                    new string('d', 64)),
-                OperationKey = "op-cancel",
-                InputSchema = "bifrost.json",
-                InputUtf8 = Encoding.UTF8.GetBytes("{}"),
-                ResultSchema = "bifrost.json",
-                ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(5),
-            },
-            cts.Token).AsTask();
-
+        var request = new Bifrost.Durable.Workflow.StepExecutionRequest
+        {
+            Address = new Bifrost.Execution.Continuation.DispatchAddress("tenant-cancel", "scope-1", 1, invocationId),
+            WorkId = workId,
+            LeaseId = Guid.CreateVersion7(),
+            AttemptId = Guid.CreateVersion7(),
+            EffectId = invocationId,
+            ActivationId = "dep-cancel",
+            GraphDigest = new string('d', 64),
+            Executable = new ActivatedJobExecutable(
+                new VersionedKey("long-job", 1),
+                "long-job",
+                new string('d', 64),
+                new string('d', 64),
+                new string('d', 64),
+                new string('d', 64)),
+            OperationKey = "op-cancel",
+            InputSchema = "bifrost.json",
+            InputUtf8 = Encoding.UTF8.GetBytes("{}"),
+            ResultSchema = "bifrost.json",
+            ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(5),
+        };
+        var execTask = executor.ExecuteAsync(request, cts.Token).AsTask();
         await workerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var second = overlap
+            ? executor.ExecuteAsync(request with { LeaseId = Guid.CreateVersion7(), AttemptId = Guid.CreateVersion7() }, timeout.Token).AsTask()
+            : null;
+        if (second is not null)
+        {
+            await secondStarted.Task.WaitAsync(timeout.Token);
+            while (!executor.TryGetLatestHeartbeat(workId, out var observed) || observed != heartbeat.AddSeconds(2))
+            {
+                await Task.Delay(10, timeout.Token);
+            }
+        }
+
         await cts.CancelAsync();
 
         bool threwCanceled = false;
@@ -716,6 +745,16 @@ public sealed class BifrostServerTests
         await Assert.That(threwCanceled).IsTrue();
         bool aborted = await workerAborted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await Assert.That(aborted).IsTrue();
+        if (second is not null)
+        {
+            await Assert.That(executor.TryGetLatestHeartbeat(workId, out var remaining)).IsTrue();
+            await Assert.That(remaining).IsEqualTo(heartbeat.AddSeconds(2));
+            await Assert.That(executor.CancelActiveStreams("tenant-cancel", "scope-1", 1)).IsEqualTo(1);
+            var stopped = await second.WaitAsync(TimeSpan.FromSeconds(10));
+            await Assert.That(stopped.Outcome.Kind).IsEqualTo(Bifrost.Durable.Allocation.AllocationOutcomeKind.Superseded);
+        }
+
+        await Assert.That(executor.TryGetLatestHeartbeat(workId, out _)).IsFalse();
     }
 
     [Test]
