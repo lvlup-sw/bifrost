@@ -155,6 +155,39 @@ Notes for later sessions:
 - `Bifrost.Durable.Tests` `CallerOwnedCompletion_UnsupportedTransaction_IsRefusedBeforeAnyWrite` fails on this
   workstation at `819dcdfe` too, so it is not from T-01.
 
+### Update after the start-latency round (2026-12-11, fifth session)
+
+A bounded round on what limits the kernel after T-01. No product code changed. The VM had a Xeon 8573C, on which the
+T-01 commit is at 3.60x (v4.2.0 embedded 881 runs/s, kernel 3,169 runs/s; G-WFE needs 4,095 runs/s there).
+
+| Experiment | In-process kernel | Decision |
+|---|---|---|
+| Finishes on a third lane | 1.038x | Revert: small, and it inverts the lock order on the pool row |
+| Slot lane waits up to 400 us for the starts its last call answered | 1.06x to 1.08x; server over HTTP/2 0.93x | Revert in this form; a caller-aware form goes to the embedded adapter |
+| What-if: store on two cores, not two hyperthreads of one | 1.18x, store CPU 0.412 to 0.293 ms | Finding: T1's store is one core |
+| What-if: carrier `intent` row without CHECKs, foreign key and triggers | 1.16x, store CPU 0.372 to 0.328 ms | Finding: the largest single cost |
+| What-if: no checkpoint rows | 1.005x, WAL 5,967 to 3,994 B | Finding: WAL only |
+| Both what-ifs and the 400 us wait | 1.245x = 4,147 runs/s, store CPU 0.292 ms | Finding: about 4.7x |
+
+What this means for the gates:
+
+- **G-WFE** has a measured path: a kernel-owned lease in place of the carrier `intent` row, and the start wait for
+  in-process callers. The lanes are not the limit; the store work for each run is. The lease change is a design
+  decision for T-03 (see the design's open decision).
+- **G-WFS-WAL** needs fewer or smaller checkpoint rows (T-06). The no-checkpoint what-if is at 3,994 B against 5,400.
+- **G-WFS** gains from the lease change too, because the server writes the same carrier row.
+
+Notes for later sessions:
+
+- T1's store CPUs (0,1) are two hyperthreads of one core (`lscpu -e=CPU,CORE`). Store CPU per run is inflated when
+  two backends run at once, so compare it only within a batch.
+- The same commit gives a different ratio on the Xeon 8370C (3.86x) and the Xeon 8573C (3.60x). Record the CPU model
+  with every ratio.
+- `BIFROST_BENCH_WHATIF` has three more presets: `bare-carrier`, `no-checkpoints` and
+  `bare-carrier-no-checkpoints`.
+- To profile the store, copy `/usr/lib/postgresql/16/bin/postgres` out of the container and pass its folder to
+  `perf report --symfs`; `perf` cannot read the binary inside a rootless container.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.

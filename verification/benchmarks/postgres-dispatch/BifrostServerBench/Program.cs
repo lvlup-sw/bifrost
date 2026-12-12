@@ -950,7 +950,10 @@ internal static class Program
     /// <c>nocounters</c> removes the statement triggers on <c>intent</c>, so no pool counter is kept: the upper bound for
     /// cheaper counters. <c>nocounters-nofk</c> also removes the foreign key from <c>intent</c> to <c>generation</c>.
     /// <c>fastexit</c> keeps the triggers and their transition rows but makes the functions do nothing: the upper bound
-    /// for a trigger that leaves at once for kernel statements.
+    /// for a trigger that leaves at once for kernel statements. <c>bare-carrier</c> removes the CHECK constraints, the
+    /// foreign key and every trigger from <c>intent</c> and keeps its indexes: the least that a kernel-owned lease would
+    /// save. <c>no-checkpoints</c> skips every insert into <c>workflow_checkpoint</c>.
+    /// <c>bare-carrier-no-checkpoints</c> does both.
     /// </remarks>
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "The statements are compile-time constants.")]
     private static async Task ApplyWhatIfAsync(string harnessConn)
@@ -969,6 +972,47 @@ internal static class Program
             "fastexit" => """
                 CREATE OR REPLACE FUNCTION bifrost_allocation.log_inserted_work() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$;
                 CREATE OR REPLACE FUNCTION bifrost_allocation.log_admitted_work() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$;
+                """,
+            "bare-carrier" => """
+                DO $w$
+                DECLARE r record;
+                BEGIN
+                    FOR r IN SELECT conname FROM pg_constraint
+                             WHERE conrelid = 'bifrost_allocation.intent'::regclass AND contype = 'c' LOOP
+                        EXECUTE format('ALTER TABLE bifrost_allocation.intent DROP CONSTRAINT %I', r.conname);
+                    END LOOP;
+                    ALTER TABLE bifrost_allocation.intent DROP CONSTRAINT intent_tenant_scope_fkey;
+                    FOR r IN SELECT tgname FROM pg_trigger
+                             WHERE tgrelid = 'bifrost_allocation.intent'::regclass AND NOT tgisinternal LOOP
+                        EXECUTE format('DROP TRIGGER %I ON bifrost_allocation.intent', r.tgname);
+                    END LOOP;
+                END
+                $w$;
+                """,
+            "no-checkpoints" => """
+                CREATE FUNCTION bifrost_server.whatif_skip_row() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$;
+                CREATE TRIGGER whatif_skip BEFORE INSERT ON bifrost_server.workflow_checkpoint
+                    FOR EACH ROW EXECUTE FUNCTION bifrost_server.whatif_skip_row();
+                """,
+            "bare-carrier-no-checkpoints" => """
+                DO $w$
+                DECLARE r record;
+                BEGIN
+                    FOR r IN SELECT conname FROM pg_constraint
+                             WHERE conrelid = 'bifrost_allocation.intent'::regclass AND contype = 'c' LOOP
+                        EXECUTE format('ALTER TABLE bifrost_allocation.intent DROP CONSTRAINT %I', r.conname);
+                    END LOOP;
+                    ALTER TABLE bifrost_allocation.intent DROP CONSTRAINT intent_tenant_scope_fkey;
+                    FOR r IN SELECT tgname FROM pg_trigger
+                             WHERE tgrelid = 'bifrost_allocation.intent'::regclass AND NOT tgisinternal LOOP
+                        EXECUTE format('DROP TRIGGER %I ON bifrost_allocation.intent', r.tgname);
+                    END LOOP;
+                END
+                $w$;
+
+                CREATE FUNCTION bifrost_server.whatif_skip_row() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$;
+                CREATE TRIGGER whatif_skip BEFORE INSERT ON bifrost_server.workflow_checkpoint
+                    FOR EACH ROW EXECUTE FUNCTION bifrost_server.whatif_skip_row();
                 """,
             _ => null,
         };

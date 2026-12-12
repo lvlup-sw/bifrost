@@ -199,7 +199,60 @@ What was tried and dropped:
 
 What bounds throughput now: the 16 producers. A slot-lane call carries at most their 16 starts, so the kernel runs
 at 16 divided by the mean start latency, which is 5.7 ms at 2,817 runs/s. Both CPU pairs are about 55 to 60% used.
-G-WFE needs a start latency of 4.1 to 4.7 ms.
+G-WFE needs a start latency of 4.1 to 4.7 ms. The next section measured what that latency is made of, and corrects
+this paragraph: the limit is the store work for each run, not the lane layout.
+
+### Start-latency round (2026-12-11)
+
+A bounded round after T-01, on one T1 VM that had the faster Xeon 8573C. No product code changed. On this CPU model
+the same commit is at 3.60x (v4.2.0 embedded 881 runs/s, kernel 3,169 runs/s), not 3.86x: the ratio depends on the
+CPU model the VM gets, and G-WFE needs 4,095 runs/s here.
+
+Lane timers in the runtime (bench-only, removed after the round) showed where a start waits:
+
+| Slot lane, per call (13 starts and 13 finishes) | Time |
+|---|---|
+| Pacing | 0.2 ms |
+| Building the call and the post-commit work | 0.4 ms |
+| Database round trip | 3.43 ms, of which 2.80 ms is statement execution |
+| Cycle | 4.05 ms; the lane is busy 98% of the cell |
+
+A start waits 1.2 cycles on average (4.95 ms), because 3 of the 16 producers miss each call. The step lane runs
+2.39 ms for 31 hand-offs and waits 20% of the time for the slot round.
+
+Four facts decide what can still be gained:
+
+1. **A start is the expensive row.** One start costs about 0.17 ms of store time and one finish about 0.04 ms, so a
+   lane of starts alone is nearly as slow as the lane of both. Moving the finishes to a third lane gave 1.038x. That
+   is real, but it adds a lock-order inversion on the pool row, so it was not kept.
+2. **The store's two CPUs on T1 are the two hyperthreads of one core.** With the store on two cores instead, the same
+   binary ran 1.18x faster and used 0.293 ms of store CPU for each run, not 0.412 ms. On T1 the store CPU figure is
+   therefore about 40% above the work itself, and it rises when the lanes overlap more. More lanes cannot give much:
+   the one core limits the kernel to about 3,500 runs/s at the present work for each run.
+3. **The store profile is flat.** `perf` on the store shows no hot spot: index scans 16%, index inserts 7%, the
+   pre-checks of `ON CONFLICT` 6%, executor start 7%, CHECK constraints 5% (their text is parsed again for each
+   statement), `jsonb` input 3%, row triggers 3%.
+4. **The allocator's rules on the carrier row are the largest single cost.** A what-if removed the 13 CHECK
+   constraints, the foreign key and the 8 triggers from `intent` and kept its indexes: 1.16x, and store CPU 0.372 to
+   0.328 ms. A what-if with no checkpoint rows gave no throughput (1.005x) but cut WAL from 5,967 to 3,994 B for each
+   run. Both together: 1.18x, store CPU 0.298 ms, WAL 3,762 B.
+
+A slot lane that waits up to 400 us for as many starts as its last call answered gave 1.06x to 1.08x in process
+(fewer statements, less store CPU) but 0.93x on the server over HTTP/2, in a batch with too much disk drift. It was
+not kept in that form. The embedded adapter knows that its callers wait in process, so the rule belongs there (T-04).
+
+The two what-ifs with the 400 us wait reached 4,147 runs/s, which is about 4.7x. **G-WFE therefore has a path on T1,
+and it needs all three: a carrier that does not pay the allocator's row rules, the start wait for in-process callers,
+and nothing added by the embedded adapter.** The checkpoint change is what G-WFS-WAL needs (5,400 B); it does not
+help throughput.
+
+This changes the plan in one place. The carrier of a kernel run should stop being an `intent` row: the lease moves
+to a kernel-owned row (lease columns on `workflow_run`, or a lean lease table in the workflow store), and the pool
+counters that the lane functions already keep stay the cap authority. That removes the insert and the two or three
+updates of `intent` for each run, with their checks, triggers and three unique indexes, which is more than the
+what-if removed. It is a change to DR-6 and DR-8 and it is not decided: the effect tables refer to
+`intent (tenant, invocation_id)` by foreign key, and operators list work in flight from `intent`. It needs the
+versioned store first, so T-02 stays next, and T-03 (recovery and leases) is where the decision lands.
 
 ### Invariants
 
@@ -556,9 +609,16 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
 
 ### Risks and open questions
 
-- **G-WFE.** T-01 met the CPU limits, but the in-process kernel is at 3.86x and the gate is 4.65x. The mean start
-  latency (5.7 ms) bounds it at 16 producers; it has to fall to 4.1 to 4.7 ms, and the embedded adapter must not add
-  cost on top.
+- **G-WFE.** T-01 met the CPU limits, but the in-process kernel is at 3.60x to 3.86x (by CPU model) and the gate is
+  4.65x. The start-latency round showed that the store work for each run bounds it on T1, where the store has one
+  core. The measured path is a kernel-owned lease in place of the carrier `intent` row, plus the start wait for
+  in-process callers; the embedded adapter must not add cost on top.
+- **Open decision: a kernel-owned lease.** Moving the lease off `intent` changes DR-6 and DR-8. Open points: the
+  effect tables' foreign key to `intent (tenant, invocation_id)` (a carried step that records an effect still needs
+  that row, or DR-2 must keep such steps off the kernel), the operator views that list work in flight from `intent`,
+  and how the sweeper finds an expired lease without an index that every hand-off must update. Decide in T-03.
+- **The gate ratio moves with the VM's CPU model.** The same commit gave 3.86x on a Xeon 8370C and 3.60x on a Xeon
+  8573C. Certification (T-07) must state the CPU model, and a pass should hold on both.
 - **The kernel functions live in `bifrost_server` and are created by ad hoc DDL** until T-02 gives the tables a
   store. A database made by this branch before the 0034 change has a shape the new binaries refuse; such development
   databases must be recreated.
@@ -585,7 +645,8 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
 ## Decomposition
 
 T-00 is done and missed its limits. T-01 is done and met them (0.424 ms store CPU and 0.377 ms worker CPU per run
-under the gate protocol). T-02 is next.
+under the gate protocol). A start-latency round after T-01 changed no product code; its findings are above and they
+bear on T-03 (where the lease lives) and T-04 (the start wait for in-process callers). T-02 is next.
 
 ```remit-plan-v1
 {
