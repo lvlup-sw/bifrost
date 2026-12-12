@@ -163,6 +163,11 @@ internal sealed partial class DirectStepExecutionService(
         await Task.WhenAll(tasks);
     }
 
+    /// <remarks>
+    /// After an empty poll, leave room for committed handoffs while probing for queued work and expired leases.
+    /// Returning an unused reservation wakes the handoff reader only. Waking the pump itself would make an
+    /// empty poll immediately reacquire the slots and starve that reader.
+    /// </remarks>
     private async Task RunPoolPumpAsync(
         string pool,
         int maxInFlight,
@@ -206,7 +211,7 @@ internal sealed partial class DirectStepExecutionService(
             }
         }
 
-        void ReleaseSlots(int count)
+        void ReleaseSlots(int count, bool completed)
         {
             if (count <= 0)
             {
@@ -214,18 +219,11 @@ internal sealed partial class DirectStepExecutionService(
             }
 
             Interlocked.Add(ref inFlight, -count);
-            slotReleased.Release();
-            handoffSlotReleased.Release();
-        }
-
-        void ReturnUnusedSlots(int count)
-        {
-            if (count <= 0)
+            if (completed)
             {
-                return;
+                slotReleased.Release();
             }
 
-            Interlocked.Add(ref inFlight, -count);
             handoffSlotReleased.Release();
         }
 
@@ -241,7 +239,7 @@ internal sealed partial class DirectStepExecutionService(
                 dataSource,
                 wakeNotifier,
                 stoppingToken,
-                () => ReleaseSlots(1));
+                () => ReleaseSlots(1, completed: true));
             runningTasks[workId] = task;
             _ = task.ContinueWith(
                 finished => runningTasks.TryRemove(new KeyValuePair<Guid, Task>(workId, finished)),
@@ -299,7 +297,8 @@ internal sealed partial class DirectStepExecutionService(
                 }
 
                 long observedEpoch = wakeNotifier.ReadEpoch(pool);
-                int reserved = ReserveSlots(Math.Min(room, 128));
+                int wanted = directHub is not null && idleSweepCounter > 0 ? (room + 1) / 2 : room;
+                int reserved = ReserveSlots(Math.Min(wanted, 128));
                 if (reserved == 0)
                 {
                     continue;
@@ -331,7 +330,7 @@ internal sealed partial class DirectStepExecutionService(
                 }
                 finally
                 {
-                    ReturnUnusedSlots(reserved - claimed.Count);
+                    ReleaseSlots(reserved - claimed.Count, completed: false);
                 }
 
                 if (claimed.Count == 0)
