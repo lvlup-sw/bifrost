@@ -70,7 +70,11 @@ public sealed partial class PostgresAllocator
         """;
 
     /// <summary>Claims the next <c>$2</c> eligible <c>Fifo</c> rows of pool <c>$1</c> in position order.</summary>
-    /// <remarks>Store migration 36 holds the statement and pins it to a cached generic plan.</remarks>
+    /// <remarks>
+    /// Migration 36 pins the generic plan and locks both the pending row and its intent.
+    /// Under READ COMMITTED the statement snapshot can predate a wait on the pool lock.
+    /// The row locks force a recheck before an inline handler can run a step already leased by another host.
+    /// </remarks>
     internal const string LockWakeFifoSql = """
         SELECT tenant, invocation_id, work_id, admitted_at, lease_id, payload, lease_expires_at
         FROM bifrost_allocation.lock_wake_fifo($1, $2, $3, $4)
