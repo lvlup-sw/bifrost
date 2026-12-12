@@ -129,8 +129,17 @@ class Reports(unittest.TestCase):
                 validate(self.out, [], 5, paced=False)
             with self.assertRaises(ValueError):
                 validate(self.out, [dict(row, completed_workflows_per_s_median="999")], 5, paced=False)
+            with self.assertRaisesRegex(ValueError, "Missing raw wal_b_per_job"):
+                validate(self.out, [dict(row, wal_b_per_job_median="1")], 5, paced=False)
+            with self.assertRaisesRegex(ValueError, "Inconsistent inflight"):
+                validate(self.out, [dict(row, inflight="64")], 5, paced=False)
             path = self.out / "unified.csv"
             original = path.read_text()
+            raw = original.splitlines()
+            path.write_text(raw[0] + ",store_cpu_ms_per_job\n" + "".join(f"{r},{i}.25\n" for i, r in enumerate(raw[1:])))
+            validate(self.out, [dict(row, store_cpu_ms_per_job_median="2.25")], 5, paced=False)
+            with self.assertRaisesRegex(ValueError, "Summary does not match"):
+                validate(self.out, [dict(row, store_cpu_ms_per_job_median="2250")], 5, paced=False)
             for fault in ("100,128,4", "99,128,5"):
                 path.write_text(original.replace("100,128,5", fault))
                 with self.assertRaises(ValueError):
