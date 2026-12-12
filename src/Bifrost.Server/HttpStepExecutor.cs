@@ -89,7 +89,13 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     internal ServerStepStore StepStore => this.stepStore;
 
-    internal bool TryTakeRetryableFailure(Guid workId) =>
+    /// <summary>
+    /// Gets or sets a measurement seam (#533 T-00): when set, a step runs through this delegate in process, with no
+    /// HTTP call, lease token or NDJSON frame. It returns the step result and the speculative continuation.
+    /// </summary>
+    internal Func<StepExecutionRequest, StepContinuationContextV1?, JsonElement?, (JsonElement Result, SpeculativeContinuationV1? Continuation)>? InProcessHandler { get; set; }
+
+    internal bool TryTakeTransportDropRetryable(Guid workId) =>
         this.transportDropRetryable.TryRemove(workId, out bool retryable) && retryable;
 
     internal void ClearWorkArtifacts(Guid workId)
@@ -195,6 +201,21 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(attemptNumber, 1);
         this.transportDropRetryable.TryRemove(request.WorkId, out _);
+
+        if (this.InProcessHandler is { } inProcess)
+        {
+            var (inProcessResult, inProcessContinuation) = inProcess(request, continuationContext, preParsedInput);
+            if (inProcessContinuation is not null)
+            {
+                this.speculativeContinuations[request.WorkId] = inProcessContinuation;
+            }
+
+            return new StepExecutionOutcome
+            {
+                Outcome = new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+                Result = new DurableTypedResult(request.ResultSchema, inProcessResult),
+            };
+        }
 
         string jobKey = string.Create(CultureInfo.InvariantCulture, $"{request.Executable.Job.Name}@{request.Executable.Job.Version}");
         Uri baseUri = this.endpointResolver.ResolveEndpoint(request.Address.Tenant, deploymentId, jobKey);

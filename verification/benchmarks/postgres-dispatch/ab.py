@@ -16,6 +16,7 @@ the same directory with different variables:
 Cells:
     emb:N          embedded 3-step workflows   (BifrostWorkflowBench <conn> N)
     srv:N          server HTTP/2 3-step workflows (BifrostServerBench <conn> workflow N)
+    srvinproc:N    server kernel, in-process steps, no HTTP (BifrostServerBench <conn> workflow-inproc N)
     srvdrain:N     server HTTP/2 drain          (BifrostServerBench <conn> drain N)
     drain:MODE:POLICY:N  embedded dispatch drain (BifrostBench <conn> MODE POLICY N)
 """
@@ -81,6 +82,8 @@ def parse_cell(text: str) -> Cell:
         return Cell(text, "BifrostWorkflowBench.dll", [parts[1]])
     if kind == "srv" and len(parts) == 2:
         return Cell(text, "BifrostServerBench.dll", ["workflow", parts[1]])
+    if kind == "srvinproc" and len(parts) == 2:
+        return Cell(text, "BifrostServerBench.dll", ["workflow-inproc", parts[1]])
     if kind == "srvdrain" and len(parts) == 2:
         return Cell(text, "BifrostServerBench.dll", ["drain", parts[1]])
     if kind == "drain" and len(parts) == 4:

@@ -112,6 +112,21 @@ Two decisions follow, and section 10's escalation now applies to the embedded pa
    counter) plus E2-E3 (smaller documents, fewer per step), or moving the embedded fast path onto the server's
    set-based kernel.
 
+### Update after T-00 (2026-12-11, third session)
+
+The embedded design is [`2026-12-11-embedded-workflows-on-the-shared-kernel.md`](../designs/2026-12-11-embedded-workflows-on-the-shared-kernel.md).
+Its first task ran the server kernel in process with no HTTP (`ab.py` cell `srvinproc`). On T1 under the gate
+protocol it reached 2,399 runs/s (2.88x v4.2.0 embedded; 4.65x is required), with 0.546 ms store CPU and 0.543 ms
+worker CPU per run. The design's stop limits were 0.45 and 0.50 ms, so the work after T-00 waits for a decision. The
+design records the per-statement costs and an adversarial review that changed 15 points of the first version.
+
+Two things for later sessions:
+
+- `pg_stat_database.xact_commit` lags by up to a second, so `commits_per_job` is wrong for cells shorter than about
+  1 s. Use statements per run.
+- `DOTNET_TC_CallCountingDelayMs=0` on top of `TieredPGO=0` raised the branch's server cell by 9% and cut embedded
+  worker CPU by 37%. It was not run on v4.2.0, so it is a candidate host setting, not a result.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.

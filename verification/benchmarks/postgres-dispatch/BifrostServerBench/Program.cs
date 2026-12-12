@@ -16,6 +16,7 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
 using Bifrost.Server;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
@@ -87,11 +88,13 @@ internal static class Program
             writer,
             "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job");
 
-        if (string.Equals(mode, "workflow", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(mode, "workflow", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(mode, "workflow-inproc", StringComparison.OrdinalIgnoreCase))
         {
+            bool inProcess = string.Equals(mode, "workflow-inproc", StringComparison.OrdinalIgnoreCase);
             foreach (int runs in depths)
             {
-                await EmitLineAsync(writer, await RunWorkflowCellAsync(host, monitorConn, runs));
+                await EmitLineAsync(writer, await RunWorkflowCellAsync(host, monitorConn, runs, inProcess));
             }
 
             return;
@@ -178,7 +181,12 @@ internal static class Program
         }
     }
 
-    private static async Task<string> RunWorkflowCellAsync(string host, string monitorConn, int runs)
+    /// <summary>
+    /// Runs one three-step workflow cell. With <paramref name="inProcess"/> the producers call
+    /// <see cref="ServerWorkflowRuntime.StartWorkflowAsync"/> directly with a precomputed start, and each step runs through
+    /// <see cref="HttpStepExecutor.InProcessHandler"/>: the same persistence kernel with no HTTP hop (#533 T-00).
+    /// </summary>
+    private static async Task<string> RunWorkflowCellAsync(string host, string monitorConn, int runs, bool inProcess = false)
     {
         int seq = Interlocked.Increment(ref databaseSequence);
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bsrv_wf_{runs}_{seq}");
@@ -194,8 +202,17 @@ internal static class Program
 
             await RegisterDeploymentAsync(http, worker.BaseUri);
             var dispatcher = server.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
+            var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+            if (inProcess)
+            {
+                server.App.Services.GetRequiredService<HttpStepExecutor>().InProcessHandler = ExecuteStepInProcess;
+            }
 
-            await StartWorkflowRunsOverHttp2Async(http, "warm", WorkflowWarmupRuns);
+            Func<string, int, Task> startRuns = inProcess
+                ? (prefix, count) => StartWorkflowRunsInProcessAsync(runtime, prefix, count)
+                : (prefix, count) => StartWorkflowRunsOverHttp2Async(http, prefix, count);
+
+            await startRuns("warm", WorkflowWarmupRuns);
             using (var warmCts = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
             {
                 await WaitDispatcherCompletedAsync(dispatcher, WorkflowWarmupRuns * WorkflowSteps, warmCts.Token);
@@ -209,7 +226,7 @@ internal static class Program
             var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
 
             long startTick = Stopwatch.GetTimestamp();
-            await StartWorkflowRunsOverHttp2Async(http, "run", runs);
+            await startRuns("run", runs);
             using (var runCts = new CancellationTokenSource(TimeSpan.FromMinutes(15)))
             {
                 await WaitDispatcherCompletedAsync(dispatcher, (WorkflowWarmupRuns + runs) * WorkflowSteps, runCts.Token);
@@ -226,7 +243,7 @@ internal static class Program
 
             return string.Create(
                 CultureInfo.InvariantCulture,
-                $"bifrost-server-workflow,Bifrost-server-workflow,{runs},{seconds:F4},{n / seconds:F1},{seconds:F4},{n / seconds:F1},{seconds:F4},{n / seconds:F1}," +
+                $"{(inProcess ? "bifrost-kernel-inproc,Bifrost-kernel-inproc" : "bifrost-server-workflow,Bifrost-server-workflow")},{runs},{seconds:F4},{n / seconds:F1},{seconds:F4},{n / seconds:F1},{seconds:F4},{n / seconds:F1}," +
                 $"{Math.Max(0, after.Commits - before.Commits) / n:F4},{Math.Max(0, after.Statements - before.Statements) / n:F3},{Math.Max(0, after.WalBytes - before.WalBytes) / n:F1}," +
                 $"{Math.Max(0.0, after.DbMs - before.DbMs) / n:F3},{Math.Max(0, after.WalSyncs - before.WalSyncs) / n:F4}," +
                 $"{BenchCpu.MsPerJob(cpuBefore.StoreNs, cpuAfter.StoreNs, runs)},{BenchCpu.MsPerJob(cpuBefore.WorkerNs, cpuAfter.WorkerNs, runs)}");
@@ -403,6 +420,86 @@ internal static class Program
             }
         }));
     }
+
+    private static readonly string InProcessDeadlineUtc = DateTimeOffset.UtcNow.AddHours(2).ToString("O", CultureInfo.InvariantCulture);
+
+    /// <summary>Starts runs from <see cref="WorkflowProducers"/> producers by direct calls, with the start continuation precomputed.</summary>
+    private static async Task StartWorkflowRunsInProcessAsync(ServerWorkflowRuntime runtime, string prefix, int count)
+    {
+        int next = -1;
+        await Task.WhenAll(Enumerable.Range(0, WorkflowProducers).Select(_ => Task.Run(async () =>
+        {
+            for (int i = Interlocked.Increment(ref next); i < count; i = Interlocked.Increment(ref next))
+            {
+                JsonElement payload = JsonSerializer.SerializeToElement(new BenchFlowState(i, 0), WireOptions);
+                var state = MakeStateEnvelope(payload);
+                await runtime.StartWorkflowAsync(BenchTenant, new ServerWorkflowStartRequest
+                {
+                    WorkflowName = "three-steps",
+                    WorkflowVersion = 1,
+                    Scope = string.Create(CultureInfo.InvariantCulture, $"{prefix}-{i}"),
+                    DeploymentId = DeploymentId,
+                    InitialState = state,
+                    PrecomputedStart = new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = 0,
+                        NextState = state,
+                        NextNode = "step1",
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        NextDispatch = StageStep(1),
+                    },
+                });
+            }
+        })));
+    }
+
+    /// <summary>The in-process twin of the SDK worker's <c>wf-step-job</c> handler: the same state work, no transport.</summary>
+    private static (JsonElement Result, SpeculativeContinuationV1? Continuation) ExecuteStepInProcess(
+        StepExecutionRequest request,
+        StepContinuationContextV1? cont,
+        JsonElement? input)
+    {
+        int ordinal = input is { ValueKind: JsonValueKind.Object } el && el.TryGetProperty("stepOrdinal", out var ord) ? ord.GetInt32() : 0;
+        JsonElement result = JsonSerializer.SerializeToElement(new BenchStepOutput(ordinal), WireOptions);
+        if (cont is null)
+        {
+            return (result, null);
+        }
+
+        var current = cont.CurrentState.Payload is JsonElement statePayload
+            ? JsonSerializer.Deserialize<BenchFlowState>(statePayload.GetRawText(), WireOptions)!
+            : new BenchFlowState(0, 0);
+        var nextEnvelope = MakeStateEnvelope(JsonSerializer.SerializeToElement(new BenchFlowState(current.RunIndex, current.CompletedSteps + 1), WireOptions));
+        string? nextNode = cont.CurrentNode switch
+        {
+            "step1" => "step2",
+            "step2" => "step3",
+            _ => null,
+        };
+        return (result, new SpeculativeContinuationV1
+        {
+            ExpectedRunRevision = cont.ExpectedRunRevision,
+            NextState = nextEnvelope,
+            NextNode = nextNode,
+            LoopIterations = cont.LoopIterations,
+            NextDispatch = nextNode switch
+            {
+                "step2" => StageStep(2),
+                "step3" => StageStep(3),
+                _ => null,
+            },
+        });
+    }
+
+    private static StagedDispatchIntentV1 StageStep(int ordinal) => new()
+    {
+        JobName = "wf-step-job",
+        JobVersion = 1,
+        Request = new BenchStepRequest(ordinal),
+        RequestSchemaId = "bench.req",
+        OperationKey = string.Create(CultureInfo.InvariantCulture, $"step-{ordinal}"),
+        DeadlineUtc = InProcessDeadlineUtc,
+    };
 
     private static async Task RegisterDeploymentAsync(HttpClient http, Uri workerBaseUri)
     {
