@@ -384,6 +384,11 @@ Lane A supplied 0040 after timing. The four Lane B patches replayed unchanged on
 On 0040, yielding once before draining workflow starts reduced median HTTP/2 binding
 requests but left handoff counts and worker CPU at or above the control in both exploratory
 batches. We discarded the yield. See the [CPU limits and binding counts](../plans/2026-12-11-issue-528-gate-campaign.md#t-02c-server-cpu-and-binding-batches-2026-12-12-utc).
+
+**Latest gate.** After Lane A's supervision handoff, `740603d1` passed the WAL and dispatch
+guards. Server rates were 23.87% and 13.41% below `713e688c`, and 15.11% and 14.81% below
+after extended warm-up. All 180 measurements qualified. We retain the recovery fix for
+correctness. See the [attempt isolation comparison](../plans/2026-12-11-issue-528-gate-campaign.md#t-02c-attempt-isolation-and-supervision-handoff-2026-12-12-utc).
 T-03 remains blocked pending a decision on the throughput shortfall.
 
 **Allocator handoff.** The unpublished compact-lease migration moved from 0034 to 0037. It builds on the
@@ -1143,7 +1148,7 @@ showed no loss at 2,048 runs. The combined branch still misses the original serv
         "Server throughput and WAL per run are within 3% of the base in an ab.py batch.",
         "Bifrost.Durable does not reference Bifrost.Platform.Contracts."
       ],
-      "instructions": "Persistence extraction complete. See 528-campaign.csv and the gate2 comparison of 713e688c, 219bae94 and 7a6878dc. Server WAL passed at both depths. Throughput missed the 3% tolerance at both. Keep T-03 blocked pending review.",
+      "instructions": "Persistence extraction complete. See 528-campaign.csv and the attempt64 and attemptwarm comparisons of 713e688c, 93dacdbc and 740603d1. Server WAL passed at both depths. Throughput missed the 3% tolerance at both. Keep T-03 blocked pending review.",
       "parallelizable": false
     },
     {

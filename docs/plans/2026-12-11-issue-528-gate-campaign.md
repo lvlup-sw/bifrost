@@ -569,6 +569,53 @@ full PostgreSQL rerun passed 47/47. Durable passed 660 with 52 fixture skips, Ar
 passed 52/52 and both dedicated crash tests passed. We moved the regression's comment to
 its declaration to clear the only fast-gate finding. No cause was established for the timeout.
 
+**Matched T1 gate after the handoff.** We verified the frozen original against the previous
+checksums. Both new Release builds used Lane A's dispatch census. We ran five interleaved
+rounds per session on a dedicated Xeon 8370C D8ds_v5 in centralus with the section 3 pins,
+LZ4 WAL compression and `DOTNET_TieredPGO=0`. With a 64-run warm-up fdatasync went from 57
+to 61 µs. With three 2,048-run warm-ups it went from 59 to 52 µs. All 180 measurements
+qualified, including completion, residual count and WAL window checks.
+
+| Session | Cell | Original 713e688c | Control 93dacdbc | Attempt 740603d1 | vs original | vs control |
+|---|---|---:|---:|---:|---:|---:|
+| attempt64 | Server 2,048 | 2,247.7 | 1,793.9 | 1,711.2 | −23.87% | −4.61% |
+| attempt64 | Server 20,000 | 2,176.6 | 1,878.8 | 1,884.7 | −13.41% | +0.31% |
+| attempt64 | Embedded 2,048 | 1,391.4 | 1,398.7 | 1,375.3 | −1.16% | −1.67% |
+| attempt64 | Embedded 20,000 | 1,387.3 | 1,447.5 | 1,345.0 | −3.05% | −7.08% |
+| attempt64 | FIFO 20,000 | 15,783.2 | 20,097.6 | 19,943.8 | +26.36% | −0.77% |
+| attempt64 | Relaxed 20,000 | 10,688.4 | 10,907.5 | 10,973.4 | +2.67% | +0.60% |
+| attemptwarm | Server 2,048 | 2,562.8 | 2,205.6 | 2,175.5 | −15.11% | −1.36% |
+| attemptwarm | Server 20,000 | 2,446.4 | 2,092.0 | 2,084.2 | −14.81% | −0.37% |
+| attemptwarm | Embedded 2,048 | 1,431.3 | 1,463.3 | 1,431.8 | +0.03% | −2.15% |
+| attemptwarm | Embedded 20,000 | 1,318.3 | 1,386.2 | 1,489.3 | +12.97% | +7.44% |
+| attemptwarm | FIFO 20,000 | 15,921.8 | 20,193.0 | 20,423.1 | +28.27% | +1.14% |
+| attemptwarm | Relaxed 20,000 | 10,747.4 | 10,928.9 | 10,692.7 | −0.51% | −2.16% |
+
+The server WAL increases over the original were 1.37% and 1.36% with 64 warm-up runs,
+1.23% and 1.33% warm. Both dispatch guards held against the control. Server throughput
+missed the 3% bound at both depths in both sessions. The attempt fix did not produce a
+reliable server speedup. We retained it to prevent a stale continuation from being applied
+under a recovered lease.
+
+At 20,000 warm runs the original and corrected server used 0.775 and 0.879 ms of worker CPU
+per run. Even with two fully utilized workers the 97% target allows 0.843 ms. The corrected
+server made 2,562 fresh deployment reads, 4,056 slot calls and 4,223 handoffs versus zero,
+3,230 and 2,991 originally. The control already made 2,643, 4,058 and 4,309. The extra work
+predates the attempt correction and agrees with the additive routing and permit trials above.
+
+The embedded benchmark has no dependency on Bifrost.Server. The two combined arms used
+identical embedded source. At 20,000 runs the 7.08% drop against control reversed to a 7.44%
+gain warm, both below twice the respective CV. Completion statement time moved from 7.21
+to 9.99 seconds, then from 8.72 to 7.56 warm. Supervision took 0.13 seconds on the corrected
+arm versus 1.11 originally, and 0.22 versus 1.11 warm. Completion time includes waits. These
+measurements do not establish a causal embedded regression from the server fix. Final
+performance claims remain with phase 7.
+
+**VM use.** The VM ran from 11:23:10 to 12:37:38 UTC on December 12, including teardown.
+Azure confirmed the group was absent. The session used 1.24 hours, rounded to two hours
+($0.904). Lane B cumulative estimated compute is $4.520 including sync, with $3.616 inside
+the new $30 reservation. This excludes network and storage charges pending billing.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.
