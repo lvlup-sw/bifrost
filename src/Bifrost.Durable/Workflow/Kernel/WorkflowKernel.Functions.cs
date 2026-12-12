@@ -1,10 +1,10 @@
 // -----------------------------------------------------------------------
-// <copyright file="ServerWorkflowRuntime.KernelFunctions.cs" company="Levelup Software">
+// <copyright file="WorkflowKernel.Functions.cs" company="Levelup Software">
 // Copyright (c) Levelup Software. All rights reserved.
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Bifrost.Server;
+namespace Bifrost.Durable.Workflow.Kernel;
 
 /// <summary>
 /// The calls to the PL/pgSQL functions that let each workflow lane commit a flush as one top-level statement (#533 DR-5),
@@ -25,7 +25,7 @@ namespace Bifrost.Server;
 /// permit. The lanes send kernel leases to the <c>lease</c> functions and carrier leases to the other two.
 /// </para>
 /// </remarks>
-public sealed partial class ServerWorkflowRuntime
+internal abstract partial class WorkflowKernel
 {
     /// <summary>One step-lane flush of carrier leases: every hand-off of the batch.</summary>
     internal const string HandOffCallSql =

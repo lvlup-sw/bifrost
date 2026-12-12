@@ -1,0 +1,235 @@
+// =============================================================================
+// <copyright file="ServerWorkflowRuntime.Kernel.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Globalization;
+using System.Text.Json;
+using Bifrost.Contracts.Generated;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Kernel;
+using Npgsql;
+
+namespace Bifrost.Server;
+
+public sealed partial class ServerWorkflowRuntime
+{
+    internal static int LanePaceQuietMicroseconds
+    {
+        get => WorkflowKernel.LanePaceQuietMicroseconds;
+        set => WorkflowKernel.LanePaceQuietMicroseconds = value;
+    }
+
+    internal static int LanePaceCapMicroseconds
+    {
+        get => WorkflowKernel.LanePaceCapMicroseconds;
+        set => WorkflowKernel.LanePaceCapMicroseconds = value;
+    }
+
+    internal static int LaneRoundMinimumStarts
+    {
+        get => WorkflowKernel.LaneRoundMinimumStarts;
+        set => WorkflowKernel.LaneRoundMinimumStarts = value;
+    }
+
+    internal bool AdmitThroughAllocatorOnly
+    {
+        get => this.kernel.AdmitThroughAllocatorOnly;
+        set => this.kernel.AdmitThroughAllocatorOnly = value;
+    }
+
+    private static WorkflowKernel.Run DescribeRun(DispatchedGrantPayload payload) =>
+        new(payload.WorkflowName!, payload.EffectiveWorkflowVersion, payload.WorkflowScope!,
+            payload.DeploymentId ?? "default", payload.EffectiveGraphDigest, payload.EffectiveGeneration);
+
+    /// <summary>Keep wire formats, resident payloads and notifications on the server side of the store.</summary>
+    private sealed class ServerKernel(ServerWorkflowRuntime runtime) : WorkflowKernel<DispatchedGrantPayload, ServerWorkflowSnapshot>
+    {
+        protected override NpgsqlDataSource DataSource => runtime.dataSource;
+
+        protected override string DefaultPool => runtime.options.DefaultPool;
+
+        protected override TimeSpan StepLeaseDuration => runtime.options.StepLeaseDuration;
+
+        protected override PostgresWorkDispatcher Dispatcher => runtime.dispatcher;
+
+        protected override WorkflowPendingLimits PendingLimits => runtime.pendingLimits;
+
+        protected override AllocationLimits AllocationLimits => runtime.allocationLimits;
+
+        protected override string SerializeCarrierStubPayload(string workflowName, int workflowVersion) =>
+            ServerWorkflowRuntime.SerializeCarrierStubPayload(workflowName, workflowVersion);
+
+        protected override void CacheResidentGrantPayload(Guid invocationId, DispatchedGrantPayload payload) =>
+            runtime.CacheResidentGrantPayload(invocationId, payload);
+
+        protected override void RememberStart(string tenant, string workflowName, int workflowVersion, string scope, bool started)
+        {
+            runtime.knownStartedRuns.TryAdd(FormatRunWaiterKey(tenant, workflowName, workflowVersion, scope), 1);
+            if (started)
+            {
+                runtime.ensuredGenerationScopes.TryAdd((tenant, scope), 1);
+            }
+        }
+
+        protected override void PulseAttachWaiters(string tenant, string workflowName, int workflowVersion, string scope) =>
+            runtime.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
+
+        protected override ValueTask<ServerWorkflowSnapshot?> QueryWorkflowStateAsync(
+            string tenant, string workflowName, int workflowVersion, string scope, CancellationToken cancellationToken) =>
+            runtime.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
+
+        protected override ValueTask<ServerWorkflowSnapshot?> DrainBufferedSignalsAsync(
+            string tenant, string workflowName, int workflowVersion, string scope, CancellationToken cancellationToken) =>
+            runtime.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
+
+        protected override async ValueTask<(NpgsqlConnection Connection, bool Rented)> OpenWorkflowBatchConnectionAsync()
+        {
+            if (runtime.directClaimSession is { } session)
+            {
+                return (await session.RentWorkflowBatchConnectionAsync(), true);
+            }
+
+            var conn = await runtime.dataSource.OpenConnectionAsync(CancellationToken.None);
+            return (conn, false);
+        }
+
+        protected override async ValueTask ReturnWorkflowBatchConnectionAsync(NpgsqlConnection connection, bool rented, bool faulted)
+        {
+            if (rented && runtime.directClaimSession is { } session)
+            {
+                await session.ReturnWorkflowBatchConnectionAsync(connection, faulted);
+                return;
+            }
+
+            await connection.DisposeAsync();
+        }
+    }
+
+    private sealed class ServerTransition(ServerWorkflowRuntime runtime, SpeculativeContinuationV1 continuation) : ServerKernel.Transition
+    {
+        internal override int ExpectedRunRevision => continuation.ExpectedRunRevision;
+
+        internal override string? NextNode => continuation.NextNode;
+
+        internal override bool HasDispatch => continuation.NextDispatch is not null;
+
+        internal override bool CanDirect => continuation.NextDispatch is { } staged && string.IsNullOrEmpty(staged.FairnessKey);
+
+        internal override string? DeadlineUtc => continuation.NextDispatch?.DeadlineUtc;
+
+        internal override string Status => DetermineStatusFromContinuation(continuation).ToString();
+
+        internal override bool IsSettled => IsSettledForAttach(DetermineStatusFromContinuation(continuation));
+
+        internal override string StateJson => SerializeStoredStateEnvelope(continuation.NextState);
+
+        internal override string LoopsJson => JsonSerializer.Serialize(continuation.LoopIterations, WireOptions);
+
+        internal override string VisitedJson => JsonSerializer.Serialize<string[]>(this.NextNode is { } node ? [node] : [], WireOptions);
+
+        internal override string StagedJson => SerializeStoredStagedDispatch(continuation.NextDispatch!);
+
+        internal override string CheckpointJson(int revision, long generation, string effectScope, DateTimeOffset recordedAtUtc) =>
+            SerializeCompactCheckpointEntry(
+                revision, generation, this.NextNode!, effectScope, continuation.NextState, continuation.LoopIterations,
+                continuation.NextDispatch, recordedAtUtc);
+
+        internal override ServerWorkflowSnapshot Started(string tenant, WorkflowKernel.Run run, Guid runId, DateTimeOffset startedAt) =>
+            new()
+            {
+                RunId = runId,
+                Tenant = tenant,
+                WorkflowName = run.WorkflowName,
+                WorkflowVersion = run.WorkflowVersion,
+                Scope = run.Scope,
+                DeploymentId = run.DeploymentId,
+                GraphDigest = run.GraphDigest,
+                Generation = run.Generation,
+                Revision = 1,
+                Status = DetermineStatusFromContinuation(continuation),
+                CurrentNode = this.NextNode,
+                State = continuation.NextState,
+                StartedAtUtc = startedAt,
+                UpdatedAtUtc = startedAt,
+            };
+
+        internal override AllocationRequest BuildAllocation(string tenant, WorkflowKernel.Run run, int revision, string effectScope)
+        {
+            var staged = continuation.NextDispatch!;
+            Guid invocationId = Guid.CreateVersion7();
+            DateTimeOffset deadline = DateTimeOffset.TryParse(staged.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDeadline)
+                ? parsedDeadline
+                : DateTimeOffset.UtcNow.AddHours(1);
+            var compact = this.CompactPayload(run, revision, invocationId, effectScope);
+            string operationKey = run.Generation > 1
+                ? string.Create(CultureInfo.InvariantCulture, $"{staged.OperationKey}:g{run.Generation}")
+                : staged.OperationKey;
+
+            runtime.CacheResidentGrantPayload(invocationId, Hydrate(compact, run, effectScope));
+            return new AllocationRequest(
+                Tenant: tenant,
+                Scope: run.Scope,
+                Generation: run.Generation,
+                InvocationId: invocationId,
+                Pool: runtime.options.DefaultPool,
+                OperationKey: operationKey,
+                Payload: JsonSerializer.Serialize(compact, WireOptions),
+                Deadline: deadline)
+            {
+                FairnessKey = staged.FairnessKey,
+            };
+        }
+
+        internal override DispatchedGrantPayload CreatePayload(WorkflowKernel.Run run, int revision, Guid invocationId, string effectScope) =>
+            Hydrate(this.CompactPayload(run, revision, invocationId, effectScope), run, effectScope);
+
+        private static DispatchedGrantPayload Hydrate(DispatchedGrantPayload compact, WorkflowKernel.Run run, string effectScope) =>
+            compact with
+            {
+                GraphDigest = run.GraphDigest,
+                EffectScope = effectScope,
+                WorkflowScope = run.Scope,
+                WorkflowVersion = run.WorkflowVersion,
+                Generation = run.Generation,
+            };
+
+        private DispatchedGrantPayload CompactPayload(WorkflowKernel.Run run, int revision, Guid invocationId, string effectScope)
+        {
+            var (wfName, wfVer, scope, deploymentId, graphDigest, gen) = run;
+            var staged = continuation.NextDispatch!;
+            var continuationContext = new StepContinuationContextV1
+            {
+                WorkflowName = wfName,
+                WorkflowVersion = wfVer,
+                Scope = scope,
+                DeploymentId = deploymentId,
+                GraphDigest = graphDigest,
+                CurrentNode = this.NextNode!,
+                ExpectedRunRevision = revision,
+                CurrentState = continuation.NextState,
+                LoopIterations = continuation.LoopIterations,
+            };
+
+            return CreateCompactGrantPayload(
+                kind: "workflow-step",
+                deploymentId: deploymentId,
+                graphDigest: graphDigest,
+                workflowName: wfName,
+                workflowVersion: wfVer,
+                workflowScope: scope,
+                generation: gen,
+                jobName: staged.JobName,
+                jobVersion: staged.JobVersion,
+                operationKey: staged.OperationKey,
+                requestSchemaId: staged.RequestSchemaId,
+                effectScope: effectScope,
+                hydratePriorMemos: false,
+                input: ToJsonElement(staged.Request),
+                continuationContext: continuationContext,
+                invocationId: invocationId,
+                intentScope: scope);
+        }
+    }
+}

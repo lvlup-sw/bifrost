@@ -16,6 +16,7 @@ using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Schema;
@@ -40,6 +41,7 @@ public sealed partial class ServerWorkflowRuntime
         WriteIndented = false,
     };
 
+    private readonly ServerKernel kernel;
     private readonly NpgsqlDataSource dataSource;
     private readonly BifrostServerOptions options;
     private readonly HttpStepExecutor stepExecutor;
@@ -98,6 +100,7 @@ public sealed partial class ServerWorkflowRuntime
         this.allocationLimits = new AllocationLimits { Pool = cap, PerTenant = cap, FirstInFirstOut = true };
         int pendingCap = Math.Max(131_072, cap * 1024);
         this.pendingLimits = new WorkflowPendingLimits { Pool = pendingCap, PerTenant = pendingCap };
+        this.kernel = new ServerKernel(this);
     }
 
     /// <summary>Applies the <c>allocator</c>, <c>effects</c> and <c>workflow</c> stores, in that order.</summary>
@@ -1140,7 +1143,7 @@ public sealed partial class ServerWorkflowRuntime
                 AllocationLease? rotatedLease = null;
                 if (currentGrant.KernelLease)
                 {
-                    rotatedLease = await this.TryRotateKernelLeaseForRetryAsync(currentGrant, currentLease, currentPayload, cancellationToken);
+                    rotatedLease = await this.kernel.TryRotateKernelLeaseForRetryAsync(currentGrant, currentLease, DescribeRun(currentPayload), cancellationToken);
                 }
 
                 rotatedLease ??= await this.TryRotateStepLeaseForRetryAsync(
@@ -1162,7 +1165,7 @@ public sealed partial class ServerWorkflowRuntime
             if (stepOutcome.YieldRecheckAt is { } recheckAt)
             {
                 if (currentGrant.KernelLease &&
-                    await this.TryYieldKernelLeaseAsync(currentGrant, currentLease, currentPayload, recheckAt, cancellationToken))
+                    await this.kernel.TryYieldKernelLeaseAsync(currentGrant, currentLease, DescribeRun(currentPayload), recheckAt, cancellationToken))
                 {
                     return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
                 }
@@ -1199,12 +1202,11 @@ public sealed partial class ServerWorkflowRuntime
                     string.IsNullOrEmpty(nextDispatch.FairnessKey) &&
                     !IsStagedDeadlinePassed(nextDispatch, DateTimeOffset.UtcNow))
                 {
-                    var fused = await this.EnqueueFusedStepHandoffAsync(
+                    var fused = await this.kernel.EnqueueFusedStepHandoffAsync(
                         currentGrant,
                         currentLease,
-                        currentPayload,
-                        resultText ?? string.Empty,
-                        speculative,
+                        DescribeRun(currentPayload),
+                        this.ValidatedTransition(speculative),
                         cancellationToken);
                     if (fused is { } nextStep)
                     {
@@ -1223,14 +1225,13 @@ public sealed partial class ServerWorkflowRuntime
                     var terminalStatus = DetermineStatusFromContinuation(speculative);
                     if (IsTerminal(terminalStatus) &&
                         (!fromDispatcherWorker || grant.DirectSingleSlotRunToken is not null || this.dispatcher.AvailableDirectSlots >= 0) &&
-                        await this.EnqueueFusedTerminalStepAsync(
+                        await this.kernel.EnqueueFusedTerminalStepAsync(
                             grant,
                             currentGrant,
                             currentLease,
-                            currentPayload,
+                            DescribeRun(currentPayload),
                             resultText ?? string.Empty,
-                            speculative,
-                            terminalStatus,
+                            this.ValidatedTransition(speculative),
                             fromDispatcherWorker,
                             cancellationToken))
                     {
@@ -1285,7 +1286,7 @@ public sealed partial class ServerWorkflowRuntime
         bool fromDispatcherWorker)
     {
         if (currentGrant.KernelLease &&
-            await this.ReleaseKernelSlotAsync(currentGrant.Tenant, currentGrant.WorkId, currentLease.LeaseId))
+            await this.kernel.ReleaseKernelSlotAsync(currentGrant.Tenant, currentGrant.WorkId, currentLease.LeaseId))
         {
             rootGrant.CompletedInline = true;
             this.dispatcher.RecordInlineDispatcherCompletion(rootGrant.DirectSingleSlotRunToken, fromDispatcherWorker);
@@ -1436,6 +1437,12 @@ public sealed partial class ServerWorkflowRuntime
         }
     }
 
+    private ServerTransition ValidatedTransition(SpeculativeContinuationV1 continuation)
+    {
+        this.ValidateStateEnvelope(continuation.NextState);
+        return new ServerTransition(this, continuation);
+    }
+
     private void ValidateStateEnvelope(StateEnvelopeV1 envelope)
     {
         ArgumentNullException.ThrowIfNull(envelope);
@@ -1503,14 +1510,11 @@ public sealed partial class ServerWorkflowRuntime
     {
         if (initialSignal is null)
         {
-            return await this.EnqueueNewWorkflowRunCommitAsync(
+            return await this.kernel.EnqueueNewWorkflowRunCommitAsync(
                 tenant,
-                workflowName,
-                workflowVersion,
-                scope,
+                new WorkflowKernel.Run(workflowName, workflowVersion, scope, binding.DeploymentId, binding.GraphDigest, 1),
                 operationKey,
-                binding,
-                continuation,
+                new ServerTransition(this, continuation),
                 cancellationToken);
         }
 
@@ -1985,18 +1989,11 @@ public sealed partial class ServerWorkflowRuntime
     {
         if (consumedSignalDedupId is null)
         {
-            return await this.EnqueueContinuationCasCommitAsync(
+            return await this.kernel.EnqueueContinuationCasCommitAsync(
                 tenant,
-                workflowName,
-                workflowVersion,
-                scope,
-                deploymentId,
-                graphDigest,
-                expectedGeneration,
+                new WorkflowKernel.Run(workflowName, workflowVersion, scope, deploymentId, graphDigest, expectedGeneration),
                 expectedRevision,
-                continuation,
-                requiredWorkId,
-                requiredLeaseId,
+                this.ValidatedTransition(continuation),
                 cancellationToken);
         }
 
@@ -2344,54 +2341,13 @@ public sealed partial class ServerWorkflowRuntime
     /// Synthesizes step-level execution history for a workflow run directly from <c>bifrost_server.workflow_checkpoint</c>
     /// when a single carrier <c>bifrost_allocation.intent</c> row is rotated in place across sequential steps (<c>D-1</c>).
     /// </summary>
-    internal async ValueTask<IReadOnlyList<(int Revision, long Generation, string NodeKey, string EffectScope, DateTimeOffset RecordedAtUtc)>> ReadSynthesizedStepWorkHistoryAsync(
+    internal ValueTask<IReadOnlyList<(int Revision, long Generation, string NodeKey, string EffectScope, DateTimeOffset RecordedAtUtc)>> ReadSynthesizedStepWorkHistoryAsync(
         string tenant,
         string workflowName,
         int workflowVersion,
         string scope,
-        CancellationToken cancellationToken = default)
-    {
-        var entries = new List<(int, long, string, string, DateTimeOffset)>();
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT DISTINCT ON (revision) revision, generation, node_key, effect_scope, recorded_at
-            FROM (
-                SELECT (elem->>'r')::int AS revision,
-                       coalesce((elem->>'g')::bigint, 1) AS generation,
-                       elem->>'n' AS node_key,
-                       elem->>'e' AS effect_scope,
-                       CASE WHEN elem ? 'm' THEN to_timestamp((elem->>'m')::double precision / 1000.0) ELSE (elem->>'t')::timestamptz END AS recorded_at,
-                       1 AS src_ord
-                FROM bifrost_server.workflow_run AS wr
-                CROSS JOIN LATERAL jsonb_array_elements(wr.checkpoints) AS elem
-                WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
-                UNION ALL
-                SELECT cp.revision, cp.generation, cp.node_key, cp.effect_scope, cp.recorded_at, 0 AS src_ord
-                FROM bifrost_server.workflow_checkpoint AS cp
-                WHERE cp.tenant = $1 AND cp.workflow_name = $2 AND cp.workflow_version = $3 AND cp.scope = $4
-            ) AS all_ckpts
-            ORDER BY revision ASC, src_ord ASC
-            """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workflowName);
-        cmd.Parameters.AddWithValue(workflowVersion);
-        cmd.Parameters.AddWithValue(scope);
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            entries.Add((
-                reader.GetInt32(0),
-                reader.GetInt64(1),
-                reader.GetString(2),
-                reader.GetString(3),
-                await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken)));
-        }
-
-        return entries;
-    }
+        CancellationToken cancellationToken = default) =>
+        this.kernel.ReadSynthesizedStepWorkHistoryAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
 
     private async ValueTask<DispatchedGrantPayload?> TryHydrateCarrierStepPayloadFromRunAsync(
         string tenant,
