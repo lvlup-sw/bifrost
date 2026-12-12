@@ -1020,10 +1020,10 @@ public sealed class BifrostServerTests
     /// holds a place (those, plus the keyed and slow-path work in <c>open_work</c>) stays within the cap.
     /// </para>
     /// <para>
-    /// The test holds as many runs in flight as the pool has places, and no more. A start that the store denies a
-    /// place goes to the dispatcher's overflow path, and that path can run the first step of such a start twice when
-    /// hosts share a pool. The fault is older than the kernel lease and has its own issue; this test does not
-    /// depend on that path.
+    /// The test starts three runs for every place in the pool, so most starts are denied a place and go to the
+    /// dispatcher's overflow path: both kernel leases (slot rows) and overflow carriers must appear. Both hosts' dispatchers
+    /// then wake for the same pending rows, which once let a second host run the first step of a run again; a run that
+    /// takes a step twice ends with a revision other than 4, or loops until the timeout.
     /// </para>
     /// </remarks>
     [Test]
@@ -1096,13 +1096,10 @@ public sealed class BifrostServerTests
             }
         });
 
-        using var places = new SemaphoreSlim(poolCapacity);
         var runs = Enumerable.Range(0, runsPerHost * 2).Select(async i =>
         {
             var runtime = runtimes[i % 2];
             string scope = $"cap-run-{i}";
-            await places.WaitAsync();
-            using var place = new PlaceRelease(places);
             await runtime.StartWorkflowAsync("tenant-cap", new ServerWorkflowStartRequest
             {
                 WorkflowName = "hot-three-step",
@@ -1124,7 +1121,7 @@ public sealed class BifrostServerTests
         await Assert.That(samples).IsGreaterThan(20);
         await Assert.That(samplesWithSlots).IsGreaterThan(0).Because("starts that find a free place take a kernel lease");
         await Assert.That(samplesAtTheCap).IsGreaterThan(0).Because("the test must fill the pool to say anything about the cap");
-        await Assert.That(samplesWithCarriers).IsEqualTo(0).Because("no start was denied a place, so every run held a kernel lease");
+        await Assert.That(samplesWithCarriers).IsGreaterThan(0).Because("starts that the store denies a place go to the overflow path and run under a carrier");
 
         await using var finalConn = new NpgsqlConnection(db.ConnectionString);
         await finalConn.OpenAsync();
@@ -1242,11 +1239,6 @@ public sealed class BifrostServerTests
                 SpeculativeContinuation = cont,
             }, http.RequestAborted);
         });
-    }
-
-    private sealed class PlaceRelease(SemaphoreSlim places) : IDisposable
-    {
-        public void Dispose() => places.Release();
     }
 
     /// <summary>The least capacity that a server gives its pool, whatever the option says.</summary>

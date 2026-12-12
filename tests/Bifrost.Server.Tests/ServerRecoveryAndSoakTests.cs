@@ -803,6 +803,88 @@ public sealed class ServerRecoveryAndSoakTests
         await Assert.That(final.GetString(4)).IsEqualTo("Succeeded");
     }
 
+    [Test]
+    public async Task StaleCheckpointAfterSuccessfulWorkRequiresExactlyOneReviewWithoutRedispatch()
+    {
+        if (GetBaseConnectionString() is not { } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var endpoint = new Uri("http://127.0.0.1:1");
+        await using var server = await StartServerHostAsync(db.ConnectionString, endpoint);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        await using var connection = new NpgsqlConnection(db.ConnectionString);
+        await connection.OpenAsync();
+        await using (var seed = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_server.workflow_run
+                (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest,
+                 generation, revision, status, current_node, state_envelope, loop_iterations, visited_nodes, updated_at)
+            SELECT 'tenant', 'flow', 1, name, gen_random_uuid(), 'dep', repeat('a',64), 1, 1,
+                   'Running', 'step1', @state::jsonb, '{}', '["step1"]', clock_timestamp() - interval '10 seconds'
+            FROM unnest(ARRAY['stranded','superseded','different-revision','different-effect','different-identity','missing-result']) AS name;
+
+            INSERT INTO bifrost_server.workflow_checkpoint
+                (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope,
+                 state_envelope, loop_iterations, staged_dispatch)
+            SELECT tenant, workflow_name, workflow_version, scope, generation, revision, current_node, 'effect1',
+                   state_envelope, loop_iterations, @dispatch::jsonb
+            FROM bifrost_server.workflow_run;
+
+            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+            SELECT tenant, 'wf:flow@1:' || scope, CASE WHEN scope = 'superseded' THEN 2 ELSE 1 END
+            FROM bifrost_server.workflow_run;
+
+            INSERT INTO bifrost_allocation.intent
+                (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
+                 deadline, work_id, admitted_at, fast_claim, fast_lease_id, revision, outcome_kind, result_reference, completed_at)
+            SELECT tenant, gen_random_uuid(), 'wf:flow@1:' || scope, 1, 'default', 'first', sha256('request'::bytea),
+                   jsonb_build_object('kind','workflow-step','deploymentId',deployment_id,'graphDigest',graph_digest,
+                      'workflowName', workflow_name, 'workflowVersion', workflow_version, 'generation', generation,
+                      'workflowScope', CASE WHEN scope='different-identity' THEN 'other' ELSE scope END,
+                      'operationKey','first','effectScope',CASE WHEN scope='different-effect' THEN 'other' ELSE 'effect1' END,
+                      'continuationContext',jsonb_build_object('currentNode','step1','expectedRunRevision',
+                          CASE WHEN scope='different-revision' THEN 2 ELSE 1 END))::text,
+                   clock_timestamp() + interval '1 hour', gen_random_uuid(), clock_timestamp(), true, gen_random_uuid(),
+                   CASE WHEN scope='missing-result' THEN 2 ELSE 1 END, 1, CASE WHEN scope='missing-result' THEN NULL ELSE '{"value":1}' END, clock_timestamp()
+            FROM bifrost_server.workflow_run
+            """, connection))
+        {
+            seed.Parameters.AddWithValue("state", JsonSerializer.Serialize(MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 0 })), WireOptions));
+            seed.Parameters.AddWithValue("dispatch", JsonSerializer.Serialize(MakeDispatch("job", new StepValue(0), "first"), WireOptions));
+            await seed.ExecuteNonQueryAsync();
+        }
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => runtime.RecoverInFlightWorkflowsAsync(cancelled.Token));
+        await Task.WhenAll(runtime.RecoverInFlightWorkflowsAsync(default), runtime.RecoverInFlightWorkflowsAsync(default));
+        await server.App.StopAsync();
+        await using var restarted = await StartServerHostAsync(db.ConnectionString, endpoint);
+        await restarted.App.Services.GetRequiredService<ServerWorkflowRuntime>().RecoverInFlightWorkflowsAsync(default);
+
+        await using var census = new NpgsqlCommand(
+            """
+            SELECT count(*) FILTER (WHERE status = 'ReviewRequired' AND revision = 2 AND scope IN ('stranded','missing-result')),
+                   count(*) FILTER (WHERE status = 'Running' AND revision = 1),
+                   (SELECT count(*) FROM bifrost_server.workflow_operator_event WHERE action = 'ReviewRequired'),
+                   (SELECT count(*) FROM bifrost_allocation.intent),
+                   (SELECT count(*) FROM bifrost_allocation.workflow_pending),
+                   (SELECT count(*) FROM bifrost_allocation.open_work)
+            FROM bifrost_server.workflow_run
+            """, connection);
+        await using var reader = await census.ExecuteReaderAsync();
+        await Assert.That(await reader.ReadAsync()).IsTrue();
+        await Assert.That(reader.GetInt64(0)).IsEqualTo(2L);
+        await Assert.That(reader.GetInt64(1)).IsEqualTo(4L);
+        await Assert.That(reader.GetInt64(2)).IsEqualTo(2L);
+        await Assert.That(reader.GetInt64(3)).IsEqualTo(6L);
+        await Assert.That(reader.GetInt64(4)).IsEqualTo(0L);
+        await Assert.That(reader.GetInt64(5)).IsEqualTo(0L);
+    }
+
     private static TimeSpan ResolveSoakDuration()
     {
         string? raw = Environment.GetEnvironmentVariable("BIFROST_SOAK_DURATION");
@@ -1089,8 +1171,8 @@ public sealed class ServerRecoveryAndSoakTests
             }
 
             var pauseResp = await client.PostAsync(
-                "/bifrost/v1/workflows/cancel-wf/1/scope-cancel-zow:pause",
-                JsonContent(new { actor = "op-test", reason = "verify-supersede-counter" }));
+                "/bifrost/v1/workflows:pause",
+                JsonContent(new { workflowName = "cancel-wf", workflowVersion = 1, scope = "scope-cancel-zow", actor = "op-test", reason = "verify-supersede-counter" }));
             await Assert.That(pauseResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
             releaseCancelStep.TrySetResult(true);
 
@@ -1414,7 +1496,7 @@ public sealed class ServerRecoveryAndSoakTests
 
         barrier.Interrupt();
 
-        var attachResp = await client.GetAsync("/bifrost/v1/workflows/rot-effect-flow/1/run-rot-i4:attach");
+        var attachResp = await client.GetAsync("/bifrost/v1/workflows/rot-effect-flow/1:attach?scope=run-rot-i4");
         await Assert.That(attachResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await attachResp.Content.ReadAsStreamAsync(),

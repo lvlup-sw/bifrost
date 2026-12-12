@@ -7,6 +7,8 @@
     <BifrostServiceRole>Coordinator</BifrostServiceRole>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/BenchWal.cs" Link="Shared/BenchWal.cs" />
+    <Compile Include="../Shared/WorkflowCensus.cs" Link="Shared/WorkflowCensus.cs" />
     <Compile Include="../Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <ProjectReference Include="../../../../src/Bifrost.Durable/Bifrost.Durable.csproj" />

@@ -104,18 +104,17 @@ public sealed class ServerStepStore
             END
         """;
 
-    private const string CarrierLeaseCheckSql = """
-        SELECT EXISTS (
-            SELECT 1
-            FROM bifrost_allocation.intent
-            WHERE tenant = $1
-              AND invocation_id = $2
-              AND generation = $3
-              AND work_id = $4
-              AND lease_id = $5
-              AND outcome_kind IS NULL
-              AND lease_expires_at > clock_timestamp()
-        )
+    private const string LockActiveLeaseSql = """
+        SELECT 1
+        FROM bifrost_allocation.intent
+        WHERE tenant = $1
+          AND invocation_id = $2
+          AND generation = $3
+          AND work_id = $4
+          AND lease_id = $5
+          AND outcome_kind IS NULL
+          AND lease_expires_at > clock_timestamp()
+        FOR NO KEY UPDATE
         """;
 
     private const string ActiveLeaseCheckSql = """
@@ -318,7 +317,7 @@ public sealed class ServerStepStore
 
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        if (!await IsLeaseActiveAsync(tx, claims, cancellationToken, CarrierLeaseCheckSql) &&
+        if (!await LockActiveLeaseAsync(tx, claims, cancellationToken) &&
             !await IsLeaseActiveAsync(tx, claims, cancellationToken, MaterializeCarrierSql))
         {
             return (LeaseFenceStatus.StaleLease, null);
@@ -747,6 +746,21 @@ public sealed class ServerStepStore
     private static async Task<bool> LockActiveLeaseAsync(
         NpgsqlTransaction tx,
         ScopedLeaseTokenClaims claims,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(LockActiveLeaseSql, tx.Connection, tx);
+        cmd.Parameters.AddWithValue(claims.Tenant);
+        cmd.Parameters.AddWithValue(claims.InvocationId);
+        cmd.Parameters.AddWithValue(claims.Generation);
+        cmd.Parameters.AddWithValue(claims.WorkId);
+        cmd.Parameters.AddWithValue(claims.LeaseId);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken);
+    }
+
+    private static async Task<bool> IsLeaseActiveAsync(
+        NpgsqlTransaction tx,
+        ScopedLeaseTokenClaims claims,
         CancellationToken cancellationToken,
         string sql = ActiveLeaseCheckSql)
     {
@@ -756,8 +770,7 @@ public sealed class ServerStepStore
         cmd.Parameters.AddWithValue(claims.Generation);
         cmd.Parameters.AddWithValue(claims.WorkId);
         cmd.Parameters.AddWithValue(claims.LeaseId);
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken);
+        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     private static async Task AppendEffectEventAsync(

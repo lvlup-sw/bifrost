@@ -98,6 +98,55 @@ public sealed class WorkflowStoreTests
         await Assert.That(error!.Message).Contains("Unrecognized workflow schema shape");
     }
 
+    /// <summary>A waiting host must see the other host's committed slot before admitting the same tenant.</summary>
+    [Test]
+    public async Task WaitingHostRechecksTenantCapacityAfterThePoolLock()
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
+        {
+            return;
+        }
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await ServerWorkflowRuntime.InitializeStorageAsync(source);
+        await ExecuteAsync(source, """
+            INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy)
+            VALUES ('race', 10, 10, 'fifo:1')
+            """);
+        const string admit = """
+            SELECT o_admitted_at IS NOT NULL FROM bifrost_server.advance_leases_v1(
+                '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}',
+                ARRAY[0], ARRAY['tenant'], ARRAY['flow'], ARRAY[1], ARRAY[$1::text], ARRAY[gen_random_uuid()],
+                ARRAY['dep'], ARRAY['digest'], ARRAY['Running'], ARRAY['first'], ARRAY['{}'], ARRAY['{}'],
+                ARRAY['[]'], ARRAY['op'], ARRAY['effect'], ARRAY['{}'], ARRAY[true],
+                ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()],
+                'race', 10, 10, 2, 1, interval '1 minute', 1)
+            """;
+        await using var first = await source.OpenConnectionAsync();
+        await using var second = await source.OpenConnectionAsync();
+        await using var tx = await first.BeginTransactionAsync();
+        await using var owner = new NpgsqlCommand(admit, first, tx);
+        owner.Parameters.AddWithValue("run-one");
+        await Assert.That(await owner.ExecuteScalarAsync() is true).IsTrue();
+        await using var waiter = new NpgsqlCommand(admit, second);
+        waiter.Parameters.AddWithValue("run-two");
+        var pending = waiter.ExecuteScalarAsync();
+        await using var blocked = source.CreateCommand("SELECT $1 = ANY(pg_blocking_pids($2))");
+        blocked.Parameters.AddWithValue(first.ProcessID);
+        blocked.Parameters.AddWithValue(second.ProcessID);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (await blocked.ExecuteScalarAsync(timeout.Token) is not true)
+        {
+            await Task.Delay(10, timeout.Token);
+        }
+
+        await tx.CommitAsync();
+        await Assert.That(await pending is false).IsTrue();
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_slot")).IsEqualTo(1L);
+        await Assert.That(await ScalarAsync<int>(source, "SELECT active_count FROM bifrost_allocation.pool WHERE pool = 'race'")).IsEqualTo(1);
+    }
+
     private static async Task<SchemaPlan> PlanAsync(NpgsqlDataSource dataSource)
     {
         await using var connection = await dataSource.OpenConnectionAsync();

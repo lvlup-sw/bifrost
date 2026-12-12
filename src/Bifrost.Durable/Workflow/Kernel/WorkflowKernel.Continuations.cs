@@ -19,6 +19,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         Run run,
         int expectedRevision,
         Transition continuation,
+        Guid? requiredWorkId,
+        Guid? requiredLeaseId,
         CancellationToken cancellationToken)
     {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -26,6 +28,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             tenant,
             run,
             expectedRevision,
+            requiredWorkId,
+            requiredLeaseId,
             continuation,
             tcs);
         bool leader = false;
@@ -142,6 +146,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var nextEffectScopes = new string[count];
         var stagedJsons = new string[count];
         var ckptJsons = new string[count];
+        var requiredWorkIds = new Guid?[count];
+        var requiredLeaseIds = new Guid?[count];
         var applied = new bool[count];
         DateTimeOffset approxNowUtc = DateTimeOffset.UtcNow;
 
@@ -149,6 +155,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         {
             var entry = batch[i];
             ords[i] = i;
+            requiredWorkIds[i] = entry.RequiredWorkId;
+            requiredLeaseIds[i] = entry.RequiredLeaseId;
             tenants[i] = entry.Tenant;
             wfNames[i] = entry.Run.WorkflowName;
             wfVers[i] = entry.Run.WorkflowVersion;
@@ -188,6 +196,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = nextEffectScopes });
                 cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = stagedJsons });
                 cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = ckptJsons });
+                cmd.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Uuid, requiredWorkIds);
+                cmd.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Uuid, requiredLeaseIds);
 
                 await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
                 while (await reader.ReadAsync(CancellationToken.None))

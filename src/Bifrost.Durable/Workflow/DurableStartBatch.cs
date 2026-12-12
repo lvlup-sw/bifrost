@@ -262,7 +262,7 @@ internal sealed class DurableStartBatch
     {
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         await this.flushConcurrency.WaitAsync();
-        bool held = true;
+        bool ownsPermit = true;
         try
         {
             lock (this.gate)
@@ -304,11 +304,16 @@ internal sealed class DurableStartBatch
                     first.Delivery,
                     null,
                     new(first.Principal.TenantId, first.Scope),
-                    (context, ct) => first.Coordinator.StageProducerStartBatchInTransactionAsync(
-                        context,
-                        entries.Select(e => e.Request).ToArray(),
-                        ct,
-                        releases),
+                    async (context, ct) =>
+                    {
+                        var staged = await first.Coordinator.StageProducerStartBatchInTransactionAsync(
+                            context,
+                            entries.Select(e => e.Request).ToArray(),
+                            ct,
+                            releases);
+                        ThrowIfCallerCanceled(entries);
+                        return staged;
+                    },
                     batchCt);
                 releases = null;
 
@@ -351,7 +356,7 @@ internal sealed class DurableStartBatch
 
             if (splitEntries is not null)
             {
-                held = false;
+                ownsPermit = false;
                 this.flushConcurrency.Release();
                 foreach (var entry in splitEntries)
                 {
@@ -363,7 +368,7 @@ internal sealed class DurableStartBatch
         }
         finally
         {
-            if (held)
+            if (ownsPermit)
             {
                 this.flushConcurrency.Release();
             }

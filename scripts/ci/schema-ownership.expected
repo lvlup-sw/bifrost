@@ -19,6 +19,7 @@ src/Bifrost.Quartz/QuartzStorageMigration.cs:        await using var create = ne
 src/Bifrost.Server/ServerWorkflowRuntime.cs:                DROP INDEX bifrost_server.workflow_run_by_workflow_idx;
 src/Bifrost.Server/ServerWorkflowRuntime.cs:                DROP INDEX bifrost_server.workflow_run_running_idx;
 src/Bifrost.Server/ServerWorkflowRuntime.cs:        ALTER TABLE bifrost_server.workflow_checkpoint
+src/Bifrost.Server/ServerWorkflowRuntime.cs:        ALTER TABLE bifrost_server.workflow_signal
 src/Bifrost.Server/ServerWorkflowRuntime.cs:        ALTER TABLE bifrost_server.workflow_run
 src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE INDEX IF NOT EXISTS workflow_run_by_workflow_idx
 src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE SCHEMA IF NOT EXISTS bifrost_server;

@@ -44,9 +44,12 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000029_ScheduledRetryFreesTenantPlace", "6992597348002ecda874e92619db7a036988c1eeb59106d3cf536a55393f4930"),
                 ("20261204000030_WorkflowPendingDeadlineIndex", "7753b42604b855f4651122f3454e1bc3adfda40b8a526fa0ea03fbe0558ecf7e"),
                 ("20261204000031_ResidentKeyTurns", "7a3fe1b0af47acf20a27748b23d7b90ed78cd55460e121ab15cb8137c28db499"),
-                ("20261204000032_HotCompletionsAndVirtualOutcomes", "4b88c07973ea76bd9403761f02d7d5cb14fbfdb658be38000ccec4c5792d6da2"),
-                ("20261204000033_RemoteAdmissionV1", "07be6121b90dd6fae4b37f7c0d4b952ee24076fe10949524c5c6070b4c52b770"),
-                ("20261204000034_CompactHotLeaseAndPoolCounts", "168c58ba93001b5b106e1fc0cbc2d61d07324209b97239b8b2b51bf35681a785"),
+                ("20261204000032_HotCompletionsAndVirtualOutcomes", "d69c07b69238e9c7404ed324b7cb13c1f55733a2bb7e9defd16ab7498cc50019"),
+                ("20261204000033_RemoteAdmissionV1", "2cadeceb827d8ad2c3b83f19bd2e21911e6b3abb64894074b456724fad41c824"),
+                ("20261204000034_GenericPlanFifoClaims", "c9ece8b3e35865553742ddf8b5818240e2c5845bf1d59f304f0e586644d7f262"),
+                ("20261204000035_LowDepthRelaxedCollapse", "c1f9c8f90211399f27eede8c2c89bbf5bc07f9ace2c14d91e4d2a3db3e526fea"),
+                ("20261204000036_FastDispatchTransitions", "d0cd36fae727f29f03e97ad14cd76c2e4c4d4f02be9fbce4e7ebca2cbce66382"),
+                ("20261204000037_CompactHotLeaseAndPoolCounts", "75267fde3432312762cc9eb50f7feca71e5671520a6c92cce5541c82356fbf29"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -99,7 +102,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
             connection => new Workflow.WorkflowContext(new DbContextOptionsBuilder<Workflow.WorkflowContext>()
                 .UseNpgsql(connection, options => options.MigrationsHistoryTable("history", "bifrost_workflow_history")).Options),
             [
-                ("20261204000001_WorkflowKernel", "65547c36fe2cfeb78202cfbe627b809fc5a50ce3576e0a18de8993150c96fa2f"),
+                ("20261204000001_WorkflowKernel", "635e4bda15d7ae93be3d441cf30de820ac4f2b514dae9eaf068ad1c7cc648d7e"),
             ]),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };

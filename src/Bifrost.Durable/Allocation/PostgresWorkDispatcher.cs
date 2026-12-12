@@ -88,6 +88,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     private static readonly long IdleTurnSweepTicks = Stopwatch.Frequency;
     private List<(long Target, TaskCompletionSource<long> Signal)>? completionWaiters;
     private long completedCount;
+    private long lowDepthCollapses;
+    private long lowDepthExpansions;
+    private int analyzedFirstOverflow;
     private WarmSessions? warmSessions;
     private ActiveBatchRun? activeBatchRun;
     private volatile TaskCompletionSource<bool>? directSlotReleasedSignal;
@@ -404,10 +407,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         Interlocked.Add(ref activeRun.State.OutstandingLeases, -count);
         Interlocked.Add(ref activeRun.State.RunApplied, count);
         this.RecordCompletions(count);
-        if (Volatile.Read(ref activeRun.State.PendingOverflowSeen) != 0)
-        {
-            activeRun.State.PumpWake.Pulse();
-        }
+        activeRun.State.PumpWake.Pulse();
     }
 
     internal void RecordInlineDispatcherCompletion(object? directRunToken, bool fromDispatcherWorker)
@@ -436,6 +436,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         }
     }
 
+    /// <summary>Return unused slots first. Observers can submit new work as soon as this publishes progress.</summary>
     private void RecordCompletions(long count)
     {
         long total = Interlocked.Add(ref this.completedCount, count);
@@ -777,6 +778,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
                 await tx.CommitAsync(cancellationToken);
                 committed = true;
+            }
+
+            if (queuedAnyOverflow && Interlocked.Exchange(ref this.analyzedFirstOverflow, 1) == 0)
+            {
+                _ = Task.Run(this.AnalyzeFirstOverflowAsync, CancellationToken.None);
             }
         }
         finally

@@ -146,11 +146,15 @@ def run_cell(arm: Arm, cell: Cell, pg: compare.Postgres, out: Path, rnd: int, wo
     with log_path.open("w", encoding="utf-8") as log:
         result = subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=timeout, check=False)
     row = last_row(csv_path) or {}
+    depth = cell.args[-1]
+    workflow = cell.label.startswith(("emb:", "srv:", "srvinproc:"))
+    qualified = row.get("jobs") == depth and (not workflow or row.get("completed_workflows") == depth)
     record: dict[str, object] = {
         "arm": arm.name,
         "cell": cell.label,
         "round": rnd,
-        "exit": result.returncode,
+        "exit": result.returncode or (0 if qualified else 1),
+        "qualified": qualified and result.returncode == 0,
         "wall_s": round(time.monotonic() - started, 2),
         **row,
     }
@@ -248,6 +252,7 @@ def main() -> int:
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     compare.STORE_DATA_DIR = Path(args.store_data_dir).resolve() if args.store_data_dir else None
+    compare.POSTGRES_SETTINGS["wal_compression"] = "lz4"
 
     session: dict[str, object] = {
         "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -286,7 +291,7 @@ def main() -> int:
     before, after = session.get("fdatasync_us_before"), session.get("fdatasync_us_after")
     drift = abs(after / before - 1.0) if isinstance(before, float) and isinstance(after, float) and before > 0 else None
     session["fdatasync_drift"] = drift
-    session["valid"] = drift is None or drift <= args.max_fsync_drift
+    session["valid"] = drift is not None and drift <= args.max_fsync_drift and all(r["qualified"] for r in records)
     session["finished_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
     keys: list[str] = []
@@ -304,7 +309,7 @@ def main() -> int:
     (out / "session.json").write_text(json.dumps(session, indent=2) + "\n", encoding="utf-8")
     header = f"fdatasync {before} -> {after} us" + (f" (drift {drift:.0%})" if drift is not None else "")
     if not session["valid"]:
-        header += "  ** SESSION INVALID: disk drift above limit **"
+        header += "  ** SESSION INVALID: check disk drift and cell qualification **"
     text = header + "\n" + "\n".join(lines) + "\n"
     (out / "summary.txt").write_text(text, encoding="utf-8")
     print(text, end="")

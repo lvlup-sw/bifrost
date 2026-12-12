@@ -567,7 +567,7 @@ internal sealed partial class DirectStepExecutionService(
             bool refusesReplay = visit.Submission is { ReplayExpiredClaims: false } &&
                 await SupervisorStore.HasExpiredGrantAsync(tx, reclaimed, cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return new ClaimedStepVisit(new SupervisedClaim(stepAddress, stepWorkId, lease.LeaseId), visit, carrier);
+            return new ClaimedStepVisit(new SupervisedClaim(stepAddress, stepWorkId, lease.LeaseId), visit, carrier) { RefusesReplay = refusesReplay };
         }
 
         return null;

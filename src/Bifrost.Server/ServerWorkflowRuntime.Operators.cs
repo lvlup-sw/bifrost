@@ -70,7 +70,7 @@ public sealed partial class ServerWorkflowRuntime
             priorGeneration = locked.Generation;
             long newGeneration = checked(priorGeneration + 1);
 
-            await WorkflowKernel.AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, scope, priorGeneration, newGeneration, cancellationToken);
+            await WorkflowKernel.AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, workflowName, workflowVersion, scope, allocatorScope, priorGeneration, newGeneration, cancellationToken);
 
             await using (var updateRun = new NpgsqlCommand(
                 """
@@ -238,7 +238,7 @@ public sealed partial class ServerWorkflowRuntime
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
-            await WorkflowKernel.AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, scope, current.Generation, newGeneration, cancellationToken);
+            await WorkflowKernel.AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, workflowName, workflowVersion, scope, allocatorScope, current.Generation, newGeneration, cancellationToken);
 
             await using var updateCmd = new NpgsqlCommand(
                 """
@@ -491,7 +491,7 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             newRevision = locked.Revision + 1;
-            await WorkflowKernel.AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, scope, priorGeneration, newGeneration, cancellationToken);
+            await WorkflowKernel.AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, workflowName, workflowVersion, scope, allocatorScope, priorGeneration, newGeneration, cancellationToken);
 
             await using var updateCmd = new NpgsqlCommand(
                 """

@@ -7,25 +7,36 @@
 using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Npgsql;
 using NpgsqlTypes;
 
 namespace Bifrost.Server;
 
-/// <summary>Direct admission and completion for standalone jobs.</summary>
+/// <summary>
+/// Set-based <c>UNNEST</c> leader-follower group-commit batchers and <c>W3</c> fused outcome-to-continuation
+/// slot handoff for <see cref="ServerWorkflowRuntime"/>.
+/// </summary>
 public sealed partial class ServerWorkflowRuntime
 {
+    private const int MaxGroupCommitBatchSize = 128;
+
     private readonly ConcurrentDictionary<(string Tenant, string Scope), byte> ensuredGenerationScopes = new();
     private readonly ConcurrentDictionary<string, byte> knownStartedRuns = new(StringComparer.Ordinal);
 
-    private readonly ConcurrentQueue<PendingDirectJobClaim> directClaimQueue = new();
-    private readonly ConcurrentQueue<PendingDirectJobComplete> directCompleteQueue = new();
+    private readonly Lock jobAdmissionGate = new();
+    private readonly Queue<PendingJobAdmission> jobAdmissionQueue = new();
+    private bool jobAdmissionActive;
+    private long jobWindowStartTicks;
+    private int jobWindowCount;
+    private int previousJobWindowCount;
 
     private int directSessionWarmed;
-    private int directUnifiedLaneActive;
-    private long lastDirectLaneCommitTicks;
 
     private string SharedStandaloneJobScope => $"jobs:{this.options.DefaultPool}";
 
@@ -51,752 +62,500 @@ public sealed partial class ServerWorkflowRuntime
         bool deferLocalWorkerDispatch,
         CancellationToken cancellationToken)
     {
-        if (!this.ensuredGenerationScopes.ContainsKey((tenant, scope)) || Volatile.Read(ref this.directSessionWarmed) == 0)
+        long nowTicks = Stopwatch.GetTimestamp();
+        TaskCompletionSource<IntentStatus>? followerTcs = null;
+        bool leader = false;
+        bool sparseDirect = false;
+        lock (this.jobAdmissionGate)
         {
-            await this.EnsureScopeCachedAsync(tenant, scope, cancellationToken);
+            var elapsedWindow = this.jobWindowStartTicks == 0
+                ? TimeSpan.MaxValue
+                : Stopwatch.GetElapsedTime(this.jobWindowStartTicks, nowTicks);
+            if (elapsedWindow > TimeSpan.FromMilliseconds(50))
+            {
+                this.previousJobWindowCount = 0;
+                this.jobWindowStartTicks = nowTicks;
+                this.jobWindowCount = 1;
+            }
+            else if (elapsedWindow > TimeSpan.FromMilliseconds(25))
+            {
+                this.previousJobWindowCount = this.jobWindowCount;
+                this.jobWindowStartTicks = nowTicks;
+                this.jobWindowCount = 1;
+            }
+            else
+            {
+                this.jobWindowCount++;
+            }
+
+            if ((deferLocalWorkerDispatch || this.previousJobWindowCount + this.jobWindowCount <= 6) &&
+                !this.jobAdmissionActive &&
+                this.jobAdmissionQueue.Count == 0 &&
+                this.directClaimSession is not null &&
+                string.IsNullOrEmpty(allocation.FairnessKey) &&
+                allocation.FirstGrantAfter is null)
+            {
+                sparseDirect = true;
+            }
+            else if (!this.jobAdmissionActive)
+            {
+                this.jobAdmissionActive = true;
+                leader = true;
+            }
+            else
+            {
+                followerTcs = new TaskCompletionSource<IntentStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+                this.jobAdmissionQueue.Enqueue(new PendingJobAdmission(tenant, scope, allocation, followerTcs));
+            }
         }
 
-        if (this.directClaimSession is null ||
-            !string.IsNullOrEmpty(allocation.FairnessKey) ||
-            allocation.FirstGrantAfter is not null)
+        if (sparseDirect)
         {
-            await this.dispatcher.StartAndClaimAsync([allocation], this.pendingLimits, cancellationToken);
-            return null;
+            if (!this.ensuredGenerationScopes.ContainsKey((tenant, scope)) || Volatile.Read(ref this.directSessionWarmed) == 0)
+            {
+                await this.EnsureScopeCachedAsync(tenant, scope, cancellationToken);
+            }
+
+            if (this.dispatcher.TryReserveSingleDirectSlot(out var runToken))
+            {
+                bool handedOff = false;
+                try
+                {
+                    var workId = Guid.CreateVersion7();
+                    var leaseId = Guid.CreateVersion7();
+                    byte[] fp = SHA256.HashData(payloadUtf8);
+                    DateTimeOffset? admittedAt = await this.directClaimSession!.TryClaimSingleFifoAsync(
+                        this.options.DefaultPool,
+                        allocation,
+                        fp,
+                        workId,
+                        leaseId,
+                        this.pendingLimits,
+                        this.allocationLimits.Pool,
+                        this.options.StepLeaseDuration,
+                        cancellationToken);
+                    if (admittedAt is { } admitted)
+                    {
+                        var lease = new AllocationLease(
+                            workId,
+                            leaseId,
+                            admitted + this.options.StepLeaseDuration,
+                            allocation.Payload);
+                        var grant = new AllocatedWorkGrant(
+                            allocation.Tenant,
+                            allocation.InvocationId,
+                            workId,
+                            admitted,
+                            lease);
+                        if (deferLocalWorkerDispatch)
+                        {
+                            var capturedToken = runToken!;
+                            handedOff = true;
+                            return (IntentStatus.Recorded, () =>
+                            {
+                                if (!this.dispatcher.TryDispatchReservedDirectGrant(capturedToken, grant))
+                                {
+                                    this.dispatcher.ReleaseReservedDirectSlot(capturedToken);
+                                }
+                            });
+                        }
+
+                        if (this.dispatcher.TryDispatchReservedDirectGrant(runToken!, grant))
+                        {
+                            handedOff = true;
+                            return (IntentStatus.Recorded, null);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (!handedOff)
+                    {
+                        this.dispatcher.ReleaseReservedDirectSlot(runToken!);
+                    }
+                }
+            }
+
+            if (await this.IsIdempotentStandaloneJobReplayAsync(
+                tenant, scope, allocation.InvocationId, allocation.OperationKey,
+                SHA256.HashData(payloadUtf8), allocation.FairnessKey, cancellationToken))
+            {
+                return (IntentStatus.Duplicate, null);
+            }
+
+            var (_, sparseOutcomes) = await this.dispatcher.StartAndClaimWithOutcomesAsync([allocation], this.pendingLimits, cancellationToken);
+            return (sparseOutcomes.Count > 0 ? sparseOutcomes[0] : IntentStatus.Recorded, null);
         }
 
-        byte[] fingerprint = SHA256.HashData(payloadUtf8);
-        var waiter = new PendingDirectJobClaim(
-            allocation,
-            fingerprint,
-            deferLocalWorkerDispatch,
-            new TaskCompletionSource<Action?>(TaskCreationOptions.RunContinuationsAsynchronously));
-        this.directClaimQueue.Enqueue(waiter);
-        this.EnsureDirectUnifiedLaneRunning();
-        return await waiter.Tcs.Task.WaitAsync(cancellationToken);
+        if (!leader)
+        {
+            var followerStatus = await followerTcs!.Task.WaitAsync(cancellationToken);
+            return (followerStatus, null);
+        }
+
+        try
+        {
+            if (!this.ensuredGenerationScopes.ContainsKey((tenant, scope)) || Volatile.Read(ref this.directSessionWarmed) == 0)
+            {
+                await this.EnsureScopeCachedAsync(tenant, scope, cancellationToken);
+            }
+
+            List<PendingJobAdmission>? followers = null;
+            lock (this.jobAdmissionGate)
+            {
+                while ((followers?.Count ?? 0) < MaxGroupCommitBatchSize - 1 &&
+                       this.jobAdmissionQueue.TryDequeue(out var next))
+                {
+                    (followers ??= new List<PendingJobAdmission>(32)).Add(next);
+                }
+            }
+
+            if ((followers?.Count ?? 0) < 15)
+            {
+                await Task.Yield();
+                lock (this.jobAdmissionGate)
+                {
+                    while ((followers?.Count ?? 0) < MaxGroupCommitBatchSize - 1 &&
+                           this.jobAdmissionQueue.TryDequeue(out var next))
+                    {
+                        (followers ??= new List<PendingJobAdmission>(32)).Add(next);
+                    }
+                }
+            }
+
+            if (followers is null)
+            {
+                var (_, singleOutcomes) = await this.dispatcher.StartAndClaimWithOutcomesAsync([allocation], this.pendingLimits, cancellationToken);
+                return (singleOutcomes.Count > 0 ? singleOutcomes[0] : IntentStatus.Recorded, null);
+            }
+            else
+            {
+                var allocations = new AllocationRequest[1 + followers.Count];
+                allocations[0] = allocation;
+                try
+                {
+                    for (int i = 0; i < followers.Count; i++)
+                    {
+                        var entry = followers[i];
+                        if (!this.ensuredGenerationScopes.ContainsKey((entry.Tenant, entry.Scope)))
+                        {
+                            await this.EnsureScopeCachedAsync(entry.Tenant, entry.Scope, CancellationToken.None);
+                        }
+
+                        allocations[1 + i] = entry.Allocation;
+                    }
+
+                    var (_, groupOutcomes) = await this.dispatcher.StartAndClaimWithOutcomesAsync(allocations, this.pendingLimits, CancellationToken.None);
+                    for (int i = 0; i < followers.Count; i++)
+                    {
+                        IntentStatus status = (1 + i) < groupOutcomes.Count ? groupOutcomes[1 + i] : IntentStatus.Recorded;
+                        followers[i].Tcs.TrySetResult(status);
+                    }
+
+                    return (groupOutcomes.Count > 0 ? groupOutcomes[0] : IntentStatus.Recorded, null);
+                }
+                catch (Exception error)
+                {
+                    for (int i = 0; i < followers.Count; i++)
+                    {
+                        followers[i].Tcs.TrySetException(error);
+                    }
+
+                    throw;
+                }
+            }
+        }
+        finally
+        {
+            bool moreFollowers = false;
+            lock (this.jobAdmissionGate)
+            {
+                if (this.jobAdmissionQueue.Count > 0)
+                {
+                    moreFollowers = true;
+                }
+                else
+                {
+                    this.jobAdmissionActive = false;
+                }
+            }
+
+            if (moreFollowers)
+            {
+                _ = this.DrainJobAdmissionsAsync();
+            }
+        }
     }
 
-    internal async ValueTask AdmitDirectOrSpillBatchAsync(
-        AllocationRequest[] allocations,
-        byte[][] fingerprints,
-        CancellationToken cancellationToken)
+    private async Task DrainJobAdmissionsAsync()
     {
-        int total = allocations.Length;
-        if (total == 0)
+        var batch = new List<PendingJobAdmission>(MaxGroupCommitBatchSize);
+        while (true)
         {
-            return;
-        }
-
-        if (this.directClaimSession is null)
-        {
-            await this.dispatcher.StartAndClaimAsync(allocations, this.pendingLimits, cancellationToken);
-            return;
-        }
-
-        int maxDirectAttempt = Math.Min(ServerDirectClaimSession.MaxDirectLaneBatchSize, total);
-        int reserved = this.dispatcher.TryReserveDirectSlots(maxDirectAttempt, out var runToken);
-        bool[]? leasedFlags = null;
-        int leasedCount = 0;
-
-        if (reserved > 0)
-        {
-            leasedFlags = new bool[reserved];
-            var workIds = new Guid[reserved];
-            var leaseIds = new Guid[reserved];
-            for (int i = 0; i < reserved; i++)
+            batch.Clear();
+            lock (this.jobAdmissionGate)
             {
-                workIds[i] = Guid.CreateVersion7();
-                leaseIds[i] = Guid.CreateVersion7();
+                while (batch.Count < MaxGroupCommitBatchSize && this.jobAdmissionQueue.TryDequeue(out var next))
+                {
+                    batch.Add(next);
+                }
+
+                if (batch.Count == 0)
+                {
+                    this.jobAdmissionActive = false;
+                    return;
+                }
+            }
+
+            if (batch.Count < 16)
+            {
+                await Task.Yield();
+                lock (this.jobAdmissionGate)
+                {
+                    while (batch.Count < MaxGroupCommitBatchSize && this.jobAdmissionQueue.TryDequeue(out var next))
+                    {
+                        batch.Add(next);
+                    }
+                }
             }
 
             try
             {
-                DateTimeOffset?[] admittedAts = await this.directClaimSession.TryClaimBatchFifoAsync(
-                    this.options.DefaultPool,
-                    allocations.AsMemory(0, reserved),
-                    fingerprints.AsMemory(0, reserved),
-                    workIds,
-                    leaseIds,
-                    this.pendingLimits,
-                    this.allocationLimits.Pool,
-                    this.allocationLimits.PerTenant,
-                    this.options.StepLeaseDuration,
-                    cancellationToken);
-
-                for (int i = 0; i < reserved; i++)
+                for (int i = 0; i < batch.Count; i++)
                 {
-                    if (admittedAts[i] is not { } admitted)
+                    var entry = batch[i];
+                    if (!this.ensuredGenerationScopes.ContainsKey((entry.Tenant, entry.Scope)))
                     {
-                        continue;
-                    }
-
-                    var req = allocations[i];
-                    var lease = new AllocationLease(
-                        workIds[i],
-                        leaseIds[i],
-                        admitted + this.options.StepLeaseDuration,
-                        req.Payload);
-                    var grant = new AllocatedWorkGrant(
-                        req.Tenant,
-                        req.InvocationId,
-                        workIds[i],
-                        admitted,
-                        lease);
-                    if (this.dispatcher.TryDispatchReservedDirectGrant(runToken!, grant))
-                    {
-                        leasedFlags[i] = true;
-                        leasedCount++;
-                    }
-                    else
-                    {
-                        reserved--;
+                        await this.EnsureScopeCachedAsync(entry.Tenant, entry.Scope, CancellationToken.None);
                     }
                 }
-            }
-            finally
-            {
-                int unused = reserved - leasedCount;
-                if (unused > 0)
+
+                var allocations = new AllocationRequest[batch.Count];
+                for (int i = 0; i < batch.Count; i++)
                 {
-                    this.dispatcher.ReleaseReservedDirectSlots(runToken!, unused);
+                    allocations[i] = batch[i].Allocation;
+                }
+
+                var (_, outcomes) = await this.dispatcher.StartAndClaimWithOutcomesAsync(allocations, this.pendingLimits, CancellationToken.None);
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    batch[i].Tcs.TrySetResult(i < outcomes.Count ? outcomes[i] : IntentStatus.Recorded);
+                }
+            }
+            catch (Exception error)
+            {
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    batch[i].Tcs.TrySetException(error);
                 }
             }
         }
-
-        if (leasedCount == total)
-        {
-            return;
-        }
-
-        if (leasedCount == 0)
-        {
-            await this.dispatcher.StartAndClaimAsync(allocations, this.pendingLimits, cancellationToken);
-            return;
-        }
-
-        var overflow = new AllocationRequest[total - leasedCount];
-        int outIdx = 0;
-        for (int i = 0; i < total; i++)
-        {
-            if (i < (leasedFlags?.Length ?? 0) && leasedFlags![i])
-            {
-                continue;
-            }
-
-            overflow[outIdx++] = allocations[i];
-        }
-
-        await this.dispatcher.StartAndClaimAsync(overflow, this.pendingLimits, cancellationToken);
     }
 
-    internal async ValueTask<bool> CompleteDirectJobSucceededAsync(
-        object directRunToken,
+    private sealed record PendingJobAdmission(
+        string Tenant,
+        string Scope,
+        AllocationRequest Allocation,
+        TaskCompletionSource<IntentStatus> Tcs);
+}
+
+internal sealed class ServerDirectClaimSession : IAsyncDisposable
+{
+    private const string TryClaimSingleFifoSql = """
+        WITH pool_ok AS MATERIALIZED (
+            SELECT p.pool
+            FROM bifrost_allocation.pool AS p
+            WHERE p.pool = $1::text
+              AND p.workflow_capacity = $9::integer
+              AND p.workflow_tenant_capacity = $10::integer
+              AND COALESCE(p.virtual_policy, '') = 'fifo:1'
+              AND p.relaxed_version = 0
+              AND coalesce(p.fairness_pending, 0) = 0
+              AND coalesce(p.fairness_concurrency, 0) = 0
+              AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1::text)
+              AND bifrost_allocation.locked_open_work_count(p.pool, $11::integer) < $11::integer
+            FOR NO KEY UPDATE OF p
+        ),
+        gen_ok AS MATERIALIZED (
+            SELECT g.generation
+            FROM bifrost_allocation.generation AS g
+            WHERE g.tenant = $2::text AND g.scope = $3::text AND g.generation = $4::bigint
+            FOR SHARE OF g
+        ),
+        timing AS MATERIALIZED (
+            SELECT clock_timestamp() AS now
+        )
+        INSERT INTO bifrost_allocation.intent (
+            tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
+            deadline, work_id, admitted_at, lease_id, lease_expires_at, ever_leased, fast_claim, fast_lease_id)
+        SELECT $2::text, $5::uuid, $3::text, $4::bigint, $1::text, $6::text, $7::bytea, $8::text,
+               $12::timestamptz, $13::uuid, t.now, $14::uuid, t.now + $15::interval, TRUE, TRUE, $14::uuid
+        FROM pool_ok
+        CROSS JOIN gen_ok
+        CROSS JOIN timing AS t
+        WHERE t.now < $12::timestamptz
+        ON CONFLICT DO NOTHING
+        RETURNING admitted_at
+        """;
+
+    private const string CompleteSingleFifoSucceededSql = """
+        /* complete_workflow_batch */
+        WITH timing AS (SELECT clock_timestamp() AS now),
+        upd AS MATERIALIZED (
+            UPDATE bifrost_allocation.intent AS i
+            SET external_recheck_at = NULL,
+                outcome_kind = 1,
+                revision = i.revision + 1,
+                lease_id = NULL,
+                lease_expires_at = NULL,
+                completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN timing.now ELSE i.completed_at END,
+                result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULLIF($4::text, '') ELSE i.result_reference END,
+                outcome_reason = NULL
+            FROM timing
+            WHERE i.tenant = $1::text
+              AND i.work_id = $2::uuid
+              AND i.lease_id = $3::uuid
+              AND i.outcome_kind IS NULL
+              AND i.lease_expires_at > timing.now
+              AND EXISTS (
+                  SELECT 1
+                  FROM bifrost_allocation.generation AS g
+                  WHERE g.tenant = i.tenant
+                    AND g.scope = i.scope
+                    AND g.generation = i.generation)
+            RETURNING i.tenant, i.work_id, i.revision, i.fast_claim, i.fast_lease_id, timing.now
+        ),
+        written AS (
+            INSERT INTO bifrost_allocation.outcome
+                (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
+            SELECT tenant, work_id, revision, 1, NULLIF($4::text, ''), NULL, $3::uuid, now
+            FROM upd
+            WHERE NOT (fast_claim AND fast_lease_id IS NOT NULL AND revision = 1)
+        )
+        SELECT count(*)::int FROM upd
+        """;
+
+    private readonly ConcurrentBag<NpgsqlConnection> workflowBatchConnections = [];
+    private int disposed;
+    private readonly NpgsqlDataSource dataSource;
+    private readonly ClaimLane[] claimLanes;
+    private readonly CompleteLane[] completeLanes;
+    private int claimCursor;
+    private int completeCursor;
+
+    public ServerDirectClaimSession(NpgsqlDataSource dataSource)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        this.dataSource = dataSource;
+        int maxPoolSize = ResolveMaxPoolSize(dataSource);
+        int retainedLanes = maxPoolSize < 16 ? 0 : Math.Clamp((maxPoolSize - 8) / 4, 1, 4);
+        this.claimLanes = new ClaimLane[retainedLanes];
+        this.completeLanes = new CompleteLane[retainedLanes];
+        for (int i = 0; i < retainedLanes; i++)
+        {
+            this.claimLanes[i] = new ClaimLane(dataSource);
+            this.completeLanes[i] = new CompleteLane(dataSource);
+        }
+    }
+
+    public int RetainedLaneCount => this.claimLanes.Length;
+
+    public async Task WarmAsync(CancellationToken cancellationToken)
+    {
+        for (int i = 0; i < this.claimLanes.Length; i++)
+        {
+            await this.claimLanes[i].WarmAsync(cancellationToken);
+            await this.completeLanes[i].WarmAsync(cancellationToken);
+        }
+    }
+
+    public ValueTask<DateTimeOffset?> TryClaimSingleFifoAsync(
+        string pool,
+        AllocationRequest request,
+        byte[] fingerprint,
+        Guid workId,
+        Guid leaseId,
+        WorkflowPendingLimits pendingLimits,
+        int poolCap,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken)
+    {
+        int laneCount = this.claimLanes.Length;
+        if (laneCount == 0)
+        {
+            return this.ExecuteEphemeralClaimAsync(
+                pool,
+                request,
+                fingerprint,
+                workId,
+                leaseId,
+                pendingLimits,
+                poolCap,
+                leaseDuration,
+                cancellationToken);
+        }
+
+        uint start = (uint)Interlocked.Increment(ref this.claimCursor);
+        for (uint offset = 0; offset < (uint)laneCount; offset++)
+        {
+            var lane = this.claimLanes[(int)((start + offset) % (uint)laneCount)];
+            if (lane.TryEnter())
+            {
+                return lane.ExecuteEnteredAsync(
+                    pool,
+                    request,
+                    fingerprint,
+                    workId,
+                    leaseId,
+                    pendingLimits,
+                    poolCap,
+                    leaseDuration,
+                    cancellationToken);
+            }
+        }
+
+        return this.claimLanes[(int)(start % (uint)laneCount)].ExecuteQueuedAsync(
+            pool,
+            request,
+            fingerprint,
+            workId,
+            leaseId,
+            pendingLimits,
+            poolCap,
+            leaseDuration,
+            cancellationToken);
+    }
+
+    public ValueTask<bool> TryCompleteSingleSucceededAsync(
         string tenant,
         Guid workId,
         Guid leaseId,
         string resultReference,
         CancellationToken cancellationToken)
     {
-        if (this.directClaimSession is null)
+        int laneCount = this.completeLanes.Length;
+        if (laneCount == 0)
         {
-            return false;
+            return this.ExecuteEphemeralCompleteAsync(tenant, workId, leaseId, resultReference, cancellationToken);
         }
 
-        var waiter = new PendingDirectJobComplete(
-            directRunToken,
+        uint start = (uint)Interlocked.Increment(ref this.completeCursor);
+        for (uint offset = 0; offset < (uint)laneCount; offset++)
+        {
+            var lane = this.completeLanes[(int)((start + offset) % (uint)laneCount)];
+            if (lane.TryEnter())
+            {
+                return lane.ExecuteEnteredAsync(tenant, workId, leaseId, resultReference, cancellationToken);
+            }
+        }
+
+        return this.completeLanes[(int)(start % (uint)laneCount)].ExecuteQueuedAsync(
             tenant,
             workId,
             leaseId,
             resultReference,
-            new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
-        this.directCompleteQueue.Enqueue(waiter);
-        this.EnsureDirectUnifiedLaneRunning();
-        return await waiter.Tcs.Task.WaitAsync(cancellationToken);
-    }
-
-    private void EnsureDirectUnifiedLaneRunning()
-    {
-        if (Interlocked.CompareExchange(ref this.directUnifiedLaneActive, 1, 0) == 0)
-        {
-            _ = this.DrainUnifiedDirectLaneAsync();
-        }
-    }
-
-    private async Task DrainUnifiedDirectLaneAsync()
-    {
-        var completes = new List<PendingDirectJobComplete>(32);
-        var claims = new List<PendingDirectJobClaim>(32);
-        try
-        {
-            while (true)
-            {
-                completes.Clear();
-                claims.Clear();
-
-                long prevCommit = Volatile.Read(ref this.lastDirectLaneCommitTicks);
-                bool highRate = prevCommit != 0 && Stopwatch.GetElapsedTime(prevCommit) < TimeSpan.FromMilliseconds(6);
-
-                await Task.Yield();
-                if (highRate && (this.directClaimQueue.Count + this.directCompleteQueue.Count) < 4)
-                {
-                    long coalesceStart = Stopwatch.GetTimestamp();
-                    while ((this.directClaimQueue.Count + this.directCompleteQueue.Count) < 4 &&
-                           Stopwatch.GetElapsedTime(coalesceStart) < TimeSpan.FromMicroseconds(200))
-                    {
-                        await Task.Yield();
-                    }
-                }
-
-                while (completes.Count < ServerDirectClaimSession.MaxDirectLaneBatchSize &&
-                       this.directCompleteQueue.TryDequeue(out var nextComplete))
-                {
-                    completes.Add(nextComplete);
-                }
-
-                while (claims.Count < ServerDirectClaimSession.MaxDirectLaneBatchSize &&
-                       this.directClaimQueue.TryDequeue(out var nextClaim))
-                {
-                    claims.Add(nextClaim);
-                }
-
-                if (completes.Count == 0 && claims.Count == 0)
-                {
-                    Interlocked.Exchange(ref this.directUnifiedLaneActive, 0);
-                    if ((!this.directClaimQueue.IsEmpty || !this.directCompleteQueue.IsEmpty) &&
-                        Interlocked.CompareExchange(ref this.directUnifiedLaneActive, 1, 0) == 0)
-                    {
-                        continue;
-                    }
-
-                    return;
-                }
-
-                for (int i = 0; i < claims.Count; i++)
-                {
-                    var item = claims[i];
-                    if (!this.ensuredGenerationScopes.ContainsKey((item.Allocation.Tenant, item.Allocation.Scope)))
-                    {
-                        await this.EnsureScopeCachedAsync(item.Allocation.Tenant, item.Allocation.Scope, CancellationToken.None);
-                    }
-                }
-
-                if (completes.Count > 0 && claims.Count > 0)
-                {
-                    int reserved = this.dispatcher.TryReserveDirectSlots(claims.Count, out var runToken);
-                    if (reserved > 0)
-                    {
-                        await this.FlushFusedCompletesAndClaimsAsync(completes, claims, reserved, runToken!);
-                    }
-                    else
-                    {
-                        await this.FlushDirectCompletesBatchAsync(completes);
-                        await this.FlushDirectClaimsBatchAsync(claims);
-                    }
-                }
-                else if (completes.Count > 0)
-                {
-                    await this.FlushDirectCompletesBatchAsync(completes);
-                }
-                else
-                {
-                    await this.FlushDirectClaimsBatchAsync(claims);
-                }
-
-                Volatile.Write(ref this.lastDirectLaneCommitTicks, Stopwatch.GetTimestamp());
-            }
-        }
-        finally
-        {
-            if (Volatile.Read(ref this.directUnifiedLaneActive) != 0)
-            {
-                Interlocked.Exchange(ref this.directUnifiedLaneActive, 0);
-                if (!this.directClaimQueue.IsEmpty || !this.directCompleteQueue.IsEmpty)
-                {
-                    this.EnsureDirectUnifiedLaneRunning();
-                }
-            }
-        }
-    }
-
-    private async Task FlushDirectCompletesBatchAsync(List<PendingDirectJobComplete> batch)
-    {
-        int count = batch.Count;
-        var tenants = new string[count];
-        var workIds = new Guid[count];
-        var leaseIds = new Guid[count];
-        var results = new string[count];
-        for (int i = 0; i < count; i++)
-        {
-            var item = batch[i];
-            tenants[i] = item.Tenant;
-            workIds[i] = item.WorkId;
-            leaseIds[i] = item.LeaseId;
-            results[i] = item.ResultReference;
-        }
-
-        try
-        {
-            bool[] applied = await this.directClaimSession!.ExecuteCompleteBatchAsync(
-                tenants,
-                workIds,
-                leaseIds,
-                results,
-                CancellationToken.None);
-
-            for (int i = 0; i < count; i++)
-            {
-                if (applied[i])
-                {
-                    this.dispatcher.RecordDirectSingleCompletion(batch[i].RunToken);
-                }
-            }
-
-            for (int i = 0; i < count; i++)
-            {
-                batch[i].Tcs.TrySetResult(applied[i]);
-            }
-        }
-        catch (Exception error)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                batch[i].Tcs.TrySetException(error);
-            }
-        }
-    }
-
-    private async Task FlushDirectClaimsBatchAsync(List<PendingDirectJobClaim> batch)
-    {
-        int count = batch.Count;
-        var requests = new AllocationRequest[count];
-        var fingerprints = new byte[count][];
-        var defers = new bool[count];
-        for (int i = 0; i < count; i++)
-        {
-            var item = batch[i];
-            requests[i] = item.Allocation;
-            fingerprints[i] = item.Fingerprint;
-            defers[i] = item.DeferLocalWorkerDispatch;
-        }
-
-        try
-        {
-            var (actions, overflow) = await this.TryClaimDirectBatchCoreAsync(
-                requests,
-                fingerprints,
-                defers,
-                CancellationToken.None);
-            if (overflow is null)
-            {
-                for (int i = 0; i < count; i++)
-                {
-                    batch[i].Tcs.TrySetResult(actions[i]);
-                }
-            }
-            else
-            {
-                _ = this.CompleteOverflowDirectClaimBatchAsync(batch.ToList(), actions, overflow);
-            }
-        }
-        catch (Exception error)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                batch[i].Tcs.TrySetException(error);
-            }
-        }
-    }
-
-    private async Task FlushFusedCompletesAndClaimsAsync(
-        List<PendingDirectJobComplete> completes,
-        List<PendingDirectJobClaim> claims,
-        int reserved,
-        object runToken)
-    {
-        int compCount = completes.Count;
-        var compTenants = new string[compCount];
-        var compWorkIds = new Guid[compCount];
-        var compLeaseIds = new Guid[compCount];
-        var compResults = new string[compCount];
-        for (int i = 0; i < compCount; i++)
-        {
-            var c = completes[i];
-            compTenants[i] = c.Tenant;
-            compWorkIds[i] = c.WorkId;
-            compLeaseIds[i] = c.LeaseId;
-            compResults[i] = c.ResultReference;
-        }
-
-        int claimTotal = claims.Count;
-        var claimRequests = new AllocationRequest[claimTotal];
-        var claimFps = new byte[claimTotal][];
-        var claimDefers = new bool[claimTotal];
-        for (int i = 0; i < claimTotal; i++)
-        {
-            var cl = claims[i];
-            claimRequests[i] = cl.Allocation;
-            claimFps[i] = cl.Fingerprint;
-            claimDefers[i] = cl.DeferLocalWorkerDispatch;
-        }
-
-        var workIds = new Guid[reserved];
-        var leaseIds = new Guid[reserved];
-        for (int i = 0; i < reserved; i++)
-        {
-            workIds[i] = Guid.CreateVersion7();
-            leaseIds[i] = Guid.CreateVersion7();
-        }
-
-        var actions = new Action?[claimTotal];
-        var handedOff = new bool[reserved];
-        int handedOffCount = 0;
-
-        try
-        {
-            var (compApplied, admittedAts) = await this.directClaimSession!.ExecuteCompleteAndClaimBatchAsync(
-                this.options.DefaultPool,
-                claimRequests.AsMemory(0, reserved),
-                claimFps.AsMemory(0, reserved),
-                workIds,
-                leaseIds,
-                this.pendingLimits,
-                this.allocationLimits.Pool,
-                this.allocationLimits.PerTenant,
-                this.options.StepLeaseDuration,
-                compTenants,
-                compWorkIds,
-                compLeaseIds,
-                compResults,
-                CancellationToken.None);
-
-            for (int i = 0; i < compCount; i++)
-            {
-                if (compApplied[i])
-                {
-                    this.dispatcher.RecordDirectSingleCompletion(completes[i].RunToken);
-                }
-            }
-
-            for (int i = 0; i < compCount; i++)
-            {
-                completes[i].Tcs.TrySetResult(compApplied[i]);
-            }
-
-            for (int i = 0; i < reserved; i++)
-            {
-                if (admittedAts[i] is not { } admitted)
-                {
-                    continue;
-                }
-
-                var req = claimRequests[i];
-                var lease = new AllocationLease(
-                    workIds[i],
-                    leaseIds[i],
-                    admitted + this.options.StepLeaseDuration,
-                    req.Payload);
-                var grant = new AllocatedWorkGrant(
-                    req.Tenant,
-                    req.InvocationId,
-                    workIds[i],
-                    admitted,
-                    lease);
-                if (claimDefers[i])
-                {
-                    var capturedToken = runToken;
-                    var capturedGrant = grant;
-                    actions[i] = () =>
-                    {
-                        _ = this.dispatcher.TryDispatchReservedDirectGrant(capturedToken, capturedGrant);
-                    };
-                    handedOff[i] = true;
-                    handedOffCount++;
-                }
-                else if (this.dispatcher.TryDispatchReservedDirectGrant(runToken, grant))
-                {
-                    handedOff[i] = true;
-                    handedOffCount++;
-                }
-                else
-                {
-                    reserved--;
-                }
-            }
-        }
-        catch (Exception error)
-        {
-            for (int i = 0; i < compCount; i++)
-            {
-                completes[i].Tcs.TrySetException(error);
-            }
-
-            for (int i = 0; i < claimTotal; i++)
-            {
-                claims[i].Tcs.TrySetException(error);
-            }
-
-            return;
-        }
-        finally
-        {
-            int unused = reserved - handedOffCount;
-            if (unused > 0)
-            {
-                this.dispatcher.ReleaseReservedDirectSlots(runToken, unused);
-            }
-        }
-
-        if (handedOffCount == claimTotal)
-        {
-            for (int i = 0; i < claimTotal; i++)
-            {
-                claims[i].Tcs.TrySetResult(actions[i]);
-            }
-
-            return;
-        }
-
-        var overflow = new AllocationRequest[claimTotal - handedOffCount];
-        int outIdx = 0;
-        for (int i = 0; i < claimTotal; i++)
-        {
-            if (i < handedOff.Length && handedOff[i])
-            {
-                continue;
-            }
-
-            overflow[outIdx++] = claimRequests[i];
-        }
-
-        _ = this.CompleteOverflowDirectClaimBatchAsync(claims.ToList(), actions, overflow);
-    }
-
-    private async Task CompleteOverflowDirectClaimBatchAsync(
-        List<PendingDirectJobClaim> batch,
-        Action?[] actions,
-        AllocationRequest[] overflow)
-    {
-        try
-        {
-            await this.dispatcher.StartAndClaimAsync(overflow, this.pendingLimits, CancellationToken.None);
-            for (int i = 0; i < batch.Count; i++)
-            {
-                batch[i].Tcs.TrySetResult(actions[i]);
-            }
-        }
-        catch (Exception error)
-        {
-            for (int i = 0; i < batch.Count; i++)
-            {
-                batch[i].Tcs.TrySetException(error);
-            }
-        }
-    }
-
-    private async Task<(Action?[] Actions, AllocationRequest[]? Overflow)> TryClaimDirectBatchCoreAsync(
-        AllocationRequest[] requests,
-        byte[][] fingerprints,
-        bool[] deferDispatch,
-        CancellationToken cancellationToken)
-    {
-        int count = requests.Length;
-        var actions = new Action?[count];
-        int reserved = this.dispatcher.TryReserveDirectSlots(count, out var runToken);
-        bool[]? handedOff = null;
-        int handedOffCount = 0;
-
-        if (reserved > 0)
-        {
-            handedOff = new bool[reserved];
-            var workIds = new Guid[reserved];
-            var leaseIds = new Guid[reserved];
-            for (int i = 0; i < reserved; i++)
-            {
-                workIds[i] = Guid.CreateVersion7();
-                leaseIds[i] = Guid.CreateVersion7();
-            }
-
-            try
-            {
-                DateTimeOffset?[] admittedAts = await this.directClaimSession!.TryClaimBatchFifoAsync(
-                    this.options.DefaultPool,
-                    requests.AsMemory(0, reserved),
-                    fingerprints.AsMemory(0, reserved),
-                    workIds,
-                    leaseIds,
-                    this.pendingLimits,
-                    this.allocationLimits.Pool,
-                    this.allocationLimits.PerTenant,
-                    this.options.StepLeaseDuration,
-                    cancellationToken);
-
-                for (int i = 0; i < reserved; i++)
-                {
-                    if (admittedAts[i] is not { } admitted)
-                    {
-                        continue;
-                    }
-
-                    var req = requests[i];
-                    var lease = new AllocationLease(
-                        workIds[i],
-                        leaseIds[i],
-                        admitted + this.options.StepLeaseDuration,
-                        req.Payload);
-                    var grant = new AllocatedWorkGrant(
-                        req.Tenant,
-                        req.InvocationId,
-                        workIds[i],
-                        admitted,
-                        lease);
-                    if (deferDispatch[i])
-                    {
-                        var capturedToken = runToken!;
-                        var capturedGrant = grant;
-                        actions[i] = () =>
-                        {
-                            _ = this.dispatcher.TryDispatchReservedDirectGrant(capturedToken, capturedGrant);
-                        };
-                        handedOff[i] = true;
-                        handedOffCount++;
-                    }
-                    else if (this.dispatcher.TryDispatchReservedDirectGrant(runToken!, grant))
-                    {
-                        handedOff[i] = true;
-                        handedOffCount++;
-                    }
-                    else
-                    {
-                        reserved--;
-                    }
-                }
-            }
-            finally
-            {
-                int unused = reserved - handedOffCount;
-                if (unused > 0)
-                {
-                    this.dispatcher.ReleaseReservedDirectSlots(runToken!, unused);
-                }
-            }
-        }
-
-        if (handedOffCount == count)
-        {
-            return (actions, null);
-        }
-
-        if (handedOffCount == 0)
-        {
-            return (actions, requests);
-        }
-
-        var overflow = new AllocationRequest[count - handedOffCount];
-        int outIdx = 0;
-        for (int i = 0; i < count; i++)
-        {
-            if (i < (handedOff?.Length ?? 0) && handedOff![i])
-            {
-                continue;
-            }
-
-            overflow[outIdx++] = requests[i];
-        }
-
-        return (actions, overflow);
-    }
-
-    private sealed record PendingDirectJobClaim(
-        AllocationRequest Allocation,
-        byte[] Fingerprint,
-        bool DeferLocalWorkerDispatch,
-        TaskCompletionSource<Action?> Tcs);
-
-    private sealed record PendingDirectJobComplete(
-        object RunToken,
-        string Tenant,
-        Guid WorkId,
-        Guid LeaseId,
-        string ResultReference,
-        TaskCompletionSource<bool> Tcs);
-}
-
-internal sealed class ServerDirectClaimSession : IAsyncDisposable
-{
-    public const int MaxDirectLaneBatchSize = 128;
-
-    private readonly ConcurrentBag<NpgsqlConnection> workflowBatchConnections = [];
-    private readonly UnifiedDirectLane lane = new(dataSource);
-    private int disposed;
-
-    public Task WarmAsync(CancellationToken cancellationToken) =>
-        this.lane.WarmAsync(cancellationToken);
-
-    public ValueTask<DateTimeOffset?[]> TryClaimBatchFifoAsync(
-        string pool,
-        ReadOnlyMemory<AllocationRequest> requests,
-        ReadOnlyMemory<byte[]> fingerprints,
-        ReadOnlyMemory<Guid> workIds,
-        ReadOnlyMemory<Guid> leaseIds,
-        WorkflowPendingLimits pendingLimits,
-        int poolCap,
-        int tenantCap,
-        TimeSpan leaseDuration,
-        CancellationToken cancellationToken) =>
-        this.lane.ExecuteClaimBatchAsync(
-            pool,
-            requests,
-            fingerprints,
-            workIds,
-            leaseIds,
-            pendingLimits,
-            poolCap,
-            tenantCap,
-            leaseDuration,
             cancellationToken);
-
-    public ValueTask<bool[]> ExecuteCompleteBatchAsync(
-        ReadOnlyMemory<string> tenants,
-        ReadOnlyMemory<Guid> workIds,
-        ReadOnlyMemory<Guid> leaseIds,
-        ReadOnlyMemory<string> resultReferences,
-        CancellationToken cancellationToken) =>
-        this.lane.ExecuteCompleteBatchAsync(
-            tenants,
-            workIds,
-            leaseIds,
-            resultReferences,
-            cancellationToken);
-
-    public ValueTask<(bool[] Completed, DateTimeOffset?[] Admitted)> ExecuteCompleteAndClaimBatchAsync(
-        string pool,
-        ReadOnlyMemory<AllocationRequest> requests,
-        ReadOnlyMemory<byte[]> fingerprints,
-        ReadOnlyMemory<Guid> workIds,
-        ReadOnlyMemory<Guid> leaseIds,
-        WorkflowPendingLimits pendingLimits,
-        int poolCap,
-        int tenantCap,
-        TimeSpan leaseDuration,
-        ReadOnlyMemory<string> completeTenants,
-        ReadOnlyMemory<Guid> completeWorkIds,
-        ReadOnlyMemory<Guid> completeLeaseIds,
-        ReadOnlyMemory<string> completeResults,
-        CancellationToken cancellationToken) =>
-        this.lane.ExecuteCompleteAndClaimBatchAsync(
-            pool,
-            requests,
-            fingerprints,
-            workIds,
-            leaseIds,
-            pendingLimits,
-            poolCap,
-            tenantCap,
-            leaseDuration,
-            completeTenants,
-            completeWorkIds,
-            completeLeaseIds,
-            completeResults,
-            cancellationToken);
+    }
 
     public async ValueTask<NpgsqlConnection> RentWorkflowBatchConnectionAsync()
     {
@@ -833,43 +592,124 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
             await conn.DisposeAsync();
         }
 
-        await this.lane.DisposeAsync();
+        for (int i = 0; i < this.claimLanes.Length; i++)
+        {
+            await this.claimLanes[i].DisposeAsync();
+            await this.completeLanes[i].DisposeAsync();
+        }
     }
 
-    private sealed class UnifiedDirectLane(NpgsqlDataSource laneDataSource) : IAsyncDisposable
+    private static int ResolveMaxPoolSize(NpgsqlDataSource source)
+    {
+        try
+        {
+            var builder = new NpgsqlConnectionStringBuilder(source.ConnectionString);
+            return builder.Pooling ? builder.MaxPoolSize : 0;
+        }
+        catch (ArgumentException)
+        {
+            return 100;
+        }
+    }
+
+    private async ValueTask<DateTimeOffset?> ExecuteEphemeralClaimAsync(
+        string pool,
+        AllocationRequest request,
+        byte[] fingerprint,
+        Guid workId,
+        Guid leaseId,
+        WorkflowPendingLimits pendingLimits,
+        int poolCap,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+            await using var cmd = new NpgsqlCommand(TryClaimSingleFifoSql, conn);
+            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.Tenant });
+            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.Scope });
+            cmd.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = request.Generation });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = request.InvocationId });
+            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.OperationKey });
+            cmd.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = fingerprint });
+            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.Payload });
+            cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = pendingLimits.Pool });
+            cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = pendingLimits.PerTenant });
+            cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = poolCap });
+            cmd.Parameters.Add(new NpgsqlParameter<DateTime> { NpgsqlDbType = NpgsqlDbType.TimestampTz, TypedValue = DateTime.SpecifyKind(request.Deadline.UtcDateTime, DateTimeKind.Utc) });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = workId });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = leaseId });
+            cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
+
+            object? scalar = await cmd.ExecuteScalarAsync(cancellationToken);
+            return scalar switch
+            {
+                DateTimeOffset dto => dto,
+                DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+                _ => null,
+            };
+        }
+        catch (NpgsqlException)
+        {
+            return null;
+        }
+    }
+
+    private async ValueTask<bool> ExecuteEphemeralCompleteAsync(
+        string tenant,
+        Guid workId,
+        Guid leaseId,
+        string resultReference,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+            await using var cmd = new NpgsqlCommand(CompleteSingleFifoSucceededSql, conn);
+            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = tenant });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = workId });
+            cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = leaseId });
+            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = resultReference });
+            object? scalar = await cmd.ExecuteScalarAsync(cancellationToken);
+            return scalar is int applied && applied == 1;
+        }
+        catch (NpgsqlException)
+        {
+            return false;
+        }
+    }
+
+    private sealed class ClaimLane(NpgsqlDataSource laneDataSource) : IAsyncDisposable
     {
         private readonly SemaphoreSlim gate = new(1, 1);
-        private readonly int[] claimOrdsBuffer = new int[MaxDirectLaneBatchSize];
-        private readonly string[] claimTenantsBuffer = new string[MaxDirectLaneBatchSize];
-        private readonly string[] claimScopesBuffer = new string[MaxDirectLaneBatchSize];
-        private readonly long[] claimGensBuffer = new long[MaxDirectLaneBatchSize];
-        private readonly Guid[] claimInvsBuffer = new Guid[MaxDirectLaneBatchSize];
-        private readonly string[] claimOpKeysBuffer = new string[MaxDirectLaneBatchSize];
-        private readonly byte[][] claimFpsBuffer = new byte[MaxDirectLaneBatchSize][];
-        private readonly string[] claimPayloadsBuffer = new string[MaxDirectLaneBatchSize];
-        private readonly DateTime[] claimDeadlinesBuffer = new DateTime[MaxDirectLaneBatchSize];
-        private readonly Guid[] claimWorkIdsBuffer = new Guid[MaxDirectLaneBatchSize];
-        private readonly Guid[] claimLeaseIdsBuffer = new Guid[MaxDirectLaneBatchSize];
-
-        private readonly int[] compOrdsBuffer = new int[MaxDirectLaneBatchSize];
-        private readonly string[] compTenantsBuffer = new string[MaxDirectLaneBatchSize];
-        private readonly Guid[] compWorkIdsBuffer = new Guid[MaxDirectLaneBatchSize];
-        private readonly Guid[] compLeaseIdsBuffer = new Guid[MaxDirectLaneBatchSize];
-        private readonly string[] compResultsBuffer = new string[MaxDirectLaneBatchSize];
-
         private NpgsqlConnection? connection;
-        private PlannerPinnedCommand? claimCommand;
-        private PlannerPinnedCommand? completeCommand;
-        private PlannerPinnedCommand? fusedCommand;
-        private int lastClaimCount;
-        private int lastCompCount;
+        private NpgsqlCommand? command;
+        private NpgsqlParameter<string>? poolParam;
+        private NpgsqlParameter<string>? tenantParam;
+        private NpgsqlParameter<string>? scopeParam;
+        private NpgsqlParameter<long>? genParam;
+        private NpgsqlParameter<Guid>? invParam;
+        private NpgsqlParameter<string>? opKeyParam;
+        private NpgsqlParameter<byte[]>? fpParam;
+        private NpgsqlParameter<string>? payloadParam;
+        private NpgsqlParameter<int>? wfCapParam;
+        private NpgsqlParameter<int>? wfTenantCapParam;
+        private NpgsqlParameter<int>? poolCapParam;
+        private NpgsqlParameter<DateTime>? deadlineParam;
+        private NpgsqlParameter<Guid>? workIdParam;
+        private NpgsqlParameter<Guid>? leaseIdParam;
+        private NpgsqlParameter<TimeSpan>? leaseDurParam;
+
+        public bool TryEnter() => this.gate.Wait(0);
 
         public async Task WarmAsync(CancellationToken cancellationToken)
         {
             await this.gate.WaitAsync(cancellationToken);
             try
             {
-                if (this.connection is null || this.connection.State != ConnectionState.Open || this.claimCommand is null)
+                if (this.connection is null || this.connection.State != ConnectionState.Open || this.command is null)
                 {
                     await this.ResetAsync(cancellationToken);
                 }
@@ -880,214 +720,76 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
             }
         }
 
-        public async ValueTask<DateTimeOffset?[]> ExecuteClaimBatchAsync(
+        public async ValueTask<DateTimeOffset?> ExecuteQueuedAsync(
             string pool,
-            ReadOnlyMemory<AllocationRequest> requests,
-            ReadOnlyMemory<byte[]> fingerprints,
-            ReadOnlyMemory<Guid> workIds,
-            ReadOnlyMemory<Guid> leaseIds,
+            AllocationRequest request,
+            byte[] fingerprint,
+            Guid workId,
+            Guid leaseId,
             WorkflowPendingLimits pendingLimits,
             int poolCap,
-            int tenantCap,
             TimeSpan leaseDuration,
             CancellationToken cancellationToken)
         {
-            int count = requests.Length;
-            var admitted = new DateTimeOffset?[count];
-            if (count == 0)
-            {
-                return admitted;
-            }
-
             await this.gate.WaitAsync(cancellationToken);
-            try
-            {
-                if (this.connection is null || this.connection.State != ConnectionState.Open || this.claimCommand is null)
-                {
-                    await this.ResetAsync(cancellationToken);
-                }
-
-                this.BindClaimBuffers(requests.Span, fingerprints.Span, workIds.Span, leaseIds.Span);
-                BindClaimParameters(
-                    this.claimCommand!,
-                    pool,
-                    count,
-                    this.claimOrdsBuffer,
-                    this.claimTenantsBuffer,
-                    this.claimScopesBuffer,
-                    this.claimGensBuffer,
-                    this.claimInvsBuffer,
-                    this.claimOpKeysBuffer,
-                    this.claimFpsBuffer,
-                    pendingLimits,
-                    poolCap,
-                    this.claimPayloadsBuffer,
-                    this.claimDeadlinesBuffer,
-                    this.claimWorkIdsBuffer,
-                    this.claimLeaseIdsBuffer,
-                    leaseDuration,
-                    tenantCap);
-
-                await using var reader = await this.claimCommand!.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    int ord = reader.GetInt32(0);
-                    DateTime dt = reader.GetDateTime(1);
-                    admitted[ord] = new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc));
-                }
-
-                return admitted;
-            }
-            catch (NpgsqlException)
-            {
-                await this.CloseQuietlyAsync();
-                return new DateTimeOffset?[count];
-            }
-            finally
-            {
-                this.gate.Release();
-            }
+            return await this.ExecuteEnteredAsync(
+                pool,
+                request,
+                fingerprint,
+                workId,
+                leaseId,
+                pendingLimits,
+                poolCap,
+                leaseDuration,
+                cancellationToken);
         }
 
-        public async ValueTask<bool[]> ExecuteCompleteBatchAsync(
-            ReadOnlyMemory<string> tenants,
-            ReadOnlyMemory<Guid> workIds,
-            ReadOnlyMemory<Guid> leaseIds,
-            ReadOnlyMemory<string> resultReferences,
-            CancellationToken cancellationToken)
-        {
-            int count = tenants.Length;
-            var applied = new bool[count];
-            if (count == 0)
-            {
-                return applied;
-            }
-
-            await this.gate.WaitAsync(cancellationToken);
-            try
-            {
-                if (this.connection is null || this.connection.State != ConnectionState.Open || this.completeCommand is null)
-                {
-                    await this.ResetAsync(cancellationToken);
-                }
-
-                this.BindCompBuffers(tenants.Span, workIds.Span, leaseIds.Span, resultReferences.Span);
-                BindCompParameters(
-                    this.completeCommand!,
-                    0,
-                    count,
-                    this.compOrdsBuffer,
-                    this.compTenantsBuffer,
-                    this.compWorkIdsBuffer,
-                    this.compLeaseIdsBuffer,
-                    this.compResultsBuffer);
-
-                await using var reader = await this.completeCommand!.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    applied[reader.GetInt32(0)] = true;
-                }
-
-                return applied;
-            }
-            catch (NpgsqlException)
-            {
-                await this.CloseQuietlyAsync();
-                return new bool[count];
-            }
-            finally
-            {
-                this.gate.Release();
-            }
-        }
-
-        public async ValueTask<(bool[] Completed, DateTimeOffset?[] Admitted)> ExecuteCompleteAndClaimBatchAsync(
+        public async ValueTask<DateTimeOffset?> ExecuteEnteredAsync(
             string pool,
-            ReadOnlyMemory<AllocationRequest> requests,
-            ReadOnlyMemory<byte[]> fingerprints,
-            ReadOnlyMemory<Guid> workIds,
-            ReadOnlyMemory<Guid> leaseIds,
+            AllocationRequest request,
+            byte[] fingerprint,
+            Guid workId,
+            Guid leaseId,
             WorkflowPendingLimits pendingLimits,
             int poolCap,
-            int tenantCap,
             TimeSpan leaseDuration,
-            ReadOnlyMemory<string> completeTenants,
-            ReadOnlyMemory<Guid> completeWorkIds,
-            ReadOnlyMemory<Guid> completeLeaseIds,
-            ReadOnlyMemory<string> completeResults,
             CancellationToken cancellationToken)
         {
-            int claimCount = requests.Length;
-            int compCount = completeTenants.Length;
-            var completed = new bool[compCount];
-            var admitted = new DateTimeOffset?[claimCount];
-            if (claimCount == 0 && compCount == 0)
-            {
-                return (completed, admitted);
-            }
-
-            await this.gate.WaitAsync(cancellationToken);
             try
             {
-                if (this.connection is null || this.connection.State != ConnectionState.Open || this.fusedCommand is null)
+                if (this.connection is null || this.connection.State != ConnectionState.Open || this.command is null)
                 {
                     await this.ResetAsync(cancellationToken);
                 }
 
-                this.BindClaimBuffers(requests.Span, fingerprints.Span, workIds.Span, leaseIds.Span);
-                this.BindCompBuffers(completeTenants.Span, completeWorkIds.Span, completeLeaseIds.Span, completeResults.Span);
+                this.poolParam!.TypedValue = pool;
+                this.tenantParam!.TypedValue = request.Tenant;
+                this.scopeParam!.TypedValue = request.Scope;
+                this.genParam!.TypedValue = request.Generation;
+                this.invParam!.TypedValue = request.InvocationId;
+                this.opKeyParam!.TypedValue = request.OperationKey;
+                this.fpParam!.TypedValue = fingerprint;
+                this.payloadParam!.TypedValue = request.Payload;
+                this.wfCapParam!.TypedValue = pendingLimits.Pool;
+                this.wfTenantCapParam!.TypedValue = pendingLimits.PerTenant;
+                this.poolCapParam!.TypedValue = poolCap;
+                this.deadlineParam!.TypedValue = DateTime.SpecifyKind(request.Deadline.UtcDateTime, DateTimeKind.Utc);
+                this.workIdParam!.TypedValue = workId;
+                this.leaseIdParam!.TypedValue = leaseId;
+                this.leaseDurParam!.TypedValue = leaseDuration;
 
-                BindClaimParameters(
-                    this.fusedCommand!,
-                    pool,
-                    claimCount,
-                    this.claimOrdsBuffer,
-                    this.claimTenantsBuffer,
-                    this.claimScopesBuffer,
-                    this.claimGensBuffer,
-                    this.claimInvsBuffer,
-                    this.claimOpKeysBuffer,
-                    this.claimFpsBuffer,
-                    pendingLimits,
-                    poolCap,
-                    this.claimPayloadsBuffer,
-                    this.claimDeadlinesBuffer,
-                    this.claimWorkIdsBuffer,
-                    this.claimLeaseIdsBuffer,
-                    leaseDuration,
-                    tenantCap);
-                BindCompParameters(
-                    this.fusedCommand!,
-                    17,
-                    compCount,
-                    this.compOrdsBuffer,
-                    this.compTenantsBuffer,
-                    this.compWorkIdsBuffer,
-                    this.compLeaseIdsBuffer,
-                    this.compResultsBuffer);
-
-                await using var reader = await this.fusedCommand!.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
+                object? scalar = await this.command!.ExecuteScalarAsync(cancellationToken);
+                return scalar switch
                 {
-                    bool isComplete = reader.GetBoolean(0);
-                    int ord = reader.GetInt32(1);
-                    if (isComplete)
-                    {
-                        completed[ord] = true;
-                    }
-                    else
-                    {
-                        DateTime dt = reader.GetDateTime(2);
-                        admitted[ord] = new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc));
-                    }
-                }
-
-                return (completed, admitted);
+                    DateTimeOffset dto => dto,
+                    DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+                    _ => null,
+                };
             }
             catch (NpgsqlException)
             {
                 await this.CloseQuietlyAsync();
-                return (new bool[compCount], new DateTimeOffset?[claimCount]);
+                return null;
             }
             finally
             {
@@ -1109,196 +811,194 @@ internal sealed class ServerDirectClaimSession : IAsyncDisposable
             }
         }
 
-        private static void AddClaimParameters(PlannerPinnedCommand cmd)
+        private async Task ResetAsync(CancellationToken cancellationToken)
         {
-            cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ArraySegment<int>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = ArraySegment<string>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = ArraySegment<string>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<long>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = ArraySegment<long>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = ArraySegment<Guid>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = ArraySegment<string>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<byte[]>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, TypedValue = ArraySegment<byte[]>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 });
-            cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 });
-            cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = ArraySegment<string>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<DateTime>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, TypedValue = ArraySegment<DateTime>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = ArraySegment<Guid>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = ArraySegment<Guid>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = TimeSpan.FromMinutes(1) });
-            cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 });
-        }
+            await this.CloseQuietlyAsync();
+            var conn = await laneDataSource.OpenConnectionAsync(cancellationToken);
+            var cmd = new NpgsqlCommand(TryClaimSingleFifoSql, conn);
+            this.poolParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
+            this.tenantParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
+            this.scopeParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
+            this.genParam = new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = 1L };
+            this.invParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };
+            this.opKeyParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
+            this.fpParam = new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = [] };
+            this.payloadParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
+            this.wfCapParam = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
+            this.wfTenantCapParam = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
+            this.poolCapParam = new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = 1 };
+            this.deadlineParam = new NpgsqlParameter<DateTime> { NpgsqlDbType = NpgsqlDbType.TimestampTz, TypedValue = DateTime.UtcNow };
+            this.workIdParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };
+            this.leaseIdParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };
+            this.leaseDurParam = new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = TimeSpan.FromMinutes(1) };
 
-        private static void AddCompParameters(PlannerPinnedCommand cmd)
-        {
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ArraySegment<int>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = ArraySegment<string>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = ArraySegment<Guid>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = ArraySegment<Guid>.Empty });
-            cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<string>> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = ArraySegment<string>.Empty });
-        }
+            cmd.Parameters.Add(this.poolParam);
+            cmd.Parameters.Add(this.tenantParam);
+            cmd.Parameters.Add(this.scopeParam);
+            cmd.Parameters.Add(this.genParam);
+            cmd.Parameters.Add(this.invParam);
+            cmd.Parameters.Add(this.opKeyParam);
+            cmd.Parameters.Add(this.fpParam);
+            cmd.Parameters.Add(this.payloadParam);
+            cmd.Parameters.Add(this.wfCapParam);
+            cmd.Parameters.Add(this.wfTenantCapParam);
+            cmd.Parameters.Add(this.poolCapParam);
+            cmd.Parameters.Add(this.deadlineParam);
+            cmd.Parameters.Add(this.workIdParam);
+            cmd.Parameters.Add(this.leaseIdParam);
+            cmd.Parameters.Add(this.leaseDurParam);
 
-        private static void BindClaimParameters(
-            PlannerPinnedCommand cmd,
-            string pool,
-            int count,
-            int[] ords,
-            string[] tenants,
-            string[] scopes,
-            long[] gens,
-            Guid[] invs,
-            string[] opKeys,
-            byte[][] fps,
-            WorkflowPendingLimits pendingLimits,
-            int poolCap,
-            string[] payloads,
-            DateTime[] deadlines,
-            Guid[] workIds,
-            Guid[] leaseIds,
-            TimeSpan leaseDuration,
-            int tenantCap)
-        {
-            ((NpgsqlParameter<string>)cmd.Parameters[0]).TypedValue = pool;
-            ((NpgsqlParameter<ArraySegment<int>>)cmd.Parameters[1]).TypedValue = new ArraySegment<int>(ords, 0, count);
-            ((NpgsqlParameter<ArraySegment<string>>)cmd.Parameters[2]).TypedValue = new ArraySegment<string>(tenants, 0, count);
-            ((NpgsqlParameter<ArraySegment<string>>)cmd.Parameters[3]).TypedValue = new ArraySegment<string>(scopes, 0, count);
-            ((NpgsqlParameter<ArraySegment<long>>)cmd.Parameters[4]).TypedValue = new ArraySegment<long>(gens, 0, count);
-            ((NpgsqlParameter<ArraySegment<Guid>>)cmd.Parameters[5]).TypedValue = new ArraySegment<Guid>(invs, 0, count);
-            ((NpgsqlParameter<ArraySegment<string>>)cmd.Parameters[6]).TypedValue = new ArraySegment<string>(opKeys, 0, count);
-            ((NpgsqlParameter<ArraySegment<byte[]>>)cmd.Parameters[7]).TypedValue = new ArraySegment<byte[]>(fps, 0, count);
-            ((NpgsqlParameter<int>)cmd.Parameters[8]).TypedValue = pendingLimits.Pool;
-            ((NpgsqlParameter<int>)cmd.Parameters[9]).TypedValue = pendingLimits.PerTenant;
-            ((NpgsqlParameter<int>)cmd.Parameters[10]).TypedValue = poolCap;
-            ((NpgsqlParameter<ArraySegment<string>>)cmd.Parameters[11]).TypedValue = new ArraySegment<string>(payloads, 0, count);
-            ((NpgsqlParameter<ArraySegment<DateTime>>)cmd.Parameters[12]).TypedValue = new ArraySegment<DateTime>(deadlines, 0, count);
-            ((NpgsqlParameter<ArraySegment<Guid>>)cmd.Parameters[13]).TypedValue = new ArraySegment<Guid>(workIds, 0, count);
-            ((NpgsqlParameter<ArraySegment<Guid>>)cmd.Parameters[14]).TypedValue = new ArraySegment<Guid>(leaseIds, 0, count);
-            ((NpgsqlParameter<TimeSpan>)cmd.Parameters[15]).TypedValue = leaseDuration;
-            ((NpgsqlParameter<int>)cmd.Parameters[16]).TypedValue = tenantCap;
-        }
-
-        private static void BindCompParameters(
-            PlannerPinnedCommand cmd,
-            int offset,
-            int count,
-            int[] ords,
-            string[] tenants,
-            Guid[] workIds,
-            Guid[] leaseIds,
-            string[] results)
-        {
-            ((NpgsqlParameter<ArraySegment<int>>)cmd.Parameters[offset]).TypedValue = new ArraySegment<int>(ords, 0, count);
-            ((NpgsqlParameter<ArraySegment<string>>)cmd.Parameters[offset + 1]).TypedValue = new ArraySegment<string>(tenants, 0, count);
-            ((NpgsqlParameter<ArraySegment<Guid>>)cmd.Parameters[offset + 2]).TypedValue = new ArraySegment<Guid>(workIds, 0, count);
-            ((NpgsqlParameter<ArraySegment<Guid>>)cmd.Parameters[offset + 3]).TypedValue = new ArraySegment<Guid>(leaseIds, 0, count);
-            ((NpgsqlParameter<ArraySegment<string>>)cmd.Parameters[offset + 4]).TypedValue = new ArraySegment<string>(results, 0, count);
-        }
-
-        private void BindClaimBuffers(
-            ReadOnlySpan<AllocationRequest> reqSpan,
-            ReadOnlySpan<byte[]> fpSpan,
-            ReadOnlySpan<Guid> widSpan,
-            ReadOnlySpan<Guid> lidSpan)
-        {
-            int count = reqSpan.Length;
-            for (int i = 0; i < count; i++)
+            try
             {
-                var req = reqSpan[i];
-                this.claimOrdsBuffer[i] = i;
-                this.claimTenantsBuffer[i] = req.Tenant;
-                this.claimScopesBuffer[i] = req.Scope;
-                this.claimGensBuffer[i] = req.Generation;
-                this.claimInvsBuffer[i] = req.InvocationId;
-                this.claimOpKeysBuffer[i] = req.OperationKey;
-                this.claimFpsBuffer[i] = fpSpan[i];
-                this.claimPayloadsBuffer[i] = req.Payload;
-                this.claimDeadlinesBuffer[i] = DateTime.SpecifyKind(req.Deadline.UtcDateTime, DateTimeKind.Utc);
-                this.claimWorkIdsBuffer[i] = widSpan[i];
-                this.claimLeaseIdsBuffer[i] = lidSpan[i];
+                await cmd.PrepareAsync(cancellationToken);
+            }
+            catch
+            {
+                await cmd.DisposeAsync();
+                await conn.DisposeAsync();
+                throw;
             }
 
-            if (count < this.lastClaimCount)
-            {
-                int tail = this.lastClaimCount - count;
-                this.claimTenantsBuffer.AsSpan(count, tail).Clear();
-                this.claimScopesBuffer.AsSpan(count, tail).Clear();
-                this.claimOpKeysBuffer.AsSpan(count, tail).Clear();
-                this.claimFpsBuffer.AsSpan(count, tail).Clear();
-                this.claimPayloadsBuffer.AsSpan(count, tail).Clear();
-            }
-
-            this.lastClaimCount = count;
+            this.connection = conn;
+            this.command = cmd;
         }
 
-        private void BindCompBuffers(
-            ReadOnlySpan<string> tSpan,
-            ReadOnlySpan<Guid> widSpan,
-            ReadOnlySpan<Guid> lidSpan,
-            ReadOnlySpan<string> resSpan)
+        private async Task CloseQuietlyAsync()
         {
-            int count = tSpan.Length;
-            for (int i = 0; i < count; i++)
+            if (this.command is { } cmd)
             {
-                this.compOrdsBuffer[i] = i;
-                this.compTenantsBuffer[i] = tSpan[i];
-                this.compWorkIdsBuffer[i] = widSpan[i];
-                this.compLeaseIdsBuffer[i] = lidSpan[i];
-                this.compResultsBuffer[i] = resSpan[i];
+                this.command = null;
+                await cmd.DisposeAsync();
             }
 
-            if (count < this.lastCompCount)
+            if (this.connection is { } conn)
             {
-                int tail = this.lastCompCount - count;
-                this.compTenantsBuffer.AsSpan(count, tail).Clear();
-                this.compResultsBuffer.AsSpan(count, tail).Clear();
+                this.connection = null;
+                await conn.DisposeAsync();
             }
+        }
+    }
 
-            this.lastCompCount = count;
+    private sealed class CompleteLane(NpgsqlDataSource laneDataSource) : IAsyncDisposable
+    {
+        private readonly SemaphoreSlim gate = new(1, 1);
+        private NpgsqlConnection? connection;
+        private NpgsqlCommand? command;
+        private NpgsqlParameter<string>? tenantParam;
+        private NpgsqlParameter<Guid>? workIdParam;
+        private NpgsqlParameter<Guid>? leaseIdParam;
+        private NpgsqlParameter<string>? resultParam;
+
+        public bool TryEnter() => this.gate.Wait(0);
+
+        public async Task WarmAsync(CancellationToken cancellationToken)
+        {
+            await this.gate.WaitAsync(cancellationToken);
+            try
+            {
+                if (this.connection is null || this.connection.State != ConnectionState.Open || this.command is null)
+                {
+                    await this.ResetAsync(cancellationToken);
+                }
+            }
+            finally
+            {
+                this.gate.Release();
+            }
+        }
+
+        public async ValueTask<bool> ExecuteQueuedAsync(
+            string tenant,
+            Guid workId,
+            Guid leaseId,
+            string resultReference,
+            CancellationToken cancellationToken)
+        {
+            await this.gate.WaitAsync(cancellationToken);
+            return await this.ExecuteEnteredAsync(tenant, workId, leaseId, resultReference, cancellationToken);
+        }
+
+        public async ValueTask<bool> ExecuteEnteredAsync(
+            string tenant,
+            Guid workId,
+            Guid leaseId,
+            string resultReference,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (this.connection is null || this.connection.State != ConnectionState.Open || this.command is null)
+                {
+                    await this.ResetAsync(cancellationToken);
+                }
+
+                this.tenantParam!.TypedValue = tenant;
+                this.workIdParam!.TypedValue = workId;
+                this.leaseIdParam!.TypedValue = leaseId;
+                this.resultParam!.TypedValue = resultReference;
+
+                object? scalar = await this.command!.ExecuteScalarAsync(cancellationToken);
+                return scalar is int applied && applied == 1;
+            }
+            catch (NpgsqlException)
+            {
+                await this.CloseQuietlyAsync();
+                return false;
+            }
+            finally
+            {
+                this.gate.Release();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await this.gate.WaitAsync();
+            try
+            {
+                await this.CloseQuietlyAsync();
+            }
+            finally
+            {
+                this.gate.Release();
+                this.gate.Dispose();
+            }
         }
 
         private async Task ResetAsync(CancellationToken cancellationToken)
         {
             await this.CloseQuietlyAsync();
             var conn = await laneDataSource.OpenConnectionAsync(cancellationToken);
-
-            var claimCmd = new PlannerPinnedCommand(PostgresAllocator.TryClaimBatchFifoUnnestSql, conn);
-            AddClaimParameters(claimCmd);
-            await claimCmd.PrepareAsync(cancellationToken);
-
-            var compCmd = new PlannerPinnedCommand(PostgresAllocator.CompleteBatchFifoSucceededUnnestSql, conn);
-            AddCompParameters(compCmd);
-            await compCmd.PrepareAsync(cancellationToken);
-
-            var fusedCmd = new PlannerPinnedCommand(PostgresAllocator.CompleteAndClaimBatchFifoUnnestSql, conn);
-            AddClaimParameters(fusedCmd);
-            AddCompParameters(fusedCmd);
-            await fusedCmd.PrepareAsync(cancellationToken);
+            var cmd = new NpgsqlCommand(CompleteSingleFifoSucceededSql, conn);
+            this.tenantParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
+            this.workIdParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };
+            this.leaseIdParam = new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = Guid.Empty };
+            this.resultParam = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = string.Empty };
+            cmd.Parameters.Add(this.tenantParam);
+            cmd.Parameters.Add(this.workIdParam);
+            cmd.Parameters.Add(this.leaseIdParam);
+            cmd.Parameters.Add(this.resultParam);
+            try
+            {
+                await cmd.PrepareAsync(cancellationToken);
+            }
+            catch
+            {
+                await cmd.DisposeAsync();
+                await conn.DisposeAsync();
+                throw;
+            }
 
             this.connection = conn;
-            this.claimCommand = claimCmd;
-            this.completeCommand = compCmd;
-            this.fusedCommand = fusedCmd;
+            this.command = cmd;
         }
 
         private async Task CloseQuietlyAsync()
         {
-            if (this.claimCommand is { } claimCmd)
+            if (this.command is { } cmd)
             {
-                this.claimCommand = null;
-                await claimCmd.DisposeAsync();
-            }
-
-            if (this.completeCommand is { } compCmd)
-            {
-                this.completeCommand = null;
-                await compCmd.DisposeAsync();
-            }
-
-            if (this.fusedCommand is { } fusedCmd)
-            {
-                this.fusedCommand = null;
-                await fusedCmd.DisposeAsync();
+                this.command = null;
+                await cmd.DisposeAsync();
             }
 
             if (this.connection is { } conn)

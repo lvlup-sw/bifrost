@@ -42,6 +42,9 @@ internal static class Program
     private const string BenchTenant = "bench-tenant";
     private const string DeploymentId = "bench-v1";
     private const int PoolWindow = 128;
+    private const int KeyConcurrency = 32;
+    private const int KeyCount = 8;
+    private const int PendingCapacity = 131_072;
     private const int DrainWarmupJobs = 200;
     private const int WorkflowWarmupRuns = 64;
     private const int WorkflowProducers = 16;
@@ -99,12 +102,14 @@ internal static class Program
         }
 
         await using StreamWriter? writer = outputPath is not null ? new StreamWriter(outputPath) : null;
+        bool workflow = string.Equals(mode, "workflow", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(mode, "workflow-inproc", StringComparison.OrdinalIgnoreCase);
         await EmitLineAsync(
             writer,
-            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job");
+            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job" +
+            (workflow ? ",completed_workflows" : string.Empty));
 
-        if (string.Equals(mode, "workflow", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(mode, "workflow-inproc", StringComparison.OrdinalIgnoreCase))
+        if (workflow)
         {
             bool inProcess = string.Equals(mode, "workflow-inproc", StringComparison.OrdinalIgnoreCase);
             foreach (int runs in depths)
@@ -115,9 +120,15 @@ internal static class Program
             return;
         }
 
+        bool keyed = string.Equals(mode, "keyed", StringComparison.OrdinalIgnoreCase);
+        if (!keyed && !string.Equals(mode, "drain", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException($"Unknown server mode '{mode}'.");
+        }
+
         foreach (int jobs in depths)
         {
-            await EmitLineAsync(writer, await RunDrainCellAsync(host, monitorConn, jobs));
+            await EmitLineAsync(writer, await RunDrainCellAsync(host, monitorConn, jobs, keyed));
         }
     }
 
@@ -131,7 +142,7 @@ internal static class Program
         }
     }
 
-    private static async Task<string> RunDrainCellAsync(string host, string monitorConn, int jobs)
+    private static async Task<string> RunDrainCellAsync(string host, string monitorConn, int jobs, bool keyed)
     {
         int seq = Interlocked.Increment(ref databaseSequence);
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bsrv_drain_{jobs}_{seq}");
@@ -141,14 +152,14 @@ internal static class Program
             string serverConn = $"{host};Database={dbName};Application Name=bifrost-server;Maximum Pool Size=160;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
             string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
 
-            await using var worker = await StartSdkWorkerAsync(onJobHandlerEnter: null);
-            await using var server = await StartServerAsync(serverConn, pendingCapacity: DrainWarmupJobs + jobs + 1024);
+            await using var worker = await StartSdkWorkerAsync(onJobHandlerEnter: null, keyed);
+            await using var server = await StartServerAsync(serverConn, pendingCapacity: DrainWarmupJobs + jobs + 1024, keyed);
             using var http = CreateHttp2Client(server.BaseUri);
 
             await RegisterDeploymentAsync(http, worker.BaseUri);
             var dispatcher = server.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
 
-            await SubmitWarmupJobsAsync(http, DrainWarmupJobs);
+            await SubmitWarmupJobsAsync(http, DrainWarmupJobs, keyed);
             using var warmCts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             await WaitDispatcherCompletedAsync(dispatcher, DrainWarmupJobs, warmCts.Token);
             await VacuumAnalyzeAsync(harnessConn);
@@ -161,6 +172,7 @@ internal static class Program
             await SeedServerJobsAsync(
                 harnessConn,
                 jobs,
+                keyed,
                 onCommit: () => startTick = Stopwatch.GetTimestamp());
             var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
 
@@ -173,6 +185,12 @@ internal static class Program
             await TraceStatementsAsync(monitorConn, dbName, $"drain/{jobs}");
             var after = await ReadCountersAsync(monitorConn, dbName);
             double eventSeconds = await ReadOutcomeSpanAsync(harnessConn, "default", "op-%", jobs);
+            if (keyed)
+            {
+                await VerifyKeyedDrainAsync(harnessConn, jobs);
+            }
+
+            string arm = keyed ? "bifrost-server-keyed" : "bifrost-server";
 
             long commits = Math.Max(0, after.Commits - before.Commits);
             long statements = Math.Max(0, after.Statements - before.Statements);
@@ -185,7 +203,7 @@ internal static class Program
 
             return string.Create(
                 CultureInfo.InvariantCulture,
-                $"bifrost-server,Bifrost-server,{jobs},{drainSeconds:F4},{drainRate:F1},{drainSeconds:F4},{drainRate:F1},{eventSeconds:F4},{eventRate:F1}," +
+                $"{arm},Bifrost-server,{jobs},{drainSeconds:F4},{drainRate:F1},{drainSeconds:F4},{drainRate:F1},{eventSeconds:F4},{eventRate:F1}," +
                 $"{(double)commits / jobs:F4},{(double)statements / jobs:F3},{(double)walBytes / jobs:F1},{dbMs / jobs:F3},{(double)walSyncs / jobs:F4}," +
                 $"{BenchCpu.MsPerJob(cpuBefore.StoreNs, cpuAfter.StoreNs, jobs)},{BenchCpu.MsPerJob(cpuBefore.WorkerNs, cpuAfter.WorkerNs, jobs)}");
         }
@@ -239,22 +257,27 @@ internal static class Program
             await Task.Delay(TimeSpan.FromMilliseconds(1200));
             await CheckpointAndResetCountersAsync(monitorConn);
             var before = await ReadCountersAsync(monitorConn, dbName);
+            var walStart = await BenchWal.PositionAsync(harnessConn);
             var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
 
             long startTick = Stopwatch.GetTimestamp();
             await startRuns("run", runs);
+            long completed;
             using (var runCts = new CancellationTokenSource(TimeSpan.FromMinutes(15)))
             {
                 await WaitDispatcherCompletedAsync(dispatcher, (WorkflowWarmupRuns + runs) * WorkflowSteps, runCts.Token);
-                await WaitWorkflowsSucceededAsync(harnessConn, WorkflowWarmupRuns + runs, runCts.Token);
+                completed = await WaitWorkflowsSucceededAsync(harnessConn, WorkflowWarmupRuns + runs, runCts.Token);
             }
 
             double seconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
             var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
+            var walEnd = await BenchWal.PositionAsync(harnessConn);
 
             await Task.Delay(TimeSpan.FromMilliseconds(300));
             await TraceStatementsAsync(monitorConn, dbName, $"workflow/{runs}");
             var after = await ReadCountersAsync(monitorConn, dbName);
+            await BenchWal.ReportAsync(harnessConn, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
+            await WorkflowCensus.VerifyAsync(harnessConn, WorkflowWarmupRuns + runs, WorkflowSteps, embedded: false);
             double n = runs;
 
             return string.Create(
@@ -262,7 +285,7 @@ internal static class Program
                 $"{(inProcess ? "bifrost-kernel-inproc,Bifrost-kernel-inproc" : "bifrost-server-workflow,Bifrost-server-workflow")},{runs},{seconds:F4},{n / seconds:F1},{seconds:F4},{n / seconds:F1},{seconds:F4},{n / seconds:F1}," +
                 $"{Math.Max(0, after.Commits - before.Commits) / n:F4},{Math.Max(0, after.Statements - before.Statements) / n:F3},{Math.Max(0, after.WalBytes - before.WalBytes) / n:F1}," +
                 $"{Math.Max(0.0, after.DbMs - before.DbMs) / n:F3},{Math.Max(0, after.WalSyncs - before.WalSyncs) / n:F4}," +
-                $"{BenchCpu.MsPerJob(cpuBefore.StoreNs, cpuAfter.StoreNs, runs)},{BenchCpu.MsPerJob(cpuBefore.WorkerNs, cpuAfter.WorkerNs, runs)}");
+                $"{BenchCpu.MsPerJob(cpuBefore.StoreNs, cpuAfter.StoreNs, runs)},{BenchCpu.MsPerJob(cpuBefore.WorkerNs, cpuAfter.WorkerNs, runs)},{completed - WorkflowWarmupRuns}");
         }
         finally
         {
@@ -359,7 +382,7 @@ internal static class Program
         return receipt!.InvocationId;
     }
 
-    private static async Task SubmitWarmupJobsAsync(HttpClient http, int count)
+    private static async Task SubmitWarmupJobsAsync(HttpClient http, int count, bool keyed = false)
     {
         int singleWarm = Math.Min(16, count);
         int batchCount = count - singleWarm;
@@ -372,6 +395,7 @@ internal static class Program
                 {
                     JobName = "bench-job",
                     JobVersion = 1,
+                    FairnessKey = keyed ? $"k{i % KeyCount}" : null,
                     OperationKey = string.Create(CultureInfo.InvariantCulture, $"warm-{i}"),
                     DeploymentId = DeploymentId,
                     Input = new BenchJobInput(-1),
@@ -394,6 +418,7 @@ internal static class Program
             {
                 JobName = "bench-job",
                 JobVersion = 1,
+                FairnessKey = keyed ? $"k{i % KeyCount}" : null,
                 OperationKey = string.Create(CultureInfo.InvariantCulture, $"warm-single-{i}"),
                 DeploymentId = DeploymentId,
                 Input = new BenchJobInput(-1),
@@ -533,7 +558,7 @@ internal static class Program
         resp.EnsureSuccessStatusCode();
     }
 
-    private static async Task<RunningApp> StartServerAsync(string connectionString, int pendingCapacity)
+    private static async Task<RunningApp> StartServerAsync(string connectionString, int pendingCapacity, bool keyed = false)
     {
         _ = pendingCapacity;
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
@@ -554,15 +579,24 @@ internal static class Program
             opts.UseInsecureDevelopmentDefaults();
             opts.DefaultPoolCapacity = PoolWindow;
         });
+        if (keyed)
+        {
+#if HISTORICAL_SERVER
+            throw new NotSupportedException("This server revision has no configurable keyed dispatcher.");
+#else
+            await ConfigureKeyedPoolAsync(builder.Services, connectionString);
+#endif
+        }
+
         var app = builder.Build();
         app.MapBifrostServer();
         await app.StartAsync();
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
-    private static async Task<RunningApp> StartSdkWorkerAsync(Action<int>? onJobHandlerEnter)
+    private static async Task<RunningApp> StartSdkWorkerAsync(Action<int>? onJobHandlerEnter, bool keyed = false)
     {
-        string portableJson = BuildPortableServiceJson();
+        string portableJson = BuildPortableServiceJson(keyed);
         string deadlineUtc = DateTimeOffset.UtcNow.AddHours(2).ToString("O", CultureInfo.InvariantCulture);
 
         var builder = WebApplication.CreateSlimBuilder();
@@ -689,11 +723,11 @@ internal static class Program
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
-    private static string BuildPortableServiceJson() =>
+    private static string BuildPortableServiceJson(bool keyed) =>
         ServiceCompiler.Compile(new ServiceDefinition(
             ServiceKey: "bench-server-svc",
             FormatVersion: ServiceCompiler.FormatVersion,
-            Pools: [new PoolDefinition("default", PoolOrdering.FirstInFirstOut, PoolWindow, PoolWindow, 1, PoolWindow)],
+            Pools: [new PoolDefinition("default", keyed ? PoolOrdering.TenantRotation : PoolOrdering.FirstInFirstOut, PoolWindow, PoolWindow, 1, PoolWindow)],
             Jobs: [],
             Workflows:
             [
@@ -767,7 +801,7 @@ internal static class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]
-    private static async Task SeedServerJobsAsync(string harnessConn, int count, Action onCommit)
+    private static async Task SeedServerJobsAsync(string harnessConn, int count, bool keyed, Action onCommit)
     {
         var deadline = DateTimeOffset.UtcNow.AddHours(2).ToUniversalTime();
         await using var conn = new NpgsqlConnection(harnessConn);
@@ -793,14 +827,17 @@ internal static class Program
                 FROM generate_series(1, $1) AS gs
             ), ins_intent AS (
                 INSERT INTO bifrost_allocation.intent
-                    (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline)
-                SELECT $2, g.vid, 'jobs:default', 1, 'default', 'op-' || g.idx::text, $3, $4, $5
+                    (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline, fairness_key)
+                SELECT $2, g.vid, 'jobs:default', 1, 'default', 'op-' || g.idx::text, $3, $4, $5,
+                       CASE WHEN $6 THEN 'k' || ((g.idx - 1) % 8)::text END
                 FROM gen AS g
                 RETURNING invocation_id
             )
             INSERT INTO bifrost_allocation.workflow_pending
                 (tenant, invocation_id, pool, priority, dispatch_key, dispatch_stripe, dispatch_rank, dispatch_scope, dispatch_generation, dispatch_deadline)
-            SELECT $2, g.vid, 'default', 0, '', -10002, 0, 'jobs:default', 1, $5
+            SELECT $2, g.vid, 'default', 0,
+                   CASE WHEN $6 THEN 'k' || ((g.idx - 1) % 8)::text ELSE '' END,
+                   CASE WHEN $6 THEN 0 ELSE -10002 END, 0, 'jobs:default', 1, $5
             FROM gen AS g
             JOIN ins_intent AS ii ON ii.invocation_id = g.vid
             ORDER BY g.idx
@@ -812,6 +849,7 @@ internal static class Program
             bulk.Parameters.AddWithValue(DrainGrantFingerprint);
             bulk.Parameters.AddWithValue(DrainGrantPayloadJson);
             bulk.Parameters.AddWithValue(deadline);
+            bulk.Parameters.AddWithValue(keyed);
             await bulk.ExecuteNonQueryAsync();
         }
 
@@ -828,11 +866,94 @@ internal static class Program
         await tx.CommitAsync();
     }
 
+#if !HISTORICAL_SERVER
+    // Keep the same hosted pump, scope lifetime, executor and data source. Only the
+    // benchmark's isolated default pool changes from FIFO to capped tenant rotation.
+    private static async Task ConfigureKeyedPoolAsync(IServiceCollection services, string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await new PostgresAllocator().InitializeAsync(transaction);
+        await using var seed = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_allocation.pool
+                (pool, workflow_capacity, workflow_tenant_capacity, fairness_pending, fairness_concurrency)
+            VALUES ('default', $1, $1, $1, $2)
+            """, connection, transaction);
+        seed.Parameters.AddWithValue(PendingCapacity);
+        seed.Parameters.AddWithValue(KeyConcurrency);
+        await seed.ExecuteNonQueryAsync();
+        await transaction.CommitAsync();
+
+        var limits = new AllocationLimits
+        {
+            Pool = PoolWindow,
+            PerTenant = PoolWindow,
+            FairnessKey = new() { Pending = PendingCapacity, Concurrency = KeyConcurrency },
+        };
+        var original = services.Single(d => d.ServiceType == typeof(PostgresWorkDispatcher) && Equals(d.ServiceKey, "default"));
+        services.Remove(original);
+        services.AddKeyedSingleton("default", (provider, _) => new PostgresWorkDispatcher(
+            provider.GetRequiredService<NpgsqlDataSource>(),
+            "default",
+            limits,
+            async (grant, cancellationToken) =>
+            {
+                await using var scope = provider.CreateAsyncScope();
+                return await scope.ServiceProvider.GetRequiredService<ServerWorkflowRuntime>().ExecuteDispatchedGrantAsync(grant, cancellationToken);
+            },
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 64,
+                PrefetchPerWorker = 1,
+                LeaseDuration = TimeSpan.FromSeconds(30),
+                RequireCommittedLease = true,
+                WakeNotifier = provider.GetRequiredService<IPoolWakeNotifier>(),
+            }));
+    }
+#endif
+
+    private static async Task VerifyKeyedDrainAsync(string harnessConn, int jobs)
+    {
+        await using var conn = new NpgsqlConnection(harnessConn);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand(
+            CommentPrefix + """
+            WITH measured AS MATERIALIZED (
+                SELECT fairness_key, operation_key, admitted_at, o.recorded_at, o.outcome_kind
+                FROM bifrost_allocation.intent i
+                CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) o
+                WHERE pool = 'default' AND operation_key LIKE 'op-%'
+            ), changes AS (
+                SELECT fairness_key, admitted_at AS at, 1 AS delta FROM measured
+                UNION ALL SELECT fairness_key, recorded_at, -1 FROM measured
+            ), occupancy AS (
+                SELECT sum(delta) OVER (PARTITION BY fairness_key ORDER BY at) AS per_key,
+                       sum(delta) OVER (ORDER BY at) AS overall FROM changes
+            )
+            SELECT count(DISTINCT operation_key), count(DISTINCT fairness_key),
+                   bool_and(outcome_kind IS NOT DISTINCT FROM 1 AND admitted_at IS NOT NULL AND recorded_at IS NOT NULL AND recorded_at >= admitted_at
+                        AND fairness_key IS NOT DISTINCT FROM 'k' || ((substring(operation_key from 4)::int - 1) % 8)::text),
+                   (SELECT max(per_key) FROM occupancy), (SELECT max(overall) FROM occupancy)
+            FROM measured
+            """, conn);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        await reader.ReadAsync();
+        if (reader.GetInt64(0) != jobs || reader.GetInt64(1) != Math.Min(jobs, KeyCount) ||
+            !reader.GetBoolean(2) || reader.GetInt64(3) > KeyConcurrency || reader.GetInt64(4) > PoolWindow)
+        {
+            throw new InvalidOperationException("Keyed drain failed the terminal, distribution or concurrency check.");
+        }
+
+        await Console.Error.WriteLineAsync($"Verified {jobs} successes. Peak per key {reader.GetInt64(3)}, pool {reader.GetInt64(4)}.");
+    }
+
     private static Task WaitDispatcherCompletedAsync(PostgresWorkDispatcher dispatcher, long target, CancellationToken cancellationToken) =>
         dispatcher.WaitForCompletedCountAsync(target, cancellationToken);
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]
-    private static async Task WaitWorkflowsSucceededAsync(string harnessConn, int expectedRuns, CancellationToken cancellationToken)
+    private static async Task<long> WaitWorkflowsSucceededAsync(string harnessConn, int expectedRuns, CancellationToken cancellationToken)
     {
         await using var conn = new NpgsqlConnection(harnessConn);
         await conn.OpenAsync(cancellationToken);
@@ -842,9 +963,14 @@ internal static class Program
                 CommentPrefix + "SELECT count(*) FROM bifrost_server.workflow_run WHERE status = 'Succeeded'",
                 conn);
             long done = (long)(await cmd.ExecuteScalarAsync(cancellationToken))!;
-            if (done >= expectedRuns)
+            if (done > expectedRuns)
             {
-                return;
+                throw new InvalidOperationException($"Expected {expectedRuns} successful workflows, saw {done}.");
+            }
+
+            if (done == expectedRuns)
+            {
+                return done;
             }
 
             await Task.Delay(5, cancellationToken);

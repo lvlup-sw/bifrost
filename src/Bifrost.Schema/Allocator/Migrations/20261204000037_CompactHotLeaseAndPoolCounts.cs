@@ -1,5 +1,5 @@
 // =============================================================================
-// <copyright file="20261204000034_CompactHotLeaseAndPoolCounts.cs" company="Levelup Software">
+// <copyright file="20261204000037_CompactHotLeaseAndPoolCounts.cs" company="Levelup Software">
 // Copyright (c) Levelup Software. All rights reserved.
 // </copyright>
 // =============================================================================
@@ -18,7 +18,7 @@ namespace Bifrost.Schema.Allocator.Migrations;
 /// duplicate retained-search B-tree indexing on <c>intent</c>.
 /// </summary>
 [DbContext(typeof(AllocatorContext))]
-[Migration("20261204000034_CompactHotLeaseAndPoolCounts")]
+[Migration("20261204000037_CompactHotLeaseAndPoolCounts")]
 internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCore.Migrations.Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -220,6 +220,17 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
                     WHERE ow.pool = closed.pool AND ow.tenant = closed.tenant AND ow.work_id = closed.work_id;
                 END IF;
 
+                IF EXISTS (SELECT 1 FROM old_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NOT NULL) THEN
+                    WITH closed AS MATERIALIZED (
+                        SELECT DISTINCT o.pool, o.tenant, o.work_id
+                        FROM old_rows AS o
+                        WHERE o.work_id IS NOT NULL AND o.outcome_kind IS NULL AND o.dispatch_shard IS NOT NULL
+                    )
+                    DELETE FROM bifrost_allocation.shard_held_work AS sw
+                    USING closed
+                    WHERE sw.pool = closed.pool AND sw.tenant = closed.tenant AND sw.work_id = closed.work_id;
+                END IF;
+
                 RETURN NULL;
             END
             $$;
@@ -282,6 +293,14 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
                     FROM new_rows AS n
                     WHERE n.work_id IS NOT NULL AND n.outcome_kind IS NULL AND n.dispatch_shard IS NULL
                       AND (NOT n.fast_claim OR n.fairness_key IS NOT NULL)
+                    ON CONFLICT (pool, tenant, work_id) DO NOTHING;
+                END IF;
+
+                IF EXISTS (SELECT 1 FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NOT NULL) THEN
+                    INSERT INTO bifrost_allocation.shard_held_work (pool, tenant, work_id, invocation_id)
+                    SELECT n.pool, n.tenant, n.work_id, n.invocation_id
+                    FROM new_rows AS n
+                    WHERE n.work_id IS NOT NULL AND n.outcome_kind IS NULL AND n.dispatch_shard IS NOT NULL
                     ON CONFLICT (pool, tenant, work_id) DO NOTHING;
                 END IF;
 
@@ -367,6 +386,38 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
                         WHERE n2.pool = EXCLUDED.pool AND n2.tenant = EXCLUDED.tenant));
                 END IF;
 
+                -- Inline success has no intermediate open lease, shard hold or physical history.
+                IF NOT EXISTS (SELECT FROM old_rows WHERE work_id IS NOT NULL)
+                   AND NOT EXISTS (SELECT FROM new_rows WHERE NOT fast_claim OR work_id IS NULL
+                                   OR outcome_kind IS NULL OR dispatch_shard IS NOT NULL) THEN
+                    RETURN NULL;
+                END IF;
+
+                -- A fast batch contains only new leases and their predecessors' terminal transitions.
+                -- Reject the whole shortcut on retries, moves, key changes, or any other mixed update.
+                IF NOT EXISTS (
+                    SELECT FROM old_rows o FULL JOIN new_rows n USING (tenant, invocation_id)
+                    WHERE (n.fast_claim AND n.work_id IS NOT NULL AND n.pool = o.pool
+                       AND o.outcome_kind IS NULL AND o.fairness_key IS NULL AND n.fairness_key IS NULL
+                       AND ((o.work_id IS NULL AND n.outcome_kind IS NULL)
+                         OR (o.fast_claim AND o.work_id = n.work_id AND n.outcome_kind IS NOT NULL
+                             AND n.dispatch_shard IS NULL))) IS NOT TRUE
+                ) THEN
+                    IF EXISTS (SELECT FROM new_rows WHERE dispatch_shard IS NOT NULL)
+                       OR EXISTS (SELECT FROM old_rows WHERE dispatch_shard IS NOT NULL) THEN
+                        INSERT INTO bifrost_allocation.shard_held_work (pool, tenant, work_id, invocation_id)
+                        SELECT pool, tenant, work_id, invocation_id FROM new_rows WHERE dispatch_shard IS NOT NULL
+                        ON CONFLICT (pool, tenant, work_id) DO NOTHING;
+
+                        DELETE FROM bifrost_allocation.shard_held_work h USING old_rows o
+                        WHERE o.dispatch_shard IS NOT NULL AND h.pool = o.pool
+                          AND h.tenant = o.tenant AND h.work_id = o.work_id;
+                    END IF;
+
+                    -- Unsharded fast claims were counted above. They never enter open_work.
+                    RETURN NULL;
+                END IF;
+
                 IF EXISTS (
                     SELECT 1 FROM new_rows
                     WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL
@@ -422,6 +473,27 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
                     DELETE FROM bifrost_allocation.open_work AS ow
                     USING closed
                     WHERE ow.pool = closed.pool AND ow.tenant = closed.tenant AND ow.work_id = closed.work_id;
+                END IF;
+
+                IF EXISTS (SELECT 1 FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NOT NULL) THEN
+                    INSERT INTO bifrost_allocation.shard_held_work (pool, tenant, work_id, invocation_id)
+                    SELECT n.pool, n.tenant, n.work_id, n.invocation_id
+                    FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL OR dispatch_shard IS NULL) AS o
+                    JOIN (SELECT pool, tenant, work_id, invocation_id FROM new_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NOT NULL) AS n
+                        USING (tenant, invocation_id)
+                    ON CONFLICT (pool, tenant, work_id) DO NOTHING;
+                END IF;
+
+                IF EXISTS (SELECT 1 FROM old_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NOT NULL) THEN
+                    WITH released AS MATERIALIZED (
+                        SELECT DISTINCT o.pool, o.tenant, o.work_id
+                        FROM (SELECT pool, tenant, invocation_id, work_id FROM old_rows WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NOT NULL) AS o
+                        JOIN (SELECT tenant, invocation_id FROM new_rows WHERE outcome_kind IS NOT NULL OR dispatch_shard IS NULL) AS n
+                            USING (tenant, invocation_id)
+                    )
+                    DELETE FROM bifrost_allocation.shard_held_work AS sw
+                    USING released
+                    WHERE sw.pool = released.pool AND sw.tenant = released.tenant AND sw.work_id = released.work_id;
                 END IF;
 
                 IF EXISTS (SELECT 1 FROM new_rows WHERE work_id IS NOT NULL AND NOT fast_claim) THEN
@@ -513,11 +585,14 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
             RETURNS integer
             LANGUAGE plpgsql AS $$
             DECLARE
+                idle_tenants text[];
+                idle_keys text[];
                 idle_locks bigint[];
+                held_locks bigint[];
                 swept integer := 0;
             BEGIN
-                SELECT array_agg(bifrost_allocation.turn_lock_id(c.pool, c.tenant, c.key))
-                INTO idle_locks
+                SELECT array_agg(c.tenant), array_agg(c.key), array_agg(bifrost_allocation.turn_lock_id(c.pool, c.tenant, c.key))
+                INTO idle_tenants, idle_keys, idle_locks
                 FROM (
                     SELECT t.pool, t.tenant, t.key
                     FROM bifrost_allocation.workflow_key_turn AS t
@@ -546,14 +621,15 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
                     RETURN 0;
                 END IF;
 
-                idle_locks := bifrost_allocation.claim_turn_locks(idle_locks, 'sweep');
-                IF cardinality(idle_locks) = 0 THEN
+                held_locks := bifrost_allocation.claim_turn_locks(idle_locks, 'sweep');
+                IF cardinality(held_locks) = 0 THEN
                     RETURN 0;
                 END IF;
 
                 DELETE FROM bifrost_allocation.workflow_key_turn AS t
-                WHERE t.pool = p_pool
-                  AND bifrost_allocation.turn_lock_id(t.pool, t.tenant, t.key) = ANY(idle_locks)
+                USING unnest(idle_tenants, idle_keys, idle_locks) AS c(tenant, key, lock_id)
+                WHERE t.pool = p_pool AND t.tenant = c.tenant AND t.key = c.key
+                  AND c.lock_id = ANY(held_locks)
                   AND NOT EXISTS (
                       SELECT 1 FROM bifrost_allocation.workflow_pending AS p
                       WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
@@ -576,16 +652,51 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
             END
             $$;
 
+            CREATE OR REPLACE FUNCTION bifrost_allocation.locked_open_work_count(p_pool text, p_limit integer)
+            RETURNS integer
+            LANGUAGE plpgsql VOLATILE AS $$
+            DECLARE
+                open_count integer;
+            BEGIN
+                SELECT p.active_count INTO open_count FROM bifrost_allocation.pool AS p WHERE p.pool = p_pool FOR NO KEY UPDATE OF p;
+                SELECT coalesce(open_count, 0) + count(*)::integer INTO open_count
+                FROM (SELECT 1 FROM bifrost_allocation.open_work AS ow WHERE ow.pool = p_pool LIMIT greatest(0, p_limit)) AS r;
+                RETURN open_count;
+            END
+            $$;
+
+            CREATE OR REPLACE FUNCTION bifrost_allocation.locked_open_tenant_count(p_pool text, p_tenant text, p_limit integer)
+            RETURNS integer
+            LANGUAGE plpgsql VOLATILE AS $$
+            DECLARE
+                open_count integer;
+            BEGIN
+                PERFORM 1 FROM bifrost_allocation.pool AS p WHERE p.pool = p_pool FOR NO KEY UPDATE OF p;
+                SELECT coalesce((SELECT pta.active_count FROM bifrost_allocation.pool_tenant_active AS pta
+                                 WHERE pta.pool = p_pool AND pta.tenant = p_tenant), 0)
+                       + count(*)::integer INTO open_count
+                FROM (
+                    SELECT 1 FROM bifrost_allocation.open_work AS ow
+                    WHERE ow.pool = p_pool AND ow.tenant = p_tenant
+                      AND (ow.supervisor_retry_at IS NULL OR ow.supervisor_retry_at <= clock_timestamp())
+                    LIMIT greatest(0, p_limit)) AS r;
+                RETURN open_count;
+            END
+            $$;
+
             DO $$
             DECLARE
                 definition text;
                 rewritten text;
             BEGIN
                 definition := pg_get_functiondef('bifrost_allocation.ensure_pool_shards'::regproc);
-                rewritten := regexp_replace(
+                rewritten := replace(
                     definition,
-                    'FROM bifrost_allocation\.open_work AS ow\s+JOIN bifrost_allocation\.intent AS o\s+ON o\.tenant = ow\.tenant AND o\.invocation_id = ow\.invocation_id\s+WHERE ow\.pool = p_pool AND o\.work_id IS NOT NULL AND o\.outcome_kind IS NULL',
-                    'FROM (SELECT ow2.tenant, ow2.invocation_id FROM bifrost_allocation.open_work AS ow2 WHERE ow2.pool = p_pool UNION SELECT i2.tenant, i2.invocation_id FROM bifrost_allocation.pool_tenant_active AS pta JOIN bifrost_allocation.intent AS i2 ON i2.tenant = pta.tenant AND i2.pool = pta.pool WHERE pta.pool = p_pool AND pta.active_count > 0 AND i2.work_id IS NOT NULL AND i2.pruned_at IS NULL AND i2.outcome_kind IS NULL) AS ow JOIN bifrost_allocation.intent AS o ON o.tenant = ow.tenant AND o.invocation_id = ow.invocation_id WHERE o.work_id IS NOT NULL AND o.outcome_kind IS NULL');
+                    'UNION ALL SELECT sw.tenant, sw.invocation_id FROM bifrost_allocation.shard_held_work AS sw WHERE sw.pool = p_pool',
+                    'UNION ALL SELECT sw.tenant, sw.invocation_id FROM bifrost_allocation.shard_held_work AS sw WHERE sw.pool = p_pool '
+                    || 'UNION ALL SELECT i.tenant, i.invocation_id FROM bifrost_allocation.intent AS i '
+                    || 'WHERE i.pool = p_pool AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL '
+                    || 'AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL');
                 IF rewritten = definition THEN
                     RAISE EXCEPTION 'ensure_pool_shards does not have the expected open_work join.';
                 END IF;
@@ -652,6 +763,9 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
                     'SELECT (SELECT count(*)::integer FROM bifrost_allocation.open_work AS i WHERE i.pool = p_pool) + coalesce((SELECT p.active_count FROM bifrost_allocation.pool AS p WHERE p.pool = p_pool), 0) + coalesce((SELECT sum(ps.active_count)::integer FROM bifrost_allocation.pool_shard AS ps WHERE ps.pool = p_pool), 0) INTO pool_open;');
                 IF rewritten = definition THEN
                     RAISE EXCEPTION 'grant_relaxed_shard_core does not have the expected pool_open scan.';
+                END IF;
+                IF strpos(rewritten, 'locked_pair.intent_tid') = 0 THEN
+                    RAISE EXCEPTION 'Missing ordered shard claim from migration 36.';
                 END IF;
                 EXECUTE rewritten;
             END
@@ -733,6 +847,7 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
                         outcome_reason = CASE WHEN i.revision = 0 AND e.was_fast_claim AND e.fast_lease_id IS NOT NULL THEN NULLIF(e.reason, '') ELSE i.outcome_reason END
                     FROM eligible AS e
                     WHERE i.tenant = e.tenant AND i.work_id = e.work_id
+                      AND i.outcome_kind IS NULL AND i.lease_id = e.lease_id AND i.lease_expires_at > e.now
                     RETURNING e.ord, i.tenant, i.work_id, i.revision, e.outcome_kind, e.result_ref, e.reason, e.lease_id, e.now, e.was_fast_claim, e.fast_lease_id
                 ),
                 written AS (
@@ -800,10 +915,7 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
             AS $$
                 WITH pool_state AS MATERIALIZED (
                     SELECT p.pool,
-                           p.active_count + (SELECT count(*)::int FROM (
-                               SELECT 1 FROM bifrost_allocation.open_work AS oi
-                               WHERE oi.pool = p.pool
-                               LIMIT p_pool_cap) AS po) AS open_pool
+                           bifrost_allocation.locked_open_work_count(p.pool, p_pool_cap) AS open_pool
                     FROM bifrost_allocation.pool AS p
                     WHERE p.pool = p_pool
                       AND p.workflow_capacity = p_wf_cap
@@ -829,15 +941,10 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
                 ),
                 tenant_open AS MATERIALIZED (
                     SELECT dt.tenant,
-                           CASE WHEN p_tenant_cap >= p_pool_cap THEN 0 ELSE (
-                               coalesce((SELECT pta.active_count FROM bifrost_allocation.pool_tenant_active AS pta WHERE pta.pool = p_pool AND pta.tenant = dt.tenant), 0)
-                               + (SELECT count(*)::int FROM (
-                                   SELECT 1 FROM bifrost_allocation.open_work AS ti
-                                   WHERE ti.pool = p_pool AND ti.tenant = dt.tenant
-                                     AND (ti.supervisor_retry_at IS NULL OR ti.supervisor_retry_at <= clock_timestamp())
-                                   LIMIT p_tenant_cap) AS trows)
-                           ) END AS open_cnt
-                    FROM (SELECT DISTINCT c.tenant FROM candidates AS c) AS dt
+                           CASE WHEN p_tenant_cap >= p_pool_cap THEN 0 ELSE
+                               bifrost_allocation.locked_open_tenant_count(p_pool, dt.tenant, p_tenant_cap)
+                           END AS open_cnt
+                    FROM (SELECT DISTINCT tenant FROM candidates) AS dt
                 ),
                 gen_check AS MATERIALIZED (
                     SELECT g.tenant, g.scope, g.generation
@@ -864,11 +971,11 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
                       AND ps.open_pool + c.pool_rank <= p_pool_cap
                       AND tob.open_cnt + c.tenant_rank <= p_tenant_cap
                     ON CONFLICT DO NOTHING
-                    RETURNING tenant, invocation_id, admitted_at AS adm
+                    RETURNING tenant, invocation_id, work_id, admitted_at AS adm
                 )
                 SELECT c.ord, ins.adm
                 FROM candidates AS c
-                JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id
+                JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id AND ins.work_id = c.work_id
                 ORDER BY c.ord;
             $$;
 
@@ -941,11 +1048,11 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
                     JOIN gen_check AS gc ON gc.tenant = c.tenant AND gc.scope = c.scope AND gc.generation = c.generation
                     WHERE t.now < c.deadline
                     ON CONFLICT DO NOTHING
-                    RETURNING tenant, invocation_id, admitted_at AS adm
+                    RETURNING tenant, invocation_id, work_id, admitted_at AS adm
                 )
                 SELECT c.ord, ins.adm
                 FROM candidates AS c
-                JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id
+                JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id AND ins.work_id = c.work_id
                 ORDER BY c.ord;
             $$;
             """);
@@ -954,7 +1061,7 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
             table: "migration",
             column: "version",
             columnType: "integer",
-            value: 34,
+            value: 37,
             schema: "bifrost_allocation");
     }
 

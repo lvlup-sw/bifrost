@@ -627,3 +627,6 @@ public sealed class DurableDispatcher(
     internal SupervisedClaim AllocatorClaim => this.Carrier is { } carrier
         ? new SupervisedClaim(this.Claim.Address with { InvocationId = carrier.InvocationId }, carrier.WorkId, this.Claim.LeaseId)
         : this.Claim;
+
+    /// <summary>True when the claim replaced an expired grant of a submission that refuses a replay after expiry.</summary>
+    internal bool RefusesReplay { get; init; }

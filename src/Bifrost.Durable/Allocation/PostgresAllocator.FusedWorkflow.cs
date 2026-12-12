@@ -100,6 +100,7 @@ public sealed partial class PostgresAllocator
                 outcome_reason = CASE WHEN i.revision = 0 AND e.was_fast_claim AND e.fast_lease_id IS NOT NULL THEN NULLIF(e.reason, '') ELSE i.outcome_reason END
             FROM eligible AS e
             WHERE i.tenant = e.tenant AND i.work_id = e.work_id
+              AND i.outcome_kind IS NULL AND i.lease_id = e.lease_id AND i.lease_expires_at > e.now
             RETURNING e.ord, i.tenant, i.work_id, i.revision, e.outcome_kind, e.result_ref, e.reason, e.lease_id, e.now, e.was_fast_claim, e.fast_lease_id
         ),
         written AS (
@@ -144,10 +145,7 @@ public sealed partial class PostgresAllocator
     private const string TryRecordAndLeaseDirectBatchSql = """
         WITH pool_state AS MATERIALIZED (
             SELECT p.pool,
-                   p.active_count + (SELECT count(*)::int FROM (
-                       SELECT 1 FROM bifrost_allocation.open_work AS oi
-                       WHERE oi.pool = p.pool
-                       LIMIT $12::int) AS po) AS open_pool
+                   bifrost_allocation.locked_open_work_count(p.pool, $12::int) AS open_pool
             FROM bifrost_allocation.pool AS p
             WHERE p.pool = $1::text
               AND p.workflow_capacity = $10::int
@@ -173,15 +171,10 @@ public sealed partial class PostgresAllocator
         ),
         tenant_open AS MATERIALIZED (
             SELECT dt.tenant,
-                   CASE WHEN $13::int >= $12::int THEN 0 ELSE (
-                       coalesce((SELECT pta.active_count FROM bifrost_allocation.pool_tenant_active AS pta WHERE pta.pool = $1::text AND pta.tenant = dt.tenant), 0)
-                       + (SELECT count(*)::int FROM (
-                           SELECT 1 FROM bifrost_allocation.open_work AS ti
-                           WHERE ti.pool = $1::text AND ti.tenant = dt.tenant
-                             AND (ti.supervisor_retry_at IS NULL OR ti.supervisor_retry_at <= clock_timestamp())
-                           LIMIT $13::int) AS trows)
-                   ) END AS open_cnt
-            FROM (SELECT DISTINCT c.tenant FROM candidates AS c) AS dt
+                   CASE WHEN $13::int >= $12::int THEN 0 ELSE
+                       bifrost_allocation.locked_open_tenant_count($1::text, dt.tenant, $13::int)
+                   END AS open_cnt
+            FROM (SELECT DISTINCT tenant FROM candidates) AS dt
         ),
         gen_check AS MATERIALIZED (
             SELECT g.tenant, g.scope, g.generation
@@ -208,11 +201,11 @@ public sealed partial class PostgresAllocator
               AND ps.open_pool + c.pool_rank <= $12::int
               AND tob.open_cnt + c.tenant_rank <= $13::int
             ON CONFLICT DO NOTHING
-            RETURNING tenant, invocation_id, admitted_at AS adm
+            RETURNING tenant, invocation_id, work_id, admitted_at AS adm
         )
         SELECT c.ord, ins.adm
         FROM candidates AS c
-        JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id
+        JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id AND ins.work_id = c.work_id
         ORDER BY c.ord;
         """;
 
@@ -574,11 +567,11 @@ public sealed partial class PostgresAllocator
             JOIN gen_check AS gc ON gc.tenant = c.tenant AND gc.scope = c.scope AND gc.generation = c.generation
             WHERE t.now < c.deadline
             ON CONFLICT DO NOTHING
-            RETURNING tenant, invocation_id, admitted_at AS adm
+            RETURNING tenant, invocation_id, work_id, admitted_at AS adm
         )
         SELECT c.ord, ins.adm
         FROM candidates AS c
-        JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id
+        JOIN inserted AS ins ON ins.tenant = c.tenant AND ins.invocation_id = c.invocation_id AND ins.work_id = c.work_id
         ORDER BY c.ord;
         """;
 

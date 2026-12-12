@@ -128,6 +128,7 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
             signal_name text COLLATE "C" NOT NULL,
             payload jsonb NOT NULL,
             consumed boolean NOT NULL DEFAULT false,
+            awakeable_generation bigint,
             recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             PRIMARY KEY (tenant, workflow_name, workflow_version, scope, deduplication_id)
         );
@@ -575,6 +576,12 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
             END IF;
 
             IF cardinality($13) > 0 THEN
+                -- Take the lock before the admission statement so a waiting host sees the previous
+                -- holder's tenant counts, open work and pending rows in a fresh READ COMMITTED snapshot.
+                IF $39 > 0 THEN
+                    PERFORM 1 FROM bifrost_allocation.pool AS p WHERE p.pool = $33 FOR NO KEY UPDATE;
+                END IF;
+
                 WITH timing AS MATERIALIZED (
                     SELECT clock_timestamp() AS now
                 ),
@@ -595,7 +602,7 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                 gen AS (
                     INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
                     SELECT d.tenant, d.scope, 1
-                    FROM (SELECT DISTINCT tenant, scope FROM input) AS d
+                    FROM (SELECT DISTINCT tenant, 'wf:' || wf_name || '@' || wf_ver::text || ':' || scope AS scope FROM input) AS d
                     ORDER BY d.tenant COLLATE "C", d.scope COLLATE "C"
                     ON CONFLICT (tenant, scope) DO NOTHING
                 ),
@@ -618,7 +625,6 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                       AND coalesce(p.fairness_pending, 0) = 0
                       AND coalesce(p.fairness_concurrency, 0) = 0
                       AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $33::text)
-                    FOR NO KEY UPDATE OF p
                 ),
                 direct_candidates AS (
                     SELECT inp.ord, inp.tenant,
@@ -972,7 +978,8 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                 tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
                 deadline, work_id, admitted_at, lease_id, lease_expires_at, ever_leased, fast_claim, fast_lease_id, foreign_leased)
             VALUES (
-                v_run.tenant, $2, v_run.scope, v_run.generation, v_pool, v_operation_key,
+                v_run.tenant, $2, 'wf:' || v_run.workflow_name || '@' || v_run.workflow_version::text || ':' || v_run.scope,
+                v_run.generation, v_pool, v_operation_key,
                 sha256(convert_to(v_payload, 'UTF8')), v_payload,
                 v_deadline, $4, v_taken_at, $5, v_run.lease_expires_at, TRUE, TRUE, $5, TRUE)
             ON CONFLICT DO NOTHING;

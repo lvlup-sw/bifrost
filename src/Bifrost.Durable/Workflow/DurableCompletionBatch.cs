@@ -473,7 +473,30 @@ internal sealed class DurableCompletionBatch
             results[i] = await item.Stage(context, ct);
         }
 
+        ThrowIfCallerCanceled(entries);
         return [.. results];
+    }
+
+    /// <summary>
+    /// Checks every caller's token at the commit point of a shared transaction. A lone caller gets its cancellation. In a
+    /// shared batch the transaction is abandoned and split, so each caller is retried alone with its own token and one
+    /// caller's cancellation never cancels or commits another caller's outcome.
+    /// </summary>
+    private static void ThrowIfCallerCanceled(List<Entry> entries)
+    {
+        if (entries.Count == 1)
+        {
+            entries[0].Cancellation.ThrowIfCancellationRequested();
+            return;
+        }
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].Cancellation.IsCancellationRequested)
+            {
+                throw new BatchCallerCanceledException();
+            }
+        }
     }
 
     private void Seal(List<Entry> entries)

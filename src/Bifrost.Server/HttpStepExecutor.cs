@@ -95,7 +95,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// </summary>
     internal Func<StepExecutionRequest, StepContinuationContextV1?, JsonElement?, (JsonElement Result, SpeculativeContinuationV1? Continuation)>? InProcessHandler { get; set; }
 
-    internal bool TryTakeTransportDropRetryable(Guid workId) =>
+    internal bool TryTakeRetryableFailure(Guid workId) =>
         this.transportDropRetryable.TryRemove(workId, out bool retryable) && retryable;
 
     internal void ClearWorkArtifacts(Guid workId)

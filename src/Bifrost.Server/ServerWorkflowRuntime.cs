@@ -261,37 +261,19 @@ public sealed partial class ServerWorkflowRuntime
         string? resolvedDeploymentId = this.deploymentRegistry is not null
             ? await this.deploymentRegistry.TryResolveJobDeploymentForNewStartAsync(tenant, request.JobName, request.JobVersion, request.DeploymentId, cancellationToken)
             : request.DeploymentId;
-        string jobScope = this.SharedStandaloneJobScope;
-        var envelope = CreateCompactGrantPayload(
-            kind: "job",
-            deploymentId: resolvedDeploymentId,
-            graphDigest: EmptyGraphDigest,
-            workflowName: null,
-            workflowVersion: 1,
-            workflowScope: null,
-            generation: 1,
-            jobName: request.JobName,
-            jobVersion: request.JobVersion,
-            operationKey: request.OperationKey,
-            requestSchemaId: null,
-            effectScope: invocationId.ToString("N"),
-            hydratePriorMemos: false,
-            input: inputJson,
-            continuationContext: null,
-            invocationId: invocationId,
-            intentScope: jobScope);
+        var envelope = new DispatchedGrantPayload
+        {
+            Kind = "job",
+            DeploymentId = resolvedDeploymentId,
+            GraphDigest = "0000000000000000000000000000000000000000000000000000000000000000",
+            JobName = request.JobName,
+            JobVersion = request.JobVersion,
+            OperationKey = request.OperationKey,
+            EffectScope = effectGuid.ToString("N"),
+            Input = inputJson,
+        };
         byte[] payloadUtf8 = JsonSerializer.SerializeToUtf8Bytes(envelope, WireOptions);
         string payloadText = Encoding.UTF8.GetString(payloadUtf8);
-        this.CacheResidentGrantPayload(
-            invocationId,
-            envelope with
-            {
-                GraphDigest = EmptyGraphDigest,
-                EffectScope = invocationId.ToString("N"),
-                WorkflowScope = jobScope,
-                WorkflowVersion = 1,
-                Generation = 1L,
-            });
         var allocation = new AllocationRequest(
             Tenant: tenant,
             Scope: jobScope,
@@ -379,54 +361,33 @@ public sealed partial class ServerWorkflowRuntime
 
         var ids = new Guid[requests.Count];
         var allocations = new AllocationRequest[requests.Count];
-        var fingerprints = new byte[requests.Count][];
         DateTimeOffset deadline = DateTimeOffset.UtcNow.AddHours(1);
+        string emptyDigest = new('0', 64);
         string jobScope = this.SharedStandaloneJobScope;
-        bool allUnkeyed = true;
 
         for (int i = 0; i < requests.Count; i++)
         {
             var req = requests[i];
-            if (!string.IsNullOrEmpty(req.FairnessKey))
-            {
-                allUnkeyed = false;
-            }
-
-            Guid invocationId = Guid.CreateVersion7();
+            ArgumentNullException.ThrowIfNull(req);
+            ArgumentException.ThrowIfNullOrWhiteSpace(req.JobName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(req.OperationKey);
+            Guid invocationId = DeriveDeterministicJobGuid("job-inv", tenant, this.options.DefaultPool, jobScope, req.OperationKey);
+            Guid effectGuid = DeriveDeterministicJobGuid("job-effect", tenant, this.options.DefaultPool, jobScope, req.OperationKey);
             ids[i] = invocationId;
             string? resolvedDeploymentId = this.deploymentRegistry is not null
                 ? await this.deploymentRegistry.TryResolveJobDeploymentForNewStartAsync(tenant, req.JobName, req.JobVersion, req.DeploymentId, cancellationToken)
                 : req.DeploymentId;
-            var envelope = CreateCompactGrantPayload(
-                kind: "job",
-                deploymentId: resolvedDeploymentId,
-                graphDigest: EmptyGraphDigest,
-                workflowName: null,
-                workflowVersion: 1,
-                workflowScope: null,
-                generation: 1,
-                jobName: req.JobName,
-                jobVersion: req.JobVersion,
-                operationKey: req.OperationKey,
-                requestSchemaId: null,
-                effectScope: invocationId.ToString("N"),
-                hydratePriorMemos: false,
-                input: ToJsonElement(req.Input),
-                continuationContext: null,
-                invocationId: invocationId,
-                intentScope: jobScope);
-            byte[] payloadUtf8 = JsonSerializer.SerializeToUtf8Bytes(envelope, WireOptions);
-            fingerprints[i] = SHA256.HashData(payloadUtf8);
-            this.CacheResidentGrantPayload(
-                invocationId,
-                envelope with
-                {
-                    GraphDigest = EmptyGraphDigest,
-                    EffectScope = invocationId.ToString("N"),
-                    WorkflowScope = jobScope,
-                    WorkflowVersion = 1,
-                    Generation = 1L,
-                });
+            var envelope = new DispatchedGrantPayload
+            {
+                Kind = "job",
+                DeploymentId = resolvedDeploymentId,
+                GraphDigest = emptyDigest,
+                JobName = req.JobName,
+                JobVersion = req.JobVersion,
+                OperationKey = req.OperationKey,
+                EffectScope = effectGuid.ToString("N"),
+                Input = ToJsonElement(req.Input),
+            };
             allocations[i] = new AllocationRequest(
                 Tenant: tenant,
                 Scope: jobScope,
@@ -434,7 +395,7 @@ public sealed partial class ServerWorkflowRuntime
                 InvocationId: invocationId,
                 Pool: this.options.DefaultPool,
                 OperationKey: req.OperationKey,
-                Payload: Encoding.UTF8.GetString(payloadUtf8),
+                Payload: JsonSerializer.Serialize(envelope, WireOptions),
                 Deadline: deadline)
             {
                 FairnessKey = req.FairnessKey,
@@ -442,13 +403,34 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         await this.EnsureScopeCachedAsync(tenant, jobScope, cancellationToken);
-        if (allUnkeyed)
+        var (_, outcomes) = await this.dispatcher.StartAndClaimWithOutcomesAsync(allocations, this.pendingLimits, cancellationToken);
+        for (int i = 0; i < outcomes.Count; i++)
         {
-            await this.AdmitDirectOrSpillBatchAsync(allocations, fingerprints, cancellationToken);
-        }
-        else
-        {
-            await this.dispatcher.StartAndClaimAsync(allocations, this.pendingLimits, cancellationToken);
+            var status = outcomes[i];
+            if (status == IntentStatus.Conflict &&
+                await this.IsIdempotentStandaloneJobReplayAsync(
+                    tenant,
+                    jobScope,
+                    ids[i],
+                    requests[i].OperationKey,
+                    SHA256.HashData(Encoding.UTF8.GetBytes(allocations[i].Payload)),
+                    requests[i].FairnessKey,
+                    cancellationToken))
+            {
+                status = IntentStatus.Duplicate;
+            }
+
+            if (status == IntentStatus.PendingOverloaded)
+            {
+                throw new JobAdmissionOverloadedException(
+                    $"Pending queue capacity exceeded on pool '{this.options.DefaultPool}' for tenant '{tenant}'.");
+            }
+
+            if (status is not (IntentStatus.Recorded or IntentStatus.Duplicate))
+            {
+                throw new JobAdmissionConflictException(
+                    $"Job operation key '{requests[i].OperationKey}' conflicted with an existing admission in tenant '{tenant}' ({status}).");
+            }
         }
 
         return ids;
@@ -523,8 +505,7 @@ public sealed partial class ServerWorkflowRuntime
                         ORDER BY o.revision DESC
                         LIMIT 1)),
                    i.lease_id,
-                   i.lease_expires_at > clock_timestamp(),
-                   i.scope
+                   i.lease_expires_at > clock_timestamp()
             FROM bifrost_allocation.intent AS i
             WHERE i.tenant = $1 AND (i.invocation_id = $2 OR i.work_id = $2)
             LIMIT 1
@@ -546,9 +527,8 @@ public sealed partial class ServerWorkflowRuntime
         string? resultRef = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4);
         string? reason = await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetString(5);
         bool hasLease = !await reader.IsDBNullAsync(6, cancellationToken) && !await reader.IsDBNullAsync(7, cancellationToken) && reader.GetBoolean(7);
-        string intentScope = reader.GetString(8);
 
-        var payload = DeserializeAndHydrateGrantPayload(payloadText, invocationId, intentScope);
+        var payload = JsonSerializer.Deserialize<DispatchedGrantPayload>(payloadText, WireOptions);
         string status = outcomeKind switch
         {
             1 => "Succeeded",
@@ -1070,8 +1050,10 @@ public sealed partial class ServerWorkflowRuntime
                 static (_, prior) => prior + 1);
 
             Guid effectGuid = Guid.TryParse(currentPayload.EffectScope, out Guid parsedEffect) ? parsedEffect : currentGrant.InvocationId;
-            string addressScope = currentPayload.WorkflowScope ?? this.SharedStandaloneJobScope;
-            long generation = Math.Max(1L, currentPayload.Generation ?? 1L);
+            string addressScope = !string.IsNullOrWhiteSpace(currentPayload.WorkflowName) && !string.IsNullOrWhiteSpace(currentPayload.WorkflowScope)
+                ? FormatWorkflowAllocatorScope(currentPayload.WorkflowName, currentPayload.EffectiveWorkflowVersion, currentPayload.WorkflowScope)
+                : (currentPayload.WorkflowScope ?? this.SharedStandaloneJobScope);
+            long generation = Math.Max(1L, currentPayload.EffectiveGeneration);
             string? effectiveDeploymentId = !string.IsNullOrWhiteSpace(currentPayload.DeploymentId)
                 ? currentPayload.DeploymentId
                 : this.deploymentRegistry is not null
@@ -1252,14 +1234,15 @@ public sealed partial class ServerWorkflowRuntime
             }
             else if (grant.DirectSingleSlotRunToken is { } directRunToken &&
                      stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
-                     await this.CompleteDirectJobSucceededAsync(
-                         directRunToken,
+                     this.directClaimSession is not null &&
+                     await this.directClaimSession.TryCompleteSingleSucceededAsync(
                          currentGrant.Tenant,
                          currentGrant.WorkId,
                          currentLease.LeaseId,
                          string.IsNullOrEmpty(resultText) ? "{}" : resultText,
                          cancellationToken))
             {
+                this.dispatcher.RecordDirectSingleCompletion(directRunToken);
                 grant.CompletedInline = true;
             }
 
@@ -1303,11 +1286,31 @@ public sealed partial class ServerWorkflowRuntime
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT run_id, tenant, scope, generation, status, current_node, visited_nodes::text, started_at, updated_at
-            FROM bifrost_server.workflow_run
-            WHERE workflow_name = $1 AND workflow_version = $2
-            ORDER BY started_at DESC
-            LIMIT $3
+            WITH open_runs AS (
+                SELECT run_id, tenant, scope, generation, status, current_node, visited_nodes::text AS visited_json, started_at, updated_at
+                FROM bifrost_server.workflow_run
+                WHERE workflow_name = $1 AND workflow_version = $2
+                  AND ($4::text IS NULL OR tenant = $4::text)
+                  AND status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
+            ),
+            closed_runs AS (
+                SELECT run_id, tenant, scope, generation, status, current_node, visited_nodes::text AS visited_json, started_at, updated_at
+                FROM bifrost_server.workflow_run
+                WHERE workflow_name = $1 AND workflow_version = $2
+                  AND ($4::text IS NULL OR tenant = $4::text)
+                  AND status NOT IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
+                ORDER BY updated_at DESC
+                LIMIT GREATEST(0, $3 - (SELECT count(*)::integer FROM open_runs))
+            )
+            SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
+            FROM (
+                SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
+                FROM open_runs
+                UNION ALL
+                SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
+                FROM closed_runs
+            ) AS combined
+            ORDER BY (combined.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')) DESC, combined.updated_at DESC
             """,
             connection);
         cmd.Parameters.AddWithValue(workflow.Name);
@@ -1673,15 +1676,11 @@ public sealed partial class ServerWorkflowRuntime
                   AND workflow_version = $3
                   AND scope = $4
                   AND generation = $6
-                  AND EXISTS (
-                      SELECT 1
-                      FROM bifrost_allocation.intent AS ai
-                      WHERE ai.tenant = $1
-                        AND ai.work_id = $7
-                        AND ai.lease_id = $8
-                        AND ai.outcome_kind IS NULL
-                        AND ai.lease_expires_at > clock_timestamp()
-                  )
+                  AND ((active_work_id = $7 AND lease_id = $8 AND lease_expires_at > clock_timestamp())
+                       OR EXISTS (
+                           SELECT 1 FROM bifrost_allocation.intent AS ai
+                           WHERE ai.tenant = $1 AND ai.work_id = $7 AND ai.lease_id = $8
+                             AND ai.outcome_kind IS NULL AND ai.lease_expires_at > clock_timestamp()))
                 """,
                 conn);
             quarantineCmd.Parameters.AddWithValue(tenant);
@@ -1690,8 +1689,14 @@ public sealed partial class ServerWorkflowRuntime
             quarantineCmd.Parameters.AddWithValue(scope);
             quarantineCmd.Parameters.AddWithValue(ServerWorkflowRunStatus.ReviewRequired.ToString());
             quarantineCmd.Parameters.AddWithValue(payload.EffectiveGeneration);
-            await quarantineCmd.ExecuteNonQueryAsync(cancellationToken);
-            this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
+            quarantineCmd.Parameters.AddWithValue(grant.WorkId);
+            quarantineCmd.Parameters.AddWithValue(lease.LeaseId);
+            int rows = await quarantineCmd.ExecuteNonQueryAsync(cancellationToken);
+            if (rows > 0)
+            {
+                this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
+            }
+
             return;
         }
 
@@ -1757,7 +1762,15 @@ public sealed partial class ServerWorkflowRuntime
 
             if (!evaluated.Succeeded || evaluated.Continuation is null)
             {
-                await this.MarkWorkflowFailedAsync(tenant, workflowName, workflowVersion, scope, payload.EffectiveGeneration, cancellationToken);
+                await this.MarkWorkflowFailedAsync(
+                    tenant,
+                    workflowName,
+                    workflowVersion,
+                    scope,
+                    payload.EffectiveGeneration,
+                    grant.WorkId,
+                    lease.LeaseId,
+                    cancellationToken);
                 return;
             }
 
@@ -1790,6 +1803,10 @@ public sealed partial class ServerWorkflowRuntime
         await using var cmd = new NpgsqlCommand(
             """
             SELECT EXISTS (
+                SELECT 1 FROM bifrost_server.workflow_run
+                WHERE tenant = $1 AND active_work_id = $2 AND lease_id = $3
+                  AND lease_expires_at > clock_timestamp()
+                UNION ALL
                 SELECT 1
                 FROM bifrost_allocation.intent
                 WHERE tenant = $1
@@ -1994,6 +2011,8 @@ public sealed partial class ServerWorkflowRuntime
                 new WorkflowKernel.Run(workflowName, workflowVersion, scope, deploymentId, graphDigest, expectedGeneration),
                 expectedRevision,
                 this.ValidatedTransition(continuation),
+                requiredWorkId,
+                requiredLeaseId,
                 cancellationToken);
         }
 
@@ -2158,15 +2177,11 @@ public sealed partial class ServerWorkflowRuntime
               AND workflow_version = $3
               AND scope = $4
               AND generation = $5
-              AND EXISTS (
-                  SELECT 1
-                  FROM bifrost_allocation.intent AS ai
-                  WHERE ai.tenant = $1
-                    AND ai.work_id = $6
-                    AND ai.lease_id = $7
-                    AND ai.outcome_kind IS NULL
-                    AND ai.lease_expires_at > clock_timestamp()
-              )
+              AND ((active_work_id = $6 AND lease_id = $7 AND lease_expires_at > clock_timestamp())
+                   OR EXISTS (
+                       SELECT 1 FROM bifrost_allocation.intent AS ai
+                       WHERE ai.tenant = $1 AND ai.work_id = $6 AND ai.lease_id = $7
+                         AND ai.outcome_kind IS NULL AND ai.lease_expires_at > clock_timestamp()))
             """,
             conn);
         cmd.Parameters.AddWithValue(tenant);

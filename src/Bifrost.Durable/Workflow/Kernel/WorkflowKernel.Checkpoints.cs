@@ -21,6 +21,9 @@ internal abstract partial class WorkflowKernel
     internal static async Task AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(
         NpgsqlTransaction tx,
         string tenant,
+        string workflowName,
+        int workflowVersion,
+        string runScope,
         string scope,
         long maxSupersededGeneration,
         long newGeneration,
@@ -100,14 +103,16 @@ internal abstract partial class WorkflowKernel
             SELECT bifrost_server.release_slot_v1(array_agg(s.tenant), array_agg(s.work_id), array_agg(NULL::uuid), true)
             FROM bifrost_server.workflow_slot AS s
             WHERE s.tenant = $1
-              AND s.scope = $2
+              AND s.scope = $2 AND s.workflow_name = $3 AND s.workflow_version = $4
             HAVING count(*) > 0
             """,
             tx.Connection,
             tx))
         {
             releaseCmd.Parameters.AddWithValue(tenant);
-            releaseCmd.Parameters.AddWithValue(scope);
+            releaseCmd.Parameters.AddWithValue(runScope);
+            releaseCmd.Parameters.AddWithValue(workflowName);
+            releaseCmd.Parameters.AddWithValue(workflowVersion);
             await releaseCmd.ExecuteNonQueryAsync(cancellationToken);
         }
     }

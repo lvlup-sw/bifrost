@@ -20,6 +20,8 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
             ), candidates AS MATERIALIZED (
                 SELECT tenant, invocation_id FROM bifrost_allocation.open_work WHERE pool = $1
                 UNION
+                SELECT tenant, invocation_id FROM bifrost_allocation.shard_held_work WHERE pool = $1
+                UNION
                 SELECT i.tenant, i.invocation_id
                 FROM (
                     SELECT pta.pool, pta.tenant

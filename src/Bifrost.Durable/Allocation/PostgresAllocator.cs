@@ -146,7 +146,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                        CROSS JOIN LATERAL generate_series(1, pl.active_count)
                        WHERE pl.pool = $1 AND pl.active_count > 0
                        UNION ALL
-                       SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                       SELECT psk.tenant, psk.key AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
                        FROM bifrost_allocation.pool_shard_key AS psk
                        CROSS JOIN LATERAL generate_series(1, psk.active_count)
                        WHERE psk.pool = $1 AND psk.active_count > 0
@@ -180,7 +180,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             CROSS JOIN LATERAL generate_series(1, pl.active_count)
             WHERE pl.pool = $1 AND pl.active_count > 0
             UNION ALL
-            SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+            SELECT psk.tenant, psk.key AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
             FROM bifrost_allocation.pool_shard_key AS psk
             CROSS JOIN LATERAL generate_series(1, psk.active_count)
             WHERE psk.pool = $1 AND psk.active_count > 0
@@ -252,7 +252,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                     CROSS JOIN LATERAL generate_series(1, pl.active_count)
                     WHERE pl.pool = $1 AND pl.active_count > 0
                     UNION ALL
-                    SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                    SELECT psk.tenant, psk.key AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
                     FROM bifrost_allocation.pool_shard_key AS psk
                     CROSS JOIN LATERAL generate_series(1, psk.active_count)
                     WHERE psk.pool = $1 AND psk.active_count > 0

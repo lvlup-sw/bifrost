@@ -69,7 +69,7 @@ public sealed partial class ServerWorkflowRuntime
             runtime.knownStartedRuns.TryAdd(FormatRunWaiterKey(tenant, workflowName, workflowVersion, scope), 1);
             if (started)
             {
-                runtime.ensuredGenerationScopes.TryAdd((tenant, scope), 1);
+                runtime.ensuredGenerationScopes.TryAdd((tenant, FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope)), 1);
             }
         }
 
@@ -170,7 +170,7 @@ public sealed partial class ServerWorkflowRuntime
             runtime.CacheResidentGrantPayload(invocationId, Hydrate(compact, run, effectScope));
             return new AllocationRequest(
                 Tenant: tenant,
-                Scope: run.Scope,
+                Scope: FormatWorkflowAllocatorScope(run.WorkflowName, run.WorkflowVersion, run.Scope),
                 Generation: run.Generation,
                 InvocationId: invocationId,
                 Pool: runtime.options.DefaultPool,

@@ -886,6 +886,7 @@ internal static class WorkflowActivationStore
             return default;
         }
 
+        WorkflowRunDocument? matchedRun = null;
         Guid stepInvocation = address.InvocationId;
         Guid stepWorkId = workId;
         AllocatorCarrier? carrier = null;
@@ -896,22 +897,25 @@ internal static class WorkflowActivationStore
                 carrierColumns
                     ? $"""
                        SELECT revision, state::text, current_invocation, next_node, cursor_id, loop_iterations::text,
-                              carrier_work_id, step_work_id, step_payload, step_operation_key, step_deadline
+                              carrier_work_id, step_work_id, step_payload, step_operation_key, step_deadline, id
                        FROM {schema}.workflow_run_cursor
-                       WHERE id = $1 AND generation = $2
+                       WHERE id = ANY($1) AND generation = $2
                        """
                     : $"""
-                       SELECT revision, state::text, current_invocation, next_node, cursor_id, loop_iterations::text
+                       SELECT revision, state::text, current_invocation, next_node, cursor_id, loop_iterations::text, id
                        FROM {schema}.workflow_run_cursor
-                       WHERE id = $1 AND generation = $2
+                       WHERE id = ANY($1) AND generation = $2
                        """,
                 transaction.Connection,
                 transaction);
-            cursorCmd.Parameters.AddWithValue(matchedRun.Id);
-            cursorCmd.Parameters.AddWithValue(matchedRun.Run.Generation);
+            cursorCmd.Parameters.AddWithValue(scopedRuns.Select(run => run.Id).ToArray());
+            cursorCmd.Parameters.AddWithValue(address.Generation);
             await using var cursorReader = await cursorCmd.ExecuteReaderAsync(cancellationToken);
-            if (await cursorReader.ReadAsync(cancellationToken))
+            while (await cursorReader.ReadAsync(cancellationToken))
             {
+                var runId = cursorReader.GetGuid(carrierColumns ? 11 : 6);
+                int index = scopedRuns.FindIndex(run => run.Id == runId);
+                matchedRun = scopedRuns[index];
                 bool carriedByThisRow = carrierColumns &&
                     !await cursorReader.IsDBNullAsync(6, cancellationToken) &&
                     cursorReader.GetGuid(6) == workId;
@@ -919,19 +923,18 @@ internal static class WorkflowActivationStore
                 // The run settled under this carrier row before the start lane released it.
                 if (matchedRun.TerminalOutcome is not null)
                 {
-                    return (null, null, carriedByThisRow);
+                    if (carriedByThisRow)
+                    {
+                        return (null, null, true);
+                    }
+
+                    continue;
                 }
 
                 long cursorRev = cursorReader.GetInt64(0);
                 if (cursorRev > matchedRun.Revision)
                 {
-                    Guid cursorRunId = cursorReader.GetGuid(6);
-                    int index = scopedRuns.FindIndex(run => run.Id == cursorRunId);
-                    long cursorRev = cursorReader.GetInt64(0);
-                    if (index >= 0 && cursorRev > scopedRuns[index].Revision)
-                    {
-                        scopedRuns[index] = ApplyCursorRow(scopedRuns[index], cursorRev, cursorReader, 1);
-                    }
+                    scopedRuns[index] = matchedRun = ApplyCursorRow(matchedRun, cursorRev, cursorReader, 1);
                 }
 
                 // The expired row carries a later step of the same run: resume that step from what the cursor recorded.
@@ -953,7 +956,9 @@ internal static class WorkflowActivationStore
             }
         }
 
-        if ((carrierOnly && carrier is null) ||
+        matchedRun = scopedRuns.Find(run => run.CurrentInvocation == stepInvocation);
+        if (matchedRun is null ||
+            (carrierOnly && carrier is null) ||
             matchedRun.TerminalOutcome is not null ||
             matchedRun.CurrentInvocation != stepInvocation ||
             matchedRun.NextNode is not { } nodeName ||

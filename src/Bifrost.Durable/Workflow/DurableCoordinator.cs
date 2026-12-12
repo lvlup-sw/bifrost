@@ -289,7 +289,7 @@ public sealed partial class DurableCoordinator(
         }
 
         var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken)
-            ?? await WorkflowActivationStore.TryReconstructDirectVisitAsync(
+            ?? (await WorkflowActivationStore.TryReconstructDirectVisitAsync(
                 transactions.DataSource,
                 context.Transaction,
                 context.Documents,
@@ -298,7 +298,7 @@ public sealed partial class DurableCoordinator(
                 notice.WorkId,
                 activations,
                 routes,
-                cancellationToken);
+                cancellationToken)).Visit;
         if (document is not null)
         {
             var preloadedRun = await WorkflowActivationStore.LoadRunWithCursorAsync(

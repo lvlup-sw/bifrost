@@ -45,13 +45,16 @@ public sealed partial class ServerWorkflowRuntime
                 AND NOT EXISTS (
                     SELECT 1
                     FROM bifrost_allocation.workflow_pending AS wp
-                    WHERE wp.tenant = r.tenant AND wp.invocation_id = i.invocation_id)),
-               (i.work_id IS NOT NULL AND i.outcome_kind IS NULL),
+                    WHERE wp.tenant = r.tenant AND wp.invocation_id = i.invocation_id)) AS lease_recoverable,
+               (i.work_id IS NOT NULL AND i.outcome_kind IS NULL) AS has_open_intent,
                COALESCE(r.current_node, cp.node_key),
                COALESCE(r.current_effect_scope, cp.effect_scope),
                COALESCE(r.state_envelope::text, cp.state_envelope::text),
                COALESCE(r.loop_iterations::text, cp.loop_iterations::text),
-               COALESCE(r.staged_dispatch::text, cp.staged_dispatch::text)
+               COALESCE(r.staged_dispatch::text, cp.staged_dispatch::text) AS staged_json,
+               r.updated_at AS run_updated_at,
+               i.lease_expires_at,
+               i.first_grant_after
         FROM bifrost_server.workflow_run AS r
         LEFT JOIN LATERAL (
             SELECT li.invocation_id,
@@ -86,6 +89,10 @@ public sealed partial class ServerWorkflowRuntime
               FROM bifrost_server.workflow_slot AS s
               WHERE s.tenant = r.tenant
                 AND s.work_id = r.active_work_id)
+        ) AS q
+        WHERE q.lease_recoverable IS TRUE
+           OR (q.has_open_intent IS NOT TRUE AND q.checkpoint_stale AND q.staged_json IS NOT NULL)
+        ORDER BY COALESCE(q.lease_expires_at, q.first_grant_after, q.run_updated_at) ASC, q.tenant, q.scope
         LIMIT 64
         """;
 
@@ -120,9 +127,9 @@ public sealed partial class ServerWorkflowRuntime
 
     private const string RotateLockedRecoveredIntentSql = """
         UPDATE bifrost_allocation.intent
-        SET lease_id = $4,
-            fast_lease_id = CASE WHEN fast_claim AND fast_lease_id IS NOT NULL THEN $4 ELSE fast_lease_id END,
-            lease_expires_at = clock_timestamp() + $5,
+        SET lease_id = $3,
+            fast_lease_id = CASE WHEN fast_claim AND fast_lease_id IS NOT NULL THEN $3 ELSE fast_lease_id END,
+            lease_expires_at = clock_timestamp() + $4,
             first_grant_after = NULL,
             payload = $5,
             ever_leased = TRUE
@@ -687,6 +694,7 @@ public sealed partial class ServerWorkflowRuntime
             existsCmd.Parameters.AddWithValue(allocatorOperationKey);
             if ((bool)(await existsCmd.ExecuteScalarAsync(cancellationToken))!)
             {
+                await this.CheckForStrandedSuccessAsync(conn, candidate, allocatorScope, allocatorOperationKey, cancellationToken);
                 return;
             }
         }
@@ -708,6 +716,76 @@ public sealed partial class ServerWorkflowRuntime
             staged,
             cancellationToken,
             hydratePriorMemos: true);
+    }
+
+    // A pre-commit HTTP/2 wake could finish the intent before the remote continuation saw
+    // its lease. The result alone cannot reconstruct the worker's speculative continuation.
+    // Preserve the successful intent and the checkpoint, and surface one operator decision.
+    private async Task CheckForStrandedSuccessAsync(
+        NpgsqlConnection connection,
+        RecoverableWorkflowCandidate candidate,
+        string allocatorScope,
+        string operationKey,
+        CancellationToken cancellationToken)
+    {
+        if (candidate.WorkId is not Guid workId || candidate.InvocationId is not Guid invocationId ||
+            candidate.IntentPayloadJson is null)
+        {
+            return;
+        }
+
+        await using var command = new NpgsqlCommand(
+            """
+            WITH matched AS MATERIALIZED (
+                SELECT i.work_id, i.generation,
+                       CASE WHEN pg_input_is_valid(i.payload, 'jsonb') THEN i.payload::jsonb END AS payload
+                FROM bifrost_allocation.intent i
+                JOIN bifrost_allocation.generation g
+                  ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
+                WHERE i.tenant = $1 AND i.pool = $2 AND i.scope = $3 AND i.operation_key = $4
+                  AND i.generation = $5 AND i.invocation_id = $6 AND i.work_id = $7
+                  AND i.outcome_kind = 1 AND i.lease_id IS NULL AND i.pruned_at IS NULL
+                FOR SHARE OF i, g
+            ), quarantined AS (
+                UPDATE bifrost_server.workflow_run AS r
+                SET status = 'ReviewRequired', revision = r.revision + 1, updated_at = clock_timestamp()
+                FROM matched m, bifrost_server.workflow_checkpoint cp
+                WHERE r.tenant = $1 AND r.workflow_name = $8 AND r.workflow_version = $9 AND r.scope = $10
+                  AND r.generation = m.generation AND r.revision = $11 AND r.status = 'Running'
+                  AND cp.tenant = r.tenant AND cp.workflow_name = r.workflow_name AND cp.workflow_version = r.workflow_version
+                  AND cp.scope = r.scope AND cp.generation = r.generation AND cp.revision = r.revision
+                  AND cp.node_key = r.current_node AND cp.effect_scope = $12
+                  AND m.payload->>'kind' = 'workflow-step' AND m.payload->>'effectScope' = cp.effect_scope
+                  AND m.payload->>'workflowName' = r.workflow_name AND m.payload->>'workflowVersion' = r.workflow_version::text
+                  AND m.payload->>'workflowScope' = r.scope AND m.payload->>'generation' = r.generation::text
+                  AND m.payload->>'deploymentId' = r.deployment_id AND m.payload->>'graphDigest' = r.graph_digest
+                  AND m.payload->>'operationKey' = cp.staged_dispatch->>'operationKey'
+                  AND m.payload->'continuationContext'->>'currentNode' = cp.node_key
+                  AND m.payload->'continuationContext'->>'expectedRunRevision' = r.revision::text
+                RETURNING r.tenant, r.workflow_name, r.workflow_version, r.scope, r.generation, r.revision, r.current_node
+            )
+            INSERT INTO bifrost_server.workflow_operator_event
+                (tenant, workflow_name, workflow_version, scope, action, actor, reason, prior_generation, new_generation, revision, target_node)
+            SELECT tenant, workflow_name, workflow_version, scope, 'ReviewRequired', 'recovery',
+                   'Missing continuation after successful work ' || $7::uuid::text, generation, generation, revision, current_node
+            FROM quarantined
+            """, connection);
+        command.Parameters.AddWithValue(candidate.Tenant);
+        command.Parameters.AddWithValue(this.options.DefaultPool);
+        command.Parameters.AddWithValue(allocatorScope);
+        command.Parameters.AddWithValue(operationKey);
+        command.Parameters.AddWithValue(candidate.Generation);
+        command.Parameters.AddWithValue(invocationId);
+        command.Parameters.AddWithValue(workId);
+        command.Parameters.AddWithValue(candidate.WorkflowName);
+        command.Parameters.AddWithValue(candidate.WorkflowVersion);
+        command.Parameters.AddWithValue(candidate.Scope);
+        command.Parameters.AddWithValue(candidate.Revision);
+        command.Parameters.AddWithValue(candidate.CheckpointEffectScope!);
+        if (await command.ExecuteNonQueryAsync(cancellationToken) == 1)
+        {
+            this.PulseAttachWaiters(candidate.Tenant, candidate.WorkflowName, candidate.WorkflowVersion, candidate.Scope);
+        }
     }
 
     private sealed record RecoverableWorkflowCandidate(

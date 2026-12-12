@@ -532,7 +532,7 @@ public sealed class ServerTransportAuthAndFencingTests
             await Assert.That(liveStep2Resp.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
             releaseStep2.TrySetResult(true);
-            var attachResp = await tenantHttp.GetAsync("/bifrost/v1/workflows/rotated-fence-flow/1/fence-run-1:attach");
+            var attachResp = await tenantHttp.GetAsync("/bifrost/v1/workflows/rotated-fence-flow/1:attach?scope=fence-run-1");
             await Assert.That(attachResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
             var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
                 await attachResp.Content.ReadAsStreamAsync(),

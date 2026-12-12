@@ -88,12 +88,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     private const string BatchUpdateContinuationsUnnestSql = """
         WITH input AS (
             SELECT ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, next_rev,
-                   status, next_node, state_json, loops_json, effect_scope, staged_json, ckpt_json
+                   status, next_node, state_json, loops_json, effect_scope, staged_json, ckpt_json, req_work_id, req_lease_id
             FROM unnest(
                 $1::int[], $2::text[], $3::text[], $4::int[], $5::text[], $6::bigint[], $7::int[], $8::int[],
-                $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[], $15::text[])
+                $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[], $15::text[], $16::uuid[], $17::uuid[])
                 AS u(ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, next_rev,
-                     status, next_node, state_json, loops_json, effect_scope, staged_json, ckpt_json)
+                     status, next_node, state_json, loops_json, effect_scope, staged_json, ckpt_json, req_work_id, req_lease_id)
         ),
         updated AS MATERIALIZED (
             UPDATE bifrost_server.workflow_run AS wr
@@ -121,6 +121,14 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
               AND wr.generation = inp.expected_gen
               AND wr.revision = inp.expected_rev
               AND wr.status IN ('Running', 'Waiting')
+              AND (inp.req_work_id IS NULL
+                   OR (wr.active_work_id = inp.req_work_id AND wr.lease_id = inp.req_lease_id
+                       AND wr.lease_expires_at > clock_timestamp())
+                   OR EXISTS (
+                       SELECT 1 FROM bifrost_allocation.intent AS ai
+                       WHERE ai.tenant = inp.tenant AND ai.work_id = inp.req_work_id
+                         AND ai.lease_id = inp.req_lease_id AND ai.outcome_kind IS NULL
+                         AND ai.lease_expires_at > clock_timestamp()))
             RETURNING inp.ord
         ),
         continuation_checkpoints AS (
@@ -190,6 +198,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         string Tenant,
         Run Run,
         int ExpectedRevision,
+        Guid? RequiredWorkId,
+        Guid? RequiredLeaseId,
         Transition Continuation,
         TaskCompletionSource<bool> Tcs);
 }

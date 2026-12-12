@@ -847,13 +847,21 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
   document path at 1.52x.
 - **G-WFS.** The server is at 2.25x and the gate is 2.31x; the rounds of the batch span the gate. Worker CPU is now
   the larger part of a server run (0.75 ms against 0.29 ms of store CPU).
-- **A step can run twice when hosts share a full pool (older than this work).** Found by the two-host test of
-  DR-10 and present on the commit before it. A start that the store denies a place goes to the dispatcher's
-  overflow path. In about one of six runs of the full server suite, the first step of such a start then ran a
-  second time, 2 to 40 ms after the first, under a work id that no `intent` row has; the start flush and the
-  recovery paths did not issue that grant. The second executor's hand-off is refused, its continuation fails on
-  the revision, and it evaluates the step again against the newer run row. The fault needs its own issue and fix
-  before two hosts share a pool that fills; the kernel lease neither causes nor cures it.
+- **A step could run twice when hosts share a full pool (fixed; older than this work).** Found by the two-host test
+  of DR-10 and present on the commit before it. A start that the store denies a place goes to `workflow_pending`
+  through the dispatcher's overflow path. An idle dispatcher grants pending rows with `LockWakeFifoSql`. That
+  statement locked only the pool row and gave out work and lease ids without writing them; the dispatcher then ran
+  the handler and wrote the lease with `FinalizeWakeFifoLeaseSql`, which changes a row only `WHERE work_id IS NULL`.
+  Under READ COMMITTED a statement reads the snapshot that it took before it waited for a lock. So when two hosts
+  woke for the same row, the second host waited on the pool row while the first host leased the row, then read the
+  row as still pending. It ran the step again under its own work id, and its finalize changed no row: that is why
+  the second work id was in no table. The wake statement now also locks the pending row and its intent
+  (`FOR UPDATE OF wp SKIP LOCKED FOR NO KEY UPDATE OF i SKIP LOCKED`), as `grant_workflow_batch` already does.
+  PostgreSQL then rechecks both rows against their newest versions and skips a row that another dispatcher leased.
+  `WakeLockOnASharedFifoPoolDoesNotGrantARowAnotherDispatcherLeasedWhileItWaited` makes the race with two
+  connections and failed before the change. The two-host test starts three runs for each place again and asserts
+  that carriers and slots both appear. Without the change it failed in 5 of 8 loops of the full server suite; with
+  it, it passed 30 of 30.
 - **Two lease forms.** The carrier form stays for effect permits and for steps that enter through the allocator, so
   the lanes carry two sets of functions. The risk is a path that tests only one form; the fence, recovery and
   permit tests of DR-10 run for both.
