@@ -648,6 +648,22 @@ public sealed partial class ServerWorkflowRuntime
                   AND lease_id = $5
                   AND outcome_kind IS NULL
                   AND lease_expires_at > clock_timestamp()
+            ) OR EXISTS (
+                SELECT 1
+                FROM bifrost_server.workflow_slot AS s
+                JOIN bifrost_server.workflow_run AS wr
+                  ON wr.tenant = s.tenant
+                 AND wr.workflow_name = s.workflow_name
+                 AND wr.workflow_version = s.workflow_version
+                 AND wr.scope = s.scope
+                WHERE s.tenant = $1
+                  AND s.work_id = $4
+                  AND s.invocation_id = $2
+                  AND wr.active_work_id = s.work_id
+                  AND wr.generation = $3
+                  AND wr.status = 'Running'
+                  AND wr.lease_id = $5
+                  AND wr.lease_expires_at > clock_timestamp()
             )
             """,
             conn);
@@ -763,6 +779,14 @@ public sealed partial class ServerWorkflowRuntime
             CurrentNode: await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetString(5));
     }
 
+    /// <summary>
+    /// Raises the allocator generation of a scope and ends the open work of the generations before it.
+    /// </summary>
+    /// <remarks>
+    /// Open work is superseded in <c>intent</c>. A step with a kernel lease has no intent row: the last statement clears
+    /// its lease and gives its pool place back in the same transaction (#533 DR-10). The verb has locked the run row,
+    /// and the new generation refuses the late hand-off of the step.
+    /// </remarks>
     private static async Task AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(
         NpgsqlTransaction tx,
         string tenant,
@@ -838,6 +862,22 @@ public sealed partial class ServerWorkflowRuntime
             supersedeCmd.Parameters.AddWithValue(scope);
             supersedeCmd.Parameters.AddWithValue(maxSupersededGeneration);
             await supersedeCmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using (var releaseCmd = new NpgsqlCommand(
+            """
+            SELECT bifrost_server.release_slot_v1(array_agg(s.tenant), array_agg(s.work_id), array_agg(NULL::uuid), true)
+            FROM bifrost_server.workflow_slot AS s
+            WHERE s.tenant = $1
+              AND s.scope = $2
+            HAVING count(*) > 0
+            """,
+            tx.Connection,
+            tx))
+        {
+            releaseCmd.Parameters.AddWithValue(tenant);
+            releaseCmd.Parameters.AddWithValue(scope);
+            await releaseCmd.ExecuteNonQueryAsync(cancellationToken);
         }
     }
 

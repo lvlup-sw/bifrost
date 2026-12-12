@@ -1036,6 +1036,7 @@ public sealed partial class ServerWorkflowRuntime
             payload = await this.TryHydrateCarrierStepPayloadFromRunAsync(grant.Tenant, grant.InvocationId, payload, cancellationToken);
             if (payload is null)
             {
+                await this.LeaveLanesAsync(grant, grant, lease, fromDispatcherWorker);
                 return new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "WorkflowRunNotRunning");
             }
         }
@@ -1128,6 +1129,7 @@ public sealed partial class ServerWorkflowRuntime
 
             if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Superseded)
             {
+                await this.LeaveLanesAsync(grant, currentGrant, currentLease, fromDispatcherWorker);
                 return stepOutcome.Outcome;
             }
 
@@ -1135,7 +1137,13 @@ public sealed partial class ServerWorkflowRuntime
                 stepOutcome.Outcome.Kind == AllocationOutcomeKind.Failed &&
                 attemptNumber < 4)
             {
-                var rotatedLease = await this.TryRotateStepLeaseForRetryAsync(
+                AllocationLease? rotatedLease = null;
+                if (currentGrant.KernelLease)
+                {
+                    rotatedLease = await this.TryRotateKernelLeaseForRetryAsync(currentGrant, currentLease, currentPayload, cancellationToken);
+                }
+
+                rotatedLease ??= await this.TryRotateStepLeaseForRetryAsync(
                     currentGrant.Tenant,
                     currentGrant.WorkId,
                     currentLease.LeaseId,
@@ -1153,6 +1161,12 @@ public sealed partial class ServerWorkflowRuntime
 
             if (stepOutcome.YieldRecheckAt is { } recheckAt)
             {
+                if (currentGrant.KernelLease &&
+                    await this.TryYieldKernelLeaseAsync(currentGrant, currentLease, currentPayload, recheckAt, cancellationToken))
+                {
+                    return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
+                }
+
                 await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
                 await using var releaseCmd = new NpgsqlCommand(
                     """
@@ -1248,10 +1262,33 @@ public sealed partial class ServerWorkflowRuntime
                 grant.CompletedInline = true;
             }
 
+            await this.LeaveLanesAsync(grant, currentGrant, currentLease, fromDispatcherWorker);
             return new AllocationOutcome(
                 stepOutcome.Outcome.Kind,
                 ResultReference: resultText,
                 Reason: stepOutcome.Outcome.Reason);
+        }
+    }
+
+    /// <summary>
+    /// Gives back the pool place of a run that leaves the lanes with a kernel lease (#533 DR-10).
+    /// </summary>
+    /// <remarks>
+    /// This is where the dispatcher completes the intent row of a carrier lease. When a place came back, the grant is
+    /// complete and the dispatcher only counts it. When none came back, the run has a carrier lease (an effect permit
+    /// made one) or lost its lease, and the dispatcher's completion applies as before.
+    /// </remarks>
+    private async ValueTask LeaveLanesAsync(
+        AllocatedWorkGrant rootGrant,
+        AllocatedWorkGrant currentGrant,
+        AllocationLease currentLease,
+        bool fromDispatcherWorker)
+    {
+        if (currentGrant.KernelLease &&
+            await this.ReleaseKernelSlotAsync(currentGrant.Tenant, currentGrant.WorkId, currentLease.LeaseId))
+        {
+            rootGrant.CompletedInline = true;
+            this.dispatcher.RecordInlineDispatcherCompletion(rootGrant.DirectSingleSlotRunToken, fromDispatcherWorker);
         }
     }
 
@@ -1624,6 +1661,8 @@ public sealed partial class ServerWorkflowRuntime
                 UPDATE bifrost_server.workflow_run
                 SET status = $5,
                     revision = revision + 1,
+                    lease_id = NULL,
+                    lease_expires_at = NULL,
                     updated_at = clock_timestamp()
                 WHERE tenant = $1
                   AND workflow_name = $2
@@ -1983,6 +2022,8 @@ public sealed partial class ServerWorkflowRuntime
                     WHEN $9 IS NULL THEN visited_nodes
                     ELSE visited_nodes || to_jsonb(ARRAY[$9]::text[])
                 END,
+                lease_id = NULL,
+                lease_expires_at = NULL,
                 updated_at = clock_timestamp()
             WHERE tenant = $1
               AND workflow_name = $2
@@ -2111,6 +2152,8 @@ public sealed partial class ServerWorkflowRuntime
                 current_effect_scope = NULL,
                 staged_dispatch = NULL,
                 active_work_id = NULL,
+                lease_id = NULL,
+                lease_expires_at = NULL,
                 revision = revision + 1,
                 updated_at = clock_timestamp()
             WHERE tenant = $1
@@ -2840,19 +2883,27 @@ internal sealed class ServerPostgresInspectionSource(
         FROM bifrost_allocation.pool p;
         """;
 
+    // A step with a kernel lease has a slot row and no intent row (#533 DR-10); it counts as active work of its pool.
     private const string PoolSlicesSql = """
-        SELECT
-            i.pool,
-            i.tenant,
-            COALESCE(i.fairness_key, '(unkeyed)') AS fairness_key,
-            SUM(CASE WHEN i.outcome_kind IS NULL AND i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp() THEN 1 ELSE 0 END)::integer,
-            SUM(CASE WHEN i.outcome_kind IS NULL AND (i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp()) THEN 1 ELSE 0 END)::integer,
-            SUM(CASE WHEN i.outcome_kind = 1 THEN 1::bigint ELSE 0::bigint END)::bigint,
-            SUM(CASE WHEN i.outcome_kind IN (2, 4, 5) THEN 1::bigint ELSE 0::bigint END)::bigint
-        FROM bifrost_allocation.intent i
-        WHERE i.pruned_at IS NULL
-        GROUP BY i.pool, i.tenant, COALESCE(i.fairness_key, '(unkeyed)')
-        ORDER BY i.pool, i.tenant, fairness_key;
+        SELECT w.pool, w.tenant, w.fairness_key,
+               SUM(w.active)::integer, SUM(w.pending)::integer, SUM(w.completed)::bigint, SUM(w.failed)::bigint
+        FROM (
+            SELECT
+                i.pool,
+                i.tenant,
+                COALESCE(i.fairness_key, '(unkeyed)') AS fairness_key,
+                CASE WHEN i.outcome_kind IS NULL AND i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp() THEN 1 ELSE 0 END AS active,
+                CASE WHEN i.outcome_kind IS NULL AND (i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp()) THEN 1 ELSE 0 END AS pending,
+                CASE WHEN i.outcome_kind = 1 THEN 1::bigint ELSE 0::bigint END AS completed,
+                CASE WHEN i.outcome_kind IN (2, 4, 5) THEN 1::bigint ELSE 0::bigint END AS failed
+            FROM bifrost_allocation.intent i
+            WHERE i.pruned_at IS NULL
+            UNION ALL
+            SELECT s.pool, s.tenant, '(unkeyed)', 1, 0, 0::bigint, 0::bigint
+            FROM bifrost_server.workflow_slot s
+        ) AS w
+        GROUP BY w.pool, w.tenant, w.fairness_key
+        ORDER BY w.pool, w.tenant, w.fairness_key;
         """;
 
     public ValueTask<IReadOnlyList<WorkflowInspectedRun>> ReadWorkflowRunsAsync(

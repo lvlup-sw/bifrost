@@ -46,7 +46,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000031_ResidentKeyTurns", "7a3fe1b0af47acf20a27748b23d7b90ed78cd55460e121ab15cb8137c28db499"),
                 ("20261204000032_HotCompletionsAndVirtualOutcomes", "4b88c07973ea76bd9403761f02d7d5cb14fbfdb658be38000ccec4c5792d6da2"),
                 ("20261204000033_RemoteAdmissionV1", "07be6121b90dd6fae4b37f7c0d4b952ee24076fe10949524c5c6070b4c52b770"),
-                ("20261204000034_CompactHotLeaseAndPoolCounts", "8d8e16732296be659b9787d422619639881b188a0940bb9d1edc7eed0bff9732"),
+                ("20261204000034_CompactHotLeaseAndPoolCounts", "168c58ba93001b5b106e1fc0cbc2d61d07324209b97239b8b2b51bf35681a785"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -99,7 +99,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
             connection => new Workflow.WorkflowContext(new DbContextOptionsBuilder<Workflow.WorkflowContext>()
                 .UseNpgsql(connection, options => options.MigrationsHistoryTable("history", "bifrost_workflow_history")).Options),
             [
-                ("20261204000001_WorkflowKernel", "cfbe9e005cfc2c84b9c15bd905e54de91d43bcbf02da526796d4945b97780b63"),
+                ("20261204000001_WorkflowKernel", "65547c36fe2cfeb78202cfbe627b809fc5a50ce3576e0a18de8993150c96fa2f"),
             ]),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };

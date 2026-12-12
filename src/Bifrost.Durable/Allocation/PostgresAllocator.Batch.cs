@@ -31,6 +31,9 @@ public sealed record AllocatedWorkGrant(
     internal object? DirectSingleSlotRunToken { get; set; }
 
     internal bool CompletedInline { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the lease is on the workflow run row and a slot row holds the pool place.</summary>
+    internal bool KernelLease { get; set; }
 }
 
 /// <summary>One leased work outcome submitted in a completion or handoff batch.</summary>

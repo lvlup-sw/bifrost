@@ -49,7 +49,9 @@ public sealed class ServerRecoveryAndSoakTests
     };
 
     [Test]
-    public async Task MidStepStreamAbortReclaimsLeaseHydratesInlineMemoSnapshotAndCompletesWithoutDuplicateSubstepOrForkedCursor()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task MidStepStreamAbortReclaimsLeaseHydratesInlineMemoSnapshotAndCompletesWithoutDuplicateSubstepOrForkedCursor(bool carrierLeases)
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         string baseConn = GetBaseConnectionString()!;
@@ -166,6 +168,8 @@ public sealed class ServerRecoveryAndSoakTests
         workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverUri;
 
         var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+
+        runtime.AdmitThroughAllocatorOnly = carrierLeases;
         runtime.RegisterWorkflowRoute("dep-recovery-memo", new string('1', 64), "three-step-recovery", 1);
 
         using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-r5");
@@ -204,7 +208,9 @@ public sealed class ServerRecoveryAndSoakTests
     }
 
     [Test]
-    public async Task StreamKillBetweenEffectPermitAndObservationQuarantinesWorkflowInReviewRequiredWithZeroDuplicateExternalCalls()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task StreamKillBetweenEffectPermitAndObservationQuarantinesWorkflowInReviewRequiredWithZeroDuplicateExternalCalls(bool carrierLeases)
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         string baseConn = GetBaseConnectionString()!;
@@ -266,6 +272,8 @@ public sealed class ServerRecoveryAndSoakTests
         workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
 
         var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+
+        runtime.AdmitThroughAllocatorOnly = carrierLeases;
         runtime.RegisterWorkflowRoute("dep-effect-kill", new string('2', 64), "effect-kill-flow", 1);
 
         using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-i4");
@@ -296,7 +304,9 @@ public sealed class ServerRecoveryAndSoakTests
     }
 
     [Test]
-    public async Task DelayedZombieLeaseCallbacksFailClosedWithConflictAcrossMemosEffectsAndAwakeablesAfterLeaseRotation()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DelayedZombieLeaseCallbacksFailClosedWithConflictAcrossMemosEffectsAndAwakeablesAfterLeaseRotation(bool carrierLeases)
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         string baseConn = GetBaseConnectionString()!;
@@ -356,6 +366,8 @@ public sealed class ServerRecoveryAndSoakTests
         workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
 
         var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+
+        runtime.AdmitThroughAllocatorOnly = carrierLeases;
         runtime.RegisterWorkflowRoute("dep-zombie", new string('3', 64), "zombie-fence-flow", 1);
 
         using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-i1");
@@ -614,12 +626,14 @@ public sealed class ServerRecoveryAndSoakTests
         long allowedHeapMax = Math.Max(warmupHeapCeiling + 24, (long)Math.Ceiling(warmupHeapCeiling * 1.25));
         long allowedBtreeMax = Math.Max(warmupBtreeCeiling + 24, (long)Math.Ceiling(warmupBtreeCeiling * 1.25));
 
-        await Assert.That(finalHeap).IsLessThanOrEqualTo(allowedHeapMax);
-        await Assert.That(finalBtree).IsLessThanOrEqualTo(allowedBtreeMax);
+        await Assert.That(finalHeap).IsLessThanOrEqualTo(allowedHeapMax).Because($"heap pages by window: {string.Join(',', heapPagesByWindow)}");
+        await Assert.That(finalBtree).IsLessThanOrEqualTo(allowedBtreeMax).Because($"index pages by window: {string.Join(',', btreePagesByWindow)}");
     }
 
     [Test]
-    public async Task ExpiredInFlightWorkflowLeaseRecoversAcrossServerRestartWithInlineMemoReplay()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ExpiredInFlightWorkflowLeaseRecoversAcrossServerRestartWithInlineMemoReplay(bool carrierLeases)
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         string baseConn = GetBaseConnectionString()!;
@@ -702,6 +716,7 @@ public sealed class ServerRecoveryAndSoakTests
         var serverOne = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, RestartLeaseDuration);
         workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverOne.BaseUri;
         var runtimeOne = serverOne.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtimeOne.AdmitThroughAllocatorOnly = carrierLeases;
         runtimeOne.RegisterWorkflowRoute("dep-restart-rec", new string('7', 64), "restart-rec-flow", 1);
 
         await runtimeOne.StartWorkflowAsync(
@@ -726,16 +741,25 @@ public sealed class ServerRecoveryAndSoakTests
         await using (var forceExpireConn = new NpgsqlConnection(db.ConnectionString))
         {
             await forceExpireConn.OpenAsync();
-            await using (var openCmd = new NpgsqlCommand(
-                "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = 'tenant-restart' AND outcome_kind IS NULL",
+
+            await using (var formCmd = new NpgsqlCommand(
+                """
+                SELECT (SELECT count(*)::int FROM bifrost_server.workflow_slot WHERE tenant = 'tenant-restart'),
+                       (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-restart' AND outcome_kind IS NULL AND lease_id IS NOT NULL)
+                """,
                 forceExpireConn))
+            await using (var form = await formCmd.ExecuteReaderAsync())
             {
-                long open = (long)(await openCmd.ExecuteScalarAsync())!;
-                await Assert.That(open).IsGreaterThan(0L);
+                await Assert.That(await form.ReadAsync()).IsTrue();
+                await Assert.That(form.GetInt32(0)).IsEqualTo(carrierLeases ? 0 : 1).Because("a kernel lease is on the run row and has one slot row");
+                await Assert.That(form.GetInt32(1)).IsEqualTo(carrierLeases ? 1 : 0).Because("a carrier lease is an intent row; a run holds one form only");
             }
 
             await using var expireCmd = new NpgsqlCommand(
-                "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = 'tenant-restart' AND outcome_kind IS NULL",
+                """
+                UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = 'tenant-restart' AND outcome_kind IS NULL;
+                UPDATE bifrost_server.workflow_run SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = 'tenant-restart' AND lease_id IS NOT NULL;
+                """,
                 forceExpireConn);
             await expireCmd.ExecuteNonQueryAsync();
         }
@@ -743,6 +767,7 @@ public sealed class ServerRecoveryAndSoakTests
         await using var serverTwo = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, RestartLeaseDuration);
         workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverTwo.BaseUri;
         var runtimeTwo = serverTwo.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtimeTwo.AdmitThroughAllocatorOnly = carrierLeases;
         runtimeTwo.RegisterWorkflowRoute("dep-restart-rec", new string('7', 64), "restart-rec-flow", 1);
 
         var recovered = await runtimeTwo.AttachWorkflowAsync("tenant-restart", "restart-rec-flow", 1, "orphan-run-1")
@@ -757,6 +782,25 @@ public sealed class ServerRecoveryAndSoakTests
 
         barrier.Interrupt();
         await serverOne.DisposeAsync();
+
+        await using var finalConn = new NpgsqlConnection(db.ConnectionString);
+        await finalConn.OpenAsync();
+        await using var finalCmd = new NpgsqlCommand(
+            """
+            SELECT (SELECT count(*)::int FROM bifrost_server.workflow_slot),
+                   (SELECT count(*)::int FROM bifrost_server.workflow_run WHERE lease_id IS NOT NULL OR lease_expires_at IS NOT NULL),
+                   coalesce((SELECT sum(active_count) FROM bifrost_allocation.pool), 0)::int,
+                   (SELECT revision FROM bifrost_server.workflow_run WHERE tenant = 'tenant-restart' AND scope = 'orphan-run-1'),
+                   (SELECT status FROM bifrost_server.workflow_run WHERE tenant = 'tenant-restart' AND scope = 'orphan-run-1')
+            """,
+            finalConn);
+        await using var final = await finalCmd.ExecuteReaderAsync();
+        await Assert.That(await final.ReadAsync()).IsTrue();
+        await Assert.That(final.GetInt32(0)).IsEqualTo(0);
+        await Assert.That(final.GetInt32(1)).IsEqualTo(0);
+        await Assert.That(final.GetInt32(2)).IsEqualTo(0).Because("the take-over kept the pool place, and the finish gave it back once");
+        await Assert.That(final.GetInt32(3)).IsEqualTo(3).Because("the second host took the lease over in place, so the late hand-off of the first host's stalled step has a lease that is gone and changes nothing");
+        await Assert.That(final.GetString(4)).IsEqualTo("Succeeded");
     }
 
     private static TimeSpan ResolveSoakDuration()
@@ -1030,6 +1074,8 @@ public sealed class ServerRecoveryAndSoakTests
                            (SELECT count(*)::integer FROM bifrost_allocation.intent
                             WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL
                               AND fast_claim AND fairness_key IS NULL)
+                           + (SELECT count(*)::integer FROM bifrost_server.workflow_slot WHERE pool = $1),
+                           (SELECT count(*)::integer FROM bifrost_server.workflow_slot WHERE pool = $1 AND scope = 'scope-cancel-zow')
                     """,
                     midConn);
                 midCmd.Parameters.AddWithValue(defaultPool);
@@ -1037,8 +1083,9 @@ public sealed class ServerRecoveryAndSoakTests
                 await Assert.That(await mid.ReadAsync()).IsTrue();
                 int midActive = mid.GetInt32(0);
                 await Assert.That(midActive).IsGreaterThanOrEqualTo(1);
-                await Assert.That(midActive).IsEqualTo(mid.GetInt32(2)).Because("pool.active_count is a count of the open unkeyed fast_claim carriers");
-                await Assert.That(mid.GetInt32(1)).IsEqualTo(mid.GetInt32(2)).Because("one tenant holds every open carrier in this test");
+                await Assert.That(midActive).IsEqualTo(mid.GetInt32(2)).Because("pool.active_count is a count of the open unkeyed fast_claim carriers and the slot rows");
+                await Assert.That(mid.GetInt32(1)).IsEqualTo(mid.GetInt32(2)).Because("one tenant holds every open carrier and slot in this test");
+                await Assert.That(mid.GetInt32(3)).IsEqualTo(1).Because("the parked step of the fused run holds a kernel lease");
             }
 
             var pauseResp = await client.PostAsync(
@@ -1069,7 +1116,9 @@ public sealed class ServerRecoveryAndSoakTests
                     coalesce((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), 0),
                     coalesce((SELECT active_count FROM bifrost_allocation.pool_tenant_active WHERE pool = $1 AND tenant = 'tenant-zow'), 0),
                     (SELECT count(*) FROM bifrost_allocation.open_work),
-                    coalesce((SELECT n_tup_ins + n_tup_del FROM pg_stat_user_tables WHERE schemaname = 'bifrost_allocation' AND relname = 'open_work'), 0)
+                    coalesce((SELECT n_tup_ins + n_tup_del FROM pg_stat_user_tables WHERE schemaname = 'bifrost_allocation' AND relname = 'open_work'), 0),
+                    (SELECT count(*) FROM bifrost_server.workflow_slot),
+                    (SELECT count(*) FROM bifrost_server.workflow_run WHERE lease_id IS NOT NULL OR lease_expires_at IS NOT NULL)
                 """,
                 verifyConn);
             finalCmd.Parameters.AddWithValue(defaultPool);
@@ -1079,6 +1128,8 @@ public sealed class ServerRecoveryAndSoakTests
             await Assert.That(reader.GetInt32(1)).IsEqualTo(0);
             await Assert.That(reader.GetInt64(2)).IsEqualTo(0L);
             await Assert.That(reader.GetInt64(3)).IsEqualTo(0L);
+            await Assert.That(reader.GetInt64(4)).IsEqualTo(0L).Because("the pause released the slot of the kernel lease in its transaction");
+            await Assert.That(reader.GetInt64(5)).IsEqualTo(0L).Because("the pause cleared the lease on the run row");
         }
         finally
         {
@@ -1087,7 +1138,147 @@ public sealed class ServerRecoveryAndSoakTests
     }
 
     [Test]
-    public async Task RotatedStepTwoUnconfirmedExternalEffectQuarantinesRunInReviewRequiredWithoutRotatingToStepThree()
+    public async Task PoolWithKernelLeaseInFlightCannotBecomeShardedUntilTheLeaseIsGone()
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var parked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var workerApp = await StartSdkWorkerAsync(
+            configureOptions: opts => opts.DeploymentName = "dep-shard-refuse",
+            configureServices: null,
+            configureHandlers: (registry, _) =>
+            {
+                registry
+                    .AddWorkflowEvaluator("shard-refuse-wf", 1, "recovery.state", 1, (item, _) =>
+                    {
+                        if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
+                        {
+                            return ValueTask.FromResult(new BindingEvaluateResultV1
+                            {
+                                ItemId = item.ItemId,
+                                Succeeded = true,
+                                Continuation = new SpeculativeContinuationV1
+                                {
+                                    ExpectedRunRevision = 0,
+                                    NextState = item.CurrentState!,
+                                    NextNode = "only-node",
+                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                    NextDispatch = MakeDispatch("shard-refuse-step", new StepValue(1), "op-shard-refuse-s1"),
+                                },
+                            });
+                        }
+
+                        return ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false });
+                    })
+                    .AddJobHandler<StepValue, StepValue>("shard-refuse-step", 1, async (ctx, input, ct) =>
+                    {
+                        parked.TrySetResult(true);
+                        await release.Task.WaitAsync(ct);
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 2 }, WireOptions)),
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        });
+                        return input;
+                    });
+            });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        string pool = serverApp.App.Services.GetRequiredService<BifrostServerOptions>().DefaultPool;
+        runtime.RegisterWorkflowRoute("dep-shard-refuse", ServerWorkflowRuntime.EmptyGraphDigest, "shard-refuse-wf", 1);
+
+        try
+        {
+            await runtime.StartWorkflowAsync(
+                "tenant-shard",
+                new ServerWorkflowStartRequest
+                {
+                    WorkflowName = "shard-refuse-wf",
+                    WorkflowVersion = 1,
+                    Scope = "shard-run-1",
+                    DeploymentId = "dep-shard-refuse",
+                    InitialState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 1 }, WireOptions)),
+                });
+            await parked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await using var conn = new NpgsqlConnection(db.ConnectionString);
+            await conn.OpenAsync();
+
+            const string EnsureShardsSql = """
+                SELECT bifrost_allocation.ensure_pool_shards(
+                    p.pool, 2, p.workflow_capacity, p.workflow_tenant_capacity, 0, 0, coalesce(p.virtual_policy, ''),
+                    1, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes)
+                FROM bifrost_allocation.pool AS p
+                WHERE p.pool = $1
+                """;
+            await using (var relax = new NpgsqlCommand(
+                "UPDATE bifrost_allocation.pool SET relaxed_version = 1, relaxed_sizing_input = 8, relaxed_explicit = true, relaxed_stripes = 8 WHERE pool = $1",
+                conn))
+            {
+                relax.Parameters.AddWithValue(pool);
+                await Assert.That(await relax.ExecuteNonQueryAsync()).IsEqualTo(1);
+            }
+
+            PostgresException? refused = null;
+            try
+            {
+                await using var ensure = new NpgsqlCommand(EnsureShardsSql, conn);
+                ensure.Parameters.AddWithValue(pool);
+                await ensure.ExecuteScalarAsync();
+            }
+            catch (PostgresException error)
+            {
+                refused = error;
+            }
+
+            await Assert.That(refused).IsNotNull().Because(
+                "the shard counts are built from intent rows, and the parked step holds a kernel lease, which has a slot row and no intent row");
+            await Assert.That(refused!.MessageText).Contains("cannot become sharded");
+
+            await using (var counts = new NpgsqlCommand(
+                """
+                SELECT (SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1),
+                       (SELECT count(*)::int FROM bifrost_allocation.pool_shard WHERE pool = $1),
+                       (SELECT count(*)::int FROM bifrost_server.workflow_slot WHERE pool = $1)
+                """,
+                conn))
+            {
+                counts.Parameters.AddWithValue(pool);
+                await using var reader = await counts.ExecuteReaderAsync();
+                await Assert.That(await reader.ReadAsync()).IsTrue();
+                await Assert.That(reader.GetInt32(0)).IsEqualTo(1).Because("the refusal changed no count");
+                await Assert.That(reader.GetInt32(1)).IsEqualTo(0).Because("the refusal made no shard");
+                await Assert.That(reader.GetInt32(2)).IsEqualTo(1);
+            }
+
+            release.TrySetResult(true);
+            var settled = await runtime.AttachWorkflowAsync("tenant-shard", "shard-refuse-wf", 1, "shard-run-1")
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            await Assert.That(settled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+
+            await using var ensureAgain = new NpgsqlCommand(EnsureShardsSql, conn);
+            ensureAgain.Parameters.AddWithValue(pool);
+            await Assert.That((int)(await ensureAgain.ExecuteScalarAsync())!).IsGreaterThanOrEqualTo(1);
+        }
+        finally
+        {
+            release.TrySetResult(true);
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RotatedStepTwoUnconfirmedExternalEffectQuarantinesRunInReviewRequiredWithoutRotatingToStepThree(bool carrierLeases)
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         string baseConn = GetBaseConnectionString()!;
@@ -1174,6 +1365,7 @@ public sealed class ServerRecoveryAndSoakTests
         await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri);
         workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
         var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.AdmitThroughAllocatorOnly = carrierLeases;
         runtime.RegisterWorkflowRoute("dep-rot-quarantine", ServerWorkflowRuntime.EmptyGraphDigest, "rot-effect-flow", 1);
 
         using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-rot-i4");
@@ -1190,6 +1382,36 @@ public sealed class ServerRecoveryAndSoakTests
         await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
 
         _ = await barrier.Reached.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await using (var permitConn = new NpgsqlConnection(db.ConnectionString))
+        {
+            await permitConn.OpenAsync();
+            await using var permitCmd = new NpgsqlCommand(
+                """
+                SELECT (SELECT count(*)::int FROM bifrost_server.workflow_slot),
+                       (SELECT count(*)::int FROM bifrost_server.workflow_run WHERE tenant = 'tenant-rot-i4' AND (lease_id IS NOT NULL OR lease_expires_at IS NOT NULL)),
+                       (SELECT count(*)::int FROM bifrost_allocation.intent AS i
+                        JOIN bifrost_effects.review_case AS rc ON rc.tenant = i.tenant AND rc.invocation_id = i.invocation_id AND rc.work_id = i.work_id
+                        WHERE i.tenant = 'tenant-rot-i4' AND i.outcome_kind IS NULL AND i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp()),
+                       coalesce((SELECT sum(active_count) FROM bifrost_allocation.pool), 0)::int,
+                       coalesce((SELECT sum(active_count) FROM bifrost_allocation.pool_tenant_active WHERE tenant = 'tenant-rot-i4'), 0)::int,
+                       (SELECT count(*)::int FROM bifrost_allocation.intent
+                        WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL AND fast_claim AND fairness_key IS NULL)
+                """,
+                permitConn);
+            await using var permit = await permitCmd.ExecuteReaderAsync();
+            await Assert.That(await permit.ReadAsync()).IsTrue();
+            await Assert.That(permit.GetInt32(0)).IsEqualTo(0).Because("an effect permit refers to an intent row, so the permit transaction moved the pool place from the slot row to a carrier intent row");
+            await Assert.That(permit.GetInt32(1)).IsEqualTo(0).Because("the lease left the run row");
+            await Assert.That(permit.GetInt32(2)).IsEqualTo(1).Because("the permit refers to a live intent row with the lease of the step");
+            if (!carrierLeases)
+            {
+                await Assert.That(permit.GetInt32(3)).IsEqualTo(1).Because("the run still holds one pool place");
+                await Assert.That(permit.GetInt32(4)).IsEqualTo(1);
+                await Assert.That(permit.GetInt32(5)).IsEqualTo(1).Because("pool.active_count is the count of open carriers plus slot rows");
+            }
+        }
+
         barrier.Interrupt();
 
         var attachResp = await client.GetAsync("/bifrost/v1/workflows/rot-effect-flow/1/run-rot-i4:attach");
@@ -1244,6 +1466,7 @@ public sealed class ServerRecoveryAndSoakTests
         [
             "bifrost_server.workflow_run",
             "bifrost_server.workflow_checkpoint",
+            "bifrost_server.workflow_slot",
             "bifrost_allocation.intent",
             "bifrost_allocation.outcome",
             "bifrost_allocation.open_work",

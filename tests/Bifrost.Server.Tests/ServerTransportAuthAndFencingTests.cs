@@ -367,7 +367,9 @@ public sealed class ServerTransportAuthAndFencingTests
     }
 
     [Test]
-    public async Task RotatedCarrierIntentRejectsPriorStepLeaseTokenWith409StaleLeaseWhileStepTwoIsInFlight()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RotatedStepLeaseRejectsPriorStepLeaseTokenWith409StaleLeaseWhileStepTwoIsInFlight(bool carrierLeases)
     {
         if (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") is not { Length: > 0 } baseConn)
         {
@@ -460,6 +462,7 @@ public sealed class ServerTransportAuthAndFencingTests
 
         await using var server = await StartAuthenticatedServerWithInspectorAsync(db.ConnectionString, compiled, leaseKey, transportKey);
         worker.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
+        server.App.Services.GetRequiredService<ServerWorkflowRuntime>().AdmitThroughAllocatorOnly = carrierLeases;
 
         try
         {
@@ -485,6 +488,23 @@ public sealed class ServerTransportAuthAndFencingTests
                 }));
             await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
             await step2Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await using (var formConn = new NpgsqlConnection(db.ConnectionString))
+            {
+                await formConn.OpenAsync();
+                await using var formCmd = new NpgsqlCommand(
+                    """
+                    SELECT (SELECT count(*)::int FROM bifrost_server.workflow_slot WHERE tenant = 'tenant-fence' AND scope = 'fence-run-1'),
+                           (SELECT count(*)::int FROM bifrost_server.workflow_run WHERE tenant = 'tenant-fence' AND scope = 'fence-run-1' AND lease_id IS NOT NULL),
+                           (SELECT count(*)::int FROM bifrost_allocation.intent WHERE tenant = 'tenant-fence' AND work_id IS NOT NULL AND outcome_kind IS NULL AND lease_id IS NOT NULL)
+                    """,
+                    formConn);
+                await using var form = await formCmd.ExecuteReaderAsync();
+                await Assert.That(await form.ReadAsync()).IsTrue();
+                await Assert.That(form.GetInt32(0)).IsEqualTo(carrierLeases ? 0 : 1).Because("a kernel lease has one slot row");
+                await Assert.That(form.GetInt32(1)).IsEqualTo(carrierLeases ? 0 : 1).Because("a kernel lease is on the run row");
+                await Assert.That(form.GetInt32(2)).IsEqualTo(carrierLeases ? 1 : 0).Because("a carrier lease is an intent row; the step holds one form only");
+            }
 
             using var callbackHttp = CreateSignedHttp2Client(server.BaseUri, transportKey);
             var staleStep1Resp = await callbackHttp.PostAsync(

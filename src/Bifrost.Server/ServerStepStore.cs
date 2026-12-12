@@ -50,6 +50,8 @@ public sealed class ServerStepStore
         ORDER BY step_key
         """;
 
+    // A step lease has one of two forms (#533 DR-10): an intent row (a carrier lease), or the run row with a slot row
+    // (a kernel lease). Each fence below accepts either; a run never has both.
     private const string FencedWriteMemoSql = """
         WITH active_lease AS (
             SELECT 1
@@ -61,6 +63,22 @@ public sealed class ServerStepStore
               AND lease_id = $5
               AND outcome_kind IS NULL
               AND lease_expires_at > clock_timestamp()
+            UNION ALL
+            SELECT 1
+            FROM bifrost_server.workflow_slot AS s
+            JOIN bifrost_server.workflow_run AS wr
+              ON wr.tenant = s.tenant
+             AND wr.workflow_name = s.workflow_name
+             AND wr.workflow_version = s.workflow_version
+             AND wr.scope = s.scope
+            WHERE s.tenant = $1
+              AND s.work_id = $4
+              AND s.invocation_id = $2
+              AND wr.active_work_id = s.work_id
+              AND wr.generation = $3
+              AND wr.status = 'Running'
+              AND wr.lease_id = $5
+              AND wr.lease_expires_at > clock_timestamp()
         ),
         inserted AS (
             INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
@@ -86,18 +104,53 @@ public sealed class ServerStepStore
             END
         """;
 
-    private const string LockActiveLeaseSql = """
-        SELECT 1
-        FROM bifrost_allocation.intent
-        WHERE tenant = $1
-          AND invocation_id = $2
-          AND generation = $3
-          AND work_id = $4
-          AND lease_id = $5
-          AND outcome_kind IS NULL
-          AND lease_expires_at > clock_timestamp()
-        FOR NO KEY UPDATE
+    private const string CarrierLeaseCheckSql = """
+        SELECT EXISTS (
+            SELECT 1
+            FROM bifrost_allocation.intent
+            WHERE tenant = $1
+              AND invocation_id = $2
+              AND generation = $3
+              AND work_id = $4
+              AND lease_id = $5
+              AND outcome_kind IS NULL
+              AND lease_expires_at > clock_timestamp()
+        )
         """;
+
+    private const string ActiveLeaseCheckSql = """
+        SELECT EXISTS (
+            SELECT 1
+            FROM bifrost_allocation.intent
+            WHERE tenant = $1
+              AND invocation_id = $2
+              AND generation = $3
+              AND work_id = $4
+              AND lease_id = $5
+              AND outcome_kind IS NULL
+              AND lease_expires_at > clock_timestamp()
+        ) OR EXISTS (
+            SELECT 1
+            FROM bifrost_server.workflow_slot AS s
+            JOIN bifrost_server.workflow_run AS wr
+              ON wr.tenant = s.tenant
+             AND wr.workflow_name = s.workflow_name
+             AND wr.workflow_version = s.workflow_version
+             AND wr.scope = s.scope
+            WHERE s.tenant = $1
+              AND s.work_id = $4
+              AND s.invocation_id = $2
+              AND wr.active_work_id = s.work_id
+              AND wr.generation = $3
+              AND wr.status = 'Running'
+              AND wr.lease_id = $5
+              AND wr.lease_expires_at > clock_timestamp()
+        )
+        """;
+
+    // An effect permit refers to an intent row, and recovery finds an unconfirmed effect through that row. A run with
+    // a kernel lease has none, so the permit transaction first gives the run a carrier lease with the same ids.
+    private const string MaterializeCarrierSql = "SELECT bifrost_server.materialize_carrier_v1($1, $2, $3, $4, $5)";
 
     private const string HasUnconfirmedEffectSql = """
         SELECT EXISTS (
@@ -265,7 +318,8 @@ public sealed class ServerStepStore
 
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        if (!await LockActiveLeaseAsync(tx, claims, cancellationToken))
+        if (!await IsLeaseActiveAsync(tx, claims, cancellationToken, CarrierLeaseCheckSql) &&
+            !await IsLeaseActiveAsync(tx, claims, cancellationToken, MaterializeCarrierSql))
         {
             return (LeaseFenceStatus.StaleLease, null);
         }
@@ -693,9 +747,10 @@ public sealed class ServerStepStore
     private static async Task<bool> LockActiveLeaseAsync(
         NpgsqlTransaction tx,
         ScopedLeaseTokenClaims claims,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string sql = ActiveLeaseCheckSql)
     {
-        await using var cmd = new NpgsqlCommand(LockActiveLeaseSql, tx.Connection, tx);
+        await using var cmd = new NpgsqlCommand(sql, tx.Connection, tx);
         cmd.Parameters.AddWithValue(claims.Tenant);
         cmd.Parameters.AddWithValue(claims.InvocationId);
         cmd.Parameters.AddWithValue(claims.Generation);

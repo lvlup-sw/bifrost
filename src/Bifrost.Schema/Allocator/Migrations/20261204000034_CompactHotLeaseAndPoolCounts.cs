@@ -589,6 +589,24 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
                 IF rewritten = definition THEN
                     RAISE EXCEPTION 'ensure_pool_shards does not have the expected open_work join.';
                 END IF;
+
+                -- pool.active_count also counts leases that have no intent row (a workflow kernel keeps a lease on its own
+                -- run row and adds it to this counter). The shard counts are built from intent rows only, so a pool
+                -- with such leases in flight cannot become sharded: its shards would not count them.
+                definition := rewritten;
+                rewritten := regexp_replace(
+                    definition,
+                    '\n(\s*)max_shards := least\(',
+                    E'\n\\1IF rotation.active_count > 0 AND rotation.active_count > (\n'
+                    || E'\\1    SELECT count(*) FROM bifrost_allocation.intent AS i\n'
+                    || E'\\1    WHERE i.pool = p_pool AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL\n'
+                    || E'\\1      AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL) THEN\n'
+                    || E'\\1    RAISE EXCEPTION ''The pool has active leases without allocator work; it cannot become sharded until they finish.'';\n'
+                    || E'\\1END IF;\n\n'
+                    || E'\\1max_shards := least(');
+                IF rewritten = definition THEN
+                    RAISE EXCEPTION 'ensure_pool_shards does not have the expected shard sizing.';
+                END IF;
                 EXECUTE rewritten;
 
                 definition := pg_get_functiondef('bifrost_allocation.grant_workflow_batch'::regproc);

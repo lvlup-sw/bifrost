@@ -81,11 +81,40 @@ public sealed partial class ServerWorkflowRuntime
          AND cp.revision = r.revision
          AND cp.generation = r.generation
         WHERE r.status = 'Running'
-        ) AS q
-        WHERE q.lease_recoverable IS TRUE
-           OR (q.has_open_intent IS NOT TRUE AND q.checkpoint_stale AND q.staged_json IS NOT NULL)
-        ORDER BY COALESCE(q.lease_expires_at, q.first_grant_after, q.run_updated_at) ASC, q.tenant, q.scope
+          AND NOT EXISTS (
+              SELECT 1
+              FROM bifrost_server.workflow_slot AS s
+              WHERE s.tenant = r.tenant
+                AND s.work_id = r.active_work_id)
         LIMIT 64
+        """;
+
+    private const string RotateKernelLeaseForRetrySql = """
+        UPDATE bifrost_server.workflow_run
+        SET lease_id = $7,
+            lease_expires_at = clock_timestamp() + $8,
+            attempt = attempt + 1
+        WHERE tenant = $1
+          AND workflow_name = $2
+          AND workflow_version = $3
+          AND scope = $4
+          AND active_work_id = $5
+          AND lease_id = $6
+          AND status = 'Running'
+        RETURNING lease_expires_at
+        """;
+
+    private const string YieldKernelLeaseSql = """
+        UPDATE bifrost_server.workflow_run
+        SET lease_id = NULL,
+            lease_expires_at = $7
+        WHERE tenant = $1
+          AND workflow_name = $2
+          AND workflow_version = $3
+          AND scope = $4
+          AND active_work_id = $5
+          AND lease_id = $6
+          AND status = 'Running'
         """;
 
     private const string RotateLeaseForRetrySql = """
@@ -166,6 +195,8 @@ public sealed partial class ServerWorkflowRuntime
 
     internal async Task RecoverInFlightWorkflowsAsync(CancellationToken cancellationToken)
     {
+        await this.RecoverKernelLeasesAsync(cancellationToken);
+
         var candidates = new List<RecoverableWorkflowCandidate>();
         TimeSpan checkpointGrace = TimeSpan.FromMilliseconds(Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds, 250.0, 2000.0));
 
@@ -257,6 +288,183 @@ public sealed partial class ServerWorkflowRuntime
                 await this.RecoverUnadmittedCheckpointAsync(candidate, cancellationToken);
             }
         }
+    }
+
+    /// <summary>
+    /// Takes over kernel leases that expired or whose yield time passed, and runs their steps (#533 DR-10).
+    /// </summary>
+    /// <remarks>
+    /// The store takes each lease over in place: it sets a new lease id on the run row and leaves the slot row, so the
+    /// pool place does not move. The step is rebuilt from the run row. A run with a kernel lease never has an effect
+    /// permit, because a permit first gives the run a carrier lease; this path therefore needs no quarantine test.
+    /// A run row that has no step to run gets no resident payload: its grant finds none and gives the pool place
+    /// back. The attempt count of the store seeds the count in memory, and the executor adds one for the attempt it
+    /// starts.
+    /// </remarks>
+    private async Task RecoverKernelLeasesAsync(CancellationToken cancellationToken)
+    {
+        var taken = new List<AllocatedWorkGrant>();
+        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        {
+            await using var cmd = new NpgsqlCommand(ClaimExpiredLeasesCallSql, conn);
+            cmd.Parameters.AddWithValue(this.options.DefaultPool);
+            cmd.Parameters.AddWithValue(this.options.StepLeaseDuration);
+            cmd.Parameters.AddWithValue(64);
+
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                string tenant = reader.GetString(0);
+                string workflowName = reader.GetString(1);
+                int workflowVersion = reader.GetInt32(2);
+                string scope = reader.GetString(3);
+                Guid workId = reader.GetGuid(4);
+                Guid invocationId = reader.GetGuid(5);
+                DateTimeOffset takenAt = await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken);
+                Guid leaseId = reader.GetGuid(7);
+                DateTimeOffset expiresAt = await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken);
+                int attempt = reader.GetInt32(9);
+                string deploymentId = reader.GetString(10);
+                string graphDigest = reader.GetString(11);
+                long generation = reader.GetInt64(12);
+                int revision = reader.GetInt32(13);
+                string? currentNode = await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetString(14);
+                string? effectScope = await reader.IsDBNullAsync(15, cancellationToken) ? null : reader.GetString(15);
+                var state = DeserializeStoredStateEnvelope(reader.GetString(16));
+                var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(reader.GetString(17), WireOptions)
+                    ?? new Dictionary<string, int>(StringComparer.Ordinal);
+                var staged = await reader.IsDBNullAsync(18, cancellationToken) ? null : DeserializeStoredStagedDispatch(reader.GetString(18));
+
+                var grant = new AllocatedWorkGrant(
+                    tenant,
+                    invocationId,
+                    workId,
+                    takenAt,
+                    new AllocationLease(workId, leaseId, expiresAt, SerializeCarrierStubPayload(workflowName, workflowVersion)))
+                {
+                    KernelLease = true,
+                };
+                taken.Add(grant);
+                if (currentNode is null || state is null || staged is null)
+                {
+                    continue;
+                }
+
+                this.CacheResidentGrantPayload(
+                    invocationId,
+                    new DispatchedGrantPayload
+                    {
+                        Kind = "workflow-step",
+                        DeploymentId = deploymentId,
+                        GraphDigest = graphDigest,
+                        WorkflowName = workflowName,
+                        WorkflowVersion = workflowVersion,
+                        WorkflowScope = scope,
+                        Generation = generation,
+                        JobName = staged.JobName,
+                        JobVersion = staged.JobVersion,
+                        OperationKey = staged.OperationKey,
+                        RequestSchemaId = staged.RequestSchemaId,
+                        EffectScope = effectScope ?? invocationId.ToString("N"),
+                        HydratePriorMemos = true,
+                        Input = ToJsonElement(staged.Request),
+                        ContinuationContext = new StepContinuationContextV1
+                        {
+                            WorkflowName = workflowName,
+                            WorkflowVersion = workflowVersion,
+                            Scope = scope,
+                            DeploymentId = deploymentId,
+                            GraphDigest = graphDigest,
+                            CurrentNode = currentNode,
+                            ExpectedRunRevision = revision,
+                            CurrentState = state,
+                            LoopIterations = loops,
+                        },
+                    });
+
+                this.attemptCounts[(tenant, invocationId)] = attempt;
+            }
+        }
+
+        foreach (var grant in taken)
+        {
+            Guid taskKey = grant.Lease!.LeaseId;
+            Task workerTask = Task.Run(
+                async () =>
+                {
+                    try
+                    {
+                        await this.RunRecoveredGrantAsync(grant, taskKey, cancellationToken);
+                    }
+                    finally
+                    {
+                        this.activeRecoveredTasks.TryRemove(taskKey, out _);
+                    }
+                },
+                CancellationToken.None);
+            this.activeRecoveredTasks[taskKey] = workerTask;
+        }
+    }
+
+    /// <summary>Gives back the pool place of a kernel lease; false when the run has no slot row or another lease holds it.</summary>
+    private async ValueTask<bool> ReleaseKernelSlotAsync(string tenant, Guid workId, Guid leaseId)
+    {
+        await using var conn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
+        await using var cmd = new NpgsqlCommand(ReleaseSlotCallSql, conn);
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = [tenant] });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = [workId] });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = [leaseId] });
+        cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, TypedValue = false });
+        return await cmd.ExecuteScalarAsync(CancellationToken.None) is int released && released > 0;
+    }
+
+    private async ValueTask<AllocationLease?> TryRotateKernelLeaseForRetryAsync(
+        AllocatedWorkGrant grant,
+        AllocationLease lease,
+        DispatchedGrantPayload payload,
+        CancellationToken cancellationToken)
+    {
+        Guid nextLeaseId = Guid.CreateVersion7();
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(RotateKernelLeaseForRetrySql, conn);
+        cmd.Parameters.AddWithValue(grant.Tenant);
+        cmd.Parameters.AddWithValue(payload.WorkflowName!);
+        cmd.Parameters.AddWithValue(payload.EffectiveWorkflowVersion);
+        cmd.Parameters.AddWithValue(payload.WorkflowScope!);
+        cmd.Parameters.AddWithValue(grant.WorkId);
+        cmd.Parameters.AddWithValue(lease.LeaseId);
+        cmd.Parameters.AddWithValue(nextLeaseId);
+        cmd.Parameters.AddWithValue(this.options.StepLeaseDuration);
+        return await cmd.ExecuteScalarAsync(cancellationToken) switch
+        {
+            DateTimeOffset expiresAt => new AllocationLease(grant.WorkId, nextLeaseId, expiresAt, lease.Payload),
+            DateTime expiresAt => new AllocationLease(
+                grant.WorkId,
+                nextLeaseId,
+                new DateTimeOffset(DateTime.SpecifyKind(expiresAt, DateTimeKind.Utc)),
+                lease.Payload),
+            _ => null,
+        };
+    }
+
+    /// <summary>Marks a kernel lease as yielded: no holder, and the sweeper takes the run at <paramref name="recheckAt"/>.</summary>
+    private async ValueTask<bool> TryYieldKernelLeaseAsync(
+        AllocatedWorkGrant grant,
+        AllocationLease lease,
+        DispatchedGrantPayload payload,
+        DateTimeOffset recheckAt,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(YieldKernelLeaseSql, conn);
+        cmd.Parameters.AddWithValue(grant.Tenant);
+        cmd.Parameters.AddWithValue(payload.WorkflowName!);
+        cmd.Parameters.AddWithValue(payload.EffectiveWorkflowVersion);
+        cmd.Parameters.AddWithValue(payload.WorkflowScope!);
+        cmd.Parameters.AddWithValue(grant.WorkId);
+        cmd.Parameters.AddWithValue(lease.LeaseId);
+        cmd.Parameters.AddWithValue(recheckAt);
+        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
     private async ValueTask<AllocationLease?> TryRotateStepLeaseForRetryAsync(
@@ -538,6 +746,8 @@ public sealed partial class ServerWorkflowRuntime
             UPDATE bifrost_server.workflow_run
             SET status = 'ReviewRequired',
                 revision = revision + 1,
+                lease_id = NULL,
+                lease_expires_at = NULL,
                 updated_at = clock_timestamp()
             WHERE tenant = $1
               AND workflow_name = $2

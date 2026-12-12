@@ -35,8 +35,11 @@ public sealed class WorkflowStoreTests
         await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(1L);
         await Assert.That(await ScalarAsync<long>(
             dataSource,
-            "SELECT count(*) FROM pg_proc WHERE pronamespace = 'bifrost_server'::regnamespace AND proname IN ('hand_off_v1', 'advance_slots_v1')"))
-            .IsEqualTo(2L);
+            "SELECT count(*) FROM pg_proc WHERE pronamespace = 'bifrost_server'::regnamespace AND proname IN (" +
+            "'hand_off_v1', 'finish_carriers_v1', 'hand_off_lease_v1', 'advance_leases_v1', 'release_slot_v1', " +
+            "'claim_expired_leases_v1', 'materialize_carrier_v1', 'lower_pool_counts_v1')"))
+            .IsEqualTo(8L);
+        await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_server.workflow_slot")).IsEqualTo(0L);
     }
 
     [Test]
