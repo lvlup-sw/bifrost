@@ -1024,11 +1024,21 @@ public sealed class ServerRecoveryAndSoakTests
             {
                 await midConn.OpenAsync();
                 await using var midCmd = new NpgsqlCommand(
-                    "SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1",
+                    """
+                    SELECT (SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1),
+                           coalesce((SELECT active_count FROM bifrost_allocation.pool_tenant_active WHERE pool = $1 AND tenant = 'tenant-zow'), 0),
+                           (SELECT count(*)::integer FROM bifrost_allocation.intent
+                            WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL
+                              AND fast_claim AND fairness_key IS NULL)
+                    """,
                     midConn);
                 midCmd.Parameters.AddWithValue(defaultPool);
-                int midActive = (int)(await midCmd.ExecuteScalarAsync())!;
+                await using var mid = await midCmd.ExecuteReaderAsync();
+                await Assert.That(await mid.ReadAsync()).IsTrue();
+                int midActive = mid.GetInt32(0);
                 await Assert.That(midActive).IsGreaterThanOrEqualTo(1);
+                await Assert.That(midActive).IsEqualTo(mid.GetInt32(2)).Because("pool.active_count is a count of the open unkeyed fast_claim carriers");
+                await Assert.That(mid.GetInt32(1)).IsEqualTo(mid.GetInt32(2)).Because("one tenant holds every open carrier in this test");
             }
 
             var pauseResp = await client.PostAsync(

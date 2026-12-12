@@ -260,6 +260,11 @@ public sealed partial class ServerWorkflowRuntime
             await ddl.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        await using (var functions = new NpgsqlCommand(KernelFunctionsSql, connection))
+        {
+            await functions.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         if (!string.IsNullOrWhiteSpace(defaultPool))
         {
             await using var poolSeed = new NpgsqlCommand(

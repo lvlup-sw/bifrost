@@ -1076,6 +1076,21 @@ public sealed class BifrostServerTests
         await Assert.That(completedIntentRows).IsEqualTo(runCount + 1);
         await Assert.That(wfRunHotUpdates).IsGreaterThanOrEqualTo(runCount * 2L);
         await Assert.That(intentHotUpdates).IsGreaterThanOrEqualTo(runCount * 2L);
+        await reader.DisposeAsync();
+
+        await using var countCmd = new NpgsqlCommand(
+            """
+            SELECT coalesce((SELECT sum(active_count) FROM bifrost_allocation.pool), 0)::bigint,
+                   coalesce((SELECT sum(active_count) FROM bifrost_allocation.pool_tenant_active), 0)::bigint,
+                   (SELECT count(*) FROM bifrost_allocation.intent
+                    WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL AND fast_claim AND fairness_key IS NULL)
+            """,
+            conn);
+        await using var counts = await countCmd.ExecuteReaderAsync();
+        await Assert.That(await counts.ReadAsync()).IsTrue();
+        await Assert.That(counts.GetInt64(2)).IsEqualTo(0L);
+        await Assert.That(counts.GetInt64(0)).IsEqualTo(0L).Because("the lane functions keep pool.active_count, and every carrier has settled");
+        await Assert.That(counts.GetInt64(1)).IsEqualTo(0L).Because("the lane functions keep pool_tenant_active, and every carrier has settled");
     }
 
     private static string? GetBaseConnectionString() =>

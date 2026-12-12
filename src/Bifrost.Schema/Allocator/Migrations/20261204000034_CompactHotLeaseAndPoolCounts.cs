@@ -229,8 +229,20 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
             LANGUAGE plpgsql
             SET jit = off
             AS $$
+            DECLARE
+                kernel_counts boolean;
             BEGIN
-                IF EXISTS (
+                -- A kernel lane function sets bifrost.kernel_counts and adds the net change of the unkeyed fast_claim
+                -- counters itself, once per call. Its statements never change a row's class, so when every row is an
+                -- unkeyed fast_claim row no branch below applies; with other rows, every other branch still runs.
+                kernel_counts := coalesce(current_setting('bifrost.kernel_counts', true), '') = 'on';
+                IF kernel_counts AND NOT EXISTS (
+                    SELECT 1 FROM new_rows
+                    WHERE NOT (work_id IS NOT NULL AND dispatch_shard IS NULL AND fast_claim AND fairness_key IS NULL)) THEN
+                    RETURN NULL;
+                END IF;
+
+                IF NOT kernel_counts AND EXISTS (
                     SELECT 1 FROM new_rows
                     WHERE work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL
                       AND fast_claim AND fairness_key IS NULL) THEN
@@ -294,8 +306,19 @@ internal sealed class CompactHotLeaseAndPoolCounts : Microsoft.EntityFrameworkCo
             AS $$
             DECLARE
                 rec record;
+                kernel_counts boolean;
             BEGIN
-                IF EXISTS (
+                -- A kernel lane function sets bifrost.kernel_counts and adds the net change of the unkeyed fast_claim
+                -- counters itself, once per call. Its statements never change a row's class, so when every row is an
+                -- unkeyed fast_claim row no branch below applies; with other rows, every other branch still runs.
+                kernel_counts := coalesce(current_setting('bifrost.kernel_counts', true), '') = 'on';
+                IF kernel_counts AND NOT EXISTS (
+                    SELECT 1 FROM new_rows
+                    WHERE NOT (work_id IS NOT NULL AND dispatch_shard IS NULL AND fast_claim AND fairness_key IS NULL)) THEN
+                    RETURN NULL;
+                END IF;
+
+                IF NOT kernel_counts AND EXISTS (
                     SELECT 1
                     FROM old_rows AS o
                     JOIN new_rows AS n USING (tenant, invocation_id)
