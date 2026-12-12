@@ -16,6 +16,7 @@ public sealed partial class PostgresAllocatorTests
     [Test]
     [Arguments("lock_wake_fifo")]
     [Arguments("handoff_fast_fifo")]
+    [Arguments("finish_wake_fifo")]
     public async Task FifoClaimFunctionsRunOnCachedGenericPlans(string function)
     {
         await using var dataSource = await this.StartAsync();
@@ -33,6 +34,12 @@ public sealed partial class PostgresAllocatorTests
 
         await Assert.That(config).IsNotNull();
         await Assert.That(config!).Contains("plan_cache_mode=force_generic_plan");
+        await Assert.That(config!).Contains("enable_seqscan=off");
+        if (function == "finish_wake_fifo")
+        {
+            await Assert.That(config!).Contains("enable_mergejoin=off");
+            await Assert.That(config!).Contains("enable_hashjoin=off");
+        }
     }
 
     /// <remarks>

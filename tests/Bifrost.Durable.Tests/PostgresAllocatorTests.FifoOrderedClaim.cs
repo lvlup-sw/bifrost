@@ -15,17 +15,10 @@ public sealed partial class PostgresAllocatorTests
     /// <remarks>
     /// The planner cannot see that every pending row has an unadmitted intent. Beside a history of finished intents
     /// it estimates that few pending rows qualify, and a claim that joins before it orders can then sort the whole
-    /// backlog. The candidate window reads only pending rows, so the ordered index stays its cheapest path from an
-    /// SSD cost setting to ten times the default random page cost.
+    /// backlog. Check the entire locking scan, including the lookup past a blocked head.
     /// </remarks>
     [Test]
-    [Arguments("lock_wake_fifo", "1.1")]
-    [Arguments("handoff_fast_fifo", "1.1")]
-    [Arguments("lock_wake_fifo", "4")]
-    [Arguments("handoff_fast_fifo", "4")]
-    [Arguments("lock_wake_fifo", "10")]
-    [Arguments("handoff_fast_fifo", "10")]
-    public async Task FifoClaimWindowReadsTheOrderedIndexBesideFinishedHistory(string function, string randomPageCost)
+    public async Task FifoClaimStreamsTheOrderedIndexBesideFinishedHistory()
     {
         await using var setup = await this.StartAsync();
         string history = $"fifo-history-{Guid.NewGuid():N}";
@@ -48,22 +41,29 @@ public sealed partial class PostgresAllocatorTests
         }
 
         var builder = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(DatabaseVariable)) { Pooling = false };
-        await using var fresh = new NpgsqlConnection(builder.ConnectionString);
-        await fresh.OpenAsync();
-        await ExecuteAsync(fresh, null, $"SET random_page_cost = {randomPageCost}");
+        foreach (string function in new[] { "lock_wake_fifo", "handoff_fast_fifo" })
+        {
+            foreach (string randomPageCost in new[] { "1.1", "4", "10" })
+            {
+                await using var fresh = new NpgsqlConnection(builder.ConnectionString);
+                await fresh.OpenAsync();
+                await ExecuteAsync(fresh, null, $"SET random_page_cost = {randomPageCost}");
 
-        var plan = await ExplainGenericFunctionPlanAsync(fresh, function);
+                var plan = await ExplainGenericFunctionPlanAsync(fresh, function);
 
-        string window = function == "lock_wake_fifo" ? "CTE fifo_window" : "CTE grant_window";
-        var windowPlan = PlanSection(plan, window);
-        await Assert.That(windowPlan).IsNotEmpty();
-        await Assert.That(string.Join('\n', windowPlan)).Contains("workflow_pending_fifo on workflow_pending");
-        await Assert.That(windowPlan.Any(line => line.Contains("Sort", StringComparison.Ordinal))).IsFalse();
+                string window = function == "lock_wake_fifo" ? "CTE locked" : "CTE grant_locked";
+                var windowPlan = PlanSection(plan, window);
+                await Assert.That(windowPlan).IsNotEmpty();
+                await Assert.That(windowPlan.Count(line => line.Contains(" on workflow_pending ", StringComparison.Ordinal))).IsEqualTo(1);
+                await Assert.That(string.Join('\n', windowPlan)).Contains("workflow_pending_fifo on workflow_pending");
+                await Assert.That(windowPlan.Any(line => line.Contains("Sort", StringComparison.Ordinal))).IsFalse();
+            }
+        }
     }
 
     /// <remarks>
     /// A row that is not yet due can stay at the head of a Fifo pool for a long time. The claim must still find the
-    /// eligible rows behind it, in position order, so a full window of waiting rows sends the claim past the window.
+    /// eligible rows behind it, in position order, without first sorting the backlog.
     /// </remarks>
     [Test]
     public async Task FifoClaimPassesAHeadOfRowsThatAreNotYetDue()
@@ -80,11 +80,10 @@ public sealed partial class PostgresAllocatorTests
     }
 
     /// <remarks>
-    /// With a claim of 6 the window holds 10 rows. Three eligible rows lie inside it and the rest after it, so the
-    /// claim takes the three and continues after the window, keeping position order across the boundary.
+    /// The claim must keep the first three eligible rows and continue after the delayed rows.
     /// </remarks>
     [Test]
-    public async Task FifoClaimKeepsPositionOrderAcrossTheWindowBoundary()
+    public async Task FifoClaimKeepsPositionOrderAcrossDelayedRows()
     {
         await using var dataSource = await this.StartAsync();
         await using var connection = await dataSource.OpenConnectionAsync();
@@ -98,7 +97,7 @@ public sealed partial class PostgresAllocatorTests
     }
 
     [Test]
-    public async Task FifoClaimSkipsWindowRowsThatAnotherTransactionHolds()
+    public async Task FifoClaimSkipsRowsThatAnotherTransactionHolds()
     {
         await using var dataSource = await this.StartAsync();
         await using var connection = await dataSource.OpenConnectionAsync();
@@ -122,7 +121,7 @@ public sealed partial class PostgresAllocatorTests
 
     /// <remarks>
     /// A window of one row drains through the handoff statement after the first claim. With 100 rows that are not yet
-    /// due at the head, every handoff after the first grant has to continue past its window.
+    /// due at the head, each handoff must skip those rows again.
     /// </remarks>
     [Test]
     public async Task FifoHandoffDrainsInPositionOrderPastAHeadOfRowsThatAreNotYetDue()
@@ -235,6 +234,12 @@ public sealed partial class PostgresAllocatorTests
         int start = source.IndexOf("RETURN QUERY", StringComparison.Ordinal) + "RETURN QUERY".Length;
         int end = source.LastIndexOf(';');
         string body = source[start..end];
+        if (function == "handoff_fast_fifo")
+        {
+            types = [.. types, "timestamptz"];
+            body = body.Replace("batch_now", $"${types.Length}", StringComparison.Ordinal);
+        }
+
         string name = $"fifo_body_{Guid.NewGuid():N}";
         await ExecuteAsync(connection, null, $"PREPARE {name}({string.Join(", ", types)}) AS {body}");
 
@@ -242,6 +247,7 @@ public sealed partial class PostgresAllocatorTests
         string arguments = string.Join(", ", types.Select(type => $"NULL::{type}"));
         await using var tx = await connection.BeginTransactionAsync();
         await ExecuteAsync(connection, tx, "SET LOCAL plan_cache_mode = force_generic_plan");
+        await ExecuteAsync(connection, tx, "SET LOCAL enable_seqscan = off");
         await using (var explain = new NpgsqlCommand($"EXPLAIN EXECUTE {name}({arguments})", connection, tx))
         await using (var reader = await explain.ExecuteReaderAsync())
         {

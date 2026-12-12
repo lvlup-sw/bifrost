@@ -70,7 +70,7 @@ public sealed partial class PostgresAllocator
         """;
 
     /// <summary>Claims the next <c>$2</c> eligible <c>Fifo</c> rows of pool <c>$1</c> in position order.</summary>
-    /// <remarks>Store migration 34 holds the statement and pins it to a cached generic plan.</remarks>
+    /// <remarks>Store migration 36 holds the statement and pins it to a cached generic plan.</remarks>
     internal const string LockWakeFifoSql = """
         SELECT tenant, invocation_id, work_id, admitted_at, lease_id, payload, lease_expires_at
         FROM bifrost_allocation.lock_wake_fifo($1, $2, $3, $4)
@@ -78,34 +78,7 @@ public sealed partial class PostgresAllocator
 
     internal const string FinalizeWakeFifoSucceededSql = """
         /* complete_workflow_batch */
-        WITH timing AS (SELECT clock_timestamp() AS now),
-        retired AS (
-            DELETE FROM bifrost_allocation.workflow_pending AS wp
-            USING unnest($1::text[], $2::uuid[]) AS u(tn, inv)
-            WHERE wp.tenant = u.tn AND wp.invocation_id = u.inv
-        ),
-        upd AS (
-            UPDATE bifrost_allocation.intent AS i
-            SET work_id = u.wid,
-                admitted_at = u.adm,
-                fast_claim = true,
-                fast_lease_id = u.lid,
-                external_recheck_at = NULL,
-                outcome_kind = 1,
-                revision = 1,
-                completed_at = timing.now,
-                result_reference = NULLIF(u.res, ''),
-                outcome_reason = NULL,
-                lease_id = NULL,
-                lease_expires_at = NULL,
-                receipt_replay_until = CASE WHEN $7::interval > interval '0' THEN u.adm + $7::interval END
-            FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::uuid[], $5::timestamptz[], $6::text[])
-                AS u(tn, inv, wid, lid, adm, res), timing
-            WHERE i.tenant = u.tn AND i.invocation_id = u.inv AND i.work_id IS NULL
-            RETURNING i.tenant, i.work_id, i.revision, timing.now AS recorded_at
-        )
-        SELECT tenant, work_id, revision, recorded_at
-        FROM upd
+        SELECT bifrost_allocation.finish_wake_fifo($1, $2, $3, $4, $5, $6, $7)
         """;
 
     internal const string FinalizeWakeFifoLeaseSql = """
@@ -181,7 +154,7 @@ public sealed partial class PostgresAllocator
         """;
 
     /// <summary>Applies <c>Fifo</c> completions and claims their replacements in position order.</summary>
-    /// <remarks>Store migration 34 holds the statement and pins it to a cached generic plan.</remarks>
+    /// <remarks>Store migration 36 holds the statement and pins it to a cached generic plan.</remarks>
     internal const string HandoffFastFifoSql = """
         SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at
         FROM bifrost_allocation.handoff_fast_fifo($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)

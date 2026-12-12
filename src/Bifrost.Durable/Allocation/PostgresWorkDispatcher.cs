@@ -54,6 +54,9 @@ public sealed record PostgresWorkDispatcherOptions
     /// reservations return to pending and run again, so a handler can run twice. Delivery stays at-least-once.
     /// </remarks>
     public bool AsynchronousGrantCommit { get; set; }
+
+    // A remote continuation reads the active lease from a separate PostgreSQL connection.
+    internal bool RequireCommittedLease { get; set; }
 }
 
 /// <summary>High-throughput PostgreSQL workflow pool dispatcher using prepared set-based grant, completion and handoff batches.</summary>
@@ -288,6 +291,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         activeRun.State.PumpWake.Pulse();
     }
 
+    /// <summary>Return unused slots first. Observers can submit new work as soon as this publishes progress.</summary>
     private void RecordCompletions(long count)
     {
         long total = Interlocked.Add(ref this.completedCount, count);
@@ -1157,6 +1161,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         grantBuffer.Clear();
                         if (!stopWhenDrained &&
                             inFlight == 0 &&
+                            !this.options.RequireCommittedLease &&
                             !this.options.AsynchronousGrantCommit &&
                             !(preferBatchGrantOnWake && liveArrivals))
                         {
@@ -1192,10 +1197,14 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                             if (wakeClaim.InlineApplied > 0)
                             {
                                 Interlocked.Add(ref state.RunApplied, wakeClaim.InlineApplied);
-                                this.RecordCompletions(wakeClaim.InlineApplied);
                             }
 
                             Interlocked.Add(ref state.OutstandingLeases, wakeClaim.QueuedToWorkers - wanted);
+                            if (wakeClaim.InlineApplied > 0)
+                            {
+                                this.RecordCompletions(wakeClaim.InlineApplied);
+                            }
+
                             if (wakeClaim.QueuedToWorkers > 0)
                             {
                                 Interlocked.Add(ref state.QueuedForWorkers, wakeClaim.QueuedToWorkers);
@@ -1832,6 +1841,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     /// A drain re-probes at once instead of waiting a poll delay: the next empty grant either finds work
     /// or ends the drain, so a poll delay would only add its length to the drain's tail.
     /// </para>
+    /// <para>
+    /// Both plain grants and handoffs report pressure. A full batch or window wakes parked pumps.
+    /// A parked pump finishes its leases before waiting. A fallback probe that finds work also
+    /// wakes the other pumps in case another dispatcher owns all capacity on this shard.
+    /// </para>
     /// </remarks>
     private async Task RunShardPumpAsync(
         int shardIndex,
@@ -1849,7 +1863,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         var grantBuffer = new List<ShardedWorkItem>(shardWindow);
         int grantCap = this.options.MaxGrantBatchSize;
         int lowDepthYield = Math.Max(1, Math.Min(shardWindow / 4, grantCap / 2));
-        int expandYield = Math.Min(grantCap, Math.Max(lowDepthYield + 1, shardWindow / 2));
+        int expandYield = Math.Min(grantCap, shardWindow);
         bool collapseOwner = shardIndex == 0 && this.CanCollapseLowDepth(stopWhenDrained, state.PumpWakes.Length);
         bool sessionCollapsed = false;
         bool acceptingNewWork = true;
@@ -1917,7 +1931,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 int shardOpen = Volatile.Read(ref state.ShardOutstanding[shardIndex]);
                 int finishedNow = pendingCompletions.Count;
                 int openAfterComplete = Math.Max(0, shardOpen - finishedNow);
-                int desiredGrants = acceptingNewWork && !targetCovered
+                bool completingOnly = shardIndex != 0 && Volatile.Read(ref state.Collapsed) != 0;
+                int desiredGrants = acceptingNewWork && !targetCovered && !completingOnly
                     ? Math.Min(this.options.MaxGrantBatchSize, Math.Max(0, shardWindow - openAfterComplete))
                     : 0;
                 int reservedBudget = desiredGrants > 0
@@ -1995,11 +2010,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
 
                 bool exhaustedHandoff = reservedBudget > 0 && handoffGranted.Length < reservedBudget;
-                if (handoffGranted.Length >= expandYield ||
-                    (collapseOwner && Volatile.Read(ref state.ShardOutstanding[shardIndex]) >= shardWindow))
-                {
-                    this.ExpandFromLowDepth(state, shardIndex);
-                }
+                ObserveYield(reservedBudget, handoffGranted.Length, Volatile.Read(ref state.ShardOutstanding[shardIndex]));
 
                 long epochAfterHandoff = Interlocked.Increment(ref state.ActivityEpoch);
                 int remainingTotal = Interlocked.Add(ref state.TotalOutstandingLeases, handoffGranted.Length - finishedNow);
@@ -2113,6 +2124,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             bool parked = shardIndex != 0 && Volatile.Read(ref state.Collapsed) != 0;
             if (currentShardOpen < shardWindow && !repeatsShortProbe && !parked)
             {
+                bool fallback = forceFallbackProbe;
                 forceFallbackProbe = false;
                 int wanted = Math.Min(this.options.MaxGrantBatchSize, shardWindow - currentShardOpen);
                 if (stopWhenDrained &&
@@ -2167,17 +2179,17 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         }
                     }
 
-                    if (grantBuffer.Count >= expandYield ||
-                        (collapseOwner && currentShardOpen + grantBuffer.Count >= shardWindow))
+                    bool blockedOwner = fallback && collapseOwner && sessionCollapsed && currentShardOpen == 0 &&
+                        grantBuffer.Count == 0 && (this.options.PollDelay > TimeSpan.Zero ||
+                        await session.PoolHasPendingAsync(CancellationToken.None));
+                    if (blockedOwner)
                     {
-                        this.ExpandFromLowDepth(state, shardIndex);
+                        epochBefore = Interlocked.Increment(ref state.ActivityEpoch);
+                        Expand();
                     }
-                    else if (collapseOwner && reserved >= lowDepthYield && grantBuffer.Count < lowDepthYield)
+                    else
                     {
-                        if (Interlocked.Exchange(ref state.Collapsed, 1) == 0)
-                        {
-                            Interlocked.Increment(ref this.lowDepthCollapses);
-                        }
+                        ObserveYield(reserved, grantBuffer.Count, currentShardOpen + grantBuffer.Count);
                     }
 
                     if (grantBuffer.Count > 0)
@@ -2210,7 +2222,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     shortProbeEpoch = epochBefore;
                     shortProbeWakeEpoch = !stopWhenDrained && this.wakeNotifier is not null ? wakeEpoch : -1L;
                     int remainingGrants = Interlocked.Decrement(ref state.ActiveGrantCalls);
-                    if (!stopWhenDrained &&
+                    if (!stopWhenDrained && !blockedOwner &&
                         remainingGrants == 0 &&
                         Volatile.Read(ref state.TotalOutstandingLeases) == 0 &&
                         Interlocked.Read(ref state.ActivityEpoch) == epochBefore)
@@ -2319,19 +2331,28 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 state.PulsePumps();
             }
         }
-    }
 
-    /// <summary>
-    /// Ends the low-depth collapse after a grant or handoff that filled half a shard window or the collapsed shard's
-    /// whole window, and wakes the parked pumps
-    /// so each grants its own stripes again.
-    /// </summary>
-    private void ExpandFromLowDepth(ShardedPumpState state, int shardIndex)
-    {
-        if (Volatile.Read(ref state.Collapsed) != 0 && Interlocked.Exchange(ref state.Collapsed, 0) != 0)
+        void ObserveYield(int wanted, int granted, int outstanding)
         {
-            Interlocked.Increment(ref this.lowDepthExpansions);
-            state.PulseOtherPumps(shardIndex);
+            if (granted >= expandYield || (collapseOwner && outstanding >= shardWindow))
+            {
+                Expand();
+            }
+            else if (collapseOwner && wanted >= lowDepthYield && granted < lowDepthYield &&
+                outstanding < lowDepthYield && Volatile.Read(ref state.Collapsed) == 0 &&
+                Interlocked.Exchange(ref state.Collapsed, 1) == 0)
+            {
+                Interlocked.Increment(ref this.lowDepthCollapses);
+            }
+        }
+
+        void Expand()
+        {
+            if (Volatile.Read(ref state.Collapsed) != 0 && Interlocked.Exchange(ref state.Collapsed, 0) != 0)
+            {
+                Interlocked.Increment(ref this.lowDepthExpansions);
+                state.PulseOtherPumps(shardIndex);
+            }
         }
     }
 
@@ -3585,11 +3606,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 finalizeCmd.Transaction = tx;
                 try
                 {
-                    await using var completeReader = await finalizeCmd.ExecuteReaderAsync(CancellationToken.None);
-                    while (await completeReader.ReadAsync(CancellationToken.None))
-                    {
-                        applied++;
-                    }
+                    applied = (int)(await finalizeCmd.ExecuteScalarAsync(CancellationToken.None))!;
                 }
                 finally
                 {

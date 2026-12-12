@@ -103,9 +103,52 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(await GrantShardZeroAsync(connection, pool, 12)).IsEqualTo(6);
     }
 
+    [Test]
+    public async Task RunUntilCompletedAsync_AnotherSessionHoldsShardZero_UsesOtherCapacity()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var connection = await dataSource.OpenConnectionAsync();
+        string pool = $"collapse-full-{Guid.NewGuid():N}";
+        await this.SeedCollapsePoolAsync(dataSource, connection, pool, 24);
+        await SetCollapseAsync(connection, pool, collapsed: true);
+        await Assert.That(await GrantShardZeroAsync(connection, pool, 16)).IsEqualTo(16);
+        await SetCollapseAsync(connection, pool, collapsed: false);
+
+        await using var dispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            CollapseLimits,
+            (_, _) => ValueTask.FromResult(Success),
+            new PostgresWorkDispatcherOptions { WorkerCount = 4, MaxShardSessions = 2, EnableListenNotifyWake = false });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await Assert.That(await dispatcher.RunUntilCompletedAsync(8, timeout.Token)).IsEqualTo(8L);
+        await Assert.That(dispatcher.LowDepthExpansions).IsGreaterThanOrEqualTo(1L);
+    }
+
+    [Test]
+    [Arguments(12, 0)]
+    [Arguments(16, 1)]
+    public async Task RunUntilCompletedAsync_ExpandsOnlyAtShardCapacity(int jobs, int expansions)
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var connection = await dataSource.OpenConnectionAsync();
+        string pool = $"collapse-window-{Guid.NewGuid():N}";
+        await this.SeedCollapsePoolAsync(dataSource, connection, pool, jobs);
+        await using var dispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            CollapseLimits,
+            (_, _) => ValueTask.FromResult(Success),
+            new PostgresWorkDispatcherOptions { WorkerCount = 4, PrefetchPerWorker = 7, MaxShardSessions = 2 });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+
+        await Assert.That(await dispatcher.RunUntilCompletedAsync(jobs, timeout.Token)).IsEqualTo((long)jobs);
+        await Assert.That(dispatcher.LowDepthExpansions).IsEqualTo((long)expansions);
+    }
+
     /// <remarks>
     /// Jobs arrive two at a time with a wake, as admission sends them, so the run starts collapsed and stays at low
-    /// depth. A deep backlog then lands at once, so a grant fills half a shard window and the run fans out again. Every
+    /// depth. A deep backlog then lands at once, so a grant fills a shard window and the run fans out again. Every
     /// job completes once and the shard rows return to zero.
     /// </remarks>
     [Test]
@@ -245,15 +288,22 @@ public sealed partial class PostgresAllocatorTests
             SELECT
                 (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1),
                 (SELECT active_count FROM bifrost_allocation.pool_shard WHERE pool = $1 AND shard = 0),
-                (SELECT active_count FROM bifrost_allocation.pool_shard WHERE pool = $1 AND shard = 1)
+                (SELECT active_count FROM bifrost_allocation.pool_shard WHERE pool = $1 AND shard = 1),
+                (SELECT count(*) FROM bifrost_allocation.shard_held_work WHERE pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.shard_held_work WHERE pool = $1 AND work_id = ANY($2)),
+                (SELECT count(*) FROM bifrost_allocation.open_work WHERE pool = $1)
             """,
             connection);
         census.Parameters.AddWithValue(pool);
+        census.Parameters.AddWithValue(workIds.ToArray());
         await using var reader = await census.ExecuteReaderAsync();
         await reader.ReadAsync();
         await Assert.That(reader.GetInt64(0)).IsEqualTo(0L);
         await Assert.That(reader.GetInt32(1)).IsEqualTo(12);
         await Assert.That(reader.GetInt32(2)).IsEqualTo(0);
+        await Assert.That(reader.GetInt64(3)).IsEqualTo(12L);
+        await Assert.That(reader.GetInt64(4)).IsEqualTo(0L);
+        await Assert.That(reader.GetInt64(5)).IsEqualTo(0L);
     }
 
     /// <remarks>
