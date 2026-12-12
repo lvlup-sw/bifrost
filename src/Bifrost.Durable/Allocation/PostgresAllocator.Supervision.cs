@@ -11,20 +11,30 @@ internal sealed record SupervisionCandidate(DispatchAddress Address, Guid WorkId
 public sealed partial class PostgresAllocator
 {
     internal const string RenewLeaseBatchSql = """
-        WITH input AS (
-            SELECT *
+        WITH eligible AS MATERIALIZED (
+            SELECT u.ord, i.ctid AS tid
             FROM unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::uuid[], $6::uuid[])
-                AS u(tenant, scope, generation, invocation_id, work_id, lease_id)
+                WITH ORDINALITY AS u(tenant, scope, generation, invocation_id, work_id, lease_id, ord)
+            JOIN bifrost_allocation.generation AS g
+                ON g.tenant = u.tenant AND g.scope = u.scope AND g.generation = u.generation
+            JOIN bifrost_allocation.intent AS i
+                ON i.tenant = u.tenant AND i.scope = u.scope AND i.generation = u.generation
+                AND i.invocation_id = u.invocation_id AND i.work_id = u.work_id AND i.lease_id = u.lease_id
+            WHERE i.lease_expires_at > clock_timestamp() AND i.outcome_kind IS NULL
+        ),
+        locked AS MATERIALIZED (
+            SELECT i.ctid AS tid
+            FROM eligible AS e JOIN bifrost_allocation.intent AS i ON i.ctid = e.tid
+            FOR NO KEY UPDATE OF i SKIP LOCKED
+        ),
+        renewed AS (
+            UPDATE bifrost_allocation.intent AS i
+            SET lease_expires_at = GREATEST(i.lease_expires_at, clock_timestamp() + $7)
+            FROM locked AS l
+            WHERE i.ctid = l.tid AND i.lease_expires_at > clock_timestamp()
+            RETURNING l.tid, i.work_id
         )
-        UPDATE bifrost_allocation.intent AS i
-        SET lease_expires_at = GREATEST(i.lease_expires_at, clock_timestamp() + $7)
-        FROM input AS u
-        JOIN bifrost_allocation.generation AS g
-            ON g.tenant = u.tenant AND g.scope = u.scope AND g.generation = u.generation
-        WHERE i.tenant = u.tenant AND i.scope = u.scope AND i.generation = u.generation
-            AND i.invocation_id = u.invocation_id AND i.work_id = u.work_id AND i.lease_id = u.lease_id
-            AND i.lease_expires_at > clock_timestamp() AND i.outcome_kind IS NULL
-        RETURNING i.work_id
+        SELECT e.ord, r.work_id FROM eligible AS e LEFT JOIN renewed AS r ON r.tid = e.tid
         """;
 
     internal static async Task<IReadOnlyList<SupervisionCandidate>> ReadSupervisionCandidatesAsync(
@@ -142,7 +152,13 @@ public sealed partial class PostgresAllocator
         return await command.ExecuteScalarAsync(cancellationToken) is DateTime now ? AsUtc(now) : null;
     }
 
-    /// <summary>Renews a batch of active step leases in one SQL statement and returns the work identifiers still owned.</summary>
+    /// <summary>Renews available claims together, then retries any busy claims one at a time.</summary>
+    /// <remarks>
+    /// A fused completion can hold several intents in a different order. Never wait for one of
+    /// them while holding its peers. A skipped lock is not evidence that the lease was lost.
+    /// The batch uses tuple locations only within the statement that checked ownership.
+    /// A concurrent update changes the location and sends the claim through the fresh checks.
+    /// </remarks>
     internal static async Task<HashSet<Guid>> RenewLeaseBatchAsync(
         NpgsqlDataSource dataSource,
         IReadOnlyList<SupervisedClaim> claims,
@@ -183,12 +199,60 @@ public sealed partial class PostgresAllocator
         command.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = duration });
 
         var renewed = new HashSet<Guid>(count);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        List<SupervisedClaim>? busy = null;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            renewed.Add(reader.GetGuid(0));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (await reader.IsDBNullAsync(1, cancellationToken))
+                {
+                    (busy ??= []).Add(claims[checked((int)reader.GetInt64(0) - 1)]);
+                }
+                else
+                {
+                    renewed.Add(reader.GetGuid(1));
+                }
+            }
+        }
+
+        if (busy is not null)
+        {
+            foreach (var claim in busy)
+            {
+                if (await RetryBusyRenewalAsync(connection, claim, duration, cancellationToken))
+                {
+                    renewed.Add(claim.WorkId);
+                }
+            }
         }
 
         return renewed;
+    }
+
+    /// <summary>Recheck the generation and acquire the intent before sampling the expiry clock.</summary>
+    private static async Task<bool> RetryBusyRenewalAsync(
+        NpgsqlConnection connection, SupervisedClaim claim, TimeSpan duration, CancellationToken cancellationToken)
+    {
+        var address = claim.Address;
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (await LockGenerationSharedAsync(transaction, address.Tenant, address.Scope, cancellationToken) != address.Generation)
+        {
+            return false;
+        }
+
+        await using var intent = Command(transaction, """
+            SELECT 1 FROM bifrost_allocation.intent
+            WHERE tenant = $1 AND invocation_id = $2 AND work_id = $3 AND lease_id = $4
+            FOR NO KEY UPDATE
+            """, address.Tenant, address.InvocationId, claim.WorkId, claim.LeaseId);
+        if (await intent.ExecuteScalarAsync(cancellationToken) is null)
+        {
+            return false;
+        }
+
+        var renewedAt = await RenewLockedSupervisedLeaseAsync(
+            transaction, address, claim.WorkId, claim.LeaseId, duration, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return renewedAt.HasValue;
     }
 }

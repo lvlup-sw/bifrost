@@ -6,6 +6,7 @@
 
 using Marten;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
@@ -146,5 +147,96 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That(renewed.Count).IsEqualTo(1);
         await Assert.That(renewed.Contains(claimB.WorkId)).IsFalse();
+    }
+
+    /// <summary>A completion holding one claim can still lock its peer while renewal waits.</summary>
+    [Test]
+    [Arguments("live")]
+    [Arguments("superseded")]
+    [Arguments("expired")]
+    public async Task BatchedRenewalReleasesPeersBeforeWaitingForAContendedClaim(string state)
+    {
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 });
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs);
+        await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), inputs);
+        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(
+            fixture.PhysicalPool, [DispatcherRole()], TimeSpan.FromMinutes(1), 4, default))!;
+        await Assert.That(claims.Count).IsEqualTo(2);
+        var free = claims[0];
+        var busy = claims[1];
+        await using var blocker = await fixture.Database.OpenConnectionAsync();
+        if (state == "expired")
+        {
+            await using var shorten = new NpgsqlCommand(
+                """
+                UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() + interval '3 seconds'
+                WHERE tenant = $1 AND work_id = $2
+                """, blocker);
+            shorten.Parameters.AddWithValue(busy.Address.Tenant);
+            shorten.Parameters.AddWithValue(busy.WorkId);
+            await shorten.ExecuteNonQueryAsync();
+        }
+
+        await using var transaction = await blocker.BeginTransactionAsync();
+        await using var hold = new NpgsqlCommand(
+            "SELECT 1 FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2 FOR UPDATE", blocker, transaction);
+        hold.Parameters.AddWithValue(busy.Address.Tenant);
+        hold.Parameters.AddWithValue(busy.WorkId);
+        await hold.ExecuteScalarAsync();
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        HashSet<Guid> renewed;
+        var renewal = PostgresAllocator.RenewLeaseBatchAsync(fixture.Database, claims, TimeSpan.FromMinutes(3), timeout.Token);
+        try
+        {
+            await using var waiting = fixture.Database.CreateCommand(
+                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))");
+            waiting.Parameters.AddWithValue(blocker.ProcessID);
+            while (await waiting.ExecuteScalarAsync(timeout.Token) is not true)
+            {
+                await Task.Delay(10, timeout.Token);
+            }
+
+            await using var peer = new NpgsqlCommand(
+                """
+                SELECT lease_expires_at > clock_timestamp() + interval '2 minutes'
+                FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2 FOR UPDATE NOWAIT
+                """, blocker, transaction);
+            peer.Parameters.AddWithValue(free.Address.Tenant);
+            peer.Parameters.AddWithValue(free.WorkId);
+            await Assert.That(await peer.ExecuteScalarAsync(timeout.Token) is true).IsTrue();
+            if (state == "expired")
+            {
+                await using var expired = new NpgsqlCommand(
+                    "SELECT lease_expires_at <= clock_timestamp() FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id = $2",
+                    blocker, transaction);
+                expired.Parameters.AddWithValue(busy.Address.Tenant);
+                expired.Parameters.AddWithValue(busy.WorkId);
+                while (await expired.ExecuteScalarAsync(timeout.Token) is not true)
+                {
+                    await Task.Delay(25, timeout.Token);
+                }
+            }
+            else if (state == "superseded")
+            {
+                await using var change = new NpgsqlCommand(
+                    "UPDATE bifrost_allocation.intent SET lease_id = gen_random_uuid() WHERE tenant = $1 AND work_id = $2",
+                    blocker, transaction);
+                change.Parameters.AddWithValue(busy.Address.Tenant);
+                change.Parameters.AddWithValue(busy.WorkId);
+                await change.ExecuteNonQueryAsync(timeout.Token);
+            }
+
+            await transaction.CommitAsync(timeout.Token);
+        }
+        finally
+        {
+            await transaction.DisposeAsync();
+            renewed = await renewal;
+        }
+
+        await Assert.That(renewed.Contains(free.WorkId)).IsTrue();
+        await Assert.That(renewed.Contains(busy.WorkId)).IsEqualTo(state == "live");
     }
 }
