@@ -134,6 +134,7 @@ internal static class Program
                 var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
                 var walEnd = await BenchWal.PositionAsync(connection);
                 var after = await ReadCountersAsync(monitorConn, dbName);
+                await TraceStatementsAsync(monitorConn, dbName, $"embedded/{runs}");
                 await BenchWal.ReportAsync(connection, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
                 await WorkflowCensus.VerifyAsync(connection, WarmupRuns + runs, Steps, embedded: true);
                 double n = runs;
@@ -232,6 +233,33 @@ internal static class Program
             }
 
             await Task.Delay(5);
+        }
+    }
+
+    private static async Task TraceStatementsAsync(string monitorConn, string dbName, string label)
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_TRACE") != "1")
+        {
+            return;
+        }
+
+        await using var conn = new NpgsqlConnection(monitorConn);
+        await conn.OpenAsync();
+        string sql = $"""
+            SELECT s.calls, round(s.total_exec_time::numeric, 2), round(s.mean_exec_time::numeric, 3), s.wal_bytes, left(regexp_replace(s.query, '\s+', ' ', 'g'), 120)
+            FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
+            WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'
+            ORDER BY s.total_exec_time DESC LIMIT 15
+            """;
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("db", dbName);
+        await using var r = await cmd.ExecuteReaderAsync();
+        await Console.Error.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"--- trace {label}"));
+        while (await r.ReadAsync())
+        {
+            await Console.Error.WriteLineAsync(string.Create(
+                CultureInfo.InvariantCulture,
+                $"{r.GetInt64(0),6} calls {r.GetDecimal(1),9} exec-ms {r.GetDecimal(2),8} mean-ms {r.GetDecimal(3),10} walB  {r.GetString(4)}"));
         }
     }
 
