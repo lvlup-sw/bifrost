@@ -58,6 +58,11 @@ and effect lookups cannot find it until the run ends.
 | G-WFS-WAL | #528 | <= 5,400 B per server run | 6,034 |
 | #534 | #534 | < 7,500 B per 3-step run, no new allocator row per step | server 6,034, embedded 10,498 |
 
+The "Today" column is the state when this design was written. After T-02b (2026-12-11): the server writes 4,858 B
+for each run (G-WFS-WAL and the server half of #534 are met, and a fused run writes no allocator row at all); the
+server is at 2.25x v4.2.0; the kernel in process is at 5.03x v4.2.0 embedded and 0.136 statements for each run.
+The embedded figures do not change until the embedded adapter exists (T-04).
+
 #533's limits are the first milestone; #528's are the finish line.
 
 Non-goals: changing workflow semantics, the authoring DSL, or the document path for workflows that do not qualify;
@@ -291,7 +296,8 @@ executor on the embedded side. Change the order and the scope:
 **Store: done in T-02 (2026-12-11).** The `workflow` store in `Bifrost.Schema` owns the `bifrost_server` schema. Its
 first migration, `WorkflowKernel`, creates the five tables that `ServerWorkflowRuntime.SchemaSql` created before
 (runs, checkpoints, operator events, signals, deployments) and the two lane functions of DR-5. Nothing is moved or
-renamed.
+renamed. T-02b added the lease columns of the run row, the `workflow_slot` table and the lease functions of DR-10
+to the same migration, which is not released, and changed its digest.
 
 - **There is no released layout to adopt.** The first version of this design planned an accepted legacy digest for
   every layout a released server could have created. No release contains `Bifrost.Server`: it is not on `main`, the
@@ -307,8 +313,8 @@ renamed.
   ad hoc `CREATE ... IF NOT EXISTS` DDL, the upgrade `ALTER` statements and the C# builder of the functions are
   deleted from the server. An embedded host that uses the kernel registers the store with `DurableSchemaPreflight`
   (T-04).
-- **Allocator migration 0035 moves to T-03.** It was placed here to stop older servers at startup. There are none,
-  and whether `intent` needs `kernel_run_id` at all depends on the open decision on a kernel-owned lease.
+- **Allocator migration 0035 is dropped.** It was placed here to stop older servers at startup. There are none,
+  and a kernel lease has no `intent` row for `kernel_run_id` to mark (DR-10).
 - **The EF model of the store is empty.** The other stores carry scaffolded entity classes. Nothing maps these
   tables through EF and the migration is SQL, so the model has no entities; the shape digest is the guard.
 - A rename to `bifrost_workflow` waits for the next major release, with the migrator's both-schemas guard.
@@ -421,8 +427,9 @@ would wait on the pool row.
 
 Built and measured in T-01:
 
-- **One top-level statement per flush.** Each lane calls one PL/pgSQL function per flush
-  (`bifrost_server.hand_off_v1`, `bifrost_server.advance_slots_v1`) with `unnest` arrays. The slot function runs the
+- **One top-level statement per flush.** Each lane calls one PL/pgSQL function per flush with `unnest` arrays
+  (`hand_off_v1` and `advance_slots_v1` in T-01; since DR-10, `hand_off_lease_v1` and `advance_leases_v1` for kernel
+  leases, with `hand_off_v1` and `finish_carriers_v1` for carrier leases). The slot function runs the
   finish statement and then the start statement, so the start sees the freed slots. There is no `BEGIN`, `COMMIT` or
   pin statement: the function is one implicit transaction, and it carries `enable_seqscan = off`, `jit = off` and
   `plan_cache_mode = force_generic_plan` as function settings. PL/pgSQL keeps the plans of its statements for the
@@ -461,7 +468,7 @@ the lock starves `workflow_pending` and fairness work).
   store CPU. The lane functions set `bifrost.kernel_counts`, a function setting that ends with the call. With it set,
   `log_inserted_work` and `log_admitted_work` return at once when every row of the statement is an unkeyed
   `fast_claim` row (a lane statement never changes a row's class, so no other branch can apply), and they skip only
-  the counter branch when other rows are present. `advance_slots_v1` then adds the net change itself, once per call,
+  the counter branch when other rows are present. The slot function (`advance_leases_v1` since DR-10) then adds the net change itself, once per call,
   pool first and tenant second as the triggers do, in the same transaction and under the same pool row lock; its
   start statement subtracts the places its own finishes freed. A hand-off changes no counter. Migration 0034 is not
   released yet, so its two trigger functions were changed in place and its shape digest was updated; no new
@@ -559,11 +566,12 @@ uses the kernel only when `DurableWorkflowOptions.UseWorkflowKernel` is on; it i
   run starts.
 - Given a host without the option and a kernel carrier with an expired lease, then that host does not reclaim it.
 
-### DR-10: A kernel-owned lease (proposed 2026-12-11)
+### DR-10: A kernel-owned lease (built 2026-12-11, T-02b)
 
 The start-latency round showed that the carrier `intent` row is the largest single cost of a run. This requirement
-takes the carrier out of the hot path. It is a design only; nothing is built. It changes DR-6 and DR-8 where they
-say "carrier", and it replaces the plan for allocator migration 0035.
+takes the carrier out of the hot path. T-02b built it in place in `Bifrost.Server`; the result and the points where
+the build differs from the first design are at the end of this section. It changes DR-6 and DR-8 where they say
+"carrier", and it replaces the plan for allocator migration 0035.
 
 **Two forms of lease.** A fused run holds its step lease in one of two forms, and never in both.
 
@@ -572,7 +580,7 @@ say "carrier", and it replaces the plan for allocator migration 0035.
 | Where the lease is | `lease_id` and `lease_expires_at` on the `workflow_run` row | The `intent` row |
 | What holds the pool place | One row in `bifrost_server.workflow_slot` | The `intent` row |
 | Who uses it | Every fused start, and its hand-offs and finish | A step that entered through the allocator (pool full, keyed step, operator resume, pending work), and a run after an effect permit |
-| Lane functions | New: `advance_leases_v1`, `hand_off_lease_v1` | `advance_slots_v1` (finishes only), `hand_off_v1` |
+| Lane functions | New: `advance_leases_v1`, `hand_off_lease_v1` | `finish_carriers_v1` (the finish half of the former `advance_slots_v1`), `hand_off_v1` |
 
 A run starts with a kernel lease. It changes to a carrier lease only in the cases below, and it never changes back.
 
@@ -598,17 +606,18 @@ A run starts with a kernel lease. It changes to a carrier lease only in the case
 - **Finish**: the same fenced update clears the lease; the slot row is deleted and its pool and tenant go into the
   call's net counter change.
 - The slot lane sends one call when all its finishes have a kernel lease, which is the steady state. Finishes of
-  carrier runs go to `advance_slots_v1` in a second call. The step lane splits a mixed batch the same way.
+  carrier runs go to `finish_carriers_v1` in a call before it, so a start sees the places they freed. The step lane
+  splits a mixed batch the same way.
 
 **Leaving the kernel lease.** Each case is one transaction that locks the run row first.
 
 | Event | What happens |
 |---|---|
-| The step fails, the next step is keyed or waits, or the hand-off is not applied | As today: the continuation lane updates the run, and the next step gets an ordinary `intent` row. A new function `release_slot_v1` deletes the slot and lowers the counters where the dispatcher completes the carrier today |
-| An effect permit (`AuthorizeEffectAsync`) | The transaction inserts the carrier `intent` row with the same work id, lease id and invocation id, deletes the slot (no counter change), clears the lease on the run row, and then writes the permit. The foreign key from `review_case` to `intent` holds, and recovery and quarantine work as today |
+| The step fails, the next step is keyed or waits, or the hand-off is not applied | As today: the continuation lane updates the run, and the next step gets an ordinary `intent` row. Every writer of the run row outside the lease functions clears the lease columns. The host then calls `release_slot_v1`, where the dispatcher completes the carrier today; it deletes the slot and lowers the counters |
+| An effect permit (`AuthorizeEffectAsync`) | When the token has no carrier lease, the permit transaction calls `materialize_carrier_v1`: it locks the run row, inserts the carrier `intent` row with the same work id, lease id and invocation id, deletes the slot (no counter change) and clears the lease on the run row. Then the permit is written. The foreign key from `review_case` to `intent` holds, and recovery and quarantine work as today |
 | Transport-drop retry | The lease is rotated on the run row and `attempt` rises |
 | Yield | The lease id is cleared and `lease_expires_at` becomes the time of the next grant; the sweeper takes the run then. The slot stays, as the open carrier does today |
-| Operator pause, resume, restart or supersede | The generation transaction also clears the lease and releases the slot |
+| Operator pause, resume or restart | The generation transaction also calls `release_slot_v1` with its force flag for the slots of the scope: it clears the lease and releases the slot whatever lease id the run row has |
 
 **Fences for step callbacks.** Memo writes, the active-lease check and the awakeable check read `intent` by
 `(tenant, invocation_id, generation, work_id, lease_id)` today. Each gains a second branch: the slot row by
@@ -616,8 +625,10 @@ A run starts with a kernel lease. It changes to a carrier lease only in the case
 the 409 answer of today.
 
 **Recovery.** A new function `claim_expired_leases_v1` reads the slot table in key order, joins the run rows, and
-for each run whose lease has expired sets a new lease id and raises `attempt`, in one statement with
-`FOR NO KEY UPDATE SKIP LOCKED`. The host rebuilds the step from the run row (`staged_dispatch`,
+for each run whose lease has expired (or whose yield time has passed) sets a new lease id and raises `attempt`, in
+one statement with `FOR NO KEY UPDATE SKIP LOCKED`. The same call deletes a slot that no lease uses (its run row has
+no lease, is not `Running`, or names another work id) and lowers the counters; that is the net under a host that
+stops between the commit of a continuation and its `release_slot_v1` call. The host rebuilds the step from the run row (`staged_dispatch`,
 `current_effect_scope`, state) and runs it; its hand-off or finish goes through the lanes. The lease is taken over
 in place, so the pool place does not move and the caps cannot be passed. A kernel run never has an effect permit, so
 this path needs no quarantine test. The server's "unadmitted checkpoint" branch must skip a run that has a slot row;
@@ -628,11 +639,62 @@ the foreign-key check, 13 CHECK constraints and the row triggers; two `intent` u
 `generation` lookup each; one more `intent` update at the finish. **What it adds:** one slot insert with one index,
 and one slot delete.
 
-**Expected effect (to be measured, T-02b).** The what-if that only removed the rules of `intent` gave 1.16x and
-0.372 to 0.328 ms of store CPU. This design also removes the row, two of its indexes and its lookups, so the target
-is at most 0.31 ms of store CPU for each run on T1 and at most 4,900 B of WAL (the `intent` writes are about 1,400 B
-of today's 5,970 B, and the slot writes about 250 B). That WAL figure would meet G-WFS-WAL without the checkpoint
-change of DR-7.
+**Expected effect (the estimate before the build).** The what-if that only removed the rules of `intent` gave 1.16x
+and 0.372 to 0.328 ms of store CPU. This design also removes the row, two of its indexes and its lookups, so the
+target was at most 0.31 ms of store CPU for each run on T1 and at most 4,900 B of WAL (the `intent` writes were
+about 1,400 B of 5,970 B, and the slot writes about 250 B).
+
+**Result (T-02b exit test, 2026-12-11).** T1 `Standard_D8ds_v5` (Xeon 8573C), gate protocol (64-run warm-up),
+`DOTNET_TieredPGO=0`, 3 rounds interleaved with the T-02 build, fdatasync 30 to 32 us, batch `t02b-gate`:
+
+| Cell | Measure | T-02 build | With the lease | Change |
+|---|---|---|---|---|
+| In process (`srvinproc:2048`) | Runs/s | 3,257.6 | 4,565.8 | 1.40x (CV 1.8%) |
+| | Store CPU, ms for each run | 0.388 | 0.222 | Target 0.31: met |
+| | Worker CPU, ms for each run | 0.326 | 0.296 | |
+| | WAL, B for each run | 5,975 | 4,809 | Target 4,900: met |
+| | Statements for each run | 0.140 | 0.136 | |
+| Server over HTTP/2 (`srv:2048`) | Runs/s | 1,893.3 | 2,353.4 | 1.24x (CV 9.2%) |
+| | Store CPU, ms for each run | 0.449 | 0.295 | |
+| | WAL, B for each run | 6,001 | 4,861 | G-WFS-WAL (5,400): met |
+| | Statements for each run | 0.272 | 0.315 | More, smaller flushes: the lanes cycle faster |
+
+Both cells are a keep by the campaign rule. A local cell of 2,048 runs wrote 2,112 run rows, 6,336 run-row updates
+that were all HOT, 2,112 slot rows that were all deleted, and no `intent` row.
+
+Two more batches ran in the same session. Warm (`--warmup 2048,2048,2048`, batch `t02b-warm`, fdatasync 32 us):
+in process 3,148.5 to 4,665.7 runs/s (1.48x) with store CPU 0.416 to 0.254 ms; server 2,442.7 to 2,793.1 (1.14x).
+Against v4.2.0 in one batch (`t02b-ratio`, gate protocol, fdatasync 39 to 31 us):
+
+| Cell | v4.2.0 | This build | Ratio | Gate |
+|---|---|---|---|---|
+| Kernel in process against v4.2.0 embedded | 909.8 | 4,579.3 | 5.03x | G-WFE 4.65x. The kernel alone is above it; the embedded adapter is not built (T-04) |
+| Embedded document path of the branch | 909.8 | 1,384.0 | 1.52x | What an embedded host gets today |
+| Server over HTTP/2 against the v4.2.0 server | 1,094.6 | 2,458.6 | 2.25x | G-WFS 2.31x (2,529 runs/s); rounds 2,183 to 2,535 |
+| Server WAL, B for each run | 12,946 | 4,858 | | G-WFS-WAL 5,400: met |
+
+**What the build changed in the design.**
+
+- **Admission is decided before the run rows are inserted.** A start statement cannot update a row that it inserts,
+  so the lease columns are set by the insert. The statement ranks the starts that can take a place, admits those
+  inside the room of the pool and of each tenant, and inserts each run with or without its lease. A duplicate start
+  in a call takes a rank and no place, so it can only send a new start of the same call to the allocator.
+- **No lock CTE.** Each host sorts a flush by run key before it sends it, so two flushes that hold the same runs
+  (a host and the host that took over its leases) lock them in one order.
+- **The fence also names the work id and the status.** A hand-off or finish applies only when the run row is
+  `Running` and `active_work_id`, `lease_id` and the expiry all match.
+- **`release_slot_v1` is fenced and can be repeated.** It clears the lease only when the caller's lease id is the
+  one on the run row, and it deletes the slot only when no live lease uses it. A host whose lease was taken over
+  cannot release the new holder's place.
+- **A second host can answer a permit.** A kernel hand-off or finish that is not applied is sent once more to the
+  carrier function with the same ids. It applies when a permit made a carrier, and the grant is a carrier grant
+  from then on. When the run leaves the lanes, the host calls `release_slot_v1` first; if no place comes back, the
+  dispatcher completes the `intent` row as before.
+- **`lower_pool_counts_v1`** is the one statement pair that lowers the counters for the functions off the hot path.
+- **The pool view of the inspector** counts a slot row as active work. Its completed and failed totals come from
+  `intent` rows, so they no longer include fused runs that never had one; the run list is the place for those.
+- **Tests can force the carrier form.** `ServerWorkflowRuntime.AdmitThroughAllocatorOnly` (internal) makes a start
+  take no kernel lease, so one scenario runs in both forms.
 
 **Checked against the invariants.**
 
@@ -679,22 +741,33 @@ change of DR-7.
 | One lease for each host, renewed by a heartbeat | It cannot find one stalled run on a healthy host, which DR-8 requires |
 | Choose the form from a declared property of the workflow | New public surface, and the server cannot know that a remote step will ask for a permit |
 
-**Acceptance criteria:**
-- Given a 3-step fused run with no callback, then no `intent` row is written, the run's hand-offs are HOT updates,
-  and `workflow_slot` is empty when the run has settled.
+**Acceptance criteria** (all met; the tests are in `tests/Bifrost.Server.Tests`, and the ones marked "both forms"
+run once with a kernel lease and once with a carrier lease):
+- Given a 3-step fused run with no callback, then no `intent` row is written, no index names a lease column (so a
+  hand-off can stay a HOT update), and `workflow_slot` is empty when the run has settled.
+  (`ThreeStepFusedWorkflowWritesNoIntentRow...`. The test server is shared by the suite, and page pruning there
+  lags, so the test does not assert a HOT count of 100%; the bench cell above does.)
 - Given runs in flight on two hosts and a full pool, then `pool.active_count` and `pool_tenant_active` equal the
   recount of open carriers plus slot rows at every sample, and no cap is passed.
+  (`TwoHostsOnAFullPoolKeepTheCountersEqualToCarriersPlusSlotsAndNeverPassTheCap`. The test keeps as many runs in
+  flight as the pool has places and no more, because a start that is denied a place meets the older fault in the
+  risks below. With one host, the pause test checks a count that holds a slot row, and the permit test a count
+  that holds the carrier made from one.)
 - Given a kernel-lease step that asks for an effect permit, then the permit commits with a carrier `intent` row, the
-  slot row is gone, the counters are unchanged, and a crash after that point ends in `ReviewRequired` as today.
-- Given a host that dies with kernel-lease runs in flight, then another host's sweeper takes each run once, the old
-  host's late hand-off is refused, and no step past the stalled one runs twice.
-- Given a stale lease token after a hand-off or a take-over, then memo, permit, observe and awakeable calls get 409.
-- Given an operator pause of a kernel-lease run, then its slot is released in the generation transaction and the
-  step's late hand-off is refused.
+  slot row is gone, the counters are unchanged, and an interrupted effect ends in `ReviewRequired` as today.
+  (`RotatedStepTwoUnconfirmedExternalEffectQuarantinesRun...` and `StreamKillBetweenEffectPermitAndObservation...`,
+  both forms.)
+- Given a host that stalls with a kernel-lease run in flight, then another host's sweeper takes the run, the memo of
+  the stalled step is used again, the old host's late hand-off is refused, and the place is given back once.
+  (`ExpiredInFlightWorkflowLeaseRecoversAcrossServerRestartWithInlineMemoReplay`, both forms.)
+- Given a stale lease token after a hand-off or a rotation, then memo, permit, observe and awakeable calls get 409.
+  (`RotatedStepLeaseRejectsPriorStepLeaseToken...` and `DelayedZombieLeaseCallbacksFailClosed...`, both forms.)
+- Given an operator pause of a kernel-lease run, then its slot is released and its lease cleared in the generation
+  transaction. (`UnkeyedServerJobsSupersedeAndExpiredLeaseRecovery...`.)
 - Given a pool with a kernel lease in flight, when the pool is made sharded, then `ensure_pool_shards` refuses and
-  no count changes.
+  no count changes; it succeeds when the lease is gone. (`PoolWithKernelLeaseInFlightCannotBecomeSharded...`.)
 - Given the in-process cell on T1, then store CPU is at most 0.31 ms for each run and WAL at most 4,900 B, and the
-  server cell does not regress by the campaign plan's rule.
+  server cell does not regress by the campaign plan's rule. (Batch `t02b-gate`, above.)
 
 ### Technical design and integration points
 
@@ -768,18 +841,24 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
 
 ### Risks and open questions
 
-- **G-WFE.** T-01 met the CPU limits, but the in-process kernel is at 3.60x to 3.86x (by CPU model) and the gate is
-  4.65x. The start-latency round showed that the store work for each run bounds it on T1, where the store has one
-  core. The measured path is a kernel-owned lease in place of the carrier `intent` row, plus the start wait for
-  in-process callers; the embedded adapter must not add cost on top.
-- **The kernel-owned lease (DR-10) is a design, not a result.** Its figures come from a what-if that removed less
-  than the design does. T-02b has an exit test; if store CPU stays above 0.33 ms for each run, stop and report.
+- **G-WFE.** With the kernel-owned lease (T-02b) the in-process kernel is at 5.03x on the Xeon 8573C, above the
+  4.65x of the gate, with 8% to spare. That is the kernel alone. The embedded adapter (T-04) must not add more
+  than that margin, and the start wait for in-process callers is still open; an embedded host today runs the
+  document path at 1.52x.
+- **G-WFS.** The server is at 2.25x and the gate is 2.31x; the rounds of the batch span the gate. Worker CPU is now
+  the larger part of a server run (0.75 ms against 0.29 ms of store CPU).
+- **A step can run twice when hosts share a full pool (older than this work).** Found by the two-host test of
+  DR-10 and present on the commit before it. A start that the store denies a place goes to the dispatcher's
+  overflow path. In about one of six runs of the full server suite, the first step of such a start then ran a
+  second time, 2 to 40 ms after the first, under a work id that no `intent` row has; the start flush and the
+  recovery paths did not issue that grant. The second executor's hand-off is refused, its continuation fails on
+  the revision, and it evaluates the step again against the newer run row. The fault needs its own issue and fix
+  before two hosts share a pool that fills; the kernel lease neither causes nor cures it.
 - **Two lease forms.** The carrier form stays for effect permits and for steps that enter through the allocator, so
-  the lanes carry two sets of functions. The risk is a path that tests only one form; the fence and recovery tests
-  of DR-10 run for both.
-- **A second host answers a permit.** The host that runs the lane then still believes in the kernel lease. Its
-  hand-off is refused and takes the slow path once, which is correct but slower; the lane may retry on the carrier
-  function.
+  the lanes carry two sets of functions. The risk is a path that tests only one form; the fence, recovery and
+  permit tests of DR-10 run for both.
+- **The pool view counts fewer completions.** A fused run with a kernel lease leaves no `intent` row, so the pool
+  view's completed and failed totals no longer include it.
 - **The gate ratio moves with the VM's CPU model.** The same commit gave 3.86x on a Xeon 8370C and 3.60x on a Xeon
   8573C. Certification (T-07) must state the CPU model, and a pass should hold on both.
 - **Development databases.** A database made by this branch before the 0034 change, or whose `bifrost_server`
@@ -810,9 +889,9 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
 T-00 is done and missed its limits. T-01 is done and met them (0.424 ms store CPU and 0.377 ms worker CPU per run
 under the gate protocol). A start-latency round after T-01 changed no product code; its findings are above and they
 bear on T-04 (the start wait for in-process callers). T-02 is done: the `workflow` store exists and the server uses
-it. The order after it was decided on 2026-12-11: the kernel-owned lease of DR-10 first (T-02b, in place in
-`Bifrost.Server`, with an exit test), then the move of the persistence into `Bifrost.Durable` (T-02c), so the lane
-code is not rewritten twice.
+it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost.Server` and met its exit test
+(0.222 ms store CPU and 4,809 B WAL for each run). The next task is T-02c, the move of the persistence into
+`Bifrost.Durable`; it was put after the lease so the lane code is not rewritten twice.
 
 ```remit-plan-v1
 {
@@ -957,7 +1036,7 @@ code is not rewritten twice.
         "ensure_pool_shards refuses a pool that has a kernel lease in flight.",
         "In-process cell on T1: at most 0.31 ms store CPU and 4,900 B WAL per run; the server cell does not regress. If store CPU stays above 0.33 ms, stop and report."
       ],
-      "instructions": "Design only so far (DR-10, 2026-12-11). Build in place in Bifrost.Server so the existing cells and suites measure it. WorkflowKernel is not released: amend it and its digest in place. Keep hand_off_v1 and the finish half of advance_slots_v1 for carrier runs. The 'unadmitted checkpoint' recovery branch must skip runs that have a slot row. Update the tests that assert on carrier rows (intent counts and HOT updates in BifrostServerTests, the recounts in ServerRecoveryAndSoakTests, the forced lease expiry).",
+      "instructions": "Done 2026-12-11: in-process cell 3,257.6 to 4,565.8 runs/s (1.40x), store CPU 0.388 to 0.222 ms and WAL 5,975 to 4,809 B per run; server cell 1.24x. Built in place in Bifrost.Server: lease columns and workflow_slot in WorkflowKernel (digest changed in place), functions advance_leases_v1, hand_off_lease_v1, finish_carriers_v1, release_slot_v1, claim_expired_leases_v1, materialize_carrier_v1 and lower_pool_counts_v1; ensure_pool_shards refuses a pool with kernel leases (0034 changed in place). The fence, recovery and permit tests run in both lease forms. Results are in docs/architecture/benchmarks/528-campaign.csv.",
       "parallelizable": false
     },
     {

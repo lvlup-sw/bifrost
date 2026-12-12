@@ -953,7 +953,9 @@ internal static class Program
     /// for a trigger that leaves at once for kernel statements. <c>bare-carrier</c> removes the CHECK constraints, the
     /// foreign key and every trigger from <c>intent</c> and keeps its indexes: the least that a kernel-owned lease would
     /// save. <c>no-checkpoints</c> skips every insert into <c>workflow_checkpoint</c>.
-    /// <c>bare-carrier-no-checkpoints</c> does both.
+    /// <c>bare-carrier-no-checkpoints</c> does both. Since the kernel-owned lease (#533 DR-10) a fused run writes no
+    /// <c>intent</c> row, so the presets that change <c>intent</c> now bear only on work that enters through the
+    /// allocator.
     /// </remarks>
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "The statements are compile-time constants.")]
     private static async Task ApplyWhatIfAsync(string harnessConn)

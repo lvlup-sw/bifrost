@@ -210,6 +210,43 @@ The design's DR-10 puts the step lease of a fused run on its `workflow_run` row 
 in a new `workflow_slot` table. The carrier `intent` row stays only for a run with an effect permit and for steps
 that enter through the allocator. Nothing is built. The order is now T-02b (the lease, in place in the server, with
 an exit test of 0.31 ms store CPU and 4,900 B WAL for each run), then T-02c (the move into `Bifrost.Durable`).
+
+### Update: the kernel-owned lease is built (2026-12-11, sixth session)
+
+T-02b built DR-10 in place in `Bifrost.Server` and it met its exit test. One T1 session (Xeon 8573C, one billed
+hour), three batches; the rows are in the scoreboard.
+
+| Batch | Cell | Base | With the lease | Ratio |
+|---|---|---|---|---|
+| `t02b-gate` (gate protocol, against the T-02 build) | In process | 3,257.6 runs/s, store 0.388 ms, WAL 5,975 B | 4,565.8 runs/s, store 0.222 ms, WAL 4,809 B | 1.40x |
+| | Server over HTTP/2 | 1,893.3 runs/s, store 0.449 ms, WAL 6,001 B | 2,353.4 runs/s, store 0.295 ms, WAL 4,861 B | 1.24x |
+| `t02b-warm` (warm, against the T-02 build) | In process | 3,148.5 | 4,665.7 | 1.48x |
+| | Server over HTTP/2 | 2,442.7 | 2,793.1 | 1.14x |
+| `t02b-ratio` (gate protocol, against v4.2.0) | Kernel in process against v4.2.0 embedded | 909.8 | 4,579.3 | 5.03x (G-WFE 4.65x) |
+| | Server against the v4.2.0 server | 1,094.6 | 2,458.6 | 2.25x (G-WFS 2.31x) |
+
+What this means for the plan:
+
+- **G-WFS-WAL is met** (4,858 B against 5,400), without the checkpoint change of DR-7. That change is now only a
+  further saving (about 2,000 B more by the earlier what-if).
+- **G-WFS is 3% short** and inside the noise of one batch. Store CPU is now 0.29 ms of a server run and worker CPU
+  0.75 ms, so the next server gain is on the worker side (the HTTP/2 hop, S-items), not in the store.
+- **The kernel is above G-WFE by itself** (5.03x). The embedded adapter (T-04) has 8% to spend, and the start wait
+  for in-process callers (1.06x to 1.08x in the start-latency round) is still unused.
+- **Next: T-02c**, the move of the persistence into `Bifrost.Durable`, with no behavior change.
+
+Notes for the next sessions:
+
+- The `Bifrost.Durable.Tests` suite uses the schemas of the database that `BIFROST_ALLOCATION_TEST_CONN` names, not
+  a private database. After a migration is changed in place, drop the `bifrost_*` schemas of that database, or the
+  suite stops with `Unrecognized allocator schema shape`.
+- On a PostgreSQL server that other tests share, page pruning lags and some run-row updates are not HOT. Measure
+  the HOT ratio in a bench cell (it was 6,336 of 6,336), not in the suite.
+- The local workstation store has two regimes (about 0.01 and 0.15 WAL syncs for each run) and changes between
+  them from one cell to the next; both arms see it. Only the T1 batches count.
+- **An older fault, found here:** with two hosts on one pool that fills, the first step of a start that was denied
+  a place can run twice (design record, risks). It is on the commit before T-02b too. It needs its own issue.
+
 Allocator migration 0035 is dropped.
 
 ## 3. Measurement protocol
