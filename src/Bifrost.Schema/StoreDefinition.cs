@@ -50,6 +50,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000035_LowDepthRelaxedCollapse", "c1f9c8f90211399f27eede8c2c89bbf5bc07f9ace2c14d91e4d2a3db3e526fea"),
                 ("20261204000036_FastDispatchTransitions", "d0cd36fae727f29f03e97ad14cd76c2e4c4d4f02be9fbce4e7ebca2cbce66382"),
                 ("20261204000037_CompactHotLeaseAndPoolCounts", "75267fde3432312762cc9eb50f7feca71e5671520a6c92cce5541c82356fbf29"),
+                ("20261204000038_HeapLocalCompletions", "f07f15d107167f72d3fd00f409bdfb144d3a9e984b272f35b3cde8420c3e68e6"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()

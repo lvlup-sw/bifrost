@@ -40,3 +40,13 @@ The upgrade test queues nine FIFO jobs at migration 34 and 17 Relaxed jobs at 35
 Do not expand a rollout until the startup path is compatible. Use a schema-aware build for rollback and keep migration 36 installed. Stop new claims, drain committed work or let recovery reclaim expired leases, and check the receipts and per-tenant progress before resuming. Do not erase migration history or suppress the schema check in production.
 
 The allocator suite passed 135 cases including the upgrade. Its one skipped crash case passed under the [dedicated crash driver](../../../scripts/benchmarks/verify-postgresql-grant-recovery.sh). A prior run of the direct-claim test saw zero immediately reserved slots after warm-up, then passed five isolated runs. Listener startup pulses all pools. An empty poll can reserve slots before a direct admission. The test now consumes that initial pulse before admitting its warm-up job and still requires two direct claims, two pending jobs and five completions.
+
+## Combined allocator follow-up
+
+The [sync batch](528-sync-gate.csv) compared the earlier kernel with the combined build at `1f525fe0`. It predates the recovery query correction and migration 0038. Use the [campaign results](528-campaign.csv) for that comparison only.
+
+On 0037 the 512-job FIFO completion test passed alone but only 122 of 512 updates (23.8%) stayed on the same heap page with an older snapshot open. A separate repeatable-read transaction now observes all 512 pending rows before grant and again after completion. This prevents PostgreSQL from reclaiming the pending versions while the test is running.
+
+Migration 0038 restores the 28% fillfactor from 0032 for newly filled intent pages. The pinned-reader test now clears its 90% heap-only update requirement. Existing pages are not rewritten. Reserving space for updates can increase the number of heap pages per pending batch. Measure that trade-off on the combined stack before promotion.
+
+For inline batches that move directly from pending to terminal success, neither version occupies a pool place. The existing guard now returns before the join that compares old and new counts. The kernel guard still runs first. Check both workflow transports, FIFO and Relaxed in the next paired Azure batch. No throughput gain is assumed for 0038.

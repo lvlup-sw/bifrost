@@ -9,6 +9,7 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
+    /// <summary>Keep the pending version visible so completion cannot depend on opportunistic pruning after grant.</summary>
     [Test]
     public async Task CompletionUpdatesOnIntentExecuteAsHotUpdatesAbovePointNineRatio()
     {
@@ -37,6 +38,11 @@ public sealed partial class PostgresAllocatorTests
             return true;
         });
 
+        await using var observer = await dataSource.OpenConnectionAsync();
+        await using var snapshot = await observer.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+        const string pending = "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND work_id IS NULL";
+        await Assert.That(await ExecuteAsync(observer, snapshot, pending, pool)).IsEqualTo((long)totalJobs);
+
         var granted = await InTransactionAsync(
             connection,
             tx => this.allocator.GrantBatchAsync(tx, pool, totalJobs, limits, TimeSpan.FromMinutes(5)));
@@ -64,6 +70,8 @@ public sealed partial class PostgresAllocatorTests
             });
         await Assert.That(applied.Count).IsEqualTo(totalJobs);
         await Assert.That(completionUpdates).IsEqualTo(totalJobs);
+        await Assert.That(await ExecuteAsync(observer, snapshot, pending, pool)).IsEqualTo((long)totalJobs);
+        await snapshot.CommitAsync();
         double hotRatio = (double)completionHotUpdates / completionUpdates;
         await Assert.That(hotRatio).IsGreaterThanOrEqualTo(0.90);
 
@@ -484,9 +492,9 @@ public sealed partial class PostgresAllocatorTests
     }
 
     [Test]
-    public async Task SchemaMigratorUpgradesFreshV400AndV410FixturesToMigration0037WithZeroShapeDrift()
+    public async Task SchemaMigratorUpgradesFreshV400AndV410FixturesToMigration0038WithZeroShapeDrift()
     {
-        const string target = "20261204000037_CompactHotLeaseAndPoolCounts";
+        const string target = "20261204000038_HeapLocalCompletions";
 
         await using (var freshDb = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None))
         await using (var freshConn = new NpgsqlConnection(freshDb.ConnectionString))
@@ -560,12 +568,12 @@ public sealed partial class PostgresAllocatorTests
                 await tx31.CommitAsync();
             }
 
-            await using (var tx37 = await v41Conn.BeginTransactionAsync())
+            await using (var tx38 = await v41Conn.BeginTransactionAsync())
             {
-                await SchemaMigrator.ApplyAsync("allocator", target, tx37, CancellationToken.None);
-                var plan37 = await SchemaMigrator.PlanAsync("allocator", tx37, CancellationToken.None);
-                await Assert.That(plan37.State).IsEqualTo("current");
-                await tx37.CommitAsync();
+                await SchemaMigrator.ApplyAsync("allocator", target, tx38, CancellationToken.None);
+                var plan38 = await SchemaMigrator.PlanAsync("allocator", tx38, CancellationToken.None);
+                await Assert.That(plan38.State).IsEqualTo("current");
+                await tx38.CommitAsync();
             }
 
             await Assert.That(await ReadPoolActiveCountAsync(v41Conn, "pool-upg")).IsEqualTo(1);
