@@ -1018,6 +1018,9 @@ public sealed class BifrostServerTests
             });
             await Task.WhenAll(tasks);
 
+            await Assert.That(runtime.ResidentPayloadCount).IsEqualTo(0).Because(
+                "a fused worker consumes the next step directly, so no payload should outlive its completed run");
+
             var stepHistory = await runtime.ReadSynthesizedStepWorkHistoryAsync("tenant-hot", "hot-three-step", 1, "hot-run-0");
             await Assert.That(stepHistory.Count).IsEqualTo(3);
             await Assert.That(stepHistory.Select(h => h.NodeKey).SequenceEqual(["step-1", "step-2", "step-3"])).IsTrue();

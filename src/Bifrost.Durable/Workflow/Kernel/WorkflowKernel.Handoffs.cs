@@ -124,6 +124,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// <see cref="HandOffCallSql"/>, which also takes each kernel hand-off that was not applied: an effect permit
     /// gives a run a carrier lease with the same ids, and another host can answer the permit, so only the store knows
     /// the form. A hand-off that the carrier call applies makes the next grant a carrier grant.
+    /// The current worker receives the payload through FusedNextStepGrant. A cache entry would
+    /// outlive that worker and could shadow a later dispatch of the same invocation.
     /// </remarks>
     private async Task FlushFusedStepHandoffBatchAsync(List<PendingFusedStepHandoff> batch)
     {
@@ -309,7 +311,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             var entry = batch[i];
             if (rotatedTimes[i] is { } rotatedAt)
             {
-                this.CacheResidentGrantPayload(entry.CurrentGrant.InvocationId, nextPayloadObjects[i]);
                 var nextLease = new AllocationLease(
                     carrierWorkIds[i],
                     nextLeaseIds[i],

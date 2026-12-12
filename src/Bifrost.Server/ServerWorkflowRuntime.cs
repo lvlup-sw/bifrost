@@ -2412,6 +2412,8 @@ public sealed partial class ServerWorkflowRuntime
         await this.dispatcher.StartAndClaimAsync([allocation], this.pendingLimits, cancellationToken);
     }
 
+    internal int ResidentPayloadCount => this.residentPayloadsByInvocation.Count;
+
     internal void CacheResidentGrantPayload(Guid invocationId, DispatchedGrantPayload hydratedPayload)
     {
         if (this.residentPayloadsByInvocation.Count < 65_536)
