@@ -53,11 +53,12 @@ public sealed class ServerRecoveryAndSoakTests
     /// permit. The first lane snapshot cannot yet see the permit. The carrier transition must see it.
     /// </summary>
     [Test]
-    [Arguments(false, false)]
-    [Arguments(true, false)]
-    [Arguments(false, true)]
-    [Arguments(true, true)]
-    public async Task PermitCommittingDuringSuccessQuarantinesInsteadOfAdvancing(bool terminal, bool carrier)
+    [Arguments(false, false, false)]
+    [Arguments(true, false, false)]
+    [Arguments(false, true, false)]
+    [Arguments(true, true, false)]
+    [Arguments(true, false, true)]
+    public async Task PermitCommittingDuringSuccessQuarantinesInsteadOfAdvancing(bool terminal, bool carrier, bool invalidState)
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
@@ -78,7 +79,7 @@ public sealed class ServerRecoveryAndSoakTests
                     ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
                     {
                         ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
-                        NextState = state,
+                        NextState = invalidState ? state with { MaxInlineBytes = 1 } : state,
                         NextNode = terminal ? null : "second",
                         LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                         NextDispatch = terminal ? null : MakeDispatch("race-second", input, "race-op2"),
@@ -135,12 +136,21 @@ public sealed class ServerRecoveryAndSoakTests
             PayloadDigest = ServerStepStore.ComputePrefixedSha256(JsonSerializer.SerializeToElement(10)),
         }, token).AsTask();
         await WaitForBlockedStatementAsync("INSERT INTO bifrost_effects.review_case");
-        finish.SetResult();
-        await WaitForBlockedStatementAsync(carrier
-            ? "WITH locked AS MATERIALIZED"
-            : terminal ? "bifrost_server.advance_leases_v1" : "bifrost_server.hand_off_lease_v1");
+        if (!invalidState)
+        {
+            finish.SetResult();
+            await WaitForBlockedStatementAsync(carrier
+                ? "WITH locked AS MATERIALIZED"
+                : terminal ? "bifrost_server.advance_leases_v1" : "bifrost_server.hand_off_lease_v1");
+        }
+
         await tx.CommitAsync(token);
         await Assert.That((await permit).Response?.Disposition).IsEqualTo(EffectPermitDispositionV1.Granted);
+
+        if (invalidState)
+        {
+            finish.SetResult();
+        }
 
         using var attached = await client.GetAsync("/bifrost/v1/workflows/race/1:attach?scope=race-scope", token);
         var settled = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(

@@ -1182,7 +1182,9 @@ public sealed partial class ServerWorkflowRuntime
 
             if (workflowStep)
             {
-                if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
+                bool canFuse = stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
+                    speculative is not null && this.StateEnvelopeError(speculative.NextState) is null;
+                if (canFuse &&
                     speculative is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } &&
                     string.IsNullOrEmpty(nextDispatch.FairnessKey) &&
                     !IsStagedDeadlinePassed(nextDispatch, DateTimeOffset.UtcNow))
@@ -1191,7 +1193,7 @@ public sealed partial class ServerWorkflowRuntime
                         currentGrant,
                         currentLease,
                         DescribeRun(currentPayload),
-                        this.ValidatedTransition(speculative),
+                        new ServerTransition(this, speculative),
                         cancellationToken);
                     if (fused is { } nextStep)
                     {
@@ -1203,7 +1205,7 @@ public sealed partial class ServerWorkflowRuntime
                     }
                 }
 
-                if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
+                if (canFuse &&
                     speculative is { NextDispatch: null } &&
                     string.IsNullOrEmpty(speculative.NextNode))
                 {
@@ -1216,7 +1218,7 @@ public sealed partial class ServerWorkflowRuntime
                             currentLease,
                             DescribeRun(currentPayload),
                             resultText ?? string.Empty,
-                            this.ValidatedTransition(speculative),
+                            new ServerTransition(this, speculative),
                             fromDispatcherWorker,
                             cancellationToken))
                     {
@@ -1463,10 +1465,26 @@ public sealed partial class ServerWorkflowRuntime
 
     private void ValidateStateEnvelope(StateEnvelopeV1 envelope)
     {
-        ArgumentNullException.ThrowIfNull(envelope);
+        if (this.StateEnvelopeError(envelope) is { } error)
+        {
+            throw error;
+        }
+    }
+
+    /// <summary>
+    /// A malformed success cannot enter a lane. Let the host check outstanding permits before
+    /// surfacing the validation error so a bad continuation cannot bypass quarantine.
+    /// </summary>
+    private Exception? StateEnvelopeError(StateEnvelopeV1? envelope)
+    {
+        if (envelope is null)
+        {
+            return new ArgumentNullException(nameof(envelope));
+        }
+
         if (envelope.MaxInlineBytes > this.options.MaxInlineStateBytes)
         {
-            throw new ArgumentOutOfRangeException(
+            return new ArgumentOutOfRangeException(
                 nameof(envelope),
                 $"StateEnvelope maxInlineBytes ({envelope.MaxInlineBytes}) exceeds configured limit ({this.options.MaxInlineStateBytes}).");
         }
@@ -1475,9 +1493,11 @@ public sealed partial class ServerWorkflowRuntime
         int utf8Length = Encoding.UTF8.GetByteCount(payloadElement.GetRawText());
         if (utf8Length > Math.Min(envelope.MaxInlineBytes, this.options.MaxInlineStateBytes))
         {
-            throw new InvalidOperationException(
+            return new InvalidOperationException(
                 $"Inline workflow state payload ({utf8Length} bytes) exceeds inline budget ({Math.Min(envelope.MaxInlineBytes, this.options.MaxInlineStateBytes)} bytes).");
         }
+
+        return null;
     }
 
     private readonly record struct BindingKey(string Tenant, string Name, int Version, string? DeploymentOverride);
@@ -1509,12 +1529,13 @@ public sealed partial class ServerWorkflowRuntime
 
     /// <summary>
     /// Concurrent starts with the same routing inputs can share a lookup only until the lookup starts.
-    /// Remove the task under the gate before opening the database snapshot so a subsequent rollout or
+    /// Force an asynchronous continuation so even a completed timer cannot remove the group before it is published.
+    /// Remove the group under the gate before opening the database snapshot so a subsequent rollout or
     /// drain is visible even if the previous lookup is still in flight.
     /// </summary>
     private async Task<RegisteredWorkflowBinding> ReadBindingBatchAsync(BindingKey key)
     {
-        await Task.Delay(1);
+        await Task.Delay(1).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         lock (this.bindingGate)
         {
             this.pendingBindings.Remove(key);
