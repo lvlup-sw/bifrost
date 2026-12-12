@@ -59,22 +59,41 @@ public sealed partial class PostgresAllocator
                 UNION ALL
                 SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.pool
                 FROM (
-                    SELECT pta.pool, pta.tenant
+                    SELECT pta.pool, pta.tenant, pta.active_count
                     FROM bifrost_allocation.pool_tenant_active AS pta
                     WHERE pta.pool = ANY($1) AND pta.active_count > 0
                     OFFSET 0
                 ) AS active_pta
                 CROSS JOIN LATERAL (
-                    SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.pool
+                    -- A fast carrier usually has a recent work ID. The tenant count includes
+                    -- slots, so use it only to prove that no older carriers can be missing.
+                    WITH recent AS MATERIALIZED (
+                        SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.pool,
+                               i.first_grant_after, i.ever_leased, i.external_recheck_at, i.lease_expires_at,
+                               (i.pool = active_pta.pool AND i.pruned_at IS NULL AND i.outcome_kind IS NULL
+                                AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL) AS live
+                        FROM bifrost_allocation.intent AS i
+                        WHERE i.tenant = active_pta.tenant AND i.work_id > $2
+                        ORDER BY i.work_id DESC
+                        LIMIT 128
+                    )
+                    SELECT r.tenant, r.scope, r.generation, r.invocation_id, r.work_id, r.pool,
+                           r.first_grant_after, r.ever_leased, r.external_recheck_at, r.lease_expires_at
+                    FROM recent AS r
+                    WHERE r.live
+                    UNION ALL
+                    SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.pool,
+                           i.first_grant_after, i.ever_leased, i.external_recheck_at, i.lease_expires_at
                     FROM bifrost_allocation.intent AS i
-                    WHERE i.tenant = active_pta.tenant AND i.pool = active_pta.pool
-                        AND i.work_id IS NOT NULL AND i.pruned_at IS NULL
-                        AND i.work_id > $2 AND i.outcome_kind IS NULL
+                    WHERE (SELECT count(*) = 128 AND count(*) FILTER (WHERE live) < active_pta.active_count FROM recent)
+                        AND i.tenant = active_pta.tenant AND i.pool = active_pta.pool
+                        AND i.work_id > $2 AND i.work_id < (SELECT work_id FROM recent ORDER BY work_id LIMIT 1)
+                        AND i.pruned_at IS NULL AND i.outcome_kind IS NULL
                         AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL
-                        AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= clock_timestamp())
-                        AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
-                        AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())
                 ) AS i
+                WHERE (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= clock_timestamp())
+                    AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
+                    AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())
             )
             SELECT ci.tenant, ci.scope, ci.generation, ci.invocation_id, ci.work_id, ci.pool
             FROM candidate_intents AS ci
