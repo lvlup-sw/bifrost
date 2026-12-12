@@ -654,6 +654,7 @@ internal static partial class Program
     }
 
     /// <summary>Check the measured pool after timing. Hosted warm-ups use this pool, preparation uses a different one.</summary>
+    /// <remarks>The untimed census scans more than 21 million rows in the 90-minute diagnostic.</remarks>
     private static async Task VerifyDispatchAsync(string harnessConn, int expected)
     {
         await using var conn = new NpgsqlConnection(harnessConn);
@@ -670,6 +671,11 @@ internal static partial class Program
                    (SELECT count(*) FROM bifrost_allocation.pool_shard_key WHERE active_count <> 0) AS keys
             FROM bifrost_allocation.intent WHERE pool = 'bench-pool'
             """, conn);
+        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_SUSTAIN") == "1")
+        {
+            check.CommandTimeout = 600;
+        }
+
         await using var reader = await check.ExecuteReaderAsync();
         await reader.ReadAsync();
         for (int column = 0; column < reader.FieldCount; column++)

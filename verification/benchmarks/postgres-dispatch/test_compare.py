@@ -46,6 +46,11 @@ class Reports(unittest.TestCase):
             self.assertEqual(2, failure.exception.code)
             self.assertIn("original " + option, str(err.write.call_args))
 
+    def test_reserve_requires_consecutive_files_from_the_insert_position(self):
+        self.assertEqual(24, compare.verify_wal_reserve(lambda _: "24\n", 24))
+        with self.assertRaisesRegex(RuntimeError, "24 consecutive WAL segments.*got 23"):
+            compare.verify_wal_reserve(lambda _: "23\n", 24)
+
     def test_keyed_arm_rejects_legacy_fifo_fallback(self):
         path = self.out / "server.csv"
         for rows in ("", "bifrost-server", "bifrost-server-keyed\nbifrost-server"):

@@ -111,8 +111,10 @@ On the disposable VM, use `wal_probe.py` for the diagnostic timeline. The probe 
 python3 verification/benchmarks/postgres-dispatch/wal_probe.py results/sustained \
   --dotnet "$PWD/runtime/dotnet" --dll "$PWD/pkg2/candidate/BifrostBench/BifrostBench.dll" \
   --store-cpus 0,2 --worker-cpus 4,6 --rates 4000 --seconds 5400 --burst \
-  --segments 256 --min-mb 4096
+  --segments 192 --min-mb 4096
 ```
+
+The reserve check starts at the current WAL insert position and requires full-sized consecutive files. Old files behind the writer do not qualify. The current segment counts as one and may be partly full. The settings above were sufficient for preparation on the Lane A VM. They do not guarantee reuse over the entire run. Check `postgres.txt` for the verified count, actual retained bytes and preparation seconds, then inspect `segments.txt` for reuse across checkpoints.
 
 For short screens use 20 seconds, omit `--burst`, and compare `--rates 4000` with `--rates 1000,4000`. Omit the reserve flags for fresh WAL. Use `--segments 24 --min-mb 512` to reproduce `--warm-wal`. Use `--segment-mb 256` only for a fresh diagnostic cluster. The burst is three seconds at twice the offered rate, followed by drain. Its timestamps and interval summaries are separate from the 90-minute window. A completion timestamp comes from the durable outcome after the run has committed. It can precede the time a client learns of commit.
 
