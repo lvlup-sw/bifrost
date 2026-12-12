@@ -127,6 +127,34 @@ Two things for later sessions:
 - `DOTNET_TC_CallCountingDelayMs=0` on top of `TieredPGO=0` raised the branch's server cell by 9% and cut embedded
   worker CPU by 37%. It was not run on v4.2.0, so it is a candidate host setting, not a result.
 
+### Update after T-01 (2026-12-11, fourth session)
+
+T-01 made the server kernel cheaper in place and met the design's two limits on the in-process cell: 0.424 ms store
+CPU and 0.377 ms worker CPU per run under the gate protocol (limits 0.45 and 0.50), at 0.137 statements per run.
+
+| Gate | v4.2.0 in the batch | Now | Ratio (gate protocol; warm) | Required |
+|---|---|---|---|---|
+| G-WFS (server over HTTP/2) | 1,002 runs/s | 1,854 runs/s | 1.85x; 2.20x | 2.31x |
+| G-WFE (in-process kernel, not yet the embedded path) | 730 runs/s | 2,817 runs/s | 3.86x; 3.20x | 4.65x |
+| G-WFE-STMT (in-process kernel) | 5.15 | 0.137 | - | 0.20 |
+| G-WFS-WAL | 12,952 B | 6,001 B | 0.46x | 5,400 B |
+
+Kept: one PL/pgSQL function call per lane flush, quiet-period lane pacing, a step lane that waits for a large slot
+flush, state parsed once, and pool counters kept by the lane functions (the triggers of migration 0034 changed in
+place, because 0034 is not released). Dropped: a return-count pacer and a tuple-id update. A what-if showed that the
+row changes of the design's DR-7 save WAL but not store CPU.
+
+Notes for later sessions:
+
+- A development database made on this branch before the 0034 change has a shape the new binaries refuse. Drop its
+  `bifrost_*` schemas, or the shared test databases, and let the tests create them again.
+- `BIFROST_BENCH_WHATIF` (`nocounters`, `nocounters-nofk`, `fastexit`) in `BifrostServerBench` measures an upper
+  bound; its rows are never results.
+- Local `auto_explain` runs rank costs well only when plans are logged to a file inside the store container with
+  nested statements off. `podman logs` drops lines, and nested logging inflates trigger times.
+- `Bifrost.Durable.Tests` `CallerOwnedCompletion_UnsupportedTransaction_IsRefusedBeforeAnyWrite` fails on this
+  workstation at `819dcdfe` too, so it is not from T-01.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.

@@ -65,6 +65,21 @@ internal static class Program
         ArgumentNullException.ThrowIfNull(args);
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
+        if (int.TryParse(Environment.GetEnvironmentVariable("BIFROST_BENCH_PACE_QUIET_US"), CultureInfo.InvariantCulture, out int paceQuiet))
+        {
+            ServerWorkflowRuntime.LanePaceQuietMicroseconds = paceQuiet;
+        }
+
+        if (int.TryParse(Environment.GetEnvironmentVariable("BIFROST_BENCH_PACE_CAP_US"), CultureInfo.InvariantCulture, out int paceCap))
+        {
+            ServerWorkflowRuntime.LanePaceCapMicroseconds = paceCap;
+        }
+
+        if (int.TryParse(Environment.GetEnvironmentVariable("BIFROST_BENCH_ROUND_MIN_STARTS"), CultureInfo.InvariantCulture, out int roundStarts))
+        {
+            ServerWorkflowRuntime.LaneRoundMinimumStarts = roundStarts;
+        }
+
         string host = args.Length > 0 ? args[0] : "Host=127.0.0.1;Port=5432;Username=postgres;Password=postgres";
         string mode = args.Length > 1 ? args[1] : "drain";
         int[] depths = args.Length > 2
@@ -201,6 +216,7 @@ internal static class Program
             using var http = CreateHttp2Client(server.BaseUri);
 
             await RegisterDeploymentAsync(http, worker.BaseUri);
+            await ApplyWhatIfAsync(harnessConn);
             var dispatcher = server.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
             var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
             if (inProcess)
@@ -924,6 +940,48 @@ internal static class Program
 
         await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", conn);
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>
+    /// Applies a named what-if change to the cell's database (<c>BIFROST_BENCH_WHATIF</c>). A what-if measures the most
+    /// that a redesign could save; it is not a valid configuration, and its rows never count as results.
+    /// </summary>
+    /// <remarks>
+    /// <c>nocounters</c> removes the statement triggers on <c>intent</c>, so no pool counter is kept: the upper bound for
+    /// cheaper counters. <c>nocounters-nofk</c> also removes the foreign key from <c>intent</c> to <c>generation</c>.
+    /// <c>fastexit</c> keeps the triggers and their transition rows but makes the functions do nothing: the upper bound
+    /// for a trigger that leaves at once for kernel statements.
+    /// </remarks>
+    [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "The statements are compile-time constants.")]
+    private static async Task ApplyWhatIfAsync(string harnessConn)
+    {
+        string? sql = Environment.GetEnvironmentVariable("BIFROST_BENCH_WHATIF") switch
+        {
+            "nocounters" => """
+                ALTER TABLE bifrost_allocation.intent DISABLE TRIGGER log_inserted_work;
+                ALTER TABLE bifrost_allocation.intent DISABLE TRIGGER log_admitted_work;
+                """,
+            "nocounters-nofk" => """
+                ALTER TABLE bifrost_allocation.intent DISABLE TRIGGER log_inserted_work;
+                ALTER TABLE bifrost_allocation.intent DISABLE TRIGGER log_admitted_work;
+                ALTER TABLE bifrost_allocation.intent DROP CONSTRAINT intent_tenant_scope_fkey;
+                """,
+            "fastexit" => """
+                CREATE OR REPLACE FUNCTION bifrost_allocation.log_inserted_work() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$;
+                CREATE OR REPLACE FUNCTION bifrost_allocation.log_admitted_work() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$;
+                """,
+            _ => null,
+        };
+        if (sql is null)
+        {
+            return;
+        }
+
+        await using var conn = new NpgsqlConnection(harnessConn);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand(CommentPrefix + sql, conn);
+        await cmd.ExecuteNonQueryAsync();
+        await Console.Error.WriteLineAsync("what-if applied: " + Environment.GetEnvironmentVariable("BIFROST_BENCH_WHATIF"));
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]

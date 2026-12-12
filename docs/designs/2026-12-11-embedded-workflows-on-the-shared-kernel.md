@@ -1,7 +1,7 @@
 # Embedded workflows on the shared set-based kernel
 
-Date: 2026-12-11. Status: revised after an adversarial review and the T-00 measurement (same day). **T-00 missed both
-P0 limits, so the work after T-00 waits for a decision** (see "T-00 result"). Issues:
+Date: 2026-12-11. Status: revised after an adversarial review and the T-00 measurement (same day). T-00 missed both
+P0 limits; **T-01 then met them** (see "T-01 result"), so T-02 can start. Issues:
 [#533](https://github.com/lvlup-sw/bifrost/issues/533) (primary),
 [#534](https://github.com/lvlup-sw/bifrost/issues/534), [#528](https://github.com/lvlup-sw/bifrost/issues/528) (gates),
 [#525](https://github.com/lvlup-sw/bifrost/issues/525) §4. Builds on the
@@ -151,6 +151,56 @@ the worker cost includes two lanes that spin for up to 200 us per flush. It also
 reach. The recommendation is to run T-01 below as a bounded experiment on the same cell, with the same limits as its
 exit test, and to start nothing else until it passes.
 
+### T-01 result (2026-12-11)
+
+T-01 changed the kernel in place in `Bifrost.Server` and measured each change on the same T1 VM, interleaved, with the
+`srvinproc` and `srv` cells. Exit batch `t01-exit2` (gate protocol) and `t01-exit-warm`, 3 rounds, fdatasync 58-65 us:
+
+| In-process kernel | T-00 | T-01 | Limit |
+|---|---|---|---|
+| Store CPU per run, gate protocol | 0.546 ms | **0.424 ms** | 0.45 |
+| Worker CPU per run, gate protocol | 0.543 ms | **0.377 ms** | 0.50 |
+| Statements per run | 0.84 | 0.137 | 0.20 (G-WFE-STMT) |
+| Runs/s, gate protocol | 2,399 | 2,817 | - |
+| Ratio to v4.2.0 embedded in the same batch | 2.88x | 3.86x | 4.65x (G-WFE) |
+| Warm: runs/s, store CPU, worker CPU | 2,484, 0.567, 0.470 | 2,870, 0.451, 0.224 | - |
+
+| Server over HTTP/2 | Before T-01 | T-01 | Target |
+|---|---|---|---|
+| Ratio to v4.2.0 server, gate protocol | 1.65x | 1.85x | 2.31x (G-WFS) |
+| Ratio to v4.2.0 server, warm | 1.86x | 2.20x | 2.31x |
+| Statements per run | 0.85 | 0.27 | 0.45 (T-01) |
+| Store CPU per run | 0.52 to 0.60 ms | 0.476 ms | - |
+
+**Both limits are met**, and the statement count of the kernel is under G-WFE-STMT at the bench load. G-WFE itself
+is not met: the in-process kernel is at 3.86x, and it still has to be the embedded path (T-04).
+
+What was kept, with the reason:
+
+| Change | Effect on the in-process cell | Decision |
+|---|---|---|
+| One PL/pgSQL function call per lane flush (`hand_off_v1`, `advance_slots_v1`) | Statements 0.72 to 0.27 per run; throughput and CPU unchanged | Keep: it is what the statement gates need |
+| Quiet-period pacing in place of the fixed 180 to 200 us spin | +10% runs/s; store CPU 0.65 (no pacing) to 0.54 ms | Keep |
+| State parsed to `jsonb` once per row; the unused checkpoint JSON no longer built or sent | Worker CPU 0.48 to 0.37 ms | Keep |
+| The step lane waits for a slot-lane flush that carries 8 or more starts | Statements 0.24 to 0.15; store CPU 0.526 to 0.458 ms; +6% runs/s, +8 to 11% on the server cell | Keep |
+| The lane functions keep the pool counters; the triggers leave at once for kernel rows | Store CPU 0.462 to 0.424 ms over two batches (0.452 to 0.424 for the last step in one batch); throughput gain inside the noise | Keep on store CPU |
+
+What was tried and dropped:
+
+- **A pacer that waits for as many rows as the last flush carried** (no spinning, 1 ms timer): no gain over the
+  quiet period (0.95 to 1.00x), so it was removed.
+- **Reusing the locked row's tuple id for the run update:** no measurable change, removed.
+- **What-if, not shippable: no lock CTE, plain checkpoint inserts and a hand-off that leaves the state columns of the
+  run row alone.** WAL fell 5.5%, but throughput fell 7% and store CPU rose 13%. DR-7's row changes are therefore a
+  WAL change only; they are not expected to save store CPU.
+- **What-if: no counter triggers on `intent`.** Store CPU 0.534 to 0.441 ms and +17% runs/s; with the triggers kept
+  but their bodies empty, 0.427 ms. That showed the cost is the trigger bodies, and led to the kept change above.
+  Without the foreign key from `intent` to `generation` the store would save a further 6%; the key stays.
+
+What bounds throughput now: the 16 producers. A slot-lane call carries at most their 16 starts, so the kernel runs
+at 16 divided by the mean start latency, which is 5.7 ms at 2,817 runs/s. Both CPU pairs are about 55 to 60% used.
+G-WFE needs a start latency of 4.1 to 4.7 ms.
+
 ### Invariants
 
 - **U-1.** Kernel tables live in `Bifrost.Durable`'s PostgreSQL store. The embedded kernel path is entered only
@@ -299,27 +349,34 @@ write the same row, so they use both store CPUs without waiting on each other. O
 less than 0.24 ms of backend CPU per run at the target, which is out of reach; several lanes that each do everything
 would wait on the pool row.
 
+Built and measured in T-01:
+
 - **One top-level statement per flush.** Each lane calls one PL/pgSQL function per flush
-  (`advance_slots_v1`, `hand_off_v1`) with `unnest` arrays. The slot function runs the finish statement and then the
-  start statement, so the start sees the freed slots. No `BEGIN`, `COMMIT` or pin statement: the function is one
-  implicit transaction, and it carries `SET enable_seqscan = off`, `SET jit = off` and
-  `SET plan_cache_mode = force_generic_plan` as function settings. PL/pgSQL keeps the plans of its statements for the
-  session (a `LANGUAGE sql` function would plan them on every call before PostgreSQL 18).
-- **Alternative to measure:** plain prepared statements on a dedicated `NpgsqlDataSource` whose startup options carry
-  the two planner settings. It cannot work when the application supplies only a data source, and it cannot fuse the
-  finish and start statements. Keep it only if the function form costs more than 5% of store CPU.
-- **Pacing rule.** Today each lane spins on `Task.Yield` for up to 180 to 200 us to gather 16 items. Replace the spin
-  with a rule that costs no CPU: a lane that has been idle flushes at once; a lane that has just flushed waits until
-  the waiters it released have queued again or a short deadline passes (start at 0.5 ms and tune by A/B). This gives
-  the 2.4 to 3.8 ms cycle of the gate arithmetic under load and no added delay at low load.
-- **Versioning.** A function whose body changes gets a new name; the old one stays for one release for hosts that
-  still call it.
+  (`bifrost_server.hand_off_v1`, `bifrost_server.advance_slots_v1`) with `unnest` arrays. The slot function runs the
+  finish statement and then the start statement, so the start sees the freed slots. There is no `BEGIN`, `COMMIT` or
+  pin statement: the function is one implicit transaction, and it carries `enable_seqscan = off`, `jit = off` and
+  `plan_cache_mode = force_generic_plan` as function settings. PL/pgSQL keeps the plans of its statements for the
+  session (a `LANGUAGE sql` function would plan them on every call before PostgreSQL 18). The function bodies are
+  generated from the lane statements, so there is one copy of each statement.
+- **Quiet period.** A lane waits while its queue is still growing: it flushes when no row has arrived for 50 us, when
+  it holds a full batch, or after 1 ms. The wait yields to the thread pool, so the work that refills the queue runs
+  first. This replaced a fixed spin of up to 200 us that cut a refill short.
+- **Round wait.** When a slot-lane flush carries 8 or more starts, the step lane waits for it (2 ms at most) before it
+  takes its batch. That flush releases as many first steps when it commits, so one step-lane call then carries their
+  hand-offs together with the ones it already holds. Under load each lane makes about one call per round; with fewer
+  starts the step lane does not wait.
+- **Versioning.** A function whose body changes after release gets a new name; the old one stays for one release for
+  hosts that still call it.
+
+Not built: plain prepared statements on a dedicated `NpgsqlDataSource` with the planner settings as startup options.
+The function form met the limits, works with any data source, and is needed to fuse the finish and start statements.
 
 **Acceptance criteria:**
 - Given 2,048 runs at the bench's 16 producers, then statements per run are at most 1.0 (#533) and, at the
-  certification load, at most 0.20 (#528), counted as top-level statements by `pg_stat_statements`.
+  certification load, at most 0.20 (#528), counted as top-level statements by `pg_stat_statements`. Measured in
+  T-01: 0.137 for the in-process kernel and 0.27 for the server over HTTP/2.
 - Given a flush whose call fails, then no row of that flush changed, and every waiter gets the error.
-- Given a low start rate (one run at a time), then the start latency is not higher than before the pacing rule.
+- Given a low start rate (fewer than 8 starts in a flush), then the step lane does not wait for the slot lane.
 
 ### DR-6: Slot accounting (E7)
 
@@ -329,15 +386,24 @@ first version proposed to hand a slot from a finish to a start with no counter c
 breaks I-2 with several hosts (the tenant cap is checked only under the pool-row lock, and a hand-over that skips
 the lock starves `workflow_pending` and fairness work).
 
-- The pool-row lock and the `log_inserted_work` / `log_admitted_work` triggers stay the only authority for caps.
+- The pool-row lock and the counters (`pool.active_count`, `pool_tenant_active`) stay the only authority for caps.
+- **Built in T-01: the lane functions keep the counters for their own rows.** The trigger bodies cost about 17% of
+  store CPU. The lane functions set `bifrost.kernel_counts`, a function setting that ends with the call. With it set,
+  `log_inserted_work` and `log_admitted_work` return at once when every row of the statement is an unkeyed
+  `fast_claim` row (a lane statement never changes a row's class, so no other branch can apply), and they skip only
+  the counter branch when other rows are present. `advance_slots_v1` then adds the net change itself, once per call,
+  pool first and tenant second as the triggers do, in the same transaction and under the same pool row lock; its
+  start statement subtracts the places its own finishes freed. A hand-off changes no counter. Migration 0034 is not
+  released yet, so its two trigger functions were changed in place and its shape digest was updated; no new
+  migration was needed for this.
+- Server tests assert that both counters equal a recount of the open carriers, with a step in flight and after every
+  run settles; with the counter update disabled both tests fail.
 - A kernel start that finds no room becomes a queued run row (no carrier). The embedded client can still answer
   `Full` when the route's pending limit is reached, as today. The server's overflow path
   (`dispatcher.StartAndClaimAsync` with a plain intent) is not used on an embedded pool: an embedded batch grant
   that draws such an intent rolls back its whole batch.
 - The slot function admits queued kernel runs after its finishes, oldest first, in the same pool and tenant, and only
   when the pool has no `workflow_pending` row and no fairness work, the rule the embedded hand-over uses today.
-- Whether the two trigger firings per flush (finish, then start) are worth merging is an experiment with a kill
-  rule: keep a merged counter update only if it saves at least 3% of store CPU.
 
 **Acceptance criteria:**
 - Given a full pool with queued kernel runs and two hosts, when runs finish, then the pool's and each tenant's leased
@@ -490,13 +556,17 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
 
 ### Risks and open questions
 
-- **The CPU budgets.** T-00 missed both P0 limits. T-01 has to show, on the same cell, that the kernel reaches them
-  before anything is moved.
+- **G-WFE.** T-01 met the CPU limits, but the in-process kernel is at 3.86x and the gate is 4.65x. The mean start
+  latency (5.7 ms) bounds it at 16 producers; it has to fall to 4.1 to 4.7 ms, and the embedded adapter must not add
+  cost on top.
+- **The kernel functions live in `bifrost_server` and are created by ad hoc DDL** until T-02 gives the tables a
+  store. A database made by this branch before the 0034 change has a shape the new binaries refuse; such development
+  databases must be recreated.
 - **Scope of the first embedded step.** DR-2 leaves out every workflow whose end emits, every child run and every
   transactional start. The benchmark workflow qualifies; many production workflows will not until the
   caller-transaction form exists.
-- **G-WFE-STMT.** The gate arithmetic leaves little margin at 16 producers. If the pacing rule cannot hold 10 starts
-  per slot call at the gate's throughput, the gate needs its load stated, or the target moves to #533's 1.0.
+- **G-WFE-STMT.** T-01 measured 0.137 statements per run for the kernel at the bench load. The embedded adapter adds
+  its own statements (duplicate-start probes, readers); they must stay under 0.06 per run.
 - **Two run representations.** The differential tests are the guard; the kernel starts narrow so the surface stays
   small.
 - **U-1.** The invariant change needs a maintainer's decision before the embedded adapter merges.
@@ -514,9 +584,8 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
 
 ## Decomposition
 
-T-00 is done and missed its limits. **T-01 and later wait for a decision.** If the work goes on, T-01 carries the
-same limits as its exit test: the in-process cell must show at most 0.45 ms store CPU and 0.50 ms worker CPU per run
-under the gate protocol, or the plan stops before the move.
+T-00 is done and missed its limits. T-01 is done and met them (0.424 ms store CPU and 0.377 ms worker CPU per run
+under the gate protocol). T-02 is next.
 
 ```remit-plan-v1
 {
@@ -545,15 +614,18 @@ under the gate protocol, or the plan stops before the move.
     },
     {
       "id": "T-01",
-      "title": "Make the kernel cheaper in place: one call per lane flush, the pacing rule and cheaper rows",
-      "implements": ["DR-5", "DR-7"],
+      "title": "Make the kernel cheaper in place: one call per lane flush, lane pacing and kernel-kept pool counters",
+      "implements": ["DR-5", "DR-6"],
       "blockedBy": ["T-00"],
       "files": [
         "src/Bifrost.Server/ServerWorkflowRuntime.cs",
-        "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs"
+        "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs",
+        "src/Bifrost.Server/ServerWorkflowRuntime.KernelFunctions.cs",
+        "src/Bifrost.Schema/Allocator/Migrations/20261204000034_CompactHotLeaseAndPoolCounts.cs",
+        "src/Bifrost.Schema/StoreDefinition.cs"
       ],
       "testFiles": ["tests/Bifrost.Server.Tests/"],
-      "riskTier": "medium",
+      "riskTier": "high",
       "boundaryTouching": false,
       "testLayer": "integration",
       "acceptance": [
@@ -561,7 +633,7 @@ under the gate protocol, or the plan stops before the move.
         "The in-process cell shows at most 0.45 ms store CPU and 0.50 ms worker CPU per run under the gate protocol; if not, stop and report.",
         "The server cell does not regress by the campaign plan's decision rule, and the server suite passes with a database."
       ],
-      "instructions": "Start with a perf profile of the store backends in a 20,000-run srvinproc cell to rank the per-row costs. Then measure every change with the srvinproc and srv cells and keep or revert each one by the campaign plan's decision rule. Prototype the DR-7 row changes here for the measurement (state written once per hand-off, the run addressed by run_id); their shipped migration is T-06. This task is the exit test for the CPU budgets.",
+      "instructions": "Done 2026-12-11: store 0.424 ms and worker 0.377 ms per run, 0.137 statements per run. Kept: one function call per lane flush, quiet-period pacing, the round wait, state parsed once, and pool counters kept by the lane functions (migration 0034 changed in place). The DR-7 what-if saved WAL but not store CPU. Results are in docs/architecture/benchmarks/528-campaign.csv.",
       "parallelizable": false
     },
     {
