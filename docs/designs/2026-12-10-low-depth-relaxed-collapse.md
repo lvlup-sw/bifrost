@@ -1,5 +1,7 @@
 # A low-depth Relaxed pool collapses to one shard pump
 
+> The follow-up uses both grants and handoffs to detect low depth. A full batch or lease window triggers expansion, and parked pumps finish outstanding work without replacing leases. See the [Azure follow-up](../architecture/benchmarks/2026-12-11-dispatch-bounds.md).
+
 Date: 2026-12-10. Status: proposed. Source: [issue 525](https://github.com/lvlup-sw/bifrost/issues/525), item 1 ("Embedded `Relaxed` open-loop tail latency under paced arrivals"), checked against the head of PR 531.
 
 ## Design & Rationale

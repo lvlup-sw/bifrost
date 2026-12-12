@@ -1,5 +1,7 @@
 # A Fifo claim walks the ordered index and keeps one plan
 
+> Migration 36 supersedes the two-stage claim below. The ordered scan now continues past blocked rows until it fills the available room. See the [Azure follow-up](../architecture/benchmarks/2026-12-11-dispatch-bounds.md).
+
 Date: 2026-12-11. Status: proposed. Source: issue #525 items 2 and 3, measured on the head of PR #531 (`aec0c425`). Rebased on the head of PR #538 (`2b377347`).
 
 ## Design & Rationale

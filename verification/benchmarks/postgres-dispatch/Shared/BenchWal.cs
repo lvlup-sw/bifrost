@@ -20,6 +20,10 @@ internal static class BenchWal
         return (string)(await command.ExecuteScalarAsync())!;
     }
 
+    /// <summary>
+    /// Resolve database-local relation file nodes and count each record once across all forks
+    /// and blocks. Record length already includes full-page images.
+    /// </summary>
     public static async Task ReportAsync(string connection, string? start, string? end, int completed, long statementBytes)
     {
         if (start is null || end is null)
@@ -34,8 +38,6 @@ internal static class BenchWal
             await extension.ExecuteNonQueryAsync();
         }
 
-        // RelFileNodes are database-local. A record may reference multiple forks or blocks.
-        // Never multiply record_length (which already includes full-page images) by block count.
         await using var command = new NpgsqlCommand("""
             WITH relations AS (
                 SELECT d.oid AS db, COALESCE(NULLIF(c.reltablespace, 0), d.dattablespace) AS space,

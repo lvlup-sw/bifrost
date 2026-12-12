@@ -1,5 +1,7 @@
 # Fifo ordered claim: benchmark notes (#525)
 
+> The results below describe migration 34. Migration 36 replaces its two-stage claim with a single ordered scan. See the [Azure follow-up](2026-12-11-dispatch-bounds.md).
+
 Date: 2026-12-11. Design: [2026-12-11-fifo-ordered-claim.md](../../designs/2026-12-11-fifo-ordered-claim.md).
 
 ## Host
