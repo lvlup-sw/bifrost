@@ -33,3 +33,22 @@ A [second five-round block](2026-12-12-handoff-output.csv) independently varied 
 The direct output variant removed the intermediate record and skipped a shard read when the steal budget was necessarily zero. It improved default Relaxed throughput in four of five pairs. The tuned median rose only 0.2%, with no median store CPU reduction. This is insufficient to promote the change. The timestamp experiment kept the sequence bits and independent random work ID suffix and lease token.
 
 Use the preceding protocol and the order in this table. All 160 samples qualified, including 80 unchanged workflow controls. The 8 KiB fdatasync probe stayed at 24 µs. From 09:27:01 to 09:47:42 UTC the Lane A VM added 0.345 hours, about $0.16 estimated compute. The local archive SHA-256 is `63d02a3d925c71290fd8d9ddf212629ff370bfc7a06fdfed7d1bb61fbdc6fc19`.
+
+## Independent repeat for migration 0040
+
+The [second block](2026-12-12-handoff-repeat.csv) confirmed both gains at 20,000 and reduced store CPU in each Relaxed cell. Retain the scope reuse and removal of the unlocked generation read. Keep the pending lookup, output loop and work ID generation unchanged. The installed function returned by `pg_get_functiondef` after upgrading 0039 to 0040 matched the trial function byte for byte. The SHA-256 of each export with its trailing newline is `258c87fce79ddb2ce7bce5f4e02d74941f3168b56621dfde32a756928fb45ecf`.
+
+| Relaxed | Jobs | Control/s | Trial/s | Control → trial store µs/job | Trial max/min | Trial WAL B/job |
+|---|---:|---:|---:|---:|---:|---:|
+| Default | 2,048 | 17,893.9 | 18,784.9 | 95.2 → 91.1 | 1.098 | 1,240.4 |
+| Default | 20,000 | 19,951.5 | 20,682.0 | 90.0 → 87.2 | 1.221 | 1,229.4 |
+| 4 × 31 | 2,048 | 21,897.0 | 22,389.9 | 79.8 → 78.8 | 1.066 | 1,219.3 |
+| 4 × 31 | 20,000 | 23,376.7 | 24,089.1 | 80.1 → 76.2 | 1.095 | 1,222.7 |
+
+At 20,000, the trial won three default pairs and four tuned pairs. Across the two blocks it won seven and eight of ten respectively. Both medians in this repeat meet the issue throughput and spread requirements. The default misses the tighter 1.15× spread objective. Neither meets 28,000 jobs/s or 70 µs/job. At the measured tuned cost two fully busy cores yield roughly 26,247 jobs/s. To reach 28,000 at the measured utilization requires about 65.6 µs/job.
+
+Only the Relaxed handoff changed. Default FIFO moved from 23,503 to 22,784 and tuned FIFO from 28,694 to 28,109 at 20,000. Cold FIFO moved from 18,354 to 18,082. Strict4 moved from 4,670 to 4,667 at the same 184.4 µs/job, over the issue limit of 180. The unmodified embedded 2,048 control also varied by −7.0% between arms. The scope experiment does not qualify FIFO or workflows.
+
+Use `7a6878dc` plus the `c7351657` driver order correction. Alternate the original and scope trial for five rounds. Reverse the hosted and 4 × 31 order and the strict4 and cold order on even rounds. Test each mode at both depths. Run both workflow controls on clean databases without the dispatch trial SQL. All 120 dispatch and 40 workflow cells passed the outcome and residual checks. The 8 KiB fdatasync probe moved from 25 to 24 µs. The archive SHA-256 is `d8269c8a71859f7a73bf6a011dbec49ce46f2200eb23fade2ef2bd01ffa9d354`. From 10:00:59 to 10:17:03 UTC the VM added 0.268 hours, about $0.12 estimated compute.
+
+On the Lane A handoff, 41 Server, 658 Durable and 52 Architecture tests passed with the allocator PostgreSQL connection configured. Durable skipped 52 environment-specific tests. Both dedicated crash checks passed separately. The new savepoint test keeps the old lease valid while changing only the generation. The handoff rejects the completion and issues no replacement. Rolling back to the savepoint allows the identical call to complete and replace one lease.

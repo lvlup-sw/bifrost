@@ -67,6 +67,58 @@ public sealed partial class PostgresAllocatorTests
     }
 
     /// <remarks>
+    /// Change just the generation inside a savepoint. Public generation advancement would
+    /// also supersede the intent and mask a missing generation check in the handoff.
+    /// </remarks>
+    [Test]
+    public async Task RelaxedHandoffRequiresTheLockedGenerationBeforeAcceptingACompletion()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var connection = await dataSource.OpenConnectionAsync();
+        string pool = $"fence-{Guid.NewGuid():N}";
+        await this.SeedCollapsePoolAsync(dataSource, connection, pool, 2);
+        await SetCollapseAsync(connection, pool, collapsed: true);
+        await Assert.That(await GrantShardZeroAsync(connection, pool, 1)).IsEqualTo(1);
+
+        await using var tx = await connection.BeginTransactionAsync();
+        await tx.SaveAsync("current_generation");
+        await using (var advance = new NpgsqlCommand(
+            "UPDATE bifrost_allocation.generation SET generation = 2 WHERE tenant = 'tenant-sole' AND scope = $1", connection, tx))
+        {
+            advance.Parameters.AddWithValue($"scope-{pool}");
+            await Assert.That(await advance.ExecuteNonQueryAsync()).IsEqualTo(1);
+        }
+
+        await using var transfer = new NpgsqlCommand(
+            """
+            SELECT count(*) FILTER (WHERE h.finished)::integer, count(*) FILTER (WHERE NOT h.finished)::integer
+            FROM bifrost_allocation.intent AS i
+            CROSS JOIN LATERAL bifrost_allocation.handoff_relaxed_shard_batch(
+                ARRAY[i.tenant], ARRAY[i.work_id], ARRAY[i.lease_id], ARRAY[1::smallint], ARRAY['result'::text], ARRAY[''::text],
+                $1, 0, 1, true, 0, interval '0', NULL::interval, true, interval '5 minutes') AS h
+            WHERE i.pool = $1 AND i.lease_id IS NOT NULL
+            """, connection, tx);
+        transfer.Parameters.AddWithValue(pool);
+        await using (var stale = await transfer.ExecuteReaderAsync())
+        {
+            await stale.ReadAsync();
+            await Assert.That(stale.GetInt32(0)).IsEqualTo(0);
+            await Assert.That(stale.GetInt32(1)).IsEqualTo(0);
+        }
+
+        await tx.RollbackAsync("current_generation");
+        await using (var current = await transfer.ExecuteReaderAsync())
+        {
+            await current.ReadAsync();
+            await Assert.That(current.GetInt32(0)).IsEqualTo(1);
+            await Assert.That(current.GetInt32(1)).IsEqualTo(1);
+        }
+
+        await tx.CommitAsync();
+        await SetCollapseAsync(connection, pool, collapsed: false);
+    }
+
+    /// <remarks>
     /// Six reservations sit on the first stripe of shard 0 and six on the last stripe of shard 1. With the session
     /// setting for this pool, one call on shard 0 grants all twelve and charges them to shard 0.
     /// </remarks>
