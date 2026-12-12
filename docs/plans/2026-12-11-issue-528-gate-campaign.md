@@ -659,6 +659,48 @@ lane pacer. The latter increased deployment reads 53% over `fresh`. None cleared
 twice the 3.08% session CV. We kept the cache correction and left the pacing,
 deployment and HTTP defaults unchanged. These comparisons are exploratory.
 
+### T-02c HTTP frames and deployment groups (2026-12-12 UTC)
+
+We sampled the server benchmark process on the same T1 VM in separate diagnostic runs.
+After three 2,048-run warm-ups, we attached Linux perf to that process during the
+20,000-run cell and matched instruction addresses to .NET method maps. In the 6.4 seconds
+ending 600 ms before the last sample for `8ce7fc2f`, the first recognized component in
+2,812 of 9,206 stacks was System.Text.Json. This classification counts one component
+per stack. It does not estimate the time saved by a particular change.
+
+All 81 measurements in the next two exploratory sessions passed the completion,
+residual and WAL checks, including both hosted dispatch controls. We used section 3
+pins with TieredPGO off and three interleaved rounds per session. Fdatasync moved
+from 59 to 55 µs in `burstwarm` and 55 to 58 µs in `frames`. These are 2,048-run
+HTTP medians. The full ranges and dispatch medians are in `528-t02c-summary.csv`.
+
+| Session | Arm | Runs/s | Worker µs/run | WAL B/run | Deployment reads | Handoffs |
+|---|---|---:|---:|---:|---:|---:|
+| burstwarm | original | 2,532.3 | 730 | 4,861 | 0 | 334 |
+| burstwarm | frozen | 2,184.3 | 825 | 4,922 | 256 | 455 |
+| burstwarm | streams | 2,226.3 | 807 | 4,927 | 256 | 461 |
+| burstwarm | combined | 2,337.1 | 799 | 4,920 | 353 | 376 |
+| frames | original | 2,065.1 | 906 | 4,865 | 0 | 335 |
+| frames | frozen | 1,764.0 | 1,063 | 4,931 | 266 | 435 |
+| frames | stacked | 2,049.2 | 940 | 4,919 | 368 | 400 |
+| frames | stackedfair | 2,038.5 | 942 | 4,926 | 370 | 402 |
+| frames | bound | 2,050.1 | 908 | 4,922 | 324 | 422 |
+
+`original` is `713e688c`, `frozen` is `8469a795` and `streams` is `8ce7fc2f`.
+After three 2,048-run warm-ups, `combined` gained 7.0% over frozen but remained
+7.7% behind original. It used the HTTP request and response pipes, reused the step
+URI per resolved endpoint, enlarged the response reader buffer and deferred result
+text until needed. The step lane waited for slot groups with four starts. Eight
+waiters could release a deployment group before its 1 ms timer. The group closed
+before its database snapshot, so later starts still issued a fresh lookup.
+
+After a 64-run warm-up, `stacked` read complete UTF-8 frames directly, kept the text
+reader for fragmented or alternate input, and allocated memo storage on first use.
+`stackedfair` also yielded to the global queue while pacing. `bound` instead raised
+the eight-waiter threshold to twelve. The original ranged from 1,954.2 to 2,534.2
+runs/s. The 16.2% gain of `stacked` over frozen fell short of twice the 11.5% session
+CV. These trials leave the acceptance gate open.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.
