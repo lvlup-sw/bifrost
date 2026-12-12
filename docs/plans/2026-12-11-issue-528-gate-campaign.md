@@ -716,6 +716,52 @@ and 2,331.6 runs/s. We dropped both longer waits. The five-round candidate keeps
 eight-caller window, checks cancellation before parsing a buffered request, and sets
 the four-start threshold in the kernel so all three benchmarks use the same defaults.
 
+### T-02c five-round HTTP comparison (2026-12-12 UTC)
+
+`trialspan` combines the request and frame changes with lazy per-attempt memo storage,
+the eight-waiter deployment window and the four-start handoff threshold. It preserves
+the deployment read before routing, the fenced effect checks, and the timeout on
+sparse queues. We built all three benchmarks from this source. Each session alternated
+them with `713e688c` and frozen `8469a795` on the same Central US D8ds_v5, with the
+section 3 pins and TieredPGO off.
+
+Discard `pipe64` in full. The original hit PostgreSQL 40P01 in
+`TryRecordAndLeaseDirectBatchAsync` during the first embedded 20,000-run cell.
+We retained the other 89 rows for diagnosis and left the failed metrics blank.
+Fdatasync moved from 53 to 57 µs. We repeated all six cells with unchanged binaries.
+
+All 90 rows qualified in `pipewarm` (three 2,048-run warm-ups, 57 → 56 µs) and all
+90 in `piperepeat` (64-run warm-up, 53 → 56 µs). The table shows median rates.
+See `528-t02c-summary.csv` for ranges and `528-t02c-rounds.csv` for each round.
+
+| Warm-up | Cell | Original | Frozen | Trial | Trial vs original | Trial vs frozen |
+|---|---|---:|---:|---:|---:|---:|
+| 64 | Server 2,048 | 2,120.9 | 1,787.8 | 1,998.3 | −5.78% | +11.77% |
+| 64 | Server 20,000 | 2,218.1 | 1,953.7 | 2,180.1 | −1.71% | +11.59% |
+| 64 | Embedded 2,048 | 1,430.0 | 1,415.3 | 1,406.6 | −1.64% | −0.61% |
+| 64 | Embedded 20,000 | 1,331.0 | 1,361.4 | 1,388.2 | +4.30% | +1.97% |
+| 64 | FIFO 20,000 | 15,966.9 | 20,327.5 | 20,277.1 | +26.99% | −0.25% |
+| 64 | Relaxed 20,000 | 10,856.5 | 11,019.4 | 11,073.4 | +2.00% | +0.49% |
+| Extended | Server 2,048 | 2,595.3 | 2,285.2 | 2,440.7 | −5.96% | +6.80% |
+| Extended | Server 20,000 | 2,486.1 | 2,125.5 | 2,482.3 | −0.15% | +16.79% |
+| Extended | Embedded 2,048 | 1,448.2 | 1,453.4 | 1,460.0 | +0.81% | +0.45% |
+| Extended | Embedded 20,000 | 1,457.3 | 1,388.4 | 1,337.7 | −8.21% | −3.65% |
+| Extended | FIFO 20,000 | 16,075.6 | 20,447.7 | 20,156.8 | +25.39% | −1.42% |
+| Extended | Relaxed 20,000 | 10,535.3 | 11,023.0 | 11,071.1 | +5.09% | +0.44% |
+
+**Decision.** Keep T-02c open. Server WAL rose by 0.95–1.19% over original. At
+20,000 both server throughput gains cleared twice the session CV. At 2,048 the gain
+over frozen after 64 warm-ups fell short of twice the 8.15% CV. The extended embedded
+20,000 control also crossed the 3% guard. Its session CV was 6.80%, so this
+comparison does not establish a cause. At shallow depth after extended warm-up
+the server needs 2,517.4 runs/s to pass. The trial spent 772 µs of worker CPU
+per run compared with 717 µs for original.
+
+Release built without warnings. With PostgreSQL configured, Server passed 53/53,
+SDK 10/10, Architecture 52/52, Durable 660 with 52 skips. Both crash checks and
+fast gates passed. Coverage includes fragmented input, cancellation, trailing JSON,
+frame order, preambles, Unicode, memo publication and deployment group isolation.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.

@@ -385,7 +385,7 @@ On 0040, yielding once before draining workflow starts reduced median HTTP/2 bin
 requests but left handoff counts and worker CPU at or above the control in both exploratory
 batches. We discarded the yield. See the [CPU limits and binding counts](../plans/2026-12-11-issue-528-gate-campaign.md#t-02c-server-cpu-and-binding-batches-2026-12-12-utc).
 
-**Latest gate.** After Lane A's supervision handoff, `740603d1` passed the WAL and dispatch
+**Supervision gate.** After Lane A's supervision handoff, `740603d1` passed the WAL and dispatch
 guards. Server rates were 23.87% and 13.41% below `713e688c`, and 15.11% and 14.81% below
 after extended warm-up. All 180 measurements qualified. We retain the recovery fix for
 correctness. See the [attempt isolation comparison](../plans/2026-12-11-issue-528-gate-campaign.md#t-02c-attempt-isolation-and-supervision-handoff-2026-12-12-utc).
@@ -403,6 +403,12 @@ stream's linked cancellation source. Each stream removes its own heartbeat when 
 The work-ID query returns the latest timestamp among the remaining streams. The overlap test
 holds the new request open while cancelling the first one. It checks the surviving heartbeat,
 one operator cancellation and an empty heartbeat lookup after both streams exit.
+
+**HTTP recovery trial.** Keeping the fresh deployment lookup and permit fences, the
+five-round trial brought server throughput at 20,000 within 1.71% of `713e688c`
+under both warm-up protocols. WAL stayed within 1.20%. At 2,048 the remaining
+throughput gaps were 5.78% and 5.96%. The extended embedded 20,000 guard also
+missed. Keep T-03 blocked. See the [matched comparisons](../plans/2026-12-11-issue-528-gate-campaign.md#t-02c-five-round-http-comparison-2026-12-12-utc).
 
 **Allocator handoff.** The unpublished compact-lease migration moved from 0034 to 0037. It builds on the
 dispatch layer's 0034–0036, retaining ordered row locks, lease and generation predicates, shard-held work and
