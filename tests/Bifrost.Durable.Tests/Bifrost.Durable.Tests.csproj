@@ -26,4 +26,18 @@
     <ProjectReference Include="..\..\src\Bifrost.Platform.Contracts\Bifrost.Platform.Contracts.csproj" />
     <ProjectReference Include="../../samples/Bifrost.Wolverine/Bifrost.Wolverine.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../bifrost-imperative-probe/Evolution/Deployments.cs" Link="Probe/Evolution/Deployments.cs"
+             Condition="Exists('../bifrost-imperative-probe/Evolution/Deployments.cs')" />
+    <ProjectReference Include="../bifrost-imperative-probe/Invoice/InvoiceProbe.csproj"
+                      Condition="Exists('../bifrost-imperative-probe/Invoice/InvoiceProbe.csproj')" Aliases="invoiceprobe" />
+    <ProjectReference Include="../bifrost-imperative-probe/Order/OrderProbe.csproj"
+                      Condition="Exists('../bifrost-imperative-probe/Order/OrderProbe.csproj')" Aliases="orderprobe" />
+    <Compile Include="../bifrost-imperative-probe/Controls/*.cs" Link="Probe/Controls/%(Filename)%(Extension)" />
+    <Compile Include="../bifrost-imperative-probe/Fixtures/*.cs" Link="Probe/Fixtures/%(Filename)%(Extension)" />
+    <Content Include="../bifrost-imperative-probe/**/*.cs;../bifrost-imperative-probe/**/*.cs.txt"
+             Exclude="../bifrost-imperative-probe/**/obj/**;../bifrost-imperative-probe/**/bin/**"
+             Link="Probe/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="../bifrost-imperative-probe/Recovery/*.cs" Link="Probe/Recovery/%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>
