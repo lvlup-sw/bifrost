@@ -115,6 +115,7 @@ internal static partial class Program
 
             await runTask;
             await Console.Error.WriteLineAsync($"drained,{BenchLatency.NowUnixNs()},{total},{dispatcher.CompletedCount - HostedWarmupJobs}");
+            await VerifyDispatchAsync(harnessConn, total + HostedWarmupJobs);
             long[] completeNs = await ReadCompletionTimesAsync(harnessConn, index, total);
             if (Array.IndexOf(completeNs, 0L) >= 0 || Array.IndexOf(handlerNs, 0L) >= 0)
             {
