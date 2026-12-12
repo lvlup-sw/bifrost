@@ -198,6 +198,7 @@ internal static class LegacySchemaRename
         [
             "d59c6e8e2bdac4c737d8a547cb778e686a11d1e873ab80f51d2724118bf78732",
         ]),
+        "workflow" => new("strategos_server", "hashtextextended('bifrost_server.workflow.schema', 0)", []),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };
 

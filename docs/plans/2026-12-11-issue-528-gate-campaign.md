@@ -188,6 +188,22 @@ Notes for later sessions:
 - To profile the store, copy `/usr/lib/postgresql/16/bin/postgres` out of the container and pass its folder to
   `perf report --symfs`; `perf` cannot read the binary inside a rootless container.
 
+### Update after the store half of T-02 (2026-12-11, fifth session)
+
+The server's tables and lane functions are now the versioned `workflow` store (`Bifrost.Schema`, migration
+`WorkflowKernel`). The server applies it through `SchemaMigrator`; its ad hoc DDL and the C# builder of the lane
+functions are gone. No release contains `Bifrost.Server`, so the store has one digest and no legacy layout. The move
+of the persistence code into `Bifrost.Durable` is not started.
+
+Notes for later sessions:
+
+- The lane functions are part of the store's shape digest. Until the first release with the store, change a function
+  by editing migration `WorkflowKernel` and replacing its digest in `StoreDefinition.cs` (run one server test with a
+  wrong digest; the error prints the right one). After that release, add a migration with a new function name.
+- A development database whose `bifrost_server` schema came from code older than T-01 is refused. Drop the schema.
+- No performance measurement was needed for this half: the statements are the same text, and the local cells show
+  the same statements for each run (0.14 in process, 0.27 over HTTP/2).
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.

@@ -40,134 +40,6 @@ public sealed partial class ServerWorkflowRuntime
         WriteIndented = false,
     };
 
-    private const string SchemaSql = """
-        CREATE SCHEMA IF NOT EXISTS bifrost_server;
-
-        CREATE TABLE IF NOT EXISTS bifrost_server.workflow_run (
-            tenant text COLLATE "C" NOT NULL,
-            workflow_name text COLLATE "C" NOT NULL,
-            workflow_version integer NOT NULL,
-            scope text COLLATE "C" NOT NULL,
-            run_id uuid NOT NULL,
-            deployment_id text COLLATE "C" NOT NULL,
-            graph_digest text COLLATE "C" NOT NULL,
-            generation bigint NOT NULL CHECK (generation > 0),
-            revision integer NOT NULL CHECK (revision >= 0),
-            status text COLLATE "C" NOT NULL,
-            current_node text COLLATE "C" NULL,
-            state_envelope jsonb NOT NULL,
-            loop_iterations jsonb NOT NULL,
-            visited_nodes jsonb NOT NULL,
-            operation_key text COLLATE "C" NULL,
-            current_effect_scope text COLLATE "C" NULL,
-            staged_dispatch jsonb NULL,
-            active_work_id uuid NULL,
-            checkpoints jsonb NOT NULL DEFAULT '[]'::jsonb,
-            started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-            updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-            PRIMARY KEY (tenant, workflow_name, workflow_version, scope)
-        ) WITH (fillfactor = 32);
-
-        ALTER TABLE bifrost_server.workflow_run
-            SET (fillfactor = 32),
-            ADD COLUMN IF NOT EXISTS current_effect_scope text COLLATE "C" NULL,
-            ADD COLUMN IF NOT EXISTS staged_dispatch jsonb NULL,
-            ADD COLUMN IF NOT EXISTS active_work_id uuid NULL,
-            ADD COLUMN IF NOT EXISTS checkpoints jsonb NOT NULL DEFAULT '[]'::jsonb;
-
-        DO $$
-        BEGIN
-            IF EXISTS (
-                SELECT 1
-                FROM pg_indexes
-                WHERE schemaname = 'bifrost_server'
-                  AND indexname = 'workflow_run_by_workflow_idx'
-                  AND indexdef LIKE '%updated_at%') THEN
-                DROP INDEX bifrost_server.workflow_run_by_workflow_idx;
-            END IF;
-            IF EXISTS (
-                SELECT 1
-                FROM pg_indexes
-                WHERE schemaname = 'bifrost_server'
-                  AND indexname = 'workflow_run_running_idx') THEN
-                DROP INDEX bifrost_server.workflow_run_running_idx;
-            END IF;
-        END
-        $$;
-
-        CREATE INDEX IF NOT EXISTS workflow_run_by_workflow_idx
-            ON bifrost_server.workflow_run (workflow_name, workflow_version, started_at DESC);
-
-        CREATE TABLE IF NOT EXISTS bifrost_server.workflow_checkpoint (
-            tenant text COLLATE "C" NOT NULL,
-            workflow_name text COLLATE "C" NOT NULL,
-            workflow_version integer NOT NULL,
-            scope text COLLATE "C" NOT NULL,
-            generation bigint NOT NULL,
-            revision integer NOT NULL,
-            node_key text COLLATE "C" NOT NULL,
-            effect_scope text COLLATE "C" NOT NULL,
-            state_envelope jsonb NOT NULL,
-            loop_iterations jsonb NOT NULL,
-            staged_dispatch jsonb NULL,
-            recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-            PRIMARY KEY (tenant, workflow_name, workflow_version, scope, revision)
-        );
-
-        ALTER TABLE bifrost_server.workflow_checkpoint
-            ADD COLUMN IF NOT EXISTS staged_dispatch jsonb NULL;
-
-        CREATE TABLE IF NOT EXISTS bifrost_server.workflow_operator_event (
-            event_id bigserial PRIMARY KEY,
-            tenant text COLLATE "C" NOT NULL,
-            workflow_name text COLLATE "C" NOT NULL,
-            workflow_version integer NOT NULL,
-            scope text COLLATE "C" NOT NULL,
-            action text COLLATE "C" NOT NULL,
-            actor text COLLATE "C" NULL,
-            reason text COLLATE "C" NULL,
-            prior_generation bigint NOT NULL,
-            new_generation bigint NOT NULL,
-            revision integer NOT NULL,
-            target_node text COLLATE "C" NULL,
-            target_deployment_id text COLLATE "C" NULL,
-            recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
-        );
-
-        CREATE TABLE IF NOT EXISTS bifrost_server.workflow_signal (
-            tenant text COLLATE "C" NOT NULL,
-            workflow_name text COLLATE "C" NOT NULL,
-            workflow_version integer NOT NULL,
-            scope text COLLATE "C" NOT NULL,
-            deduplication_id text COLLATE "C" NOT NULL,
-            signal_sequence bigserial NOT NULL,
-            signal_name text COLLATE "C" NOT NULL,
-            payload jsonb NOT NULL,
-            consumed boolean NOT NULL DEFAULT false,
-            awakeable_generation bigint NULL,
-            recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-            PRIMARY KEY (tenant, workflow_name, workflow_version, scope, deduplication_id)
-        );
-
-        ALTER TABLE bifrost_server.workflow_signal
-            ADD COLUMN IF NOT EXISTS awakeable_generation bigint NULL;
-
-        CREATE TABLE IF NOT EXISTS bifrost_server.deployment (
-            tenant text COLLATE "C" NOT NULL,
-            deployment_id text COLLATE "C" NOT NULL,
-            deployment_name text COLLATE "C" NOT NULL,
-            base_uri text COLLATE "C" NOT NULL,
-            protocol_version text COLLATE "C" NOT NULL,
-            graph_digest text COLLATE "C" NOT NULL,
-            manifest jsonb NOT NULL,
-            state_schema_versions jsonb NOT NULL DEFAULT '{}'::jsonb,
-            draining boolean NOT NULL DEFAULT false,
-            registered_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-            drained_at timestamptz NULL,
-            PRIMARY KEY (tenant, deployment_id)
-        );
-        """;
-
     private readonly NpgsqlDataSource dataSource;
     private readonly BifrostServerOptions options;
     private readonly HttpStepExecutor stepExecutor;
@@ -228,7 +100,11 @@ public sealed partial class ServerWorkflowRuntime
         this.pendingLimits = new WorkflowPendingLimits { Pool = pendingCap, PerTenant = pendingCap };
     }
 
-    /// <summary>Applies <c>allocator</c>, <c>effects</c>, and <c>bifrost_server</c> PostgreSQL schemas idempotently.</summary>
+    /// <summary>Applies the <c>allocator</c>, <c>effects</c> and <c>workflow</c> stores, in that order.</summary>
+    /// <remarks>
+    /// The <c>workflow</c> store owns the <c>bifrost_server</c> schema and its lane functions. A schema whose shape the
+    /// store does not know stops the host here.
+    /// </remarks>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when server storage is ready.</returns>
     public Task InitializeAsync(CancellationToken cancellationToken = default) =>
@@ -255,14 +131,10 @@ public sealed partial class ServerWorkflowRuntime
             await effectsTx.CommitAsync(cancellationToken);
         }
 
-        await using (var ddl = new NpgsqlCommand(SchemaSql, connection))
+        await using (var workflowTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
-            await ddl.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        await using (var functions = new NpgsqlCommand(KernelFunctionsSql, connection))
-        {
-            await functions.ExecuteNonQueryAsync(cancellationToken);
+            await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), workflowTx, cancellationToken);
+            await workflowTx.CommitAsync(cancellationToken);
         }
 
         if (!string.IsNullOrWhiteSpace(defaultPool))

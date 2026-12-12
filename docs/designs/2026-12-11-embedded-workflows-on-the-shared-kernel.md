@@ -286,33 +286,50 @@ executor on the embedded side. Change the order and the scope:
    `Bifrost.Durable`.
 3. Then run a **narrow** class of embedded workflows on it, with the document path unchanged for everything else.
 
-### DR-1: A versioned kernel store, adopted in place
+### DR-1: A versioned kernel store
 
-Create a `workflow` store in `Bifrost.Schema` over the existing `bifrost_server` schema. Its first migration adopts
-the tables that `ServerWorkflowRuntime.SchemaSql` creates today; it does not move or rename them.
+**Store: done in T-02 (2026-12-11).** The `workflow` store in `Bifrost.Schema` owns the `bifrost_server` schema. Its
+first migration, `WorkflowKernel`, creates the five tables that `ServerWorkflowRuntime.SchemaSql` created before
+(runs, checkpoints, operator events, signals, deployments) and the two lane functions of DR-5. Nothing is moved or
+renamed.
 
-- The store accepts every table layout that a released server could have created. `SchemaSql` gives two column orders
-  (columns declared inline, or added later by `ADD COLUMN IF NOT EXISTS`), and `StoreShape.sql` hashes `attnum`, so
-  each shipped layout gets an accepted legacy digest through the migrator's adopt path.
-- The same release adds allocator migration 0035 (DR-9). An older server checks the allocator shape before it runs
-  its own DDL, so it stops at startup and cannot recreate or write the tables.
-- The ad hoc `CREATE ... IF NOT EXISTS` DDL is deleted from the server; `DurableSchemaPreflight` covers the store.
+- **There is no released layout to adopt.** The first version of this design planned an accepted legacy digest for
+  every layout a released server could have created. No release contains `Bifrost.Server`: it is not on `main`, the
+  last tag is `v4.1.0-rc.7`, and the "v4.2.0" baseline of the campaign is a commit on the epic branch. So the store
+  has one digest. The migrator's adopt path still takes an unversioned `bifrost_server` schema whose shape is exactly
+  that of the migration (a development database made by the present code) and records it without touching a row.
+  Any other shape is refused with `Unrecognized workflow schema shape`.
+- **The lane functions are part of the shape.** `StoreShape.sql` hashes every routine definition, so a function
+  changed outside a migration stops the host. Until the first release that contains the store, a change to a
+  function amends `WorkflowKernel` and its digest in place, as T-01 did with allocator migration 0034. After that
+  release, a changed function gets a new name in a new migration.
+- **The server applies the store itself** at startup, after `allocator` and `effects`, through `SchemaMigrator`. The
+  ad hoc `CREATE ... IF NOT EXISTS` DDL, the upgrade `ALTER` statements and the C# builder of the functions are
+  deleted from the server. An embedded host that uses the kernel registers the store with `DurableSchemaPreflight`
+  (T-04).
+- **Allocator migration 0035 moves to T-03.** It was placed here to stop older servers at startup. There are none,
+  and whether `intent` needs `kernel_run_id` at all depends on the open decision on a kernel-owned lease.
+- **The EF model of the store is empty.** The other stores carry scaffolded entity classes. Nothing maps these
+  tables through EF and the migration is SQL, so the model has no entities; the shape digest is the guard.
 - A rename to `bifrost_workflow` waits for the next major release, with the migrator's both-schemas guard.
 
-Then move the persistence half of `ServerWorkflowRuntime` into an internal `WorkflowKernel` in
-`src/Bifrost.Durable/Workflow/Kernel/`: the lanes, the statements, the generation-bump SQL and the checkpoint reader.
-It takes state as JSON text and returns `Bifrost.Durable.Allocation` grants. `Bifrost.Server` keeps the HTTP/2 step
-executor, the binding RPC, the deployment registry, the token codecs, the wire contract types and the part of
-recovery that rebuilds a step request from `Bifrost.Platform.Contracts` types. `Bifrost.Durable` does not reference
-`Bifrost.Platform.Contracts`.
+**Move: not started.** Move the persistence half of `ServerWorkflowRuntime` into an internal `WorkflowKernel` in
+`src/Bifrost.Durable/Workflow/Kernel/`: the lanes, the calls to the lane functions, the generation-bump SQL and the
+checkpoint reader. It takes state as JSON text and returns `Bifrost.Durable.Allocation` grants. `Bifrost.Server`
+keeps the HTTP/2 step executor, the binding RPC, the deployment registry, the token codecs, the wire contract types
+and the part of recovery that rebuilds a step request from `Bifrost.Platform.Contracts` types. `Bifrost.Durable` does
+not reference `Bifrost.Platform.Contracts`.
 
 **Acceptance criteria:**
-- Given a database created by each released server version, when the `workflow` store migrates, then every row is
-  unchanged, the shape digest is accepted, and the server suite passes.
-- Given an older server binary and a migrated database, when it starts, then it fails the allocator shape check
-  before it runs any DDL.
-- Given a host whose `workflow` store shape is unknown, when it starts, then `DurableSchemaPreflight` refuses to
-  start.
+- Given an empty database, when the server starts, then the `workflow` store is applied and its digest is the
+  recorded one; a second start changes nothing. (Met: `WorkflowStoreTests`.)
+- Given an unversioned `bifrost_server` schema of the migration's shape that holds rows, when the store is applied,
+  then it is adopted and every row is unchanged. (Met: `WorkflowStoreTests`.)
+- Given a `bifrost_server` schema with another shape (an added column, an added routine, or a changed setting of a
+  lane function), when the server starts, then it stops with `Unrecognized workflow schema shape`. (Met:
+  `WorkflowStoreTests`.)
+- Given the kernel in `Bifrost.Durable`, then the server suite passes unchanged and server throughput and WAL for
+  each run are within 3% of the base in one `ab.py` batch. (Open: the move.)
 
 ### DR-2: Which runs use the kernel
 
@@ -576,6 +593,9 @@ Each row is a change to this document.
 | 13 | Planner settings from a dedicated data source, fallback to a pin statement | Fails when only a data source is supplied; the fallback doubles the statement count | Function settings; data source options kept as a measured alternative (DR-5) |
 | 14 | Move the kernel, then optimize | The move is the high-risk step and its value depends on the CPU budgets | Optimize in place first, with the T-00 cell and kill limits (Decomposition) |
 | 15 | Empty carrier payload | Recovery and execution reject it | Only after both read the run row (DR-7) |
+| 16 | An accepted legacy digest for each layout a released server created; allocator 0035 in the same release to stop older servers | No release contains `Bifrost.Server` (it is not on `main`; "v4.2.0" is a commit on the epic branch). There is no shipped layout and no older server to stop | One digest; the adopt path only takes a schema of the migration's own shape; 0035 moves to T-03 (DR-1) |
+| 17 | The lane functions are created by the server at startup with `CREATE OR REPLACE` | `StoreShape.sql` hashes routine definitions, so functions outside a migration make the shape unknowable | The functions are part of migration `WorkflowKernel`; the C# builder is deleted (DR-1, DR-5) |
+| 18 | "The 16 producers bound throughput; the start latency must fall" (T-01 result) | Measured: the slot lane is busy 98%, one start costs 0.17 ms of store time, and T1's store is one core with two hyperthreads | The carrier row's cost is the lever, not the lanes; open decision on a kernel-owned lease (start-latency round, risks) |
 
 Checked and found sound: pool caps are exact across hosts today; an older host cannot claim or double-run a kernel
 carrier; hand-off and finish are atomic and fenced row by row; the fast-path gating by history, observer and recovery
@@ -619,9 +639,9 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
   and how the sweeper finds an expired lease without an index that every hand-off must update. Decide in T-03.
 - **The gate ratio moves with the VM's CPU model.** The same commit gave 3.86x on a Xeon 8370C and 3.60x on a Xeon
   8573C. Certification (T-07) must state the CPU model, and a pass should hold on both.
-- **The kernel functions live in `bifrost_server` and are created by ad hoc DDL** until T-02 gives the tables a
-  store. A database made by this branch before the 0034 change has a shape the new binaries refuse; such development
-  databases must be recreated.
+- **Development databases.** A database made by this branch before the 0034 change, or whose `bifrost_server`
+  schema was made by code older than T-01, has a shape the new binaries refuse. Drop its `bifrost_*` schemas and let
+  the host create them again.
 - **Scope of the first embedded step.** DR-2 leaves out every workflow whose end emits, every child run and every
   transactional start. The benchmark workflow qualifies; many production workflows will not until the
   caller-transaction form exists.
@@ -646,17 +666,31 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
 
 T-00 is done and missed its limits. T-01 is done and met them (0.424 ms store CPU and 0.377 ms worker CPU per run
 under the gate protocol). A start-latency round after T-01 changed no product code; its findings are above and they
-bear on T-03 (where the lease lives) and T-04 (the start wait for in-process callers). T-02 is next.
+bear on T-03 (where the lease lives) and T-04 (the start wait for in-process callers). T-02 is half done: the
+`workflow` store exists and the server uses it; the move of the persistence into `Bifrost.Durable` is next.
 
 ```remit-plan-v1
 {
   "version": 1,
-  "requirements": ["DR-1", "DR-2", "DR-3", "DR-4", "DR-5", "DR-6", "DR-7", "DR-8", "DR-9"],
+  "requirements": [
+    "DR-1",
+    "DR-2",
+    "DR-3",
+    "DR-4",
+    "DR-5",
+    "DR-6",
+    "DR-7",
+    "DR-8",
+    "DR-9"
+  ],
   "tasks": [
     {
       "id": "T-00",
       "title": "Measure an in-process prototype of the server kernel",
-      "implements": ["DR-3", "DR-5"],
+      "implements": [
+        "DR-3",
+        "DR-5"
+      ],
       "blockedBy": [],
       "files": [
         "verification/benchmarks/postgres-dispatch/BifrostServerBench/Program.cs",
@@ -676,8 +710,13 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
     {
       "id": "T-01",
       "title": "Make the kernel cheaper in place: one call per lane flush, lane pacing and kernel-kept pool counters",
-      "implements": ["DR-5", "DR-6"],
-      "blockedBy": ["T-00"],
+      "implements": [
+        "DR-5",
+        "DR-6"
+      ],
+      "blockedBy": [
+        "T-00"
+      ],
       "files": [
         "src/Bifrost.Server/ServerWorkflowRuntime.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs",
@@ -685,7 +724,9 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
         "src/Bifrost.Schema/Allocator/Migrations/20261204000034_CompactHotLeaseAndPoolCounts.cs",
         "src/Bifrost.Schema/StoreDefinition.cs"
       ],
-      "testFiles": ["tests/Bifrost.Server.Tests/"],
+      "testFiles": [
+        "tests/Bifrost.Server.Tests/"
+      ],
       "riskTier": "high",
       "boundaryTouching": false,
       "testLayer": "integration",
@@ -699,38 +740,60 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
     },
     {
       "id": "T-02",
-      "title": "Adopt the server tables as the workflow store and move the persistence into Bifrost.Durable",
-      "implements": ["DR-1", "DR-9"],
-      "blockedBy": ["T-01"],
+      "title": "Make the server tables the versioned workflow store, then move the persistence into Bifrost.Durable",
+      "implements": [
+        "DR-1",
+        "DR-9"
+      ],
+      "blockedBy": [
+        "T-01"
+      ],
       "files": [
         "src/Bifrost.Schema/Workflow/",
         "src/Bifrost.Schema/StoreDefinition.cs",
-        "src/Bifrost.Schema/Allocator/Migrations/",
+        "src/Bifrost.Schema/LegacySchemaRename.cs",
         "src/Bifrost.Durable/Workflow/Kernel/",
         "src/Bifrost.Server/ServerWorkflowRuntime.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs",
+        "src/Bifrost.Server/ServerWorkflowRuntime.KernelFunctions.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs"
       ],
-      "testFiles": ["tests/Bifrost.Server.Tests/", "tests/Bifrost.Schema.Tests/"],
+      "testFiles": [
+        "tests/Bifrost.Server.Tests/WorkflowStoreTests.cs",
+        "tests/Bifrost.Server.Tests/",
+        "tests/Bifrost.Durable.Tests/StoreMigrationModelTests.cs"
+      ],
       "riskTier": "high",
       "boundaryTouching": true,
       "testLayer": "integration",
       "acceptance": [
-        "A database created by each released server version migrates with every row unchanged and an accepted shape digest.",
-        "An older server binary fails the allocator shape check before it runs any DDL.",
-        "Server throughput and WAL per run are within 3% of the base in an ab.py batch."
+        "An empty database gets the workflow store with the recorded digest, and a second start changes nothing.",
+        "An unversioned bifrost_server schema of the migration's shape is adopted with every row unchanged; any other shape stops the server.",
+        "After the move, the server suite passes unchanged and server throughput and WAL per run are within 3% of the base in an ab.py batch."
       ],
-      "instructions": "No behavior change. No table is moved or renamed. Allocator migration 0035 (kernel_run_id) ships here so that older servers stop at startup.",
+      "instructions": "Store: done 2026-12-11 (migration WorkflowKernel, one digest, lane functions in the migration, ad hoc DDL deleted; WorkflowStoreTests). No release contains Bifrost.Server, so there is no legacy layout. Move: not started; no behavior change, and Bifrost.Durable must not reference Bifrost.Platform.Contracts. Allocator migration 0035 moved to T-03.",
       "parallelizable": false
     },
     {
       "id": "T-03",
       "title": "Kernel recovery sweeper, stored effect scopes and attempts, queued runs",
-      "implements": ["DR-6", "DR-8"],
-      "blockedBy": ["T-02"],
-      "files": ["src/Bifrost.Durable/Workflow/Kernel/", "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs"],
-      "testFiles": ["tests/Bifrost.Durable.Tests/", "tests/Bifrost.Server.Tests/"],
+      "implements": [
+        "DR-6",
+        "DR-8"
+      ],
+      "blockedBy": [
+        "T-02"
+      ],
+      "files": [
+        "src/Bifrost.Durable/Workflow/Kernel/",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs",
+        "src/Bifrost.Schema/Allocator/Migrations/"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/",
+        "tests/Bifrost.Server.Tests/"
+      ],
       "riskTier": "high",
       "boundaryTouching": true,
       "testLayer": "integration",
@@ -739,14 +802,20 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
         "With two hosts and a full pool, pool and tenant caps hold while queued kernel runs are admitted, and workflow_pending rows are served first.",
         "No pool-row lock wait in 20,000 runs on one host."
       ],
-      "instructions": "The pool-row lock and the counter triggers stay the only authority for caps.",
+      "instructions": "The pool-row lock and the counter triggers stay the only authority for caps. Decide the kernel-owned lease here (start-latency round): it replaces the carrier intent row, so allocator migration 0035 (kernel_run_id) is needed only if the carrier row stays.",
       "parallelizable": false
     },
     {
       "id": "T-04",
       "title": "Run qualifying embedded workflows on the kernel",
-      "implements": ["DR-2", "DR-3", "DR-9"],
-      "blockedBy": ["T-03"],
+      "implements": [
+        "DR-2",
+        "DR-3",
+        "DR-9"
+      ],
+      "blockedBy": [
+        "T-03"
+      ],
       "files": [
         "src/Bifrost.Durable/Workflow/DurableWorkflowClient.cs",
         "src/Bifrost.Durable/Workflow/DurableStartBatch.cs",
@@ -756,7 +825,10 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
         "docs/architecture/invariants/",
         ".exarchos/invariants.md"
       ],
-      "testFiles": ["tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.CarrierLifecycle.cs", "tests/Bifrost.Architecture.Tests/"],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.CarrierLifecycle.cs",
+        "tests/Bifrost.Architecture.Tests/"
+      ],
       "riskTier": "high",
       "boundaryTouching": true,
       "testLayer": "integration",
@@ -766,14 +838,18 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
         "A document start and a kernel start of one run identity give exactly one run in either commit order.",
         "A transactional start, a child run and a workflow with an emitting end stay on the document path."
       ],
-      "instructions": "Behind DurableWorkflowOptions.UseWorkflowKernel, off by default. The U-1 text and check change here and need a maintainer's decision first.",
+      "instructions": "Behind DurableWorkflowOptions.UseWorkflowKernel, off by default. The U-1 text and check change here and need a maintainer's decision first. The slot lane's start wait for in-process callers (1.06x to 1.08x in the start-latency round) belongs here, and the host registers the workflow store with DurableSchemaPreflight.",
       "parallelizable": false
     },
     {
       "id": "T-05",
       "title": "Readers, visibility, stop and supersede for kernel runs",
-      "implements": ["DR-4"],
-      "blockedBy": ["T-04"],
+      "implements": [
+        "DR-4"
+      ],
+      "blockedBy": [
+        "T-04"
+      ],
       "files": [
         "src/Bifrost.Durable/Workflow/PostgresWorkflowInspectionSource.cs",
         "src/Bifrost.Durable/Workflow/DurableRemoteJobAdmission.cs",
@@ -781,7 +857,9 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
         "src/Bifrost.Durable/Recovery/RecoveryPostgresSnapshot.cs"
       ],
-      "testFiles": ["tests/Bifrost.Durable.Tests/"],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/"
+      ],
       "riskTier": "high",
       "boundaryTouching": true,
       "testLayer": "integration",
@@ -797,10 +875,20 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
     {
       "id": "T-06",
       "title": "Compact kernel rows",
-      "implements": ["DR-7"],
-      "blockedBy": ["T-02"],
-      "files": ["src/Bifrost.Schema/Workflow/", "src/Bifrost.Durable/Workflow/Kernel/"],
-      "testFiles": ["tests/Bifrost.Durable.Tests/", "tests/Bifrost.Server.Tests/"],
+      "implements": [
+        "DR-7"
+      ],
+      "blockedBy": [
+        "T-02"
+      ],
+      "files": [
+        "src/Bifrost.Schema/Workflow/",
+        "src/Bifrost.Durable/Workflow/Kernel/"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Durable.Tests/",
+        "tests/Bifrost.Server.Tests/"
+      ],
       "riskTier": "medium",
       "boundaryTouching": true,
       "testLayer": "integration",
@@ -814,9 +902,17 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
     {
       "id": "T-07",
       "title": "Certify and turn the kernel on by default",
-      "implements": ["DR-9"],
-      "blockedBy": ["T-05", "T-06"],
-      "files": ["src/Bifrost.Durable/Workflow/DurableWorkflowOptions.cs", "docs/architecture/benchmarks/"],
+      "implements": [
+        "DR-9"
+      ],
+      "blockedBy": [
+        "T-05",
+        "T-06"
+      ],
+      "files": [
+        "src/Bifrost.Durable/Workflow/DurableWorkflowOptions.cs",
+        "docs/architecture/benchmarks/"
+      ],
       "testFiles": [],
       "riskTier": "medium",
       "boundaryTouching": false,
