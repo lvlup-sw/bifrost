@@ -335,6 +335,45 @@ The extraction alone (`b1bf7234` over `713e688c`) changed no schema. The separat
 its lease fences. The workflow store still keys runs by tenant, workflow, version and the caller's raw scope.
 The server supplies both scopes when bumping a generation.
 
+**T-02c recheck (2026-12-12 UTC).** The matched controls separate the persistence move from the
+dispatch changes. The move alone kept embedded throughput level and server WAL within 1 B/run of
+the original at 2,048 runs. The dispatch sync added one registry read per start and three effect
+reads per server run. It also increased embedded recovery activity. The supervision fix reduced the
+time spent on each scan. The pump still woke itself after returning unused reservations.
+
+The embedded pump now signals the handoff reader when it gives back unused reservations. A completed
+visit still signals both readers. After an empty sweep, the pump reserves up to half the free places
+(rounded up) for its next poll when direct handoffs are enabled. A claim restores normal batching.
+The poll interval, lease expiry rules and pool limits are unchanged.
+
+The server groups starts by tenant, workflow, version and deployment override for one millisecond.
+It removes the group **before** reading the deployment registry. A later request cannot reuse an
+earlier snapshot. Each caller can cancel its own wait. A drain on one replica prevents fresh
+starts on the other even when another tenant uses the same deployment ID.
+
+A successful kernel step checks durable effect permits inside its lane statement. Each unconfirmed
+permit masks only the matching previous lease ID, so that row fails the existing lease comparison.
+An authorizer must first convert the kernel slot into a carrier under the run lock. If the permit
+commits after the lane snapshot, that conversion invalidates the kernel lease. On the carrier path,
+a separate statement locks the runs and intents in order before the transition reads a fresh
+snapshot. The host checks for unconfirmed permits again before applying any success outside the
+lanes. Four permit races cover both lease forms at handoff and finish. They require the run
+and intent to end in review, with no successor execution. Standalone calls and unsuccessful
+outcomes keep their immediate checks. No schema, wire format or dependency changes are needed.
+
+A malformed success also takes this fallback. It must check for a permit before reporting an invalid
+state envelope. The fifth regression covers an oversized continuation with a permit already issued.
+
+**Decision.** Keep T-02c open. On the measured handoff `219bae94`, the changes through `7a6878dc`
+raised server throughput 13.12% and 8.97% at 2,048 and 20,000 runs. Both improvements cleared
+twice the session CV. Against `713e688c` the server was still 10.85% and 18.41% slower, with
+1.36% and 1.47% more WAL. Embedded was 0.99% and 3.69% slower than the original. Both dispatch
+guards held against the handoff. The additive controls reproduced the server loss when we added
+the durable permit fence and the fresh registry read to the extraction. See the
+[matched results](../plans/2026-12-11-issue-528-gate-campaign.md#t-02c-matched-controls-and-recovery-2026-12-12-utc).
+Lane A supplied 0040 after timing. The four Lane B patches replayed unchanged on that handoff.
+T-03 remains blocked pending a decision on the throughput shortfall.
+
 **Allocator handoff.** The unpublished compact-lease migration moved from 0034 to 0037. It builds on the
 dispatch layer's 0034–0036, retaining ordered row locks, lease and generation predicates, shard-held work and
 the guarded admission shortcut. The kernel accounts for each replacement once. The two lanes must agree on
@@ -762,10 +801,9 @@ run once with a kernel lease and once with a carrier lease):
   lags, so the test does not assert a HOT count of 100%; the bench cell above does.)
 - Given runs in flight on two hosts and a full pool, then `pool.active_count` and `pool_tenant_active` equal the
   recount of open carriers plus slot rows at every sample, and no cap is passed.
-  (`TwoHostsOnAFullPoolKeepTheCountersEqualToCarriersPlusSlotsAndNeverPassTheCap`. The test keeps as many runs in
-  flight as the pool has places and no more, because a start that is denied a place meets the older fault in the
-  risks below. With one host, the pause test checks a count that holds a slot row, and the permit test a count
-  that holds the carrier made from one.)
+  (`TwoHostsOnAFullPoolKeepTheCountersEqualToCarriersPlusSlotsAndNeverPassTheCap`. The test starts three runs per
+  place and exercises the queued path after the duplicate-step fix. With one host, the pause test checks the
+  slot count and the permit test checks the count after conversion to a carrier.)
 - Given a kernel-lease step that asks for an effect permit, then the permit commits with a carrier `intent` row, the
   slot row is gone, the counters are unchanged, and an interrupted effect ends in `ReviewRequired` as today.
   (`RotatedStepTwoUnconfirmedExternalEffectQuarantinesRun...` and `StreamKillBetweenEffectPermitAndObservation...`,
@@ -912,8 +950,8 @@ under the gate protocol). A start-latency round after T-01 changed no product co
 bear on T-04 (the start wait for in-process callers). T-02 is done: the `workflow` store exists and the server uses
 it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost.Server` and met its exit test
 (0.222 ms store CPU and 4,809 B WAL for each run). T-02c moved persistence into
-`Bifrost.Durable`. Keep T-03 blocked pending the performance gate. The combined measurement includes
-changes from the dispatch base and cannot isolate the cost of the move.
+`Bifrost.Durable`. Keep T-03 blocked pending the performance gate. The separate extraction control
+showed no loss at 2,048 runs. The combined branch still misses the original server throughput bound.
 
 ```remit-plan-v1
 {
@@ -1075,6 +1113,9 @@ changes from the dispatch base and cannot isolate the cost of the move.
         "src/Bifrost.Server/ServerWorkflowRuntime.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.Kernel.cs",
+        "src/Bifrost.Server/HttpStepExecutor.cs",
+        "src/Bifrost.Durable/Workflow/DirectStepExecutionService.cs",
+        "verification/benchmarks/postgres-dispatch/BifrostWorkflowBench/Program.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs"
       ],
@@ -1090,7 +1131,7 @@ changes from the dispatch base and cannot isolate the cost of the move.
         "Server throughput and WAL per run are within 3% of the base in an ab.py batch.",
         "Bifrost.Durable does not reference Bifrost.Platform.Contracts."
       ],
-      "instructions": "Implementation complete. WorkflowKernel takes JSON and returns allocation grants. The combined gate against 713e688c is recorded in 528-campaign.csv. Keep the throughput criterion open pending a matched comparison on the shared base.",
+      "instructions": "Persistence extraction complete. See 528-campaign.csv and the gate2 comparison of 713e688c, 219bae94 and 7a6878dc. Server WAL passed at both depths. Throughput missed the 3% tolerance at both. Keep T-03 blocked pending review.",
       "parallelizable": false
     },
     {

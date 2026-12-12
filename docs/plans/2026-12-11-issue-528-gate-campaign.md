@@ -300,6 +300,203 @@ build and fast gates passed.
 the sync. The second ran this batch. Both resource groups were deleted. Estimated compute was $0.904 at
 $0.452/hour. This excludes storage and network charges.
 
+### T-02c matched controls and recovery (2026-12-12 UTC)
+
+The initial control was `610c0d7f` with the 0038 HOT correction. The final control was `219bae94`
+after Lane A handed over 0039 and the lease renewal fix. The acceptance
+baseline remains `713e688c`. All rates compare arms in the same batch. The
+[summary](../architecture/benchmarks/528-t02c-summary.csv) gives medians, extrema, spread,
+variation, CPU, statements, commits and WAL. The [rounds](../architecture/benchmarks/528-t02c-rounds.csv)
+include individual statement counts and times. The [compressed CSV](../architecture/benchmarks/528-t02c-telemetry.csv.gz)
+retains the statement traces, WAL record groups and completion checks keyed by batch, round, arm and cell.
+A zero in a statement column means the trace did not show a separate statement of that shape. A permit
+probe inside a function call counts as part of that statement.
+
+Each batch used a dedicated Central US D8ds_v5, PostgreSQL 16 on its local SSD, store CPUs 0–1,
+worker CPUs 2–3, two .NET processors, `DOTNET_TieredPGO=0` and LZ4 WAL with all three durability
+settings on. The runner reversed arm order on alternate rounds. Every batch included hosted FIFO
+and Relaxed at 20,000 jobs. We used the same Release net10.0 drivers from `610c0d7f` with the
+embedded trace from `a2eb3f0a`. Pre-sync builds omit the unavailable development-defaults and
+committed-lease settings. Workflow checks include 64 internal warm-up runs, all three steps,
+zero slots, successful carriers, no pending or open work and zero pool and tenant counts. After
+`stages` we also checked dispatch after timing, counting 20,200 successful bench-pool intents
+including 200 internal warm-ups, with no pending, open or held rows and zero pool, tenant, shard
+and key counts. The pre-sync store has no shard-held table. WAL in the tables is the statement
+counter per measured completion. The independent WAL windows include other records and headers.
+
+**Three-round diagnosis at 2,048 runs.** Each row below comes from the `stages` batch. The 0038
+control includes the evidence-only commit after the supervision correction.
+
+| Arm | Revision | Server runs/s | Embedded runs/s | Server statements/run | Embedded pending reads | Embedded supervision calls |
+|---|---|---:|---:|---:|---:|---:|
+| Original | `713e688c` | 2,098.5 | 1,380.7 | 0.329 | 367 | 23 |
+| Extraction | `b1bf7234` | 2,276.6 | 1,382.6 | 0.312 | 358 | 22 |
+| Sync with dispatch | `1f525fe0` | 1,796.9 | 796.7 | 4.397 | 1,043 | 98 |
+| Supervision correction | `5cfdae10` | 1,717.7 | 911.7 | 4.421 | 1,449 | 127 |
+| 0038 control | `610c0d7f` | 1,757.9 | 914.2 | 4.413 | 1,475 | 126 |
+
+The extraction alone showed no loss here. The sync added exactly 6,144 effect checks and 2,048
+deployment reads. The median number of server recovery sweeps stayed at six between original and
+control. Slot and step calls rose from 330 and 334 to 387 and 446. The supervision correction cut
+median total embedded supervision time from 984 to 68 ms. It left the extra polling in place.
+Migration 0038 fixed HOT behavior under an older snapshot and had little effect on these rates.
+
+In `reads`, grouping just the effect reads (`effect`) cut their median count from 6,144 to 1,057
+and raised the server rate from 1,695.5 to 1,886.7 runs/s. Also yielding before the deployment
+lookup (`candidate`) gave 2,007.6 runs/s. Only the latter arm changed the embedded pump. It cut
+pending reads from 1,517 to 374 and queued grants from 117 to zero. The embedded rate rose from
+919.7 to 1,335.8 runs/s. The effect-only arm gave 923.4.
+
+In `fences`, grouping starts behind the previous registry query with batched permit reads
+(`barrier`) gave 1,824.8 server runs/s. Moving permit checks into the lane call (`fused`) gave
+1,915.2 versus 2,429.3 on the original. The latter prototype still needed to serialize an
+already-materialized carrier with a concurrent permit writer. Both used the same embedded pump
+and its dispatch binary. All temporary arms in these two batches start from `610c0d7f`.
+
+In `scheduling`, `seal` (`893da7ad`) used a one-millisecond window for identical start lookups
+and the carrier locking described in DR-1. Adding a one-millisecond lane delay for queues with
+at least two entries (`pace`) reduced server statements from 0.555 to 0.441 per run but reduced
+throughput from 1,946.0 to 1,819.5. We discarded that delay. Original server throughput was
+2,424.7. Embedded throughput was 1,403.0 on the original and 1,374.8 on `seal`.
+
+**Acceptance batch (`gate`).** Five rounds with a 64-run warm-up qualified 90 of 90 timed cells.
+Fdatasync moved from 50 to 47 µs (6%). Each row shows median rates followed by the WAL bytes
+per completion on the same three builds. Percentages use unrounded ratios.
+
+| Cell | Original | 0038 control | Lane B | B vs original | B vs control | WAL, original → control → B |
+|---|---:|---:|---:|---:|---:|---:|
+| Server 2,048 | 2,271.7 | 1,758.4 | 2,002.8 | −11.84% | +13.90% | 4,856.8 → 4,932.4 → 4,925.6 |
+| Server 20,000 | 2,357.6 | 1,813.1 | 2,002.7 | −15.05% | +10.46% | 4,901.8 → 4,970.4 → 4,966.2 |
+| Embedded 2,048 | 1,404.5 | 960.9 | 1,383.9 | −1.47% | +44.02% | 10,491.3 → 11,351.0 → 10,496.3 |
+| Embedded 20,000 | 1,392.2 | 991.9 | 1,350.3 | −3.01% | +36.13% | 10,558.7 → 11,106.8 → 10,568.4 |
+| FIFO 20,000 | 15,717.5 | 20,570.5 | 20,599.0 | +31.06% | +0.14% | 583.5 → 638.0 → 637.2 |
+| Relaxed 20,000 | 11,793.6 | 11,094.3 | 11,139.6 | −5.55% | +0.41% | 966.2 → 1,281.9 → 1,280.0 |
+
+At 20,000 server runs, statements/run went from 0.294 to 4.386 to 0.529. The candidate issued
+2,454 deployment queries and checked permits inside lane calls. The control issued 20,000 and
+60,000 separate reads respectively. Store CPU went from 0.294 to 0.569 to 0.371 ms/run, and
+worker CPU from 0.791 to 1.055 to 0.920 ms/run. The candidate still made 3,857 slot calls
+and 4,075 handoffs versus 3,030 and 2,802 originally. Recovery sweeps were 36, 46 and 42.
+Server WAL rose 1.42% and 1.31% over the original. Neither server rate gain over the control
+cleared twice the session CV here.
+
+At 20,000 embedded runs the pump change reduced median pending reads from 11,626 to 3,705,
+queued grant calls from 704 to zero, and supervision calls from 1,025 to 290. The original made
+3,810, zero and 238 respectively. The remaining 3.01% shortfall sits inside the session's
+variation. Fused completion execution time was 8.44, 13.74 and 9.38 seconds, direct admission
+4.69, 7.41 and 5.01 seconds and supervision 1.25, 4.48 and 1.59 seconds. These totals overlap
+and include waits. The combined stack retains its generation and live-lease predicates and
+locked capacity checks. Both embedded gains over the control cleared the decision rule. Relaxed
+had already lost throughput on the control. Neither guard regressed from the control.
+
+**Adding the checks to the old stack.** In the `attribution` batch we built three temporary
+variants of `b1bf7234`. The first (`extracted`) ran unchanged. The second (`guard`) added
+the three kernel files containing the permit fence and carrier lock. The third (`routed`)
+also backported the one-millisecond grouping and the tenant deployment read for the registered
+benchmark tenant, using the older endpoint registration signature. The old runtime kept its
+own checks throughout. The fourth arm was `893da7ad`. These were three exploratory rounds
+with fdatasync at 43 µs before and after.
+
+| Server 2,048 | Runs/s | Store ms/run | Worker ms/run | Slot calls | Handoffs | Deployment reads |
+|---|---:|---:|---:|---:|---:|---:|
+| Extraction | 2,478.6 | 0.282 | 0.728 | 311 | 312 | 0 |
+| Add permit fence | 2,295.5 | 0.310 | 0.792 | 295 | 306 | 0 |
+| Also refresh deployment | 1,947.1 | 0.379 | 0.930 | 406 | 442 | 263 |
+| Lane B | 2,052.2 | 0.367 | 0.884 | 413 | 450 | 255 |
+
+The fence alone cost 7.4% by median, inside twice the session CV. Both checks together cost
+21.4% and reproduced the increase in lane calls. The registry read changes how starts arrive at
+the lanes. More flushes do the same number of transitions. Counting only the time PostgreSQL
+spends selecting deployment rows misses this cost. We cannot safely substitute a cached routing
+decision or a process-local permit flag. Both the drain and the permit can arrive on another host.
+
+**Stack boundary.** The timed commits precede the 0039 shard change and the renewal fix.
+Lane A found a deadlock between batch renewal and fused completion on a separate 0039 build.
+The agreed fix in `219bae94` releases peer locks before retrying busy renewals. Lane B kept
+its completion lock order. The three commits above `610c0d7f` replayed unchanged on the handoff
+as `2d928572`, `26f2ac1c` and `fc7ca024`. The combined tip passed Release with zero warnings,
+Server 45/45, Durable 657 with 52 separate-fixture skips, Architecture 52/52, both dedicated
+PostgreSQL crash cases and fast gates. The frozen comparisons cannot certify this rebased stack.
+Final figures belong to phase 7.
+
+**Rebased acceptance batch (`gate2`).** After timing we found a separate issue during
+code review. A successful step with an invalid state could throw before the server checked its
+unconfirmed permit. The regression timed out on `fc7ca024`. Commit `7a6878dc` routes that case
+through the host permit check first and forces the deployment timer continuation to run asynchronously
+so a completed timer cannot remove an unpublished group. The fifth permit test now passes. The
+Release build, both crash tests, fast gates, Server 46/46, Durable 657 with 52 fixture skips and
+Architecture 52/52 passed on this commit.
+
+On a fresh T1 the original was `713e688c`, the matched handoff was `219bae94` and the final Lane B
+build was `7a6878dc`. The same drivers and pins ran five rounds after 64 warm-up runs. Fdatasync
+moved from 37 to 40 µs (8%). All 90 timed cells qualified.
+
+| Cell | Original | Handoff | Lane B | B vs original | B vs handoff | WAL, original → handoff → B |
+|---|---:|---:|---:|---:|---:|---:|
+| Server 2,048 | 2,122.7 | 1,672.9 | 1,892.4 | −10.85% | +13.12% | 4,858.1 → 4,932.7 → 4,924.4 |
+| Server 20,000 | 2,411.2 | 1,805.4 | 1,967.3 | −18.41% | +8.97% | 4,907.3 → 4,969.2 → 4,979.4 |
+| Embedded 2,048 | 1,384.8 | 891.5 | 1,371.1 | −0.99% | +53.80% | 10,499.5 → 11,414.5 → 10,497.5 |
+| Embedded 20,000 | 1,368.1 | 1,084.7 | 1,317.6 | −3.69% | +21.47% | 10,566.7 → 11,071.4 → 10,564.9 |
+| FIFO 20,000 | 15,398.8 | 20,511.7 | 20,354.1 | +32.18% | −0.77% | 584.7 → 637.9 → 637.3 |
+| Relaxed 20,000 | 11,708.4 | 11,350.2 | 11,394.1 | −2.68% | +0.39% | 966.5 → 1,228.6 → 1,234.7 |
+
+All four workflow gains over the handoff exceeded both 3% and twice the session CV. Both dispatch
+guards held. At 20,000 server runs the final build issued 2,550 deployment queries, 3,856 slot calls
+and 4,043 handoffs. The original issued zero, 2,974 and 2,763 respectively. The handoff used 4.377
+statements/run versus 0.525 after the changes and 0.288 originally. Store CPU dropped from 0.587 to
+0.414 ms/run and worker CPU from 1.057 to 0.928, still above the original 0.302 and 0.773 ms/run.
+
+At 20,000 embedded runs, the handoff made 1,071 supervision calls and 12,376 pending reads. The
+final build made 291 and 3,722, close to the original 240 and 3,825. Queued grants fell from 639 to
+zero. The remaining gap was smaller than the variation in the original arm. Relative to the original,
+median completion statement time was 9.69 vs 8.77 seconds, supervision 1.61 vs 1.15 and direct
+admission 5.08 vs 4.79. The timing data localize the extra work but cannot separate trigger cost
+from lock waits. We kept the live-lease checks and the completion lock order agreed with Lane A.
+
+**Warm repeat.** We verified the frozen binaries against their checksums before uploading. The
+five-arm session `warm` failed qualification. In round 1 the original `713e688c` deadlocked
+on `intent` at embedded depth 20,000 (SQLSTATE 40P01). The PostgreSQL log showed fused completion
+and lease renewal waiting on one another. This build predates the renewal fix. We excluded the
+whole session, retained its 149 completed measurements as diagnostics, and left the failed
+row's metrics blank. Its last CSV value belonged to a 2,048-run warm-up. We repeated all six
+cells from scratch using the three builds from `gate2`.
+
+In `warm2` each timed cell followed three 2,048-run warm-ups. All 90 cells qualified in five
+interleaved rounds. Fdatasync moved from 36 to 39 µs (8%).
+
+| Cell | Original | Handoff | Lane B | B vs original | B vs handoff | WAL, original → handoff → B |
+|---|---:|---:|---:|---:|---:|---:|
+| Server 2,048 | 2,882.3 | 2,124.3 | 2,238.5 | −22.34% | +5.38% | 4,856.7 → 4,915.5 → 4,923.1 |
+| Server 20,000 | 2,747.3 | 2,087.6 | 2,215.1 | −19.37% | +6.11% | 4,900.8 → 4,962.2 → 4,968.9 |
+| Embedded 2,048 | 1,403.5 | 990.5 | 1,348.1 | −3.95% | +36.10% | 10,496.9 → 11,218.3 → 10,469.1 |
+| Embedded 20,000 | 1,280.2 | 1,078.3 | 1,288.7 | +0.66% | +19.51% | 10,567.0 → 10,981.9 → 10,564.3 |
+| FIFO 20,000 | 15,504.4 | 20,487.3 | 20,179.2 | +30.15% | −1.50% | 583.1 → 636.8 → 637.3 |
+| Relaxed 20,000 | 11,538.0 | 11,329.0 | 11,240.5 | −2.58% | −0.78% | 965.7 → 1,234.3 → 1,235.3 |
+
+**Decision.** Keep the fixes against the matched handoff. Server gains cleared the decision rule
+in the gate batch and at 20,000 warm runs. The shallow warm server gain did not clear twice the
+session CV. Both embedded improvements cleared the rule in both batches. Neither dispatch guard
+lost more than 1.50% relative to the handoff. The original 3% server WAL bound held at both
+depths, but the throughput bound failed at both, even warm. The warm 20,000-run server used
+3,910 slot calls and 4,162 handoffs versus 2,873 and 2,584 originally. We kept the permit and
+deployment safeguards. T-02c stays open and T-03 has not started.
+
+**VM use.** The two dedicated Lane B sessions ran from 06:28:53 to 07:49:06 and from 08:01:02
+to 10:23:08 UTC on December 12, including deletion time. Azure reported both resource groups
+absent. The script rounded 1.34 and 2.37 hours up to two and three hours respectively, or
+$2.260 estimated compute at $0.452/hour. Lane B's cumulative rounded compute including the
+earlier sync is $3.164. Billing had not settled. Storage and network charges are separate.
+Before provisioning, the lanes reserved $14.504 for previous use and up to $30 each for new
+sessions, within the shared $90 cap. These sessions draw from Lane B's $30.
+
+**After timing.** Lane A supplied `13cbfb96` after the last VM was deleted. Its allocator change
+is 0040 in `handoff_relaxed_shard_batch`. The Lane B changes replayed unchanged as `04f918ae`,
+`5f730c04`, `0cf51cb2` and `69b86bf8`. This handoff is outside the timed comparisons above.
+After the rebase, the Release build passed without warnings. With `BIFROST_ALLOCATION_TEST_CONN`
+set, Server passed 46/46, Durable passed 658 with 52 fixture-dependent skips, and Architecture
+passed 52/52. Both dedicated PostgreSQL crash checks and fast gates passed. Durable has no
+reference to `Bifrost.Platform.Contracts`.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.
