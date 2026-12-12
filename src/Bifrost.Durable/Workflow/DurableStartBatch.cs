@@ -411,6 +411,7 @@ public sealed partial class DurableCoordinator
           AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i WHERE i.tenant = g.tenant AND i.scope = g.scope)
         """;
 
+    /// <remarks>Release settled carriers before admitting their replacements in the same round trip. The new run supplies the first continuation.</remarks>
     internal async Task<WorkflowStartResult[]> StageProducerStartBatchInTransactionAsync(
         WorkflowTransactionContext context,
         IReadOnlyList<ProducerStartBatchRequest> items,
@@ -535,7 +536,6 @@ public sealed partial class DurableCoordinator
                         Guid.CreateVersion7());
                 }
 
-                // Settled runs' carrier rows go in the same round trip, just ahead of the admission that reuses their slots.
                 var directLeased = await PostgresAllocator.TryRecordAndLeaseDirectBatchAsync(
                     context.Transaction,
                     pool,
@@ -583,7 +583,6 @@ public sealed partial class DurableCoordinator
                             WorkClass = req.Grant.WorkClass,
                         };
 
-                        // The started run is the first step's resident continuation, so step one hands off like every later step.
                         StageDirectLeasedVisit(
                             context,
                             ps.Visit,

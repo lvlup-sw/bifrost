@@ -270,6 +270,7 @@ public sealed partial class DurableOutcomeWriter(
         }
     }
 
+    /// <remarks>A carried step has no allocator row of its own and can settle only with its batch.</remarks>
     private Task<OutcomeResult> WriteAsync(
         DispatchAddress address, Guid workId, AllocationOutcome outcome, DurableTypedResult? result,
         Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
@@ -281,7 +282,6 @@ public sealed partial class DurableOutcomeWriter(
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
 
-        // A carried step has no allocator row of its own, so the per-visit stage cannot observe it: it settles in the batch or not at all.
         Task<OutcomeResult> Stage(WorkflowTransactionContext context, CancellationToken cancellationToken) => carrier is null
             ? this.WriteInTransactionAsync(context, address, workId, outcome, result, write, cancellationToken, effect, inference, recoveryFence)
             : Task.FromResult(new OutcomeResult(OutcomeStatus.UnknownWork));

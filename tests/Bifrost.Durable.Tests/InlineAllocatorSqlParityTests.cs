@@ -24,6 +24,7 @@ public sealed partial class InlineAllocatorSqlParityTests
     private const string DatabaseVariable = "BIFROST_ALLOCATION_TEST_CONN";
 
     /// <summary>Verifies each inline statement against the installed function body.</summary>
+    /// <remarks>PostgreSQL lists argument names before result names. The type list contains only inputs.</remarks>
     /// <param name="function">The allocator function.</param>
     /// <param name="constant">The private constant that holds its inline copy.</param>
     [Test]
@@ -56,7 +57,6 @@ public sealed partial class InlineAllocatorSqlParityTests
         string[] types = reader.GetFieldValue<string[]>(2);
         await Assert.That(await reader.ReadAsync()).IsFalse();
 
-        // proargnames lists the input arguments first, then the RETURNS TABLE columns; proargtypes lists only the inputs.
         for (int i = 0; i < types.Length; i++)
         {
             string cast = ShortType(types[i]);

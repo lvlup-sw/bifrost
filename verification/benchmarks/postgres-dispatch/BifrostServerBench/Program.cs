@@ -558,6 +558,7 @@ internal static class Program
         resp.EnsureSuccessStatusCode();
     }
 
+    /// <remarks>Set BIFROST_BENCH_SERVER_LOG to 1 to report server warnings during diagnostics.</remarks>
     private static async Task<RunningApp> StartServerAsync(string connectionString, int pendingCapacity, bool keyed = false)
     {
         _ = pendingCapacity;
@@ -565,7 +566,6 @@ internal static class Program
         builder.Logging.ClearProviders();
         if (Environment.GetEnvironmentVariable("BIFROST_BENCH_SERVER_LOG") == "1")
         {
-            // Opt-in: server errors to stderr, to diagnose a failed cell without changing a measured run.
             builder.Logging.AddSimpleConsole().SetMinimumLevel(LogLevel.Warning);
         }
 

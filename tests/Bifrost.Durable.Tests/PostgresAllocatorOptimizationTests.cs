@@ -1268,6 +1268,7 @@ public sealed class PostgresAllocatorOptimizationTests
             }
         }
 
+        /// <remarks>The pool-capacity probe compares open work and the resident counter against parameter nine.</remarks>
         private RowSpec Resolve(string sql, byte[][] boundParams, ref byte txState, bool execute)
         {
             if (execute)
@@ -1484,8 +1485,6 @@ public sealed class PostgresAllocatorOptimizationTests
                 return new RowSpec([OidInt8], [[EncodeInt8(this.GenerationValue)]], "SELECT 1");
             }
 
-            // The pool-full precheck: open rows (plus, since migration 0034, the pool's resident active_count)
-            // compared with the ceiling in $9.
             if (sql.Contains("FROM bifrost_allocation.open_work AS i WHERE i.pool = $1", StringComparison.Ordinal)
                 && sql.Contains("AS open_rows", StringComparison.Ordinal)
                 && sql.Contains(">= $9", StringComparison.Ordinal))

@@ -88,6 +88,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    /// <remarks>A private database isolates the trigger that rejects release after settlement, simulating a crash.</remarks>
     [Test]
     public async Task CarrierReleaseLostInACrashIsSupersededAsRunSettledWithoutRerunningAStep()
     {
@@ -97,8 +98,6 @@ public sealed partial class WorkflowCoordinatorTests
         string trigger = "crash_" + Guid.NewGuid().ToString("N");
         var compiled = CompileThreeStepWorkflow();
 
-        // The injected trigger changes the allocator schema's shape, which every fixture checks at startup, so this test
-        // runs in a database of its own.
         string sharedConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
         string database = "carrier_crash_" + Guid.NewGuid().ToString("N")[..16];
         string baseConn = new NpgsqlConnectionStringBuilder(sharedConn) { Database = database }.ConnectionString;
@@ -114,8 +113,6 @@ public sealed partial class WorkflowCoordinatorTests
                 pool = host1.PhysicalPool;
                 run = host1.NewRun();
 
-                // The release is the first write that gives this run's carrier row an outcome. Rejecting it leaves the
-                // state a crash between settlement and release leaves: the run settled, its carrier row still leased.
                 await ExecuteAsync(baseConn, $$"""
                     CREATE FUNCTION public.{{trigger}}() RETURNS trigger LANGUAGE plpgsql AS $f$
                     BEGIN

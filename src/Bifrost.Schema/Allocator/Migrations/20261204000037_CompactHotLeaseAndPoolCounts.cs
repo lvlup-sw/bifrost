@@ -12,9 +12,8 @@ namespace Bifrost.Schema.Allocator.Migrations;
 /// <summary>
 /// Replaces per-job <c>bifrost_allocation.open_work</c> trigger inserts and deletes on unsharded unkeyed
 /// <c>fast_claim</c> pools with resident <c>bifrost_allocation.pool.active_count</c> and
-/// <c>bifrost_allocation.pool_tenant_active</c> counters (<c>fillfactor = 50</c>), retains
-/// <c>bifrost_allocation.intent</c> <c>fillfactor = 28</c> so 3-phase <c>Pending -&gt; Grant -&gt; Complete</c>
-/// tuple chains fit on one 8 KiB heap page with &gt;90% HOT completions, and consolidates
+/// <c>bifrost_allocation.pool_tenant_active</c> counters (<c>fillfactor = 50</c>), sets
+/// <c>bifrost_allocation.intent</c> to <c>fillfactor = 38</c> for in-page updates and consolidates
 /// duplicate retained-search B-tree indexing on <c>intent</c>.
 /// </summary>
 [DbContext(typeof(AllocatorContext))]

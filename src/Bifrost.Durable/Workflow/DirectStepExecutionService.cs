@@ -470,6 +470,7 @@ internal sealed partial class DirectStepExecutionService(
         return [];
     }
 
+    /// <remarks>Resume at the cursor even when the first visit is stored. A settled run only needs its carrier released.</remarks>
     private async Task<ClaimedStepVisit?> TryReclaimExpiredVisitAsync(
         string pool,
         NpgsqlDataSource dataSource,
@@ -503,8 +504,6 @@ internal sealed partial class DirectStepExecutionService(
         await using var query = documents.QuerySession();
         foreach (var candidate in candidates)
         {
-            // The cursor decides where a carrier row's run stands: a later step resumes there even when the row's first
-            // visit was stored, and a settled run only needs its row released.
             var visit = await query.LoadAsync<WorkflowVisitDocument>(candidate.Address.InvocationId, cancellationToken);
             var (reconstructed, carrier, runSettled) = await WorkflowActivationStore.TryReconstructDirectVisitAsync(
                 dataSource,
@@ -532,7 +531,6 @@ internal sealed partial class DirectStepExecutionService(
                 };
             }
 
-            // A run that settled before its carrier row was released leaves the row open: release it, never re-run the step.
             if (runSettled)
             {
                 var settledLease = await allocator.ClaimAsync(tx, candidate.Address.Tenant, candidate.WorkId, leaseDuration, cancellationToken);

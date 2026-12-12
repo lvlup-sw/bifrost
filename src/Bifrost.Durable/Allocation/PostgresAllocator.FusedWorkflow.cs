@@ -232,6 +232,7 @@ public sealed partial class PostgresAllocator
             releasesFirst);
     }
 
+    /// <remarks>The pinned batch executes the statement with the parameters collected by the shared helpers.</remarks>
     internal static async Task<Dictionary<int, DateTimeOffset>> TryRecordAndLeaseDirectBatchAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction? transaction,
@@ -282,7 +283,6 @@ public sealed partial class PostgresAllocator
             leaseIds[i] = candidate.LeaseId;
         }
 
-        // Collects the parameters with the shared helpers; the statement itself runs in the pinned batch below.
         await using var cmd = new NpgsqlCommand();
         AddTextParam(cmd, pool);
         cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });

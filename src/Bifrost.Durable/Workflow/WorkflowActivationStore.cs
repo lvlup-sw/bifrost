@@ -812,6 +812,7 @@ internal static class WorkflowActivationStore
         }
     }
 
+    /// <remarks>An expired carrier may belong to a settled run or a later step. The cursor distinguishes those cases.</remarks>
     internal static async Task<(WorkflowVisitDocument? Visit, AllocatorCarrier? Carrier, bool RunSettled)> TryReconstructDirectVisitAsync(
         NpgsqlDataSource dataSource,
         NpgsqlTransaction transaction,
@@ -920,7 +921,6 @@ internal static class WorkflowActivationStore
                     !await cursorReader.IsDBNullAsync(6, cancellationToken) &&
                     cursorReader.GetGuid(6) == workId;
 
-                // The run settled under this carrier row before the start lane released it.
                 if (matchedRun.TerminalOutcome is not null)
                 {
                     if (carriedByThisRow)
@@ -937,7 +937,6 @@ internal static class WorkflowActivationStore
                     scopedRuns[index] = matchedRun = ApplyCursorRow(matchedRun, cursorRev, cursorReader, 1);
                 }
 
-                // The expired row carries a later step of the same run: resume that step from what the cursor recorded.
                 if (carriedByThisRow &&
                     matchedRun.CurrentInvocation is { } current &&
                     current != address.InvocationId &&

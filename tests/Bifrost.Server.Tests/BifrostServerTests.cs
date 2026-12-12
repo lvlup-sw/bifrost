@@ -882,6 +882,7 @@ public sealed class BifrostServerTests
         }
     }
 
+    /// <remarks>Rewind restores state from the checkpoint rows that group commit appends for each step.</remarks>
     [Test]
     public async Task ThreeStepFusedWorkflowWritesNoIntentRowExecutesHotUpdatesOnWorkflowRunAndSynthesizesStepHistory()
     {
@@ -923,8 +924,6 @@ public sealed class BifrostServerTests
             await Assert.That(stepHistory.Select(h => h.NodeKey).SequenceEqual(["step-1", "step-2", "step-3"])).IsTrue();
             await Assert.That(stepHistory.Select(h => h.EffectScope).Distinct(StringComparer.Ordinal).Count()).IsEqualTo(3);
 
-            // Group commit appends one workflow_checkpoint row per step instead of rewriting an inline array on the
-            // run row, and a rewind restores its state from those rows.
             await using (var checkpointConn = await serverDataSource.OpenConnectionAsync())
             {
                 await using var checkpointCmd = new NpgsqlCommand(

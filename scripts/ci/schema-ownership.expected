@@ -1,4 +1,5 @@
 src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs:             ALTER TABLE IF EXISTS {schema}.mt_doc_workflowrundocument SET (fillfactor = 45);
+src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs:             ALTER TABLE {schema}.workflow_run_cursor
 src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs:             CREATE SCHEMA IF NOT EXISTS {schema};
 src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs:             CREATE TABLE IF NOT EXISTS {schema}.workflow_run_cursor (
 src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:                $"CREATE UNIQUE INDEX IF NOT EXISTS {QuoteIdentifier(keyIndexName)} "
@@ -16,15 +17,3 @@ src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                CREATE T
 src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                ALTER TABLE {name} ENABLE ALWAYS TRIGGER bifrost_quartz_epoch;
 src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                CREATE OR REPLACE TRIGGER bifrost_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name}
 src/Bifrost.Quartz/QuartzStorageMigration.cs:        await using var create = new NpgsqlCommand($"CREATE SCHEMA IF NOT EXISTS {QuoteIdentifier(schema)}", connection);
-src/Bifrost.Server/ServerWorkflowRuntime.cs:                DROP INDEX bifrost_server.workflow_run_by_workflow_idx;
-src/Bifrost.Server/ServerWorkflowRuntime.cs:                DROP INDEX bifrost_server.workflow_run_running_idx;
-src/Bifrost.Server/ServerWorkflowRuntime.cs:        ALTER TABLE bifrost_server.workflow_checkpoint
-src/Bifrost.Server/ServerWorkflowRuntime.cs:        ALTER TABLE bifrost_server.workflow_signal
-src/Bifrost.Server/ServerWorkflowRuntime.cs:        ALTER TABLE bifrost_server.workflow_run
-src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE INDEX IF NOT EXISTS workflow_run_by_workflow_idx
-src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE SCHEMA IF NOT EXISTS bifrost_server;
-src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE TABLE IF NOT EXISTS bifrost_server.deployment (
-src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE TABLE IF NOT EXISTS bifrost_server.workflow_checkpoint (
-src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE TABLE IF NOT EXISTS bifrost_server.workflow_operator_event (
-src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE TABLE IF NOT EXISTS bifrost_server.workflow_run (
-src/Bifrost.Server/ServerWorkflowRuntime.cs:        CREATE TABLE IF NOT EXISTS bifrost_server.workflow_signal (

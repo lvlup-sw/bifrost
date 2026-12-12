@@ -256,6 +256,7 @@ internal static class DurableActivationExecutionCache
             return true;
         }
 
+        /// <remarks>Each activation and outcome captures its own time. Rebind on a miss to avoid locking every cache bucket.</remarks>
         private IContinuationBindings ResolveBindings(
             WorkflowActivation activation,
             string activationId,
@@ -276,8 +277,6 @@ internal static class DurableActivationExecutionCache
                 return mru.Bound;
             }
 
-            // Every run captures its own inputs and every outcome its own time, so a keyed cache would only ever miss; and its
-            // count and clear take every bucket lock. Binding is two small allocations, so bind directly past the MRU entry.
             var created = activation.Bind(inputs, recordedAt);
             mruBinding = new MruBindingEntry(activation, capturedUtcTicks, recordedUtcTicks, inputs.FactsJson, created);
             return created;

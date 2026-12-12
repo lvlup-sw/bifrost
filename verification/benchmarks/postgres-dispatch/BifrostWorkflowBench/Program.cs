@@ -65,6 +65,7 @@ internal static class Program
         }
     }
 
+    /// <remarks>Set BIFROST_BENCH_KEEP_DB to 1 to inspect the database after the cell finishes.</remarks>
     private static async Task<string> RunCellAsync(string hostConn, int runs)
     {
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bwf_{runs}_{Environment.TickCount64}");
@@ -151,7 +152,6 @@ internal static class Program
         {
             NpgsqlConnection.ClearAllPools();
 
-            // Opt-in: keep the cell's database so its per-table statistics and WAL can be inspected afterwards.
             if (Environment.GetEnvironmentVariable("BIFROST_BENCH_KEEP_DB") != "1")
             {
                 await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {dbName} WITH (FORCE)");
