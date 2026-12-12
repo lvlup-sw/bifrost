@@ -39,6 +39,8 @@ For this three-step graph, multiply completed workflows/s by three to report log
 
 ### Azure controls after the kernel rebase
 
+A [renewal deadlock](2026-12-12-renewal-contention.md) invalidated the following SQL screen. The renewal fix requires separate verification on the combined stack.
+
 The [mixed-handler trace](2026-12-12-hosted-windows.md) showed that shrinking the window after a slowdown still left earlier leases waiting longer. Keep the fixed default.
 
 [Migration 0039](2026-12-12-shard-recovery.md) brought Relaxed WAL below 1,250 bytes/job in all ten Azure samples. With 128 leases, FIFO reached 29,268 jobs/s and Relaxed reached 24,304 jobs/s. At 20,000 completed workflows, embedded reached 1,346 workflows/s and HTTP/2 reached 1,909. Neither transport meets its recovery gate.
