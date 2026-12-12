@@ -43,7 +43,7 @@ The [workflow recovery comparison](2026-12-12-workflow-recovery.md) passed the r
 
 A [renewal deadlock](2026-12-12-renewal-contention.md) invalidated one SQL screen. The renewal fix requires separate verification on the combined stack.
 
-The [mixed-handler trace](2026-12-12-hosted-windows.md) showed that shrinking the window after a slowdown still left earlier leases waiting longer. Keep the fixed default.
+The [mixed-handler trace](2026-12-12-hosted-windows.md) showed that shrinking the window after a slowdown still left earlier leases waiting longer. Keep the fixed default. In [alternating rounds](2026-12-12-hosted-windows.md#alternating-order), two workers with 63 prefetched jobs each reached 26,380 FIFO and 21,080 Relaxed jobs/s for short handlers. Neither throughput objective was met.
 
 [Migration 0039](2026-12-12-shard-recovery.md) brought Relaxed WAL below 1,250 bytes/job in all ten Azure samples. With 128 leases, FIFO reached 29,268 jobs/s and Relaxed reached 24,304 jobs/s. At 20,000 completed workflows, embedded reached 1,346 workflows/s and HTTP/2 reached 1,909. Neither transport meets its recovery gate.
 
