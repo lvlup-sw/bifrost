@@ -497,6 +497,60 @@ set, Server passed 46/46, Durable passed 658 with 52 fixture-dependent skips, an
 passed 52/52. Both dedicated PostgreSQL crash checks and fast gates passed. Durable has no
 reference to `Bifrost.Platform.Contracts`.
 
+### T-02c server CPU and binding batches (2026-12-12 UTC)
+
+**Worker budget.** The T1 benchmark pins the process to two logical CPUs. To reach 97% of
+the original median rate, the process can spend at most `2,000,000 / (0.97 × original runs/s)`
+microseconds of worker CPU per run, even at full utilization. We used the process CPU time in
+`BenchCpu` and the medians in `528-t02c-rounds.csv`. These are necessary limits for the
+measured throughput target. Waiting on I/O or running the two threads on sibling hyperthreads
+can make the target harder to reach.
+
+| Session | Server depth | Original µs/run | Lane B µs/run | Maximum µs/run | Deployment SELECT execution µs/run |
+|---|---:|---:|---:|---:|---:|
+| gate2 | 2,048 | 882.7 | 931.4 | 971.3 | 1.47 |
+| gate2 | 20,000 | 772.5 | 927.9 | 855.1 | 1.59 |
+| warm2 | 2,048 | 630.3 | 769.8 | 715.4 | 1.41 |
+| warm2 | 20,000 | 673.5 | 811.7 | 750.5 | 1.55 |
+
+At 20,000 runs the worker would have needed to shed at least 72.8 µs/run in `gate2`
+and 61.2 µs/run in `warm2` at those median costs. Optimizing the database execution time of
+the registry SELECT alone cannot close that gap. The last column measures PostgreSQL time,
+excluding network waits, client work and changes in batch size. At shallow depth in `gate2`
+the worker fits this ceiling, so the calculation alone cannot explain that miss.
+
+**Start batching trial on 0040.** We counted binding requests and items in the HTTP/2
+pump with two interlocked additions per batch. Both arms used the same temporary binary
+from `664ba2dc`. The `current` arm drained the channel immediately. In `yield`, after
+`WaitToReadAsync` succeeded, the pump called `Task.Yield()` once if the first item was
+a workflow start. We took the difference in counters around the measured workflow run.
+Every measured server cell sent 2,048 binding items. The counters show aggregate traffic,
+so we cannot tell which individual lookup groups split across requests.
+
+Each session ran three alternating rounds on a centralus D8ds_v5 (Xeon 8573C) with
+TieredPGO off. The 64-run warm-up session (`route`) had fdatasync 34 → 35 µs. After three
+2,048-run warm-ups (`routewarm`) it was 37 → 34 µs. All 48 measurements passed the work,
+residual count and WAL window checks. The table shows medians for 2,048 server workflows.
+
+| Session | Arm | Runs/s | Worker µs/run | Registry reads | Binding requests | Slot calls | Handoffs |
+|---|---|---:|---:|---:|---:|---:|---:|
+| route | current | 2,016.7 | 897.9 | 232 | 257 | 394 | 420 |
+| route | yield | 1,887.4 | 955.4 | 231 | 246 | 386 | 421 |
+| routewarm | current | 2,367.0 | 738.0 | 230 | 275 | 390 | 420 |
+| routewarm | yield | 2,334.2 | 744.9 | 240 | 267 | 390 | 423 |
+
+**Discard the yield.** Fewer HTTP requests did not translate into fewer handoffs or lower
+worker CPU. The server medians fell 6.41% and 1.39%. Neither difference exceeded twice the
+session CV. The embedded medians also fell 3.90% and 2.07% with identical embedded code.
+Both dispatch guards stayed within 1%. The trace archive includes one `binding-rpc` record
+per measured server cell. This trial tests scheduling at one depth. The acceptance comparison
+against `713e688c` remains open. We made no product change.
+
+**VM use.** Azure creation completed at 10:37:32 UTC and resource-group deletion was verified
+at 10:56:56 UTC on December 12. This was 0.32 hours including teardown, rounded to one hour
+($0.452 estimated compute). Lane B now totals $3.616 including sync, with $2.712 charged
+against its $30 reservation by this estimate. Storage, network and settled billing remain separate.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.

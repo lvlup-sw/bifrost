@@ -372,6 +372,9 @@ guards held against the handoff. The additive controls reproduced the server los
 the durable permit fence and the fresh registry read to the extraction. See the
 [matched results](../plans/2026-12-11-issue-528-gate-campaign.md#t-02c-matched-controls-and-recovery-2026-12-12-utc).
 Lane A supplied 0040 after timing. The four Lane B patches replayed unchanged on that handoff.
+On 0040, yielding once before draining workflow starts reduced median HTTP/2 binding
+requests but left handoff counts and worker CPU at or above the control in both exploratory
+batches. We discarded the yield. See the [CPU limits and binding counts](../plans/2026-12-11-issue-528-gate-campaign.md#t-02c-server-cpu-and-binding-batches-2026-12-12-utc).
 T-03 remains blocked pending a decision on the throughput shortfall.
 
 **Allocator handoff.** The unpublished compact-lease migration moved from 0034 to 0037. It builds on the
