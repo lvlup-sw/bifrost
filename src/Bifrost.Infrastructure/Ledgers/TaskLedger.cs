@@ -55,8 +55,7 @@ public sealed record TaskLedger : ITaskLedger
 
     /// <remarks>
     /// The ledger keeps the 32-byte digest inline and makes the hexadecimal <see cref="ContentHash"/> text
-    /// only when a caller reads it. An append therefore allocates no hash string. The constructor sets
-    /// <see cref="ContentHash"/> to <see langword="null"/> to mark that text as not yet made.
+    /// only when a caller reads it. It initializes the cache before marking the digest as verified.
     /// </remarks>
     [SetsRequiredMembers]
     private TaskLedger(
@@ -92,12 +91,14 @@ public sealed record TaskLedger : ITaskLedger
     /// <inheritdoc />
     /// <remarks>
     /// A ledger made by <see cref="Create"/>, <see cref="WithTask"/> or <see cref="WithUpdatedTask"/> makes this text
-    /// from its inline digest on the first read. A value that a caller sets always wins.
+    /// from its inline digest on the first read. An explicit null from a caller or serializer is an invalid hash.
     /// </remarks>
     public required string ContentHash
     {
         get => _contentHash ??= MaterializeContentHash();
-        init => _contentHash = value;
+        // A record copy already carries the digest. Explicitly clearing its hash must
+        // invalidate the copy instead of asking the getter to regenerate the digest.
+        init => _contentHash = value ?? (_hasVerifiedDigest ? string.Empty : null);
     }
 
     /// <summary>
@@ -230,6 +231,11 @@ public sealed record TaskLedger : ITaskLedger
     /// <inheritdoc />
     public bool VerifyIntegrity()
     {
+        if (!_hasVerifiedDigest && _contentHash is null)
+        {
+            return false;
+        }
+
         if (_hasVerifiedDigest
             && ReferenceEquals(_verifiedRequest, OriginalRequest)
             && ReferenceEquals(_verifiedTasks, Tasks))

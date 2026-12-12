@@ -359,6 +359,25 @@ public sealed class TaskLedgerAllocationTests
         await Assert.That(tampered.ContentHash).IsEqualTo(TaskLedger.ComputeContentHash(appended.OriginalRequest, appended.Tasks));
     }
 
+    [Test]
+    public async Task VerifyIntegrity_ExplicitNullHash_DoesNotRegenerateAValidDigest()
+    {
+        var ledger = TaskLedger.Create("Original request", [TaskEntry.Create("Task 1")]);
+        var missing = ledger with { ContentHash = null! };
+
+        var restored = new TaskLedger
+        {
+            LedgerId = ledger.LedgerId,
+            OriginalRequest = ledger.OriginalRequest,
+            Tasks = ledger.Tasks,
+            ContentHash = null!,
+        };
+
+        await Assert.That(missing.VerifyIntegrity()).IsFalse();
+        await Assert.That(restored.VerifyIntegrity()).IsFalse();
+        await Assert.That(ledger.VerifyIntegrity()).IsTrue();
+    }
+
     /// <summary>
     /// Verifies that a content hash set by the caller wins over the inline digest and fails integrity when it is wrong.
     /// </summary>
