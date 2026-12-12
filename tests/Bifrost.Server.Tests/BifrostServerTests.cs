@@ -536,6 +536,7 @@ public sealed class BifrostServerTests
         }
     }
 
+    /// <summary>The old response arrives after the new lease finishes but before the host consumes its continuation.</summary>
     [Test]
     public async Task RecoveredWorkflowLeaseCannotConsumeThePreviousAttemptsContinuation()
     {
@@ -606,7 +607,6 @@ public sealed class BifrostServerTests
         };
         var recovered = prior with { AttemptId = Guid.CreateVersion7(), LeaseId = Guid.CreateVersion7() };
 
-        // The new lease finishes first. The old response arrives before the host consumes the new continuation.
         var current = new HttpStepExecutor.AttemptArtifacts();
         var late = new HttpStepExecutor.AttemptArtifacts();
         var first = executor.ExecuteCoreInternalAsync(prior, 1, null, null, null, true, late).AsTask();

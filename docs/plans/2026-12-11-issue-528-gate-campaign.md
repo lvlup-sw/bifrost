@@ -551,6 +551,24 @@ at 10:56:56 UTC on December 12. This was 0.32 hours including teardown, rounded 
 ($0.452 estimated compute). Lane B now totals $3.616 including sync, with $2.712 charged
 against its $30 reservation by this estimate. Storage, network and settled billing remain separate.
 
+### T-02c attempt isolation and supervision handoff (2026-12-12 UTC)
+
+At `37ddca46`, a deterministic HTTP/2 reproduction delivered the response for attempt 2,
+then the late response for attempt 1 on the same work ID with a different lease. Reading the
+continuation for attempt 2 returned `attempt-1`. The regression now holds the first HTTP
+request open while the recovered lease finishes. It verifies both continuations, a third
+attempt's independent HTTP 503 retry flag and public executor lookup. We keep the correction
+for lease isolation regardless of performance.
+
+Lane A supplied `fd7e431a` on `13cbfb96`, bounding the recent carrier search with a fallback
+for older work. All seven commits replayed unchanged. The combined control is `93dacdbc`
+and the correction is `740603d1`. Release built with zero warnings. In the first Server run,
+one terminal permit test timed out waiting for a blocked SQL statement. Without changing
+the timeout or assertions, all five permit cases passed three consecutive times and the
+full PostgreSQL rerun passed 47/47. Durable passed 660 with 52 fixture skips, Architecture
+passed 52/52 and both dedicated crash tests passed. We moved the regression's comment to
+its declaration to clear the only fast-gate finding. No cause was established for the timeout.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.

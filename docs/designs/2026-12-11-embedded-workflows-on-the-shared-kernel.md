@@ -364,6 +364,15 @@ outcomes keep their immediate checks. No schema, wire format or dependency chang
 A malformed success also takes this fallback. It must check for a permit before reporting an invalid
 state envelope. The fifth regression covers an oversized continuation with a permit already issued.
 
+**Lease recovery and step results.** Recovery can reissue a work ID with a different lease.
+Previously, the runtime looked up the speculative continuation and retry flag by work ID after
+the executor returned. A late response could replace the new continuation before the runtime
+read it. The SQL lease fence checks the lease supplied by the runtime and cannot tell which
+HTTP response supplied the continuation. The runtime now gives each execution its own
+`HttpStepExecutor.AttemptArtifacts` instance. The public executor retains the work-ID lookup
+API for callers outside the runtime. The change preserves permit checks, retry classification
+and the lease and revision predicates. No store or wire changes are needed.
+
 **Decision.** Keep T-02c open. On the measured handoff `219bae94`, the changes through `7a6878dc`
 raised server throughput 13.12% and 8.97% at 2,048 and 20,000 runs. Both improvements cleared
 twice the session CV. Against `713e688c` the server was still 10.85% and 18.41% slower, with
