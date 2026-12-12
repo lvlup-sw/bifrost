@@ -13,6 +13,7 @@ import csv
 import json
 from pathlib import Path
 import re
+import shlex
 import statistics
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -227,7 +228,7 @@ def main() -> None:
         "runtime": f".NET {dotnet}, {host['tools'].get('go', '')}, workers pinned to CPUs {host['worker_cpus']}",
         "containerSpec": f"stores pinned to CPUs {host['store_cpus']}, --memory=4g",
         "postgresVersion": postgres,
-        "durabilityFlags": f"fsync={settings['fsync']}, synchronous_commit={settings['synchronous_commit']}, full_page_writes={settings['full_page_writes']}",
+        "durabilityFlags": f"fsync={settings['fsync']}, synchronous_commit={settings['synchronous_commit']}, full_page_writes={settings['full_page_writes']}, wal_compression={settings.get('wal_compression', 'off')}",
         "restateVersion": "Restate 1.8.1 (replicated loglet, replication 1, log-server WAL fsync on)",
         "dbosVersion": "DBOS Transact 1.10.0 (official Go SDK)",
         "reproduceCommand": (
@@ -236,6 +237,8 @@ def main() -> None:
             f"--seed {host['order_seed']} --bifrost-modes {','.join(BIFROST_CONFIGS)} "
             "--bifrost-server-modes default,keyed,workflow "
             f"--wal-segment-mb {host.get('wal_segment_mb', 16)}"
+            + f" --wal-compression {settings.get('wal_compression', 'off')}"
+            + (" --store-data-dir " + shlex.quote(host["store_data_dir"]) if host.get("store_data_dir") else "")
             + (" --warm-wal" if host.get("warm_wal") else "")
             + (" --prebuilt ./release" if (args.session / "build.json").exists() else "")
         ),

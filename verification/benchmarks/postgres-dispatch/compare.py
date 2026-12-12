@@ -26,6 +26,7 @@ import tomllib
 WARP_COMMIT = "128ac1bbc9cf67f121446175766ab0557001d1e7"
 RESTATE_IMAGE = "docker.io/restatedev/restate:1.8.1"
 POSTGRES_IMAGE = "docker.io/library/postgres:16"
+STORE_DATA_DIR: Path | None = None
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BIFROST_PROJ = HERE / "BifrostBench/BifrostBench.csproj"
@@ -65,6 +66,7 @@ POSTGRES_SETTINGS = {
     "fsync": "on",
     "synchronous_commit": "on",
     "full_page_writes": "on",
+    "wal_compression": "off",
     "shared_buffers": "1GB",
     "max_wal_size": "4GB",
     "checkpoint_timeout": "30min",
@@ -79,7 +81,7 @@ STORE_CPU_SQL = (
     "CASE WHEN (pg_stat_file('/sys/fs/cgroup/cpuacct/cpuacct.usage', true)).modification IS NOT NULL THEN pg_read_file('/sys/fs/cgroup/cpuacct/cpuacct.usage') END, "
     "'')"
 )
-ASSERTED_SETTINGS = ("fsync", "synchronous_commit", "full_page_writes", "shared_buffers", "max_wal_size", "pg_stat_statements.track_planning")
+ASSERTED_SETTINGS = ("fsync", "synchronous_commit", "full_page_writes", "wal_compression", "shared_buffers", "max_wal_size", "pg_stat_statements.track_planning")
 
 
 def inflight_limit(family: str, arm: str, mode: str) -> str:
@@ -122,7 +124,7 @@ def capture(cmd: list[str], cwd: Path | None = None) -> str:
 
 def calibrate_fsync(engine: str, store_cpus: str, out: Path) -> dict[str, object]:
     """Measures synchronous WAL sync latency on the PostgreSQL container data volume via pg_test_fsync."""
-    cid, pinned_mode = start_pinned_container(
+    cid, pinned_mode, data_dir = start_store(
         engine,
         store_cpus,
         ["-e", f"POSTGRES_PASSWORD={secrets.token_hex(16)}", POSTGRES_IMAGE, "sleep", "120"],
@@ -154,8 +156,38 @@ def calibrate_fsync(engine: str, store_cpus: str, out: Path) -> dict[str, object
             "single_8kb_write": methods,
         }
     finally:
-        subprocess.run([engine, "kill", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        subprocess.run([engine, "rm", "-f", "-v", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        stop_store(engine, cid, data_dir)
+
+
+def start_store(engine: str, cpus: str, args: list[str]) -> tuple[str, str, Path | None]:
+    """Place calibration and each PostgreSQL instance on separate, fresh directories on the selected disk."""
+    directory = None
+    mount = []
+    if STORE_DATA_DIR is not None:
+        directory = Path(tempfile.mkdtemp(prefix="store-", dir=STORE_DATA_DIR))
+        mount = ["-v", f"{directory}:/var/lib/postgresql/data:Z"]
+        if engine == "docker" and os.getuid() != 0:
+            mount += ["--user", f"{os.getuid()}:{os.getgid()}"]
+    try:
+        cid, mode = start_pinned_container(engine, cpus, args, mount)
+        return cid, mode, directory
+    except BaseException:
+        remove_store_mount(engine, directory)
+        raise
+
+
+def remove_store_mount(engine: str, directory: Path | None) -> None:
+    if directory is None:
+        return
+    if engine == "podman":
+        subprocess.run([engine, "unshare", "rm", "-rf", "--", str(directory)], check=True)
+    else:
+        shutil.rmtree(directory)
+
+
+def stop_store(engine: str, cid: str, directory: Path | None) -> None:
+    subprocess.run([engine, "rm", "-f", "-v", cid], stdout=subprocess.DEVNULL, check=True)
+    remove_store_mount(engine, directory)
 
 
 def start_pinned_container(engine: str, store_cpus: str, tail_args: list[str], extra_run_args: list[str] | None = None) -> tuple[str, str]:
@@ -169,10 +201,14 @@ def start_pinned_container(engine: str, store_cpus: str, tail_args: list[str], e
     if "cpuset" not in probe.stderr:
         raise RuntimeError(f"Container start failed ({probe.returncode}): {probe.stderr.strip()}")
     cpu_count = max(1, len(parse_cpuset(store_cpus)))
-    cid = subprocess.check_output([*base, f"--cpus={cpu_count}", *tail_args], text=True).strip()
-    pid = subprocess.check_output([engine, "inspect", "--format", "{{.State.Pid}}", cid], text=True).strip()
-    subprocess.run(["taskset", "-pc", store_cpus, pid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-    subprocess.run(["taskset", "-apc", store_cpus, pid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    try:
+        cid = subprocess.check_output([*base, "--name", probe_name, f"--cpus={cpu_count}", *tail_args], text=True).strip()
+        pid = subprocess.check_output([engine, "inspect", "--format", "{{.State.Pid}}", cid], text=True).strip()
+        subprocess.run(["taskset", "-pc", store_cpus, pid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        subprocess.run(["taskset", "-apc", store_cpus, pid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except BaseException:
+        subprocess.run([engine, "rm", "-f", "-v", probe_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        raise
     return cid, "host-taskset+cpus-quota"
 
 
@@ -188,11 +224,12 @@ def write_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str], 
         "lscpu": capture(["lscpu"]),
         "nproc": os.cpu_count(),
         "meminfo_total": next((line for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith("MemTotal")), ""),
-        "disk": capture(["df", "-hT", "/var/lib/docker" if Path("/var/lib/docker").exists() else "/"]),
+        "disk": capture(["df", "-hT", str(STORE_DATA_DIR or ("/var/lib/docker" if Path("/var/lib/docker").exists() else "/"))]),
         "block_devices": capture(["lsblk", "-d", "-o", "NAME,ROTA,SIZE,MODEL"]),
         "container_runtime": capture([args.engine, "version", "--format", "{{.Server.Version}}"]) or capture([args.engine, "--version"]),
         "loadavg_start": Path("/proc/loadavg").read_text().strip(),
         "store_cpus": args.store_cpus,
+        "store_data_dir": str(STORE_DATA_DIR) if STORE_DATA_DIR else None,
         "worker_cpus": args.worker_cpus,
         "repeats": args.repeats,
         "block_cooldown_seconds": args.block_cooldown_seconds,
@@ -233,7 +270,7 @@ class Postgres:
             tail += ["-c", f"{key}={value}"]
         if warm_wal:
             tail += ["-c", f"min_wal_size={reserve_mb}MB"]
-        self.cid, _ = start_pinned_container(engine, store_cpus, tail)
+        self.cid, _, self.data_dir = start_store(engine, store_cpus, tail)
         try:
             # The image's entrypoint runs a temporary, socket-only server for initdb and then restarts, so every
             # call goes over TCP, which only the final server accepts.
@@ -295,8 +332,7 @@ class Postgres:
         return subprocess.check_output([*self.exec_psql(), "-c", sql], text=True)
 
     def close(self) -> None:
-        subprocess.run([self.engine, "kill", self.cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        subprocess.run([self.engine, "rm", "-f", "-v", self.cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        stop_store(self.engine, self.cid, self.data_dir)
 
 
 def verify_restate_durability(engine: str, dotnet: str, external_dll: Path, modes: str, out: Path) -> None:
@@ -377,18 +413,30 @@ def main() -> None:
     parser.add_argument("--latency-rates", default="100,1000,4000", help="Offered jobs/s for the paced-latency workload (or 'none' to skip it).")
     parser.add_argument("--resume-from-round", type=int, default=1, help="Rerun an interrupted session in OUT from this round, keeping the earlier rounds (reuses the recorded seed).")
     parser.add_argument("--latency-seconds", default="20", help="Measured seconds per latency cell, after a 3 s ramp.")
+    parser.add_argument("--store-data-dir", type=Path, help="Parent directory for fresh PostgreSQL clusters and pg_test_fsync.")
+    parser.add_argument("--wal-compression", choices=("off", "lz4", "pglz", "zstd"), default="off",
+                        help="Set wal_compression on every PostgreSQL store in this session.")
     parser.add_argument("--wal-segment-mb", type=int, choices=(16, 32, 64, 128, 256), default=16,
                         help="PostgreSQL initdb WAL segment size in MiB. Record larger segments as a separate storage experiment.")
     parser.add_argument("--warm-wal", action="store_true",
                         help="Measure a separately labelled warm store with recycled 16 MiB WAL segments and min_wal_size=512MB.")
     parser.add_argument("--block-cooldown-seconds", type=float, default=0.0, help="Idle seconds before each block so consumer NVMe volatile-cache flush budgets recover equally for every engine.")
     args = parser.parse_args()
+    global STORE_DATA_DIR
+    STORE_DATA_DIR = args.store_data_dir.resolve() if args.store_data_dir else None
+    if STORE_DATA_DIR is not None and not STORE_DATA_DIR.is_dir():
+        parser.error("--store-data-dir must be an existing directory")
+    POSTGRES_SETTINGS["wal_compression"] = args.wal_compression
     if args.warm_wal and args.wal_segment_mb != 16:
         parser.error("--warm-wal requires 16 MiB WAL segments")
     resuming = args.resume_from_round > 1
     if resuming:
         # The per-round engine order comes from the seed, so a resumed session replays the orders the original drew.
         host = json.loads((args.out / "host.json").read_text(encoding="utf-8"))
+        if args.wal_compression != host["postgres_settings"].get("wal_compression", "off"):
+            parser.error("Resumed rounds must use the original --wal-compression setting")
+        if host.get("store_data_dir") != (str(STORE_DATA_DIR) if STORE_DATA_DIR else None):
+            parser.error("Resumed rounds must use the original --store-data-dir setting")
         if args.bifrost_latency_modes != host.get("bifrost_latency_modes", "hosted"):
             parser.error("Resumed rounds must use the original --bifrost-latency-modes setting")
         if args.warm_wal != host.get("warm_wal", False):

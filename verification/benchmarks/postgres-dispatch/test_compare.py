@@ -17,6 +17,35 @@ class Reports(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.out = Path(directory.name)
 
+    def test_store_directories_are_isolated_and_cleaned(self):
+        existing = self.out / "existing"
+        existing.touch()
+        with patch.object(compare, "STORE_DATA_DIR", self.out), patch.object(
+            compare, "start_pinned_container", return_value=("cid", "pinned")
+        ) as start, patch.object(compare.subprocess, "run"):
+            first = compare.start_store("docker", "0,1", [])[2]
+            second = compare.start_store("docker", "0,1", [])[2]
+            self.assertNotEqual(first, second)
+            self.assertIn(f"{second}:/var/lib/postgresql/data:Z", start.call_args.args[3])
+            compare.stop_store("docker", "cid", first)
+            self.assertFalse(first.exists())
+            self.assertTrue(second.exists())
+            compare.stop_store("docker", "cid", second)
+            start.side_effect = RuntimeError("cannot start")
+            with self.assertRaises(RuntimeError):
+                compare.start_store("docker", "0,1", [])
+        self.assertEqual([existing], list(self.out.iterdir()))
+
+    def test_resume_rejects_changed_mount_or_wal_compression_before_starting(self):
+        (self.out / "host.json").write_text(json.dumps({"postgres_settings": {"wal_compression": "off"}}))
+        for option, value in (("--wal-compression", "lz4"), ("--store-data-dir", str(self.out))):
+            with patch("sys.argv", ["compare.py", str(self.out), "--resume-from-round", "2", option, value]), \
+                    patch.object(compare, "STORE_DATA_DIR", None), patch.dict(compare.POSTGRES_SETTINGS), \
+                    patch("sys.stderr") as err, self.assertRaises(SystemExit) as failure:
+                compare.main()
+            self.assertEqual(2, failure.exception.code)
+            self.assertIn("original " + option, str(err.write.call_args))
+
     def test_keyed_arm_rejects_legacy_fifo_fallback(self):
         path = self.out / "server.csv"
         for rows in ("", "bifrost-server", "bifrost-server-keyed\nbifrost-server"):

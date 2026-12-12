@@ -102,6 +102,8 @@ Select keyed mode explicitly on the combined stack. The default selection of `de
 
 ### Investigate storage without changing a customer database
 
+On an isolated Azure VM, `--store-data-dir /mnt/bench` places calibration and every PostgreSQL cluster in separate temporary subdirectories on the chosen disk. Create the parent directory first. Omit the option for container volumes. The dispatch control uses `--wal-compression off`. The kernel comparison uses `lz4`. Keep the same compression and disk across both arms. The harness records the settings and rejects a changed setting on resume.
+
 On the disposable VM, use `wal_probe.py` for the diagnostic timeline. The probe samples PostgreSQL WAL and checkpoint counters, logs the segment at each sample and records the producer clock alongside the job file. For runs longer than two minutes it also samples segment inodes. A continuous run needs enough space for all intents, indexes and the final per-job export.
 
 ```bash
