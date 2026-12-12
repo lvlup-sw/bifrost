@@ -147,7 +147,16 @@ internal static class Program
         finally
         {
             NpgsqlConnection.ClearAllPools();
-            await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {dbName} WITH (FORCE)");
+
+            // Opt-in: keep the cell's database so its per-table statistics and WAL can be inspected afterwards.
+            if (Environment.GetEnvironmentVariable("BIFROST_BENCH_KEEP_DB") != "1")
+            {
+                await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {dbName} WITH (FORCE)");
+            }
+            else
+            {
+                await Console.Error.WriteLineAsync($"kept database {dbName}");
+            }
         }
     }
 

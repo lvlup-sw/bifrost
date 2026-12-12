@@ -174,7 +174,7 @@ internal static class Program
         finally
         {
             NpgsqlConnection.ClearAllPools();
-            await DropDatabaseAsync(monitorConn, dbName);
+            await DropCellDatabaseAsync(monitorConn, dbName);
         }
     }
 
@@ -234,7 +234,7 @@ internal static class Program
         finally
         {
             NpgsqlConnection.ClearAllPools();
-            await DropDatabaseAsync(monitorConn, dbName);
+            await DropCellDatabaseAsync(monitorConn, dbName);
         }
     }
 
@@ -299,7 +299,7 @@ internal static class Program
         finally
         {
             NpgsqlConnection.ClearAllPools();
-            await DropDatabaseAsync(monitorConn, dbName);
+            await DropCellDatabaseAsync(monitorConn, dbName);
         }
     }
 
@@ -798,6 +798,18 @@ internal static class Program
         await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    // Opt-in: keep a finished cell's database so its per-table statistics and WAL can be inspected afterwards.
+    private static async Task DropCellDatabaseAsync(string monitorConn, string dbName)
+    {
+        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_KEEP_DB") == "1")
+        {
+            await Console.Error.WriteLineAsync($"kept database {dbName}");
+            return;
+        }
+
+        await DropDatabaseAsync(monitorConn, dbName);
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "dbName is generated internally.")]
