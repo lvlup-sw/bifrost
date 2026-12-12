@@ -39,7 +39,9 @@ For this three-step graph, multiply completed workflows/s by three to report log
 
 ### Azure controls after the kernel rebase
 
-A [renewal deadlock](2026-12-12-renewal-contention.md) invalidated the following SQL screen. The renewal fix requires separate verification on the combined stack.
+The [workflow recovery comparison](2026-12-12-workflow-recovery.md) passed the relative recovery gate only for embedded at 2,048 runs. At 20,000 runs the temporary combined build reached 1,825 embedded and 2,438 HTTP/2 completed workflows/s. It predates the renewal fix. Both transports remain below target.
+
+A [renewal deadlock](2026-12-12-renewal-contention.md) invalidated one SQL screen. The renewal fix requires separate verification on the combined stack.
 
 The [mixed-handler trace](2026-12-12-hosted-windows.md) showed that shrinking the window after a slowdown still left earlier leases waiting longer. Keep the fixed default.
 
