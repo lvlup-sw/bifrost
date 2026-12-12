@@ -492,9 +492,9 @@ public sealed partial class PostgresAllocatorTests
     }
 
     [Test]
-    public async Task SchemaMigratorUpgradesFreshV400AndV410FixturesToMigration0038WithZeroShapeDrift()
+    public async Task SchemaMigratorUpgradesFreshV400AndV410FixturesToMigration0039WithZeroShapeDrift()
     {
-        const string target = "20261204000038_HeapLocalCompletions";
+        const string target = "20261204000039_NewShardRecoveryRows";
 
         await using (var freshDb = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None))
         await using (var freshConn = new NpgsqlConnection(freshDb.ConnectionString))
@@ -568,12 +568,12 @@ public sealed partial class PostgresAllocatorTests
                 await tx31.CommitAsync();
             }
 
-            await using (var tx38 = await v41Conn.BeginTransactionAsync())
+            await using (var tx39 = await v41Conn.BeginTransactionAsync())
             {
-                await SchemaMigrator.ApplyAsync("allocator", target, tx38, CancellationToken.None);
-                var plan38 = await SchemaMigrator.PlanAsync("allocator", tx38, CancellationToken.None);
-                await Assert.That(plan38.State).IsEqualTo("current");
-                await tx38.CommitAsync();
+                await SchemaMigrator.ApplyAsync("allocator", target, tx39, CancellationToken.None);
+                var plan39 = await SchemaMigrator.PlanAsync("allocator", tx39, CancellationToken.None);
+                await Assert.That(plan39.State).IsEqualTo("current");
+                await tx39.CommitAsync();
             }
 
             await Assert.That(await ReadPoolActiveCountAsync(v41Conn, "pool-upg")).IsEqualTo(1);
