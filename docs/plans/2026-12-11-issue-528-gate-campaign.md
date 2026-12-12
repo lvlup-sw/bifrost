@@ -233,7 +233,7 @@ What this means for the plan:
   0.75 ms, so the next server gain is on the worker side (the HTTP/2 hop, S-items), not in the store.
 - **The kernel is above G-WFE by itself** (5.03x). The embedded adapter (T-04) has 8% to spend, and the start wait
   for in-process callers (1.06x to 1.08x in the start-latency round) is still unused.
-- **Next: T-02c**, the move of the persistence into `Bifrost.Durable`, with no behavior change.
+- T-02c follows this measurement. Its combined-stack results are below.
 
 Notes for the next sessions:
 
@@ -244,10 +244,61 @@ Notes for the next sessions:
   the HOT ratio in a bench cell (it was 6,336 of 6,336), not in the suite.
 - The local workstation store has two regimes (about 0.01 and 0.15 WAL syncs for each run) and changes between
   them from one cell to the next; both arms see it. Only the T1 batches count.
-- **An older fault, found here:** with two hosts on one pool that fills, the first step of a start that was denied
-  a place can run twice (design record, risks). It is on the commit before T-02b too. It needs its own issue.
+- The duplicate first step on a full two-host pool is covered by the approved regression from `0ccac0d1`.
+  Migration 0036 locks the intent and pending row. The test now submits three starts per place and checks both
+  carrier and slot paths at the original capacity.
 
-Allocator migration 0035 is dropped.
+### T-02c and the dispatch stack (2026-12-11)
+
+The persistence move is in `Bifrost.Durable/Workflow/Kernel/`. The extraction alone is `b1bf7234` on
+`713e688c`. The combined layer above `064aed33` rebuilds the unpublished compact-lease migration as 0037.
+Historical references above to the kernel's 0034 predate the stack. The dispatch layer owns 0034–0036 and
+all subsequent allocator work from 0038. Its 0035 remains in use.
+
+The T1 batch compares the original runtime with the combined runtime at `1f525fe0`. To reproduce the
+control, build `713e688c` with that candidate's two workflow bench projects and shared bench helpers.
+Each runtime uses its own hosted dispatch bench. Both use the same workflow completion checks.
+The old runtime lacks the development-defaults and committed-lease options,
+so its harness omits those settings. Each workflow cell verifies terminal state, all three steps, released
+places and successful carrier outcomes. The runner rejects missing or mismatched completion counts.
+The later recovery change `5cfdae10` restores the active-tenant lookup for unsharded carriers alongside
+the shard lookup. It is covered by the tests and is outside this timed comparison.
+
+**Combined results.** Five interleaved rounds per cell on one central US D8ds_v5 (Xeon 8573C), PostgreSQL
+16 on the local SSD, store CPUs 0–1, worker CPUs 2–3, two .NET processors, `DOTNET_TieredPGO=0`, 64 warm-up
+runs and LZ4 WAL compression. All 60 measurements qualified. The disk check passed with fdatasync moving
+from 37 to 38 µs (2.7% drift). Rates are median runs/s for workflows and jobs/s for
+dispatch. Spread is maximum divided by minimum. WAL is the median per run or job.
+See the [individual rounds](../architecture/benchmarks/528-sync-gate.csv) and
+[scoreboard](../architecture/benchmarks/528-campaign.csv).
+
+| Cell | Base rate (range, spread) | Combined rate (range, spread) | Rate change | WAL bytes per unit, base → combined | WAL change |
+|---|---:|---:|---:|---:|---:|
+| `srv:2048` | 2,399.0 (2,047.8–2,507.3, 1.22×) | 1,773.9 (1,652.4–1,859.4, 1.13×) | -26.1% | 4,859.2 → 4,932.9 | +1.5% |
+| `emb:2048` | 1,404.3 (1,369.3–1,455.8, 1.06×) | 906.4 (820.0–969.2, 1.18×) | -35.5% | 10,498.4 → 11,327.9 | +7.9% |
+| `drain:hosted:Fifo:20000` | 16,110.4 (15,781.3–16,157.1, 1.02×) | 18,166.5 (18,001.2–18,332.8, 1.02×) | +12.8% | 582.7 → 636.6 | +9.3% |
+| `drain:hosted:Relaxed:20000` | 12,167.3 (12,012.1–12,200.0, 1.02×) | 11,456.3 (11,266.3–11,519.5, 1.02×) | -5.8% | 969.2 → 1,276.3 | +31.7% |
+| `srv:20000` | 2,501.4 (2,471.1–2,526.8, 1.02×) | 1,858.1 (1,791.4–1,901.8, 1.06×) | -25.7% | 4,902.4 → 4,973.5 | +1.5% |
+| `emb:20000` | 1,409.9 (1,334.5–1,515.4, 1.14×) | 522.8 (413.4–1,208.1, 2.92×) | -62.9% | 10,563.1 → 11,104.3 | +5.1% |
+
+**Decision.** Leave the T-02c performance gate open. Server WAL stayed inside the 3% band at both depths.
+Throughput fell outside it. The combined server issued about four extra statements per run. The newer base
+checks the deployment on start and checks for unconfirmed external effects on each of the three completions.
+These checks remain in place. The comparison spans both branches and cannot assign a cost to the extraction
+alone. Embedded throughput at 20,000 runs varied widely (2.92× spread). The timed revision also failed
+the retained-row scan test before the supervision correction. Its embedded results do not establish the
+performance of that correction. FIFO gained throughput at higher WAL cost. Relaxed lost throughput and
+wrote more WAL. Only phase 7 of the dispatch plan can certify the combined stack.
+
+**Checks.** Server passed 41/41, including the two-host and waiting-tenant tests. Architecture passed 52/52.
+Durable passed 652 of 705, with 52 skipped for separate fixtures and one failure in
+`CompletionUpdatesOnIntentExecuteAsHotUpdatesAbovePointNineRatio` (0.238 against 0.90). That test passed
+alone. The retained-row scan test passed alone and in the full suite after `5cfdae10`. The Release solution
+build and fast gates passed.
+
+**VM use.** Lane B used two T1 sessions, each rounded up to one hour. The first ended during setup before
+the sync. The second ran this batch. Both resource groups were deleted. Estimated compute was $0.904 at
+$0.452/hour. This excludes storage and network charges.
 
 ## 3. Measurement protocol
 
@@ -335,7 +386,7 @@ A performance change lands only with:
   Without the variable the server's 14 database tests now report as skipped; before 2026-12-11 they returned early
   and counted as passed. The HOT-ratio, wake-notifier and archived-journal tests can time out under the full
   parallel run; rerun them alone before calling a failure.
-- For allocator SQL or migration 0034: `PostgresAllocatorTests`, `StoreMigrationModelTests`,
+- For allocator SQL or migration 0037: `PostgresAllocatorTests`, `StoreMigrationModelTests`,
   `SchemaLineEndingTests`, and an updated `StoreShape.sql` digest.
 - PublicAPI baselines unchanged unless the change is intentionally public (U-9).
 

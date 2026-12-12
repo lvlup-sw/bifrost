@@ -1,7 +1,7 @@
 # Embedded workflows on the shared set-based kernel
 
-Date: 2026-12-11. Status: revised after an adversarial review and the T-00 measurement (same day). T-00 missed both
-P0 limits; **T-01 then met them** (see "T-01 result"), so T-02 can start. Issues:
+Date: 2026-12-11. Status: T-02c is implemented on the dispatch stack. The throughput gate remains open.
+Tracked in
 [#533](https://github.com/lvlup-sw/bifrost/issues/533) (primary),
 [#534](https://github.com/lvlup-sw/bifrost/issues/534), [#528](https://github.com/lvlup-sw/bifrost/issues/528) (gates),
 [#525](https://github.com/lvlup-sw/bifrost/issues/525) §4. Builds on the
@@ -307,24 +307,39 @@ to the same migration, which is not released, and changed its digest.
   Any other shape is refused with `Unrecognized workflow schema shape`.
 - **The lane functions are part of the shape.** `StoreShape.sql` hashes every routine definition, so a function
   changed outside a migration stops the host. Until the first release that contains the store, a change to a
-  function amends `WorkflowKernel` and its digest in place, as T-01 did with allocator migration 0034. After that
+  function amends `WorkflowKernel` and its digest in place, as T-01 did with the compact-lease migration. After that
   release, a changed function gets a new name in a new migration.
 - **The server applies the store itself** at startup, after `allocator` and `effects`, through `SchemaMigrator`. The
   ad hoc `CREATE ... IF NOT EXISTS` DDL, the upgrade `ALTER` statements and the C# builder of the functions are
   deleted from the server. An embedded host that uses the kernel registers the store with `DurableSchemaPreflight`
   (T-04).
-- **Allocator migration 0035 is dropped.** It was placed here to stop older servers at startup. There are none,
-  and a kernel lease has no `intent` row for `kernel_run_id` to mark (DR-10).
+- **The proposed kernel marker was dropped.** A kernel lease has no `intent` row to mark (DR-10).
+  Allocator 0035 belongs to the dispatch layer and remains in the migration chain.
 - **The EF model of the store is empty.** The other stores carry scaffolded entity classes. Nothing maps these
   tables through EF and the migration is SQL, so the model has no entities; the shape digest is the guard.
 - A rename to `bifrost_workflow` waits for the next major release, with the migrator's both-schemas guard.
 
-**Move: not started (T-02c, after the lease of DR-10).** Move the persistence half of `ServerWorkflowRuntime` into an internal `WorkflowKernel` in
-`src/Bifrost.Durable/Workflow/Kernel/`: the lanes, the calls to the lane functions, the generation-bump SQL and the
-checkpoint reader. It takes state as JSON text and returns `Bifrost.Durable.Allocation` grants. `Bifrost.Server`
-keeps the HTTP/2 step executor, the binding RPC, the deployment registry, the token codecs, the wire contract types
-and the part of recovery that rebuilds a step request from `Bifrost.Platform.Contracts` types. `Bifrost.Durable` does
-not reference `Bifrost.Platform.Contracts`.
+**T-02c implementation.** The internal `WorkflowKernel` in `src/Bifrost.Durable/Workflow/Kernel/` owns the
+lanes, function calls, lease recovery and release, generation changes and checkpoint reads. The server adapter
+supplies settings, connections and host callbacks. It projects a transition into JSON when the lane flushes
+and keeps the typed payload with its grant. HTTP/2, deployment routing, wire types, token handling and
+reconstruction of step requests remain in `Bifrost.Server`. Durable has no reference to `Bifrost.Platform.Contracts`.
+
+**T1 result.** Against `713e688c`, the combined revision `1f525fe0` ran 1,773.9 versus 2,399.0 server
+workflows/s at depth 2,048 (−26.1%). WAL rose from 4,859.2 to 4,932.9 B/run (+1.5%). At depth 20,000
+throughput fell 25.7% and WAL rose 1.5%. The batch predates the supervision fix `5cfdae10`. The gate
+remains open. See the [individual rounds](../architecture/benchmarks/528-sync-gate.csv).
+
+The extraction alone (`b1bf7234` over `713e688c`) changed no schema. The separate sync with dispatch
+(`064aed33`) preserved its workflow-name and version prefix on allocator scopes, its signal generation and
+its lease fences. The workflow store still keys runs by tenant, workflow, version and the caller's raw scope.
+The server supplies both scopes when bumping a generation.
+
+**Allocator handoff.** The unpublished compact-lease migration moved from 0034 to 0037. It builds on the
+dispatch layer's 0034–0036, retaining ordered row locks, lease and generation predicates, shard-held work and
+the guarded admission shortcut. The kernel accounts for each replacement once. The two lanes must agree on
+changes to `workflow_pending`. Lane A owns allocator changes from 0038 onward. Lane B owns the workflow
+store and its digest.
 
 **Acceptance criteria:**
 - Given an empty database, when the server starts, then the `workflow` store is applied and its digest is the
@@ -335,7 +350,7 @@ not reference `Bifrost.Platform.Contracts`.
   lane function), when the server starts, then it stops with `Unrecognized workflow schema shape`. (Met:
   `WorkflowStoreTests`.)
 - Given the kernel in `Bifrost.Durable`, then the server suite passes unchanged and server throughput and WAL for
-  each run are within 3% of the base in one `ab.py` batch. (Open: the move.)
+  each run are within 3% of the base in one `ab.py` batch. (Open. See the combined T1 batch in the [gate campaign](../plans/2026-12-11-issue-528-gate-campaign.md).)
 
 ### DR-2: Which runs use the kernel
 
@@ -470,7 +485,7 @@ the lock starves `workflow_pending` and fairness work).
   `fast_claim` row (a lane statement never changes a row's class, so no other branch can apply), and they skip only
   the counter branch when other rows are present. The slot function (`advance_leases_v1` since DR-10) then adds the net change itself, once per call,
   pool first and tenant second as the triggers do, in the same transaction and under the same pool row lock; its
-  start statement subtracts the places its own finishes freed. A hand-off changes no counter. Migration 0034 is not
+  start statement subtracts the places its own finishes freed. A hand-off changes no counter. Migration 0037 is not
   released yet, so its two trigger functions were changed in place and its shape digest was updated; no new
   migration was needed for this.
 - Server tests assert that both counters equal a recount of the open carriers, with a step in flight and after every
@@ -541,13 +556,9 @@ In addition: given 200 healthy running runs and one stalled run, the sweeper rec
 Runs are not converted. A run that started on the document path finishes there. A new start of a qualifying workflow
 uses the kernel only when `DurableWorkflowOptions.UseWorkflowKernel` is on; it is off by default for one release.
 
-- **Fence against older hosts.** An older host never claims a kernel carrier, because it claims only work that has a
-  visit document, and the lease, revision and generation fences stop any stale writer. That holds today for server
-  carriers in shared databases. `intent.kernel_run_id` (allocator migration 0035) is not that fence: it gives readers
-  the run (DR-4) and lets reclaimers skip kernel rows, which ends the head-of-line blocking of the direct reclaimer
-  (it reads 8 rows from the lowest id).
-- **0035 is a flag day**, like every allocator shape change: older hosts fail preflight and health until they are
-  upgraded. DR-1 relies on this to stop older servers.
+- **Fence against older hosts.** Kernel leases live on workflow run rows. Document reclaimers read allocator
+  intents and cannot take these leases. A carrier that does have an intent still requires a matching visit
+  document and the lease, revision and generation checks. DR-10 supersedes the proposal for `kernel_run_id`.
 - **Duplicate starts.** The `generation` row decides which representation owns a run identity. The kernel start
   inserts it and continues only for the rows its insert returned; every other start goes to the slow path, which
   reads both the run row and the Marten run document. An `EXISTS` test on the other table is not enough: a kernel
@@ -571,7 +582,7 @@ uses the kernel only when `DurableWorkflowOptions.UseWorkflowKernel` is on; it i
 The start-latency round showed that the carrier `intent` row is the largest single cost of a run. This requirement
 takes the carrier out of the hot path. T-02b built it in place in `Bifrost.Server`; the result and the points where
 the build differs from the first design are at the end of this section. It changes DR-6 and DR-8 where they say
-"carrier", and it replaces the plan for allocator migration 0035.
+"carrier", and it replaces the proposed kernel marker migration.
 
 **Two forms of lease.** A fused run holds its step lease in one of two forms, and never in both.
 
@@ -703,13 +714,16 @@ Against v4.2.0 in one batch (`t02b-ratio`, gate protocol, fdatasync 39 to 31 us)
 - **I-2 (shared-database admission).** The pool-row lock and the two counters stay the only authority. Hosts that do
   not know the slot table read the same counters, so they admit correctly. The invariant becomes: `pool.active_count`
   equals the open unkeyed `fast_claim` carriers plus the slot rows of the pool; the server tests recount both.
-  Two places count from `intent` alone and need care. Allocator migration 0034 fills both counters from `intent`
+  The start lane takes the pool lock before the admission statement. A waiting host then sees the prior
+  holder's committed tenant counts and pending work under READ COMMITTED. A two-connection test races two
+  starts for the last tenant place in a pool of two and checks that only the first host receives a slot.
+  Two places count from `intent` alone and need care. Allocator migration 0037 fills both counters from `intent`
   once, when it is applied; that is before any slot row can exist, but a later allocator migration must not repeat
   it. `ensure_pool_shards` runs when a pool becomes sharded, and it gives every open `intent` row a shard and sets
   the shard counts from those rows. The kernel does not start runs on a sharded pool (`relaxed_version = 0` in
   the start statement), but a pool that is sharded while kernel leases are in flight would lose them from its
   counts. `ensure_pool_shards` must refuse a pool whose `pool.active_count` is above its own recount of carriers
-  (the difference is the slot rows). That is one allocator function, changed in place in 0034 while it is
+  (the difference is the slot rows). That is one allocator function, changed in place in 0037 while it is
   unreleased; the allocator store cannot name the `workflow` store's table, so it compares counters.
 - **I-3 (PITR, `pg_promote`).** Every part of the lease is in tables and changes in one transaction. A promoted
   database holds slots whose leases expire, and the sweeper takes them.
@@ -726,8 +740,7 @@ Against v4.2.0 in one batch (`t02b-ratio`, gate protocol, fdatasync 39 to 31 us)
 - DR-8: "carrier lease" reads "kernel lease" for the hot path; the sweeper is `claim_expired_leases_v1`, and the
   attempt number is `workflow_run.attempt`.
 - DR-9: an older or document-path host never sees a kernel lease, because its reclaimers read `intent` only. That
-  replaces the reclaimer skip that allocator migration 0035 was meant to add. 0035 is dropped from the plan; the
-  head-of-line effect on the direct reclaimer stays only for carrier runs, which are no longer the common case.
+  replaces the proposed kernel marker and reclaimer skip. Only carrier runs can still block the direct reclaimer.
 - Embedded hosts (T-04) use only the kernel lease: DR-2 already keeps steps with effects off the kernel.
 
 **Alternatives considered.**
@@ -778,7 +791,7 @@ run once with a kernel lease and once with a carrier lease):
 - `src/Bifrost.Durable/Workflow/`: start routing (`DurableWorkflowClient`, `DurableStartBatch`, `DurableCoordinator`),
   the in-process adapter (`DirectStepExecutionService`, `DurableCoordinator.FusedContinuation.cs`), readers
   (`PostgresWorkflowInspectionSource`, `DurableRemoteJobAdmission*`, `DurableWorkflowRunCensus`, `SupervisorStore`).
-- `src/Bifrost.Durable/Allocation/`: `kernel_run_id` on `intent` (allocator migration 0035), reclaimer skip.
+- `src/Bifrost.Durable/Allocation/`: the carrier and shard lookups share the supervision query.
 - `docs/architecture/invariants/U-1-*.md` and `.exarchos/invariants.md`.
 
 ### Review record (2026-12-11)
@@ -803,10 +816,10 @@ Each row is a change to this document.
 | 13 | Planner settings from a dedicated data source, fallback to a pin statement | Fails when only a data source is supplied; the fallback doubles the statement count | Function settings; data source options kept as a measured alternative (DR-5) |
 | 14 | Move the kernel, then optimize | The move is the high-risk step and its value depends on the CPU budgets | Optimize in place first, with the T-00 cell and kill limits (Decomposition) |
 | 15 | Empty carrier payload | Recovery and execution reject it | Only after both read the run row (DR-7) |
-| 16 | An accepted legacy digest for each layout a released server created; allocator 0035 in the same release to stop older servers | No release contains `Bifrost.Server` (it is not on `main`; "v4.2.0" is a commit on the epic branch). There is no shipped layout and no older server to stop | One digest; the adopt path only takes a schema of the migration's own shape; 0035 moves to T-03 (DR-1) |
+| 16 | An accepted legacy digest for each layout a released server created; a proposed kernel marker in the same release to stop older servers | No release contains `Bifrost.Server` (it is not on `main`; "v4.2.0" is a commit on the epic branch). There is no shipped layout and no older server to stop | One digest; the adopt path only takes a schema of the migration's own shape; 0035 moves to T-03 (DR-1) |
 | 17 | The lane functions are created by the server at startup with `CREATE OR REPLACE` | `StoreShape.sql` hashes routine definitions, so functions outside a migration make the shape unknowable | The functions are part of migration `WorkflowKernel`; the C# builder is deleted (DR-1, DR-5) |
 | 18 | "The 16 producers bound throughput; the start latency must fall" (T-01 result) | Measured: the slot lane is busy 98%, one start costs 0.17 ms of store time, and T1's store is one core with two hyperthreads | The carrier row's cost is the lever, not the lanes; open decision on a kernel-owned lease (start-latency round, risks) |
-| 19 | The carrier `intent` row is the lease and the pool place of every fused run; allocator 0035 adds `kernel_run_id` so reclaimers skip it | The carrier is the largest single cost of a run, and a map of its readers shows that only effect permits (a foreign key) and the allocator slow path need the row itself | A kernel lease on the run row and a slot table for the hot path; the carrier stays for the cases that need it; 0035 is dropped (DR-10) |
+| 19 | The carrier `intent` row is the lease and the pool place of every fused run; the proposed marker adds `kernel_run_id` so reclaimers skip it | The carrier is the largest single cost of a run, and a map of its readers shows that only effect permits (a foreign key) and the allocator slow path need the row itself | A kernel lease on the run row and a slot table for the hot path; the carrier stays for the cases that need it; 0035 is dropped (DR-10) |
 | 20 | Recovery re-dispatches a run that has a stale checkpoint and no open `intent` | With no carrier that branch would run the step of every kernel run twice | The branch skips runs with a slot row; kernel leases are taken over in place by `claim_expired_leases_v1` (DR-10) |
 
 Checked and found sound: pool caps are exact across hosts today; an older host cannot claim or double-run a kernel
@@ -855,8 +868,8 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
   Under READ COMMITTED a statement reads the snapshot that it took before it waited for a lock. So when two hosts
   woke for the same row, the second host waited on the pool row while the first host leased the row, then read the
   row as still pending. It ran the step again under its own work id, and its finalize changed no row: that is why
-  the second work id was in no table. The wake statement now also locks the pending row and its intent
-  (`FOR UPDATE OF wp SKIP LOCKED FOR NO KEY UPDATE OF i SKIP LOCKED`), as `grant_workflow_batch` already does.
+  the second work id was in no table. Migration 0036 already locks both rows in
+  `lock_wake_fifo`. The stack integrates the regression tests from `0ccac0d1` without a second lock rewrite.
   PostgreSQL then rechecks both rows against their newest versions and skips a row that another dispatcher leased.
   `WakeLockOnASharedFifoPoolDoesNotGrantARowAnotherDispatcherLeasedWhileItWaited` makes the race with two
   connections and failed before the change. The two-host test starts three runs for each place again and asserts
@@ -869,9 +882,9 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
   view's completed and failed totals no longer include it.
 - **The gate ratio moves with the VM's CPU model.** The same commit gave 3.86x on a Xeon 8370C and 3.60x on a Xeon
   8573C. Certification (T-07) must state the CPU model, and a pass should hold on both.
-- **Development databases.** A database made by this branch before the 0034 change, or whose `bifrost_server`
-  schema was made by code older than T-01, has a shape the new binaries refuse. Drop its `bifrost_*` schemas and let
-  the host create them again.
+- **Development databases.** Use a fresh disposable database when switching from the unpublished kernel 0034 to
+  the combined stack. Tests also seed FIFO and Relaxed queues under the dispatch versions of 0034 and 0035,
+  then migrate through 0036 and 0037 and check all counts after draining.
 - **Scope of the first embedded step.** DR-2 leaves out every workflow whose end emits, every child run and every
   transactional start. The benchmark workflow qualifies; many production workflows will not until the
   caller-transaction form exists.
@@ -898,8 +911,9 @@ T-00 is done and missed its limits. T-01 is done and met them (0.424 ms store CP
 under the gate protocol). A start-latency round after T-01 changed no product code; its findings are above and they
 bear on T-04 (the start wait for in-process callers). T-02 is done: the `workflow` store exists and the server uses
 it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost.Server` and met its exit test
-(0.222 ms store CPU and 4,809 B WAL for each run). The next task is T-02c, the move of the persistence into
-`Bifrost.Durable`; it was put after the lease so the lane code is not rewritten twice.
+(0.222 ms store CPU and 4,809 B WAL for each run). T-02c moved persistence into
+`Bifrost.Durable`. Keep T-03 blocked pending the performance gate. The combined measurement includes
+changes from the dispatch base and cannot isolate the cost of the move.
 
 ```remit-plan-v1
 {
@@ -954,7 +968,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "src/Bifrost.Server/ServerWorkflowRuntime.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.KernelFunctions.cs",
-        "src/Bifrost.Schema/Allocator/Migrations/20261204000034_CompactHotLeaseAndPoolCounts.cs",
+        "src/Bifrost.Schema/Allocator/Migrations/20261204000037_CompactHotLeaseAndPoolCounts.cs",
         "src/Bifrost.Schema/StoreDefinition.cs"
       ],
       "testFiles": [
@@ -968,7 +982,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "The in-process cell shows at most 0.45 ms store CPU and 0.50 ms worker CPU per run under the gate protocol; if not, stop and report.",
         "The server cell does not regress by the campaign plan's decision rule, and the server suite passes with a database."
       ],
-      "instructions": "Done 2026-12-11: store 0.424 ms and worker 0.377 ms per run, 0.137 statements per run. Kept: one function call per lane flush, quiet-period pacing, the round wait, state parsed once, and pool counters kept by the lane functions (migration 0034 changed in place). The DR-7 what-if saved WAL but not store CPU. Results are in docs/architecture/benchmarks/528-campaign.csv.",
+      "instructions": "Done 2026-12-11: store 0.424 ms and worker 0.377 ms per run, 0.137 statements per run. Kept: one function call per lane flush, quiet-period pacing, the round wait, state parsed once, and pool counters kept by the lane functions (migration 0037 changed in place). The DR-7 what-if saved WAL but not store CPU. Results are in docs/architecture/benchmarks/528-campaign.csv.",
       "parallelizable": false
     },
     {
@@ -1025,7 +1039,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs",
         "src/Bifrost.Server/ServerStepStore.cs",
         "verification/benchmarks/postgres-dispatch/BifrostServerBench/Program.cs",
-        "src/Bifrost.Schema/Allocator/Migrations/20261204000034_CompactHotLeaseAndPoolCounts.cs"
+        "src/Bifrost.Schema/Allocator/Migrations/20261204000037_CompactHotLeaseAndPoolCounts.cs"
       ],
       "testFiles": [
         "tests/Bifrost.Server.Tests/BifrostServerTests.cs",
@@ -1044,7 +1058,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "ensure_pool_shards refuses a pool that has a kernel lease in flight.",
         "In-process cell on T1: at most 0.31 ms store CPU and 4,900 B WAL per run; the server cell does not regress. If store CPU stays above 0.33 ms, stop and report."
       ],
-      "instructions": "Done 2026-12-11: in-process cell 3,257.6 to 4,565.8 runs/s (1.40x), store CPU 0.388 to 0.222 ms and WAL 5,975 to 4,809 B per run; server cell 1.24x. Built in place in Bifrost.Server: lease columns and workflow_slot in WorkflowKernel (digest changed in place), functions advance_leases_v1, hand_off_lease_v1, finish_carriers_v1, release_slot_v1, claim_expired_leases_v1, materialize_carrier_v1 and lower_pool_counts_v1; ensure_pool_shards refuses a pool with kernel leases (0034 changed in place). The fence, recovery and permit tests run in both lease forms. Results are in docs/architecture/benchmarks/528-campaign.csv.",
+      "instructions": "Done 2026-12-11: in-process cell 3,257.6 to 4,565.8 runs/s (1.40x), store CPU 0.388 to 0.222 ms and WAL 5,975 to 4,809 B per run; server cell 1.24x. Built in place in Bifrost.Server: lease columns and workflow_slot in WorkflowKernel (digest changed in place), functions advance_leases_v1, hand_off_lease_v1, finish_carriers_v1, release_slot_v1, claim_expired_leases_v1, materialize_carrier_v1 and lower_pool_counts_v1; ensure_pool_shards refuses a pool with kernel leases (0037 changed in place). The fence, recovery and permit tests run in both lease forms. Results are in docs/architecture/benchmarks/528-campaign.csv.",
       "parallelizable": false
     },
     {
@@ -1060,7 +1074,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "src/Bifrost.Durable/Workflow/Kernel/",
         "src/Bifrost.Server/ServerWorkflowRuntime.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs",
-        "src/Bifrost.Server/ServerWorkflowRuntime.KernelFunctions.cs",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Kernel.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs"
       ],
@@ -1076,7 +1090,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "Server throughput and WAL per run are within 3% of the base in an ab.py batch.",
         "Bifrost.Durable does not reference Bifrost.Platform.Contracts."
       ],
-      "instructions": "No behavior change. The kernel takes state as JSON text and returns Bifrost.Durable.Allocation grants.",
+      "instructions": "Implementation complete. WorkflowKernel takes JSON and returns allocation grants. The combined gate against 713e688c is recorded in 528-campaign.csv. Keep the throughput criterion open pending a matched comparison on the shared base.",
       "parallelizable": false
     },
     {
@@ -1105,7 +1119,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "With two hosts and a full pool, pool and tenant caps hold while queued kernel runs are admitted, and workflow_pending rows are served first.",
         "No pool-row lock wait in 20,000 runs on one host."
       ],
-      "instructions": "The pool-row lock and the counters stay the only authority for caps. The lease itself is built in T-02b (DR-10); this task adds the sweeper over every kernel pool with paging, stored attempts, and queued runs. Allocator migration 0035 is dropped.",
+      "instructions": "The pool-row lock and the counters stay the only authority for caps. The lease itself is built in T-02b (DR-10); this task adds the sweeper over every kernel pool with paging, stored attempts, and queued runs. The proposed kernel marker is obsolete. Lane A owns allocator changes.",
       "parallelizable": false
     },
     {
