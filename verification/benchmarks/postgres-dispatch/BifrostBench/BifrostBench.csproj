@@ -6,6 +6,7 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/BenchWal.cs" Link="Shared/BenchWal.cs" />
     <Compile Include="../Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
     <Compile Include="../Shared/BenchLatency.cs" Link="Shared/BenchLatency.cs" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />

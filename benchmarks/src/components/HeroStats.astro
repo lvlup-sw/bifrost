@@ -9,9 +9,9 @@ const { replay } = Astro.props;
 
 /** Engines in every card, in bar order; Bifrost is first and the only accent color. */
 const engines = [
-  { id: 'bifrost-relaxed', name: 'Bifrost', tone: 'bifrost' },
+  { id: 'bifrost-relaxed', name: 'Relaxed', tone: 'bifrost' },
   { id: 'restate-default', name: 'Restate', tone: 'second' },
-  { id: 'hangfire-w32', name: 'Hangfire', tone: 'third' },
+  { id: 'hangfire-w32', name: 'Hangfire 32', tone: 'third' },
 ] as const;
 
 const results = engines.map((engine) => {
@@ -21,29 +21,21 @@ const results = engines.map((engine) => {
   }
   return { ...engine, drainPerSec: metrics.drainPerSec, walSyncsPerJob: metrics.walSyncsPerJob };
 });
-const [bifrost, restate, hangfire] = results;
-if (bifrost.drainPerSec <= Math.max(restate.drainPerSec, hangfire.drainPerSec)) {
-  throw new Error('HeroStats: the throughput card claims Bifrost leads, but the data disagrees');
-}
-if (bifrost.walSyncsPerJob >= Math.min(restate.walSyncsPerJob, hangfire.walSyncsPerJob)) {
-  throw new Error('HeroStats: the WAL-sync card claims Bifrost syncs least, but the data disagrees');
-}
-
+const [bifrost] = results;
 const whole = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' });
-const multiple = (ratio: number) => `${ratio < 10 ? ratio.toFixed(1) : whole.format(ratio)}×`;
 const syncs = (value: number) => (value < 1 ? value.toFixed(3) : value.toFixed(2));
 
 const cards = [
   {
-    value: multiple(bifrost.drainPerSec / restate.drainPerSec),
-    claim: 'more durable throughput than Restate',
+    value: whole.format(bifrost.drainPerSec),
+    claim: 'jobs/s in the Bifrost Relaxed drain',
     chart: 'Jobs per second',
     max: Math.max(...results.map((r) => r.drainPerSec)),
     bars: results.map((r) => ({ ...r, amount: r.drainPerSec, shown: whole.format(r.drainPerSec) })),
   },
   {
-    value: multiple(restate.walSyncsPerJob / bifrost.walSyncsPerJob),
-    claim: 'fewer durable WAL syncs per job than Restate',
+    value: syncs(bifrost.walSyncsPerJob),
+    claim: 'WAL syncs per Bifrost Relaxed job',
     chart: 'WAL syncs per job',
     max: Math.max(...results.map((r) => r.walSyncsPerJob)),
     bars: results.map((r) => ({ ...r, amount: r.walSyncsPerJob, shown: syncs(r.walSyncsPerJob) })),
@@ -78,7 +70,7 @@ const cards = [
   }
   <div class="stat-footer">
     <p class="stat-sources">
-      20,000 durable jobs, median of five interleaved rounds, fsync on. <a href="#all-results">All results</a> ·
+      20,000 jobs, median of {replay.environment.repeats} rounds. Bifrost Relaxed and Restate use the default drain. Hangfire allows 32 jobs in flight. <a href="#all-results">All results</a> ·
       <a href="#method">How we measured</a>
     </p>
   </div>

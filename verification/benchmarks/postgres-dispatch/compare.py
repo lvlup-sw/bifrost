@@ -8,7 +8,9 @@ worker processes to disjoint CPU sets. summary.csv reports the median of each ce
 import argparse
 import csv
 import datetime
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -196,6 +198,9 @@ def write_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str], 
         "block_cooldown_seconds": args.block_cooldown_seconds,
         "order_seed": args.seed,
         "postgres_settings": POSTGRES_SETTINGS,
+        "wal_segment_mb": args.wal_segment_mb,
+        "warm_wal": args.warm_wal,
+        "bifrost_latency_modes": args.bifrost_latency_modes,
         "pg_test_fsync": fsync_calibration,
         "tools": tools,
     }
@@ -214,12 +219,20 @@ def finish_host_json(out: Path, rounds: list[dict[str, object]]) -> None:
 class Postgres:
     """A fresh, CPU-pinned PostgreSQL 16 container with the suite's settings verified."""
 
-    def __init__(self, engine: str, store_cpus: str, out: Path) -> None:
+    def __init__(self, engine: str, store_cpus: str, out: Path, wal_segment_mb: int = 16, warm_wal: bool = False,
+                 reserve_segments: int = 24, reserve_mb: int = 512) -> None:
+        if warm_wal and (wal_segment_mb != 16 or not 1 <= reserve_segments <= 512 or
+                         not 16 * reserve_segments <= reserve_mb <= 8192):
+            raise ValueError("The requested reserve must fit in min_wal_size on a disposable 16 MiB cluster")
         self.engine = engine
         self.password = secrets.token_hex(20)
         tail = ["-p", "127.0.0.1::5432", "-e", f"POSTGRES_PASSWORD={self.password}", POSTGRES_IMAGE]
+        if wal_segment_mb != 16:
+            tail[:0] = ["-e", f"POSTGRES_INITDB_ARGS=--wal-segsize={wal_segment_mb}"]
         for key, value in POSTGRES_SETTINGS.items():
             tail += ["-c", f"{key}={value}"]
+        if warm_wal:
+            tail += ["-c", f"min_wal_size={reserve_mb}MB"]
         self.cid, _ = start_pinned_container(engine, store_cpus, tail)
         try:
             # The image's entrypoint runs a temporary, socket-only server for initdb and then restarts, so every
@@ -239,8 +252,34 @@ class Postgres:
                 time.sleep(0.25)
             else:
                 raise RuntimeError(f"PostgreSQL 16 container did not start with the expected settings: {settings} (expected {expected})")
+            segment = self.psql("SHOW wal_segment_size").strip()
+            if segment != f"{wal_segment_mb}MB":
+                raise RuntimeError(f"Expected {wal_segment_mb}MB WAL segments, got {segment}")
             self.psql("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
-            (out / "postgres.txt").write_text(self.psql("SELECT version()") + "\n" + "\n".join(f"{k}={v}" for k, v in zip(ASSERTED_SETTINGS, settings)) + "\n", encoding="utf-8")
+            reserve_start = time.monotonic()
+            if warm_wal:
+                # Only on this disposable cluster. Leave enough recycled segments for a
+                # paced run without increasing the size or latency of one segment switch.
+                self.psql(f"""
+                    DO $$
+                    BEGIN
+                        FOR i IN 1..{reserve_segments} LOOP
+                            PERFORM pg_create_restore_point('bench_warm_' || i);
+                            PERFORM pg_switch_wal();
+                        END LOOP;
+                    END $$;
+                """)
+                self.psql("CHECKPOINT")
+            segments = int(self.psql("SELECT count(*) FROM pg_ls_waldir() WHERE name ~ '^[0-9A-F]{24}$'"))
+            if warm_wal and segments < reserve_segments:
+                raise RuntimeError(f"Expected at least {reserve_segments} retained WAL segments, got {segments}")
+            config = [self.psql("SELECT version()").strip(), f"wal_segment_size={segment}",
+                      f"min_wal_size={self.psql('SHOW min_wal_size').strip()}", f"initial_wal_segments={segments}"]
+            if warm_wal:
+                config += [f"reserve_seconds={time.monotonic() - reserve_start:.4f}",
+                           f"reserve_bytes={self.psql('SELECT sum(size) FROM pg_ls_waldir()').strip()}"]
+            config += [f"{k}={v}" for k, v in zip(ASSERTED_SETTINGS, settings)]
+            (out / "postgres.txt").write_text("\n".join(config) + "\n", encoding="utf-8")
             port = subprocess.check_output([engine, "port", self.cid, "5432/tcp"], text=True).strip().splitlines()[0].rsplit(":", 1)[1]
         except BaseException:
             self.close()
@@ -292,17 +331,40 @@ def verify_restate_durability(engine: str, dotnet: str, external_dll: Path, mode
         (out / f"{label}.toml").write_text(f"# env: {env}\n# partitions={cfg.get('default-num-partitions')} replication={cfg.get('default-replication')}\n" + dump, encoding="utf-8")
 
 
+def verify_prebuilt(directory: Path) -> dict:
+    """Verify every binary and dependency, including unexpected files, before starting a store."""
+    manifest = json.loads((directory / "build.json").read_text(encoding="utf-8"))
+    actual = {}
+    for path in sorted(directory.rglob("*")):
+        if path.is_file() and path != directory / "build.json":
+            with path.open("rb") as stream:
+                actual[path.relative_to(directory).as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
+    if not actual or actual != manifest["sha256"]:
+        raise ValueError("Prebuilt files differ from the build manifest")
+    return manifest
+
+
+def verify_keyed_server_output(path):
+    # Older servers silently interpret an unknown mode as an ordinary FIFO drain.
+    with path.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    if not rows or any(row.get("mode") != "bifrost-server-keyed" for row in rows):
+        raise ValueError("The HTTP/2 driver did not produce keyed results")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path, help="New directory for benchmark CSVs, JSONs, and logs.")
     parser.add_argument("--depths", default="64,2048,20000", help="Comma-separated backlog sizes.")
+    parser.add_argument("--bifrost-latency-modes", default="hosted", help="Comma-separated hosted modes for paced Bifrost arrivals.")
     parser.add_argument("--bifrost-modes", default=DEFAULT_BIFROST_MODES, help="Bifrost dispatcher modes (or 'none' to skip).")
     parser.add_argument("--bifrost-policies", default=DEFAULT_BIFROST_POLICIES, help="Bifrost dispatch policies (or 'all').")
-    parser.add_argument("--bifrost-server-modes", default=DEFAULT_BIFROST_SERVER_MODES, help="Bifrost Server HTTP/2 loopback modes ('default,workflow', 'default', 'workflow', or 'none' to skip).")
-    parser.add_argument("--bifrost-server-workflow-depths", default="64,2048", help="Runs per Bifrost Server HTTP/2 workflow cell (or 'none' to skip).")
+    parser.add_argument("--bifrost-server-modes", default=DEFAULT_BIFROST_SERVER_MODES, help="Bifrost Server HTTP/2 loopback modes ('default,keyed,workflow', individual modes, or 'none' to skip).")
+    parser.add_argument("--bifrost-server-workflow-depths", default="64,2048,20000", help="Runs per Bifrost Server HTTP/2 workflow cell (or 'none' to skip).")
     parser.add_argument("--external-modes", default=DEFAULT_EXTERNAL_MODES, help="TickerQ / Hangfire modes (or 'none' to skip).")
     parser.add_argument("--restate-modes", default=DEFAULT_RESTATE_MODES, help="Restate modes (or 'none' to skip).")
     parser.add_argument("--dbos-modes", default=DEFAULT_DBOS_MODES, help="DBOS modes (or 'none' to skip). Needs Go 1.26+.")
+    parser.add_argument("--prebuilt", type=Path, help="Directory containing Release binaries and a SHA-256 build.json manifest.")
     parser.add_argument("--go", default="go")
     parser.add_argument("--skip-warp", action="store_true", help="Skip cloning and running upstream Warp.Comparison.")
     parser.add_argument("--dotnet", default="dotnet")
@@ -311,16 +373,29 @@ def main() -> None:
     parser.add_argument("--store-cpus", default="0,1", help="CPU set for the PostgreSQL and Restate containers.")
     parser.add_argument("--worker-cpus", default="2-5", help="CPU set for every worker, driver and SDK endpoint process.")
     parser.add_argument("--seed", type=int, default=None, help="Seed for the per-round engine order (recorded in host.json).")
-    parser.add_argument("--bifrost-workflow-depths", default="64,2048", help="Runs per Bifrost workflow cell (or 'none' to skip the arm).")
+    parser.add_argument("--bifrost-workflow-depths", default="64,2048,20000", help="Runs per Bifrost workflow cell (or 'none' to skip the arm).")
     parser.add_argument("--latency-rates", default="100,1000,4000", help="Offered jobs/s for the paced-latency workload (or 'none' to skip it).")
     parser.add_argument("--resume-from-round", type=int, default=1, help="Rerun an interrupted session in OUT from this round, keeping the earlier rounds (reuses the recorded seed).")
     parser.add_argument("--latency-seconds", default="20", help="Measured seconds per latency cell, after a 3 s ramp.")
+    parser.add_argument("--wal-segment-mb", type=int, choices=(16, 32, 64, 128, 256), default=16,
+                        help="PostgreSQL initdb WAL segment size in MiB. Record larger segments as a separate storage experiment.")
+    parser.add_argument("--warm-wal", action="store_true",
+                        help="Measure a separately labelled warm store with recycled 16 MiB WAL segments and min_wal_size=512MB.")
     parser.add_argument("--block-cooldown-seconds", type=float, default=0.0, help="Idle seconds before each block so consumer NVMe volatile-cache flush budgets recover equally for every engine.")
     args = parser.parse_args()
+    if args.warm_wal and args.wal_segment_mb != 16:
+        parser.error("--warm-wal requires 16 MiB WAL segments")
     resuming = args.resume_from_round > 1
     if resuming:
         # The per-round engine order comes from the seed, so a resumed session replays the orders the original drew.
-        args.seed = json.loads((args.out / "host.json").read_text(encoding="utf-8"))["order_seed"]
+        host = json.loads((args.out / "host.json").read_text(encoding="utf-8"))
+        if args.bifrost_latency_modes != host.get("bifrost_latency_modes", "hosted"):
+            parser.error("Resumed rounds must use the original --bifrost-latency-modes setting")
+        if args.warm_wal != host.get("warm_wal", False):
+            parser.error("Resumed rounds must use the original --warm-wal setting")
+        if args.wal_segment_mb != host.get("wal_segment_mb", 16):
+            parser.error("Resumed rounds must use the original --wal-segment-mb setting")
+        args.seed = host["order_seed"]
     if args.seed is None:
         args.seed = secrets.randbelow(2**31)
     if args.repeats % 2 == 0:
@@ -339,13 +414,26 @@ def main() -> None:
         raise RuntimeError(f"--worker-cpus {args.worker_cpus} names no CPU this process may use")
     pin = [taskset, "-c", args.worker_cpus]
     env = {**os.environ, "DOTNET_PROCESSOR_COUNT": str(worker_count), "GOMAXPROCS": str(worker_count)}
-    bifrost_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    bifrost_describe = capture(["git", "describe", "--tags", "--always", "--dirty"], cwd=ROOT)
+    prebuilt = args.prebuilt.resolve() if args.prebuilt else None
+    if prebuilt:
+        manifest = verify_prebuilt(prebuilt)
+        bifrost_commit = manifest["commit"]
+        bifrost_describe = manifest["description"]
+        saved = out / "build.json"
+        if resuming and (not saved.exists() or json.loads(saved.read_text()) != manifest):
+            parser.error("Resumed rounds require identical prebuilt binaries")
+        shutil.copyfile(prebuilt / "build.json", saved)
+    else:
+        if resuming and (out / "build.json").exists():
+            parser.error("This session used --prebuilt")
+        bifrost_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        bifrost_describe = capture(["git", "describe", "--tags", "--always", "--dirty"], cwd=ROOT)
 
     run_bifrost = args.bifrost_modes.lower() != "none"
     server_mode_tokens = {m.strip().lower() for m in args.bifrost_server_modes.split(",") if m.strip()}
     run_bifrost_server_any = "none" not in server_mode_tokens and len(server_mode_tokens) > 0
     run_bifrost_server_drain = run_bifrost_server_any and ("default" in server_mode_tokens or "drain" in server_mode_tokens or "all" in server_mode_tokens)
+    run_bifrost_server_keyed = run_bifrost_server_any and bool(server_mode_tokens & {"all", "keyed"})
     run_bifrost_server_workflow = (
         run_bifrost_server_any
         and args.bifrost_server_workflow_depths.lower() != "none"
@@ -356,40 +444,40 @@ def main() -> None:
     run_dbos = args.dbos_modes.lower() != "none"
     run_warp = not args.skip_warp
 
-    tools: dict[str, str] = {"dotnet": capture([dotnet, "--version"])}
-    bifrost_dll = None
-    if run_bifrost:
-        run_build(dotnet, BIFROST_PROJ, ROOT, out / "bifrost-build.log", env)
-        bifrost_dll = HERE / "BifrostBench/bin/Release/net10.0/BifrostBench.dll"
-    run_bifrost_workflow = run_bifrost and args.bifrost_workflow_depths.lower() != "none"
-    bifrost_workflow_dll = None
-    if run_bifrost_workflow:
-        run_build(dotnet, BIFROST_WORKFLOW_PROJ, ROOT, out / "bifrost-workflow-build.log", env)
-        bifrost_workflow_dll = HERE / "BifrostWorkflowBench/bin/Release/net10.0/BifrostWorkflowBench.dll"
-    bifrost_server_dll = None
-    if run_bifrost_server_drain or run_bifrost_server_workflow:
-        run_build(dotnet, BIFROST_SERVER_PROJ, ROOT, out / "bifrost-server-build.log", env)
-        bifrost_server_dll = HERE / "BifrostServerBench/bin/Release/net10.0/BifrostServerBench.dll"
+    tools = {"dotnet": capture([dotnet, "--list-runtimes" if prebuilt else "--version"])}
 
-    external_dll = None
-    if run_external or run_restate:
-        run_build(dotnet, EXTERNAL_PROJ, HERE / "ExternalSchedulersBench", out / "external-build.log", env)
-        external_dll = HERE / "ExternalSchedulersBench/bin/Release/net10.0/ExternalSchedulersBench.dll"
+    def executable(project: Path, label: str, cwd: Path) -> Path:
+        if prebuilt:
+            return prebuilt / project.stem / (project.stem + ".dll")
+        run_build(dotnet, project, cwd, out / f"{label}-build.log", env)
+        return project.parent / "bin/Release/net10.0" / (project.stem + ".dll")
+
+    run_bifrost_workflow = run_bifrost and args.bifrost_workflow_depths.lower() != "none"
+    bifrost_dll = executable(BIFROST_PROJ, "bifrost", ROOT) if run_bifrost else None
+    bifrost_workflow_dll = executable(BIFROST_WORKFLOW_PROJ, "bifrost-workflow", ROOT) if run_bifrost_workflow else None
+    bifrost_server_dll = None
+    if run_bifrost_server_drain or run_bifrost_server_keyed or run_bifrost_server_workflow:
+        bifrost_server_dll = executable(BIFROST_SERVER_PROJ, "bifrost-server", ROOT)
+    external_dll = executable(EXTERNAL_PROJ, "external", EXTERNAL_PROJ.parent) if run_external or run_restate else None
 
     go = shutil.which(args.go)
-    if (run_dbos or run_restate) and not go:
+    if (run_dbos or run_restate) and not go and not prebuilt:
         raise RuntimeError("Go 1.26+ is required for the DBOS arm and the official-SDK Restate arm (or skip both)")
     dbos_bin = None
-    if run_dbos:
+    if prebuilt and (run_dbos or run_restate):
+        tools["go"] = manifest["go"]
+        dbos_bin = prebuilt / "DbosBench"
+        env["RESTATE_GO_BENCH_BIN"] = str(prebuilt / "RestateGoBench")
+    if run_dbos and not prebuilt:
         dbos_bin = out / "dbosbench"
         with (out / "dbos-build.log").open("w", encoding="utf-8") as log:
             subprocess.run([go, "build", "-trimpath", "-o", str(dbos_bin), "."], cwd=DBOS_DIR, stdout=log, stderr=subprocess.STDOUT, check=True)
-    if run_restate:
+    if run_restate and not prebuilt:
         restate_go_bin = out / "restategobench"
         with (out / "restate-go-build.log").open("w", encoding="utf-8") as log:
             subprocess.run([go, "build", "-trimpath", "-o", str(restate_go_bin), "."], cwd=RESTATE_GO_DIR, stdout=log, stderr=subprocess.STDOUT, check=True)
         env["RESTATE_GO_BENCH_BIN"] = str(restate_go_bin)
-    if go:
+    if go and not prebuilt:
         # The modules pin go 1.26; with GOTOOLCHAIN=auto the go command may run a newer toolchain than its own.
         tools["go"] = capture([go, "env", "GOVERSION"], cwd=DBOS_DIR)
 
@@ -399,8 +487,10 @@ def main() -> None:
     round_log: list[dict[str, object]] = []
 
     with tempfile.TemporaryDirectory() as tmp:
-        warp_dir = Path(tmp) / "warp"
-        if run_warp:
+        warp_dir = (prebuilt or Path(tmp)) / "warp"
+        if run_warp and prebuilt and manifest["warp"] != WARP_COMMIT:
+            raise ValueError("Prebuilt Warp revision differs from the pinned comparison")
+        if run_warp and not prebuilt:
             subprocess.run(["git", "clone", "--quiet", "https://github.com/moberghr/warp.git", str(warp_dir)], check=True)
             subprocess.run(["git", "checkout", "--quiet", "--detach", WARP_COMMIT], cwd=warp_dir, check=True)
             for proj in ("Warp.Core", "Warp.Worker", "providers/Warp.Provider.PostgreSql"):
@@ -427,6 +517,8 @@ def main() -> None:
             blocks.append("bifrost-workflow")
         if run_bifrost_server_drain:
             blocks.append("bifrost-server")
+        if run_bifrost_server_keyed:
+            blocks.append("bifrost-server-keyed")
         if run_bifrost_server_workflow:
             blocks.append("bifrost-server-workflow")
         if run_external:
@@ -441,7 +533,7 @@ def main() -> None:
         if run_latency:
             # One latency block per engine, shuffled with the drain blocks; each gets its own fresh store.
             blocks += [f"{b}-latency" for b in ("bifrost", "bifrost-server", "external", "dbos", "restate") if b in blocks]
-            env.update({"BENCH_LATENCY_RATES": args.latency_rates, "BENCH_LATENCY_SECONDS": args.latency_seconds, "BENCH_LATENCY_DIR": str(out / "latency")})
+            env.update({"BENCH_HOSTED_MODES": args.bifrost_latency_modes, "BENCH_LATENCY_RATES": args.latency_rates, "BENCH_LATENCY_SECONDS": args.latency_seconds, "BENCH_LATENCY_DIR": str(out / "latency")})
 
         for rnd in range(1, args.repeats + 1):
             order = blocks[:]
@@ -472,7 +564,7 @@ def main() -> None:
                             env=env,
                         )
                         continue
-                    pg = Postgres(args.engine, args.store_cpus, out)
+                    pg = Postgres(args.engine, args.store_cpus, out, args.wal_segment_mb, args.warm_wal)
                     try:
                         if block == "bifrost":
                             subprocess.run(
@@ -486,12 +578,15 @@ def main() -> None:
                                 check=True,
                                 env=env,
                             )
-                        elif block == "bifrost-server":
+                        elif block in ("bifrost-server", "bifrost-server-keyed"):
+                            server_mode = "keyed" if block.endswith("-keyed") else "drain"
                             subprocess.run(
-                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, "drain", args.depths, str(out / f"bifrost-server.r{rnd}.csv")],
+                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, server_mode, args.depths, str(out / f"{block}.r{rnd}.csv")],
                                 check=True,
                                 env=env,
                             )
+                            if server_mode == "keyed":
+                                verify_keyed_server_output(out / f"{block}.r{rnd}.csv")
                         elif block == "bifrost-server-workflow":
                             subprocess.run(
                                 [*pin, dotnet, str(bifrost_server_dll), pg.conn, "workflow", args.bifrost_server_workflow_depths, str(out / f"bifrost-server-workflow.r{rnd}.csv")],
@@ -533,12 +628,13 @@ def main() -> None:
                         pg.close()
                 except subprocess.CalledProcessError as error:
                     # One failed block costs its own cells, not the session; the round log records it.
-                    print(f"block {block} failed in round {rnd}: {error}", flush=True)
+                    print(f"block {block} failed in round {rnd} with exit code {error.returncode}", flush=True)
                     round_log[-1]["failed_blocks"].append(block)
 
     merge_rounds(out, "bifrost", args.repeats)
     merge_rounds(out, "bifrost-workflow", args.repeats)
     merge_rounds(out, "bifrost-server", args.repeats)
+    merge_rounds(out, "bifrost-server-keyed", args.repeats)
     merge_rounds(out, "bifrost-server-workflow", args.repeats)
     merge_rounds(out, "external", args.repeats)
     merge_rounds(out, "dbos", args.repeats)
@@ -671,6 +767,10 @@ def write_summary_csv(out: Path) -> None:
         "mode",
         "jobs",
         "inflight",
+        "workers",
+        "prefetch",
+        "pool_capacity",
+        "observed_peak_max",
         "runs",
         "drain_per_s_median",
         "drain_per_s_min",
@@ -678,6 +778,9 @@ def write_summary_csv(out: Path) -> None:
         "spread",
         "bimodal",
         "drain_s_median",
+        "completed_workflows_per_s_median",
+        "completed_workflows_per_s_min",
+        "completed_workflows_per_s_max",
         "steps_per_s_median",
         *(f"{c}_median" for c in counters),
     ]
@@ -686,12 +789,27 @@ def write_summary_csv(out: Path) -> None:
         w.writeheader()
         for (family, arm, mode, jobs), runs in groups.items():
             rates = sorted(int(jobs) / float(r["drain_s"]) for r in runs)
+            # Historical embedded runs only checked step outcomes. Never promote them
+            # to verified workflow completions, even when mixed with newer rounds.
+            completed = [r.get("completed_workflows") for r in runs]
+            if any(completed):
+                if arm not in ("bifrost-workflow", "bifrost-server-workflow", "restate-workflow", "restate-go-workflow", "dbos-workflow") or any(
+                    not count or int(count) != int(jobs) for count in completed
+                ):
+                    raise ValueError(f"{arm} at depth {jobs}: inconsistent workflow completion counts {completed}")
+            configuration = {}
+            for field in ("inflight", "workers", "prefetch", "pool_capacity"):
+                values = {r.get(field, "") for r in runs}
+                if len(values) != 1:
+                    raise ValueError(f"{arm}/{mode}: mixed {field} settings {values}")
+                configuration[field] = values.pop()
             row: dict[str, object] = {
                 "family": family,
                 "arm": arm,
                 "mode": mode,
                 "jobs": jobs,
-                "inflight": runs[0]["inflight"],
+                **configuration,
+                "observed_peak_max": max((int(r["observed_peak"]) for r in runs if r.get("observed_peak")), default=""),
                 "runs": len(runs),
                 "drain_per_s_median": f"{median_of(rates):.1f}",
                 "drain_per_s_min": f"{rates[0]:.1f}",
@@ -700,6 +818,9 @@ def write_summary_csv(out: Path) -> None:
                 # A cell whose fastest run is 1.5x its slowest has two regimes, not noise around one value.
                 "bimodal": "yes" if rates[-1] / rates[0] >= 1.5 else "",
                 "drain_s_median": f"{median_of([float(r['drain_s']) for r in runs]):.4f}",
+                "completed_workflows_per_s_median": f"{median_of(rates):.1f}" if all(completed) else "",
+                "completed_workflows_per_s_min": f"{rates[0]:.1f}" if all(completed) else "",
+                "completed_workflows_per_s_max": f"{rates[-1]:.1f}" if all(completed) else "",
                 # Workflow arms run three durable steps per job; every other arm runs one.
                 "steps_per_s_median": f"{median_of(rates) * (WORKFLOW_STEPS if 'workflow' in arm or mode == 'workflow' else 1):.1f}",
             }
@@ -711,13 +832,16 @@ def write_summary_csv(out: Path) -> None:
 
 def percentile(sorted_values: list[float], q: float) -> float:
     """Nearest-rank percentile of an ascending list."""
-    return sorted_values[min(len(sorted_values) - 1, max(0, int(round(q * len(sorted_values) + 0.5)) - 1))]
+    return sorted_values[min(len(sorted_values) - 1, max(0, math.ceil(q * len(sorted_values)) - 1))]
 
 
 def latency_cell(path: Path, rate: int) -> dict[str, object]:
     """Percentiles of one latency cell's per-job file, its achieved completion rate, and whether it kept up."""
-    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    with path.open(encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
     complete = [(int(r["job"]), float(r["complete_ms"])) for r in rows if r["complete_ms"]]
+    if not complete:
+        raise ValueError(f"{path}: no durable completions")
     handler = sorted(float(r["handler_ms"]) for r in rows if r["handler_ms"])
     lat = sorted(v for _, v in complete)
     # Completion instants relative to the producer start: due time plus latency.
@@ -731,9 +855,8 @@ def latency_cell(path: Path, rate: int) -> dict[str, object]:
     cell: dict[str, object] = {"jobs": len(rows), "completed": len(complete), "achieved_per_s": achieved, "saturated": saturated}
     for name, q in (("p50", 0.5), ("p90", 0.9), ("p99", 0.99), ("p999", 0.999)):
         cell[f"complete_{name}_ms"] = percentile(lat, q)
+        cell[f"handler_{name}_ms"] = percentile(handler, q) if handler else None
     cell["complete_max_ms"] = lat[-1]
-    cell["handler_p50_ms"] = percentile(handler, 0.5) if handler else None
-    cell["handler_p99_ms"] = percentile(handler, 0.99) if handler else None
     return cell
 
 
@@ -749,17 +872,18 @@ def write_latency_csv(out: Path) -> None:
         cell = latency_cell(p, int(rate))
         cells.setdefault((family, arm, int(rate)), []).append(cell)
         per_round.append({"family": family, "arm": arm, "offered_per_s": rate, "run": rnd.lstrip("r"), **cell})
-    figures = ["achieved_per_s", "complete_p50_ms", "complete_p90_ms", "complete_p99_ms", "complete_p999_ms", "complete_max_ms", "handler_p50_ms", "handler_p99_ms"]
+    figures = ["achieved_per_s", "complete_p50_ms", "complete_p90_ms", "complete_p99_ms", "complete_p999_ms", "complete_max_ms", "handler_p50_ms", "handler_p90_ms", "handler_p99_ms", "handler_p999_ms"]
     with (out / "latency.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=["family", "arm", "offered_per_s", "run", "jobs", "completed", "saturated", *figures])
         w.writeheader()
         for r in per_round:
             w.writerow({k: (f"{v:.3f}" if isinstance(v, float) else v) for k, v in r.items()})
     with (out / "latency-summary.csv").open("w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["family", "arm", "offered_per_s", "runs", "saturated_runs", *(f"{c}_median" for c in figures)])
+        w = csv.DictWriter(f, fieldnames=["family", "arm", "offered_per_s", "runs", "saturated_runs", "complete_p99_ms_worst", *(f"{c}_median" for c in figures)])
         w.writeheader()
         for (family, arm, rate), runs in sorted(cells.items(), key=lambda kv: (kv[0][2], kv[0][0], kv[0][1])):
             row: dict[str, object] = {"family": family, "arm": arm, "offered_per_s": rate, "runs": len(runs), "saturated_runs": sum(1 for r in runs if r["saturated"])}
+            row["complete_p99_ms_worst"] = f"{max(r['complete_p99_ms'] for r in runs):.3f}"
             for c in figures:
                 vals = [float(r[c]) for r in runs if r[c] is not None]
                 row[f"{c}_median"] = f"{median_of(vals):.3f}" if vals else ""
@@ -774,6 +898,10 @@ def write_unified_csv(out: Path) -> None:
         "mode",
         "jobs",
         "inflight",
+        "workers",
+        "prefetch",
+        "pool_capacity",
+        "observed_peak",
         "drain_s",
         "drain_per_s",
         "event_per_s",
@@ -786,6 +914,7 @@ def write_unified_csv(out: Path) -> None:
         "worker_cpu_ms_per_job",
         "first_handler_s",
         "run",
+        "completed_workflows",
     ]
     rows: list[dict[str, object]] = []
     bifrost_csv = out / "bifrost.csv"
@@ -796,9 +925,10 @@ def write_unified_csv(out: Path) -> None:
                     {
                         "family": "Bifrost",
                         "arm": f"Bifrost {r['policy']}",
+                        **{key: r.get(key, "") for key in ("workers", "prefetch", "pool_capacity", "observed_peak")},
                         "mode": r["mode"],
                         "jobs": r["jobs"],
-                        "inflight": inflight_limit("Bifrost", r["policy"], r["mode"]),
+                        "inflight": r.get("inflight") or inflight_limit("Bifrost", r["policy"], r["mode"]),
                         "drain_s": r["drain_s"],
                         "drain_per_s": r["drain_per_s"],
                         "event_per_s": r["event_per_s"],
@@ -816,6 +946,7 @@ def write_unified_csv(out: Path) -> None:
     for ext_path in (
         out / "bifrost-workflow.csv",
         out / "bifrost-server.csv",
+        out / "bifrost-server-keyed.csv",
         out / "bifrost-server-workflow.csv",
         out / "external.csv",
         out / "restate.csv",
@@ -855,6 +986,7 @@ def write_unified_csv(out: Path) -> None:
                             "worker_cpu_ms_per_job": r.get("worker_cpu_ms_per_job", ""),
                             "first_handler_s": "",
                             "run": r.get("run", "1"),
+                            "completed_workflows": r.get("completed_workflows", ""),
                         }
                     )
     warp_dir = out / "warp"

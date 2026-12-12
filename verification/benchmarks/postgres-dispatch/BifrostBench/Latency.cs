@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
+using Microsoft.Extensions.DependencyInjection;
+
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -19,9 +21,12 @@ internal static partial class Program
     /// fixed rate. Each arrival batch commits with a <c>pg_notify</c> wake in the same transaction, as admission does, so
     /// the dispatcher hears of new work the way it does in production.
     /// </summary>
-    private static async Task RunLatencyCellAsync(string host, string monitorConn, string policy, int rate)
+    private static async Task RunLatencyCellAsync(string host, string monitorConn, string policy, int rate, string mode)
     {
         var plan = BenchLatency.Plan(rate);
+        bool sustained = Environment.GetEnvironmentVariable("BIFROST_BENCH_SUSTAIN") == "1";
+        var burst = new LatencyPlan(rate * 2, 0, sustained ? rate * 6 : 0);
+        int total = checked(plan.TotalJobs + burst.TotalJobs);
         int seq = Interlocked.Increment(ref databaseSequence);
         string dbName = string.Create(CultureInfo.InvariantCulture, $"swb_latency_{policy}_{rate}_{seq}").ToLowerInvariant();
         await RecreateDatabaseAsync(monitorConn, dbName);
@@ -31,15 +36,15 @@ internal static partial class Program
             string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
             await using var warmDataSource = NpgsqlDataSource.Create(benchConn);
             await using var producerSource = NpgsqlDataSource.Create(harnessConn);
-            await SeedAndWarmAsync(warmDataSource, harnessConn, "hosted", policy, plan.TotalJobs, seedBench: false);
+            await SeedAndWarmAsync(warmDataSource, harnessConn, mode, policy, total, seedBench: false);
             await PrewarmConnectionsAsync(warmDataSource, connections: 3);
-            var limits = BuildLimits("hosted", policy, plan.TotalJobs);
+            var limits = BuildLimits(mode, policy, total);
             await using var producerConn = await producerSource.OpenConnectionAsync();
             await using var producerCmd = await CreatePreparedProducerCommandAsync(producerConn, policy, limits);
 
-            var ids = new Guid[plan.TotalJobs];
-            var indices = new int[plan.TotalJobs];
-            var index = new Dictionary<Guid, int>(plan.TotalJobs);
+            var ids = new Guid[total];
+            var indices = new int[total];
+            var index = new Dictionary<Guid, int>(total);
             for (int i = 0; i < ids.Length; i++)
             {
                 ids[i] = Guid.CreateVersion7();
@@ -47,27 +52,26 @@ internal static partial class Program
                 index[ids[i]] = i;
             }
 
-            long[] handlerNs = new long[plan.TotalJobs];
+            long[] handlerNs = new long[total];
             var success = new AllocationOutcome(AllocationOutcomeKind.Succeeded, "done");
-            await using var dispatcher = new PostgresWorkDispatcher(
-                warmDataSource,
-                "bench-pool",
-                limits,
-                (grant, _) =>
+            ValueTask<AllocationOutcome> Handle(AllocatedWorkGrant grant, CancellationToken cancellationToken)
+            {
+                if (index.TryGetValue(grant.InvocationId, out int i))
                 {
-                    if (index.TryGetValue(grant.InvocationId, out int i))
-                    {
-                        handlerNs[i] = BenchLatency.NowUnixNs();
-                    }
+                    handlerNs[i] = BenchLatency.NowUnixNs();
+                }
 
-                    return ValueTask.FromResult(success);
-                },
-                BuildOptions("hosted"));
+                return ValueTask.FromResult(success);
+            }
+
+            await using var provider = CreateProvider(mode, warmDataSource, limits, Handle);
+            await using var direct = provider is null ? new PostgresWorkDispatcher(warmDataSource, "bench-pool", limits, Handle, BuildOptions(mode)) : null;
+            var dispatcher = direct ?? provider!.GetRequiredKeyedService<PostgresWorkDispatcher>("bench-pool");
             await dispatcher.WarmAsync();
 
-            using var runCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-            Task<long> runTask = dispatcher.RunUntilCompletedAsync(HostedWarmupJobs + plan.TotalJobs, runCts.Token);
-            int capacity = HostedWarmupJobs + plan.TotalJobs + 16;
+            using var runCts = new CancellationTokenSource(TimeSpan.FromSeconds(600 + total / rate));
+            Task<long> runTask = dispatcher.RunUntilCompletedAsync(HostedWarmupJobs + total, runCts.Token);
+            int capacity = HostedWarmupJobs + total + 16;
             await SeedPoolAsync(harnessConn, new PostgresAllocator(), "bench-pool", limits, policy, HostedWarmupJobs, opPrefix: "warm-", pendingCapacity: capacity);
             while (dispatcher.CompletedCount < HostedWarmupJobs)
             {
@@ -82,14 +86,47 @@ internal static partial class Program
             await Task.Delay(TimeSpan.FromMilliseconds(1200));
             await CheckpointAndResetCountersAsync(monitorConn);
 
+            string arm = mode == "hosted" ? $"Bifrost {policy}" : $"Bifrost {policy} {mode}";
+            string path = BenchLatency.PathFor("Bifrost", arm, rate);
+            long nextSample = 0;
+            async Task EnqueueAndSampleAsync(int first, int count)
+            {
+                await ExecutePreparedLatencyBatchAsync(producerCmd, ids, indices, first, count);
+                if (first >= nextSample)
+                {
+                    nextSample += rate * 10L;
+                    await Console.Error.WriteLineAsync($"progress,{BenchLatency.NowUnixNs()},{first + count},{dispatcher.CompletedCount - HostedWarmupJobs}");
+                }
+            }
+
             long startNs = await BenchLatency.RunProducerAsync(
                 plan,
-                (first, count) => ExecutePreparedLatencyBatchAsync(producerCmd, ids, indices, first, count),
+                sustained ? EnqueueAndSampleAsync : (first, count) => ExecutePreparedLatencyBatchAsync(producerCmd, ids, indices, first, count),
                 runCts.Token);
-            await runTask;
+            long burstNs = 0;
+            if (sustained)
+            {
+                burstNs = await BenchLatency.RunProducerAsync(
+                    burst,
+                    (first, count) => EnqueueAndSampleAsync(plan.TotalJobs + first, count),
+                    runCts.Token);
+                await Console.Error.WriteLineAsync($"idle,{BenchLatency.NowUnixNs()},{total},{dispatcher.CompletedCount - HostedWarmupJobs}");
+            }
 
-            long[] completeNs = await ReadCompletionTimesAsync(harnessConn, index, plan.TotalJobs);
-            await BenchLatency.WriteAsync(BenchLatency.PathFor("Bifrost", $"Bifrost {policy}", rate), plan, startNs, handlerNs, completeNs);
+            await runTask;
+            await Console.Error.WriteLineAsync($"drained,{BenchLatency.NowUnixNs()},{total},{dispatcher.CompletedCount - HostedWarmupJobs}");
+            long[] completeNs = await ReadCompletionTimesAsync(harnessConn, index, total);
+            if (Array.IndexOf(completeNs, 0L) >= 0 || Array.IndexOf(handlerNs, 0L) >= 0)
+            {
+                throw new InvalidOperationException("Paced workload has missing handler or completion timestamps.");
+            }
+
+            await BenchLatency.WriteAsync(path, plan, startNs, handlerNs, completeNs);
+            if (sustained)
+            {
+                await BenchLatency.WriteAsync(path + ".burst", burst, burstNs, handlerNs[plan.TotalJobs..], completeNs[plan.TotalJobs..]);
+                await Console.Error.WriteLineAsync($"burst,{burstNs},{burst.Rate},{burst.TotalJobs}");
+            }
         }
         finally
         {
@@ -143,7 +180,7 @@ internal static partial class Program
         cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<Guid>> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = ArraySegment<Guid>.Empty });
         cmd.Parameters.Add(new NpgsqlParameter<ArraySegment<int>> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = ArraySegment<int>.Empty });
         cmd.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bytea, TypedValue = SHA256.HashData(Encoding.UTF8.GetBytes("{}")) });
-        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz, TypedValue = DateTimeOffset.UtcNow.AddHours(2).ToUniversalTime() });
+        cmd.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz, TypedValue = DateTimeOffset.UtcNow.AddHours(3).ToUniversalTime() });
         await cmd.PrepareAsync();
         return cmd;
     }
@@ -163,7 +200,7 @@ internal static partial class Program
         await using var conn = new NpgsqlConnection(harnessConn);
         await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand(CommentPrefix + """
-            SELECT i.invocation_id, (extract(epoch FROM o.recorded_at) * 1000000)::bigint
+            SELECT i.invocation_id, (extract(epoch FROM o.recorded_at) * 1000000)::bigint, o.outcome_kind
             FROM bifrost_allocation.intent AS i
             CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
             WHERE i.pool = 'bench-pool' AND i.operation_key LIKE 'lat-%' AND i.work_id IS NOT NULL
@@ -173,6 +210,11 @@ internal static partial class Program
         {
             if (index.TryGetValue(r.GetGuid(0), out int i))
             {
+                if (completeNs[i] != 0 || r.GetInt16(2) != (short)AllocationOutcomeKind.Succeeded)
+                {
+                    throw new InvalidOperationException($"Duplicate or unsuccessful outcome at job {i}.");
+                }
+
                 completeNs[i] = r.GetInt64(1) * 1000;
             }
         }

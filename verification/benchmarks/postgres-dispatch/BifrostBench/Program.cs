@@ -28,6 +28,9 @@ internal static partial class Program
     private const int HostedWarmupJobs = 200;
     private static int databaseSequence;
 
+    private static readonly string[] HostedModes =
+        ["hosted", "hostedDI", "hosted2x31", "hosted4x15", "hosted2x63", "hosted128", "sweep128", "sweep192", "sweep256"];
+
     public static async Task Main(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
@@ -47,31 +50,40 @@ internal static partial class Program
 
         string monitorConn = $"{host};Database=postgres;Application Name={HarnessTag}";
         string[] allPolicies = ["Fifo", "Exact", "Relaxed", "Keyed", "KeyedExact", "KeyedRelaxed"];
-        string[] allModes = ["default", "cold", "hosted", "strict4", "window20", "window32", "window64", "asyncgrant", "latency"];
+        string[] allModes = ["default", "cold", .. HostedModes, "strict4", "window20", "window32", "window64", "asyncgrant", "latency"];
 
         string[] policies = allPolicies
             .Where(p => string.Equals(policyFilter, "all", StringComparison.OrdinalIgnoreCase)
                 || policyFilter.Split(',').Any(f => string.Equals(p, f, StringComparison.OrdinalIgnoreCase)))
             .ToArray();
         string[] modes = allModes
-            .Where(m => (string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase) && m is not "asyncgrant" and not "latency")
+            .Where(m => (string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase) && m is not "asyncgrant" and not "latency" && (m == "hosted" || !HostedModes.Contains(m)))
                 || modeFilter.Split(',').Any(f => string.Equals(m, f, StringComparison.OrdinalIgnoreCase)))
             .ToArray();
 
         await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
         await EmitLineAsync(
             fileWriter,
-            "mode,policy,jobs,drain_s,drain_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,first_handler_s,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,run");
+            "mode,policy,jobs,drain_s,drain_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,first_handler_s,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,inflight,workers,prefetch,pool_capacity,observed_peak,run");
 
         foreach (string mode in modes)
         {
             if (mode == "latency")
             {
-                foreach (string policy in policies)
+                string requested = Environment.GetEnvironmentVariable("BENCH_HOSTED_MODES") ?? "hosted";
+                foreach (string pacedMode in requested.Split(','))
                 {
-                    foreach (int rate in BenchLatency.Rates())
+                    if (!HostedModes.Contains(pacedMode))
                     {
-                        await RunLatencyCellAsync(host, monitorConn, policy, rate);
+                        throw new ArgumentException($"Unknown paced mode {pacedMode}.");
+                    }
+
+                    foreach (string policy in policies)
+                    {
+                        foreach (int rate in BenchLatency.Rates())
+                        {
+                            await RunLatencyCellAsync(host, monitorConn, policy, rate, pacedMode);
+                        }
                     }
                 }
 
@@ -125,7 +137,7 @@ internal static partial class Program
             string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
 
             bool cold = mode == "cold";
-            bool hosted = mode == "hosted";
+            bool hosted = HostedModes.Contains(mode);
             await using var warmDataSource = NpgsqlDataSource.Create(benchConn);
             await SeedAndWarmAsync(warmDataSource, harnessConn, mode, policy, jobs, seedBench: !hosted && !cold);
             if (!cold)
@@ -178,7 +190,7 @@ internal static partial class Program
                         await Task.Delay(TimeSpan.FromMilliseconds(1200));
                         await CheckpointAndResetCountersAsync(monitorConn);
                         before = await ReadCountersAsync(monitorConn, dbName);
-                        walStart = await ReadWalLsnAsync(monitorConn);
+                        walStart = await BenchWal.PositionAsync(harnessConn);
 
                         using var runCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
                         await SeedPoolAsync(
@@ -208,21 +220,19 @@ internal static partial class Program
                 }
                 else
                 {
-                    await using var dispatcher = new PostgresWorkDispatcher(
-                        warmDataSource,
-                        "bench-pool",
-                        limits,
-                        (_, _) =>
+                    ValueTask<AllocationOutcome> Handle(AllocatedWorkGrant grant, CancellationToken cancellationToken)
+                    {
+                        if (Volatile.Read(ref firstHandlerTick) == 0)
                         {
-                            if (Volatile.Read(ref firstHandlerTick) == 0)
-                            {
-                                Interlocked.CompareExchange(ref firstHandlerTick, Stopwatch.GetTimestamp(), 0);
-                            }
+                            Interlocked.CompareExchange(ref firstHandlerTick, Stopwatch.GetTimestamp(), 0);
+                        }
 
-                            return ValueTask.FromResult(success);
-                        },
-                        options);
+                        return ValueTask.FromResult(success);
+                    }
 
+                    await using var provider = CreateProvider(mode, warmDataSource, limits, Handle);
+                    await using var direct = provider is null ? new PostgresWorkDispatcher(warmDataSource, "bench-pool", limits, Handle, options) : null;
+                    var dispatcher = direct ?? provider!.GetRequiredKeyedService<PostgresWorkDispatcher>("bench-pool");
                     await dispatcher.WarmAsync();
 
                     if (hosted)
@@ -244,7 +254,7 @@ internal static partial class Program
                         await Task.Delay(TimeSpan.FromMilliseconds(1200));
                         await CheckpointAndResetCountersAsync(monitorConn);
                         before = await ReadCountersAsync(monitorConn, dbName);
-                        walStart = await ReadWalLsnAsync(monitorConn);
+                        walStart = await BenchWal.PositionAsync(harnessConn);
                         startTick = 0;
                         await SeedPoolAsync(
                             harnessConn,
@@ -269,7 +279,7 @@ internal static partial class Program
                         await Task.Delay(TimeSpan.FromMilliseconds(1200));
                         await CheckpointAndResetCountersAsync(monitorConn);
                         before = await ReadCountersAsync(monitorConn, dbName);
-                        walStart = await ReadWalLsnAsync(monitorConn);
+                        walStart = await BenchWal.PositionAsync(harnessConn);
                         cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
 
                         startTick = Stopwatch.GetTimestamp();
@@ -300,23 +310,26 @@ internal static partial class Program
                 ? Stopwatch.GetElapsedTime(startTick, firstHandlerTick).TotalSeconds
                 : 0.0;
             await TraceStatementsAsync(monitorConn, dbName, mode, policy, jobs);
-            await TraceWalAsync(monitorConn, walStart, jobs);
+            string? walEnd = await BenchWal.PositionAsync(harnessConn);
 
             var after = await ReadCountersAsync(monitorConn, dbName);
-            double eventSeconds = await ReadOutcomeSpanAsync(harnessConn, "bench-pool", jobs);
+            var (eventSeconds, observedPeak) = await ReadOutcomeSpanAsync(harnessConn, "bench-pool", jobs);
 
             long commits = Math.Max(0, after.Commits - before.Commits);
             long statements = Math.Max(0, after.Statements - before.Statements);
             long walBytes = Math.Max(0, after.WalBytes - before.WalBytes);
+            await BenchWal.ReportAsync(harnessConn, walStart, walEnd, jobs, walBytes);
             double dbMs = Math.Max(0.0, after.DbMs - before.DbMs);
             long walSyncs = Math.Max(0, after.WalSyncs - before.WalSyncs);
 
+            var resolved = options ?? new PostgresWorkDispatcherOptions();
+            long inflight = Math.Min(limits.Pool, resolved.WorkerCount * (1L + resolved.PrefetchPerWorker));
             double drainRate = jobs / drainSeconds;
             double eventRate = eventSeconds > 0 ? jobs / eventSeconds : drainRate;
 
             return string.Create(
                 CultureInfo.InvariantCulture,
-                $"{mode},{policy},{jobs},{drainSeconds:F4},{drainRate:F1},{eventSeconds:F4},{eventRate:F1},{(double)commits / jobs:F4},{(double)statements / jobs:F3},{(double)walBytes / jobs:F1},{dbMs / jobs:F3},{firstHandlerSeconds:F4},{(double)walSyncs / jobs:F4},{BenchCpu.MsPerJob(cpuBefore.StoreNs, cpuAfter.StoreNs, jobs)},{BenchCpu.MsPerJob(cpuBefore.WorkerNs, cpuAfter.WorkerNs, jobs)}");
+                $"{mode},{policy},{jobs},{drainSeconds:F4},{drainRate:F1},{eventSeconds:F4},{eventRate:F1},{(double)commits / jobs:F4},{(double)statements / jobs:F3},{(double)walBytes / jobs:F1},{dbMs / jobs:F3},{firstHandlerSeconds:F4},{(double)walSyncs / jobs:F4},{BenchCpu.MsPerJob(cpuBefore.StoreNs, cpuAfter.StoreNs, jobs)},{BenchCpu.MsPerJob(cpuBefore.WorkerNs, cpuAfter.WorkerNs, jobs)},{inflight},{resolved.WorkerCount},{resolved.PrefetchPerWorker},{limits.Pool},{observedPeak}");
         }
         finally
         {
@@ -332,7 +345,9 @@ internal static partial class Program
             "window20" => 20,
             "window32" => 32,
             "window64" => 64,
-            "default" or "cold" or "hosted" or "asyncgrant" => 128,
+            "sweep128" or "sweep192" or "sweep256" => 256,
+            "default" or "cold" or "asyncgrant" => 128,
+            _ when HostedModes.Contains(mode) => 128,
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),
         };
         int keyConcurrency = mode switch
@@ -341,7 +356,8 @@ internal static partial class Program
             "window20" => 4,
             "window32" => 8,
             "window64" => 16,
-            "default" or "cold" or "hosted" or "asyncgrant" => 32,
+            "default" or "cold" or "asyncgrant" => 32,
+            _ when HostedModes.Contains(mode) => 32,
             _ => 1,
         };
 
@@ -369,8 +385,26 @@ internal static partial class Program
         };
     }
 
+    private static ServiceProvider? CreateProvider(
+        string mode,
+        NpgsqlDataSource source,
+        AllocationLimits limits,
+        Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler) =>
+        mode == "hostedDI"
+            ? new ServiceCollection()
+                .AddSingleton(source)
+                .AddBifrostPostgresWorkDispatcher("bench-pool", limits, (_, grant, token) => handler(grant, token))
+                .BuildServiceProvider()
+            : null;
+
     private static PostgresWorkDispatcherOptions? BuildOptions(string mode) => mode switch
     {
+        "hosted2x31" => new PostgresWorkDispatcherOptions { WorkerCount = 2, PrefetchPerWorker = 31 },
+        "hosted4x15" => new PostgresWorkDispatcherOptions { WorkerCount = 4, PrefetchPerWorker = 15 },
+        "hosted2x63" => new PostgresWorkDispatcherOptions { WorkerCount = 2, PrefetchPerWorker = 63 },
+        "sweep192" => new PostgresWorkDispatcherOptions { WorkerCount = 4, PrefetchPerWorker = 47 },
+        "sweep256" => new PostgresWorkDispatcherOptions { WorkerCount = 4, PrefetchPerWorker = 63 },
+        "hosted128" or "sweep128" => new PostgresWorkDispatcherOptions { WorkerCount = 4, PrefetchPerWorker = 31 },
         "strict4" => new PostgresWorkDispatcherOptions
         {
             WorkerCount = 4,
@@ -395,7 +429,7 @@ internal static partial class Program
             PrefetchPerWorker = 15,
             CompletionBatchSize = 64,
         },
-        "default" or "cold" or "hosted" => null,
+        "default" or "cold" or "hosted" or "hostedDI" => null,
         "asyncgrant" => new PostgresWorkDispatcherOptions { AsynchronousGrantCommit = true },
         _ => throw new ArgumentOutOfRangeException(nameof(mode)),
     };
@@ -461,52 +495,6 @@ internal static partial class Program
                     await connection.DisposeAsync();
                 }
             }
-        }
-    }
-
-    private static async Task<string?> ReadWalLsnAsync(string monitorConn)
-    {
-        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_WAL") != "1")
-        {
-            return null;
-        }
-
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
-        await using var cmd = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", conn);
-        return (string)(await cmd.ExecuteScalarAsync())!;
-    }
-
-    /// <summary>Prints the WAL the timed window wrote, by record type, to stderr when BIFROST_BENCH_WAL=1 (needs pg_walinspect).</summary>
-    private static async Task TraceWalAsync(string monitorConn, string? walStart, int jobs)
-    {
-        if (walStart is null)
-        {
-            return;
-        }
-
-        await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync();
-        await using (var ext = new NpgsqlCommand("CREATE EXTENSION IF NOT EXISTS pg_walinspect", conn))
-        {
-            await ext.ExecuteNonQueryAsync();
-        }
-
-        await using var cmd = new NpgsqlCommand("""
-            SELECT "resource_manager/record_type", count, record_size, fpi_size, combined_size
-            FROM pg_get_wal_stats(@start::pg_lsn, pg_current_wal_insert_lsn(), per_record => true)
-            WHERE count > 0
-            ORDER BY combined_size DESC
-            LIMIT 15
-            """, conn);
-        cmd.Parameters.AddWithValue("start", walStart);
-        await using var r = await cmd.ExecuteReaderAsync();
-        await Console.Error.WriteLineAsync("--- wal by record type (bytes per job: record, fpi, total)");
-        while (await r.ReadAsync())
-        {
-            await Console.Error.WriteLineAsync(string.Create(
-                CultureInfo.InvariantCulture,
-                $"{r.GetString(0),-28} {r.GetInt64(1) / (double)jobs,7:F2}/job {r.GetInt64(2) / (double)jobs,8:F0} {r.GetInt64(3) / (double)jobs,8:F0} {r.GetInt64(4) / (double)jobs,8:F0}"));
         }
     }
 
@@ -665,15 +653,25 @@ internal static partial class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]
-    private static async Task<double> ReadOutcomeSpanAsync(string harnessConn, string pool, int expected)
+    private static async Task<(double Span, long Peak)> ReadOutcomeSpanAsync(string harnessConn, string pool, int expected)
     {
         await using var conn = new NpgsqlConnection(harnessConn);
         await conn.OpenAsync();
         string sql = CommentPrefix + """
-            SELECT count(*), coalesce(extract(epoch FROM max(o.recorded_at) - min(o.recorded_at))::float8, 0)
-            FROM bifrost_allocation.intent AS i
-            CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
-            WHERE i.pool = $1 AND i.operation_key NOT LIKE 'warm-%' AND i.work_id IS NOT NULL
+            WITH outcomes AS MATERIALIZED (
+                SELECT i.admitted_at, o.recorded_at
+                FROM bifrost_allocation.intent AS i
+                CROSS JOIN LATERAL bifrost_allocation.read_work_outcomes(i.tenant, i.work_id) AS o
+                WHERE i.pool = $1 AND i.operation_key NOT LIKE 'warm-%' AND i.work_id IS NOT NULL
+            ), changes AS (
+                SELECT admitted_at AS at, 1 AS delta FROM outcomes
+                UNION ALL SELECT recorded_at, -1 FROM outcomes
+            ), occupancy AS (
+                SELECT sum(sum(delta)) OVER (ORDER BY at) AS outstanding FROM changes GROUP BY at
+            )
+            SELECT count(*), coalesce(extract(epoch FROM max(recorded_at) - min(recorded_at))::float8, 0),
+                   (SELECT max(outstanding)::bigint FROM occupancy)
+            FROM outcomes
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue(pool);
@@ -686,7 +684,7 @@ internal static partial class Program
                 string.Create(CultureInfo.InvariantCulture, $"Outcome census mismatch: expected {expected}, got {actual}."));
         }
 
-        return r.GetDouble(1);
+        return (r.GetDouble(1), r.GetInt64(2));
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "dbName is generated internally by RunCellAsync.")]
