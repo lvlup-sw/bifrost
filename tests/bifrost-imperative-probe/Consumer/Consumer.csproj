@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net$(ProbeSdk).0</TargetFramework>
+    <Features Condition="'$(ProbeSdk)' == '11'">runtime-async=on</Features>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+    <DefineConstants Condition="'$(WithGenerator)' == 'true'">$(DefineConstants);WITH_GENERATOR</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="LevelUp.Bifrost" Version="[0.0.0-probe]" ExcludeAssets="analyzers;build;buildTransitive" />
+    <PackageReference Include="Bifrost.Probe.Authoring" Version="[0.0.0-probe]" />
+    <PackageReference Include="Bifrost.Probe.Generator" Version="[0.0.0-probe]" Condition="'$(WithGenerator)' == 'true'" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(WithGenerator)' == 'true'">
+    <!-- Exercise the SDK's Roslyn IDE APIs in the disposable probe. -->
+    <Reference Include="$(MSBuildToolsPath)/DotnetTools/dotnet-format/Microsoft.CodeAnalysis.dll" />
+    <Reference Include="$(MSBuildToolsPath)/DotnetTools/dotnet-format/Microsoft.CodeAnalysis.CSharp.dll" />
+    <Reference Include="$(MSBuildToolsPath)/DotnetTools/dotnet-format/Microsoft.CodeAnalysis.Workspaces.dll" />
+    <Reference Include="$(MSBuildToolsPath)/DotnetTools/dotnet-format/Microsoft.CodeAnalysis.CSharp.Workspaces.dll" />
+    <Reference Include="$(MSBuildToolsPath)/DotnetTools/dotnet-format/System.Composition.*.dll" />
+  </ItemGroup>
+  <Target Name="CheckGenerator" BeforeTargets="CoreCompile" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <!-- The SDK still resolves transitive analyzer assets through the authoring dependency. -->
+      <Analyzer Remove="@(Analyzer)" Condition="'%(Analyzer.NuGetPackageId)' == 'LevelUp.Bifrost'" />
+      <_Unexpected Include="@(Analyzer)" Condition="'%(Filename)' == 'Bifrost.Generators'" />
+      <_Probe Include="@(Analyzer)" Condition="'%(Filename)' == 'ExperimentalGenerator'" />
+    </ItemGroup>
+    <Error Condition="'@(_Unexpected)' != ''" Text="Production generator was loaded." />
+    <Error Condition="'$(WithGenerator)' == 'true' and '@(_Probe->Count())' != '1'" Text="Missing or duplicate prototype generator." />
+    <Error Condition="'$(WithGenerator)' != 'true' and '@(_Probe)' != ''" Text="Expected no prototype generator." />
+  </Target>
+</Project>

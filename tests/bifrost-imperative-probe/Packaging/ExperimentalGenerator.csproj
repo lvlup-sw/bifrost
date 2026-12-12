@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <DefineConstants>$(DefineConstants);BIFROST_ANALYZER;IMPERATIVE_PROBE</DefineConstants>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <!-- Match the source generator's .NET Standard nullable and release tracking conventions. -->
+    <NoWarn>$(NoWarn);RS2008;CS8602;CS8604;NU5128</NoWarn>
+    <IsPackable Condition="'$(PackImperativeProbe)' != 'true'">false</IsPackable>
+    <PackageId>Bifrost.Probe.Generator</PackageId>
+    <Description>Local experiment only. Never publish.</Description>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <SourceRootPath>../../../src</SourceRootPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Bifrost.Generators.Tests" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" VersionOverride="10.0.16" PrivateAssets="all" />
+    <PackageReference Include="Cronos" PrivateAssets="all" />
+    <!-- Compile the canonical pipeline once, including the opt-in sources in this assembly only. -->
+    <Compile Include="$(SourceRootPath)/Bifrost.Generators/**/*.cs"
+             Exclude="$(SourceRootPath)/Bifrost.Generators/bin/**;$(SourceRootPath)/Bifrost.Generators/obj/**" />
+    <Compile Include="$(SourceRootPath)/Bifrost.Platform.Contracts/Generated/AgwfCodes.g.cs" />
+    <Compile Include="$(SourceRootPath)/Bifrost.Ontology/ActionLogic/ActionFrameConflicts.cs" />
+    <Compile Include="$(SourceRootPath)/Bifrost.Ontology/ActionLogic/LogicFormula.cs" />
+    <Compile Include="$(SourceRootPath)/Bifrost.Ontology/ActionLogic/FiniteDomainSolver.cs" />
+    <Compile Include="$(SourceRootPath)/Bifrost.Ontology/ActionLogic/DecimalNormalization.cs" />
+    <Compile Include="$(SourceRootPath)/Bifrost.Ontology.Generators/Analyzers/ActionCompositionAnalyzer*.cs" />
+    <Compile Include="$(SourceRootPath)/Bifrost.Ontology.Generators/Diagnostics/OntologyDiagnostic*.cs" />
+    <Compile Include="$(SourceRootPath)/Shared/Analyzers/Proof/OntologyActionCatalog.cs" />
+    <Compile Include="$(SourceRootPath)/Bifrost/Definitions/WorkflowActionReference.cs" />
+    <Compile Include="$(SourceRootPath)/Bifrost/Models/ApprovalDecision.cs" />
+    <Compile Include="$(SourceRootPath)/Bifrost/Services/*.cs" Exclude="$(SourceRootPath)/Bifrost/Services/Workflow.cs" />
+    <Compile Include="$(SourceRootPath)/Bifrost/Services/Compilation/*.cs"
+             Exclude="$(SourceRootPath)/Bifrost/Services/Compilation/ActivationManifest.cs;$(SourceRootPath)/Bifrost/Services/Compilation/HostActivationPreflight.cs" />
+    <Compile Include="$(SourceRootPath)/Bifrost/Services/Scheduling/*.cs" />
+    <None Include="$(OutputPath)/$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" />
+    <None Include="ExperimentalGenerator.props" Pack="true" PackagePath="build/Bifrost.Probe.Generator.props" />
+  </ItemGroup>
+  <Target Name="IncludeAnalyzerDependencies" BeforeTargets="AssignTargetPaths;_GetPackageFiles" DependsOnTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <_ProbeDependency Include="@(RuntimeCopyLocalItems)"
+          Condition="$([System.String]::Copy(';Cronos;Microsoft.Bcl.AsyncInterfaces;System.Buffers;System.Memory;System.Runtime.CompilerServices.Unsafe;System.Text.Encodings.Web;System.Text.Json;System.Threading.Tasks.Extensions;').Contains(';%(RuntimeCopyLocalItems.NuGetPackageId);'))" />
+      <None Include="@(_ProbeDependency)" Pack="true" PackagePath="analyzers/dotnet/cs" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CopyAnalyzerDependencies" AfterTargets="CopyFilesToOutputDirectory">
+    <Copy SourceFiles="@(_ProbeDependency)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

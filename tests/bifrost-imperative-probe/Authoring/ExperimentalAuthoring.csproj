@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable Condition="'$(PackImperativeProbe)' != 'true'">false</IsPackable>
+    <PackageId>Bifrost.Probe.Authoring</PackageId>
+    <Description>Local declaration experiment only. Never publish.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="DesignInput.cs" />
+    <ProjectReference Include="../../../src/Bifrost/Bifrost.csproj" />
+  </ItemGroup>
+</Project>
