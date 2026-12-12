@@ -616,6 +616,49 @@ Azure confirmed the group was absent. The session used 1.24 hours, rounded to tw
 ($0.904). Lane B cumulative estimated compute is $4.520 including sync, with $3.616 inside
 the new $30 reservation. This excludes network and storage charges pending billing.
 
+### T-02c payload lifetime, stream isolation and pacing (2026-12-12 UTC)
+
+We froze the combined branch at `8469a795`. A sampled .NET thread trace on the T1 host
+showed contention in the resident payload dictionary. Each handoff published the same
+payload to the current worker and to the initial dispatch cache. The next step ran on the
+same worker and never consumed the cached copy. The three-step integration test found
+24 retained payloads after 24 completed workflows. Removing the second write (`15e02218`)
+reduced this to zero. The retention fix stands on the memory regression. We found no
+reliable throughput gain from it.
+
+The executor also removed active streams by work ID alone. In the new overlapping-lease
+test, cancelling the older HTTP request left the operator unable to cancel the newer one
+(0 streams instead of 1). With per-stream ownership (`8ce7fc2f`), the recovered lease's
+heartbeat survived, the operator stopped its stream and the last heartbeat disappeared.
+The new test passed three consecutive times. Release built without warnings. Server passed
+48/48, Server SDK 6/6, Architecture 52/52, Durable 660 with 52 skips, both dedicated
+PostgreSQL crash tests and fast gates passed. The suites used a disposable PostgreSQL 16
+database with `BIFROST_ALLOCATION_TEST_CONN` set.
+
+**Exploratory runs.** Three interleaved rounds on a dedicated Central US D8ds_v5
+(Xeon 8370C), warm-up 64, TieredPGO off and section 3 pins. All 63 cells qualified,
+including hosted FIFO and Relaxed at 20,000 jobs. Fdatasync was 53 → 53 µs for
+`paceprobe` and 53 → 58 µs for `retention`. The table gives medians for 2,048 HTTP workflows.
+
+| Session | Arm | Runs/s | Worker µs/run | Deployment reads | Slot calls | Handoffs |
+|---|---|---:|---:|---:|---:|---:|
+| paceprobe | frozen | 1,761.9 | 1,043 | 258 | 411 | 432 |
+| paceprobe | round | 1,822.7 | 1,026 | 256 | 404 | 417 |
+| paceprobe | cheap | 1,718.7 | 1,071 | 258 | 432 | 447 |
+| retention | frozen | 1,802.7 | 1,029 | 248 | 412 | 445 |
+| retention | fresh | 1,769.6 | 1,056 | 247 | 411 | 448 |
+| retention | wire | 1,838.2 | 1,015 | 253 | 413 | 444 |
+| retention | wave | 1,796.9 | 1,040 | 378 | 466 | 526 |
+
+`round` lowered the handoff wait threshold from eight starts to four. `cheap` also
+shortened the quiet period from 50 to 10 µs. Neither cleared twice the 5.72% CV.
+`fresh` removed the redundant cache write. On that arm, `wire` used the HTTP request
+pipe and buffered a single terminal frame until request completion. `wave` replaced
+the deployment timer with a yield and forced an asynchronous continuation in the
+lane pacer. The latter increased deployment reads 53% over `fresh`. None cleared
+twice the 3.08% session CV. We kept the cache correction and left the pacing,
+deployment and HTTP defaults unchanged. These comparisons are exploratory.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.

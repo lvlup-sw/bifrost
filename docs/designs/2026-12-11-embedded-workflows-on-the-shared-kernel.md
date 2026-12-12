@@ -391,6 +391,19 @@ after extended warm-up. All 180 measurements qualified. We retain the recovery f
 correctness. See the [attempt isolation comparison](../plans/2026-12-11-issue-528-gate-campaign.md#t-02c-attempt-isolation-and-supervision-handoff-2026-12-12-utc).
 T-03 remains blocked pending a decision on the throughput shortfall.
 
+**Payload lifetime and stream ownership.** A successful handoff delivers the next payload directly
+to the same worker with the rotated lease. Publishing that payload to the initial dispatch cache
+as well left a payload for each completed invocation. The three-step test found 24 cached entries
+after 24 runs. With the duplicate write removed it finds zero. Initial dispatch and recovery still
+publish the step they reconstruct from the committed run.
+
+An operator must be able to cancel every live HTTP request in the superseded tenant, scope and
+generation. Two overlapping leases can share a work ID. The registration now belongs to the
+stream's linked cancellation source. Each stream removes its own heartbeat when it exits.
+The work-ID query returns the latest timestamp among the remaining streams. The overlap test
+holds the new request open while cancelling the first one. It checks the surviving heartbeat,
+one operator cancellation and an empty heartbeat lookup after both streams exit.
+
 **Allocator handoff.** The unpublished compact-lease migration moved from 0034 to 0037. It builds on the
 dispatch layer's 0034–0036, retaining ordered row locks, lease and generation predicates, shard-held work and
 the guarded admission shortcut. The kernel accounts for each replacement once. The two lanes must agree on
