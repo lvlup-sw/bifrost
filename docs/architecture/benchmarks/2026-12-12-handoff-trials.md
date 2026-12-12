@@ -18,3 +18,18 @@ The final trial reused the tuple location only for a single-tenant unkeyed pendi
 Use the [renewal setup](2026-12-12-renewal-contention.md#isolating-the-renewal-change) on the Lane A VM, with the ABrenew product. Apply temporary function replacements after schema initialization and before warm-up, to dispatch databases only. Run the table top to bottom in odd rounds and reverse in even rounds. Each arm runs default and 4 × 31 FIFO and Relaxed at 20,000 jobs, plus embedded and HTTP/2 controls at 2,048 and 20,000 workflows. All 80 dispatch samples passed outcome, capacity and residual checks. All 80 workflow samples passed the independent terminal census. The unchanged HTTP/2 control at 20,000 ranged from 2,443 to 2,631 across arm medians. Differences of this size in separate workflow databases cannot be attributed to the dispatch SQL.
 
 The 8 KiB fdatasync probe moved from 23 to 26 µs. The local archive SHA-256 is `3e3db76b5cf7c1beafe16e7e4f6715acad49a73afa151e2c2f96037b0229fe5f`. From 08:09:14 to 08:30:08 UTC on December 12 the block used 0.348 VM hours, about $0.16 estimated compute.
+
+## Result copying and timestamp work
+
+A [second five-round block](2026-12-12-handoff-output.csv) independently varied how the Relaxed handoff returned rows and how the two dispatch modes generated ordered work IDs. Keep the original UUID generation. The isolated timestamp change took tuned FIFO above 30,000 jobs/s in just this one comparison. It did not lower its CPU cost, and adding it to the changed handoff lowered tuned Relaxed throughput.
+
+| Change | Default FIFO | Default Relaxed | 4 × 31 FIFO | FIFO µs/job | 4 × 31 Relaxed | Relaxed µs/job |
+|---|---:|---:|---:|---:|---:|---:|
+| Control | 21,084 | 19,395 | 29,834 | 30.5 | 25,239 | 74.4 |
+| Assign loop outputs directly | 21,250 | 19,962 | 29,752 | 30.8 | 25,299 | 74.4 |
+| Compute timestamp bytes once | 21,086 | 19,689 | 30,063 | 30.7 | 24,763 | 76.6 |
+| Both | 21,250 | 20,103 | 29,454 | 30.9 | 24,360 | 77.9 |
+
+The direct output variant removed the intermediate record and skipped a shard read when the steal budget was necessarily zero. It improved default Relaxed throughput in four of five pairs. The tuned median rose only 0.2%, with no median store CPU reduction. This is insufficient to promote the change. The timestamp experiment kept the sequence bits and independent random work ID suffix and lease token.
+
+Use the preceding protocol and the order in this table. All 160 samples qualified, including 80 unchanged workflow controls. The 8 KiB fdatasync probe stayed at 24 µs. From 09:27:01 to 09:47:42 UTC the Lane A VM added 0.345 hours, about $0.16 estimated compute. The local archive SHA-256 is `63d02a3d925c71290fd8d9ddf212629ff370bfc7a06fdfed7d1bb61fbdc6fc19`.
