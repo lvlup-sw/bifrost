@@ -485,6 +485,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         long[] expectedGens,
         int[] expectedRevs,
         Guid[] workIds,
+        Guid[] invocationIds,
         Guid[] prevLeaseIds,
         string[] prevResults,
         string[] statusTexts,
@@ -508,11 +509,16 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             Pick(statusTexts, indexes),
             Pick(stateJsons, indexes),
             Pick(loopsJsons, indexes));
+        cmd.Parameters.AddWithValue(Pick(invocationIds, indexes));
+        await using var tx = await LockCarriersAsync(cmd);
         await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
         while (await reader.ReadAsync(CancellationToken.None))
         {
             applied[reader.GetInt32(0)] = true;
         }
+
+        await reader.CloseAsync();
+        await tx.CommitAsync();
     }
 
     /// <summary>Commits one slot-lane flush: the finishes of the batch, then its starts (#533 DR-5, DR-10).</summary>
@@ -559,6 +565,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var termScopes = termCount > 0 ? new string[termCount] : [];
         var termExpectedGens = termCount > 0 ? new long[termCount] : [];
         var termExpectedRevs = termCount > 0 ? new int[termCount] : [];
+        var termInvocationIds = new Guid[termCount];
         var termCarrierWorkIds = termCount > 0 ? new Guid[termCount] : [];
         var termPrevLeaseIds = termCount > 0 ? new Guid[termCount] : [];
         var termPrevResults = termCount > 0 ? new string[termCount] : [];
@@ -580,6 +587,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             termScopes[j] = entry.Run.Scope;
             termExpectedGens[j] = entry.Run.Generation;
             termExpectedRevs[j] = entry.Continuation.ExpectedRunRevision;
+            termInvocationIds[j] = entry.CurrentGrant.InvocationId;
             termCarrierWorkIds[j] = entry.CurrentGrant.WorkId;
             termPrevLeaseIds[j] = entry.CurrentLease.LeaseId;
             termPrevResults[j] = entry.PreviousResultReference;
@@ -712,6 +720,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         termExpectedGens,
                         termExpectedRevs,
                         termCarrierWorkIds,
+                        termInvocationIds,
                         termPrevLeaseIds,
                         termPrevResults,
                         termStatusTexts,
@@ -763,6 +772,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         step1WorkIds,
                         step1LeaseIds,
                         maxDirectLeaseCount);
+                    cmd.Parameters.AddWithValue(allKernel ? termInvocationIds : Pick(termInvocationIds, kernelTerminals!));
 
                     await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
                     while (await reader.ReadAsync(CancellationToken.None))
@@ -809,6 +819,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                             termExpectedGens,
                             termExpectedRevs,
                             termCarrierWorkIds,
+                            termInvocationIds,
                             termPrevLeaseIds,
                             termPrevResults,
                             termStatusTexts,

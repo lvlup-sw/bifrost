@@ -149,6 +149,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var scopes = new string[count];
         var expectedGens = new long[count];
         var expectedRevs = new int[count];
+        var invocationIds = new Guid[count];
         var carrierWorkIds = new Guid[count];
         var prevLeaseIds = new Guid[count];
         var nextNodes = new string[count];
@@ -209,6 +210,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             scopes[i] = scope;
             expectedGens[i] = gen;
             expectedRevs[i] = expectedRev;
+            invocationIds[i] = carrierInvId;
             carrierWorkIds[i] = carrierWorkId;
             prevLeaseIds[i] = entry.CurrentLease.LeaseId;
             nextNodes[i] = nextNode;
@@ -250,12 +252,20 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
                 cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
 
+                cmd.Parameters.AddWithValue(rows is null ? invocationIds : Pick(invocationIds, rows));
+                await using var tx = kernel ? null : await LockCarriersAsync(cmd);
                 await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
                 while (await reader.ReadAsync(CancellationToken.None))
                 {
                     int ord = reader.GetInt32(0);
                     rotatedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(1, CancellationToken.None);
                     appliedCount++;
+                }
+
+                await reader.CloseAsync();
+                if (tx is not null)
+                {
+                    await tx.CommitAsync();
                 }
             }
 

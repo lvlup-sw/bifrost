@@ -4,6 +4,8 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
+using Npgsql;
+
 namespace Bifrost.Durable.Workflow.Kernel;
 
 /// <summary>
@@ -27,22 +29,90 @@ namespace Bifrost.Durable.Workflow.Kernel;
 /// </remarks>
 internal abstract partial class WorkflowKernel
 {
+    /// <summary>
+    /// Serialize carrier transitions with effect authorization. Lock runs in lane order before their
+    /// intents. The next statement then reads a fresh snapshot including any permits that committed
+    /// while we waited. Hold the locks until the transition commits. Both commands have the same
+    /// prefix (ordinal, tenant, workflow, version, scope, generation, revision, work id). The last
+    /// parameter carries the invocation ids used by the permit check.
+    /// </summary>
+    private protected static async Task<NpgsqlTransaction> LockCarriersAsync(NpgsqlCommand lane)
+    {
+        var connection = lane.Connection!;
+        var tx = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
+        try
+        {
+            await using var cmd = new NpgsqlCommand(
+                """
+                WITH locked AS MATERIALIZED (
+                    SELECT q.tenant, q.work_id, q.invocation_id
+                    FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::uuid[], $6::uuid[])
+                        AS q(tenant, name, version, scope, work_id, invocation_id)
+                    JOIN bifrost_server.workflow_run AS wr ON wr.tenant = q.tenant
+                        AND wr.workflow_name = q.name AND wr.workflow_version = q.version AND wr.scope = q.scope
+                    ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+                    FOR NO KEY UPDATE OF wr
+                )
+                SELECT 1 FROM locked AS l
+                JOIN bifrost_allocation.intent AS i ON i.tenant = l.tenant AND i.invocation_id = l.invocation_id
+                    AND i.work_id = l.work_id
+                ORDER BY i.tenant COLLATE "C", i.invocation_id
+                FOR NO KEY UPDATE OF i
+                """, connection, tx);
+            foreach (int index in new[] { 1, 2, 3, 4, 7, lane.Parameters.Count - 1 })
+            {
+                cmd.Parameters.AddWithValue(lane.Parameters[index].Value!);
+            }
+
+            await cmd.ExecuteNonQueryAsync();
+            lane.Transaction = tx;
+            return tx;
+        }
+        catch
+        {
+            await tx.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The four lane calls take tenant, work and previous lease at positions 2, 8 and 9. Match every
+    /// invocation against durable permits before applying its transition. A null previous lease fails
+    /// the equality fence for that row only. Preserve array order even when input keys repeat.
+    /// </summary>
+    /// <remarks>
+    /// A permit materializes a carrier under the run lock, clearing its kernel lease. If materialization
+    /// wins a race with the snapshot, the kernel update fails the lease fence and the carrier retry
+    /// takes a fresh snapshot. A rejected retry goes back to the host for quarantine.
+    /// </remarks>
+    private static string CheckedLeases(string invocations) => $"""
+        ARRAY(
+            SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM bifrost_effects.review_case AS r
+                WHERE r.tenant = q.tenant AND r.invocation_id = q.invocation_id AND r.work_id = q.work_id
+                  AND r.kind = 1 AND (r.observation IS NULL OR r.observation = 1)
+            ) THEN NULL ELSE q.lease_id END
+            FROM unnest($2::text[], $8::uuid[], $9::uuid[], {invocations}::uuid[])
+                WITH ORDINALITY AS q(tenant, work_id, lease_id, invocation_id, ord)
+            ORDER BY q.ord)
+        """;
+
     /// <summary>One step-lane flush of carrier leases: every hand-off of the batch.</summary>
-    internal const string HandOffCallSql =
-        "SELECT o_ord, o_rotated_at FROM bifrost_server.hand_off_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)";
+    internal static readonly string HandOffCallSql =
+        "SELECT o_ord, o_rotated_at FROM bifrost_server.hand_off_v1($1, $2, $3, $4, $5, $6, $7, $8, " + CheckedLeases("$18") + ", $10, $11, $12, $13, $14, $15, $16, $17)";
 
     /// <summary>One step-lane flush of kernel leases: every hand-off of the batch.</summary>
-    internal const string HandOffLeaseCallSql =
-        "SELECT o_ord, o_rotated_at FROM bifrost_server.hand_off_lease_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)";
+    internal static readonly string HandOffLeaseCallSql =
+        "SELECT o_ord, o_rotated_at FROM bifrost_server.hand_off_lease_v1($1, $2, $3, $4, $5, $6, $7, $8, " + CheckedLeases("$17") + ", $10, $11, $12, $13, $14, $15, $16)";
 
     /// <summary>The finishes of carrier leases in a slot-lane flush.</summary>
-    internal const string FinishCarriersCallSql =
-        "SELECT o_ord FROM bifrost_server.finish_carriers_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
+    internal static readonly string FinishCarriersCallSql =
+        "SELECT o_ord FROM bifrost_server.finish_carriers_v1($1, $2, $3, $4, $5, $6, $7, $8, " + CheckedLeases("$14") + ", $10, $11, $12, $13)";
 
     /// <summary>One slot-lane flush: the finishes of kernel leases first, then the starts, so a start sees the slots the finishes freed.</summary>
-    internal const string AdvanceLeasesCallSql =
+    internal static readonly string AdvanceLeasesCallSql =
         "SELECT o_kind, o_ord, o_started_at, o_admitted_at FROM bifrost_server.advance_leases_v1(" +
-        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, " +
+        "$1, $2, $3, $4, $5, $6, $7, $8, " + CheckedLeases("$40") + ", $10, $11, $12, " +
         "$13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, " +
         "$33, $34, $35, $36, $37, $38, $39)";
 

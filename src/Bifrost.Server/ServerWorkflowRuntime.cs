@@ -1089,6 +1089,10 @@ public sealed partial class ServerWorkflowRuntime
                 ExpectedRunRevision = currentPayload.ContinuationContext?.ExpectedRunRevision,
             };
 
+            bool workflowStep = string.Equals(currentPayload.Kind, "workflow-step", StringComparison.Ordinal) &&
+                currentPayload.WorkflowName is not null &&
+                currentPayload.WorkflowScope is not null;
+            bool checkSuccessInLane = workflowStep && currentGrant.KernelLease;
             StepExecutionOutcome stepOutcome;
             bool retryableFailure = false;
             SpeculativeContinuationV1? speculative = null;
@@ -1100,6 +1104,7 @@ public sealed partial class ServerWorkflowRuntime
                     effectiveDeploymentId,
                     currentPayload.ContinuationContext,
                     currentPayload.Input,
+                    checkSuccessInLane,
                     cancellationToken,
                     hydratePriorMemos: currentPayload.HydratePriorMemos);
 
@@ -1175,9 +1180,7 @@ public sealed partial class ServerWorkflowRuntime
                 ? typedResult.Value.GetRawText()
                 : null;
 
-            if (string.Equals(currentPayload.Kind, "workflow-step", StringComparison.Ordinal) &&
-                currentPayload.WorkflowName is not null &&
-                currentPayload.WorkflowScope is not null)
+            if (workflowStep)
             {
                 if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
                     speculative is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } &&
@@ -1222,6 +1225,18 @@ public sealed partial class ServerWorkflowRuntime
                             AllocationOutcomeKind.Succeeded,
                             ResultReference: resultText);
                     }
+                }
+
+                if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
+                    await this.stepExecutor.StepStore.HasUnconfirmedExternalEffectsAsync(
+                        currentGrant.Tenant, currentGrant.InvocationId, currentGrant.WorkId, cancellationToken))
+                {
+                    stepOutcome = new StepExecutionOutcome
+                    {
+                        Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
+                    };
+                    speculative = null;
+                    resultText = null;
                 }
 
                 await this.ApplyWorkflowStepOutcomeAsync(
@@ -1465,7 +1480,50 @@ public sealed partial class ServerWorkflowRuntime
         }
     }
 
-    private async ValueTask<RegisteredWorkflowBinding> ResolveWorkflowBindingAsync(
+    private readonly record struct BindingKey(string Tenant, string Name, int Version, string? DeploymentOverride);
+
+    private readonly Lock bindingGate = new();
+    private readonly Dictionary<BindingKey, Task<RegisteredWorkflowBinding>> pendingBindings = new();
+
+    private ValueTask<RegisteredWorkflowBinding> ResolveWorkflowBindingAsync(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string? deploymentOverride,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var key = new BindingKey(tenant, workflowName, workflowVersion, deploymentOverride);
+        Task<RegisteredWorkflowBinding> read;
+        lock (this.bindingGate)
+        {
+            if (!this.pendingBindings.TryGetValue(key, out read!))
+            {
+                read = this.ReadBindingBatchAsync(key);
+                this.pendingBindings.Add(key, read);
+            }
+        }
+
+        return new ValueTask<RegisteredWorkflowBinding>(read.WaitAsync(cancellationToken));
+    }
+
+    /// <summary>
+    /// Concurrent starts with the same routing inputs can share a lookup only until the lookup starts.
+    /// Remove the task under the gate before opening the database snapshot so a subsequent rollout or
+    /// drain is visible even if the previous lookup is still in flight.
+    /// </summary>
+    private async Task<RegisteredWorkflowBinding> ReadBindingBatchAsync(BindingKey key)
+    {
+        await Task.Delay(1);
+        lock (this.bindingGate)
+        {
+            this.pendingBindings.Remove(key);
+        }
+
+        return await this.ReadWorkflowBindingAsync(key.Tenant, key.Name, key.Version, key.DeploymentOverride, CancellationToken.None);
+    }
+
+    private async ValueTask<RegisteredWorkflowBinding> ReadWorkflowBindingAsync(
         string tenant,
         string workflowName,
         int workflowVersion,

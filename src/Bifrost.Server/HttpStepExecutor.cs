@@ -185,16 +185,22 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             deploymentId,
             continuationContext,
             preParsedInput: null,
+            checkSuccessInWorkflowLane: false,
             cancellationToken,
             hydratePriorMemos);
     }
 
+    /// <summary>
+    /// Only the workflow runtime may defer a successful completion's permit check. It checks inside
+    /// the fenced lane transition or before applying a fallback. Every other outcome is checked here.
+    /// </summary>
     internal async ValueTask<StepExecutionOutcome> ExecuteCoreInternalAsync(
         StepExecutionRequest request,
         int attemptNumber,
         string? deploymentId,
         StepContinuationContextV1? continuationContext,
         JsonElement? preParsedInput,
+        bool checkSuccessInWorkflowLane,
         CancellationToken cancellationToken = default,
         bool hydratePriorMemos = false)
     {
@@ -396,11 +402,12 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                         };
 
                     case StepCompletedFrameV1 completed:
-                        if (await this.stepStore.HasUnconfirmedExternalEffectsAsync(
-                            request.Address.Tenant,
-                            request.Address.InvocationId,
-                            request.WorkId,
-                            cancellationToken))
+                        if ((!checkSuccessInWorkflowLane || completed.Outcome != StepAttemptOutcomeKindV1.Succeeded) &&
+                            await this.stepStore.HasUnconfirmedExternalEffectsAsync(
+                                request.Address.Tenant,
+                                request.Address.InvocationId,
+                                request.WorkId,
+                                cancellationToken))
                         {
                             return new StepExecutionOutcome
                             {

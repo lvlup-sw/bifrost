@@ -48,6 +48,131 @@ public sealed class ServerRecoveryAndSoakTests
         TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
     };
 
+    /// <summary>
+    /// Hold the permit writer after it locks or materializes the carrier but before it can insert the
+    /// permit. The first lane snapshot cannot yet see the permit. The carrier transition must see it.
+    /// </summary>
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task PermitCommittingDuringSuccessQuarantinesInsteadOfAdvancing(bool terminal, bool carrier)
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = timeout.Token;
+        var entered = new TaskCompletionSource<CapturedLeaseCredentials>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int nextCalls = 0;
+        var state = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 10 }, WireOptions));
+        await using var worker = await StartSdkWorkerAsync(
+            configureOptions: opts => opts.DeploymentName = "dep-race",
+            configureServices: _ => { },
+            configureHandlers: (registry, _) => registry
+                .AddJobHandler<StepValue, StepValue>("race-first", 1, async (ctx, input, ct) =>
+                {
+                    entered.SetResult(CaptureCredentials(ctx));
+                    await finish.Task.WaitAsync(ct);
+                    ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                        NextState = state,
+                        NextNode = terminal ? null : "second",
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        NextDispatch = terminal ? null : MakeDispatch("race-second", input, "race-op2"),
+                    });
+                    return input;
+                })
+                .AddJobHandler<StepValue, StepValue>("race-second", 1, (_, input, _) =>
+                {
+                    Interlocked.Increment(ref nextCalls);
+                    return ValueTask.FromResult(input);
+                }));
+
+        await using var server = await StartServerHostAsync(db.ConnectionString, worker.BaseUri, TimeSpan.FromSeconds(30));
+        worker.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.AdmitThroughAllocatorOnly = carrier;
+        runtime.RegisterWorkflowRoute("dep-race", ServerWorkflowRuntime.EmptyGraphDigest, "race", 1);
+        using var client = CreateHttp2Client(server.BaseUri, "race-tenant");
+        using var start = await client.PostAsync("/bifrost/v1/workflows:start", JsonContent(new ServerWorkflowStartRequest
+        {
+            WorkflowName = "race",
+            Scope = "race-scope",
+            DeploymentId = "dep-race",
+            InitialState = state,
+            PrecomputedStart = new SpeculativeContinuationV1
+            {
+                ExpectedRunRevision = 0,
+                NextState = state,
+                NextNode = "first",
+                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                NextDispatch = MakeDispatch("race-first", new StepValue(10), "race-op1"),
+            },
+        }), token);
+        await Assert.That(start.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var credentials = await entered.Task.WaitAsync(token);
+        await using var observer = new NpgsqlConnection(db.ConnectionString);
+        await observer.OpenAsync(token);
+        await using var blocker = new NpgsqlConnection(db.ConnectionString);
+        await blocker.OpenAsync(token);
+        await using var tx = await blocker.BeginTransactionAsync(token);
+        await using var hold = new NpgsqlCommand("LOCK TABLE bifrost_effects.review_case IN SHARE MODE", blocker, tx);
+        await hold.ExecuteNonQueryAsync(token);
+        var store = server.App.Services.GetRequiredService<ServerStepStore>();
+        var permit = store.AuthorizeEffectAsync(new EffectAuthorizeRequestV1
+        {
+            ProtocolVersion = "1.0",
+            Tenant = credentials.Tenant,
+            InvocationId = credentials.InvocationId,
+            WorkId = credentials.WorkId,
+            EffectScope = credentials.EffectScope,
+            LeaseToken = credentials.LeaseToken,
+            EffectKey = "race:charge",
+            Resource = "race.charges",
+            PayloadDigest = ServerStepStore.ComputePrefixedSha256(JsonSerializer.SerializeToElement(10)),
+        }, token).AsTask();
+        await WaitForBlockedStatementAsync("INSERT INTO bifrost_effects.review_case");
+        finish.SetResult();
+        await WaitForBlockedStatementAsync(carrier
+            ? "WITH locked AS MATERIALIZED"
+            : terminal ? "bifrost_server.advance_leases_v1" : "bifrost_server.hand_off_lease_v1");
+        await tx.CommitAsync(token);
+        await Assert.That((await permit).Response?.Disposition).IsEqualTo(EffectPermitDispositionV1.Granted);
+
+        using var attached = await client.GetAsync("/bifrost/v1/workflows/race/1:attach?scope=race-scope", token);
+        var settled = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
+            await attached.Content.ReadAsStreamAsync(token), WireOptions, token);
+        await Assert.That(settled!.Status).IsEqualTo(ServerWorkflowRunStatus.ReviewRequired);
+        await Assert.That(Volatile.Read(ref nextCalls)).IsEqualTo(0);
+        await using var outcome = new NpgsqlCommand(
+            "SELECT outcome_kind FROM bifrost_allocation.intent WHERE work_id = $1", observer);
+        outcome.Parameters.AddWithValue(Guid.Parse(credentials.WorkId));
+        object? recorded;
+        while ((recorded = await outcome.ExecuteScalarAsync(token)) is not short)
+        {
+            await Task.Delay(10, token);
+        }
+
+        await Assert.That((short)recorded).IsEqualTo((short)Bifrost.Durable.Allocation.AllocationOutcomeKind.ReviewRequired);
+
+        async Task WaitForBlockedStatementAsync(string fragment)
+        {
+            await using var blocked = new NpgsqlCommand(
+                """
+                SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock' AND strpos(query, $1) > 0)
+                """, observer);
+            blocked.Parameters.AddWithValue(fragment);
+            while (await blocked.ExecuteScalarAsync(token) is not true)
+            {
+                await Task.Delay(10, token);
+            }
+        }
+    }
+
     [Test]
     [Arguments(false)]
     [Arguments(true)]
