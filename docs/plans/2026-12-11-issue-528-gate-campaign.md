@@ -701,6 +701,21 @@ the eight-waiter threshold to twelve. The original ranged from 1,954.2 to 2,534.
 runs/s. The 16.2% gain of `stacked` over frozen fell short of twice the 11.5% session
 CV. These trials leave the acceptance gate open.
 
+**Request parsing.** In `spans` all 54 measurements qualified after three 2,048-run
+warm-ups. Fdatasync went from 55 to 53 µs. The three-round HTTP medians at depth 2,048
+were 2,529.8 for original, 2,203.1 for frozen and 2,373.8 for `stacked`. The `span`
+arm deserialized a complete, contiguous request directly with the same contract options.
+For split bodies and preambles it kept the streaming serializer. It reached 2,403.7 runs/s,
+up 9.1% over frozen and down 5.0% from original. WAL was 4,918.5 versus 4,858.7 B/run.
+The 1.3% difference from `stacked` was below the 3.41% decision threshold. The unchanged
+Relaxed dispatch control on `stacked` also fell 4.8% relative to frozen.
+
+We tried waiting for 16 callers or 2 ms (`wide`) and 12 callers or 3 ms (`cohort`).
+Deployment reads fell from 353 with `span` to 180 and 237. Throughput fell to 2,261.9
+and 2,331.6 runs/s. We dropped both longer waits. The five-round candidate keeps the
+eight-caller window, checks cancellation before parsing a buffered request, and sets
+the four-start threshold in the kernel so all three benchmarks use the same defaults.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.
