@@ -313,7 +313,7 @@ renamed.
   tables through EF and the migration is SQL, so the model has no entities; the shape digest is the guard.
 - A rename to `bifrost_workflow` waits for the next major release, with the migrator's both-schemas guard.
 
-**Move: not started.** Move the persistence half of `ServerWorkflowRuntime` into an internal `WorkflowKernel` in
+**Move: not started (T-02c, after the lease of DR-10).** Move the persistence half of `ServerWorkflowRuntime` into an internal `WorkflowKernel` in
 `src/Bifrost.Durable/Workflow/Kernel/`: the lanes, the calls to the lane functions, the generation-bump SQL and the
 checkpoint reader. It takes state as JSON text and returns `Bifrost.Durable.Allocation` grants. `Bifrost.Server`
 keeps the HTTP/2 step executor, the binding RPC, the deployment registry, the token codecs, the wire contract types
@@ -559,6 +559,143 @@ uses the kernel only when `DurableWorkflowOptions.UseWorkflowKernel` is on; it i
   run starts.
 - Given a host without the option and a kernel carrier with an expired lease, then that host does not reclaim it.
 
+### DR-10: A kernel-owned lease (proposed 2026-12-11)
+
+The start-latency round showed that the carrier `intent` row is the largest single cost of a run. This requirement
+takes the carrier out of the hot path. It is a design only; nothing is built. It changes DR-6 and DR-8 where they
+say "carrier", and it replaces the plan for allocator migration 0035.
+
+**Two forms of lease.** A fused run holds its step lease in one of two forms, and never in both.
+
+| | Kernel lease (new, the hot path) | Carrier lease (today's form, kept) |
+|---|---|---|
+| Where the lease is | `lease_id` and `lease_expires_at` on the `workflow_run` row | The `intent` row |
+| What holds the pool place | One row in `bifrost_server.workflow_slot` | The `intent` row |
+| Who uses it | Every fused start, and its hand-offs and finish | A step that entered through the allocator (pool full, keyed step, operator resume, pending work), and a run after an effect permit |
+| Lane functions | New: `advance_leases_v1`, `hand_off_lease_v1` | `advance_slots_v1` (finishes only), `hand_off_v1` |
+
+A run starts with a kernel lease. It changes to a carrier lease only in the cases below, and it never changes back.
+
+**Schema (in migration `WorkflowKernel`, which is not released).**
+
+- `workflow_run` gains `lease_id uuid NULL`, `lease_expires_at timestamptz NULL` and `attempt integer NOT NULL
+  DEFAULT 0`. No index names them, so every hand-off stays a HOT update. No CHECK constraint is added: PostgreSQL
+  parses each CHECK again for every statement, and only the lane functions write these columns.
+- `workflow_slot (tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)`, primary
+  key `(tenant, work_id)`. One row is one place in `pool.active_count` and `pool_tenant_active`. The start inserts
+  it and the finish deletes it; a hand-off does not touch it. The table holds only runs with a step in flight, so
+  it stays as small as the pools.
+
+**What each statement does.**
+
+- **Start** (`advance_leases_v1`): the `generation` insert and the pool-row lock stay as they are. The statement
+  inserts the run row with its lease and one slot row for each admitted start. It inserts no `intent` row. The
+  counters change as in T-01: once for each call, by the net change, under the pool row lock.
+- **Hand-off** (`hand_off_lease_v1`): one update of the run row, fenced by generation, revision, status,
+  `lease_id` and `lease_expires_at > now`, which also sets the next lease; then the checkpoint insert. The lock CTE
+  and the lookup of the `generation` row go: the run row carries its generation, and every operator verb that bumps
+  the allocator generation updates the run row in the same transaction.
+- **Finish**: the same fenced update clears the lease; the slot row is deleted and its pool and tenant go into the
+  call's net counter change.
+- The slot lane sends one call when all its finishes have a kernel lease, which is the steady state. Finishes of
+  carrier runs go to `advance_slots_v1` in a second call. The step lane splits a mixed batch the same way.
+
+**Leaving the kernel lease.** Each case is one transaction that locks the run row first.
+
+| Event | What happens |
+|---|---|
+| The step fails, the next step is keyed or waits, or the hand-off is not applied | As today: the continuation lane updates the run, and the next step gets an ordinary `intent` row. A new function `release_slot_v1` deletes the slot and lowers the counters where the dispatcher completes the carrier today |
+| An effect permit (`AuthorizeEffectAsync`) | The transaction inserts the carrier `intent` row with the same work id, lease id and invocation id, deletes the slot (no counter change), clears the lease on the run row, and then writes the permit. The foreign key from `review_case` to `intent` holds, and recovery and quarantine work as today |
+| Transport-drop retry | The lease is rotated on the run row and `attempt` rises |
+| Yield | The lease id is cleared and `lease_expires_at` becomes the time of the next grant; the sweeper takes the run then. The slot stays, as the open carrier does today |
+| Operator pause, resume, restart or supersede | The generation transaction also clears the lease and releases the slot |
+
+**Fences for step callbacks.** Memo writes, the active-lease check and the awakeable check read `intent` by
+`(tenant, invocation_id, generation, work_id, lease_id)` today. Each gains a second branch: the slot row by
+`(tenant, work_id)`, joined to its run row, with the same lease test. A token of a rotated or taken-over lease gets
+the 409 answer of today.
+
+**Recovery.** A new function `claim_expired_leases_v1` reads the slot table in key order, joins the run rows, and
+for each run whose lease has expired sets a new lease id and raises `attempt`, in one statement with
+`FOR NO KEY UPDATE SKIP LOCKED`. The host rebuilds the step from the run row (`staged_dispatch`,
+`current_effect_scope`, state) and runs it; its hand-off or finish goes through the lanes. The lease is taken over
+in place, so the pool place does not move and the caps cannot be passed. A kernel run never has an effect permit, so
+this path needs no quarantine test. The server's "unadmitted checkpoint" branch must skip a run that has a slot row;
+without that it would dispatch the step of every kernel run a second time. Carrier runs keep today's recovery.
+
+**What this removes for each run:** one `intent` insert with three unique indexes, the pre-checks of `ON CONFLICT`,
+the foreign-key check, 13 CHECK constraints and the row triggers; two `intent` updates with an index scan and a
+`generation` lookup each; one more `intent` update at the finish. **What it adds:** one slot insert with one index,
+and one slot delete.
+
+**Expected effect (to be measured, T-02b).** The what-if that only removed the rules of `intent` gave 1.16x and
+0.372 to 0.328 ms of store CPU. This design also removes the row, two of its indexes and its lookups, so the target
+is at most 0.31 ms of store CPU for each run on T1 and at most 4,900 B of WAL (the `intent` writes are about 1,400 B
+of today's 5,970 B, and the slot writes about 250 B). That WAL figure would meet G-WFS-WAL without the checkpoint
+change of DR-7.
+
+**Checked against the invariants.**
+
+- **I-1 (lease fencing).** The lease test and the revision step are one update of one row, so a stale writer loses
+  as it does today. A zombie after a take-over fails the `lease_id` test.
+- **I-2 (shared-database admission).** The pool-row lock and the two counters stay the only authority. Hosts that do
+  not know the slot table read the same counters, so they admit correctly. The invariant becomes: `pool.active_count`
+  equals the open unkeyed `fast_claim` carriers plus the slot rows of the pool; the server tests recount both.
+  Two places count from `intent` alone and need care. Allocator migration 0034 fills both counters from `intent`
+  once, when it is applied; that is before any slot row can exist, but a later allocator migration must not repeat
+  it. `ensure_pool_shards` runs when a pool becomes sharded, and it gives every open `intent` row a shard and sets
+  the shard counts from those rows. The kernel does not start runs on a sharded pool (`relaxed_version = 0` in
+  the start statement), but a pool that is sharded while kernel leases are in flight would lose them from its
+  counts. `ensure_pool_shards` must refuse a pool whose `pool.active_count` is above its own recount of carriers
+  (the difference is the slot rows). That is one allocator function, changed in place in 0034 while it is
+  unreleased; the allocator store cannot name the `workflow` store's table, so it compares counters.
+- **I-3 (PITR, `pg_promote`).** Every part of the lease is in tables and changes in one transaction. A promoted
+  database holds slots whose leases expire, and the sweeper takes them.
+- **I-4 (unconfirmed-effect quarantine).** A permit can exist only for a run with a carrier, because the permit
+  transaction makes the carrier first. The quarantine path is not changed.
+- **U-1, U-7, U-9.** One more internal table in the `workflow` store; no public type and no shipped document type
+  changes.
+
+**Consequences elsewhere in this design.**
+
+- DR-4: a reader finds the run of a step in flight from `workflow_slot`, so `intent.kernel_run_id` is not needed for
+  kernel leases. The pool view of the inspector adds the slot rows to its count of active work.
+- DR-6: the unit of slot accounting is the slot row. A queued kernel run (pool full) has a run row and no slot.
+- DR-8: "carrier lease" reads "kernel lease" for the hot path; the sweeper is `claim_expired_leases_v1`, and the
+  attempt number is `workflow_run.attempt`.
+- DR-9: an older or document-path host never sees a kernel lease, because its reclaimers read `intent` only. That
+  replaces the reclaimer skip that allocator migration 0035 was meant to add. 0035 is dropped from the plan; the
+  head-of-line effect on the direct reclaimer stays only for carrier runs, which are no longer the common case.
+- Embedded hosts (T-04) use only the kernel lease: DR-2 already keeps steps with effects off the kernel.
+
+**Alternatives considered.**
+
+| Alternative | Why not |
+|---|---|
+| Keep the carrier and exempt it from the rules of `intent` | CHECK constraints, the foreign key and row triggers cannot be skipped for some rows of a table |
+| Put the lease in a lean lease table | Each hand-off needs one more lookup and update; on the run row the lease costs nothing, because the hand-off updates that row already |
+| No slot table: a partial index on `workflow_run` for runs in flight | A partial index needs a column that changes at the finish, so every finish stops being a HOT update and adds entries to both indexes of a table that keeps every run |
+| Remove `intent` for every fused run and change the foreign key of `review_case` | It changes the effects store and the quarantine path (I-4) for a case the hot path does not have |
+| One lease for each host, renewed by a heartbeat | It cannot find one stalled run on a healthy host, which DR-8 requires |
+| Choose the form from a declared property of the workflow | New public surface, and the server cannot know that a remote step will ask for a permit |
+
+**Acceptance criteria:**
+- Given a 3-step fused run with no callback, then no `intent` row is written, the run's hand-offs are HOT updates,
+  and `workflow_slot` is empty when the run has settled.
+- Given runs in flight on two hosts and a full pool, then `pool.active_count` and `pool_tenant_active` equal the
+  recount of open carriers plus slot rows at every sample, and no cap is passed.
+- Given a kernel-lease step that asks for an effect permit, then the permit commits with a carrier `intent` row, the
+  slot row is gone, the counters are unchanged, and a crash after that point ends in `ReviewRequired` as today.
+- Given a host that dies with kernel-lease runs in flight, then another host's sweeper takes each run once, the old
+  host's late hand-off is refused, and no step past the stalled one runs twice.
+- Given a stale lease token after a hand-off or a take-over, then memo, permit, observe and awakeable calls get 409.
+- Given an operator pause of a kernel-lease run, then its slot is released in the generation transaction and the
+  step's late hand-off is refused.
+- Given a pool with a kernel lease in flight, when the pool is made sharded, then `ensure_pool_shards` refuses and
+  no count changes.
+- Given the in-process cell on T1, then store CPU is at most 0.31 ms for each run and WAL at most 4,900 B, and the
+  server cell does not regress by the campaign plan's rule.
+
 ### Technical design and integration points
 
 - `src/Bifrost.Server/ServerWorkflowRuntime*.cs`: first the in-place changes of DR-5, then a client of the kernel;
@@ -596,6 +733,8 @@ Each row is a change to this document.
 | 16 | An accepted legacy digest for each layout a released server created; allocator 0035 in the same release to stop older servers | No release contains `Bifrost.Server` (it is not on `main`; "v4.2.0" is a commit on the epic branch). There is no shipped layout and no older server to stop | One digest; the adopt path only takes a schema of the migration's own shape; 0035 moves to T-03 (DR-1) |
 | 17 | The lane functions are created by the server at startup with `CREATE OR REPLACE` | `StoreShape.sql` hashes routine definitions, so functions outside a migration make the shape unknowable | The functions are part of migration `WorkflowKernel`; the C# builder is deleted (DR-1, DR-5) |
 | 18 | "The 16 producers bound throughput; the start latency must fall" (T-01 result) | Measured: the slot lane is busy 98%, one start costs 0.17 ms of store time, and T1's store is one core with two hyperthreads | The carrier row's cost is the lever, not the lanes; open decision on a kernel-owned lease (start-latency round, risks) |
+| 19 | The carrier `intent` row is the lease and the pool place of every fused run; allocator 0035 adds `kernel_run_id` so reclaimers skip it | The carrier is the largest single cost of a run, and a map of its readers shows that only effect permits (a foreign key) and the allocator slow path need the row itself | A kernel lease on the run row and a slot table for the hot path; the carrier stays for the cases that need it; 0035 is dropped (DR-10) |
+| 20 | Recovery re-dispatches a run that has a stale checkpoint and no open `intent` | With no carrier that branch would run the step of every kernel run twice | The branch skips runs with a slot row; kernel leases are taken over in place by `claim_expired_leases_v1` (DR-10) |
 
 Checked and found sound: pool caps are exact across hosts today; an older host cannot claim or double-run a kernel
 carrier; hand-off and finish are atomic and fenced row by row; the fast-path gating by history, observer and recovery
@@ -633,10 +772,14 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
   4.65x. The start-latency round showed that the store work for each run bounds it on T1, where the store has one
   core. The measured path is a kernel-owned lease in place of the carrier `intent` row, plus the start wait for
   in-process callers; the embedded adapter must not add cost on top.
-- **Open decision: a kernel-owned lease.** Moving the lease off `intent` changes DR-6 and DR-8. Open points: the
-  effect tables' foreign key to `intent (tenant, invocation_id)` (a carried step that records an effect still needs
-  that row, or DR-2 must keep such steps off the kernel), the operator views that list work in flight from `intent`,
-  and how the sweeper finds an expired lease without an index that every hand-off must update. Decide in T-03.
+- **The kernel-owned lease (DR-10) is a design, not a result.** Its figures come from a what-if that removed less
+  than the design does. T-02b has an exit test; if store CPU stays above 0.33 ms for each run, stop and report.
+- **Two lease forms.** The carrier form stays for effect permits and for steps that enter through the allocator, so
+  the lanes carry two sets of functions. The risk is a path that tests only one form; the fence and recovery tests
+  of DR-10 run for both.
+- **A second host answers a permit.** The host that runs the lane then still believes in the kernel lease. Its
+  hand-off is refused and takes the slow path once, which is correct but slower; the lane may retry on the carrier
+  function.
 - **The gate ratio moves with the VM's CPU model.** The same commit gave 3.86x on a Xeon 8370C and 3.60x on a Xeon
   8573C. Certification (T-07) must state the CPU model, and a pass should hold on both.
 - **Development databases.** A database made by this branch before the 0034 change, or whose `bifrost_server`
@@ -666,8 +809,10 @@ session; the dependency direction Server -> Durable -> Schema; rewind keeps revi
 
 T-00 is done and missed its limits. T-01 is done and met them (0.424 ms store CPU and 0.377 ms worker CPU per run
 under the gate protocol). A start-latency round after T-01 changed no product code; its findings are above and they
-bear on T-03 (where the lease lives) and T-04 (the start wait for in-process callers). T-02 is half done: the
-`workflow` store exists and the server uses it; the move of the persistence into `Bifrost.Durable` is next.
+bear on T-04 (the start wait for in-process callers). T-02 is done: the `workflow` store exists and the server uses
+it. The order after it was decided on 2026-12-11: the kernel-owned lease of DR-10 first (T-02b, in place in
+`Bifrost.Server`, with an exit test), then the move of the persistence into `Bifrost.Durable` (T-02c), so the lane
+code is not rewritten twice.
 
 ```remit-plan-v1
 {
@@ -681,7 +826,8 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
     "DR-6",
     "DR-7",
     "DR-8",
-    "DR-9"
+    "DR-9",
+    "DR-10"
   ],
   "tasks": [
     {
@@ -740,7 +886,7 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
     },
     {
       "id": "T-02",
-      "title": "Make the server tables the versioned workflow store, then move the persistence into Bifrost.Durable",
+      "title": "Make the server tables the versioned workflow store",
       "implements": [
         "DR-1",
         "DR-9"
@@ -752,12 +898,9 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
         "src/Bifrost.Schema/Workflow/",
         "src/Bifrost.Schema/StoreDefinition.cs",
         "src/Bifrost.Schema/LegacySchemaRename.cs",
-        "src/Bifrost.Durable/Workflow/Kernel/",
         "src/Bifrost.Server/ServerWorkflowRuntime.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs",
-        "src/Bifrost.Server/ServerWorkflowRuntime.KernelFunctions.cs",
-        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs",
-        "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs"
+        "src/Bifrost.Server/ServerWorkflowRuntime.KernelFunctions.cs"
       ],
       "testFiles": [
         "tests/Bifrost.Server.Tests/WorkflowStoreTests.cs",
@@ -769,10 +912,84 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
       "testLayer": "integration",
       "acceptance": [
         "An empty database gets the workflow store with the recorded digest, and a second start changes nothing.",
-        "An unversioned bifrost_server schema of the migration's shape is adopted with every row unchanged; any other shape stops the server.",
-        "After the move, the server suite passes unchanged and server throughput and WAL per run are within 3% of the base in an ab.py batch."
+        "An unversioned bifrost_server schema of the migration's shape is adopted with every row unchanged; any other shape stops the server."
       ],
-      "instructions": "Store: done 2026-12-11 (migration WorkflowKernel, one digest, lane functions in the migration, ad hoc DDL deleted; WorkflowStoreTests). No release contains Bifrost.Server, so there is no legacy layout. Move: not started; no behavior change, and Bifrost.Durable must not reference Bifrost.Platform.Contracts. Allocator migration 0035 moved to T-03.",
+      "instructions": "Done 2026-12-11 (migration WorkflowKernel, one digest, lane functions in the migration, ad hoc DDL deleted; WorkflowStoreTests). No release contains Bifrost.Server, so there is no legacy layout.",
+      "parallelizable": false
+    },
+    {
+      "id": "T-02b",
+      "title": "Kernel-owned lease: lease on the run row, slot table, new lane functions",
+      "implements": [
+        "DR-10",
+        "DR-6",
+        "DR-8"
+      ],
+      "blockedBy": [
+        "T-02"
+      ],
+      "files": [
+        "src/Bifrost.Schema/Workflow/Migrations/20261204000001_WorkflowKernel.cs",
+        "src/Bifrost.Schema/StoreDefinition.cs",
+        "src/Bifrost.Server/ServerWorkflowRuntime.cs",
+        "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs",
+        "src/Bifrost.Server/ServerWorkflowRuntime.KernelFunctions.cs",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs",
+        "src/Bifrost.Server/ServerStepStore.cs",
+        "verification/benchmarks/postgres-dispatch/BifrostServerBench/Program.cs",
+        "src/Bifrost.Schema/Allocator/Migrations/20261204000034_CompactHotLeaseAndPoolCounts.cs"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Server.Tests/BifrostServerTests.cs",
+        "tests/Bifrost.Server.Tests/ServerRecoveryAndSoakTests.cs",
+        "tests/Bifrost.Server.Tests/ServerTransportAuthAndFencingTests.cs",
+        "tests/Bifrost.Server.Tests/WorkflowStoreTests.cs"
+      ],
+      "riskTier": "high",
+      "boundaryTouching": true,
+      "testLayer": "integration",
+      "acceptance": [
+        "A 3-step fused run with no callback writes no intent row, and workflow_slot is empty when it has settled.",
+        "Both pool counters equal the recount of open carriers plus slot rows with steps in flight on two hosts, and no cap is passed.",
+        "An effect permit on a kernel-lease step commits with a carrier intent row and unchanged counters, and a crash after it ends in ReviewRequired.",
+        "A dead host's kernel-lease runs are taken once by another host's sweeper; the late hand-off is refused; stale tokens get 409.",
+        "ensure_pool_shards refuses a pool that has a kernel lease in flight.",
+        "In-process cell on T1: at most 0.31 ms store CPU and 4,900 B WAL per run; the server cell does not regress. If store CPU stays above 0.33 ms, stop and report."
+      ],
+      "instructions": "Design only so far (DR-10, 2026-12-11). Build in place in Bifrost.Server so the existing cells and suites measure it. WorkflowKernel is not released: amend it and its digest in place. Keep hand_off_v1 and the finish half of advance_slots_v1 for carrier runs. The 'unadmitted checkpoint' recovery branch must skip runs that have a slot row. Update the tests that assert on carrier rows (intent counts and HOT updates in BifrostServerTests, the recounts in ServerRecoveryAndSoakTests, the forced lease expiry).",
+      "parallelizable": false
+    },
+    {
+      "id": "T-02c",
+      "title": "Move the persistence into Bifrost.Durable",
+      "implements": [
+        "DR-1"
+      ],
+      "blockedBy": [
+        "T-02b"
+      ],
+      "files": [
+        "src/Bifrost.Durable/Workflow/Kernel/",
+        "src/Bifrost.Server/ServerWorkflowRuntime.cs",
+        "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs",
+        "src/Bifrost.Server/ServerWorkflowRuntime.KernelFunctions.cs",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs"
+      ],
+      "testFiles": [
+        "tests/Bifrost.Server.Tests/",
+        "tests/Bifrost.Architecture.Tests/"
+      ],
+      "riskTier": "high",
+      "boundaryTouching": true,
+      "testLayer": "integration",
+      "acceptance": [
+        "The server suite passes unchanged.",
+        "Server throughput and WAL per run are within 3% of the base in an ab.py batch.",
+        "Bifrost.Durable does not reference Bifrost.Platform.Contracts."
+      ],
+      "instructions": "No behavior change. The kernel takes state as JSON text and returns Bifrost.Durable.Allocation grants.",
       "parallelizable": false
     },
     {
@@ -783,12 +1000,11 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
         "DR-8"
       ],
       "blockedBy": [
-        "T-02"
+        "T-02c"
       ],
       "files": [
         "src/Bifrost.Durable/Workflow/Kernel/",
-        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs",
-        "src/Bifrost.Schema/Allocator/Migrations/"
+        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs"
       ],
       "testFiles": [
         "tests/Bifrost.Durable.Tests/",
@@ -802,7 +1018,7 @@ bear on T-03 (where the lease lives) and T-04 (the start wait for in-process cal
         "With two hosts and a full pool, pool and tenant caps hold while queued kernel runs are admitted, and workflow_pending rows are served first.",
         "No pool-row lock wait in 20,000 runs on one host."
       ],
-      "instructions": "The pool-row lock and the counter triggers stay the only authority for caps. Decide the kernel-owned lease here (start-latency round): it replaces the carrier intent row, so allocator migration 0035 (kernel_run_id) is needed only if the carrier row stays.",
+      "instructions": "The pool-row lock and the counters stay the only authority for caps. The lease itself is built in T-02b (DR-10); this task adds the sweeper over every kernel pool with paging, stored attempts, and queued runs. Allocator migration 0035 is dropped.",
       "parallelizable": false
     },
     {

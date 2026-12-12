@@ -204,6 +204,14 @@ Notes for later sessions:
 - No performance measurement was needed for this half: the statements are the same text, and the local cells show
   the same statements for each run (0.14 in process, 0.27 over HTTP/2).
 
+### Update: the kernel-owned lease is designed (2026-12-11, fifth session)
+
+The design's DR-10 puts the step lease of a fused run on its `workflow_run` row and marks its pool place with a row
+in a new `workflow_slot` table. The carrier `intent` row stays only for a run with an effect permit and for steps
+that enter through the allocator. Nothing is built. The order is now T-02b (the lease, in place in the server, with
+an exit test of 0.31 ms store CPU and 4,900 B WAL for each run), then T-02c (the move into `Bifrost.Durable`).
+Allocator migration 0035 is dropped.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.
