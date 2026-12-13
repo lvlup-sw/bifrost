@@ -545,6 +545,55 @@ public sealed class ServerTransportAuthAndFencingTests
         }
     }
 
+    [Test]
+    public async Task LeaseTokenMintAndStoredStateEnvelopeRoundTripCanonicalAndCustomDigests()
+    {
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        var codec = new ServerLeaseTokenCodec(key);
+        DateTimeOffset now = new(2026, 12, 13, 4, 0, 0, TimeSpan.Zero);
+        var claims = new ScopedLeaseTokenClaims
+        {
+            Tenant = "tenant-token-fast",
+            Scope = "wf:orders@1:ord-42",
+            EffectScope = Guid.CreateVersion7().ToString("N"),
+            InvocationId = Guid.CreateVersion7(),
+            WorkId = Guid.CreateVersion7(),
+            LeaseId = Guid.CreateVersion7(),
+            Generation = 3,
+            ExpiresAtUtc = now.AddMinutes(5),
+        };
+
+        string token = codec.Mint(claims);
+        await Assert.That(token.StartsWith("blt1.", StringComparison.Ordinal)).IsTrue();
+        await Assert.That(codec.TryValidate(token, now, out var decoded, out bool expired)).IsTrue();
+        await Assert.That(expired).IsFalse();
+        await Assert.That(decoded).IsEqualTo(claims);
+
+        await Assert.That(codec.TryValidate(token, now.AddMinutes(10), out _, out bool expiredAfter)).IsFalse();
+        await Assert.That(expiredAfter).IsTrue();
+
+        char last = token[^1] == 'A' ? 'B' : 'A';
+        string tampered = token[..^1] + last;
+        await Assert.That(codec.TryValidate(tampered, now, out _, out bool tamperedExpired)).IsFalse();
+        await Assert.That(tamperedExpired).IsFalse();
+
+        JsonElement statePayload = JsonSerializer.SerializeToElement(new { orderId = "ord-42", totalCents = 9900 }, WireOptions);
+        var canonical = MakeEnvelope("orders.state", 2, statePayload);
+        string compactJson = ServerWorkflowRuntime.SerializeStoredStateEnvelope(canonical);
+        await Assert.That(compactJson.Contains("\"digest\"", StringComparison.Ordinal)).IsFalse();
+        var restoredCanonical = ServerWorkflowRuntime.DeserializeStoredStateEnvelope(compactJson)!;
+        await Assert.That(restoredCanonical.Digest).IsEqualTo(canonical.Digest);
+        await Assert.That(restoredCanonical.SchemaId).IsEqualTo("orders.state");
+        await Assert.That(restoredCanonical.SchemaVersion).IsEqualTo(2);
+
+        string customDigest = "sha256:" + new string('f', 64);
+        var customEnvelope = canonical with { Digest = customDigest };
+        string fullJson = ServerWorkflowRuntime.SerializeStoredStateEnvelope(customEnvelope);
+        await Assert.That(fullJson.Contains(customDigest, StringComparison.Ordinal)).IsTrue();
+        var restoredCustom = ServerWorkflowRuntime.DeserializeStoredStateEnvelope(fullJson)!;
+        await Assert.That(restoredCustom.Digest).IsEqualTo(customDigest);
+    }
+
     private static X509Certificate2 CreateSelfSignedCertificate(string subject, TimeSpan notBeforeOffset, TimeSpan notAfterOffset)
     {
         using var rsa = RSA.Create(2048);

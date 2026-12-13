@@ -8,6 +8,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Pipelines;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -28,13 +29,20 @@ namespace Bifrost.Server;
 /// </summary>
 public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 {
-    private static readonly JsonSerializerOptions WireOptions = CreateWireOptions();
+    private static readonly MediaTypeWithQualityHeaderValue NdjsonAcceptHeader = new("application/x-ndjson");
+    private static readonly MediaTypeHeaderValue JsonContentTypeHeader = new("application/json");
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? reusableJsonWriter;
+
+    private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
     private readonly HttpClient httpClient;
     private readonly bool ownsHttpClient;
     private readonly IServerHandlerEndpointResolver endpointResolver;
     private readonly ServerStepStore stepStore;
     private readonly ServerLeaseTokenCodec tokenCodec;
+    private readonly ConcurrentDictionary<Uri, Uri> executeUris = new();
     private readonly ConcurrentDictionary<Guid, SpeculativeContinuationV1> speculativeContinuations = new();
     private readonly ConcurrentDictionary<Guid, WorkflowInferenceEvidenceV1> inferenceEvidence = new();
     private readonly Lock heartbeatGate = new();
@@ -244,7 +252,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
         string jobKey = string.Create(CultureInfo.InvariantCulture, $"{request.Executable.Job.Name}@{request.Executable.Job.Version}");
         Uri baseUri = this.endpointResolver.ResolveEndpoint(request.Address.Tenant, deploymentId, jobKey);
-        Uri executeUri = new(baseUri, "/bifrost/v1/steps:execute");
+        Uri executeUri = this.executeUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/steps:execute"));
 
         string effectScope = request.EffectId.ToString("N");
         IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot = null;
@@ -291,7 +299,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             Version = HttpVersion.Version20,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
         };
-        httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/x-ndjson"));
+        httpRequest.Headers.Accept.Add(NdjsonAcceptHeader);
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out string? traceparent, out string? tracestate);
 
         var payload = new StepExecuteRequestV1
@@ -315,14 +323,10 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             ContinuationContext = continuationContext,
         };
 
-        using var pooledBody = new PooledUtf8BufferWriter(4096);
-        using (var utf8Writer = new Utf8JsonWriter(pooledBody))
-        {
-            JsonSerializer.Serialize(utf8Writer, payload, WireOptions);
-        }
-
+        using var pooledBody = new PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
+        SerializeToBuffer(pooledBody, payload);
         httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
-        httpRequest.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
 
         using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var streamToken = streamCts.Token;
@@ -350,138 +354,187 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                     retryableStatus);
             }
 
+            pooledBody.MarkConfirmedConsumed();
+
             await using var stream = await response.Content.ReadAsStreamAsync(streamToken);
             using var cancellationRegistration = streamToken.Register(static s => ((Stream)s!).Close(), stream);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
+            PipeReader pipeReader = PipeReader.Create(stream, new StreamPipeReaderOptions(bufferSize: 4096, leaveOpen: true));
+            StreamReader? fallbackReader = null;
 
-            while (true)
+            try
             {
-                string? line = await reader.ReadLineAsync(streamToken);
-                if (line is null)
+                while (true)
                 {
-                    break;
-                }
-
-                if (string.IsNullOrWhiteSpace(line))
-                {
-                    continue;
-                }
-
-                var frame = JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions)
-                    ?? throw new InvalidOperationException("Handler returned a null NDJSON frame.");
-
-                switch (frame)
-                {
-                    case StepHeartbeatFrameV1 heartbeat:
-                        if (DateTimeOffset.TryParse(heartbeat.ObservedAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var hbTime))
+                    StepStreamFrameV1? frame;
+                    if (fallbackReader is not null)
+                    {
+                        string? line = await fallbackReader.ReadLineAsync(streamToken);
+                        if (line is null)
                         {
-                            lock (this.heartbeatGate)
+                            break;
+                        }
+
+                        if (string.IsNullOrWhiteSpace(line))
+                        {
+                            continue;
+                        }
+
+                        frame = JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions)
+                            ?? throw new InvalidOperationException("Handler returned a null NDJSON frame.");
+                    }
+                    else
+                    {
+                        ReadResult read = await pipeReader.ReadAsync(streamToken);
+                        ReadOnlySequence<byte> buffer = read.Buffer;
+                        if (TryReadSingleLineFrameFromSpan(
+                            buffer,
+                            read.IsCompleted,
+                            out frame,
+                            out SequencePosition consumed,
+                            out bool switchToStreamReader))
+                        {
+                            pipeReader.AdvanceTo(consumed);
+                            if (frame is null)
                             {
-                                if (!this.latestHeartbeats.TryGetValue(request.WorkId, out var streams))
+                                if (read.IsCompleted)
                                 {
-                                    streams = new();
-                                    this.latestHeartbeats.Add(request.WorkId, streams);
+                                    break;
                                 }
 
-                                streams[streamCts] = hbTime;
-                                hasHeartbeat = true;
+                                continue;
                             }
                         }
-
-                        break;
-
-                    case StepMemoFrameV1 memo:
-                        JsonElement memoElement = ToJsonElement(memo.Value);
-                        var (fenceStatus, _, _) = await this.stepStore.WriteFencedMemoAsync(
-                            leaseToken,
-                            request.Address.Tenant,
-                            effectScope,
-                            memo.StepKey,
-                            memo.SchemaId,
-                            memoElement,
-                            cancellationToken);
-                        if (fenceStatus != LeaseFenceStatus.Applied)
+                        else if (switchToStreamReader)
                         {
-                            return new StepExecutionOutcome
-                            {
-                                Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "LeaseLostDuringMemo"),
-                            };
+                            pipeReader.AdvanceTo(buffer.Start);
+                            fallbackReader = new StreamReader(pipeReader.AsStream(), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                            continue;
                         }
-
-                        break;
-
-                    case StepYieldFrameV1 yielded:
-                        if (await this.stepStore.HasUnconfirmedExternalEffectsAsync(
-                            request.Address.Tenant,
-                            request.Address.InvocationId,
-                            request.WorkId,
-                            cancellationToken))
+                        else
                         {
-                            return new StepExecutionOutcome
-                            {
-                                Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
-                            };
+                            pipeReader.AdvanceTo(buffer.Start, buffer.End);
+                            continue;
                         }
+                    }
 
-                        var recheckAt = DateTimeOffset.Parse(yielded.RecheckAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-                        return new StepExecutionOutcome
-                        {
-                            Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: yielded.Reason ?? "HandlerYielded"),
-                            YieldRecheckAt = recheckAt,
-                            YieldReason = yielded.Reason,
-                        };
+                    switch (frame)
+                    {
+                        case StepHeartbeatFrameV1 heartbeat:
+                            if (DateTimeOffset.TryParse(heartbeat.ObservedAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var hbTime))
+                            {
+                                lock (this.heartbeatGate)
+                                {
+                                    if (!this.latestHeartbeats.TryGetValue(request.WorkId, out var streams))
+                                    {
+                                        streams = new();
+                                        this.latestHeartbeats.Add(request.WorkId, streams);
+                                    }
 
-                    case StepCompletedFrameV1 completed:
-                        if ((!checkSuccessInWorkflowLane || completed.Outcome != StepAttemptOutcomeKindV1.Succeeded) &&
-                            await this.stepStore.HasUnconfirmedExternalEffectsAsync(
+                                    streams[streamCts] = hbTime;
+                                    hasHeartbeat = true;
+                                }
+                            }
+
+                            break;
+
+                        case StepMemoFrameV1 memo:
+                            JsonElement memoElement = ToJsonElement(memo.Value);
+                            var (fenceStatus, _, _) = await this.stepStore.WriteFencedMemoAsync(
+                                leaseToken,
+                                request.Address.Tenant,
+                                effectScope,
+                                memo.StepKey,
+                                memo.SchemaId,
+                                memoElement,
+                                cancellationToken);
+                            if (fenceStatus != LeaseFenceStatus.Applied)
+                            {
+                                return new StepExecutionOutcome
+                                {
+                                    Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "LeaseLostDuringMemo"),
+                                };
+                            }
+
+                            break;
+
+                        case StepYieldFrameV1 yielded:
+                            if (await this.stepStore.HasUnconfirmedExternalEffectsAsync(
                                 request.Address.Tenant,
                                 request.Address.InvocationId,
                                 request.WorkId,
                                 cancellationToken))
-                        {
-                            return new StepExecutionOutcome
                             {
-                                Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
-                            };
-                        }
-
-                        if (attempt is not null)
-                        {
-                            attempt.Continuation = completed.SpeculativeContinuation;
-                            attempt.Retryable = completed.Outcome != StepAttemptOutcomeKindV1.Succeeded && completed.Retryable == true;
-                        }
-                        else
-                        {
-                            if (completed.InferenceEvidence is not null)
-                            {
-                                this.inferenceEvidence[request.WorkId] = completed.InferenceEvidence;
+                                return new StepExecutionOutcome
+                                {
+                                    Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
+                                };
                             }
 
-                            if (completed.SpeculativeContinuation is not null)
-                            {
-                                this.speculativeContinuations[request.WorkId] = completed.SpeculativeContinuation;
-                            }
-                        }
-
-                        if (completed.Outcome == StepAttemptOutcomeKindV1.Succeeded)
-                        {
-                            JsonElement resultJson = completed.Result is JsonElement existingResult
-                                ? existingResult
-                                : ToJsonElement(completed.Result);
+                            var recheckAt = DateTimeOffset.Parse(yielded.RecheckAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
                             return new StepExecutionOutcome
                             {
-                                Outcome = new AllocationOutcome(AllocationOutcomeKind.Succeeded),
-                                Result = new DurableTypedResult(completed.ResultSchemaId ?? request.ResultSchema, resultJson),
+                                Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: yielded.Reason ?? "HandlerYielded"),
+                                YieldRecheckAt = recheckAt,
+                                YieldReason = yielded.Reason,
                             };
-                        }
 
-                        return new StepExecutionOutcome
-                        {
-                            Outcome = new AllocationOutcome(
-                                AllocationOutcomeKind.Failed,
-                                Reason: completed.FailureCode ?? completed.FailureMessage ?? "RemoteHandlerFailed"),
-                        };
+                        case StepCompletedFrameV1 completed:
+                            if ((!checkSuccessInWorkflowLane || completed.Outcome != StepAttemptOutcomeKindV1.Succeeded) &&
+                                await this.stepStore.HasUnconfirmedExternalEffectsAsync(
+                                    request.Address.Tenant,
+                                    request.Address.InvocationId,
+                                    request.WorkId,
+                                    cancellationToken))
+                            {
+                                return new StepExecutionOutcome
+                                {
+                                    Outcome = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "UnconfirmedExternalEffectPermit"),
+                                };
+                            }
+
+                            if (attempt is not null)
+                            {
+                                attempt.Continuation = completed.SpeculativeContinuation;
+                                attempt.Retryable = completed.Outcome != StepAttemptOutcomeKindV1.Succeeded && completed.Retryable == true;
+                            }
+                            else
+                            {
+                                if (completed.InferenceEvidence is not null)
+                                {
+                                    this.inferenceEvidence[request.WorkId] = completed.InferenceEvidence;
+                                }
+
+                                if (completed.SpeculativeContinuation is not null)
+                                {
+                                    this.speculativeContinuations[request.WorkId] = completed.SpeculativeContinuation;
+                                }
+                            }
+
+                            if (completed.Outcome == StepAttemptOutcomeKindV1.Succeeded)
+                            {
+                                JsonElement resultJson = completed.Result is JsonElement existingResult
+                                    ? existingResult
+                                    : ToJsonElement(completed.Result);
+                                return new StepExecutionOutcome
+                                {
+                                    Outcome = new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+                                    Result = new DurableTypedResult(completed.ResultSchemaId ?? request.ResultSchema, resultJson),
+                                };
+                            }
+
+                            return new StepExecutionOutcome
+                            {
+                                Outcome = new AllocationOutcome(
+                                    AllocationOutcomeKind.Failed,
+                                    Reason: completed.FailureCode ?? completed.FailureMessage ?? "RemoteHandlerFailed"),
+                            };
+                    }
                 }
+            }
+            finally
+            {
+                fallbackReader?.Dispose();
+                await pipeReader.CompleteAsync();
             }
 
             if (streamToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
@@ -556,16 +609,135 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
     }
 
-    private static JsonSerializerOptions CreateWireOptions()
+    internal static void SerializeToBuffer<T>(IBufferWriter<byte> bufferWriter, T value)
     {
-        var options = new JsonSerializerOptions(ContractsJson.Options)
+        Utf8JsonWriter? writer = reusableJsonWriter;
+        reusableJsonWriter = null;
+        if (writer is null)
         {
-            WriteIndented = false,
-            TypeInfoResolver = JsonTypeInfoResolver.Combine(
-                ServerExecuteJsonContext.Default,
-                ContractsJson.Options.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver()),
-        };
-        return options;
+            writer = new Utf8JsonWriter(bufferWriter);
+        }
+        else
+        {
+            writer.Reset(bufferWriter);
+        }
+
+        try
+        {
+            JsonSerializer.Serialize(writer, value, WireOptions);
+            writer.Flush();
+        }
+        finally
+        {
+            writer.Reset();
+            reusableJsonWriter = writer;
+        }
+    }
+
+    internal static void SerializeToBuffer<T>(IBufferWriter<byte> bufferWriter, T value, JsonTypeInfo<T> typeInfo)
+    {
+        Utf8JsonWriter? writer = reusableJsonWriter;
+        reusableJsonWriter = null;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(bufferWriter);
+        }
+        else
+        {
+            writer.Reset(bufferWriter);
+        }
+
+        try
+        {
+            JsonSerializer.Serialize(writer, value, typeInfo);
+            writer.Flush();
+        }
+        finally
+        {
+            writer.Reset();
+            reusableJsonWriter = writer;
+        }
+    }
+
+    private static bool TryReadSingleLineFrameFromSpan(
+        ReadOnlySequence<byte> buffer,
+        bool isCompleted,
+        out StepStreamFrameV1? frame,
+        out SequencePosition consumed,
+        out bool switchToStreamReader)
+    {
+        frame = null;
+        consumed = buffer.Start;
+        switchToStreamReader = false;
+
+        if (buffer.IsEmpty)
+        {
+            consumed = buffer.End;
+            return true;
+        }
+
+        if (!buffer.IsSingleSegment)
+        {
+            switchToStreamReader = true;
+            return false;
+        }
+
+        ReadOnlySpan<byte> span = buffer.FirstSpan;
+        if (span[0] == 0xEF || span.Contains((byte)'\r'))
+        {
+            switchToStreamReader = true;
+            return false;
+        }
+
+        int nl = span.IndexOf((byte)'\n');
+        if (nl < 0)
+        {
+            if (!isCompleted)
+            {
+                return false;
+            }
+
+            consumed = buffer.End;
+            if (IsAsciiWhitespace(span))
+            {
+                return true;
+            }
+
+            frame = JsonSerializer.Deserialize<StepStreamFrameV1>(span, WireOptions)
+                ?? throw new InvalidOperationException("Handler returned a null NDJSON frame.");
+            return true;
+        }
+
+        if (nl < span.Length - 1 && !IsAsciiWhitespace(span[(nl + 1)..]))
+        {
+            switchToStreamReader = true;
+            return false;
+        }
+
+        ReadOnlySpan<byte> lineSpan = span[..nl];
+        consumed = buffer.End;
+        if (IsAsciiWhitespace(lineSpan))
+        {
+            return true;
+        }
+
+        frame = JsonSerializer.Deserialize<StepStreamFrameV1>(lineSpan, WireOptions)
+            ?? throw new InvalidOperationException("Handler returned a null NDJSON frame.");
+        return true;
+    }
+
+    private static bool IsAsciiWhitespace(ReadOnlySpan<byte> span)
+    {
+        for (int i = 0; i < span.Length; i++)
+        {
+            byte b = span[i];
+            if (b is not ((byte)' ' or (byte)'\t' or (byte)'\n' or (byte)'\r'))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static JsonElement ToJsonElement(object? raw)
@@ -575,9 +747,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             return element.Clone();
         }
 
-        byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(raw, WireOptions);
-        using var doc = JsonDocument.Parse(utf8);
-        return doc.RootElement.Clone();
+        return JsonSerializer.SerializeToElement(raw, WireOptions);
     }
 
     private async ValueTask<StepExecutionOutcome> QuarantineOrFailAsync(
@@ -611,17 +781,23 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         };
     }
 
-    private sealed class PooledUtf8BufferWriter : IBufferWriter<byte>, IDisposable
+    internal sealed class PooledUtf8BufferWriter : IBufferWriter<byte>, IDisposable
     {
         private byte[]? buffer;
         private int written;
+        private bool returnToPoolOnDispose;
 
-        public PooledUtf8BufferWriter(int initialCapacity)
+        public PooledUtf8BufferWriter(int initialCapacity, bool returnToPoolOnDispose = true)
         {
             this.buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
+            this.returnToPoolOnDispose = returnToPoolOnDispose;
         }
 
         public ReadOnlyMemory<byte> WrittenMemory => this.buffer.AsMemory(0, this.written);
+
+        public ReadOnlySpan<byte> WrittenSpan => this.buffer.AsSpan(0, this.written);
+
+        public void MarkConfirmedConsumed() => this.returnToPoolOnDispose = true;
 
         public void Advance(int count) => this.written += count;
 
@@ -642,7 +818,10 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             if (this.buffer is { } rented)
             {
                 this.buffer = null;
-                ArrayPool<byte>.Shared.Return(rented);
+                if (this.returnToPoolOnDispose)
+                {
+                    ArrayPool<byte>.Shared.Return(rented);
+                }
             }
         }
 
@@ -664,9 +843,74 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     }
 }
 
+internal static class ServerWireJson
+{
+    internal static readonly JsonSerializerOptions Options = CreateOptions();
+
+    private static JsonSerializerOptions CreateOptions()
+    {
+        var options = new JsonSerializerOptions(ContractsJson.Options)
+        {
+            WriteIndented = false,
+            TypeInfoResolver = JsonTypeInfoResolver.Combine(
+                ServerExecuteJsonContext.Default,
+                ContractsJson.Options.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver()),
+        };
+        return options;
+    }
+}
+
 [JsonSourceGenerationOptions(
+    GenerationMode = JsonSourceGenerationMode.Metadata,
     WriteIndented = false,
-    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    RespectNullableAnnotations = true)]
+[JsonSerializable(typeof(ServerWorkflowStartRequest))]
+[JsonSerializable(typeof(ServerWorkflowSnapshot))]
+[JsonSerializable(typeof(ServerWorkflowSignalRequest))]
+[JsonSerializable(typeof(ServerWorkflowSignalWithStartRequest))]
+[JsonSerializable(typeof(ServerWorkflowPauseRequest))]
+[JsonSerializable(typeof(ServerWorkflowResumeRequest))]
+[JsonSerializable(typeof(ServerWorkflowRestartRequest))]
+[JsonSerializable(typeof(ServerJobStartRequest))]
+[JsonSerializable(typeof(ServerJobStartRequest[]))]
+[JsonSerializable(typeof(ServerJobStatusReceipt))]
+[JsonSerializable(typeof(ServerRegisterDeploymentRequest))]
+[JsonSerializable(typeof(ServerDeploymentStatus))]
+[JsonSerializable(typeof(IReadOnlyList<ServerDeploymentStatus>))]
+[JsonSerializable(typeof(List<ServerDeploymentStatus>))]
+[JsonSerializable(typeof(ServerMemoWriteRequest))]
+[JsonSerializable(typeof(ServerAwakeableCreateRequest))]
+[JsonSerializable(typeof(ServerAwakeableResolveRequest))]
+[JsonSerializable(typeof(ServerAwakeableRejectRequest))]
+[JsonSerializable(typeof(ScopedLeaseTokenClaims))]
+[JsonSerializable(typeof(BindingEvaluateBatchRequestV1))]
+[JsonSerializable(typeof(BindingEvaluateBatchResponseV1))]
+[JsonSerializable(typeof(BindingEvaluateItemV1))]
+[JsonSerializable(typeof(BindingEvaluateItemV1[]))]
+[JsonSerializable(typeof(BindingEvaluateResultV1))]
 [JsonSerializable(typeof(StepExecuteRequestV1))]
 [JsonSerializable(typeof(StepStreamFrameV1))]
+[JsonSerializable(typeof(StepCompletedFrameV1))]
+[JsonSerializable(typeof(StepHeartbeatFrameV1))]
+[JsonSerializable(typeof(StepMemoFrameV1))]
+[JsonSerializable(typeof(StepYieldFrameV1))]
+[JsonSerializable(typeof(SpeculativeContinuationV1))]
+[JsonSerializable(typeof(StagedDispatchIntentV1))]
+[JsonSerializable(typeof(StateEnvelopeV1))]
+[JsonSerializable(typeof(StepContinuationContextV1))]
+[JsonSerializable(typeof(HandlerMemoEntryV1))]
+[JsonSerializable(typeof(WorkflowInferenceEvidenceV1))]
+[JsonSerializable(typeof(EffectAuthorizeRequestV1))]
+[JsonSerializable(typeof(EffectAuthorizeResponseV1))]
+[JsonSerializable(typeof(EffectObserveRequestV1))]
+[JsonSerializable(typeof(EffectObserveResponseV1))]
+[JsonSerializable(typeof(HandlerDiscoveryManifestV1))]
+[JsonSerializable(typeof(ServerWorkflowRuntime.DispatchedGrantPayload))]
+[JsonSerializable(typeof(CompactStoredStateEnvelope))]
+[JsonSerializable(typeof(CompactStoredStagedDispatch))]
+[JsonSerializable(typeof(CompactStoredCheckpointEntry))]
+[JsonSerializable(typeof(Dictionary<string, int>))]
+[JsonSerializable(typeof(string[]))]
+[JsonSerializable(typeof(JsonElement))]
 internal sealed partial class ServerExecuteJsonContext : JsonSerializerContext;

@@ -150,10 +150,7 @@ public sealed record ServerDeploymentStatus
 /// </summary>
 public sealed class ServerDeploymentRegistry : IDisposable
 {
-    private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
-    {
-        WriteIndented = false,
-    };
+    private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
     private readonly NpgsqlDataSource dataSource;
     private readonly ServerHandlerEndpointRegistry endpointRegistry;
@@ -163,10 +160,14 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private readonly TimeSpan unaryTimeout;
     private readonly bool hasStaticDefaultEndpoint;
     private readonly object routingGate = new();
+    private readonly Lock refreshGate = new();
+    private readonly Dictionary<string, TenantRefreshState> tenantRefreshes = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Tenant, string DeploymentId), CachedDeployment> byId = new();
     private readonly HashSet<(string Tenant, string DeploymentId)> drainedIds = new();
     private readonly Dictionary<(string Tenant, string WorkflowKey), List<string>> workflowDeployments = new();
     private readonly Dictionary<(string Tenant, string JobKey), List<string>> jobDeployments = new();
+    private long endpointRebuildCount;
+    private long databaseSyncQueryCount;
 
     /// <summary>Initializes a new instance of the <see cref="ServerDeploymentRegistry"/> class.</summary>
     /// <param name="dataSource">The PostgreSQL data source.</param>
@@ -633,10 +634,83 @@ public sealed class ServerDeploymentRegistry : IDisposable
         return this.ValidateMigrationTarget(tenant, targetDeploymentId, workflowName, workflowVersion, currentNode, currentState);
     }
 
-    internal async Task SyncTenantFromDatabaseAsync(string tenant, CancellationToken cancellationToken)
+    internal long EndpointRebuildCount => Interlocked.Read(ref this.endpointRebuildCount);
+
+    internal long DatabaseSyncQueryCount => Interlocked.Read(ref this.databaseSyncQueryCount);
+
+    internal Func<string, Task>? AfterTenantSyncSnapshotForTesting { get; set; }
+
+    internal Task SyncTenantFromDatabaseAsync(string tenant, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        TaskCompletionSource<bool> waiterTcs;
+        TenantRefreshState? startLoopState = null;
+        lock (this.refreshGate)
+        {
+            if (this.tenantRefreshes.TryGetValue(tenant, out var activeState) && activeState.Active)
+            {
+                waiterTcs = activeState.NextGeneration
+                    ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+            else
+            {
+                waiterTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                startLoopState = new TenantRefreshState { Active = true };
+                this.tenantRefreshes[tenant] = startLoopState;
+            }
+        }
+
+        if (startLoopState is not null)
+        {
+            _ = this.RunTenantRefreshLoopAsync(tenant, startLoopState, waiterTcs);
+        }
+
+        return waiterTcs.Task.WaitAsync(cancellationToken);
+    }
+
+    private async Task RunTenantRefreshLoopAsync(
+        string tenant,
+        TenantRefreshState state,
+        TaskCompletionSource<bool> initialGeneration)
+    {
+        TaskCompletionSource<bool> currentTcs = initialGeneration;
+        while (true)
+        {
+            try
+            {
+                await this.SyncTenantOnceFromDatabaseAsync(tenant);
+                currentTcs.TrySetResult(true);
+            }
+            catch (Exception error)
+            {
+                currentTcs.TrySetException(error);
+                _ = currentTcs.Task.Exception;
+            }
+
+            lock (this.refreshGate)
+            {
+                if (state.NextGeneration is { } nextGen)
+                {
+                    state.NextGeneration = null;
+                    currentTcs = nextGen;
+                    continue;
+                }
+
+                state.Active = false;
+                this.tenantRefreshes.Remove(tenant);
+                return;
+            }
+        }
+    }
+
+    private async Task SyncTenantOnceFromDatabaseAsync(string tenant)
+    {
+        Interlocked.Increment(ref this.databaseSyncQueryCount);
+
         List<string>? missingIds = null;
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        bool stateChanged = false;
+        await using var conn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
         await using (var headCmd = new NpgsqlCommand(
             """
             SELECT deployment_id, draining
@@ -646,9 +720,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
             """,
             conn))
         {
-            headCmd.Parameters.AddWithValue(tenant);
-            await using var reader = await headCmd.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            headCmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = tenant });
+            await using var reader = await headCmd.ExecuteReaderAsync(CancellationToken.None);
+            while (await reader.ReadAsync(CancellationToken.None))
             {
                 string depId = reader.GetString(0);
                 bool draining = reader.GetBoolean(1);
@@ -660,14 +734,21 @@ public sealed class ServerDeploymentRegistry : IDisposable
                         {
                             this.drainedIds.Add((tenant, depId));
                             this.byId[(tenant, depId)] = cached with { Draining = true };
+                            stateChanged = true;
                         }
                     }
                     else
                     {
                         (missingIds ??= []).Add(depId);
+                        stateChanged = true;
                     }
                 }
             }
+        }
+
+        if (this.AfterTenantSyncSnapshotForTesting is { } afterSnapshotHook)
+        {
+            await afterSnapshotHook(tenant);
         }
 
         if (missingIds is { Count: > 0 })
@@ -680,10 +761,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 ORDER BY registered_at ASC
                 """,
                 conn);
-            loadCmd.Parameters.AddWithValue(tenant);
-            loadCmd.Parameters.AddWithValue(missingIds.ToArray());
-            await using var reader = await loadCmd.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            loadCmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = tenant });
+            loadCmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = missingIds.ToArray() });
+            await using var reader = await loadCmd.ExecuteReaderAsync(CancellationToken.None);
+            while (await reader.ReadAsync(CancellationToken.None))
             {
                 string depId = reader.GetString(0);
                 string depName = reader.GetString(1);
@@ -692,7 +773,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 string manifestJson = reader.GetString(4);
                 string schemasJson = reader.GetString(5);
                 bool draining = reader.GetBoolean(6);
-                DateTimeOffset registeredAt = await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken);
+                DateTimeOffset registeredAt = await reader.GetFieldValueAsync<DateTimeOffset>(7, CancellationToken.None);
 
                 var manifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(manifestJson, WireOptions);
                 if (manifest is null)
@@ -707,7 +788,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
             }
         }
 
-        this.RebuildTenantActiveJobEndpoints(tenant);
+        if (stateChanged)
+        {
+            this.RebuildTenantActiveJobEndpoints(tenant);
+        }
     }
 
     private bool ShouldSyncTenantFromDatabase(string? deploymentOverride)
@@ -725,6 +809,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
     private void RebuildTenantActiveJobEndpoints(string tenant)
     {
+        Interlocked.Increment(ref this.endpointRebuildCount);
         lock (this.routingGate)
         {
             foreach (var ((jobTenant, jobKey), candidates) in this.jobDeployments)
@@ -1299,6 +1384,13 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 }
             }
         }
+    }
+
+    private sealed class TenantRefreshState
+    {
+        public bool Active { get; set; }
+
+        public TaskCompletionSource<bool>? NextGeneration { get; set; }
     }
 
     private sealed record CachedDeployment(

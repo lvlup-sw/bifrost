@@ -107,7 +107,10 @@ public sealed partial class ServerWorkflowRuntime
         }
     }
 
-    private sealed class ServerTransition(ServerWorkflowRuntime runtime, SpeculativeContinuationV1 continuation) : ServerKernel.Transition
+    private sealed class ServerTransition(
+        ServerWorkflowRuntime runtime,
+        SpeculativeContinuationV1 continuation,
+        ValidatedStateEnvelope validatedState) : ServerKernel.Transition
     {
         internal override int ExpectedRunRevision => continuation.ExpectedRunRevision;
 
@@ -123,11 +126,18 @@ public sealed partial class ServerWorkflowRuntime
 
         internal override bool IsSettled => IsSettledForAttach(DetermineStatusFromContinuation(continuation));
 
-        internal override string StateJson => SerializeStoredStateEnvelope(continuation.NextState);
+        internal override string StateJson => SerializeStoredStateEnvelope(
+            continuation.NextState,
+            validatedState.Payload,
+            validatedState.IsCompactInline);
 
-        internal override string LoopsJson => JsonSerializer.Serialize(continuation.LoopIterations, WireOptions);
+        internal override string LoopsJson => continuation.LoopIterations is { Count: > 0 }
+            ? JsonSerializer.Serialize(continuation.LoopIterations, WireOptions)
+            : "{}";
 
-        internal override string VisitedJson => JsonSerializer.Serialize<string[]>(this.NextNode is { } node ? [node] : [], WireOptions);
+        internal override string VisitedJson => this.NextNode is { } node
+            ? JsonSerializer.Serialize<string[]>([node], WireOptions)
+            : "[]";
 
         internal override string StagedJson => SerializeStoredStagedDispatch(continuation.NextDispatch!);
 
@@ -226,7 +236,7 @@ public sealed partial class ServerWorkflowRuntime
                 requestSchemaId: staged.RequestSchemaId,
                 effectScope: effectScope,
                 hydratePriorMemos: false,
-                input: ToJsonElement(staged.Request),
+                input: UnwrapOrSerializeJsonElement(staged.Request),
                 continuationContext: continuationContext,
                 invocationId: invocationId,
                 intentScope: scope);

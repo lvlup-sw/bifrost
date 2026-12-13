@@ -9,6 +9,7 @@ using System.Text.Json;
 
 using Bifrost.Contracts.Generated;
 
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -172,6 +173,106 @@ public sealed partial class BifrostServerTests
         for (int index = 1; index < reader.FieldCount; index++)
         {
             await Assert.That(reader.GetInt64(index)).IsEqualTo(0L);
+        }
+    }
+
+    [Test]
+    [Arguments("single-line-span")]
+    [Arguments("bom-crlf-multiframe")]
+    [Arguments("fragmented-multisegment")]
+    public async Task UnaryStepExecutorDecodesSingleLineSpanAndStreamReaderFallbackFrames(string mode)
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = timeout.Token;
+
+        string largePadding = new('z', 9000);
+        DateTimeOffset expectedHeartbeat = new(2026, 12, 13, 5, 0, 0, TimeSpan.Zero);
+
+        await using var worker = await StartLoopbackHttp2AppAsync(app =>
+        {
+            app.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
+            {
+                var req = await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted);
+                http.Response.StatusCode = StatusCodes.Status200OK;
+                http.Response.ContentType = "application/x-ndjson";
+
+                var hb = new StepHeartbeatFrameV1
+                {
+                    ObservedAtUtc = expectedHeartbeat.ToString("O"),
+                    ProgressDetail = "tick",
+                };
+                var completed = new StepCompletedFrameV1
+                {
+                    Outcome = StepAttemptOutcomeKindV1.Succeeded,
+                    Result = JsonSerializer.SerializeToElement(new { echo = req!.OperationKey, pad = mode == "fragmented-multisegment" ? largePadding : "ok" }, WireOptions),
+                    ResultSchemaId = "bifrost.json",
+                };
+
+                if (mode == "single-line-span")
+                {
+                    string single = JsonSerializer.Serialize<StepStreamFrameV1>(completed, WireOptions) + "\n";
+                    await http.Response.Body.WriteAsync(System.Text.Encoding.UTF8.GetBytes(single), http.RequestAborted);
+                    await http.Response.Body.FlushAsync(http.RequestAborted);
+                }
+                else if (mode == "bom-crlf-multiframe")
+                {
+                    string coalesced =
+                        JsonSerializer.Serialize<StepStreamFrameV1>(hb, WireOptions) + "\r\n\r\n" +
+                        JsonSerializer.Serialize<StepStreamFrameV1>(completed, WireOptions) + "\r\n";
+                    byte[] bodyBytes = System.Text.Encoding.UTF8.GetBytes(coalesced);
+                    byte[] withBom = [0xEF, 0xBB, 0xBF, .. bodyBytes];
+                    await http.Response.Body.WriteAsync(withBom, http.RequestAborted);
+                    await http.Response.Body.FlushAsync(http.RequestAborted);
+                }
+                else
+                {
+                    byte[] lineBytes = System.Text.Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize<StepStreamFrameV1>(completed, WireOptions) + "\n");
+                    for (int offset = 0; offset < lineBytes.Length; offset += 97)
+                    {
+                        int count = Math.Min(97, lineBytes.Length - offset);
+                        await http.Response.Body.WriteAsync(lineBytes.AsMemory(offset, count), http.RequestAborted);
+                        await http.Response.Body.FlushAsync(http.RequestAborted);
+                        await Task.Yield();
+                    }
+                }
+            });
+        });
+
+        await using var server = await StartServerHostAsync(db.ConnectionString, worker.BaseUri);
+        var executor = server.App.Services.GetRequiredService<HttpStepExecutor>();
+        Guid workId = Guid.CreateVersion7();
+        var execReq = new Bifrost.Durable.Workflow.StepExecutionRequest
+        {
+            Address = new Bifrost.Execution.Continuation.DispatchAddress("tenant-ndjson", "scope-ndjson", 1, Guid.CreateVersion7()),
+            WorkId = workId,
+            LeaseId = Guid.CreateVersion7(),
+            AttemptId = Guid.CreateVersion7(),
+            EffectId = Guid.CreateVersion7(),
+            ActivationId = "dep-ndjson",
+            GraphDigest = ServerWorkflowRuntime.EmptyGraphDigest,
+            Executable = new Bifrost.Services.Compilation.ActivatedJobExecutable(
+                new Bifrost.Services.VersionedKey("ndjson-job", 1),
+                "ndjson-job",
+                ServerWorkflowRuntime.EmptyGraphDigest,
+                ServerWorkflowRuntime.EmptyGraphDigest,
+                ServerWorkflowRuntime.EmptyGraphDigest,
+                ServerWorkflowRuntime.EmptyGraphDigest),
+            OperationKey = "op-" + mode,
+            InputSchema = "bifrost.json",
+            InputUtf8 = "{}"u8.ToArray(),
+            ResultSchema = "bifrost.json",
+            ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(5),
+        };
+
+        var outcome = await executor.ExecuteAsync(execReq, token);
+        await Assert.That(outcome.Outcome.Kind).IsEqualTo(Bifrost.Durable.Allocation.AllocationOutcomeKind.Succeeded);
+        await Assert.That(outcome.Result!.Value.GetProperty("echo").GetString()).IsEqualTo("op-" + mode);
+        if (mode == "fragmented-multisegment")
+        {
+            await Assert.That(outcome.Result.Value.GetProperty("pad").GetString()).IsEqualTo(largePadding);
         }
     }
 }

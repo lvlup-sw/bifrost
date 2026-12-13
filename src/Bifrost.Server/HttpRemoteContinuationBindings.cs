@@ -24,16 +24,15 @@ namespace Bifrost.Server;
 /// </summary>
 public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
 {
-    private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
-    {
-        WriteIndented = false,
-    };
+    private static readonly MediaTypeHeaderValue JsonContentTypeHeader = new("application/json");
+    private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
     private readonly HttpClient httpClient;
     private readonly bool ownsHttpClient;
     private readonly IServerHandlerEndpointResolver endpointResolver;
     private readonly int maxBatchSize;
     private readonly TimeSpan unaryTimeout;
+    private readonly ConcurrentDictionary<Uri, Uri> bindingUris = new();
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId, string GraphDigest), Channel<PendingItem>> lanes = new();
     private readonly ConcurrentDictionary<(string Tenant, string DeploymentId, string BindingId), string> pointerHints = new();
     private readonly CancellationTokenSource shutdownCts = new();
@@ -205,7 +204,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentNullException.ThrowIfNull(request);
         Uri baseUri = this.endpointResolver.ResolveEndpoint(tenant, request.DeploymentId);
-        Uri targetUri = new(baseUri, "/bifrost/v1/bindings:evaluate");
+        Uri targetUri = this.bindingUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/bindings:evaluate"));
 
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.bindings.evaluate");
         activity?.SetTag("bifrost.tenant", tenant);
@@ -218,9 +217,10 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
         };
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out _, out _);
-        byte[] body = JsonSerializer.SerializeToUtf8Bytes(request, WireOptions);
-        httpRequest.Content = new ByteArrayContent(body);
-        httpRequest.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        using var pooledBody = new HttpStepExecutor.PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
+        HttpStepExecutor.SerializeToBuffer(pooledBody, request);
+        httpRequest.Content = new ReadOnlyMemoryContent(pooledBody.WrittenMemory);
+        httpRequest.Content.Headers.ContentType = JsonContentTypeHeader;
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(this.unaryTimeout);
@@ -230,6 +230,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         {
             using var response = await this.httpClient.SendAsync(httpRequest, effectiveToken);
             response.EnsureSuccessStatusCode();
+            pooledBody.MarkConfirmedConsumed();
             await using var responseStream = await response.Content.ReadAsStreamAsync(effectiveToken);
             var parsed = await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(responseStream, WireOptions, effectiveToken)
                 ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");

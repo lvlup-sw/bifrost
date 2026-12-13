@@ -7,6 +7,7 @@
 using System.Collections.Concurrent;
 using System.Data;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -36,10 +37,7 @@ public sealed partial class ServerWorkflowRuntime
 {
     internal const string EmptyGraphDigest = "0000000000000000000000000000000000000000000000000000000000000000";
 
-    private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
-    {
-        WriteIndented = false,
-    };
+    private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
     private readonly ServerKernel kernel;
     private readonly NpgsqlDataSource dataSource;
@@ -616,7 +614,7 @@ public sealed partial class ServerWorkflowRuntime
             continuation = evalResult.Continuation;
         }
 
-        this.ValidateStateEnvelope(continuation.NextState);
+        var validatedNext = this.ValidateAndPrepareStateEnvelope(continuation.NextState);
         return await this.CommitNewWorkflowRunAsync(
             tenant,
             request.WorkflowName,
@@ -625,6 +623,7 @@ public sealed partial class ServerWorkflowRuntime
             request.OperationKey,
             binding,
             continuation,
+            validatedNext,
             initialSignal: null,
             cancellationToken);
     }
@@ -672,6 +671,7 @@ public sealed partial class ServerWorkflowRuntime
                 throw new InvalidOperationException($"SignalWithStart initial evaluation failed: {startEval.ErrorMessage}");
             }
 
+            var validatedStartNext = this.ValidateAndPrepareStateEnvelope(startEval.Continuation.NextState);
             var signal = new ServerWorkflowSignalRequest
             {
                 SignalName = request.SignalName,
@@ -686,6 +686,7 @@ public sealed partial class ServerWorkflowRuntime
                 request.SignalDeduplicationId,
                 binding,
                 startEval.Continuation,
+                validatedStartNext,
                 signal,
                 cancellationToken);
             if (created.Status == ServerWorkflowRunStatus.Waiting)
@@ -1002,12 +1003,14 @@ public sealed partial class ServerWorkflowRuntime
             }
             catch (JsonException)
             {
+                await this.LeaveLanesAsync(grant, grant, lease, fromDispatcherWorker);
                 return new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "MalformedLeasePayload");
             }
         }
 
         if (payload is null)
         {
+            await this.LeaveLanesAsync(grant, grant, lease, fromDispatcherWorker);
             return new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "NullLeasePayload");
         }
 
@@ -1016,7 +1019,13 @@ public sealed partial class ServerWorkflowRuntime
             !string.IsNullOrWhiteSpace(payload.WorkflowName) &&
             !string.IsNullOrWhiteSpace(payload.WorkflowScope))
         {
-            payload = await this.TryHydrateCarrierStepPayloadFromRunAsync(grant.Tenant, grant.InvocationId, payload, cancellationToken);
+            payload = await this.TryHydrateCarrierStepPayloadFromRunAsync(
+                grant.Tenant,
+                grant.InvocationId,
+                grant.WorkId,
+                grant.KernelLease,
+                payload,
+                cancellationToken);
             if (payload is null)
             {
                 await this.LeaveLanesAsync(grant, grant, lease, fromDispatcherWorker);
@@ -1165,14 +1174,14 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             this.attemptCounts.TryRemove((currentGrant.Tenant, currentGrant.InvocationId), out _);
-            string? resultText = stepOutcome.Result is { } typedResult
-                ? typedResult.Value.GetRawText()
-                : null;
+            string? resultText = workflowStep ? null : stepOutcome.Result?.Value.GetRawText();
 
             if (workflowStep)
             {
+                ValidatedStateEnvelope validatedNext = default;
                 bool canFuse = stepOutcome.Outcome.Kind == AllocationOutcomeKind.Succeeded &&
-                    speculative is not null && this.StateEnvelopeError(speculative.NextState) is null;
+                    speculative is not null &&
+                    this.TryPrepareStateEnvelope(speculative.NextState, out validatedNext, out _);
                 if (canFuse &&
                     speculative is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } &&
                     string.IsNullOrEmpty(nextDispatch.FairnessKey) &&
@@ -1182,7 +1191,7 @@ public sealed partial class ServerWorkflowRuntime
                         currentGrant,
                         currentLease,
                         DescribeRun(currentPayload),
-                        new ServerTransition(this, speculative),
+                        new ServerTransition(this, speculative!, validatedNext),
                         cancellationToken);
                     if (fused is { } nextStep)
                     {
@@ -1194,6 +1203,7 @@ public sealed partial class ServerWorkflowRuntime
                     }
                 }
 
+                resultText = stepOutcome.Result?.Value.GetRawText();
                 if (canFuse &&
                     speculative is { NextDispatch: null } &&
                     string.IsNullOrEmpty(speculative.NextNode))
@@ -1207,7 +1217,7 @@ public sealed partial class ServerWorkflowRuntime
                             currentLease,
                             DescribeRun(currentPayload),
                             resultText ?? string.Empty,
-                            new ServerTransition(this, speculative),
+                            new ServerTransition(this, speculative, validatedNext),
                             fromDispatcherWorker,
                             cancellationToken))
                     {
@@ -1422,6 +1432,16 @@ public sealed partial class ServerWorkflowRuntime
     private static string FormatRunWaiterKey(string tenant, string workflowName, int workflowVersion, string scope) =>
         string.Create(CultureInfo.InvariantCulture, $"{tenant}\0{workflowName}@{workflowVersion}\0{scope}");
 
+    private static JsonElement UnwrapOrSerializeJsonElement(object? value)
+    {
+        if (value is JsonElement element)
+        {
+            return element;
+        }
+
+        return JsonSerializer.SerializeToElement(value, WireOptions);
+    }
+
     private static JsonElement ToJsonElement(object? value)
     {
         if (value is JsonElement element)
@@ -1429,9 +1449,33 @@ public sealed partial class ServerWorkflowRuntime
             return element.Clone();
         }
 
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value, WireOptions);
-        using var doc = JsonDocument.Parse(bytes);
-        return doc.RootElement.Clone();
+        return JsonSerializer.SerializeToElement(value, WireOptions);
+    }
+
+    private static bool MatchesPrefixedSha256(ReadOnlySpan<byte> rawUtf8, string? digest)
+    {
+        if (digest is not { Length: 71 } || !digest.StartsWith("sha256:", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(rawUtf8, hash);
+        Span<char> hex = stackalloc char[64];
+        Convert.TryToHexStringLower(hash, hex, out _);
+        return digest.AsSpan(7).SequenceEqual(hex);
+    }
+
+    private static string ComputeFastPrefixedSha256(JsonElement element)
+    {
+        ReadOnlySpan<byte> rawUtf8 = JsonMarshal.GetRawUtf8Value(element);
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(rawUtf8, hash);
+        return string.Create(71, hash, static (chars, digest) =>
+        {
+            "sha256:".CopyTo(chars);
+            Convert.TryToHexStringLower(digest, chars[7..], out _);
+        });
     }
 
     private void PulseAttachWaiters(string tenant, string workflowName, int workflowVersion, string scope)
@@ -1448,51 +1492,71 @@ public sealed partial class ServerWorkflowRuntime
 
     private ServerTransition ValidatedTransition(SpeculativeContinuationV1 continuation)
     {
-        this.ValidateStateEnvelope(continuation.NextState);
-        return new ServerTransition(this, continuation);
+        var validated = this.ValidateAndPrepareStateEnvelope(continuation.NextState);
+        return new ServerTransition(this, continuation, validated);
     }
 
     private void ValidateStateEnvelope(StateEnvelopeV1 envelope)
     {
-        if (this.StateEnvelopeError(envelope) is { } error)
+        if (!this.TryPrepareStateEnvelope(envelope, out _, out var error))
         {
-            throw error;
+            throw error!;
         }
+    }
+
+    private ValidatedStateEnvelope ValidateAndPrepareStateEnvelope(StateEnvelopeV1 envelope)
+    {
+        if (!this.TryPrepareStateEnvelope(envelope, out var validated, out var error))
+        {
+            throw error!;
+        }
+
+        return validated;
     }
 
     /// <summary>
     /// A malformed success cannot enter a lane. Let the host check outstanding permits before
     /// surfacing the validation error so a bad continuation cannot bypass quarantine.
     /// </summary>
-    private Exception? StateEnvelopeError(StateEnvelopeV1? envelope)
+    private bool TryPrepareStateEnvelope(
+        StateEnvelopeV1? envelope,
+        out ValidatedStateEnvelope validated,
+        out Exception? error)
     {
+        validated = default;
         if (envelope is null)
         {
-            return new ArgumentNullException(nameof(envelope));
+            error = new ArgumentNullException(nameof(envelope));
+            return false;
         }
 
         if (envelope.MaxInlineBytes > this.options.MaxInlineStateBytes)
         {
-            return new ArgumentOutOfRangeException(
+            error = new ArgumentOutOfRangeException(
                 nameof(envelope),
                 $"StateEnvelope maxInlineBytes ({envelope.MaxInlineBytes}) exceeds configured limit ({this.options.MaxInlineStateBytes}).");
+            return false;
         }
 
-        JsonElement payloadElement = ToJsonElement(envelope.Payload);
-        int utf8Length = Encoding.UTF8.GetByteCount(payloadElement.GetRawText());
+        JsonElement payloadElement = UnwrapOrSerializeJsonElement(envelope.Payload);
+        ReadOnlySpan<byte> rawUtf8 = JsonMarshal.GetRawUtf8Value(payloadElement);
+        int utf8Length = rawUtf8.Length;
         if (utf8Length > Math.Min(envelope.MaxInlineBytes, this.options.MaxInlineStateBytes))
         {
-            return new InvalidOperationException(
+            error = new InvalidOperationException(
                 $"Inline workflow state payload ({utf8Length} bytes) exceeds inline budget ({Math.Min(envelope.MaxInlineBytes, this.options.MaxInlineStateBytes)} bytes).");
+            return false;
         }
 
-        return null;
+        bool isCompactInline = string.Equals(envelope.Encoding, "inline", StringComparison.Ordinal) &&
+            envelope.MaxInlineBytes == 262_144 &&
+            MatchesPrefixedSha256(rawUtf8, envelope.Digest);
+        validated = new ValidatedStateEnvelope(payloadElement, isCompactInline);
+        error = null;
+        return true;
     }
 
-    private readonly record struct BindingKey(string Tenant, string Name, int Version, string? DeploymentOverride);
-
-    private readonly Lock bindingGate = new();
-    private readonly Dictionary<BindingKey, Task<RegisteredWorkflowBinding>> pendingBindings = new();
+    internal readonly record struct ValidatedStateEnvelope(JsonElement Payload, bool IsCompactInline);
 
     private ValueTask<RegisteredWorkflowBinding> ResolveWorkflowBindingAsync(
         string tenant,
@@ -1502,35 +1566,7 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var key = new BindingKey(tenant, workflowName, workflowVersion, deploymentOverride);
-        Task<RegisteredWorkflowBinding> read;
-        lock (this.bindingGate)
-        {
-            if (!this.pendingBindings.TryGetValue(key, out read!))
-            {
-                read = this.ReadBindingBatchAsync(key);
-                this.pendingBindings.Add(key, read);
-            }
-        }
-
-        return new ValueTask<RegisteredWorkflowBinding>(read.WaitAsync(cancellationToken));
-    }
-
-    /// <summary>
-    /// Concurrent starts with the same routing inputs can share a lookup only until the lookup starts.
-    /// Force an asynchronous continuation so even a completed timer cannot remove the group before it is published.
-    /// Remove the group under the gate before opening the database snapshot so a subsequent rollout or
-    /// drain is visible even if the previous lookup is still in flight.
-    /// </summary>
-    private async Task<RegisteredWorkflowBinding> ReadBindingBatchAsync(BindingKey key)
-    {
-        await Task.Delay(1).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-        lock (this.bindingGate)
-        {
-            this.pendingBindings.Remove(key);
-        }
-
-        return await this.ReadWorkflowBindingAsync(key.Tenant, key.Name, key.Version, key.DeploymentOverride, CancellationToken.None);
+        return this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, deploymentOverride, cancellationToken);
     }
 
     private async ValueTask<RegisteredWorkflowBinding> ReadWorkflowBindingAsync(
@@ -1576,6 +1612,7 @@ public sealed partial class ServerWorkflowRuntime
         string? operationKey,
         RegisteredWorkflowBinding binding,
         SpeculativeContinuationV1 continuation,
+        ValidatedStateEnvelope validatedNext,
         ServerWorkflowSignalRequest? initialSignal,
         CancellationToken cancellationToken)
     {
@@ -1585,7 +1622,7 @@ public sealed partial class ServerWorkflowRuntime
                 tenant,
                 new WorkflowKernel.Run(workflowName, workflowVersion, scope, binding.DeploymentId, binding.GraphDigest, 1),
                 operationKey,
-                new ServerTransition(this, continuation),
+                new ServerTransition(this, continuation, validatedNext),
                 cancellationToken);
         }
 
@@ -2437,26 +2474,49 @@ public sealed partial class ServerWorkflowRuntime
     private async ValueTask<DispatchedGrantPayload?> TryHydrateCarrierStepPayloadFromRunAsync(
         string tenant,
         Guid invocationId,
+        Guid workId,
+        bool kernelLease,
         DispatchedGrantPayload stub,
         CancellationToken cancellationToken)
     {
         await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
-            """
-            SELECT deployment_id, graph_digest, generation, revision, current_node, current_effect_scope,
-                   state_envelope::text, loop_iterations::text, staged_dispatch::text
-            FROM bifrost_server.workflow_run
-            WHERE tenant = $1
-              AND workflow_name = $2
-              AND workflow_version = $3
-              AND scope = $4
-              AND status = 'Running'
-            """,
+            kernelLease
+                ? """
+                  SELECT r.deployment_id, r.graph_digest, r.generation, r.revision, r.current_node, r.current_effect_scope,
+                         r.state_envelope::text, r.loop_iterations::text, r.staged_dispatch::text, r.scope
+                  FROM bifrost_server.workflow_slot AS s
+                  JOIN bifrost_server.workflow_run AS r
+                    ON r.tenant = s.tenant
+                   AND r.workflow_name = s.workflow_name
+                   AND r.workflow_version = s.workflow_version
+                   AND r.scope = s.scope
+                  WHERE s.tenant = $1
+                    AND s.work_id = $2
+                    AND r.status = 'Running'
+                  """
+                : """
+                  SELECT deployment_id, graph_digest, generation, revision, current_node, current_effect_scope,
+                         state_envelope::text, loop_iterations::text, staged_dispatch::text, scope
+                  FROM bifrost_server.workflow_run
+                  WHERE tenant = $1
+                    AND workflow_name = $2
+                    AND workflow_version = $3
+                    AND scope = $4
+                    AND status = 'Running'
+                  """,
             conn);
         cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(stub.WorkflowName!);
-        cmd.Parameters.AddWithValue(stub.EffectiveWorkflowVersion);
-        cmd.Parameters.AddWithValue(stub.WorkflowScope!);
+        if (kernelLease)
+        {
+            cmd.Parameters.AddWithValue(workId);
+        }
+        else
+        {
+            cmd.Parameters.AddWithValue(stub.WorkflowName!);
+            cmd.Parameters.AddWithValue(stub.EffectiveWorkflowVersion);
+            cmd.Parameters.AddWithValue(stub.WorkflowScope!);
+        }
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -2479,6 +2539,7 @@ public sealed partial class ServerWorkflowRuntime
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(reader.GetString(7), WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
         var staged = DeserializeStoredStagedDispatch(reader.GetString(8));
+        string resolvedScope = reader.GetString(9);
         if (state is null || staged is null)
         {
             return null;
@@ -2488,6 +2549,7 @@ public sealed partial class ServerWorkflowRuntime
         {
             DeploymentId = deploymentId,
             GraphDigest = graphDigest,
+            WorkflowScope = resolvedScope,
             Generation = generation,
             JobName = staged.JobName,
             JobVersion = staged.JobVersion,
@@ -2499,7 +2561,7 @@ public sealed partial class ServerWorkflowRuntime
             {
                 WorkflowName = stub.WorkflowName!,
                 WorkflowVersion = stub.EffectiveWorkflowVersion,
-                Scope = stub.WorkflowScope!,
+                Scope = resolvedScope,
                 DeploymentId = deploymentId,
                 GraphDigest = graphDigest,
                 CurrentNode = currentNode,
@@ -2597,10 +2659,16 @@ public sealed partial class ServerWorkflowRuntime
 
     internal static string SerializeStoredStateEnvelope(StateEnvelopeV1 state)
     {
-        JsonElement payloadEl = ToJsonElement(state.Payload);
-        if (string.Equals(state.Encoding, "inline", StringComparison.Ordinal) &&
+        JsonElement payloadEl = UnwrapOrSerializeJsonElement(state.Payload);
+        bool isCompactInline = string.Equals(state.Encoding, "inline", StringComparison.Ordinal) &&
             state.MaxInlineBytes == 262_144 &&
-            string.Equals(state.Digest, ServerStepStore.ComputePrefixedSha256(payloadEl), StringComparison.Ordinal))
+            MatchesPrefixedSha256(JsonMarshal.GetRawUtf8Value(payloadEl), state.Digest);
+        return SerializeStoredStateEnvelope(state, payloadEl, isCompactInline);
+    }
+
+    internal static string SerializeStoredStateEnvelope(StateEnvelopeV1 state, JsonElement payloadEl, bool isCompactInline)
+    {
+        if (isCompactInline)
         {
             return JsonSerializer.Serialize(
                 new CompactStoredStateEnvelope
@@ -2636,7 +2704,7 @@ public sealed partial class ServerWorkflowRuntime
         {
             SchemaId = schemaId,
             SchemaVersion = schemaVersion,
-            Digest = ServerStepStore.ComputePrefixedSha256(payload),
+            Digest = ComputeFastPrefixedSha256(payload),
             Encoding = "inline",
             MaxInlineBytes = 262_144,
             Payload = payload,
@@ -2652,7 +2720,7 @@ public sealed partial class ServerWorkflowRuntime
                 OperationKey = staged.OperationKey,
                 RequestSchemaId = staged.RequestSchemaId,
                 DeadlineUtc = staged.DeadlineUtc,
-                Request = ToJsonElement(staged.Request),
+                Request = UnwrapOrSerializeJsonElement(staged.Request),
                 FairnessKey = string.IsNullOrEmpty(staged.FairnessKey) ? null : staged.FairnessKey,
                 Pool = string.IsNullOrEmpty(staged.Pool) ? null : staged.Pool,
             },
@@ -2685,12 +2753,12 @@ public sealed partial class ServerWorkflowRuntime
         StagedDispatchIntentV1? staged,
         DateTimeOffset recordedAtUtc)
     {
-        JsonElement payloadEl = ToJsonElement(state.Payload);
+        JsonElement payloadEl = UnwrapOrSerializeJsonElement(state.Payload);
         bool canInlineCompactState =
             state.SchemaVersion == 1 &&
             string.Equals(state.Encoding, "inline", StringComparison.Ordinal) &&
             state.MaxInlineBytes == 262_144 &&
-            string.Equals(state.Digest, ServerStepStore.ComputePrefixedSha256(payloadEl), StringComparison.Ordinal);
+            MatchesPrefixedSha256(JsonMarshal.GetRawUtf8Value(payloadEl), state.Digest);
 
         CompactStoredStagedDispatch? compactStaged = staged is null
             ? null
@@ -2701,7 +2769,7 @@ public sealed partial class ServerWorkflowRuntime
                 OperationKey = staged.OperationKey,
                 RequestSchemaId = staged.RequestSchemaId,
                 DeadlineUtc = staged.DeadlineUtc,
-                Request = ToJsonElement(staged.Request),
+                Request = UnwrapOrSerializeJsonElement(staged.Request),
                 FairnessKey = string.IsNullOrEmpty(staged.FairnessKey) ? null : staged.FairnessKey,
                 Pool = string.IsNullOrEmpty(staged.Pool) ? null : staged.Pool,
             };
@@ -2734,87 +2802,6 @@ public sealed partial class ServerWorkflowRuntime
             FairnessKey = el.TryGetProperty("f", out var fProp) && fProp.ValueKind == JsonValueKind.String ? fProp.GetString() : null,
             Pool = el.TryGetProperty("o", out var oProp) && oProp.ValueKind == JsonValueKind.String ? oProp.GetString() : null,
         };
-
-    private sealed record CompactStoredStateEnvelope
-    {
-        [JsonPropertyName("schemaId")]
-        public required string SchemaId { get; init; }
-
-        [JsonPropertyName("schemaVersion")]
-        public required int SchemaVersion { get; init; }
-
-        [JsonPropertyName("payload")]
-        public required JsonElement Payload { get; init; }
-    }
-
-    private sealed record CompactStoredStagedDispatch
-    {
-        [JsonPropertyName("j")]
-        public required string JobName { get; init; }
-
-        [JsonPropertyName("v")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public int? JobVersion { get; init; }
-
-        [JsonPropertyName("k")]
-        public required string OperationKey { get; init; }
-
-        [JsonPropertyName("s")]
-        public required string RequestSchemaId { get; init; }
-
-        [JsonPropertyName("u")]
-        public required string DeadlineUtc { get; init; }
-
-        [JsonPropertyName("q")]
-        public required JsonElement Request { get; init; }
-
-        [JsonPropertyName("f")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? FairnessKey { get; init; }
-
-        [JsonPropertyName("o")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? Pool { get; init; }
-    }
-
-    private sealed record CompactStoredCheckpointEntry
-    {
-        [JsonPropertyName("r")]
-        public required int Revision { get; init; }
-
-        [JsonPropertyName("g")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public long? Generation { get; init; }
-
-        [JsonPropertyName("n")]
-        public required string NodeKey { get; init; }
-
-        [JsonPropertyName("e")]
-        public required string EffectScope { get; init; }
-
-        [JsonPropertyName("i")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? StateSchemaId { get; init; }
-
-        [JsonPropertyName("p")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public JsonElement? StatePayload { get; init; }
-
-        [JsonPropertyName("s")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public StateEnvelopeV1? FullState { get; init; }
-
-        [JsonPropertyName("l")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public IReadOnlyDictionary<string, int>? Loops { get; init; }
-
-        [JsonPropertyName("c")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public CompactStoredStagedDispatch? CompactDispatch { get; init; }
-
-        [JsonPropertyName("m")]
-        public required long RecordedEpochMs { get; init; }
-    }
 
     private sealed record RegisteredWorkflowBinding(
         string DeploymentId,
@@ -3017,4 +3004,85 @@ internal sealed class ServerPostgresInspectionSource(
         IReadOnlySet<string> grants,
         CancellationToken cancellationToken = default) =>
         ValueTask.FromResult<WorkflowInspectedApproval?>(null);
+}
+
+internal sealed record CompactStoredStateEnvelope
+{
+    [JsonPropertyName("schemaId")]
+    public required string SchemaId { get; init; }
+
+    [JsonPropertyName("schemaVersion")]
+    public required int SchemaVersion { get; init; }
+
+    [JsonPropertyName("payload")]
+    public required JsonElement Payload { get; init; }
+}
+
+internal sealed record CompactStoredStagedDispatch
+{
+    [JsonPropertyName("j")]
+    public required string JobName { get; init; }
+
+    [JsonPropertyName("v")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? JobVersion { get; init; }
+
+    [JsonPropertyName("k")]
+    public required string OperationKey { get; init; }
+
+    [JsonPropertyName("s")]
+    public required string RequestSchemaId { get; init; }
+
+    [JsonPropertyName("u")]
+    public required string DeadlineUtc { get; init; }
+
+    [JsonPropertyName("q")]
+    public required JsonElement Request { get; init; }
+
+    [JsonPropertyName("f")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FairnessKey { get; init; }
+
+    [JsonPropertyName("o")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Pool { get; init; }
+}
+
+internal sealed record CompactStoredCheckpointEntry
+{
+    [JsonPropertyName("r")]
+    public required int Revision { get; init; }
+
+    [JsonPropertyName("g")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? Generation { get; init; }
+
+    [JsonPropertyName("n")]
+    public required string NodeKey { get; init; }
+
+    [JsonPropertyName("e")]
+    public required string EffectScope { get; init; }
+
+    [JsonPropertyName("i")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StateSchemaId { get; init; }
+
+    [JsonPropertyName("p")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? StatePayload { get; init; }
+
+    [JsonPropertyName("s")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StateEnvelopeV1? FullState { get; init; }
+
+    [JsonPropertyName("l")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, int>? Loops { get; init; }
+
+    [JsonPropertyName("c")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CompactStoredStagedDispatch? CompactDispatch { get; init; }
+
+    [JsonPropertyName("m")]
+    public required long RecordedEpochMs { get; init; }
 }

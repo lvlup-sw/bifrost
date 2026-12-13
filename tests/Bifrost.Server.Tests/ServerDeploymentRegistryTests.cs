@@ -247,6 +247,209 @@ public sealed class ServerDeploymentRegistryTests
         await Assert.That(drainAfterFinish.IsSafeToRetire).IsTrue();
     }
 
+    [Test]
+    public async Task SyncTenantFromDatabaseCoalescesPostArrivalSnapshotIsolatesCancellationAndSkipsNoOpEndpointRebuilds()
+    {
+        string? rawConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        Skip.When(string.IsNullOrEmpty(rawConn), "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = rawConn!;
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        string serviceJson = BuildPortableServiceJson();
+
+        int v1HitsAfterDrain = 0;
+        int v2HitsAfterDrain = 0;
+        int drainedFlag = 0;
+
+        await using var workerV1 = await StartSdkWorkerAsync("orders-v1", registry =>
+        {
+            registry
+                .AddPortableServiceJson(serviceJson)
+                .AddWorkflowEvaluator("rollout-flow", 1, "orders.state", 1, (item, _) =>
+                {
+                    if (Volatile.Read(ref drainedFlag) != 0)
+                    {
+                        Interlocked.Increment(ref v1HitsAfterDrain);
+                    }
+
+                    return ValueTask.FromResult(new BindingEvaluateResultV1
+                    {
+                        ItemId = item.ItemId,
+                        Succeeded = true,
+                        Continuation = new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = 0,
+                            NextState = item.CurrentState!,
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        },
+                    });
+                });
+        });
+
+        await using var workerV2 = await StartSdkWorkerAsync("orders-v2", registry =>
+        {
+            registry
+                .AddPortableServiceJson(serviceJson)
+                .AddRawJobHandler("rollout-job", 1, (_, input, _) => ValueTask.FromResult(input))
+                .AddWorkflowEvaluator("rollout-flow", 1, "orders.state", 1, (item, _) =>
+                {
+                    if (Volatile.Read(ref drainedFlag) != 0)
+                    {
+                        Interlocked.Increment(ref v2HitsAfterDrain);
+                    }
+
+                    return ValueTask.FromResult(new BindingEvaluateResultV1
+                    {
+                        ItemId = item.ItemId,
+                        Succeeded = true,
+                        Continuation = new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = 0,
+                            NextState = item.CurrentState!,
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        },
+                    });
+                });
+        });
+
+        await using var replica1 = await StartServerHostAsync(db.ConnectionString);
+        await using var replica2 = await StartServerHostAsync(db.ConnectionString);
+        var reg1 = replica1.App.Services.GetRequiredService<ServerDeploymentRegistry>();
+        var reg2 = replica2.App.Services.GetRequiredService<ServerDeploymentRegistry>();
+        var runtime2 = replica2.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+
+        await reg1.RegisterDeploymentAsync("tenant-sync", new ServerRegisterDeploymentRequest
+        {
+            DeploymentId = "dep-v1",
+            BaseUri = workerV1.BaseUri,
+        });
+        await reg1.RegisterDeploymentAsync("tenant-sync", new ServerRegisterDeploymentRequest
+        {
+            DeploymentId = "dep-v2",
+            BaseUri = workerV2.BaseUri,
+        });
+
+        await reg2.SyncTenantFromDatabaseAsync("tenant-sync", CancellationToken.None);
+        long rebuildsAfterFirstSync = reg2.EndpointRebuildCount;
+        long queriesAfterFirstSync = reg2.DatabaseSyncQueryCount;
+        await Assert.That(rebuildsAfterFirstSync).IsEqualTo(1L);
+
+        await reg2.SyncTenantFromDatabaseAsync("tenant-sync", CancellationToken.None);
+        await Assert.That(reg2.DatabaseSyncQueryCount).IsEqualTo(queriesAfterFirstSync + 1);
+        await Assert.That(reg2.EndpointRebuildCount).IsEqualTo(rebuildsAfterFirstSync);
+
+        await using var dbRace = await PrivateDatabase.CreateAsync(baseConn);
+        await using var r1 = await StartServerHostAsync(dbRace.ConnectionString);
+        await using var r2 = await StartServerHostAsync(dbRace.ConnectionString);
+        var r1Reg = r1.App.Services.GetRequiredService<ServerDeploymentRegistry>();
+        var r2Reg = r2.App.Services.GetRequiredService<ServerDeploymentRegistry>();
+        var r2Runtime = r2.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+
+        await r1Reg.RegisterDeploymentAsync("tenant-d2", new ServerRegisterDeploymentRequest
+        {
+            DeploymentId = "dep-v1",
+            BaseUri = workerV1.BaseUri,
+        });
+        await r2Reg.SyncTenantFromDatabaseAsync("tenant-d2", CancellationToken.None);
+
+        var gen1SnapshotOpened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseGen1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int hookCalls = 0;
+        r2Reg.AfterTenantSyncSnapshotForTesting = async _ =>
+        {
+            if (Interlocked.Increment(ref hookCalls) == 1)
+            {
+                gen1SnapshotOpened.TrySetResult();
+                await releaseGen1.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        };
+
+        long baselineQueries = r2Reg.DatabaseSyncQueryCount;
+
+        Task callerA = r2Reg.SyncTenantFromDatabaseAsync("tenant-d2", CancellationToken.None);
+        await gen1SnapshotOpened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await r1Reg.RegisterDeploymentAsync("tenant-d2", new ServerRegisterDeploymentRequest
+        {
+            DeploymentId = "dep-v2",
+            BaseUri = workerV2.BaseUri,
+        });
+        _ = await r1Reg.MarkDrainingAsync("tenant-d2", "dep-v1");
+        Volatile.Write(ref drainedFlag, 1);
+
+        using var ctsD = new CancellationTokenSource();
+        var initEnvelope = MakeEnvelope("orders.state", 1, JsonSerializer.SerializeToElement(new { customerTier = "gold" }, WireOptions));
+        Task<ServerWorkflowSnapshot> callerB = r2Runtime.StartWorkflowAsync("tenant-d2", new ServerWorkflowStartRequest
+        {
+            WorkflowName = "rollout-flow",
+            WorkflowVersion = 1,
+            Scope = "run-b",
+            InitialState = initEnvelope,
+        }).AsTask();
+        Task<ServerWorkflowSnapshot> callerC = r2Runtime.StartWorkflowAsync("tenant-d2", new ServerWorkflowStartRequest
+        {
+            WorkflowName = "rollout-flow",
+            WorkflowVersion = 1,
+            Scope = "run-c",
+            InitialState = initEnvelope,
+        }).AsTask();
+        Task callerD = r2Reg.SyncTenantFromDatabaseAsync("tenant-d2", ctsD.Token);
+
+        await ctsD.CancelAsync();
+        bool dCancelled = false;
+        try
+        {
+            await callerD;
+        }
+        catch (TaskCanceledException)
+        {
+            dCancelled = true;
+        }
+
+        await Assert.That(dCancelled).IsTrue();
+        await Assert.That(callerB.IsCompleted).IsFalse();
+
+        releaseGen1.TrySetResult();
+        await callerA;
+        var snapB = await callerB.WaitAsync(TimeSpan.FromSeconds(5));
+        var snapC = await callerC.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.That(snapB.DeploymentId).IsEqualTo("dep-v2");
+        await Assert.That(snapC.DeploymentId).IsEqualTo("dep-v2");
+        await Assert.That(Volatile.Read(ref v1HitsAfterDrain)).IsEqualTo(0);
+        await Assert.That(Volatile.Read(ref v2HitsAfterDrain)).IsEqualTo(2);
+        await Assert.That(r2Reg.DatabaseSyncQueryCount - baselineQueries).IsEqualTo(2L);
+
+        using var bomClient = CreateHttp2Client(r2.BaseUri, "tenant-d2");
+        string paddedNote = new('x', 8500);
+        var bomWfStart = new ServerWorkflowStartRequest
+        {
+            WorkflowName = "rollout-flow",
+            WorkflowVersion = 1,
+            Scope = "run-bom-fragmented",
+            InitialState = MakeEnvelope("orders.state", 1, JsonSerializer.SerializeToElement(new { customerTier = "gold", note = paddedNote }, WireOptions)),
+        };
+        using var bomWfResp = await bomClient.PostAsync(
+            "/bifrost/v1/workflows:start",
+            new BomFragmentedJsonContent(JsonSerializer.SerializeToUtf8Bytes(bomWfStart, WireOptions)));
+        await Assert.That(bomWfResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        var bomJobStart = new ServerJobStartRequest
+        {
+            JobName = "rollout-job",
+            JobVersion = 1,
+            OperationKey = "op-bom-fragmented-job",
+            DeploymentId = "dep-v2",
+            Input = new { note = paddedNote },
+        };
+        using var bomJobResp = await bomClient.PostAsync(
+            "/bifrost/v1/jobs:start",
+            new BomFragmentedJsonContent(JsonSerializer.SerializeToUtf8Bytes(bomJobStart, WireOptions)));
+        await Assert.That(bomJobResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
+    }
+
     private static string BuildPortableServiceJson()
     {
         var compiled = ServiceCompiler.Compile(new ServiceDefinition(
@@ -355,6 +558,37 @@ public sealed class ServerDeploymentRegistryTests
         public int ToVersion => 2;
 
         public JsonElement Upcast(JsonElement priorState) => priorState.Clone();
+    }
+
+    private sealed class BomFragmentedJsonContent : HttpContent
+    {
+        private readonly byte[] utf8;
+
+        public BomFragmentedJsonContent(byte[] utf8)
+        {
+            this.utf8 = utf8;
+            this.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            await stream.WriteAsync(new byte[] { 0xEF, 0xBB, 0xBF });
+            await stream.FlushAsync();
+            await Task.Yield();
+            for (int offset = 0; offset < this.utf8.Length; offset += 113)
+            {
+                int count = Math.Min(113, this.utf8.Length - offset);
+                await stream.WriteAsync(this.utf8.AsMemory(offset, count));
+                await stream.FlushAsync();
+                await Task.Yield();
+            }
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
     }
 
     private sealed record RunningApp(WebApplication App, Uri BaseUri) : IAsyncDisposable
