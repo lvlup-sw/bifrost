@@ -22,15 +22,16 @@ namespace Bifrost.Server.Sdk;
 /// </summary>
 public sealed class HandlerAttemptContext
 {
-    private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
-    {
-        WriteIndented = false,
-    };
+    private static JsonSerializerOptions WireOptions => SdkWireJson.Options;
 
     private readonly HttpClient? serverClient;
     private readonly Uri? serverBaseUri;
     private readonly string serverApiPrefix;
     private readonly Func<StepStreamFrameV1, CancellationToken, ValueTask>? streamWriter;
+    private readonly string? rawDeadlineUtc;
+    private readonly Func<IRemoteAttemptStepMemoizer>? memoizerFactory;
+    private object? boxedDeadlineUtc;
+    private IRemoteAttemptStepMemoizer? memoizer;
     private WorkflowInferenceEvidenceV1? inferenceEvidence;
     private SpeculativeContinuationV1? speculativeContinuation;
 
@@ -63,11 +64,36 @@ public sealed class HandlerAttemptContext
         this.JobName = request.JobName;
         this.JobVersion = request.JobVersion;
         this.OperationKey = request.OperationKey;
-        this.DeadlineUtc = DateTimeOffset.TryParse(request.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dl)
-            ? dl
-            : DateTimeOffset.UtcNow.AddMinutes(5);
+        this.rawDeadlineUtc = request.DeadlineUtc;
         this.ContinuationContext = request.ContinuationContext;
-        this.StepMemoizer = memoizer;
+        this.memoizer = memoizer;
+        this.serverClient = serverClient;
+        this.serverBaseUri = serverBaseUri;
+        this.serverApiPrefix = serverApiPrefix;
+        this.streamWriter = streamWriter;
+    }
+
+    internal HandlerAttemptContext(
+        StepExecuteRequestV1 request,
+        Func<IRemoteAttemptStepMemoizer> memoizerFactory,
+        HttpClient? serverClient,
+        Uri? serverBaseUri,
+        Func<StepStreamFrameV1, CancellationToken, ValueTask>? streamWriter,
+        string serverApiPrefix)
+    {
+        this.Tenant = request.Tenant;
+        this.InvocationId = request.InvocationId;
+        this.WorkId = request.WorkId;
+        this.EffectScope = request.EffectScope;
+        this.LeaseToken = request.LeaseToken;
+        this.Generation = request.Generation;
+        this.Attempt = request.Attempt;
+        this.JobName = request.JobName;
+        this.JobVersion = request.JobVersion;
+        this.OperationKey = request.OperationKey;
+        this.rawDeadlineUtc = request.DeadlineUtc;
+        this.ContinuationContext = request.ContinuationContext;
+        this.memoizerFactory = memoizerFactory;
         this.serverClient = serverClient;
         this.serverBaseUri = serverBaseUri;
         this.serverApiPrefix = serverApiPrefix;
@@ -105,13 +131,15 @@ public sealed class HandlerAttemptContext
     public string OperationKey { get; }
 
     /// <summary>Gets the UTC lease execution deadline.</summary>
-    public DateTimeOffset DeadlineUtc { get; }
+    public DateTimeOffset DeadlineUtc =>
+        (DateTimeOffset)LazyInitializer.EnsureInitialized(ref this.boxedDeadlineUtc, () => (object)ParseDeadlineUtc(this.rawDeadlineUtc))!;
 
     /// <summary>Gets the optional workflow cursor context for <c>B1</c> speculative continuation evaluation.</summary>
     public StepContinuationContextV1? ContinuationContext { get; }
 
     /// <summary>Gets the attempt-scoped remote step memoizer.</summary>
-    public IRemoteAttemptStepMemoizer StepMemoizer { get; }
+    public IRemoteAttemptStepMemoizer StepMemoizer =>
+        LazyInitializer.EnsureInitialized(ref this.memoizer, this.memoizerFactory!)!;
 
     /// <summary>Gets the inference evidence attached to this attempt, if reported.</summary>
     public WorkflowInferenceEvidenceV1? InferenceEvidence => this.inferenceEvidence;
@@ -451,6 +479,11 @@ public sealed class HandlerAttemptContext
         return await JsonSerializer.DeserializeAsync<Awakeable<TPayload>>(stream, WireOptions, cancellationToken)
             ?? throw new InvalidOperationException("Server returned an empty awakeables:create response.");
     }
+
+    private static DateTimeOffset ParseDeadlineUtc(string? rawDeadlineUtc) =>
+        DateTimeOffset.TryParse(rawDeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dl)
+            ? dl
+            : DateTimeOffset.UtcNow.AddMinutes(5);
 
     private static T DeserializeValue<T>(JsonElement element)
     {
