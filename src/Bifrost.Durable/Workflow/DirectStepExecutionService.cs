@@ -190,6 +190,7 @@ internal sealed partial class DirectStepExecutionService(
         var runningTasks = new ConcurrentDictionary<Guid, Task>();
         long idleSweepCounter = 0;
         long claimAttempts = 0;
+        long lastIdleEpoch = -1;
 
         int refillBatchFloor = Math.Max(1, Math.Min(32, maxInFlight / 4));
         TimeSpan refillCoalesceWait = TimeSpan.FromMilliseconds(1);
@@ -284,6 +285,24 @@ internal sealed partial class DirectStepExecutionService(
                 }
 
                 long observedEpoch = wakeNotifier.ReadEpoch(pool);
+                if (kernelService is not null && idleSweepCounter > 0 && observedEpoch == lastIdleEpoch)
+                {
+                    bool stillIdle = !await wakeNotifier.WaitForWakeAsync(pool, observedEpoch, pollInterval, stoppingToken);
+                    DrainSignal(slotReleased);
+                    if (stillIdle)
+                    {
+                        if (idleSweepCounter % 16 == 0)
+                        {
+                            await kernelService.SweepPoolAsync(pool, reclaimExpired: true, stoppingToken);
+                        }
+
+                        idleSweepCounter++;
+                        continue;
+                    }
+
+                    observedEpoch = wakeNotifier.ReadEpoch(pool);
+                }
+
                 int wanted = directHub is not null && idleSweepCounter > 0 ? (room + 1) / 2 : room;
                 int reserved = ReserveSlots(Math.Min(wanted, 128));
                 if (reserved == 0)
@@ -322,6 +341,7 @@ internal sealed partial class DirectStepExecutionService(
 
                 if (claimed.Count == 0)
                 {
+                    lastIdleEpoch = observedEpoch;
                     if (kernelService is not null && (idleSweepCounter == 0 || idleSweepCounter % 16 == 0))
                     {
                         await kernelService.SweepPoolAsync(pool, reclaimExpired: true, stoppingToken);
