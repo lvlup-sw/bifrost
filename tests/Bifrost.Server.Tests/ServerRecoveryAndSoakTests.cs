@@ -1098,16 +1098,16 @@ public sealed class ServerRecoveryAndSoakTests
             """
             INSERT INTO bifrost_server.workflow_run
                 (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest,
-                 generation, revision, status, current_node, state_envelope, loop_iterations, visited_nodes, updated_at)
+                 generation, revision, status, current_node, updated_at)
             SELECT 'tenant', 'flow', 1, name, gen_random_uuid(), 'dep', repeat('a',64), 1, 1,
-                   'Running', 'step1', @state::jsonb, '{}', '["step1"]', clock_timestamp() - interval '10 seconds'
+                   'Running', 'step1', clock_timestamp() - interval '10 seconds'
             FROM unnest(ARRAY['stranded','superseded','different-revision','different-effect','different-identity','missing-result']) AS name;
 
             INSERT INTO bifrost_server.workflow_checkpoint
-                (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope,
+                (run_id, revision, generation, node_key, effect_scope,
                  state_envelope, loop_iterations, staged_dispatch)
-            SELECT tenant, workflow_name, workflow_version, scope, generation, revision, current_node, 'effect1',
-                   state_envelope, loop_iterations, @dispatch::jsonb
+            SELECT run_id, revision, generation, current_node, 'effect1',
+                   @state::jsonb, '{}'::jsonb, @dispatch::jsonb
             FROM bifrost_server.workflow_run;
 
             INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
@@ -1214,10 +1214,17 @@ public sealed class ServerRecoveryAndSoakTests
         await using var checkCmd = new NpgsqlCommand(
             """
             SELECT
-                count(*) FILTER (WHERE status <> 'Succeeded' OR revision <> 4 OR visited_nodes <> '["step-1", "step-2", "step-3"]'::jsonb),
+                count(*) FILTER (
+                    WHERE wr.status <> 'Succeeded'
+                       OR wr.revision <> 4
+                       OR COALESCE((
+                              SELECT jsonb_agg(cp.node_key ORDER BY cp.revision ASC)
+                              FROM bifrost_server.workflow_checkpoint AS cp
+                              WHERE cp.run_id = wr.run_id AND cp.node_key IS NOT NULL),
+                          '[]'::jsonb) <> '["step-1", "step-2", "step-3"]'::jsonb),
                 count(*)
-            FROM bifrost_server.workflow_run
-            WHERE tenant = $1
+            FROM bifrost_server.workflow_run AS wr
+            WHERE wr.tenant = $1
             """,
             conn);
         checkCmd.Parameters.AddWithValue(tenant);
@@ -1807,7 +1814,7 @@ public sealed class ServerRecoveryAndSoakTests
 
         string[] pruneStatements =
         [
-            "DELETE FROM bifrost_server.workflow_checkpoint WHERE tenant = $1",
+            "DELETE FROM bifrost_server.workflow_checkpoint AS cp USING bifrost_server.workflow_run AS wr WHERE cp.run_id = wr.run_id AND wr.tenant = $1 AND wr.status = 'Succeeded'",
             "DELETE FROM bifrost_server.workflow_run WHERE tenant = $1 AND status = 'Succeeded'",
             "DELETE FROM bifrost_allocation.outcome WHERE tenant = $1",
             "DELETE FROM bifrost_allocation.open_work WHERE tenant = $1",
@@ -1865,9 +1872,12 @@ public sealed class ServerRecoveryAndSoakTests
         await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT visited_nodes::text
-            FROM bifrost_server.workflow_run
-            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+            SELECT COALESCE((
+                SELECT jsonb_agg(cp.node_key ORDER BY cp.revision ASC)::text
+                FROM bifrost_server.workflow_checkpoint AS cp
+                WHERE cp.run_id = wr.run_id AND cp.node_key IS NOT NULL), '[]')
+            FROM bifrost_server.workflow_run AS wr
+            WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
             """,
             conn);
         cmd.Parameters.AddWithValue(tenant);
@@ -2526,19 +2536,22 @@ public sealed class ServerRecoveryAndSoakTests
                 INSERT INTO bifrost_server.workflow_run (
                     tenant, workflow_name, workflow_version, scope, run_id,
                     deployment_id, graph_digest, generation, revision, status, current_node,
-                    state_envelope, loop_iterations, visited_nodes, operation_key,
-                    current_effect_scope, staged_dispatch, active_work_id, checkpoints,
+                    operation_key, current_effect_scope, staged_dispatch, active_work_id,
                     started_at, updated_at, lease_id, lease_expires_at, attempt
                 )
                 VALUES (
                     $1, 'sweep-flow', 1, $2, $3,
                     'dep-sweep', $4, 1, 1, 'Running', 'step-1',
-                    $5::jsonb, '{}'::jsonb, '["step-1"]'::jsonb, $2,
-                    $6, $7::jsonb, $8, '[]'::jsonb,
+                    $2, $6, $7::jsonb, $8,
                     clock_timestamp(), clock_timestamp(), $9,
                     CASE WHEN $13 THEN clock_timestamp() - interval '5 seconds' ELSE clock_timestamp() + interval '10 minutes' END,
                     $10
                 )
+            ),
+            ins_cp AS (
+                INSERT INTO bifrost_server.workflow_checkpoint
+                    (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
+                VALUES ($3, 1, 1, 'step-1', $6, $5::jsonb, '{}'::jsonb, $7::jsonb)
             )
             INSERT INTO bifrost_server.workflow_slot (
                 tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at

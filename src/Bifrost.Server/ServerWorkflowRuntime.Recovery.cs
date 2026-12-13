@@ -49,8 +49,8 @@ public sealed partial class ServerWorkflowRuntime
                (i.work_id IS NOT NULL AND i.outcome_kind IS NULL) AS has_open_intent,
                COALESCE(r.current_node, cp.node_key),
                COALESCE(r.current_effect_scope, cp.effect_scope),
-               COALESCE(r.state_envelope::text, cp.state_envelope::text),
-               COALESCE(r.loop_iterations::text, cp.loop_iterations::text),
+               cp.state_envelope::text,
+               cp.loop_iterations::text,
                COALESCE(r.staged_dispatch::text, cp.staged_dispatch::text) AS staged_json,
                r.updated_at AS run_updated_at,
                i.lease_expires_at,
@@ -75,14 +75,13 @@ public sealed partial class ServerWorkflowRuntime
             ORDER BY (li.work_id = r.active_work_id) DESC NULLS LAST, li.admitted_at DESC
             LIMIT 1
         ) AS i ON TRUE
-        LEFT JOIN bifrost_server.workflow_checkpoint AS cp
-          ON r.staged_dispatch IS NULL
-         AND cp.tenant = r.tenant
-         AND cp.workflow_name = r.workflow_name
-         AND cp.workflow_version = r.workflow_version
-         AND cp.scope = r.scope
-         AND cp.revision = r.revision
-         AND cp.generation = r.generation
+        LEFT JOIN LATERAL (
+            SELECT wc.node_key, wc.effect_scope, wc.state_envelope, wc.loop_iterations, wc.staged_dispatch
+            FROM bifrost_server.workflow_checkpoint AS wc
+            WHERE wc.run_id = r.run_id
+            ORDER BY wc.revision DESC
+            LIMIT 1
+        ) AS cp ON TRUE
         WHERE r.status = 'Running'
           AND ($3::text IS NULL OR (r.tenant COLLATE "C", r.workflow_name COLLATE "C", r.workflow_version, r.scope COLLATE "C") > ($3 COLLATE "C", $4 COLLATE "C", $5::int, $6 COLLATE "C"))
           AND NOT EXISTS (
@@ -289,8 +288,7 @@ public sealed partial class ServerWorkflowRuntime
             cancellationToken.ThrowIfCancellationRequested();
             if (candidate.LeaseRecoverable &&
                 candidate.InvocationId is { } invocationId &&
-                candidate.WorkId is { } workId &&
-                !string.IsNullOrWhiteSpace(candidate.IntentPayloadJson))
+                candidate.WorkId is { } workId)
             {
                 if (this.activeRecoveredTasks.TryGetValue(workId, out var activeTask))
                 {
@@ -522,14 +520,31 @@ public sealed partial class ServerWorkflowRuntime
         Guid workId,
         CancellationToken cancellationToken)
     {
+        bool wasEmptyPayload = string.IsNullOrWhiteSpace(candidate.IntentPayloadJson);
         DispatchedGrantPayload? parsed;
-        try
+        if (wasEmptyPayload)
         {
-            parsed = DeserializeAndHydrateGrantPayload(candidate.IntentPayloadJson!, invocationId, candidate.Scope);
+            parsed = new DispatchedGrantPayload
+            {
+                Kind = "workflow-step",
+                WorkflowName = candidate.WorkflowName,
+                WorkflowVersion = candidate.WorkflowVersion,
+                WorkflowScope = candidate.Scope,
+                DeploymentId = candidate.DeploymentId,
+                GraphDigest = candidate.GraphDigest,
+                Generation = candidate.Generation,
+            };
         }
-        catch (JsonException)
+        else
         {
-            return;
+            try
+            {
+                parsed = DeserializeAndHydrateGrantPayload(candidate.IntentPayloadJson!, invocationId, candidate.Scope);
+            }
+            catch (JsonException)
+            {
+                return;
+            }
         }
 
         if (parsed is null)
@@ -537,70 +552,93 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
-        if (string.Equals(parsed.Kind, "workflow-step", StringComparison.Ordinal) &&
-            !string.IsNullOrWhiteSpace(candidate.CheckpointStagedJson) &&
-            !string.IsNullOrWhiteSpace(candidate.CheckpointStateJson) &&
-            !string.IsNullOrWhiteSpace(candidate.CheckpointNodeKey))
+        if (string.Equals(parsed.Kind, "workflow-step", StringComparison.Ordinal))
         {
-            var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson);
-            var state = DeserializeStoredStateEnvelope(candidate.CheckpointStateJson);
-            var loops = !string.IsNullOrWhiteSpace(candidate.CheckpointLoopsJson)
-                ? JsonSerializer.Deserialize<Dictionary<string, int>>(candidate.CheckpointLoopsJson, WireOptions) ?? new Dictionary<string, int>(StringComparer.Ordinal)
-                : new Dictionary<string, int>(StringComparer.Ordinal);
-            if (staged is not null && state is not null)
+            if (string.IsNullOrWhiteSpace(candidate.CheckpointStagedJson) ||
+                string.IsNullOrWhiteSpace(candidate.CheckpointStateJson) ||
+                string.IsNullOrWhiteSpace(candidate.CheckpointNodeKey))
             {
-                parsed = parsed with
+                if (wasEmptyPayload)
                 {
-                    DeploymentId = candidate.DeploymentId,
-                    GraphDigest = candidate.GraphDigest,
-                    WorkflowName = candidate.WorkflowName,
-                    WorkflowVersion = candidate.WorkflowVersion,
-                    WorkflowScope = candidate.Scope,
-                    Generation = candidate.Generation,
-                    JobName = staged.JobName,
-                    JobVersion = staged.JobVersion,
-                    OperationKey = staged.OperationKey,
-                    RequestSchemaId = staged.RequestSchemaId,
-                    EffectScope = candidate.CheckpointEffectScope ?? invocationId.ToString("N"),
-                    Input = ToJsonElement(staged.Request),
-                    ContinuationContext = new StepContinuationContextV1
+                    return;
+                }
+            }
+            else
+            {
+                var staged = DeserializeStoredStagedDispatch(candidate.CheckpointStagedJson);
+                var state = DeserializeStoredStateEnvelope(candidate.CheckpointStateJson);
+                var loops = !string.IsNullOrWhiteSpace(candidate.CheckpointLoopsJson)
+                    ? JsonSerializer.Deserialize<Dictionary<string, int>>(candidate.CheckpointLoopsJson, WireOptions) ?? new Dictionary<string, int>(StringComparer.Ordinal)
+                    : new Dictionary<string, int>(StringComparer.Ordinal);
+                if (staged is not null && state is not null)
+                {
+                    parsed = parsed with
                     {
-                        WorkflowName = candidate.WorkflowName,
-                        WorkflowVersion = candidate.WorkflowVersion,
-                        Scope = candidate.Scope,
                         DeploymentId = candidate.DeploymentId,
                         GraphDigest = candidate.GraphDigest,
-                        CurrentNode = candidate.CheckpointNodeKey,
-                        ExpectedRunRevision = candidate.Revision,
-                        CurrentState = state,
-                        LoopIterations = loops,
-                    },
-                };
+                        WorkflowName = candidate.WorkflowName,
+                        WorkflowVersion = candidate.WorkflowVersion,
+                        WorkflowScope = candidate.Scope,
+                        Generation = candidate.Generation,
+                        JobName = staged.JobName,
+                        JobVersion = staged.JobVersion,
+                        OperationKey = staged.OperationKey,
+                        RequestSchemaId = staged.RequestSchemaId,
+                        EffectScope = candidate.CheckpointEffectScope ?? invocationId.ToString("N"),
+                        HydratePriorMemos = true,
+                        Input = ToJsonElement(staged.Request),
+                        ContinuationContext = new StepContinuationContextV1
+                        {
+                            WorkflowName = candidate.WorkflowName,
+                            WorkflowVersion = candidate.WorkflowVersion,
+                            Scope = candidate.Scope,
+                            DeploymentId = candidate.DeploymentId,
+                            GraphDigest = candidate.GraphDigest,
+                            CurrentNode = candidate.CheckpointNodeKey,
+                            ExpectedRunRevision = candidate.Revision,
+                            CurrentState = state,
+                            LoopIterations = loops,
+                        },
+                    };
+                }
+                else if (wasEmptyPayload)
+                {
+                    return;
+                }
             }
         }
 
-        var compactRecovered = CreateCompactGrantPayload(
-            kind: parsed.Kind,
-            deploymentId: parsed.DeploymentId,
-            graphDigest: parsed.EffectiveGraphDigest,
-            workflowName: parsed.WorkflowName,
-            workflowVersion: parsed.EffectiveWorkflowVersion,
-            workflowScope: parsed.WorkflowScope,
-            generation: parsed.EffectiveGeneration,
-            jobName: parsed.JobName,
-            jobVersion: parsed.JobVersion,
-            operationKey: parsed.OperationKey,
-            requestSchemaId: parsed.RequestSchemaId,
-            effectScope: parsed.EffectScope,
-            hydratePriorMemos: true,
-            input: parsed.Input,
-            continuationContext: parsed.ContinuationContext,
-            invocationId: invocationId,
-            intentScope: candidate.Scope) with
+        string updatedPayload;
+        if (wasEmptyPayload)
         {
-            WorkflowStart = parsed.WorkflowStart,
-        };
-        string updatedPayload = JsonSerializer.Serialize(compactRecovered, WireOptions);
+            updatedPayload = string.Empty;
+        }
+        else
+        {
+            var compactRecovered = CreateCompactGrantPayload(
+                kind: parsed.Kind,
+                deploymentId: parsed.DeploymentId,
+                graphDigest: parsed.EffectiveGraphDigest,
+                workflowName: parsed.WorkflowName,
+                workflowVersion: parsed.EffectiveWorkflowVersion,
+                workflowScope: parsed.WorkflowScope,
+                generation: parsed.EffectiveGeneration,
+                jobName: parsed.JobName,
+                jobVersion: parsed.JobVersion,
+                operationKey: parsed.OperationKey,
+                requestSchemaId: parsed.RequestSchemaId,
+                effectScope: parsed.EffectScope,
+                hydratePriorMemos: true,
+                input: parsed.Input,
+                continuationContext: parsed.ContinuationContext,
+                invocationId: invocationId,
+                intentScope: candidate.Scope) with
+            {
+                WorkflowStart = parsed.WorkflowStart,
+            };
+            updatedPayload = JsonSerializer.Serialize(compactRecovered, WireOptions);
+        }
+
         Guid newLeaseId = Guid.CreateVersion7();
         DateTimeOffset admittedAt;
         DateTimeOffset expiresAt;
@@ -688,6 +726,7 @@ public sealed partial class ServerWorkflowRuntime
             admittedAt,
             new AllocationLease(workId, newLeaseId, expiresAt, updatedPayload))
         {
+            ResidentPayload = wasEmptyPayload ? parsed : null,
             RecoveredAttempt = recoveredAttempt,
         };
 
@@ -897,7 +936,7 @@ public sealed partial class ServerWorkflowRuntime
         await using var command = new NpgsqlCommand(
             """
             WITH matched AS MATERIALIZED (
-                SELECT i.work_id, i.generation,
+                SELECT i.work_id, i.generation, i.payload AS raw_payload,
                        CASE WHEN pg_input_is_valid(i.payload, 'jsonb') THEN i.payload::jsonb END AS payload
                 FROM bifrost_allocation.intent i
                 JOIN bifrost_allocation.generation g
@@ -912,16 +951,16 @@ public sealed partial class ServerWorkflowRuntime
                 FROM matched m, bifrost_server.workflow_checkpoint cp
                 WHERE r.tenant = $1 AND r.workflow_name = $8 AND r.workflow_version = $9 AND r.scope = $10
                   AND r.generation = m.generation AND r.revision = $11 AND r.status = 'Running'
-                  AND cp.tenant = r.tenant AND cp.workflow_name = r.workflow_name AND cp.workflow_version = r.workflow_version
-                  AND cp.scope = r.scope AND cp.generation = r.generation AND cp.revision = r.revision
+                  AND cp.run_id = r.run_id AND cp.generation = r.generation AND cp.revision = r.revision
                   AND cp.node_key = r.current_node AND cp.effect_scope = $12
-                  AND m.payload->>'kind' = 'workflow-step' AND m.payload->>'effectScope' = cp.effect_scope
-                  AND m.payload->>'workflowName' = r.workflow_name AND m.payload->>'workflowVersion' = r.workflow_version::text
-                  AND m.payload->>'workflowScope' = r.scope AND m.payload->>'generation' = r.generation::text
-                  AND m.payload->>'deploymentId' = r.deployment_id AND m.payload->>'graphDigest' = r.graph_digest
-                  AND m.payload->>'operationKey' = cp.staged_dispatch->>'operationKey'
-                  AND m.payload->'continuationContext'->>'currentNode' = cp.node_key
-                  AND m.payload->'continuationContext'->>'expectedRunRevision' = r.revision::text
+                  AND (m.raw_payload = '' OR (
+                      m.payload->>'kind' = 'workflow-step' AND m.payload->>'effectScope' = cp.effect_scope
+                      AND m.payload->>'workflowName' = r.workflow_name AND m.payload->>'workflowVersion' = r.workflow_version::text
+                      AND m.payload->>'workflowScope' = r.scope AND m.payload->>'generation' = r.generation::text
+                      AND m.payload->>'deploymentId' = r.deployment_id AND m.payload->>'graphDigest' = r.graph_digest
+                      AND m.payload->>'operationKey' = COALESCE(cp.staged_dispatch->>'k', cp.staged_dispatch->>'operationKey')
+                      AND m.payload->'continuationContext'->>'currentNode' = cp.node_key
+                      AND m.payload->'continuationContext'->>'expectedRunRevision' = r.revision::text))
                 RETURNING r.tenant, r.workflow_name, r.workflow_version, r.scope, r.generation, r.revision, r.current_node
             )
             INSERT INTO bifrost_server.workflow_operator_event

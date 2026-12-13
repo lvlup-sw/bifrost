@@ -96,18 +96,32 @@ internal static class EmbeddedWorkflowKernelStore
         wr.revision,
         wr.status,
         wr.current_node,
-        wr.state_envelope::text,
+        COALESCE(
+            (SELECT cur_cp.state_envelope::text
+             FROM bifrost_server.workflow_checkpoint AS cur_cp
+             WHERE cur_cp.run_id = wr.run_id
+             ORDER BY cur_cp.revision DESC
+             LIMIT 1),
+            '{}'),
         COALESCE(
             (SELECT wc.state_envelope::text
              FROM bifrost_server.workflow_checkpoint AS wc
-             WHERE wc.tenant = wr.tenant
-               AND wc.workflow_name = wr.workflow_name
-               AND wc.workflow_version = wr.workflow_version
-               AND wc.scope = wr.scope
+             WHERE wc.run_id = wr.run_id
                AND wc.revision = 1),
-            wr.state_envelope::text),
-        wr.loop_iterations::text,
-        wr.visited_nodes::text,
+            '{}'),
+        COALESCE(
+            (SELECT cur_cp.loop_iterations::text
+             FROM bifrost_server.workflow_checkpoint AS cur_cp
+             WHERE cur_cp.run_id = wr.run_id
+             ORDER BY cur_cp.revision DESC
+             LIMIT 1),
+            '{}'),
+        COALESCE(
+            (SELECT jsonb_agg(vc.node_key ORDER BY vc.revision ASC)::text
+             FROM bifrost_server.workflow_checkpoint AS vc
+             WHERE vc.run_id = wr.run_id
+               AND vc.node_key IS NOT NULL),
+            '[]'),
         wr.operation_key,
         wr.current_effect_scope,
         wr.staged_dispatch::text,
@@ -159,16 +173,19 @@ internal static class EmbeddedWorkflowKernelStore
         SELECT wc.revision,
                wc.generation,
                wc.node_key,
-               wc.effect_scope,
+               COALESCE(wc.effect_scope, ''),
                wc.state_envelope::text,
                wc.loop_iterations::text,
                wc.staged_dispatch::text,
                wc.recorded_at
-        FROM bifrost_server.workflow_checkpoint AS wc
-        WHERE wc.tenant = $1
-          AND wc.workflow_name = $2
-          AND wc.workflow_version = $3
-          AND wc.scope = $4
+        FROM bifrost_server.workflow_run AS wr
+        JOIN bifrost_server.workflow_checkpoint AS wc
+          ON wc.run_id = wr.run_id
+        WHERE wr.tenant = $1
+          AND wr.workflow_name = $2
+          AND wr.workflow_version = $3
+          AND wr.scope = $4
+          AND wc.node_key IS NOT NULL
           AND wc.revision > $5
         ORDER BY wc.revision ASC
         LIMIT $6

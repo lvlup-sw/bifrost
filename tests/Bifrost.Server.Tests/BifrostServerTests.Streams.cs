@@ -160,7 +160,8 @@ public sealed partial class BifrostServerTests
         await conn.OpenAsync(token);
         await using var verify = new NpgsqlCommand(
             """
-            SELECT (SELECT count(*) FROM bifrost_server.workflow_checkpoint),
+            SELECT (SELECT count(*) FROM bifrost_server.workflow_checkpoint WHERE node_key IS NOT NULL),
+                   (SELECT count(*) FROM bifrost_server.workflow_checkpoint WHERE node_key IS NULL),
                    (SELECT count(*) FROM bifrost_server.workflow_slot),
                    (SELECT count(*) FROM bifrost_server.workflow_run WHERE lease_id IS NOT NULL OR lease_expires_at IS NOT NULL),
                    (SELECT count(*) FROM bifrost_allocation.pool WHERE active_count <> 0),
@@ -170,7 +171,8 @@ public sealed partial class BifrostServerTests
         await using var reader = await verify.ExecuteReaderAsync(token);
         await Assert.That(await reader.ReadAsync(token)).IsTrue();
         await Assert.That(reader.GetInt64(0)).IsEqualTo(3L * scopes.Length);
-        for (int index = 1; index < reader.FieldCount; index++)
+        await Assert.That(reader.GetInt64(1)).IsEqualTo(scopes.Length);
+        for (int index = 2; index < reader.FieldCount; index++)
         {
             await Assert.That(reader.GetInt64(index)).IsEqualTo(0L);
         }

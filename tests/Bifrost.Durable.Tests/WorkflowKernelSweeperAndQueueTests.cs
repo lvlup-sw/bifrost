@@ -231,20 +231,25 @@ public sealed class WorkflowKernelSweeperAndQueueTests
                 INSERT INTO bifrost_server.workflow_run (
                     tenant, workflow_name, workflow_version, scope, run_id,
                     deployment_id, graph_digest, generation, revision, status, current_node,
-                    state_envelope, loop_iterations, visited_nodes, operation_key,
-                    current_effect_scope, staged_dispatch, active_work_id, checkpoints,
+                    operation_key, current_effect_scope, staged_dispatch, active_work_id,
                     started_at, updated_at, lease_id, lease_expires_at, attempt
                 )
                 VALUES (
                     $1, 'flow', 1, $2, $3,
                     'dep-1', 'digest-1', 1, 1, 'Running', 'step-1',
-                    '{"schemaId":"s","schemaVersion":1,"payload":{},"payloadSha256":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}'::jsonb,
-                    '{}'::jsonb, '["step-1"]'::jsonb, $2,
-                    $4, '{"j":"job","k":"op"}'::jsonb, $5, '[]'::jsonb,
+                    $2, $4, '{"j":"job","k":"op"}'::jsonb, $5,
                     clock_timestamp(), clock_timestamp(), $6,
                     CASE WHEN $10 THEN clock_timestamp() - interval '5 seconds' ELSE clock_timestamp() + interval '10 minutes' END,
                     $7
                 )
+            ),
+            ins_cp AS (
+                INSERT INTO bifrost_server.workflow_checkpoint
+                    (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
+                VALUES (
+                    $3, 1, 1, 'step-1', $4,
+                    '{"schemaId":"s","schemaVersion":1,"payload":{},"payloadSha256":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}'::jsonb,
+                    '{}'::jsonb, '{"j":"job","k":"op"}'::jsonb)
             )
             INSERT INTO bifrost_server.workflow_slot (
                 tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at

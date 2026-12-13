@@ -1074,15 +1074,19 @@ public sealed partial class BifrostServerTests
             {
                 await using var checkpointCmd = new NpgsqlCommand(
                     """
-                    SELECT (SELECT jsonb_array_length(wr.checkpoints) FROM bifrost_server.workflow_run AS wr
-                            WHERE wr.tenant = 'tenant-hot' AND wr.workflow_name = 'hot-three-step' AND wr.scope = 'hot-run-0'),
+                    SELECT (SELECT count(*)::int FROM bifrost_server.workflow_checkpoint AS cp
+                            JOIN bifrost_server.workflow_run AS wr ON wr.run_id = cp.run_id
+                            WHERE wr.tenant = 'tenant-hot' AND wr.workflow_name = 'hot-three-step' AND wr.scope = 'hot-run-0'
+                              AND cp.node_key IS NULL),
                            (SELECT string_agg(cp.node_key, ',' ORDER BY cp.revision) FROM bifrost_server.workflow_checkpoint AS cp
-                            WHERE cp.tenant = 'tenant-hot' AND cp.workflow_name = 'hot-three-step' AND cp.scope = 'hot-run-0')
+                            JOIN bifrost_server.workflow_run AS wr ON wr.run_id = cp.run_id
+                            WHERE wr.tenant = 'tenant-hot' AND wr.workflow_name = 'hot-three-step' AND wr.scope = 'hot-run-0'
+                              AND cp.node_key IS NOT NULL)
                     """,
                     checkpointConn);
                 await using var checkpointReader = await checkpointCmd.ExecuteReaderAsync();
                 await Assert.That(await checkpointReader.ReadAsync()).IsTrue();
-                await Assert.That(checkpointReader.GetInt32(0)).IsEqualTo(0);
+                await Assert.That(checkpointReader.GetInt32(0)).IsEqualTo(1);
                 await Assert.That(checkpointReader.GetString(1)).IsEqualTo("step-1,step-2,step-3");
             }
 

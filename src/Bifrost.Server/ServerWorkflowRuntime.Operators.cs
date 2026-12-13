@@ -249,10 +249,8 @@ public sealed partial class ServerWorkflowRuntime
                     graph_digest = $10,
                     status = $11,
                     current_node = $12,
-                    state_envelope = $13::jsonb,
-                    loop_iterations = $14::jsonb,
-                    current_effect_scope = $15,
-                    staged_dispatch = $16::jsonb,
+                    current_effect_scope = $13,
+                    staged_dispatch = $14::jsonb,
                     active_work_id = NULL,
                     updated_at = clock_timestamp()
                 WHERE tenant = $1
@@ -277,8 +275,6 @@ public sealed partial class ServerWorkflowRuntime
             updateCmd.Parameters.AddWithValue(targetGraphDigest);
             updateCmd.Parameters.AddWithValue(nextStatus.ToString());
             updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)nextNode ?? DBNull.Value });
-            updateCmd.Parameters.AddWithValue(stateJson);
-            updateCmd.Parameters.AddWithValue(loopsJson);
             updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = string.IsNullOrWhiteSpace(nextNode) ? DBNull.Value : effectScope });
             updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb, Value = (object?)stagedJson ?? DBNull.Value });
 
@@ -289,23 +285,17 @@ public sealed partial class ServerWorkflowRuntime
                     $"Concurrent modification prevented resuming workflow '{scope}' at generation {current.Generation}.");
             }
 
-            if (!string.IsNullOrWhiteSpace(nextNode))
-            {
-                await RecordCheckpointAsync(
-                    tx,
-                    tenant,
-                    workflowName,
-                    workflowVersion,
-                    scope,
-                    newGeneration,
-                    newRevision,
-                    nextNode,
-                    effectScope,
-                    stateJson,
-                    loopsJson,
-                    nextDispatch,
-                    cancellationToken);
-            }
+            await RecordCheckpointAsync(
+                tx,
+                current.RunId,
+                newGeneration,
+                newRevision,
+                string.IsNullOrWhiteSpace(nextNode) ? null : nextNode,
+                string.IsNullOrWhiteSpace(nextNode) ? null : effectScope,
+                stateJson,
+                loopsJson,
+                nextDispatch,
+                cancellationToken);
 
             await RecordOperatorEventAsync(
                 tx,
@@ -502,11 +492,8 @@ public sealed partial class ServerWorkflowRuntime
                     graph_digest = $9,
                     status = $10,
                     current_node = $11,
-                    state_envelope = $12::jsonb,
-                    loop_iterations = $13::jsonb,
-                    visited_nodes = visited_nodes || to_jsonb(ARRAY[$11]::text[]),
-                    current_effect_scope = $14,
-                    staged_dispatch = $15::jsonb,
+                    current_effect_scope = $12,
+                    staged_dispatch = $13::jsonb,
                     active_work_id = NULL,
                     updated_at = clock_timestamp()
                 WHERE tenant = $1
@@ -528,8 +515,6 @@ public sealed partial class ServerWorkflowRuntime
             updateCmd.Parameters.AddWithValue(targetGraphDigest);
             updateCmd.Parameters.AddWithValue(nextStatus.ToString());
             updateCmd.Parameters.AddWithValue(restoredNode);
-            updateCmd.Parameters.AddWithValue(stateJson);
-            updateCmd.Parameters.AddWithValue(loopsJson);
             updateCmd.Parameters.AddWithValue(effectScope);
             updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Jsonb, Value = (object?)restoredStagedJson ?? DBNull.Value });
 
@@ -542,10 +527,7 @@ public sealed partial class ServerWorkflowRuntime
 
             await RecordCheckpointAsync(
                 tx,
-                tenant,
-                workflowName,
-                workflowVersion,
-                scope,
+                locked.RunId,
                 newGeneration,
                 newRevision,
                 restoredNode,
@@ -753,7 +735,7 @@ public sealed partial class ServerWorkflowRuntime
     {
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT deployment_id, graph_digest, generation, revision, status, current_node
+            SELECT run_id, deployment_id, graph_digest, generation, revision, status, current_node
             FROM bifrost_server.workflow_run
             WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
             FOR UPDATE
@@ -772,12 +754,13 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         return new LockedRunHead(
-            DeploymentId: reader.GetString(0),
-            GraphDigest: reader.GetString(1),
-            Generation: reader.GetInt64(2),
-            Revision: reader.GetInt32(3),
-            Status: Enum.Parse<ServerWorkflowRunStatus>(reader.GetString(4), ignoreCase: true),
-            CurrentNode: await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetString(5));
+            RunId: reader.GetGuid(0),
+            DeploymentId: reader.GetString(1),
+            GraphDigest: reader.GetString(2),
+            Generation: reader.GetInt64(3),
+            Revision: reader.GetInt32(4),
+            Status: Enum.Parse<ServerWorkflowRunStatus>(reader.GetString(5), ignoreCase: true),
+            CurrentNode: await reader.IsDBNullAsync(6, cancellationToken) ? null : reader.GetString(6));
     }
 
     private static async Task RecordOperatorEventAsync(
@@ -934,6 +917,7 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     private sealed record LockedRunHead(
+        Guid RunId,
         string DeploymentId,
         string GraphDigest,
         long Generation,

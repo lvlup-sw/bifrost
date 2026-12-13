@@ -727,7 +727,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             nextNodes[i] = entry.Continuation.NextNode ?? string.Empty;
             stateJsons[i] = entry.Continuation.StateJson;
             loopsJsons[i] = entry.Continuation.LoopsJson;
-            visitedJsons[i] = entry.Continuation.VisitedJson;
+            visitedJsons[i] = string.Empty;
             opKeys[i] = entry.OperationKey ?? string.Empty;
             if (originJsons is not null)
             {

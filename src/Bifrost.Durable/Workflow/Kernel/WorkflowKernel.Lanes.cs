@@ -184,12 +184,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             SET revision = inp.next_rev,
                 status = inp.status,
                 current_node = NULLIF(inp.next_node, ''),
-                state_envelope = inp.state_json::jsonb,
-                loop_iterations = inp.loops_json::jsonb,
-                visited_nodes = CASE
-                    WHEN inp.next_node = '' THEN wr.visited_nodes
-                    ELSE wr.visited_nodes || to_jsonb(ARRAY[inp.next_node]::text[])
-                END,
                 current_effect_scope = CASE WHEN inp.next_node <> '' THEN inp.effect_scope END,
                 staged_dispatch = NULLIF(inp.staged_json, '')::jsonb,
                 active_work_id = CASE WHEN inp.next_node = '' THEN NULL ELSE wr.active_work_id END,
@@ -213,17 +207,18 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                        WHERE ai.tenant = inp.tenant AND ai.work_id = inp.req_work_id
                          AND ai.lease_id = inp.req_lease_id AND ai.outcome_kind IS NULL
                          AND ai.lease_expires_at > clock_timestamp()))
-            RETURNING inp.ord
+            RETURNING inp.ord, wr.run_id
         ),
         continuation_checkpoints AS (
             INSERT INTO bifrost_server.workflow_checkpoint
-                (tenant, workflow_name, workflow_version, scope, generation, revision, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-            SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.expected_gen, inp.next_rev, inp.next_node, inp.effect_scope,
+                (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+            SELECT upd.run_id, inp.next_rev, inp.expected_gen,
+                   NULLIF(inp.next_node, ''),
+                   CASE WHEN inp.next_node <> '' THEN inp.effect_scope END,
                    inp.state_json::jsonb, inp.loops_json::jsonb, NULLIF(inp.staged_json, '')::jsonb, clock_timestamp()
             FROM input AS inp
             JOIN updated AS upd ON upd.ord = inp.ord
-            WHERE inp.ckpt_json <> '' AND inp.next_node <> ''
-            ON CONFLICT (tenant, workflow_name, workflow_version, scope, revision) DO UPDATE
+            ON CONFLICT (run_id, revision) DO UPDATE
             SET generation = EXCLUDED.generation,
                 node_key = EXCLUDED.node_key,
                 effect_scope = EXCLUDED.effect_scope,

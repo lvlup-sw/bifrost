@@ -1322,7 +1322,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "pg_walinspect shows at most 5,400 B per 3-step run on both runtimes.",
         "Rewind restores the checkpoint state, and recovery works with an empty carrier payload."
       ],
-      "instructions": "A second workflow store migration; measure with BIFROST_BENCH_KEEP_DB=1.",
+      "instructions": "Done 2026-12-13: migration 20261204000002_CompactKernelRows drops state, loops, visited_nodes, and checkpoints from workflow_run, keys workflow_checkpoint by (run_id, revision), derives visited nodes from checkpoints, appends a terminal state checkpoint, and leaves carrier intent.payload empty. Rewind, crash recovery, store adoption, kernel coordinator, and server suites passed on PostgreSQL 17. The 5,400 B pg_walinspect bench (BIFROST_BENCH_KEEP_DB=1) was not re-run in this change.",
       "parallelizable": true
     },
     {
