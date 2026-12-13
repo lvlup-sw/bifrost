@@ -139,7 +139,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private DurableDispatchRoutes? routes;
     private IStepExecutor? stepExecutor;
     private IDurableResultReader? resultReader;
-    private IPoolWakeNotifier? wakeNotifier;
     private CancellationTokenSource? executionCts;
     private TimeSpan leaseDuration = TimeSpan.FromSeconds(30);
     private TimeSpan executionTimeout = TimeSpan.FromMinutes(5);
@@ -198,7 +197,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         this.routes = resolvedRoutes;
         this.stepExecutor = resolvedExecutor;
         this.resultReader = resolvedReader;
-        this.wakeNotifier = rootServices.GetService<IPoolWakeNotifier>() ?? PostgresWakeNotifier.SharedFor(resolvedDataSource);
         this.executionCts = new CancellationTokenSource();
 
         string serviceSchema = resolvedDocuments.Options.DatabaseSchemaName;
@@ -653,8 +651,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             Math.Max(1, step.Attempt + 1));
     }
 
-    private void PulsePoolWake(string pool) => this.wakeNotifier?.PulseLocal(pool);
-
     private void SpawnKernelGrant(EmbeddedPoolKernel poolKernel, AllocatedWorkGrant grant)
     {
         var token = this.executionCts?.Token ?? CancellationToken.None;
@@ -856,7 +852,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             if (localSlotOwned)
             {
                 poolKernel.SlotTracker.Release(1);
-                this.PulsePoolWake(poolKernel.PoolName);
             }
 
             onFinished();
@@ -1051,7 +1046,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.pendingLimits = pendingLimits;
             this.allocationLimits = allocationLimits;
             this.SlotTracker = slotTracker;
-            this.workerPool = new EmbeddedPoolWorkerBridge(this, host, pool, slotTracker, LocalSlotToken);
+            this.workerPool = new EmbeddedPoolWorkerBridge(this, host, slotTracker, LocalSlotToken);
             this.QueueDeniedStarts = true;
         }
 
@@ -1142,7 +1137,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private sealed class EmbeddedPoolWorkerBridge(
         EmbeddedPoolKernel kernel,
         EmbeddedWorkflowKernelService host,
-        string pool,
         DirectPoolSlotTracker slotTracker,
         object slotToken) : IKernelWorkerPool
     {
@@ -1193,7 +1187,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             {
                 slotTracker.Release(1);
                 Interlocked.Increment(ref this.completedCount);
-                host.PulsePoolWake(pool);
             }
         }
 
