@@ -106,6 +106,69 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
         }
 
         var runnable = unkeyed + allocation.MaximumStarts(cancellationToken);
+        long kernelActive = 0, kernelQueued = 0;
+        await using (var checkKernel = source.CreateCommand("SELECT to_regclass('bifrost_server.workflow_slot') IS NOT NULL"))
+        {
+            if (await checkKernel.ExecuteScalarAsync(cancellationToken) is true)
+            {
+                await using var kernelCmd = source.CreateCommand("""
+                    WITH kernel_eligible AS (
+                        SELECT s.tenant,
+                               (wr.lease_id IS NOT NULL AND wr.lease_expires_at > statement_timestamp()) AS active
+                        FROM bifrost_server.workflow_slot AS s
+                        JOIN bifrost_server.workflow_run AS wr
+                          ON wr.tenant = s.tenant
+                         AND wr.workflow_name = s.workflow_name
+                         AND wr.workflow_version = s.workflow_version
+                         AND wr.scope = s.scope
+                        WHERE s.pool = $1
+                          AND wr.service_schema = $2
+                          AND wr.active_work_id = s.work_id
+                          AND wr.status = 'Running'
+                        UNION ALL
+                        SELECT wq.tenant,
+                               false AS active
+                        FROM bifrost_server.workflow_queue AS wq
+                        JOIN bifrost_server.workflow_run AS wr
+                          ON wr.tenant = wq.tenant
+                         AND wr.workflow_name = wq.workflow_name
+                         AND wr.workflow_version = wq.workflow_version
+                         AND wr.scope = wq.scope
+                        WHERE wq.pool = $1
+                          AND wr.service_schema = $2
+                          AND wr.status = 'Running'
+                          AND wr.active_work_id IS NULL
+                          AND wr.lease_id IS NULL
+                    ),
+                    kernel_tenants AS (
+                        SELECT tenant,
+                               greatest(0, $3 - count(*) FILTER (WHERE active)) AS free,
+                               count(*) FILTER (WHERE NOT active) AS waiting_cnt
+                        FROM kernel_eligible
+                        GROUP BY tenant
+                    )
+                    SELECT count(*) FILTER (WHERE active),
+                           count(*) FILTER (WHERE NOT active),
+                           coalesce((SELECT sum(least(free, waiting_cnt))::bigint FROM kernel_tenants), 0)
+                    FROM kernel_eligible
+                    """);
+                kernelCmd.Parameters.AddWithValue(pool);
+                kernelCmd.Parameters.AddWithValue(documentSchema);
+                kernelCmd.Parameters.AddWithValue(tenantConcurrency);
+                await using var kReader = await kernelCmd.ExecuteReaderAsync(cancellationToken);
+                if (await kReader.ReadAsync(cancellationToken))
+                {
+                    kernelActive = kReader.GetInt64(0);
+                    long kernelDue = kReader.GetInt64(1);
+                    long kernelRunnable = kReader.GetInt64(2);
+                    active += kernelActive;
+                    due += kernelDue;
+                    runnable += kernelRunnable;
+                    _ = kernelQueued;
+                }
+            }
+        }
+
         return new WorkerDemand(active, runnable, due - runnable);
     }
 }

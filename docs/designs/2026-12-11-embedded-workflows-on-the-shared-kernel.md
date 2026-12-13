@@ -1019,7 +1019,7 @@ T-00 is done and missed its limits. T-01 is done and met them (0.424 ms store CP
 under the gate protocol). A start-latency round after T-01 changed no product code; its findings are above and they
 bear on T-04 (the start wait for in-process callers). T-02 is done: the `workflow` store exists and the server uses
 it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost.Server` and met its exit test
-(0.222 ms store CPU and 4,809 B WAL for each run). T-02c is done (`d28c2cd8`): persistence lives in `Bifrost.Durable` and passed both five-round T1 acceptance sessions (`zerodwell64` and `zerodwellwarm`) within 3% of `713e688c` on throughput and WAL. T-03 is done: `workflow_queue`, `claim_queued_leases_v1`, keyset-paged `claim_expired_leases_v1` across all registered kernel pools, and durable `workflow_run.attempt` restoration are in place and verified. T-04 is done: qualifying embedded workflows run on the shared kernel behind `DurableWorkflowOptions.UseWorkflowKernel` (internal until T-05), U-1 and Check 1.4 are updated, and the carrier lifecycle, differential, fallback, and duplicate-start coexistence suites pass.
+(0.222 ms store CPU and 4,809 B WAL for each run). T-02c is done (`d28c2cd8`): persistence lives in `Bifrost.Durable` and passed both five-round T1 acceptance sessions (`zerodwell64` and `zerodwellwarm`) within 3% of `713e688c` on throughput and WAL. T-03 is done: `workflow_queue`, `claim_queued_leases_v1`, keyset-paged `claim_expired_leases_v1` across all registered kernel pools, and durable `workflow_run.attempt` restoration are in place and verified. T-04 is done: qualifying embedded workflows run on the shared kernel behind `DurableWorkflowOptions.UseWorkflowKernel`, U-1 and Check 1.4 are updated, and the carrier lifecycle, differential, fallback, and duplicate-start coexistence suites pass. T-05 is done: DR-4 readers, service-schema scoping, work status/search/stop, generation-2 supersede, worker demand, recovery snapshot coverage, DR-4 skip/refusal tests, and public `DurableWorkflowOptions.UseWorkflowKernel` (default false) are in place.
 
 ```remit-plan-v1
 {
@@ -1295,7 +1295,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "Every reader in the DR-4 table has a test for a kernel run: it reads it, skips it or refuses it.",
         "Two services in one database see only their own kernel runs."
       ],
-      "instructions": "The option cannot be offered to users before this task is done.",
+      "instructions": "Done 2026-12-13: added DR-4 kernel visibility across PostgresWorkflowInspectionSource, DurableWorkflowRunCensus, WorkflowHistoryReader, DurableRemoteJobAdmission (status, scope/pool search, outcome/attempt/launch history, action audit, work stop with stop_decision_id, and rerun Ineligible refusal), generation-2 supersede in DurableCoordinator and DurableWorkflowClient, PostgresWorkerDemandSource, and RecoveryPostgresSnapshot, and promoted DurableWorkflowOptions.UseWorkflowKernel to public (default false).",
       "parallelizable": false
     },
     {

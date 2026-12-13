@@ -57,21 +57,33 @@ internal sealed partial class DurableRemoteJobAdmission
         if (afterWorkId is { } workId)
         {
             var visit = await this.ResolveWorkAsync(principal, selection.Job, workId, cancellationToken, selection.AllVersions);
-            long cursorVersion = visit?.Visit.Intent.Job.Version ?? selection.Job.Version;
-            if (!granted.ContainsKey(cursorVersion))
+            if (visit is null)
             {
-                granted[cursorVersion] = await allows(selection.Job with { Version = cursorVersion });
+                cursor = await this.TryResolveKernelSearchCursorAsync(principal, selection, workId, allows, granted, cancellationToken);
+                if (cursor is null)
+                {
+                    return null;
+                }
             }
-
-            var status = granted[cursorVersion] ? await this.ReadSearchStatusAsync(visit, selection, workId, cancellationToken) : null;
-            if (status is null)
+            else
             {
-                return null;
-            }
+                long cursorVersion = visit.Visit.Intent.Job.Version;
+                if (!granted.ContainsKey(cursorVersion))
+                {
+                    granted[cursorVersion] = await allows(selection.Job with { Version = cursorVersion });
+                }
 
-            cursor = status.Receipt;
+                var status = granted[cursorVersion] ? await this.ReadSearchStatusAsync(visit, selection, workId, cancellationToken) : null;
+                if (status is null)
+                {
+                    return null;
+                }
+
+                cursor = status.Receipt;
+            }
         }
 
+        AllocationReceipt? initialCursor = cursor;
         var visible = new List<JobStatusV1>(selection.Limit);
         Guid? lastVisible = null;
         for (int scanned = 0; scanned < SearchScanBudget; scanned += SearchBatchSize)
@@ -116,7 +128,7 @@ internal sealed partial class DurableRemoteJobAdmission
 
             if (receipts.Count < SearchBatchSize)
             {
-                return new(visible, null);
+                return await this.MergeKernelSearchItemsAsync(principal, selection, initialCursor, visible, allows, granted, cancellationToken);
             }
 
             cursor = receipts[^1];

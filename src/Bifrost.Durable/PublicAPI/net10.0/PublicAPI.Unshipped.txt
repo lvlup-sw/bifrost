@@ -175,6 +175,8 @@ Bifrost.Durable.Workflow.DurableJobRoute.LaunchSpend.get -> long?
 Bifrost.Durable.Workflow.DurableJobRoute.LaunchSpend.init -> void
 Bifrost.Durable.Workflow.DurableWorkflowOptions.FuseContinuationInOutcomeTransaction.get -> bool
 Bifrost.Durable.Workflow.DurableWorkflowOptions.FuseContinuationInOutcomeTransaction.set -> void
+Bifrost.Durable.Workflow.DurableWorkflowOptions.UseWorkflowKernel.get -> bool
+Bifrost.Durable.Workflow.DurableWorkflowOptions.UseWorkflowKernel.set -> void
 Bifrost.Durable.Workflow.IStepExecutor
 Bifrost.Durable.Workflow.IStepExecutor.ExecuteAsync(Bifrost.Durable.Workflow.StepExecutionRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.StepExecutionOutcome!>
 Bifrost.Durable.Workflow.StepExecutionOptions

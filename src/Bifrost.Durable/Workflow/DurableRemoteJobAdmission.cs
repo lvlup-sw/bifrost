@@ -57,7 +57,8 @@ public static partial class DurableRemoteJobRegistration
             provider.GetRequiredService<IDocumentStore>(), DurableWorkflowRegistration.DataSource(provider),
             provider.GetRequiredService<WorkflowActivationCatalog>(), provider.GetRequiredService<PostgresAllocator>(),
             provider.GetRequiredService<DurableDispatcher>(), provider.GetRequiredService<IRemoteWorkflowVisitAccess>(),
-            provider.GetService<IRemoteWorkflowSearchAccess>(), provider.GetService<IRemoteWorkflowPoolSearchAccess>()));
+            provider.GetService<IRemoteWorkflowSearchAccess>(), provider.GetService<IRemoteWorkflowPoolSearchAccess>(),
+            provider.GetService<DurableDispatchRoutes>()));
         services.TryAddScoped<IRemoteJobAdmission>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IPostgresRemoteJobAdmission>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobStatus>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
@@ -95,7 +96,8 @@ public static partial class DurableRemoteJobRegistration
 
 internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents, NpgsqlDataSource database,
     WorkflowActivationCatalog activations, PostgresAllocator allocator, DurableDispatcher dispatcher, IRemoteWorkflowVisitAccess access,
-    IRemoteWorkflowSearchAccess? searchAccess, IRemoteWorkflowPoolSearchAccess? poolSearchAccess)
+    IRemoteWorkflowSearchAccess? searchAccess, IRemoteWorkflowPoolSearchAccess? poolSearchAccess,
+    DurableDispatchRoutes? dispatchRoutes = null)
     : IRemoteJobAdmission, IPostgresRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId,
         IRemoteJobOutcomeHistory, IRemoteJobAttemptHistory, IRemoteJobAttemptHistoryV2, IRemoteWorkflowWorkSearch, IRemoteWorkflowPoolWorkSearch
 {
@@ -119,7 +121,12 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default)
     {
         var visit = await this.ResolveVisitAsync(principal, request, submit: false, cancellationToken);
-        if (visit is null || !Matches(visit.Visit.Intent, request))
+        if (visit is null)
+        {
+            return await this.TryFindKernelStatusByRequestAsync(principal, request, cancellationToken);
+        }
+
+        if (!Matches(visit.Visit.Intent, request))
         {
             return null;
         }
@@ -134,7 +141,7 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
         var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken);
         if (visit is null)
         {
-            return null;
+            return await this.TryFindKernelStatusByWorkIdAsync(principal, job, workId, cancellationToken);
         }
 
         var status = await this.ReadStatusAsync(visit, cancellationToken);
@@ -152,7 +159,7 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
         var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken);
         if (visit is null)
         {
-            return null;
+            return await this.TryFindKernelOutcomeHistoryAsync(principal, job, workId, after, cancellationToken);
         }
 
         var intent = visit.Visit.Intent;
@@ -199,7 +206,7 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
         var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken);
         if (visit is null)
         {
-            return default;
+            return await this.TryReadKernelAttemptHistoryAsync(principal, job, workId, after, cancellationToken);
         }
 
         var intent = visit.Visit.Intent;

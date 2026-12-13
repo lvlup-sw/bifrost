@@ -1,0 +1,460 @@
+// =============================================================================
+// <copyright file="DurableRemoteJobAdmission.Kernel.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using Bifrost.Contracts;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+
+namespace Bifrost.Durable.Workflow;
+
+internal sealed partial class DurableRemoteJobAdmission
+{
+    private async Task<(ResolvedKernelWork Work, DispatchIntent Intent)?> TryResolveAuthorizedKernelWorkAsync(
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        Guid workId,
+        CancellationToken cancellationToken,
+        bool anyVersion = false)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(job);
+        if (workId == Guid.Empty || job.Service != activations.Current.Manifest.Service)
+        {
+            return null;
+        }
+
+        var kernelWork = await EmbeddedWorkflowKernelStore.TryResolveKernelWorkByWorkIdAsync(
+            database,
+            documents.Options.DatabaseSchemaName,
+            principal.TenantId,
+            workId,
+            cancellationToken);
+        if (kernelWork is null)
+        {
+            return null;
+        }
+
+        var intent = DurableCoordinator.ReconstructKernelIntentStatic(activations, kernelWork);
+        if (intent is null ||
+            intent.Job.Name != job.Job ||
+            (!anyVersion && intent.Job.Version != job.Version) ||
+            !await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken))
+        {
+            return null;
+        }
+
+        return (kernelWork, intent);
+    }
+
+    private async ValueTask<JobStatusV1?> TryFindKernelStatusByRequestAsync(
+        RemoteJobPrincipal principal,
+        JobRequestV1 request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.SchemaVersion != 1 ||
+            principal.TenantId != request.TenantId ||
+            request.Job.Service != activations.Current.Manifest.Service ||
+            !Guid.TryParseExact(request.InvocationId, "N", out Guid invocationId) ||
+            invocationId == Guid.Empty)
+        {
+            return null;
+        }
+
+        var kernelWork = await EmbeddedWorkflowKernelStore.TryResolveKernelWorkByInvocationIdAsync(
+            database,
+            documents.Options.DatabaseSchemaName,
+            principal.TenantId,
+            invocationId,
+            cancellationToken);
+        if (kernelWork is null)
+        {
+            return null;
+        }
+
+        var intent = DurableCoordinator.ReconstructKernelIntentStatic(activations, kernelWork);
+        if (intent is null ||
+            !Matches(intent, request) ||
+            !await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken))
+        {
+            return null;
+        }
+
+        return BuildKernelJobStatus(request.Job, intent, kernelWork);
+    }
+
+    private async ValueTask<JobStatusV1?> TryFindKernelStatusByWorkIdAsync(
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        Guid workId,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, job, workId, cancellationToken);
+        if (resolved is not { } found)
+        {
+            return null;
+        }
+
+        return BuildKernelJobStatus(job, found.Intent, found.Work);
+    }
+
+    private async ValueTask<JobOutcomeHistoryV1?> TryFindKernelOutcomeHistoryAsync(
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        Guid workId,
+        long after,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, job, workId, cancellationToken);
+        if (resolved is not { } found)
+        {
+            return null;
+        }
+
+        var receipt = Receipt(job, found.Intent, new AllocationReceipt(found.Intent.InvocationId, workId, found.Work.AdmittedAt));
+        if (found.Work.TerminalOutcome is { } terminal && after < found.Work.StepRevision)
+        {
+            var recordedAt = found.Work.StopRecordedAt ?? found.Work.RunRow.UpdatedAt;
+            return new JobOutcomeHistoryV1(
+                1,
+                receipt,
+                [new JobOutcomeHistoryEntryV1(found.Work.StepRevision, ToWireOutcome(terminal), recordedAt)],
+                null);
+        }
+
+        return new JobOutcomeHistoryV1(1, receipt, [], null);
+    }
+
+    private async Task<(ReceiptV1 Receipt, AllocationAttemptHistory Page)?> TryReadKernelAttemptHistoryAsync(
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        Guid workId,
+        long after,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, job, workId, cancellationToken);
+        if (resolved is not { } found)
+        {
+            return null;
+        }
+
+        var allocReceipt = new AllocationReceipt(found.Intent.InvocationId, workId, found.Work.AdmittedAt);
+        var entries = after < 1
+            ? new[] { new AttemptHistoryEntry(1, Math.Max(1, found.Work.Attempt + 1), Kind: 1, found.Work.AdmittedAt, OutcomeRevision: null) }
+            : [];
+        return (Receipt(job, found.Intent, allocReceipt), new AllocationAttemptHistory(allocReceipt, entries, null));
+    }
+
+    private async ValueTask<JobWorkerLaunchHistoryV1?> TryFindKernelWorkerLaunchHistoryAsync(
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        Guid workId,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, job, workId, cancellationToken);
+        if (resolved is not { } found)
+        {
+            return null;
+        }
+
+        var receipt = Receipt(job, found.Intent, new AllocationReceipt(found.Intent.InvocationId, workId, found.Work.AdmittedAt));
+        return new JobWorkerLaunchHistoryV1(1, receipt, [], null);
+    }
+
+    private async ValueTask<JobActionAuditV1?> TryFindKernelActionAuditAsync(
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        Guid workId,
+        Guid decisionId,
+        IRemoteWorkflowActionAuditAccess authority,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, job, workId, cancellationToken);
+        if (resolved is not { } found || !await authority.AllowsAsync(principal, found.Intent, decisionId, cancellationToken))
+        {
+            return null;
+        }
+
+        if (found.Work.RunRow.StopDecisionId != decisionId ||
+            found.Work.TerminalOutcome is not { } outcome ||
+            found.Work.StopRecordedAt is not { } recordedAt)
+        {
+            return null;
+        }
+
+        var receipt = Receipt(job, found.Intent, new AllocationReceipt(found.Intent.InvocationId, workId, found.Work.AdmittedAt));
+        return new JobActionAuditV1(
+            1,
+            receipt,
+            decisionId.ToString("N"),
+            found.Work.StopActor ?? string.Empty,
+            ExpectedRevision: 0,
+            CommittedRevision: found.Work.StepRevision,
+            ToWireOutcome(outcome),
+            recordedAt,
+            found.Work.StopReason ?? string.Empty);
+    }
+
+    private async ValueTask<RemoteJobWorkStop> TryRequestKernelWorkStopAsync(
+        WorkflowTransactions transactions,
+        IRemoteWorkflowWorkStopAccess stopAccess,
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        Guid workId,
+        Guid decisionId,
+        long expectedRevision,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, job, workId, cancellationToken);
+        if (resolved is not { } found ||
+            !await stopAccess.AllowsAsync(principal, found.Intent, decisionId, reason, cancellationToken))
+        {
+            return new(RemoteJobWorkStopStatus.NotFound);
+        }
+
+        var row = found.Work.RunRow;
+        var intent = found.Intent;
+        return await transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Outcome,
+            intent.InvocationId,
+            null,
+            new RecoveryScope(row.Tenant, row.Scope),
+            async (context, token) =>
+            {
+                var (status, recordedAt, committedRev, savedActor, savedReason) = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
+                    context.Transaction,
+                    documents.Options.DatabaseSchemaName,
+                    row.Tenant,
+                    row.WorkflowName,
+                    row.WorkflowVersion,
+                    row.Scope,
+                    workId,
+                    decisionId,
+                    expectedRevision,
+                    principal.ActorId,
+                    reason,
+                    token);
+                if (status != RemoteJobWorkStopStatus.Recorded)
+                {
+                    return new RemoteJobWorkStop(status);
+                }
+
+                await context.ObserveWriteAsync("work-stop", token);
+                var receipt = Receipt(job, intent, new AllocationReceipt(intent.InvocationId, workId, found.Work.AdmittedAt));
+                return new RemoteJobWorkStop(
+                    RemoteJobWorkStopStatus.Recorded,
+                    new JobActionAuditV1(
+                        1,
+                        receipt,
+                        decisionId.ToString("N"),
+                        savedActor ?? principal.ActorId,
+                        ExpectedRevision: 0,
+                        CommittedRevision: committedRev,
+                        OutcomeKindV1.Cancelled,
+                        recordedAt,
+                        savedReason ?? reason));
+            },
+            cancellationToken);
+    }
+
+    private async ValueTask<RemoteJobEffectFreeRerun> TryRefuseKernelWorkRerunAsync(
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        Guid parentWorkId,
+        Guid decisionId,
+        JobEffectFreeRerunRequestV1 request,
+        ReviewedExternalEffect? reviewed,
+        IWorkflowWorkRerunAccess rerunAccess,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, job, parentWorkId, cancellationToken);
+        if (resolved is not { } found)
+        {
+            return new(RemoteJobEffectFreeRerunStatus.NotFound);
+        }
+
+        var command = new WorkflowWorkRerun(found.Intent.Address, parentWorkId, decisionId, request.ExpectedRevision, request.Reason)
+        {
+            ExternalEffect = reviewed,
+        };
+        if (!await rerunAccess.AllowsAsync(principal, found.Intent, command, cancellationToken))
+        {
+            return new(RemoteJobEffectFreeRerunStatus.NotFound);
+        }
+
+        return new(RemoteJobEffectFreeRerunStatus.Ineligible);
+    }
+
+    private async Task<AllocationReceipt?> TryResolveKernelSearchCursorAsync(
+        RemoteJobPrincipal principal,
+        RetainedWorkSelection selection,
+        Guid workId,
+        Func<JobKeyV1, ValueTask<bool>> allows,
+        Dictionary<long, bool> granted,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await this.TryResolveAuthorizedKernelWorkAsync(principal, selection.Job, workId, cancellationToken, selection.AllVersions);
+        if (resolved is not { } found || !this.SelectionContainsKernelWork(selection, found.Work, found.Intent))
+        {
+            return null;
+        }
+
+        long version = found.Intent.Job.Version;
+        if (!granted.TryGetValue(version, out bool allowed))
+        {
+            allowed = await allows(selection.Job with { Version = version });
+            granted[version] = allowed;
+        }
+
+        if (!allowed || found.Work.AdmittedAt < selection.AdmittedFrom || found.Work.AdmittedAt >= selection.AdmittedBefore)
+        {
+            return null;
+        }
+
+        return new AllocationReceipt(found.Intent.InvocationId, workId, found.Work.AdmittedAt);
+    }
+
+    private async ValueTask<WorkflowWorkSearchPage> MergeKernelSearchItemsAsync(
+        RemoteJobPrincipal principal,
+        RetainedWorkSelection selection,
+        AllocationReceipt? afterCursor,
+        List<JobStatusV1> existingVisible,
+        Func<JobKeyV1, ValueTask<bool>> allows,
+        Dictionary<long, bool> granted,
+        CancellationToken cancellationToken)
+    {
+        if (existingVisible.Count >= selection.Limit)
+        {
+            return new(existingVisible, existingVisible[^1].Receipt.WorkId is var lw && Guid.TryParseExact(lw, "N", out var g) ? g : null);
+        }
+
+        var kernelCandidates = await EmbeddedWorkflowKernelStore.SearchKernelWorkAsync(
+            database,
+            documents.Options.DatabaseSchemaName,
+            principal.TenantId,
+            selection.AdmittedFrom,
+            selection.AdmittedBefore,
+            scope: selection.Generation is not null ? selection.Key : null,
+            generation: selection.Generation,
+            physicalPool: selection.Generation is null ? selection.Key : null,
+            limit: SearchBatchSize,
+            cancellationToken);
+        if (kernelCandidates.Count == 0)
+        {
+            return new(existingVisible, null);
+        }
+
+        var combined = new List<(DateTimeOffset AdmittedAt, Guid WorkId, JobStatusV1 Status)>(existingVisible.Count + kernelCandidates.Count);
+        foreach (var docItem in existingVisible)
+        {
+            Guid docWorkId = Guid.ParseExact(docItem.Receipt.WorkId, "N");
+            combined.Add((docItem.Receipt.AcceptedAt, docWorkId, docItem));
+        }
+
+        foreach (var kWork in kernelCandidates)
+        {
+            if (afterCursor is { } cur &&
+                (kWork.AdmittedAt < cur.AdmittedAt || (kWork.AdmittedAt == cur.AdmittedAt && kWork.WorkId.CompareTo(cur.WorkId) <= 0)))
+            {
+                continue;
+            }
+
+            var intent = DurableCoordinator.ReconstructKernelIntentStatic(activations, kWork);
+            if (intent is null ||
+                intent.Job.Name != selection.Job.Job ||
+                (!selection.AllVersions && intent.Job.Version != selection.Job.Version) ||
+                !this.SelectionContainsKernelWork(selection, kWork, intent) ||
+                !await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken))
+            {
+                continue;
+            }
+
+            long version = intent.Job.Version;
+            if (!granted.TryGetValue(version, out bool allowed))
+            {
+                allowed = await allows(selection.Job with { Version = version });
+                granted[version] = allowed;
+            }
+
+            if (!allowed)
+            {
+                continue;
+            }
+
+            var job = selection.Job with { Version = intent.Job.Version };
+            var statusItem = BuildKernelJobStatus(job, intent, kWork);
+            if (selection.State is { } desiredState && statusItem.State != desiredState)
+            {
+                continue;
+            }
+
+            combined.Add((kWork.AdmittedAt, kWork.WorkId, statusItem));
+        }
+
+        combined.Sort(static (a, b) =>
+        {
+            int c = a.AdmittedAt.CompareTo(b.AdmittedAt);
+            return c != 0 ? c : a.WorkId.CompareTo(b.WorkId);
+        });
+
+        bool hasMore = combined.Count > selection.Limit;
+        int take = Math.Min(selection.Limit, combined.Count);
+        var pageItems = new List<JobStatusV1>(take);
+        for (int i = 0; i < take; i++)
+        {
+            pageItems.Add(combined[i].Status);
+        }
+
+        Guid? nextAfter = hasMore && take > 0 ? combined[take - 1].WorkId : null;
+        return new(pageItems, nextAfter);
+    }
+
+    private bool SelectionContainsKernelWork(RetainedWorkSelection selection, ResolvedKernelWork work, DispatchIntent intent)
+    {
+        if (selection.Generation is { } gen)
+        {
+            return work.RunRow.Scope == selection.Key && work.RunRow.Generation == gen;
+        }
+
+        if (work.Pool != selection.Key)
+        {
+            return false;
+        }
+
+        if (selection.WorkClass is { } requiredClass)
+        {
+            WorkflowWorkClass? effectiveClass = work.RunRow.Origin?.WorkClass is { } wc
+                ? (WorkflowWorkClass)wc
+                : dispatchRoutes?.Find(work.RunRow.GraphDigest, intent.Job)?.WorkClass;
+            if (effectiveClass != requiredClass)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static JobStatusV1 BuildKernelJobStatus(JobKeyV1 job, DispatchIntent intent, ResolvedKernelWork work)
+    {
+        var receipt = Receipt(job, intent, new AllocationReceipt(intent.InvocationId, work.WorkId, work.AdmittedAt));
+        var state = work.TerminalOutcome switch
+        {
+            AllocationOutcomeKind.Succeeded => JobStateV1.Succeeded,
+            AllocationOutcomeKind.Failed => JobStateV1.Failed,
+            AllocationOutcomeKind.Cancelled => JobStateV1.Cancelled,
+            AllocationOutcomeKind.ReviewRequired => JobStateV1.ReviewRequired,
+            AllocationOutcomeKind.Superseded => JobStateV1.Superseded,
+            null => work.HasLiveLease ? JobStateV1.Running : JobStateV1.Pending,
+            _ => JobStateV1.Unclassified,
+        };
+        return new JobStatusV1(1, receipt, state, work.StepRevision);
+    }
+}

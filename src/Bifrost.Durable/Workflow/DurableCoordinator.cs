@@ -261,6 +261,18 @@ public sealed partial class DurableCoordinator(
             return null;
         }
 
+        if (requested.Generation > 1)
+        {
+            await EmbeddedWorkflowKernelStore.SupersedeKernelRunsInScopeAsync(
+                transactions.DataSource,
+                context.Transaction,
+                requested.Tenant,
+                requested.Scope,
+                requested.Generation,
+                transactions.DocumentStore.Options.DatabaseSchemaName,
+                cancellationToken);
+        }
+
         var activation = activations.Current;
         if (activation.Manifest.GraphDigest != requested.GraphDigest ||
             (requested.ActivationId is not null && requested.ActivationId != activation.Manifest.Identity))

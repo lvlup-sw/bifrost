@@ -253,6 +253,11 @@ public sealed partial class DurableCoordinator
             cancellationToken);
         if (row is not null)
         {
+            if (row.Generation < grant.Generation)
+            {
+                return null;
+            }
+
             string expectedSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
             if (!string.Equals(row.ServiceSchema, expectedSchema, StringComparison.Ordinal) ||
                 row.Generation != grant.Generation ||
@@ -326,6 +331,11 @@ public sealed partial class DurableCoordinator
             cancellationToken);
         if (row is not null)
         {
+            if (row.Generation != requested.Generation)
+            {
+                return (false, null);
+            }
+
             string expectedSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
             var existingRun = new WorkflowRunIdentity(
                 row.Tenant,
@@ -391,6 +401,59 @@ public sealed partial class DurableCoordinator
         }
 
         return (false, null);
+    }
+
+    internal DispatchIntent? TryReconstructKernelIntent(ResolvedKernelWork work) =>
+        ReconstructKernelIntentStatic(activations, work);
+
+    internal static DispatchIntent? ReconstructKernelIntentStatic(
+        WorkflowActivationCatalog activations,
+        ResolvedKernelWork work)
+    {
+        if (string.IsNullOrWhiteSpace(work.StepNode))
+        {
+            return null;
+        }
+
+        var row = work.RunRow;
+        var activation = activations.Find(row.ActivationId);
+        if (activation is null)
+        {
+            return null;
+        }
+
+        var runIdentity = new WorkflowRunIdentity(
+            row.Tenant,
+            row.Scope,
+            row.Generation,
+            new VersionedKey(row.WorkflowName, row.WorkflowVersion),
+            row.GraphDigest)
+        {
+            ActivationId = row.ActivationId,
+        };
+        var inputs = row.Origin is { } origin
+            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            : new WorkflowActivationInputs(row.StartedAt, "{}");
+        using var stateDoc = JsonDocument.Parse(work.StepStateJson);
+        Guid cursorId = work.StepStaged?.CursorId ?? work.InvocationId;
+        var plan = DurableActivationExecutionCache.ResolveCurrent(
+            activations,
+            activation,
+            runIdentity,
+            inputs,
+            recordedAt: null,
+            ingressActor: row.Origin?.IngressActor);
+        if (plan.Table.Nodes.GetValueOrDefault(work.StepNode) is not { Kind: NodeKind.Dispatch })
+        {
+            return null;
+        }
+
+        var prepared = plan.Planner.Prepare(runIdentity, work.StepNode, cursorId, stateDoc.RootElement);
+        return prepared with
+        {
+            InvocationId = work.InvocationId,
+            OperationKey = work.StepStaged?.OperationKey ?? prepared.OperationKey,
+        };
     }
 
     internal static EmbeddedKernelTransition? PlanEmbeddedKernelContinuation(

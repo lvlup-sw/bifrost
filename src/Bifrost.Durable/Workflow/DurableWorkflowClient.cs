@@ -421,6 +421,18 @@ public sealed partial class DurableCoordinator
             return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
         }
 
+        if (grant.Generation > 1)
+        {
+            await EmbeddedWorkflowKernelStore.SupersedeKernelRunsInScopeAsync(
+                transactions.DataSource,
+                context.Transaction,
+                principal.TenantId,
+                scope,
+                grant.Generation,
+                transactions.DocumentStore.Options.DatabaseSchemaName,
+                token);
+        }
+
         await using var clock = new NpgsqlCommand("select clock_timestamp()", context.Transaction.Connection, context.Transaction);
         var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token))!);
         var facts = grant.Facts;

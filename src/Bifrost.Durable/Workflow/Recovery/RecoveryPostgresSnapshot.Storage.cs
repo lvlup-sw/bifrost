@@ -102,7 +102,13 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
-        var presentHistoryStores = new List<string>(legacyStores.Count);
+        var efStores = new List<string>(legacyStores);
+        if (seenSchemas.Contains("bifrost_server"))
+        {
+            efStores.Add("workflow");
+        }
+
+        var presentHistoryStores = new List<string>(efStores.Count);
         await using (var details = new NpgsqlBatch(snapshot.Connection, snapshot))
         {
             foreach (string schema in installed)
@@ -111,7 +117,7 @@ internal static partial class RecoveryPostgresSnapshot
                     $"SELECT jsonb_build_array('migration', '{schema}', version)::text FROM {QuoteIdentifier(schema)}.migration ORDER BY version"));
             }
 
-            foreach (string store in legacyStores)
+            foreach (string store in efStores)
             {
                 var exists = new NpgsqlBatchCommand("SELECT to_regclass($1) IS NOT NULL");
                 exists.Parameters.AddWithValue($"bifrost_{store}_history.history");
@@ -139,7 +145,7 @@ internal static partial class RecoveryPostgresSnapshot
                 }
             }
 
-            foreach (string store in legacyStores)
+            foreach (string store in efStores)
             {
                 if (await reader.NextResultAsync(cancellationToken) &&
                     await reader.ReadAsync(cancellationToken) &&
