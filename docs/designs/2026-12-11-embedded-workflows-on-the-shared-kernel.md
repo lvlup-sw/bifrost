@@ -427,6 +427,17 @@ receiver backlog to 64 frames. Before production adoption, resolve these limits,
 failure isolation, rollout across mixed worker versions and the signed transport
 contract. See the [prototype results](../plans/2026-12-11-issue-528-gate-campaign.md#t-02c-isolated-http2-batch-prototype-2026-12-13-utc).
 
+**Five-round decision.** The revised prototype `a788e691` defers unary request
+construction, allocates a frame queue only when another frame is needed and
+reuses the receive buffer. It passed the embedded and dispatch guards against
+`8469a795` and stayed within 1.12% of the original server WAL at both depths.
+At 20,000 it exceeded `713e688c` by 12.49% after 64 warm-ups and 13.70% after
+extended warm-up. At 2,048 the corresponding changes were −6.44% and +3.90%.
+Keep the endpoint isolated on `codex/528-duplex-prototype`. The short session
+missed the floor by 74.7 workflows/s. The campaign branch retains the unary
+contract. Keep T-02c open and T-03 blocked. See the
+[five-round results](../plans/2026-12-11-issue-528-gate-campaign.md#five-round-gate-for-the-isolated-endpoint-2026-12-13-utc).
+
 **Allocator handoff.** The unpublished compact-lease migration moved from 0034 to 0037. It builds on the
 dispatch layer's 0034–0036, retaining ordered row locks, lease and generation predicates, shard-held work and
 the guarded admission shortcut. The kernel accounts for each replacement once. The two lanes must agree on
@@ -1184,7 +1195,7 @@ showed no loss at 2,048 runs. The combined branch still misses the original serv
         "Server throughput and WAL per run are within 3% of the base in an ab.py batch.",
         "Bifrost.Durable does not reference Bifrost.Platform.Contracts."
       ],
-      "instructions": "Persistence extraction complete. See 528-campaign.csv and the attempt64 and attemptwarm comparisons of 713e688c, 93dacdbc and 740603d1. Server WAL passed at both depths. Throughput missed the 3% tolerance at both. Keep T-03 blocked pending review.",
+      "instructions": "Persistence extraction complete. See 528-campaign.csv, piperepeat and pipewarm for the unary trials and reuse64 and reusewarm for the isolated endpoint. WAL passed. After 64 warm-ups the isolated endpoint remains 6.44% below 713e688c at 2,048. Keep T-03 blocked until a production candidate passes all gates.",
       "parallelizable": false
     },
     {

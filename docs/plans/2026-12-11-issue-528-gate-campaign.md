@@ -827,6 +827,83 @@ immediately. The 16-item version gained 7.91% over `trialspan` with 1.11% more
 WAL than original. For the formal runs we removed already cancelled members
 before sending, bounded the closing exchange and restricted the opt-in to test hosts.
 
+### Five-round gate for the isolated endpoint (2026-12-13 UTC)
+
+We measured the two prototype commits separately. Both sessions for each commit ran
+five interleaved rounds against original `713e688c` and frozen `8469a795`. Every
+session included embedded workflows at both depths and hosted FIFO and Relaxed
+at 20,000. All 360 cells passed the completion and residual checks. We also
+reconciled all 6,144 or 60,000 timed HTTP steps with negotiated group counts.
+Warm-up was 64 for the sessions ending in `64` and three times 2,048 for those
+ending in `warm`. Fdatasync in table order was 53 → 59, 53 → 58, 53 → 62 and
+53 → 55 µs. Max drift was 17%. Rates are server medians in workflows/s.
+
+| Batch | Depth | Original | Frozen | Prototype | vs original | vs frozen | Session CV | WAL B/run, original → prototype |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| duplex64 | 2,048 | 2,249.7 | 1,887.8 | 2,104.7 | -6.45% | +11.49% | 6.60% | 4,866.5 → 4,916.2 |
+| duplex64 | 20,000 | 2,191.6 | 1,899.5 | 2,311.1 | +5.45% | +21.67% | 1.68% | 4,928.5 → 4,960.0 |
+| duplexwarm | 2,048 | 2,561.0 | 2,214.2 | 2,660.1 | +3.87% | +20.14% | 2.59% | 4,864.2 → 4,914.6 |
+| duplexwarm | 20,000 | 2,426.7 | 2,121.1 | 2,731.1 | +12.54% | +28.76% | 1.80% | 4,920.9 → 4,958.6 |
+| reuse64 | 2,048 | 2,172.4 | 1,788.7 | 2,032.5 | -6.44% | +13.63% | 8.37% | 4,860.7 → 4,914.8 |
+| reuse64 | 20,000 | 2,103.3 | 1,841.1 | 2,366.1 | +12.49% | +28.52% | 4.04% | 4,908.5 → 4,959.0 |
+| reusewarm | 2,048 | 2,562.1 | 2,226.9 | 2,662.1 | +3.90% | +19.54% | 5.67% | 4,865.8 → 4,917.7 |
+| reusewarm | 20,000 | 2,406.7 | 2,102.6 | 2,736.5 | +13.70% | +30.15% | 4.48% | 4,909.1 → 4,954.5 |
+
+**First prototype.** Commit `78d0ae2c` used 5,357 and 5,207 median requests at
+20,000. The 2,048 rate after 64 warm-ups missed the throughput requirement. After
+extended warm-up the embedded 2,048 median fell 5.93% versus frozen, outside the
+guard. Dispatch throughput stayed within 1.2% of frozen in both sessions.
+
+**Allocation trials.** In `allocq` all 63 cells qualified at 64 warm-ups and
+fdatasync was 57 → 54 µs. With three rounds, original, frozen and the first prototype
+reached 2,325.7, 1,787.6 and 2,010.4 runs/s at 2,048. Deferring construction
+of unary HTTP requests (`deferred`) gave 2,206.8. Allocating a queue only on a
+nonterminal first frame (`first`) gave 2,245.1. Reusing a buffer for sequential
+frames (`buffer`) gave 2,312.9. Adding raw state digest processing (`tight`) gave
+2,016.5. Session CV was 11.9%. We chose `buffer` for independent verification.
+The overlapping-lease test now checks a heartbeat before the terminal frame.
+
+**Second prototype.** Commit `a788e691` used 5,327 and 5,178 median requests
+at 20,000. All guards against frozen passed. The largest drop was 2.07% for
+Relaxed in `reusewarm`. At 2,048 after 64 warm-ups, worker CPU was 922 µs/run
+against 859 for original. It fell to 704 versus 726 after extended warm-up.
+The short-warm-up gain over frozen was below twice the 8.37% session CV. The
+required 97% of original was 2,107.2 runs/s. We measured 2,032.5. Both prototypes
+missed this cell by nearly the same percentage. Neither qualified for adoption.
+A gain in another cell does not offset the shortfall.
+
+Both commits passed a clean Release build, 54 Server tests, 12 SDK tests, 52
+Architecture tests, 660 Durable tests with 52 fixture skips, two dedicated
+crash checks and fast gates. The second Durable run was interrupted and we
+repeated it in full from the same build. These are isolated T1 measurements.
+No new endpoint is enabled on the campaign branch.
+
+**Compilation diagnostic.** All 54 measurements qualified in `tierdiag`. Three
+rounds covered the 2,048 server case and both dispatch controls after 64 warm-ups.
+Fdatasync was 59 → 58 µs. With the campaign settings, original, frozen and
+`a788e691` reached 2,321.3, 1,878.3 and 2,227.9 workflows/s. The gap to original
+was 4.02%. With tiered compilation disabled for all three they reached 1,536.3,
+1,368.9 and 1,755.7. Changing compilation reversed the ranking while slowing
+all three builds. This comparison cannot isolate compilation from changes to
+batch size and scheduling. The prototype used 548 median requests under the
+normal settings and 634 with tiering disabled. Keep the campaign settings.
+
+**Evidence and verification.** The 18 sessions on these two VMs produced 1,170
+measurements. All 1,169 individually qualified samples have matching WAL windows.
+The full `pipe64` session stays excluded. We verified the exported CSVs and
+session manifests against the local copies in `artifacts/bifrost-528/t02c-streams/`.
+The tracked rounds, summaries and compressed telemetry retain the failed sample
+and its context. The campaign branch passed a clean Release build, 48 Server,
+6 SDK, 52 Architecture and 660 Durable tests with 52 fixture skips, both crash
+checks and fast gates. No negotiated transport code was merged.
+
+**Second VM.** Provisioning began at 23:47:55 UTC on December 12. We verified
+resource group deletion at 03:21:10 UTC on December 13. The 3.55 hours round
+up to four at $0.452/hour. The two VMs used an estimated $3.616 of compute,
+bringing the Lane B reservation to $7.232 of $30. Including the earlier $0.904
+sync in the shared ledger gives $8.136 attributable to Lane B. These figures
+exclude storage and network charges.
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.
