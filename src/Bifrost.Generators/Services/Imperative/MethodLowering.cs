@@ -25,37 +25,74 @@ internal sealed partial class MethodLowering(SemanticModel model, IMethodSymbol 
         return (ClassDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(source, options: model.SyntaxTree.Options)!;
     }
 
+    private readonly Dictionary<ILocalSymbol, IInvocationOperation> projections = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IPropertySymbol, (bool Inferred, Location Site)> occurrences = new(SymbolEqualityComparer.Default);
+    private IReadOnlyDictionary<TextSpan, ImmutableArray<ILocalSymbol>> live = null!;
+
     internal void Read(BlockSyntax block, ControlFlowGraph graph)
     {
+        live = ControlFlow.Analyze(graph, ct);
+        if (body.GetAttributes().Any(a => Same(a.AttributeClass, body.ReturnType.ContainingAssembly.GetTypeByMetadataName("Bifrost.Experimental.PersistedResultAttribute"))))
+        {
+            ReadPersisted(block);
+        }
+        else if (!Sequence(block.Statements, items))
+        {
+            throw InvalidFlow(block, "Return an explicit terminal result on every path.");
+        }
+    }
+
+    private void ReadPersisted(BlockSyntax block)
+    {
         var statements = block.Statements;
-        if (statements.Count != 4 || statements[0] is not ExpressionStatementSyntax delayStatement ||
-            statements[3] is not ReturnStatementSyntax { Expression: SwitchExpressionSyntax outcome })
+        IInvocationOperation? dispatch = null;
+        ILocalSymbol? receipt = null;
+        IMethodSymbol? success = null;
+        foreach (var statement in statements.Take(statements.Count - 2))
         {
-            throw GuardDiagnostics.Unsupported(block);
+            if (statement is ExpressionStatementSyntax delayStatement)
+            {
+                var delay = Await(delayStatement.Expression, "DelayAsync");
+                CheckLive(delayStatement.Expression, receipt);
+                items.Add($"Delay({Key(delay)}, {Duration(Arg(delay, "delay"))})");
+            }
+            else if (statement is LocalDeclarationStatementSyntax local && dispatch == null)
+            {
+                if (Project(local))
+                {
+                    continue;
+                }
+
+                (dispatch, receipt) = Local(statement, "DispatchAsync");
+                CheckLive(dispatch.Syntax.Parent!, null);
+                items.Add(Dispatch(dispatch, out success));
+            }
+            else
+            {
+                throw GuardDiagnostics.Unsupported(statement);
+            }
         }
 
-        var delay = Await(delayStatement.Expression, "DelayAsync");
-        var (dispatch, receipt) = Local(statements[1], "DispatchAsync");
-        var (wait, signal) = Local(statements[2], "WaitForSignalAsync");
-        var points = graph.Blocks.Where(b => b.IsReachable).SelectMany(b => b.Operations.Append(b.BranchValue)
-            .OfType<IOperation>().SelectMany(o => o.DescendantsAndSelf()).OfType<IAwaitOperation>()).ToArray();
-        if (!points.Select(p => p.Operation.Syntax.Span).SequenceEqual(new[] { delay.Syntax.Span, dispatch.Syntax.Span, wait.Syntax.Span }))
+        if (dispatch == null || receipt == null || success == null ||
+            statements[statements.Count - 1] is not ReturnStatementSyntax { Expression: SwitchExpressionSyntax outcome })
         {
-            throw GuardDiagnostics.Unsupported(block);
+            throw InvalidFlow(block, "Declare one producing dispatch and return a closed signal decision.");
         }
 
-        items.Add($"Delay({Key(delay)}, {Duration(Arg(delay, "delay"))})");
-        items.Add(Dispatch(dispatch, out var success));
-        if (!Property(outcome.GoverningExpression, signal, "Received") || outcome.Arms.Count != 2 ||
-            outcome.Arms.Any(a => a.WhenClause != null) || wait.Arguments.Any(a => a.Parameter?.Name == "onTimedOut" && !a.IsImplicit))
+        var (wait, signal) = Local(statements[statements.Count - 2], "WaitForSignalAsync");
+        if (outcome.Arms.Count != 2 || outcome.Arms.Any(a => a.WhenClause != null) ||
+            wait.Arguments.Any(a => a.Parameter?.Name == "onTimedOut" && !a.IsImplicit))
         {
-            throw GuardDiagnostics.Unsupported(outcome);
+            throw InvalidFlow(outcome, "Cover delivery and timeout exactly once without guards.");
         }
 
-        var yes = Terminal(Arm(outcome, true));
-        var no = Terminal(Arm(outcome, false));
+        var (received, expired, capture) = PaymentArms(outcome, signal);
+        var yes = Terminal(received);
+        var no = Terminal(expired);
         if (yes.Reducer.Arguments.Length != 2 || !State(ArgAt(yes.Reducer, 0)) ||
-            !Property(ArgAt(yes.Reducer, 1).Syntax, signal, "Value") || no.Reducer.Arguments.Length != 1)
+            !(capture == null ? Property(ArgAt(yes.Reducer, 1).Syntax, signal, "Value") :
+                ArgAt(yes.Reducer, 1) is ILocalReferenceOperation captured && Same(captured.Local, capture)) ||
+            no.Reducer.Arguments.Length != 1)
         {
             throw GuardDiagnostics.Unsupported(outcome);
         }
@@ -70,6 +107,7 @@ internal sealed partial class MethodLowering(SemanticModel model, IMethodSymbol 
                 "Read the recorded dispatch result on the timeout edge. Do not read the previous state member.", "BF124", receipt.Locations[0]);
         }
 
+        CheckLive(wait.Syntax.Parent!, receipt);
         var payment = Catalog(Arg(wait, "signal"));
         items.Add($"AwaitSignal({Key(wait)}, {payment}, {Binding(yes.Reducer.TargetMethod)}, " +
             $"timeout: {Duration(Arg(wait, "timeout"))}, onTimedOut: {Binding(no.Reducer.TargetMethod)}, ifTimedOut: [Finish({no.Key})])");
@@ -110,6 +148,28 @@ internal sealed partial class MethodLowering(SemanticModel model, IMethodSymbol 
                 .Append(", global::System.TimeSpan.Zero))");
         }
 
+        var symbol = ((IPropertyReferenceOperation)Arg(call, "job")).Property;
+        var inferred = call.Arguments.All(a => a.Parameter?.Name != "key");
+        if (occurrences.TryGetValue(symbol, out var previous) && (inferred || previous.Inferred))
+        {
+            throw new GuardDiagnostics(call.Syntax.GetLocation(), "Give every repeated dispatch an explicit key.", "BF115", previous.Site);
+        }
+
+        occurrences[symbol] = (inferred, call.Syntax.GetLocation());
+        if (inferred)
+        {
+            if (symbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(ct) is not PropertyDeclarationSyntax
+                { Initializer.Value: BaseObjectCreationExpressionSyntax { ArgumentList: { Arguments.Count: > 0 } args } } ||
+                model.Compilation.GetSemanticModel(args.SyntaxTree).GetConstantValue(args.Arguments[0].Expression, ct)
+                    is not { HasValue: true, Value: string jobKey })
+            {
+                throw InvalidFlow(call.Syntax, "Specify a stable job occurrence key.");
+            }
+
+            Register(jobKey, call.Syntax);
+            return $"Dispatch({Quote(jobKey)}, {job}, {request}, {deadline}, {Binding(success)}{extra})";
+        }
+
         return $"Dispatch({Key(call)}, {job}, {request}, {deadline}, {Binding(success)}{extra})";
     }
 
@@ -145,7 +205,8 @@ internal sealed partial class MethodLowering(SemanticModel model, IMethodSymbol 
     }
 
     private string Projection(IOperation input) =>
-        input is IInvocationOperation call && call.Arguments.Length == 1 && State(ArgAt(call, 0))
+        input is ILocalReferenceOperation local && projections.TryGetValue(local.Local, out var source)
+            ? Binding(source.TargetMethod) : input is IInvocationOperation call && call.Arguments.Length == 1 && State(ArgAt(call, 0))
             ? Binding(call.TargetMethod) : throw InvalidBinding(input.Syntax);
 
     private bool State(IOperation value) => value is IParameterReferenceOperation p && Same(p.Parameter, body.Parameters[1]);
@@ -175,13 +236,18 @@ internal sealed partial class MethodLowering(SemanticModel model, IMethodSymbol 
             throw GuardDiagnostics.Unsupported(arg.Syntax);
         }
 
+        Register(key, op.Syntax);
+        return Quote(key);
+    }
+
+    private void Register(string key, SyntaxNode syntax)
+    {
         if (locations.TryGetValue(key, out var first))
         {
-            throw new GuardDiagnostics(arg.Syntax.GetLocation(), "Supply a distinct durable key for each occurrence.", "BF115", first);
+            throw new GuardDiagnostics(syntax.GetLocation(), "Supply a distinct durable key for each occurrence.", "BF115", first);
         }
 
-        locations.Add(key, op.Syntax.GetLocation());
-        return Quote(key);
+        locations.Add(key, syntax.GetLocation());
     }
 
     private static ExpressionSyntax Arm(SwitchExpressionSyntax expression, bool value)

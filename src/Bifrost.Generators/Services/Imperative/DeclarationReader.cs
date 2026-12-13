@@ -50,10 +50,13 @@ internal static class DeclarationReader
                     !Same(result.TypeArguments[0], body.Parameters[1].Type) ||
                     body.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.AsyncMethodBuilderAttribute") ||
                     attribute.ConstructorArguments.Length != 3 ||
+                    attribute.ConstructorArguments[0].Value is not string workflowKey || string.IsNullOrWhiteSpace(workflowKey) ||
+                    attribute.ConstructorArguments[1].Value is not int version || version <= 0 ||
+                    attribute.ConstructorArguments[2].Value is not string stateId || string.IsNullOrWhiteSpace(stateId) ||
                     body.DeclaringSyntaxReferences.Single().GetSyntax(ct) is not MethodDeclarationSyntax { Body: { } block } syntax)
                 {
                     throw new GuardDiagnostics(body.Locations[0],
-                        "Declare one private static async WorkflowTask<TState> method with WorkflowContext, state and the original builder.", "BF120");
+                        "Declare one private static async WorkflowTask<TState> method with WorkflowContext, state, the original builder and a stable versioned identity.", "BF120");
                 }
 
                 var errors = model.GetDiagnostics(block.Span, ct).FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error);
@@ -67,6 +70,7 @@ internal static class DeclarationReader
                     throw GuardDiagnostics.Unsupported(syntax);
                 }
 
+                Determinism.Validate(model, body, block, ct);
                 var graph = ControlFlowGraph.Create(operation, ct);
                 var lowering = new MethodLowering(model, body, attribute, ct);
                 lowering.Read(block, graph);

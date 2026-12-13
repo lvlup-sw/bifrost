@@ -154,7 +154,7 @@ internal static class StateSlots
             MethodDeclarationSyntax { ExpressionBody.Expression: { } expression }
             ? compilation.GetSemanticModel(expression.SyntaxTree).GetOperation(expression, ct) : null;
 
-    private static bool ValidReader(Compilation compilation, IMethodSymbol reader, int version, CancellationToken ct)
+    internal static bool ValidReader(Compilation compilation, IMethodSymbol reader, int version, CancellationToken ct)
     {
         if (reader.Parameters.Length != 1 || Expression(compilation, reader, ct) is not IConditionalOperation
             {

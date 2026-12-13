@@ -1,0 +1,31 @@
+internal static class Untrusted
+{
+    public static int Counter;
+    public static int Generated => ++Counter;
+    public static object Dependency { get; } = new();
+    public static int Read(Invoice state) => state.Balance;
+    public static void Compensate() { }
+    public static System.Threading.Tasks.Task ChildAsync() => System.Threading.Tasks.Task.CompletedTask;
+}
+
+internal readonly record struct Custom(int Value)
+{
+    public static implicit operator Custom(int value) => new(value);
+    public static bool operator >(Custom left, int right) => left.Value > right;
+    public static bool operator <(Custom left, int right) => left.Value < right;
+}
+
+internal static class HiddenEffects
+{
+    static HiddenEffects() => Untrusted.Counter++;
+
+    [Binding("unsafe.read")]
+    public static int Read(Invoice state) => state.Balance;
+}
+
+internal sealed record Computation(int Value)
+{
+    private Computation(Computation source) => Value = Untrusted.Generated;
+    public int Fresh => Untrusted.Generated;
+    public void Deconstruct(out int x, out int y) => (x, y) = (Value, Fresh);
+}
