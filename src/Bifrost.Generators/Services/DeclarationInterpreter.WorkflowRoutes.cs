@@ -29,8 +29,8 @@ internal sealed partial class DeclarationInterpreter
     private void LowerTypedBranch(string key, IInvocationOperation call, string? continuation, ServiceFlowContext ctx)
     {
         var selector = this.RequiredServiceArg(call, "selector");
-        var method = this.ReadRouteSelector(selector);
-        if (method.ReturnType is not INamedTypeSymbol { TypeKind: TypeKind.Enum } routeType ||
+        var implementation = this.ReadRouteSelector(selector);
+        if (implementation.ReturnType is not INamedTypeSymbol { TypeKind: TypeKind.Enum } routeType ||
             !this.compilation.IsSymbolAccessibleWithin(routeType, this.compilation.Assembly))
         {
             throw RouteError(selector, "Return an enum accessible to the generated catalog.");
@@ -87,7 +87,7 @@ internal sealed partial class DeclarationInterpreter
             }
             else
             {
-                var guard = this.RegisterRouteGuard(ctx, key, label, selector, method, field);
+                var guard = this.RegisterRouteGuard(ctx, key, label, selector, implementation, field);
                 edges.Add(new(EdgeKind.Case, label, entry, guard));
             }
         }
@@ -109,53 +109,36 @@ internal sealed partial class DeclarationInterpreter
         ctx.Nodes.Add(this.ApplyServicePolicies(branch, call, ctx.Flow.Key, ctx.WorkflowType, ctx.Flow.State.Id));
     }
 
-    private IMethodSymbol ReadRouteSelector(IOperation selector)
+    private BindingImplementation ReadRouteSelector(IOperation selector)
     {
         var target = selector is IDelegateCreationOperation creation ? creation.Target : selector;
-        var method = target switch
+        if (target is IAnonymousFunctionOperation lambda)
         {
-            IAnonymousFunctionOperation lambda => lambda.Symbol,
-            IMethodReferenceOperation reference => this.ReadMethod(reference),
-            _ => throw RouteError(selector, "Supply a static expression lambda or a named static expression method."),
-        };
-        var body = method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() switch
-        {
-            LambdaExpressionSyntax { Body: ExpressionSyntax expression } => expression,
-            MethodDeclarationSyntax { ExpressionBody.Expression: { } expression } => expression,
-            _ => null,
-        };
-        while (body is ParenthesizedExpressionSyntax parentheses)
-        {
-            body = parentheses.Expression;
+            return CheckedInlineExpression.Lower(this, lambda, selector: true);
         }
 
-        if (!method.IsStatic || method.IsAsync || method.IsGenericMethod || body is null || this.Operation(body) is not { } operation)
+        if (target is not IMethodReferenceOperation reference)
+        {
+            throw RouteError(selector, "Supply a static expression lambda or a named static expression method.");
+        }
+
+        var method = this.ReadMethod(reference);
+        if (method.IsAsync || method.IsGenericMethod ||
+            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not MethodDeclarationSyntax { ExpressionBody: not null } declaration ||
+            this.Operation(declaration) is not IMethodBodyOperation { ExpressionBody: { } body })
         {
             throw RouteError(selector, "Supply a static expression selector declared in this compilation.");
         }
 
-        var unsafePart = operation.DescendantsAndSelf().Where(part => !this.IsDeterministic(part))
-            .OrderBy(part => part.Syntax.SpanStart).ThenBy(part => part.Syntax.Span.Length).FirstOrDefault();
-        if (unsafePart is not null)
-        {
-            throw unsafePart switch
-            {
-                ISwitchExpressionArmOperation { Guard: { } guard } =>
-                    RouteError(guard, "Move switch guards into the recorded state or use unguarded patterns."),
-                ISwitchExpressionOperation { IsExhaustive: false } =>
-                    RouteError(unsafePart, "Cover all selector inputs with an exhaustive switch expression."),
-                _ => UnsafeBinding(unsafePart),
-            };
-        }
-
-        return method;
+        CheckedInlineExpression.CheckSelector(this, body);
+        return new BindingImplementation.Named(method);
     }
 
     private BindingReference RegisterRouteGuard(ServiceFlowContext ctx, string key, string label,
-        IOperation selector, IMethodSymbol method, IFieldSymbol field)
+        IOperation selector, BindingImplementation implementation, IFieldSymbol field)
     {
         var workflow = ctx.Flow.Key;
-        var binding = method.GetAttributes().FirstOrDefault(a =>
+        var binding = implementation.Attributes.FirstOrDefault(a =>
             a.AttributeClass is { } type && this.IsType(type, Routes + "BindingAttribute"));
         var prefix = binding?.ConstructorArguments[0].Value as string ??
             FormattableString.Invariant($"wf:{workflow.Name.Length}:{workflow.Name}:{workflow.Version}:{key.Length}:{key}");
@@ -167,7 +150,7 @@ internal sealed partial class DeclarationInterpreter
         }
 
         this.RouteGuards[id] = field;
-        return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, method, ServiceRole.Coordinator, selector),
+        return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, implementation, ServiceRole.Coordinator, selector),
             PlatformSchemas.Boolean, ctx.Flow.State.Id);
     }
 

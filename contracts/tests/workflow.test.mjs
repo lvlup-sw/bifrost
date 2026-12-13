@@ -41,7 +41,7 @@ test("a non-CLR reader validates payment case tags, versions and exact payloads"
           type: "object",
           additionalProperties: false,
           required: [field],
-          properties: { [field]: { type: "string", pattern: "\\S" } },
+          properties: { [field]: { type: "string", pattern: "\\P{White_Space}" } },
         },
       },
     })),
@@ -53,6 +53,7 @@ test("a non-CLR reader validates payment case tags, versions and exact payloads"
   };
 
   assert.deepEqual(fixture.valid.map(read), ["auth-1", "insufficient-funds", "review-1"]);
+  assert.deepEqual(fixture.nonBlank.map(read), ["\uFEFF"]);
   assert.equal(read(fixture.retained.decision), "auth-42");
   for (const invalid of fixture.invalid) assert.throws(() => read(invalid), Error);
 });

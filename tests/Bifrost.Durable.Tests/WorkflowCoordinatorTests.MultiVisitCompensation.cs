@@ -284,7 +284,7 @@ public sealed partial class WorkflowCoordinatorTests
         var number = new Schema<int>(Schema);
         var pool = definition.Pool("logical").PerTenantConcurrency(4);
         var forward = definition.Job("execute", 1, number, number).In(pool).Handler("mv.execute");
-        var undo = definition.Job("undo-reserve", 1, number, number).In(pool).Handler("mv.undo");
+        var undo = definition.Job("undo-reserve", 1, number, number).In(pool).Recovery(JobRecovery.Idempotent).Handler("mv.undo");
 
         definition.Workflow("flow", 1, number)
             .Loop("reserve-loop", 4, "mv.loop.guard", MvUnderThirty, "reserve", "charge")

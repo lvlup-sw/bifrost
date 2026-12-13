@@ -98,6 +98,7 @@ public sealed partial class ServiceDeclarationTests
                 InputSchema = "reserve.v1",
                 ResultSchema = "reserve.v1",
                 Pool = Reservations,
+                Recovery = JobRecovery.Idempotent,
                 HandlerKey = "reserve.release",
             };
         }

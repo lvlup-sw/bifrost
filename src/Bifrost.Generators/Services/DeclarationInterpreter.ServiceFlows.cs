@@ -330,6 +330,7 @@ internal sealed partial class DeclarationInterpreter
 
                 var signaledLabel = this.OptionalServiceString(call, "signaledLabel") ?? "signaled";
                 var timedOutLabel = this.OptionalServiceString(call, "timedOutLabel") ?? "timed-out";
+                this.ContractTypes[("Signal:" + key, ctx.Flow.Key)] = call.TargetMethod.TypeArguments;
                 var onSignaled = this.FlowBinding(ctx, key, "onSignaled", this.RequiredServiceArg(call, "onSignaled"), state, state, payloadSchema);
                 var onTimedOut = ServiceArgByName(call, "onTimedOut") is { } timedOutReducer
                     ? this.FlowBinding(ctx, key, "onTimedOut", timedOutReducer, state, state)
@@ -494,6 +495,8 @@ internal sealed partial class DeclarationInterpreter
         return this.ApplyDispatchRetry(this.ApplyServicePolicies(node, call, ctx.Flow.Key, ctx.WorkflowType, state), call, job);
     }
 
+    internal Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> ContractTypes { get; } = [];
+
     internal Dictionary<string, INamedTypeSymbol> OutcomeCases { get; } = new(StringComparer.Ordinal);
 
     private IMethodSymbol ExhaustiveReducer(IOperation value)
@@ -528,7 +531,7 @@ internal sealed partial class DeclarationInterpreter
         var id = identity.Length <= 128 ? identity : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity));
         var outcome = (INamedTypeSymbol)method.Parameters[1].Type;
         this.OutcomeCases[id] = outcome.GetTypeMembers(name).Single();
-        return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, method, ServiceRole.Coordinator, value), state, state, schema);
+        return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, new BindingImplementation.Named(method), ServiceRole.Coordinator, value), state, state, schema);
     }
 
     private void AppendDispatchOutcomeEdge(

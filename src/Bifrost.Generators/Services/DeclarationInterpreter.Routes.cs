@@ -53,7 +53,7 @@ internal sealed partial class DeclarationInterpreter
     {
         var method = this.Value<IMethodSymbol>(value);
         var id = (string)this.Attribute(method, Routes + "BindingAttribute", 1).ConstructorArguments[0].Value!;
-        return this.RegisterBinding(id, method, role, value);
+        return this.RegisterBinding(id, new BindingImplementation.Named(method), role, value);
     }
 
     private static void RequireInitializerOnly(INamedTypeSymbol type)

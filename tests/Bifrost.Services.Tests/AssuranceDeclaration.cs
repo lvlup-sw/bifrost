@@ -16,7 +16,7 @@ internal static partial class AssuranceDeclaration
         var request = new Schema<ReviewRequest>("assurance.request.v1");
         var report = new Schema<ArtifactRefV1>("assurance.review-report.v1");
         var reviews = service.Pool("reviews").PerTenantConcurrency(1).PendingCapacity(32, 1, 64);
-        var review = service.Job("review-pr", 1, request, report).In(reviews).Handler("assurance.review.run")
+        var review = service.Job("review-pr", 1, request, report).In(reviews).Recovery(JobRecovery.Idempotent).Handler("assurance.review.run")
             .RequiresDependency("static-review").KeepReceiptsFor(TimeSpan.FromDays(1));
         service.Workflow("review-generation", 1, state)
             .Dispatch("review-head", review, step => step

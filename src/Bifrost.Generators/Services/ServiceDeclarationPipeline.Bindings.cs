@@ -29,7 +29,7 @@ internal static partial class ServiceDeclarationPipeline
     // declaration of the class; without that declaration the class is not emitted and BF111 names every binding and reason.
     private static void EmitContinuationBindings(List<(string HintName, string Source)> sources, List<Diagnostic> diagnostics,
         Compilation compilation, INamedTypeSymbol catalog, CompiledService service,
-        IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings, IReadOnlyDictionary<string, IFieldSymbol> routeGuards,
+        IReadOnlyDictionary<(ServiceRole Role, string Id), BindingImplementation> bindings, IReadOnlyDictionary<string, IFieldSymbol> routeGuards,
         IReadOnlyDictionary<string, INamedTypeSymbol> outcomeCases)
     {
         if (compilation.GetTypeByMetadataName("Bifrost.Execution.Continuation.IActivatedContinuationBindings") is null)
@@ -72,9 +72,13 @@ internal static partial class ServiceDeclarationPipeline
         {
             var id = ids[index];
             bindings.TryGetValue((ServiceRole.Coordinator, id), out var method);
-            var target = method is null
-                ? new BindingCall(null, false, "no [Binding] method in this compilation declares it")
-                : BindingTarget(compilation, method, index, accessors);
+            var target = method switch
+            {
+                BindingImplementation.Named named => BindingTarget(compilation, named.Method, index, accessors),
+                DeclarationInterpreter.CheckedInlineExpression inline => EmitInlineBinding(inline, index, accessors),
+                null => new BindingCall(null, false, "no [Binding] method in this compilation declares it"),
+                _ => throw new InvalidOperationException(),
+            };
             var count = method?.Parameters.Length ?? (required.TryGetValue(id, out var reference) ? reference.InputSchemas.Length : 0);
             cases.Append("                case ").Append(Quoted(id)).Append(":\n")
                 .Append("                    Expect(binding, arguments, ").Append(count.ToString(CultureInfo.InvariantCulture)).Append(");\n");
@@ -252,8 +256,8 @@ internal static partial class ServiceDeclarationPipeline
         return sources;
     }
 
-    private static IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> WithBindingSources(Compilation compilation,
-        IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> declared, IReadOnlyList<INamedTypeSymbol> sources)
+    private static IReadOnlyDictionary<(ServiceRole Role, string Id), BindingImplementation> WithBindingSources(Compilation compilation,
+        IReadOnlyDictionary<(ServiceRole Role, string Id), BindingImplementation> declared, IReadOnlyList<INamedTypeSymbol> sources)
     {
         if (sources.Count == 0 || AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.Routes.BindingAttribute") is not { } attribute)
         {
@@ -271,7 +275,7 @@ internal static partial class ServiceDeclarationPipeline
                     binding.ConstructorArguments[0].Value is string id &&
                     !merged.ContainsKey((ServiceRole.Coordinator, id)))
                 {
-                    merged.Add((ServiceRole.Coordinator, id), method);
+                    merged.Add((ServiceRole.Coordinator, id), new BindingImplementation.Named(method));
                 }
             }
         }
@@ -317,11 +321,6 @@ internal static partial class ServiceDeclarationPipeline
 
     private static BindingCall BindingTarget(Compilation compilation, IMethodSymbol method, int index, StringBuilder accessors)
     {
-        if (method.MethodKind == MethodKind.AnonymousFunction)
-        {
-            return EmitInlineBinding(compilation, method, index, accessors);
-        }
-
         if (Refusal(compilation, method) is { } refusal)
         {
             return new(null, false, refusal);

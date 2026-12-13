@@ -223,6 +223,7 @@ internal static partial class ServiceDeclarationPipeline
                     modules,
                     ct,
                     out var handleTypes,
+                    out var contractTypes,
                     out var offsets,
                     out var reviews,
                     out var bindings,
@@ -230,7 +231,7 @@ internal static partial class ServiceDeclarationPipeline
                     out var outcomeCases,
                     out var scheduleTargets);
 
-                if (service is not null && ValidateUnionContracts(compilation, handleTypes, diagnostics, location) &&
+                if (service is not null && ValidateUnionContracts(compilation, contractTypes, diagnostics, location) &&
                     EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0))
                 {
                     if (hasJobHandleType)
@@ -363,9 +364,10 @@ internal static partial class ServiceDeclarationPipeline
         IReadOnlyDictionary<VersionedKey, ServiceDefinition> modules,
         CancellationToken ct,
         out Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> handleTypes,
+        out Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> contractTypes,
         out Dictionary<(string Key, long Generation), TimeSpan> offsets,
         out IReadOnlyList<ApprovalReviewContract> reviews,
-        out IReadOnlyDictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings,
+        out IReadOnlyDictionary<(ServiceRole Role, string Id), BindingImplementation> bindings,
         out IReadOnlyDictionary<string, IFieldSymbol> routeGuards,
         out IReadOnlyDictionary<string, INamedTypeSymbol> outcomeCases,
         out IReadOnlyList<ScheduleTargetEmission> scheduleTargets)
@@ -376,6 +378,7 @@ internal static partial class ServiceDeclarationPipeline
         outcomeCases = binder.OutcomeCases;
         scheduleTargets = binder.ScheduleTargets;
         handleTypes = binder.HandleTypes;
+        contractTypes = binder.ContractTypes;
         reviews = binder.ApprovalReviews;
         offsets = binder.InstallationOffsets;
         var location = catalog.Locations[0];
@@ -383,6 +386,12 @@ internal static partial class ServiceDeclarationPipeline
         try
         {
             var result = binder.CompileRoutes(catalog, includes, modules);
+
+            foreach (var entry in handleTypes)
+            {
+                contractTypes.Add(entry.Key, entry.Value);
+            }
+
             foreach (var diagnostic in result.Diagnostics)
             {
                 Report(diagnostics, binder.Locate(diagnostic.Path) ?? location, diagnostic);

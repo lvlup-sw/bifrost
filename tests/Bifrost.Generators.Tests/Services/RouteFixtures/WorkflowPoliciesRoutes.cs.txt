@@ -17,6 +17,7 @@ internal static partial class Policies
         InputSchema = "count.v1",
         ResultSchema = "count.v1",
         Pool = Counts,
+        Recovery = JobRecovery.Idempotent,
         HandlerKey = "count.handle",
     };
 }

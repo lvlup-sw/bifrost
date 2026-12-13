@@ -22,6 +22,13 @@ public static class Retry
     internal const string UnsafeRecovery = "Repeated attempts require JobRecovery.Idempotent. Use one attempt for work that requires reconciliation.";
     internal const string DuplicatePolicy = "Specify either retry or policy.Retry for this dispatch.";
 
+    // A job-less budget can be range-checked before it is attached to a workflow dispatch.
+    internal static string? Error(int attempts, TimeSpan delay, JobRecovery? recovery = null) =>
+        attempts is < 1 or > MaximumAttempts ? AttemptRange :
+        delay.Ticks is < 0 or > MaximumDelayTicks ? DelayRange :
+        attempts > 1 && recovery is not null and not JobRecovery.Idempotent ? UnsafeRecovery :
+        null;
+
 #if !BIFROST_ANALYZER
     /// <summary>Allows at most <paramref name="maxAttempts"/> attempts including the first call.</summary>
     /// <param name="maxAttempts">From 1 to 32. A dispatch with multiple attempts requires <see cref="JobRecovery.Idempotent"/>.</param>
@@ -34,37 +41,34 @@ public static class Retry
         return new RetryPolicy(maxAttempts, delay);
     }
 
-    internal static VisitPolicy<TState>? Apply<TState, TRequest, TResult>(
-        Routes.Job<TRequest, TResult> job, VisitPolicy<TState>? policy, RetryPolicy? retry)
+    internal static VisitPolicy<TState>? Apply<TState>(VisitPolicy<TState>? policy, RetryPolicy? retry)
     {
-        ArgumentNullException.ThrowIfNull(job);
         if (retry is not null && policy?.Retry is not null)
         {
             throw new ArgumentException(DuplicatePolicy, nameof(retry));
         }
 
-        if ((retry ?? policy?.Retry) is { } budget)
-        {
-            Validate(budget.MaxAttempts, budget.Delay);
-            if (budget.MaxAttempts > 1 && job.Recovery != JobRecovery.Idempotent)
-            {
-                throw new ArgumentException(UnsafeRecovery, nameof(job));
-            }
-        }
-
         return retry is null ? policy : (policy ?? new VisitPolicy<TState>()) with { Retry = retry };
     }
 
-    private static void Validate(int maxAttempts, TimeSpan delay)
+    internal static void Validate(RetryPolicy? policy, JobRecovery job)
     {
-        if (maxAttempts is < 1 or > MaximumAttempts)
+        if (policy is { } budget)
         {
-            throw new ArgumentOutOfRangeException(nameof(maxAttempts), maxAttempts, AttemptRange);
+            Validate(budget.MaxAttempts, budget.Delay, job);
         }
+    }
 
-        if (delay.Ticks is < 0 or > MaximumDelayTicks)
+    private static void Validate(int maxAttempts, TimeSpan delay, JobRecovery? job = null)
+    {
+        switch (Error(maxAttempts, delay, job))
         {
-            throw new ArgumentOutOfRangeException(nameof(delay), delay, DelayRange);
+            case AttemptRange:
+                throw new ArgumentOutOfRangeException(nameof(maxAttempts), maxAttempts, AttemptRange);
+            case DelayRange:
+                throw new ArgumentOutOfRangeException(nameof(delay), delay, DelayRange);
+            case UnsafeRecovery:
+                throw new ArgumentException(UnsafeRecovery, nameof(job));
         }
     }
 #endif

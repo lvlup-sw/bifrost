@@ -384,6 +384,11 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         var job = definition.Job(jobName, 1, number, number).In(pool);
+        if (supervisedRetry)
+        {
+            job.Recovery(JobRecovery.Idempotent);
+        }
+
         if (dependency is not null)
         {
             job.RequiresDependency(dependency);

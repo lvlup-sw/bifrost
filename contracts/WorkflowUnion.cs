@@ -4,14 +4,22 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace Bifrost.Contracts;
 
+/// <summary>Lets host preflight inspect the actual readers covered by the converter's registered tags and schemas.</summary>
+internal interface IWorkflowUnionReader
+{
+    IEnumerable<JsonTypeInfo> CaseReaders { get; }
+}
+
 /// <summary>Encodes a business decision with a stable case tag and schema independent of its CLR representation.</summary>
 /// <typeparam name="TUnion">The native union or its value-type equivalent.</typeparam>
-public abstract class WorkflowUnionConverter<TUnion> : JsonConverter<TUnion>
+public abstract class WorkflowUnionConverter<TUnion> : JsonConverter<TUnion>, IWorkflowUnionReader
     where TUnion : struct
 {
     private readonly Func<TUnion, object?> unwrap;
     private readonly Dictionary<string, Case> byTag = new(StringComparer.Ordinal);
     private readonly Dictionary<Type, Case> byType = [];
+
+    IEnumerable<JsonTypeInfo> IWorkflowUnionReader.CaseReaders => byTag.Values.Select(item => item.Metadata);
 
     /// <summary>Registers one stable identity and one typed codec per case.</summary>
     /// <param name="unwrap">Extracts the active case, or null for an uninitialized decision.</param>
@@ -38,18 +46,19 @@ public abstract class WorkflowUnionConverter<TUnion> : JsonConverter<TUnion>
     /// <summary>A case registration owned by the application's converter.</summary>
     protected sealed class Case
     {
-        internal Case(string tag, string schema, Type caseType, Func<JsonElement, TUnion> read, Func<object, JsonElement> write)
+        internal Case(string tag, string schema, JsonTypeInfo metadata, Func<JsonElement, TUnion> read, Func<object, JsonElement> write)
         {
             Tag = tag;
             Schema = schema;
-            CaseType = caseType;
+            Metadata = metadata;
             Read = read;
             Write = write;
         }
 
         internal string Tag { get; }
         internal string Schema { get; }
-        internal Type CaseType { get; }
+        internal Type CaseType => Metadata.Type;
+        internal JsonTypeInfo Metadata { get; }
         internal Func<JsonElement, TUnion> Read { get; }
         internal Func<object, JsonElement> Write { get; }
     }
@@ -80,7 +89,7 @@ public abstract class WorkflowUnionConverter<TUnion> : JsonConverter<TUnion>
             ? value
             : throw new JsonException($"Invalid payload for union case '{tag}'.");
 
-        return new(tag, schema, typeof(TCase),
+        return new(tag, schema, metadata,
             payload => wrap(Check(payload.Deserialize(metadata))),
             value => JsonSerializer.SerializeToElement(Check((TCase)value), metadata));
     }

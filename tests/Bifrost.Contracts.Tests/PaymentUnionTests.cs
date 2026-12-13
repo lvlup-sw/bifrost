@@ -84,6 +84,12 @@ namespace Bifrost.Contracts.Tests
                 await Assert.That(JsonSerializer.Serialize(decision, metadata)).IsEqualTo(valid[i].GetRawText());
             }
 
+            var nonBlank = fixture.GetProperty("nonBlank")[0];
+            var accepted = nonBlank.Deserialize(metadata);
+            await Assert.That(accepted.Value).IsEqualTo(new Declined("\uFEFF"));
+            await Assert.That(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(accepted, metadata), nonBlank)).IsTrue();
+            await Assert.That(() => JsonSerializer.Serialize(new PaymentDecision(new Declined("\u0085")), metadata)).Throws<JsonException>();
+
             var retained = fixture.GetProperty("retained");
             var snapshot = retained.Deserialize(PaymentJson.Default.PaymentSnapshot)!;
             await Assert.That(snapshot.InvoiceId).IsEqualTo("old-42");

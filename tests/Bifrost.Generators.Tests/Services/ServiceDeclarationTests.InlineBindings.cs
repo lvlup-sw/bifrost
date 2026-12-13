@@ -224,4 +224,263 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(ids).Contains("wf:4:ship:1:5:first:deadline");
         await Assert.That(ids).Contains("wf:4:ship:1:4:send:deadline");
     }
+
+    private static string ConversionSource(string expression) => InlineService
+        .Replace("public sealed record Receipt(string Code);", """
+            public sealed record Token(string Id)
+            {
+                public static implicit operator string(Token token) => Guid.NewGuid().ToString();
+            }
+            public sealed record Receipt(Token? Code);
+            """, StringComparison.Ordinal)
+        .Replace("Code = receipt.Code", "Code = " + expression, StringComparison.Ordinal)
+        .Replace("Code = r.Code", "Code = r.Code ?? s.Id", StringComparison.Ordinal);
+
+    [Test]
+    [Arguments("Coordinator")]
+    [Arguments("Worker")]
+    [Arguments("Dispatcher")]
+    public async Task InlineInvalidEditRemovesEveryRoleArtifactAndRecovers(string role)
+    {
+        var options = new RoleOptions(role);
+        var baseline = GenerateWithOutput(options, [("Ship.cs", InlineService)], out var output);
+        var input = output.RemoveSyntaxTrees(baseline.GeneratedTrees);
+        var tree = input.SyntaxTrees.Single();
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new WorkflowIncrementalGenerator().AsSourceGenerator()], [], (CSharpParseOptions)tree.Options, options);
+        driver = driver.RunGenerators(input);
+        var original = driver.GetRunResult();
+        await Assert.That(original.GeneratedTrees).IsNotEmpty();
+        var source = ConversionSource("receipt.Code ?? s.Id");
+        var edited = input.ReplaceSyntaxTree(tree, tree.WithChangedText(Microsoft.CodeAnalysis.Text.SourceText.From(source)));
+        await Assert.That(edited.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)).IsEmpty();
+        driver = driver.RunGenerators(edited);
+        var invalid = driver.GetRunResult();
+        await Assert.That(invalid.GeneratedTrees).IsEmpty();
+        var error = invalid.Diagnostics.Single(d => d.Id == "BF114");
+        await Assert.That(source.Substring(error.Location.SourceSpan.Start, error.Location.SourceSpan.Length)).IsEqualTo("receipt.Code");
+        var restored = driver.RunGenerators(input).GetRunResult();
+        await Assert.That(restored.GeneratedTrees.Select(t => t.ToString()).SequenceEqual(original.GeneratedTrees.Select(t => t.ToString()))).IsTrue();
+        await Assert.That(Artifacts(restored)).IsEqualTo(Artifacts(RunForRole(role, ExplicitService)));
+    }
+
+    [Test]
+    [Arguments("receipt.Code")]
+    [Arguments("(string)receipt.Code!")]
+    [Arguments("s.Code == null ? receipt.Code : s.Id")]
+    [Arguments("s.Code switch { null => receipt.Code, _ => s.Id }")]
+    [Arguments("receipt.Code ?? s.Id")]
+    public async Task InlineConversionsCannotInvokeUserCode(string expression)
+    {
+        var source = ConversionSource(expression);
+        var run = RunForRole("Coordinator", source);
+        await Assert.That(run.Diagnostics.Single().Id).IsEqualTo("BF114");
+        await Assert.That(run.GeneratedTrees).IsEmpty();
+    }
+
+    [Test]
+    public async Task InlineNullableFallbacksPreserveBothBranches()
+    {
+        var source = InlineService
+            .Replace("Receipt(string Code)", "Receipt(string? Code, int? Count)", StringComparison.Ordinal)
+            .Replace("Code = receipt.Code", "Code = (receipt.Count + 1 ?? 0) > 0 ? receipt.Code ?? s.Id : s.Code", StringComparison.Ordinal);
+        var (graph, adapter, _, _) = CompileInline(source);
+        var success = graph.Transitions.Single().FindEdge("send", EdgeKind.Success)!.Function!;
+        var state = JsonSerializer.SerializeToElement(new { id = "p", deadline = DateTimeOffset.UnixEpoch, code = "original" });
+        foreach (var (count, code, expected) in new (int? Count, string? Code, string Expected)[]
+            {
+                (1, "recorded", "recorded"),
+                (1, null, "p"),
+                (null, "recorded", "original"),
+            })
+        {
+            var receipt = JsonSerializer.SerializeToElement(new { code, count });
+            await Assert.That(adapter.Invoke(success, [state, receipt]).GetProperty("code").GetString()).IsEqualTo(expected);
+        }
+    }
+
+    [Test]
+    [Arguments("new Secret(s.Id).Id", "new Secret(s.Id)")]
+    [Arguments("s is object && (object)s is Secret ? s.Id : s.Code!", "Secret")]
+    [Arguments("new Projection(s.Id).Computed", "new Projection(s.Id).Computed")]
+    [Arguments("((dynamic)s).Id", "((dynamic)s).Id")]
+    public async Task InlineAdapterCannotReachHiddenMembers(string expression, string fragment)
+    {
+        var source = InlineService
+            .Replace("public override WorkflowPlan", "private sealed record Secret(string Id); public override WorkflowPlan", StringComparison.Ordinal)
+            .Replace("record Request(string Id);", "record Request(string Id) { public string Computed => Guid.NewGuid().ToString(); }", StringComparison.Ordinal)
+            .Replace("new Projection(s.Id)", "new Projection(" + expression + ")", StringComparison.Ordinal);
+        var run = RunForRole("Coordinator", source);
+        var error = run.Diagnostics.Single();
+        await Assert.That(error.Id).IsEqualTo("BF114");
+        await Assert.That(source.Substring(error.Location.SourceSpan.Start, error.Location.SourceSpan.Length)).Contains(fragment);
+        await Assert.That(run.GeneratedTrees).IsEmpty();
+    }
+
+    [Test]
+    public async Task InlineRecordCopyCannotRunACustomConstructor()
+    {
+        var source = InlineService.Replace("string? Code);", """
+            string? Code)
+            {
+                private State(State prior)
+                {
+                    Id = Guid.NewGuid().ToString();
+                    Deadline = prior.Deadline;
+                    Code = prior.Code;
+                }
+            }
+            """, StringComparison.Ordinal);
+        var run = RunForRole("Coordinator", source);
+        await Assert.That(run.Diagnostics.Single().Id).IsEqualTo("BF114");
+        await Assert.That(run.GeneratedTrees).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("request")]
+    [Arguments("deadline")]
+    [Arguments("signal")]
+    [Arguments("failure")]
+    public async Task InlineEveryBindingUsesTheSameConversionRules(string position)
+    {
+        var source = InlineService.Replace("public sealed record State(string Id, DateTimeOffset Deadline, string? Code);", """
+            public sealed record State(string Id, DateTimeOffset Deadline, string? Code, Token? Token);
+            public sealed record Token(string Id)
+            {
+                public static implicit operator string(Token token) => Guid.NewGuid().ToString();
+                public static implicit operator DateTimeOffset(Token token) => DateTimeOffset.UtcNow;
+            }
+            """, StringComparison.Ordinal);
+        source = position switch
+        {
+            "request" => source.Replace("new Projection(s.Id)", "new Projection(s.Token ?? s.Id)", StringComparison.Ordinal),
+            "deadline" => source.Replace("static s => s.Deadline", "static s => s.Token ?? s.Deadline", StringComparison.Ordinal),
+            "signal" => source.Replace("Finish(\"done\")", """
+                AwaitSignal<Receipt>("wait", "result", "parcel.receipt", static (s, _) => s with { Code = s.Token ?? s.Id }),
+                Finish("done")
+                """, StringComparison.Ordinal),
+            "failure" => source.Replace("Code = receipt.Code })", "Code = receipt.Code }, onFailure: static (s, _) => s with { Code = s.Token ?? s.Id })", StringComparison.Ordinal),
+            _ => throw new ArgumentOutOfRangeException(nameof(position)),
+        };
+        var run = RunForRole("Coordinator", source);
+        var error = run.Diagnostics.Single();
+        await Assert.That(error.Id).IsEqualTo("BF114");
+        await Assert.That(source.Substring(error.Location.SourceSpan.Start, error.Location.SourceSpan.Length)).IsEqualTo("s.Token");
+        await Assert.That(run.GeneratedTrees).IsEmpty();
+    }
+
+    [Test]
+    public async Task InlinePartialGetterCannotHideUserCode()
+    {
+        var source = InlineService
+            .Replace("public sealed record Receipt(string Code);", """
+                public sealed partial record Receipt(string Code) { public partial string Computed { get; } }
+                public sealed partial record Receipt { public partial string Computed => Guid.NewGuid().ToString(); }
+                """, StringComparison.Ordinal)
+            .Replace("Code = receipt.Code", "Code = receipt.Computed", StringComparison.Ordinal);
+        var run = RunForRole("Coordinator", source);
+        await Assert.That(run.Diagnostics.Single().Id).IsEqualTo("BF114");
+        await Assert.That(run.GeneratedTrees).IsEmpty();
+    }
+
+    [Test]
+    public async Task InlineSafeCastPreservesTheNullFallback()
+    {
+        var source = InlineService.Replace("Code = receipt.Code", "Code = ((object)receipt as string) ?? s.Id", StringComparison.Ordinal);
+        var (graph, adapter, _, _) = CompileInline(source);
+        var success = graph.Transitions.Single().FindEdge("send", EdgeKind.Success)!.Function!;
+        var state = JsonSerializer.SerializeToElement(new { id = "original", deadline = DateTimeOffset.UnixEpoch });
+        var receipt = JsonSerializer.SerializeToElement(new { code = "ignored" });
+        await Assert.That(adapter.Invoke(success, [state, receipt]).GetProperty("code").GetString()).IsEqualTo("original");
+    }
+
+    [Test]
+    public async Task InlineNullableAnnotationSurvivesSemanticLowering()
+    {
+        var source = InlineService.Replace("new Projection(s.Id)", "new Projection(s.Code!)", StringComparison.Ordinal);
+        var run = GenerateWithOutput(new RoleOptions("Coordinator"), [("Ship.cs", source)], out var output);
+        await Assert.That(run.Diagnostics.ExceptReviewReducers()).IsEmpty();
+        await Assert.That(output.GetDiagnostics().Where(d => d.Id == "CS8604")).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("receipt.Code ?? s.Id")]
+    [Arguments("(receipt.Code + receipt.Code) is null ? s.Id : s.Code")]
+    public async Task InlineLiftedOperatorsAndNullableValueConversionsCannotInvokeUserCode(string expression)
+    {
+        var source = ConversionSource(expression)
+            .Replace("sealed record Token", "readonly record struct Token", StringComparison.Ordinal)
+            .Replace("public static implicit operator string", """
+                public static Token operator +(Token left, Token right) => new Token(Guid.NewGuid().ToString());
+                public static implicit operator string
+                """, StringComparison.Ordinal);
+        var run = RunForRole("Coordinator", source);
+        await Assert.That(run.Diagnostics.Single().Id).IsEqualTo("BF114");
+        await Assert.That(run.GeneratedTrees).IsEmpty();
+    }
+
+    [Test]
+    public async Task InlineBindingsAcceptBuiltInFrameworkValueRecords()
+    {
+        const string source = """
+            #nullable enable
+            using System;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
+
+            namespace Domain
+            {
+                public sealed record State(string Id, DateTimeOffset Deadline, string? Code);
+                public sealed record Request(string Id);
+                public sealed record Receipt(string Code);
+
+                [Workflow("ship", 1, "parcel")]
+                public sealed class Ship : Workflow<State>
+                {
+                    public override WorkflowPlan<State> Flow =>
+                    [
+                        Dispatch(
+                            "send",
+                            Shipping.Send,
+                            request: static s => new Request(s.Id),
+                            operationKey: static s => new OperationKey(s.Id),
+                            admissionDeadline: static s => s.Deadline,
+                            onSuccess: static (s, receipt) => s with { Code = receipt.Code },
+                            onFailure: static (s, failure) => s with { Code = failure.Code },
+                            onCancelled: static (s, cancelled) => s with { Code = cancelled.Reason ?? s.Id },
+                            onReviewRequired: static (s, review) => s with { Code = review.Code }),
+                        Finish("done"),
+                    ];
+                }
+            }
+
+            [Service("shipping")]
+            [IncludesWorkflow(typeof(Domain.Ship))]
+            public static partial class Shipping
+            {
+                public static Pool Carriers { get; } = new("carriers");
+                public static Job<Domain.Request, Domain.Receipt> Send { get; } = new("send", 1)
+                {
+                    InputSchema = "parcel.request",
+                    ResultSchema = "parcel.receipt",
+                    Pool = Carriers,
+                    HandlerKey = "shipping.send",
+                };
+            }
+            """;
+        var (graph, adapter, _, _) = CompileInline(source);
+        var flow = graph.Transitions.Single();
+        var state = JsonSerializer.SerializeToElement(new { id = "op-42", deadline = DateTimeOffset.UnixEpoch, code = (string?)null });
+        var operationBinding = flow.Nodes["send"].Dispatch!.Operation!;
+        await Assert.That(adapter.Invoke(operationBinding, [state]).GetString()).IsEqualTo("op-42");
+        var failureBinding = flow.FindEdge("send", EdgeKind.Failure)!.Function!;
+        var failurePayload = JsonSerializer.SerializeToElement(new { code = "declined" });
+        await Assert.That(adapter.Invoke(failureBinding, [state, failurePayload]).GetProperty("code").GetString()).IsEqualTo("declined");
+        var cancelledBinding = flow.FindEdge("send", EdgeKind.Cancelled)!.Function!;
+        var cancelledPayload = JsonSerializer.SerializeToElement(new { reason = "user-abort" });
+        await Assert.That(adapter.Invoke(cancelledBinding, [state, cancelledPayload]).GetProperty("code").GetString()).IsEqualTo("user-abort");
+        var reviewBinding = flow.FindEdge("send", EdgeKind.ReviewRequired)!.Function!;
+        var reviewPayload = JsonSerializer.SerializeToElement(new { code = "manual-check" });
+        await Assert.That(adapter.Invoke(reviewBinding, [state, reviewPayload]).GetProperty("code").GetString()).IsEqualTo("manual-check");
+    }
 }

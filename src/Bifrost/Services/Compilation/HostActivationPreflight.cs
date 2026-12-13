@@ -6,6 +6,7 @@
 
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Services;
 
@@ -75,6 +76,9 @@ public sealed record HostActivationCheck(
     int RoleSchemaVersion = 1,
     HostExecutionMode? RequiredMode = null)
 {
+    // Typed hosts supply actual bound readers. Manifest-only checks have no CLR metadata.
+    internal ImmutableArray<JsonTypeInfo> SerializerContracts { get; init; } = [];
+
     /// <summary>The exact activation that worker readiness must cover, when pinned.</summary>
     public string? ActivationId { get; init; }
 }
@@ -154,6 +158,19 @@ public static partial class HostPreflight
         {
             (configuration ??= []).Add(Failure(activation, "BF210", "graph-digest", "invalid or different digest", "/graphDigest",
                 "The role artifact must match the configured graph digest."));
+        }
+
+        foreach (var reader in activation.SerializerContracts)
+        {
+            try
+            {
+                ValidateSerializerContract(reader);
+            }
+            catch (Exception error) when (error is InvalidOperationException or NotSupportedException)
+            {
+                (configuration ??= []).Add(Failure(activation, "BF119", "serializer", "unverified reader",
+                    "/registration/schemaIds", "Use verifiable JSON metadata and versioned workflow union converters."));
+            }
         }
 
         var registration = activation.Registration;
