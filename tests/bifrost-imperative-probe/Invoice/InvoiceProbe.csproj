@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <DefineConstants>$(DefineConstants);IMPERATIVE_BODY</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Controls/Invoice.cs" Link="Invoice.cs" />
+    <ProjectReference Include="../Authoring/ExperimentalAuthoring.csproj" />
+    <ProjectReference Include="../Packaging/ExperimentalGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <InternalsVisibleTo Include="Bifrost.Durable.Tests" />
+  </ItemGroup>
+</Project>

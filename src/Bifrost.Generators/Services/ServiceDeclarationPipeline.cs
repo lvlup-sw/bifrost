@@ -50,7 +50,11 @@ internal static partial class ServiceDeclarationPipeline
             .Combine(serviceFiles.Collect())
             .Combine(globalOptions)
             .Combine(context.CompilationProvider)
+#if IMPERATIVE_PROBE
+            .Select(static (data, ct) => BuildExperimentalOutput(
+#else
             .Select(static (data, ct) => BuildOutput(
+#endif
                 data.Right,
                 data.Left.Left.Left,
                 data.Left.Left.Right,

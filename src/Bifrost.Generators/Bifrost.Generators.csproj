@@ -1,4 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <!-- Compiled only by the isolated research project under tests/. -->
+    <Compile Remove="Services/Imperative/**/*.cs" />
+  </ItemGroup>
 
   <PropertyGroup>
     <!-- Source generators MUST target netstandard2.0 -->
