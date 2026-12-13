@@ -20,6 +20,10 @@ namespace Bifrost.Server.Tests;
 
 public sealed partial class BifrostServerTests
 {
+    /// <summary>
+    /// Keeps the healthy request in flight until its peer has failed, and for connection loss
+    /// first proves the healthy result is durable before cutting both other streams.
+    /// </summary>
     [Test]
     [Arguments("reset")]
     [Arguments("malformed")]
@@ -63,8 +67,6 @@ public sealed partial class BifrostServerTests
             await ready.Task.WaitAsync(token);
             if (scope == "healthy")
             {
-                // Keep the healthy request in flight until its peer has failed. For connection
-                // loss, first prove the healthy result is durable before cutting both other streams.
                 if (!disconnect)
                 {
                     await retry.Task.WaitAsync(token);
