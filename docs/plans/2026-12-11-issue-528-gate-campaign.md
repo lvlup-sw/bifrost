@@ -909,6 +909,35 @@ bringing the Lane B reservation to $7.232 of $30. Including the earlier $0.904
 sync in the shared ledger gives $8.136 attributable to Lane B. These figures
 exclude storage and network charges.
 
+### Zero-dwell kernel and unary hot-path closure (2026-12-13, T-02c closed)
+
+Commits `da7b0df2` and `d28c2cd8` on `perf/528-zero-dwell-unary-kernel` closed T-02c on the existing HTTP/2 unary wire contract with no new endpoint and no durability change:
+
+- Scoped `CheckedLeases` permit probes to carrier SQL only (`hand_off_v1`, `finish_carriers_v1`) so kernel lease lanes (`hand_off_lease_v1`, `advance_leases_v1`) run zero `bifrost_effects.review_case` probes, skipped carrier fallback calls when all kernel rows apply, and cached carrier stub JSON per workflow key.
+- Added internal source-generated `JsonSerializerContext` metadata (`SdkWireJsonContext`, `ServerExecuteJsonContext`), span `PipeReader` request and NDJSON response readers with stream fallbacks, lazy `SemaphoreSlim` write gates on unary SDK steps, single-pass `StateEnvelopeV1` `SHA-256` verification over raw UTF-8, and single-allocation `ServerLeaseTokenCodec.Mint`.
+- Replaced the 1 ms binding dwell with work-conserving singleflight deployment sync backed by a prepared 64-bit PostgreSQL count-and-XOR tenant fingerprint, attached pre-hydrated kernel step payloads directly on `AllocatedWorkGrant` (removing `ConcurrentDictionary.Count` full-table lock acquisitions), tracked kernel attempt counts locally across fused steps, and replaced unbounded string-keyed run/waiter maps with 64-way striped tuple dictionaries.
+
+We ran two five-round interleaved acceptance sessions (`zerodwell64` with `--warmup 64` and `zerodwellwarm` with `--warmup 2048,2048,2048`) on a Central US `Standard_D8ds_v5` (Xeon 8573C) under section 3 pins with `DOTNET_TieredPGO=0`, comparing `original` (`713e688c`), `frozen` (`8469a795`) and `zerodwell` (`d28c2cd8`). All 180 measurements qualified and matched WAL windows (`fdatasync` 44 → 37 µs in `zerodwell64`, 39 → 38 µs in `zerodwellwarm`):
+
+| Session | Cell | Original `713e688c` | Frozen `8469a795` | Candidate `d28c2cd8` | vs original | vs frozen | WAL B/unit (`orig` → `cand`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `zerodwell64` (`--warmup 64`) | `srv:2048` | 2,047.1 | 1,747.2 | 2,233.8 | 1.091x | 1.279x | 4,855.5 → 4,916.9 (+1.3%) |
+| `zerodwell64` (`--warmup 64`) | `srv:20000` | 2,285.8 | 1,921.1 | 2,434.1 | 1.065x | 1.267x | 4,902.1 → 4,958.0 (+1.1%) |
+| `zerodwell64` (`--warmup 64`) | `emb:2048` | 1,326.3 | 1,287.0 | 1,273.9 | 0.960x | 0.990x | 10,500.9 → 10,496.2 (-0.0%) |
+| `zerodwell64` (`--warmup 64`) | `emb:20000` | 1,317.2 | 1,332.9 | 1,292.7 | 0.981x | 0.970x | 10,564.6 → 10,559.3 (-0.1%) |
+| `zerodwell64` (`--warmup 64`) | `drain:hosted:Fifo:20000` | 14,489.0 | 19,170.8 | 19,219.7 | 1.327x | 1.003x | 583.2 → 638.2 |
+| `zerodwell64` (`--warmup 64`) | `drain:hosted:Relaxed:20000` | 11,185.1 | 11,317.2 | 11,294.6 | 1.010x | 0.998x | 970.0 → 1,236.5 |
+| `zerodwellwarm` (`2048x3`) | `srv:2048` | 2,758.2 | 2,192.3 | 2,717.3 | 0.985x | 1.240x | 4,855.3 → 4,912.9 (+1.2%) |
+| `zerodwellwarm` (`2048x3`) | `srv:20000` | 2,657.2 | 2,139.5 | 2,720.6 | 1.024x | 1.272x | 4,900.8 → 4,957.7 (+1.2%) |
+| `zerodwellwarm` (`2048x3`) | `emb:2048` | 1,341.0 | 1,356.6 | 1,335.9 | 0.996x | 0.985x | 10,479.5 → 10,491.4 (+0.1%) |
+| `zerodwellwarm` (`2048x3`) | `emb:20000` | 1,331.4 | 1,426.0 | 1,311.1 | 0.985x | 0.919x | 10,561.1 → 10,558.8 (-0.0%) |
+| `zerodwellwarm` (`2048x3`) | `drain:hosted:Fifo:20000` | 14,611.3 | 18,841.0 | 19,352.8 | 1.325x | 1.027x | 580.8 → 637.0 |
+| `zerodwellwarm` (`2048x3`) | `drain:hosted:Relaxed:20000` | 11,156.4 | 11,130.3 | 11,190.6 | 1.003x | 1.005x | 970.0 → 1,236.0 |
+
+Every server throughput cell cleared the 97% floor against `713e688c` (`1.091x` and `1.065x` at 64 warm-ups; `0.985x` and `1.024x` after extended warm-up, `+24%` to `+28%` over `8469a795`) and every server WAL cell stayed within `+1.3%` (`<= 103%`). Warm server worker CPU matched `713e688c` (`0.660 ms/run` at 2,048 and `0.661 ms/run` versus `0.701 ms/run` at 20,000).
+
+**Third VM (`rg-bifrost-bench-528-laneb`).** Provisioning began at 06:51:05 UTC on December 13 and we verified resource group deletion (`az group exists` returned `false`) at 09:16:57 UTC on December 13. The 2.43 hours round up to 3 hours at $0.452/hour ($1.356), bringing Lane B's compute total to $8.588 of its $30 cap ($9.492 including the shared sync).
+
 ## 3. Measurement protocol
 
 Every performance claim follows these rules. A result that breaks one is not reported.

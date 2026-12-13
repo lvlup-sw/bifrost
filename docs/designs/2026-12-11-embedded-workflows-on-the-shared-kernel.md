@@ -459,7 +459,7 @@ store and its digest.
   lane function), when the server starts, then it stops with `Unrecognized workflow schema shape`. (Met:
   `WorkflowStoreTests`.)
 - Given the kernel in `Bifrost.Durable`, then the server suite passes unchanged and server throughput and WAL for
-  each run are within 3% of the base in one `ab.py` batch. (Open. See the combined T1 batch in the [gate campaign](../plans/2026-12-11-issue-528-gate-campaign.md).)
+  each run are within 3% of the base in one `ab.py` batch. (Met at `d28c2cd8`: `1.091x` and `1.065x` at `--warmup 64`, `0.985x` and `1.024x` at `--warmup 2048,2048,2048`, WAL `+1.1%` to `+1.3%`. See `zerodwell64` and `zerodwellwarm` in the [gate campaign](../plans/2026-12-11-issue-528-gate-campaign.md).)
 
 ### DR-2: Which runs use the kernel
 
@@ -1019,9 +1019,7 @@ T-00 is done and missed its limits. T-01 is done and met them (0.424 ms store CP
 under the gate protocol). A start-latency round after T-01 changed no product code; its findings are above and they
 bear on T-04 (the start wait for in-process callers). T-02 is done: the `workflow` store exists and the server uses
 it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost.Server` and met its exit test
-(0.222 ms store CPU and 4,809 B WAL for each run). T-02c moved persistence into
-`Bifrost.Durable`. Keep T-03 blocked pending the performance gate. The separate extraction control
-showed no loss at 2,048 runs. The combined branch still misses the original server throughput bound.
+(0.222 ms store CPU and 4,809 B WAL for each run). T-02c is done (`d28c2cd8`): persistence lives in `Bifrost.Durable` and passed both five-round T1 acceptance sessions (`zerodwell64` and `zerodwellwarm`) within 3% of `713e688c` on throughput and WAL. T-03 is unblocked.
 
 ```remit-plan-v1
 {
@@ -1201,7 +1199,7 @@ showed no loss at 2,048 runs. The combined branch still misses the original serv
         "Server throughput and WAL per run are within 3% of the base in an ab.py batch.",
         "Bifrost.Durable does not reference Bifrost.Platform.Contracts."
       ],
-      "instructions": "Persistence extraction complete. See 528-campaign.csv, piperepeat and pipewarm for the unary trials and reuse64 and reusewarm for the isolated endpoint. WAL passed. After 64 warm-ups the isolated endpoint remains 6.44% below 713e688c at 2,048. Keep T-03 blocked until a production candidate passes all gates.",
+      "instructions": "Done 2026-12-13 (d28c2cd8): persistence moved to Bifrost.Durable without referencing Bifrost.Platform.Contracts; zero-dwell deployment singleflight, source-generated wire JSON, span frame readers and lock-free kernel grant dispatch passed both 5-round T1 acceptance sessions (zerodwell64: 1.091x at 2,048 and 1.065x at 20,000; zerodwellwarm: 0.985x at 2,048 and 1.024x at 20,000; WAL +1.1% to +1.3% vs 713e688c). Results are in 528-campaign.csv and 528-t02c-summary.csv.",
       "parallelizable": false
     },
     {
