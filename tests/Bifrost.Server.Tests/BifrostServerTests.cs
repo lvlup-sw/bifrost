@@ -860,6 +860,7 @@ public sealed class BifrostServerTests
         }
     }
 
+    /// <summary>Count admission SQL in the caller's execution context because dispatch polls the same database.</summary>
     [Test]
     public async Task StartJobBatchDirectLeasesMonotonicBoundaryTableAndSpillsOverflowInFifoOrder()
     {
@@ -892,8 +893,6 @@ public sealed class BifrostServerTests
         var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
 
         string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
-        // The host polls this same database concurrently. Attribute SQL to the empty
-        // admission call and include nested commands in its execution context.
         var admission = new AsyncLocal<bool>();
         int zeroBatchSqlCount = 0;
         using (var listener = new ActivityListener
