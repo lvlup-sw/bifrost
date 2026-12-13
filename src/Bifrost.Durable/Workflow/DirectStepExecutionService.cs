@@ -183,9 +183,10 @@ internal sealed partial class DirectStepExecutionService(
         await using var pumpScope = scopes.CreateAsyncScope();
         var pumpDispatcher = pumpScope.ServiceProvider.GetRequiredService<DurableDispatcher>();
         var pumpWriter = pumpScope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
+        var kernelService = rootServices.GetService<EmbeddedWorkflowKernelService>();
+        var slotTracker = directHub?.GetOrCreateSlotTracker(pool, maxInFlight) ?? new DirectPoolSlotTracker(maxInFlight);
         using var slotReleased = new SemaphoreSlim(0);
         using var handoffSlotReleased = new SemaphoreSlim(0);
-        int inFlight = 0;
         var runningTasks = new ConcurrentDictionary<Guid, Task>();
         long idleSweepCounter = 0;
         long claimAttempts = 0;
@@ -193,23 +194,7 @@ internal sealed partial class DirectStepExecutionService(
         int refillBatchFloor = Math.Max(1, Math.Min(32, maxInFlight / 4));
         TimeSpan refillCoalesceWait = TimeSpan.FromMilliseconds(1);
 
-        int ReserveSlots(int wanted)
-        {
-            while (true)
-            {
-                int current = Volatile.Read(ref inFlight);
-                int granted = Math.Min(wanted, maxInFlight - current);
-                if (granted <= 0)
-                {
-                    return 0;
-                }
-
-                if (Interlocked.CompareExchange(ref inFlight, current + granted, current) == current)
-                {
-                    return granted;
-                }
-            }
-        }
+        int ReserveSlots(int wanted) => slotTracker.TryReserve(wanted);
 
         void ReleaseSlots(int count, bool completed)
         {
@@ -218,7 +203,7 @@ internal sealed partial class DirectStepExecutionService(
                 return;
             }
 
-            Interlocked.Add(ref inFlight, -count);
+            slotTracker.Release(count);
             if (completed)
             {
                 slotReleased.Release();
@@ -276,11 +261,13 @@ internal sealed partial class DirectStepExecutionService(
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                int currentInFlight = Volatile.Read(ref inFlight);
-                int room = maxInFlight - currentInFlight;
+                int currentInFlight = slotTracker.InFlight;
+                int room = slotTracker.AvailableSlots;
                 if (room <= 0)
                 {
-                    await slotReleased.WaitAsync(pollInterval, stoppingToken);
+                    await Task.WhenAny(
+                        slotReleased.WaitAsync(pollInterval, stoppingToken),
+                        slotTracker.WaitForReleaseAsync(pollInterval, stoppingToken));
                     DrainSignal(slotReleased);
                     continue;
                 }
@@ -289,7 +276,7 @@ internal sealed partial class DirectStepExecutionService(
                 {
                     await Task.Delay(refillCoalesceWait, stoppingToken);
                     DrainSignal(slotReleased);
-                    room = maxInFlight - Volatile.Read(ref inFlight);
+                    room = slotTracker.AvailableSlots;
                     if (room <= 0)
                     {
                         continue;
@@ -335,15 +322,25 @@ internal sealed partial class DirectStepExecutionService(
 
                 if (claimed.Count == 0)
                 {
+                    if (kernelService is not null && (idleSweepCounter == 0 || idleSweepCounter % 16 == 0))
+                    {
+                        await kernelService.SweepPoolAsync(pool, reclaimExpired: true, stoppingToken);
+                    }
+
                     idleSweepCounter++;
-                    if (Volatile.Read(ref inFlight) > 0 && slotReleased.CurrentCount > 0)
+                    if (slotTracker.InFlight > 0 && slotReleased.CurrentCount > 0)
                     {
                         DrainSignal(slotReleased);
                         continue;
                     }
 
-                    await wakeNotifier.WaitForWakeAsync(pool, observedEpoch, pollInterval, stoppingToken);
+                    bool woken = await wakeNotifier.WaitForWakeAsync(pool, observedEpoch, pollInterval, stoppingToken);
                     DrainSignal(slotReleased);
+                    if (kernelService is not null && woken)
+                    {
+                        await kernelService.SweepPoolAsync(pool, reclaimExpired: false, stoppingToken);
+                    }
+
                     continue;
                 }
 

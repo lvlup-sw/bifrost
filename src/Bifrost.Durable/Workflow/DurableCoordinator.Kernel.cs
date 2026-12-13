@@ -1,0 +1,657 @@
+// =============================================================================
+// <copyright file="DurableCoordinator.Kernel.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Text.Json;
+using Bifrost.Contracts;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+
+namespace Bifrost.Durable.Workflow;
+
+public sealed partial class DurableCoordinator
+{
+    internal async Task<WorkflowStartResult?> TryStartProducerOnKernelAsync(
+        EmbeddedWorkflowKernelService kernelService,
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        VersionedKey key,
+        string stateSchema,
+        JsonElement state,
+        string deliveryKey,
+        DurableWorkflowStartGrant grant,
+        Guid runDocumentId,
+        WorkflowRunIdentity run,
+        CancellationToken cancellationToken)
+    {
+        var currentActivation = activations.Current;
+        if (!transactions.FastPathEnabled ||
+            transactions.RecordHistoryEnabled ||
+            !kernelService.IsReady ||
+            grant.Generation != 1 ||
+            (grant.Scope is not null && !string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal)) ||
+            job.Service != currentActivation.Manifest.Service ||
+            !currentActivation.Coordinator.Workflows.Any(flow => flow.Key == key && flow.StateSchema == stateSchema))
+        {
+            return null;
+        }
+
+        var eligibility = kernelService.EvaluateGraphEligibility(currentActivation, key);
+        if (!eligibility.Eligible || !kernelService.TryGetPoolKernel(eligibility.Pool, out var poolKernel))
+        {
+            return null;
+        }
+
+        var now = transactions.Clock.GetUtcNow();
+        var inputs = WorkflowActivationInputs.Capture(now, grant.Facts);
+        var execution = this.GetExecution(currentActivation, run, inputs, ingressActor: principal.ActorId, workClass: grant.WorkClass);
+        var cursor = ResolveCursor(execution, execution.Table.Entry, state, ImmutableDictionary<string, int>.Empty);
+        DispatchIntent? firstIntent = null;
+        Guid? firstCursorId = null;
+        if (cursor.Node is not null)
+        {
+            firstCursorId = Guid.CreateVersion7();
+            firstIntent = Prepare(execution, run, cursor, firstCursorId);
+            if (firstIntent is null || firstIntent.AdmissionDeadline <= now)
+            {
+                return null;
+            }
+        }
+
+        var origin = new EmbeddedKernelRunOrigin(
+            inputs.CapturedAt,
+            inputs.FactsJson,
+            principal.ActorId,
+            grant.WorkClass is { } wc ? (int)wc : null,
+            stateSchema,
+            job.Service,
+            firstIntent?.InvocationId,
+            firstCursorId,
+            firstIntent?.OperationKey);
+        string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+
+        var transition = new EmbeddedKernelTransition(
+            expectedRunRevision: 0,
+            run,
+            inputs,
+            principal.ActorId,
+            grant.WorkClass,
+            cursor.Node is null ? "Succeeded" : "Running",
+            cursor.State,
+            cursor.Iterations,
+            firstCursorId,
+            firstIntent,
+            deterministicRunId: runDocumentId,
+            originJson: originJson);
+        var kernelRun = new WorkflowKernel.Run(
+            key.Name,
+            key.Version,
+            run.Scope,
+            currentActivation.Manifest.Identity,
+            currentActivation.Manifest.GraphDigest,
+            run.Generation);
+
+        try
+        {
+            var outcome = await poolKernel.EnqueueNewWorkflowRunCommitAsync(
+                principal.TenantId,
+                kernelRun,
+                deliveryKey,
+                transition,
+                cancellationToken);
+            if (!outcome.Inserted)
+            {
+                return null;
+            }
+
+            return new WorkflowStartResult.Accepted(
+                new WorkflowStartReceipt(
+                    run.Tenant,
+                    run.Scope,
+                    run.Generation,
+                    job.Service,
+                    key.Name,
+                    key.Version,
+                    run.GraphDigest,
+                    run.ActivationId!)
+                {
+                    FirstInvocation = outcome.FirstIntent?.InvocationId,
+                },
+                false);
+        }
+        catch (WorkflowKernel.QueueFullException)
+        {
+            return new WorkflowStartResult.Rejected(JobStartFailure.Full);
+        }
+    }
+
+    internal async Task<(bool Handled, DispatchIntent? FirstIntent)> TryStartCoordinatorOnKernelAsync(
+        EmbeddedWorkflowKernelService kernelService,
+        Guid runDocumentId,
+        WorkflowRunIdentity requested,
+        JsonElement initialState,
+        WorkflowActivationInputs inputs,
+        string? ingressActor,
+        WorkflowWorkClass? workClass,
+        CancellationToken cancellationToken)
+    {
+        var currentActivation = activations.Current;
+        if (!transactions.FastPathEnabled ||
+            transactions.RecordHistoryEnabled ||
+            !kernelService.IsReady ||
+            requested.Generation != 1 ||
+            currentActivation.Manifest.GraphDigest != requested.GraphDigest ||
+            (requested.ActivationId is not null && requested.ActivationId != currentActivation.Manifest.Identity))
+        {
+            return (false, null);
+        }
+
+        var eligibility = kernelService.EvaluateGraphEligibility(currentActivation, requested.Workflow);
+        if (!eligibility.Eligible || !kernelService.TryGetPoolKernel(eligibility.Pool, out var poolKernel))
+        {
+            return (false, null);
+        }
+
+        var run = requested with { ActivationId = currentActivation.Manifest.Identity };
+        var execution = this.GetExecution(currentActivation, run, inputs, ingressActor: ingressActor, workClass: workClass);
+        var cursor = ResolveCursor(execution, execution.Table.Entry, initialState, ImmutableDictionary<string, int>.Empty);
+        var now = transactions.Clock.GetUtcNow();
+        DispatchIntent? firstIntent = null;
+        Guid? firstCursorId = null;
+        if (cursor.Node is not null)
+        {
+            firstCursorId = Guid.CreateVersion7();
+            firstIntent = Prepare(execution, run, cursor, firstCursorId);
+            if (firstIntent is null || firstIntent.AdmissionDeadline <= now)
+            {
+                return (false, null);
+            }
+        }
+
+        var origin = new EmbeddedKernelRunOrigin(
+            inputs.CapturedAt,
+            inputs.FactsJson,
+            ingressActor,
+            workClass is { } wc ? (int)wc : null,
+            StateSchema: null,
+            Service: currentActivation.Manifest.Service,
+            firstIntent?.InvocationId,
+            firstCursorId,
+            firstIntent?.OperationKey);
+        string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+
+        var transition = new EmbeddedKernelTransition(
+            expectedRunRevision: 0,
+            run,
+            inputs,
+            ingressActor,
+            workClass,
+            cursor.Node is null ? "Succeeded" : "Running",
+            cursor.State,
+            cursor.Iterations,
+            firstCursorId,
+            firstIntent,
+            deterministicRunId: runDocumentId,
+            originJson: originJson);
+        var kernelRun = new WorkflowKernel.Run(
+            run.Workflow.Name,
+            run.Workflow.Version,
+            run.Scope,
+            currentActivation.Manifest.Identity,
+            currentActivation.Manifest.GraphDigest,
+            run.Generation);
+
+        try
+        {
+            var outcome = await poolKernel.EnqueueNewWorkflowRunCommitAsync(
+                run.Tenant,
+                kernelRun,
+                operationKey: null,
+                transition,
+                cancellationToken);
+            if (!outcome.Inserted)
+            {
+                return (false, null);
+            }
+
+            return (true, outcome.FirstIntent);
+        }
+        catch (WorkflowKernel.QueueFullException)
+        {
+            return (false, null);
+        }
+    }
+
+    internal async ValueTask<WorkflowStartResult?> TryResolveExistingKernelProducerStartAsync(
+        WorkflowTransactionContext context,
+        RemoteJobPrincipal principal,
+        JobKeyV1 job,
+        VersionedKey key,
+        string stateSchema,
+        JsonElement state,
+        string deliveryKey,
+        DurableWorkflowStartGrant grant,
+        string scope,
+        CancellationToken cancellationToken)
+    {
+        var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            transactions.DataSource,
+            context.Transaction.Connection!,
+            context.Transaction,
+            principal.TenantId,
+            key.Name,
+            key.Version,
+            scope,
+            cancellationToken);
+        if (row is not null)
+        {
+            string expectedSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
+            if (!string.Equals(row.ServiceSchema, expectedSchema, StringComparison.Ordinal) ||
+                row.Generation != grant.Generation ||
+                !string.Equals(row.OperationKey, deliveryKey, StringComparison.Ordinal) ||
+                !string.Equals(row.Origin?.StateSchema, stateSchema, StringComparison.Ordinal) ||
+                !string.Equals(row.Origin?.Service, job.Service, StringComparison.Ordinal))
+            {
+                return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+            }
+
+            using var savedInitialDoc = JsonDocument.Parse(row.InitialStateJson);
+            if (!JsonElement.DeepEquals(savedInitialDoc.RootElement, state))
+            {
+                return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+            }
+
+            var savedRun = new WorkflowRunIdentity(
+                row.Tenant,
+                row.Scope,
+                row.Generation,
+                new VersionedKey(row.WorkflowName, row.WorkflowVersion),
+                row.GraphDigest)
+            {
+                ActivationId = row.ActivationId,
+            };
+            return new WorkflowStartResult.Accepted(
+                new WorkflowStartReceipt(
+                    savedRun.Tenant,
+                    savedRun.Scope,
+                    savedRun.Generation,
+                    job.Service,
+                    savedRun.Workflow.Name,
+                    savedRun.Workflow.Version,
+                    savedRun.GraphDigest,
+                    savedRun.ActivationId!)
+                {
+                    FirstInvocation = row.Origin?.FirstInvocationId,
+                },
+                true);
+        }
+
+        if (await EmbeddedWorkflowKernelStore.HasAnyKernelRunInScopeAsync(
+            transactions.DataSource,
+            context.Transaction.Connection!,
+            context.Transaction,
+            principal.TenantId,
+            scope,
+            cancellationToken))
+        {
+            return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+        }
+
+        return null;
+    }
+
+    internal async ValueTask<(bool Found, DispatchIntent? FirstIntent)> TryResolveExistingKernelCoordinatorStartAsync(
+        WorkflowTransactionContext context,
+        WorkflowRunIdentity requested,
+        JsonElement initialState,
+        WorkflowActivationInputs inputs,
+        CancellationToken cancellationToken)
+    {
+        var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            transactions.DataSource,
+            context.Transaction.Connection!,
+            context.Transaction,
+            requested.Tenant,
+            requested.Workflow.Name,
+            requested.Workflow.Version,
+            requested.Scope,
+            cancellationToken);
+        if (row is not null)
+        {
+            string expectedSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
+            var existingRun = new WorkflowRunIdentity(
+                row.Tenant,
+                row.Scope,
+                row.Generation,
+                new VersionedKey(row.WorkflowName, row.WorkflowVersion),
+                row.GraphDigest)
+            {
+                ActivationId = row.ActivationId,
+            };
+            var existingInputs = row.Origin is { } origin
+                ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+                : new WorkflowActivationInputs(row.StartedAt, "{}");
+
+            using var savedInitialDoc = JsonDocument.Parse(row.InitialStateJson);
+            if (!string.Equals(row.ServiceSchema, expectedSchema, StringComparison.Ordinal) ||
+                existingRun with { ActivationId = requested.ActivationId } != requested ||
+                (requested.ActivationId is not null && !string.Equals(row.ActivationId, requested.ActivationId, StringComparison.Ordinal)) ||
+                !JsonElement.DeepEquals(savedInitialDoc.RootElement, initialState) ||
+                existingInputs != inputs)
+            {
+                throw new WorkflowStartConflictException();
+            }
+
+            if (row.Origin?.FirstInvocationId is not { } firstInvId ||
+                row.Origin?.FirstCursorId is not { } firstCursorId)
+            {
+                return (true, null);
+            }
+
+            var activation = activations.Find(row.ActivationId) ?? activations.Current;
+            var execution = this.GetExecution(
+                activation,
+                existingRun,
+                existingInputs,
+                ingressActor: row.Origin.IngressActor,
+                workClass: row.Origin.WorkClass is { } wc ? (WorkflowWorkClass)wc : null);
+            var cursor = ResolveCursor(execution, execution.Table.Entry, savedInitialDoc.RootElement, ImmutableDictionary<string, int>.Empty);
+            if (cursor.Node is null)
+            {
+                return (true, null);
+            }
+
+            var prepared = Prepare(execution, existingRun, cursor, firstCursorId)!;
+            var reconstructed = prepared with
+            {
+                InvocationId = firstInvId,
+                OperationKey = row.Origin.FirstOperationKey ?? prepared.OperationKey,
+            };
+            return (true, reconstructed);
+        }
+
+        if (requested.Generation == 1 &&
+            await EmbeddedWorkflowKernelStore.HasAnyKernelRunInScopeAsync(
+                transactions.DataSource,
+                context.Transaction.Connection!,
+                context.Transaction,
+                requested.Tenant,
+                requested.Scope,
+                cancellationToken))
+        {
+            throw new WorkflowStartConflictException();
+        }
+
+        return (false, null);
+    }
+
+    internal static EmbeddedKernelTransition? PlanEmbeddedKernelContinuation(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes routes,
+        EmbeddedKernelStepPayload current,
+        Guid workId,
+        AllocationOutcome outcome,
+        DurableTypedResult? result,
+        DateTimeOffset now)
+    {
+        var activation = activations.Find(current.RunIdentity.ActivationId ?? string.Empty);
+        if (activation is null)
+        {
+            return null;
+        }
+
+        var plan = DurableActivationExecutionCache.ResolveCurrent(
+            activations,
+            activation,
+            current.RunIdentity,
+            current.Inputs,
+            recordedAt: now,
+            ingressActor: current.IngressActor);
+        var execution = new CoordinatorExecution(
+            plan.Table,
+            plan.Planner,
+            plan.Bindings,
+            plan.Activation,
+            plan.Inputs,
+            plan.IngressActor,
+            current.WorkClass);
+
+        var notice = new OutcomeNotification(current.Intent.Address, workId, 1);
+        var committed = outcome.Kind == AllocationOutcomeKind.Succeeded
+            ? new CommittedDispatchOutcome(notice, EdgeKind.Success, current.Intent.ResultSchema, result!.Value.Clone())
+            : new CommittedDispatchOutcome(
+                notice,
+                outcome.Kind switch
+                {
+                    AllocationOutcomeKind.Failed => EdgeKind.Failure,
+                    AllocationOutcomeKind.Cancelled => EdgeKind.Cancelled,
+                    AllocationOutcomeKind.Superseded => EdgeKind.Superseded,
+                    AllocationOutcomeKind.ReviewRequired => EdgeKind.ReviewRequired,
+                    _ => EdgeKind.Failure,
+                },
+                Detail: outcome.Reason);
+        var visit = new DispatchVisit(current.Intent, DispatchPhase.AwaitingOutcome) { WorkId = workId };
+        var decision = execution.Planner.Plan(
+            notice,
+            new ContinuationObservation(
+                current.ExpectedRunRevision,
+                current.RunIdentity.Generation,
+                visit,
+                current.State,
+                CurrentWorkRevision: 1,
+                committed));
+        if (decision.Mutation is not { } mutation)
+        {
+            return null;
+        }
+
+        var cursor = ResolveCursor(execution, mutation.NextNode, mutation.State, current.LoopIterations, stateAlreadyCloned: true);
+        if (finalIsTerminalOrNonSuccess(outcome.Kind, cursor.Node))
+        {
+            string terminalStatus = outcome.Kind switch
+            {
+                AllocationOutcomeKind.Succeeded => "Succeeded",
+                AllocationOutcomeKind.Cancelled => "Cancelled",
+                AllocationOutcomeKind.ReviewRequired => "ReviewRequired",
+                _ => "Failed",
+            };
+            return new EmbeddedKernelTransition(
+                current.ExpectedRunRevision,
+                current.RunIdentity,
+                current.Inputs,
+                current.IngressActor,
+                current.WorkClass,
+                terminalStatus,
+                cursor.State,
+                cursor.Iterations,
+                nextCursorId: null,
+                nextIntent: null,
+                deterministicRunId: null,
+                originJson: null);
+        }
+
+        Guid nextCursorId = mutation.NextCursorId ?? Guid.CreateVersion7();
+        var nextIntent = mutation.NextIntent ?? Prepare(execution, current.RunIdentity, cursor, nextCursorId);
+        if (nextIntent is null)
+        {
+            return null;
+        }
+
+        if (nextIntent.AdmissionDeadline <= now)
+        {
+            var expiredNotice = new OutcomeNotification(nextIntent.Address, workId, 1);
+            var expiredVisit = new DispatchVisit(nextIntent, DispatchPhase.AwaitingOutcome) { WorkId = workId };
+            var expiredOutcome = new CommittedDispatchOutcome(expiredNotice, EdgeKind.Failure, Detail: "DeadlineElapsed");
+            var expiredDecision = execution.Planner.Plan(
+                expiredNotice,
+                new ContinuationObservation(
+                    current.ExpectedRunRevision + 1,
+                    current.RunIdentity.Generation,
+                    expiredVisit,
+                    cursor.State,
+                    CurrentWorkRevision: 1,
+                    expiredOutcome));
+            JsonElement failedState = expiredDecision.Mutation?.State ?? cursor.State;
+            return new EmbeddedKernelTransition(
+                current.ExpectedRunRevision,
+                current.RunIdentity,
+                current.Inputs,
+                current.IngressActor,
+                current.WorkClass,
+                "Failed",
+                failedState,
+                cursor.Iterations,
+                nextCursorId: null,
+                nextIntent: null,
+                deterministicRunId: null,
+                originJson: null);
+        }
+
+        _ = routes;
+        return new EmbeddedKernelTransition(
+            current.ExpectedRunRevision,
+            current.RunIdentity,
+            current.Inputs,
+            current.IngressActor,
+            current.WorkClass,
+            "Running",
+            cursor.State,
+            cursor.Iterations,
+            nextCursorId,
+            nextIntent,
+            deterministicRunId: null,
+            originJson: null);
+
+        static bool finalIsTerminalOrNonSuccess(AllocationOutcomeKind kind, string? nextNode) =>
+            kind != AllocationOutcomeKind.Succeeded || nextNode is null;
+    }
+
+    internal sealed class EmbeddedKernelTransition : WorkflowKernel<EmbeddedKernelStepPayload, EmbeddedKernelStartOutcome>.Transition
+    {
+        private readonly int expectedRunRevision;
+        private readonly WorkflowRunIdentity runIdentity;
+        private readonly WorkflowActivationInputs inputs;
+        private readonly string? ingressActor;
+        private readonly WorkflowWorkClass? workClass;
+        private readonly string status;
+        private readonly JsonElement state;
+        private readonly ImmutableDictionary<string, int> loopIterations;
+        private readonly Guid? nextCursorId;
+        private readonly DispatchIntent? nextIntent;
+        private readonly Guid? deterministicRunId;
+        private readonly string? originJson;
+        private string? cachedStateJson;
+        private string? cachedLoopsJson;
+        private string? cachedStagedJson;
+
+        public EmbeddedKernelTransition(
+            int expectedRunRevision,
+            WorkflowRunIdentity runIdentity,
+            WorkflowActivationInputs inputs,
+            string? ingressActor,
+            WorkflowWorkClass? workClass,
+            string status,
+            JsonElement state,
+            ImmutableDictionary<string, int> loopIterations,
+            Guid? nextCursorId,
+            DispatchIntent? nextIntent,
+            Guid? deterministicRunId,
+            string? originJson)
+        {
+            this.expectedRunRevision = expectedRunRevision;
+            this.runIdentity = runIdentity;
+            this.inputs = inputs;
+            this.ingressActor = ingressActor;
+            this.workClass = workClass;
+            this.status = status;
+            this.state = state;
+            this.loopIterations = loopIterations;
+            this.nextCursorId = nextCursorId;
+            this.nextIntent = nextIntent;
+            this.deterministicRunId = deterministicRunId;
+            this.originJson = originJson;
+        }
+
+        internal override int ExpectedRunRevision => this.expectedRunRevision;
+
+        internal override string? NextNode => this.nextIntent?.Node;
+
+        internal override bool HasDispatch => this.nextIntent is not null;
+
+        internal override bool CanDirect => this.nextIntent is not null;
+
+        internal override string? DeadlineUtc => this.nextIntent?.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
+
+        internal override string Status => this.status;
+
+        internal override bool IsSettled => this.nextIntent is null;
+
+        internal override string StateJson => this.cachedStateJson ??= this.state.GetRawText();
+
+        internal override string LoopsJson => this.cachedLoopsJson ??= this.loopIterations.IsEmpty
+            ? "{}"
+            : JsonSerializer.Serialize(this.loopIterations, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32);
+
+        internal override string VisitedJson => this.nextIntent is { } intent
+            ? JsonSerializer.Serialize([intent.Node], DurableDefaultJsonContext.Default.StringArray)
+            : "[]";
+
+        internal override string StagedJson => this.cachedStagedJson ??= this.nextIntent is { } intent && this.nextCursorId is { } cid
+            ? JsonSerializer.Serialize(
+                new EmbeddedKernelStagedDispatch(
+                    cid,
+                    intent.InvocationId,
+                    intent.OperationKey,
+                    intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)),
+                DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
+            : string.Empty;
+
+        internal override Guid? DeterministicRunId => this.deterministicRunId;
+
+        internal override Guid? PreparedInvocationId => this.nextIntent?.InvocationId;
+
+        internal override string? RunOriginJson => this.originJson;
+
+        internal override string CheckpointJson(int revision, long generation, string effectScope, DateTimeOffset recordedAtUtc) =>
+            "1";
+
+        internal override EmbeddedKernelStepPayload CreatePayload(
+            WorkflowKernel.Run run,
+            int revision,
+            Guid invocationId,
+            string effectScope)
+        {
+            var intent = this.nextIntent!;
+            if (intent.InvocationId != invocationId)
+            {
+                intent = intent with { InvocationId = invocationId };
+            }
+
+            return new EmbeddedKernelStepPayload(
+                this.runIdentity,
+                this.inputs,
+                this.ingressActor,
+                this.workClass,
+                revision,
+                this.state,
+                this.loopIterations,
+                intent,
+                effectScope,
+                Attempt: 1);
+        }
+
+        internal override AllocationRequest BuildAllocation(string tenant, WorkflowKernel.Run run, int revision, string effectScope) =>
+            throw new NotSupportedException("Embedded workflow kernel queues denied starts in bifrost_server.workflow_queue.");
+
+        internal override EmbeddedKernelStartOutcome Started(string tenant, WorkflowKernel.Run run, Guid runId, DateTimeOffset startedAt) =>
+            new(true, runId, startedAt, this.nextIntent);
+    }
+}

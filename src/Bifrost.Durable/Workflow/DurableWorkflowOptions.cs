@@ -14,6 +14,12 @@ public sealed record DurableWorkflowOptions
 
     internal bool AllowObserverOnFusedContinuation { get; set; }
 
+    /// <summary>
+    /// Runs qualifying sequential dispatch workflows on the shared PostgreSQL workflow kernel instead of writing Marten
+    /// run, visit, result, and delivery documents (#533 DR-2, DR-9).
+    /// </summary>
+    internal bool UseWorkflowKernel { get; set; }
+
     /// <summary>Emits coalesced PostgreSQL <c>pg_notify</c> wakes after committing pending pool reservations for cross-process <see cref="Allocation.PostgresWorkDispatcher"/> consumers.</summary>
     public bool EnableRemotePoolNotify { get; set; }
 

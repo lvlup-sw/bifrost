@@ -9,6 +9,106 @@ using System.Threading.Channels;
 
 namespace Bifrost.Durable.Workflow;
 
+internal sealed class DirectPoolSlotTracker
+{
+    private readonly Lock signalGate = new();
+    private int maxInFlight;
+    private int inFlight;
+    private TaskCompletionSource<bool>? completedSignal;
+
+    public DirectPoolSlotTracker(int maxInFlight)
+    {
+        this.maxInFlight = Math.Max(1, maxInFlight);
+    }
+
+    public int MaxInFlight => Volatile.Read(ref this.maxInFlight);
+
+    public int InFlight => Volatile.Read(ref this.inFlight);
+
+    public int AvailableSlots => Math.Max(0, Volatile.Read(ref this.maxInFlight) - Volatile.Read(ref this.inFlight));
+
+    public void ConfigureMaxInFlight(int configuredMaxInFlight) =>
+        Volatile.Write(ref this.maxInFlight, Math.Max(1, configuredMaxInFlight));
+
+    public int TryReserve(int wanted)
+    {
+        if (wanted <= 0)
+        {
+            return 0;
+        }
+
+        while (true)
+        {
+            int current = Volatile.Read(ref this.inFlight);
+            int limit = Volatile.Read(ref this.maxInFlight);
+            int granted = Math.Min(wanted, limit - current);
+            if (granted <= 0)
+            {
+                return 0;
+            }
+
+            if (Interlocked.CompareExchange(ref this.inFlight, current + granted, current) == current)
+            {
+                return granted;
+            }
+        }
+    }
+
+    public void ForceAcquireOne() => Interlocked.Increment(ref this.inFlight);
+
+    public void Release(int count)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        Interlocked.Add(ref this.inFlight, -count);
+        TaskCompletionSource<bool>? waiter;
+        lock (this.signalGate)
+        {
+            waiter = this.completedSignal;
+            this.completedSignal = null;
+        }
+
+        waiter?.TrySetResult(true);
+    }
+
+    public async Task WaitForReleaseAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        if (this.AvailableSlots > 0 || timeout <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        Task waitTask;
+        lock (this.signalGate)
+        {
+            if (this.AvailableSlots > 0)
+            {
+                return;
+            }
+
+            if (this.completedSignal is null || this.completedSignal.Task.IsCompleted)
+            {
+                this.completedSignal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            waitTask = this.completedSignal.Task;
+        }
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(timeout);
+        try
+        {
+            await waitTask.WaitAsync(cts.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+}
+
 /// <summary>
 /// Coordinates in-memory handoff of already-leased workflow step claims from committed start and fused outcome
 /// transactions directly into <see cref="DirectStepExecutionService"/>.
@@ -16,6 +116,21 @@ namespace Bifrost.Durable.Workflow;
 internal sealed class DirectStepExecutionHub
 {
     private readonly ConcurrentDictionary<string, PoolRegistration> pools = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DirectPoolSlotTracker> slotTrackers = new(StringComparer.Ordinal);
+
+    public DirectPoolSlotTracker GetOrCreateSlotTracker(string pool, int maxInFlight)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        var tracker = this.slotTrackers.GetOrAdd(
+            pool,
+            static (_, limit) => new DirectPoolSlotTracker(limit),
+            maxInFlight);
+        tracker.ConfigureMaxInFlight(maxInFlight);
+        return tracker;
+    }
+
+    public bool TryGetSlotTracker(string pool, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out DirectPoolSlotTracker? tracker) =>
+        this.slotTrackers.TryGetValue(pool, out tracker);
 
     public ChannelReader<ClaimedStepVisit> RegisterPool(string pool, TimeSpan leaseDuration)
     {

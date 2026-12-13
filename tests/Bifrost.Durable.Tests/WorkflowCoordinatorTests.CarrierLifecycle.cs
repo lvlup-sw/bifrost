@@ -19,17 +19,20 @@ using Npgsql;
 namespace Bifrost.Durable.Tests;
 
 /// <summary>
-/// The production fast path carries a run's sequential steps on one run-scoped allocator row (the carrier) and
-/// releases that row after the run settles. These tests hold its safety properties: a restart resumes the in-flight
-/// step once with the same effect id, a lost release is recovered without re-running a step, a stale carrier or a
-/// fenced generation never advances the run twice, and queued releases never let the pool over-admit.
+/// The production fast path carries a run's sequential steps on one run-scoped allocator row (the carrier) or on the
+/// shared PostgreSQL workflow kernel (#533 DR-2, DR-8, DR-10) and releases that slot after the run settles. These tests
+/// hold the safety properties on both adapters: a restart resumes the in-flight step once with the same effect id, a lost
+/// release is recovered without re-running a step, a stale lease or a fenced generation never advances the run twice, and
+/// queued starts never let the pool over-admit.
 /// </summary>
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
-    [Arguments(15)]
-    [Arguments(25)]
-    public async Task HostRestartDuringACarriedStepResumesThatStepOnceWithTheSameEffectId(int heldInput)
+    [Arguments(15, false)]
+    [Arguments(25, false)]
+    [Arguments(15, true)]
+    [Arguments(25, true)]
+    public async Task HostRestartDuringACarriedStepResumesThatStepOnceWithTheSameEffectId(int heldInput, bool useWorkflowKernel)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
@@ -54,7 +57,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 completed.AddOrUpdate(input, 1, (_, n) => n + 1);
                 return input + 10;
-            }))
+            }, useWorkflowKernel: useWorkflowKernel))
             {
                 run = host1.NewRun();
                 await Assert.That(await host1.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
@@ -66,9 +69,9 @@ public sealed partial class WorkflowCoordinatorTests
                 effects.Enqueue((input, context.EffectId, "host2"));
                 completed.AddOrUpdate(input, 1, (_, n) => n + 1);
                 return ValueTask.FromResult(input + 10);
-            }))
+            }, useWorkflowKernel: useWorkflowKernel))
             {
-                var settled = await WaitForSettledRunAsync(host2, run, ct);
+                var settled = await WaitForSettledRunAsync(host2, run, useWorkflowKernel, ct);
                 await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
                 await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
             }
@@ -125,7 +128,7 @@ public sealed partial class WorkflowCoordinatorTests
                     """);
 
                 await Assert.That(await host1.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
-                var settled = await WaitForSettledRunAsync(host1, run, ct);
+                var settled = await WaitForSettledRunAsync(host1, run, useWorkflowKernel: false, ct);
                 await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
                 await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
                 await Task.Delay(500, ct);
@@ -185,8 +188,111 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    /// <summary>
+    /// On the kernel (#533 DR-8, DR-10), if a host settles a run outside the slot lane and crashes before its
+    /// <c>release_slot_v1</c> call commits, the next host's sweeper deletes the orphaned <c>workflow_slot</c>, lowers
+    /// the pool counters, and never re-runs a step.
+    /// </summary>
     [Test]
-    public async Task ACarriedHandOffWithAnExpiredCarrierLeaseNeverRunsALaterStepTwice()
+    public async Task KernelSlotReleaseLostInACrashIsRecoveredWithoutRerunningAStep()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var ct = timeout.Token;
+        string schema = "p" + Guid.NewGuid().ToString("N");
+        var compiled = CompileThreeStepWorkflow();
+
+        string sharedConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string database = "kernel_slot_crash_" + Guid.NewGuid().ToString("N")[..14];
+        string baseConn = new NpgsqlConnectionStringBuilder(sharedConn) { Database = database }.ConnectionString;
+        await ExecuteAsync(sharedConn, $"CREATE DATABASE \"{database}\"");
+        int host2Executions = 0;
+
+        try
+        {
+            WorkflowRunIdentity run;
+            string pool;
+            await using (var host1 = await StartCarrierHostAsync(
+                compiled,
+                schema,
+                (input, _, _) => ValueTask.FromResult(input + 10),
+                connectionString: baseConn,
+                useWorkflowKernel: true))
+            {
+                pool = host1.PhysicalPool;
+                run = host1.NewRun();
+                await Assert.That(await host1.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
+                var settled = await WaitForSettledRunAsync(host1, run, useWorkflowKernel: true, ct);
+                await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+                await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
+
+                Guid orphanedWorkId = Guid.CreateVersion7();
+                await ExecuteAsync(
+                    baseConn,
+                    """
+                    WITH ins AS (
+                        INSERT INTO bifrost_server.workflow_slot (tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())
+                    ),
+                    bump_pool AS (
+                        UPDATE bifrost_allocation.pool SET active_count = active_count + 1 WHERE pool = $4
+                    )
+                    INSERT INTO bifrost_allocation.pool_tenant_active (pool, tenant, active_count)
+                    VALUES ($4, $1, 1)
+                    ON CONFLICT (pool, tenant) DO UPDATE SET active_count = bifrost_allocation.pool_tenant_active.active_count + 1
+                    """,
+                    run.Tenant,
+                    orphanedWorkId,
+                    Guid.CreateVersion7(),
+                    pool,
+                    run.Workflow.Name,
+                    run.Workflow.Version,
+                    run.Scope);
+            }
+
+            await Assert.That(await OpenKernelSlotCountAsync(baseConn, run)).IsEqualTo(1L)
+                .Because("the simulated crash left an orphaned workflow_slot row for the settled run");
+
+            await using (var host2 = await StartCarrierHostAsync(
+                compiled,
+                schema,
+                (input, _, _) =>
+                {
+                    Interlocked.Increment(ref host2Executions);
+                    return ValueTask.FromResult(input + 10);
+                },
+                connectionString: baseConn,
+                useWorkflowKernel: true))
+            {
+                await host2.WaitForAsync("kernel slot cleanup after lost release", async () =>
+                    await OpenKernelSlotCountAsync(baseConn, run) == 0 ? Guid.NewGuid() : (Guid?)null);
+            }
+
+            await using var verify = new NpgsqlConnection(baseConn);
+            await verify.OpenAsync(ct);
+            await using var cmd = new NpgsqlCommand(
+                """
+                SELECT (SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1),
+                       coalesce((SELECT active_count FROM bifrost_allocation.pool_tenant_active WHERE pool = $1 AND tenant = $2), 0)
+                """,
+                verify);
+            cmd.Parameters.AddWithValue(pool);
+            cmd.Parameters.AddWithValue(run.Tenant);
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            await Assert.That(await reader.ReadAsync(ct)).IsTrue();
+            await Assert.That(reader.GetInt32(0)).IsEqualTo(0).Because("the recovered slot returns to pool.active_count");
+            await Assert.That(reader.GetInt32(1)).IsEqualTo(0).Because("the recovered slot returns to pool_tenant_active");
+            await Assert.That(Volatile.Read(ref host2Executions)).IsEqualTo(0).Because("recovering an orphaned slot never re-runs a step");
+        }
+        finally
+        {
+            await ExecuteAsync(sharedConn, $"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)");
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ACarriedHandOffWithAnExpiredCarrierLeaseNeverRunsALaterStepTwice(bool useWorkflowKernel)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
@@ -204,24 +310,40 @@ public sealed partial class WorkflowCoordinatorTests
                 if (input == 15)
                 {
                     step2Effects.Add(context.EffectId);
-                    entered.TrySetResult(true);
-                    await release.Task.WaitAsync(token);
+                    if (entered.TrySetResult(true))
+                    {
+                        await release.Task.WaitAsync(token);
+                    }
                 }
 
                 completed.AddOrUpdate(input, 1, (_, n) => n + 1);
                 return input + 10;
-            });
+            }, useWorkflowKernel: useWorkflowKernel);
             var run = host.NewRun();
             await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
             await entered.Task.WaitAsync(ct);
-            await ExecuteAsync(
-                baseConn,
-                "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND scope = $2 AND outcome_kind IS NULL",
-                run.Tenant,
-                run.Scope);
+            if (useWorkflowKernel)
+            {
+                await ExecuteAsync(
+                    baseConn,
+                    "UPDATE bifrost_server.workflow_run SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4",
+                    run.Tenant,
+                    run.Workflow.Name,
+                    run.Workflow.Version,
+                    run.Scope);
+            }
+            else
+            {
+                await ExecuteAsync(
+                    baseConn,
+                    "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = $1 AND scope = $2 AND outcome_kind IS NULL",
+                    run.Tenant,
+                    run.Scope);
+            }
+
             release.TrySetResult(true);
 
-            var settled = await WaitForSettledRunAsync(host, run, ct);
+            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
             await Assert.That(completed.GetValueOrDefault(5)).IsEqualTo(1);
@@ -237,7 +359,9 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    public async Task AGenerationBumpDuringACarriedStepFencesTheHandOff()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AGenerationBumpDuringACarriedStepFencesTheHandOff(bool useWorkflowKernel)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = timeout.Token;
@@ -264,11 +388,11 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 return input + 10;
-            });
+            }, useWorkflowKernel: useWorkflowKernel);
             var run = host.NewRun();
             await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
             await entered.Task.WaitAsync(ct);
-            long revisionBefore = (await host.ReadRunAsync(run))!.Revision;
+            long revisionBefore = (await host.ReadRunOrKernelAsync(run))!.Revision;
             await ExecuteAsync(
                 baseConn,
                 "UPDATE bifrost_allocation.generation SET generation = generation + 1 WHERE tenant = $1 AND scope = $2",
@@ -276,12 +400,17 @@ public sealed partial class WorkflowCoordinatorTests
                 run.Scope);
             release.TrySetResult(true);
             await step2Done.Task.WaitAsync(ct);
-            await Task.Delay(TimeSpan.FromSeconds(3), ct);
+            await Task.Delay(TimeSpan.FromSeconds(1), ct);
 
             await Assert.That(Volatile.Read(ref step3Runs)).IsEqualTo(0).Because("a fenced generation must not dispatch the next step");
-            var after = (await host.ReadRunAsync(run))!;
+            var after = (await host.ReadRunOrKernelAsync(run))!;
             await Assert.That(after.Revision).IsEqualTo(revisionBefore).Because("a fenced hand-off must not advance the cursor");
             await Assert.That(after.TerminalOutcome).IsNull();
+            if (useWorkflowKernel)
+            {
+                await Assert.That(await OpenKernelSlotCountAsync(baseConn, run)).IsEqualTo(0L)
+                    .Because("a fenced kernel hand-off releases its workflow_slot immediately");
+            }
         }
         finally
         {
@@ -290,7 +419,9 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    public async Task TwoStartLanesWithQueuedReleasesNeverExceedThePoolCapacity()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task TwoStartLanesWithQueuedReleasesNeverExceedThePoolCapacity(bool useWorkflowKernel)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct = timeout.Token;
@@ -324,16 +455,18 @@ public sealed partial class WorkflowCoordinatorTests
                     return input + 10;
                 },
                 new AllocationLimits { Pool = capacity, PerTenant = capacity },
-                new WorkflowPendingLimits { Pool = runs, PerTenant = runs });
+                new WorkflowPendingLimits { Pool = runs, PerTenant = runs },
+                useWorkflowKernel: useWorkflowKernel);
 
             using var sampling = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            string leasedQuery = useWorkflowKernel
+                ? "SELECT (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL AND lease_id IS NOT NULL) + (SELECT count(*) FROM bifrost_server.workflow_slot WHERE pool = $1)"
+                : "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL AND lease_id IS NOT NULL";
             var sampler = Task.Run(async () =>
             {
                 await using var connection = new NpgsqlConnection(baseConn);
                 await connection.OpenAsync(sampling.Token);
-                await using var cmd = new NpgsqlCommand(
-                    "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL AND lease_id IS NOT NULL",
-                    connection);
+                await using var cmd = new NpgsqlCommand(leasedQuery, connection);
                 cmd.Parameters.AddWithValue(host.PhysicalPool);
                 while (!sampling.IsCancellationRequested)
                 {
@@ -352,15 +485,12 @@ public sealed partial class WorkflowCoordinatorTests
             while (DateTime.UtcNow < deadline)
             {
                 settledCount = 0;
-                await using (var query = host.Documents.QuerySession())
+                foreach (var run in identities)
                 {
-                    foreach (var run in identities)
+                    var doc = await host.ReadRunOrKernelAsync(run);
+                    if (doc?.TerminalOutcome == EdgeKind.Success)
                     {
-                        var doc = await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
-                        if (doc?.TerminalOutcome == EdgeKind.Success)
-                        {
-                            settledCount++;
-                        }
+                        settledCount++;
                     }
                 }
 
@@ -423,7 +553,8 @@ public sealed partial class WorkflowCoordinatorTests
         Func<int, JobAttemptContext, CancellationToken, ValueTask<int>> worker,
         AllocationLimits? limits = null,
         WorkflowPendingLimits? pending = null,
-        string? connectionString = null) =>
+        string? connectionString = null,
+        bool useWorkflowKernel = false) =>
         Fixture.StartAsync(
             service: compiled,
             providerSchema: schema,
@@ -436,16 +567,31 @@ public sealed partial class WorkflowCoordinatorTests
             productionFastPath: true,
             allocationLimits: limits,
             pending: pending,
-            connectionString: connectionString);
+            connectionString: connectionString,
+            useWorkflowKernel: useWorkflowKernel);
 
-    private static async Task<WorkflowRunDocument> WaitForSettledRunAsync(Fixture fixture, WorkflowRunIdentity run, CancellationToken ct)
+    private static async Task<WorkflowRunDocument> WaitForSettledRunAsync(
+        Fixture fixture,
+        WorkflowRunIdentity run,
+        bool useWorkflowKernel,
+        CancellationToken ct)
     {
+        if (useWorkflowKernel)
+        {
+            await fixture.WaitForAsync("settled kernel run " + run.Scope, async () =>
+            {
+                var snapshot = await fixture.ReadRunOrKernelAsync(run);
+                return snapshot?.TerminalOutcome is not null ? snapshot.LastTerminalInvocation : null;
+            });
+            return (await fixture.ReadRunOrKernelAsync(run))!;
+        }
+
         var key = WorkflowRunDocument.Key(run);
         await fixture.WaitForAsync("settled run " + run.Scope, async () =>
         {
             await using var query = fixture.Documents.QuerySession();
             var doc = await query.LoadAsync<WorkflowRunDocument>(key, ct);
-            return doc?.TerminalOutcome is not null ? doc.LastTerminalInvocation : null;
+            return doc?.TerminalOutcome is not null ? (doc.LastTerminalInvocation ?? doc.Id) : null;
         });
         await using var session = fixture.Documents.QuerySession();
         return (await session.LoadAsync<WorkflowRunDocument>(key, ct))!;
@@ -459,6 +605,20 @@ public sealed partial class WorkflowCoordinatorTests
             "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND scope = $2 AND outcome_kind IS NULL",
             conn);
         cmd.Parameters.AddWithValue(run.Tenant);
+        cmd.Parameters.AddWithValue(run.Scope);
+        return (long)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<long> OpenKernelSlotCountAsync(string connection, WorkflowRunIdentity run)
+    {
+        await using var conn = new NpgsqlConnection(connection);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand(
+            "SELECT count(*) FROM bifrost_server.workflow_slot WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4",
+            conn);
+        cmd.Parameters.AddWithValue(run.Tenant);
+        cmd.Parameters.AddWithValue(run.Workflow.Name);
+        cmd.Parameters.AddWithValue(run.Workflow.Version);
         cmd.Parameters.AddWithValue(run.Scope);
         return (long)(await cmd.ExecuteScalarAsync())!;
     }

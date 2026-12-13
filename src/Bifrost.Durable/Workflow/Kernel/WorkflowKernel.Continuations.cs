@@ -231,7 +231,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         if (dispatches.Count > 0)
         {
-            await this.Dispatcher.StartAndClaimAsync(dispatches, this.PendingLimits, CancellationToken.None);
+            await this.WorkerPool.StartAndClaimOverflowAsync(dispatches, this.PendingLimits, CancellationToken.None);
         }
 
         for (int i = 0; i < count; i++)

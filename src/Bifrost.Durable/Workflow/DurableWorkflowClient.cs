@@ -176,6 +176,61 @@ public sealed partial class DurableCoordinator
         var run = new WorkflowRunIdentity(principal.TenantId, scope, grant.Generation, key, activation.GraphDigest) { ActivationId = activation.Identity };
         var id = WorkflowRunDocument.Key(run);
         var origin = new WorkflowProducerOrigin(deliveryKey, stateSchema);
+        if (transactions.EmbeddedKernel is { IsReady: true } kernelService &&
+            transactions.FastPathEnabled &&
+            !transactions.RecordHistoryEnabled &&
+            grant.Generation == 1 &&
+            (grant.Scope is null || string.Equals(grant.Scope, deliveryKey, StringComparison.Ordinal)))
+        {
+            return DurableTracing.TraceWorkflowStartAsync(
+                key.Name,
+                key.Version,
+                grant.Generation,
+                delivery,
+                async () =>
+                {
+                    var kernelResult = await this.TryStartProducerOnKernelAsync(
+                        kernelService,
+                        principal,
+                        job,
+                        key,
+                        stateSchema,
+                        state,
+                        deliveryKey,
+                        grant,
+                        id,
+                        run,
+                        cancellationToken);
+                    if (kernelResult is not null)
+                    {
+                        return kernelResult;
+                    }
+
+                    return await transactions.ExecuteScopedAsync<WorkflowStartResult>(
+                        ExecutionTransaction.Request,
+                        delivery,
+                        null,
+                        new RecoveryScope(principal.TenantId, scope),
+                        (context, token) => this.StageProducerStartAsync(
+                            context,
+                            principal,
+                            job,
+                            key,
+                            stateSchema,
+                            state,
+                            deliveryKey,
+                            grant,
+                            delivery,
+                            scope,
+                            activation,
+                            run,
+                            id,
+                            origin,
+                            token),
+                        cancellationToken);
+                });
+        }
+
         if (transactions.FastPathEnabled &&
             !transactions.RecordHistoryEnabled &&
             transactions.BatchDispatchAvailable &&
@@ -342,6 +397,13 @@ public sealed partial class DurableCoordinator
                 stateMatches
                 ? new WorkflowStartResult.Accepted(Receipt(saved.Run, saved.Service, prior.FirstInvocation), true)
                 : new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
+        }
+
+        var existingKernelResult = await this.TryResolveExistingKernelProducerStartAsync(
+            context, principal, job, key, stateSchema, state, deliveryKey, grant, scope, token);
+        if (existingKernelResult is not null)
+        {
+            return existingKernelResult;
         }
 
         if (job.Service != activation.Service || !activations.Current.Coordinator.Workflows.Any(flow => flow.Key == key && flow.StateSchema == stateSchema))

@@ -58,13 +58,15 @@ public sealed partial class ServerWorkflowRuntime
     /// <summary>Keep wire formats, resident payloads and notifications on the server side of the store.</summary>
     private sealed class ServerKernel(ServerWorkflowRuntime runtime) : WorkflowKernel<DispatchedGrantPayload, ServerWorkflowSnapshot>
     {
+        private readonly DispatcherKernelWorkerPool workerPool = new(runtime.dispatcher);
+
         protected override NpgsqlDataSource DataSource => runtime.dataSource;
 
         protected override string DefaultPool => runtime.options.DefaultPool;
 
         protected override TimeSpan StepLeaseDuration => runtime.options.StepLeaseDuration;
 
-        protected override PostgresWorkDispatcher Dispatcher => runtime.dispatcher;
+        protected override IKernelWorkerPool WorkerPool => this.workerPool;
 
         protected override WorkflowPendingLimits PendingLimits =>
             this.TryGetRegisteredPoolLimits(this.DefaultPool, out var pending, out _) ? pending : runtime.pendingLimits;

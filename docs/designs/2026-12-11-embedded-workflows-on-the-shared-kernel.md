@@ -1019,7 +1019,7 @@ T-00 is done and missed its limits. T-01 is done and met them (0.424 ms store CP
 under the gate protocol). A start-latency round after T-01 changed no product code; its findings are above and they
 bear on T-04 (the start wait for in-process callers). T-02 is done: the `workflow` store exists and the server uses
 it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost.Server` and met its exit test
-(0.222 ms store CPU and 4,809 B WAL for each run). T-02c is done (`d28c2cd8`): persistence lives in `Bifrost.Durable` and passed both five-round T1 acceptance sessions (`zerodwell64` and `zerodwellwarm`) within 3% of `713e688c` on throughput and WAL. T-03 is done: `workflow_queue`, `claim_queued_leases_v1`, keyset-paged `claim_expired_leases_v1` across all registered kernel pools, and durable `workflow_run.attempt` restoration are in place and verified. T-04 awaits the maintainer's U-1 and public `DurableWorkflowOptions.UseWorkflowKernel` decision.
+(0.222 ms store CPU and 4,809 B WAL for each run). T-02c is done (`d28c2cd8`): persistence lives in `Bifrost.Durable` and passed both five-round T1 acceptance sessions (`zerodwell64` and `zerodwellwarm`) within 3% of `713e688c` on throughput and WAL. T-03 is done: `workflow_queue`, `claim_queued_leases_v1`, keyset-paged `claim_expired_leases_v1` across all registered kernel pools, and durable `workflow_run.attempt` restoration are in place and verified. T-04 is done: qualifying embedded workflows run on the shared kernel behind `DurableWorkflowOptions.UseWorkflowKernel` (internal until T-05), U-1 and Check 1.4 are updated, and the carrier lifecycle, differential, fallback, and duplicate-start coexistence suites pass.
 
 ```remit-plan-v1
 {
@@ -1264,7 +1264,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "A document start and a kernel start of one run identity give exactly one run in either commit order.",
         "A transactional start, a child run and a workflow with an emitting end stay on the document path."
       ],
-      "instructions": "Behind DurableWorkflowOptions.UseWorkflowKernel, off by default. The U-1 text and check change here and need a maintainer's decision first. The slot lane's start wait for in-process callers (1.06x to 1.08x in the start-latency round) belongs here, and the host registers the workflow store with DurableSchemaPreflight.",
+      "instructions": "Done 2026-12-13: qualifying embedded workflows run on WorkflowKernel via DurableCoordinator and EmbeddedWorkflowKernelService behind internal DurableWorkflowOptions.UseWorkflowKernel (default false, promoted to public in T-05), with DurableSchemaPreflight registering workflow, 400 us in-process slot-lane start wait, embedded pool virtual_policy and raw generation-scope arbitration, U-1 + Check 1.4 updated, and CarrierLifecycle + EmbeddedKernel differential/coexistence suites green.",
       "parallelizable": false
     },
     {

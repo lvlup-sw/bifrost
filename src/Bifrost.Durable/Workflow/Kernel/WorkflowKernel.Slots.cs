@@ -62,6 +62,42 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
     }
 
+    private async ValueTask PaceInProcessStartTargetAsync()
+    {
+        int waitCapUs = this.InProcessStartTargetWaitMicroseconds;
+        int target = Math.Min(MaxGroupCommitBatchSize, Volatile.Read(ref this.lastStartBatchCount));
+        if (waitCapUs <= 0 || target <= 1)
+        {
+            return;
+        }
+
+        int current;
+        lock (this.workflowPoolSlotGate)
+        {
+            current = this.workflowStartQueue.Count;
+        }
+
+        if (current == 0 || current >= target)
+        {
+            return;
+        }
+
+        long started = Stopwatch.GetTimestamp();
+        while (Stopwatch.GetElapsedTime(started).TotalMicroseconds < waitCapUs)
+        {
+            await Task.Yield();
+            lock (this.workflowPoolSlotGate)
+            {
+                current = this.workflowStartQueue.Count;
+            }
+
+            if (current >= target)
+            {
+                return;
+            }
+        }
+    }
+
     private bool HasQueuedHandoffs()
     {
         lock (this.fusedHandoffGate)
@@ -184,8 +220,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     this.fusedTerminalQueue.Count == 0 &&
                     this.workflowStartQueue.TryPeek(out var peekStart) &&
                     NeedsDirectPoolSlot(peekStart.Continuation) &&
-                    this.Dispatcher.AvailableDirectSlots == 0 &&
-                    !this.Dispatcher.HasOverflowPendingWork)
+                    this.WorkerPool.AvailableDirectSlots == 0 &&
+                    !this.WorkerPool.HasOverflowPendingWork)
                 {
                     waitForPoolSlot = true;
                 }
@@ -193,9 +229,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
             if (waitForPoolSlot)
             {
-                long baselineCompleted = this.Dispatcher.CompletedCount;
+                long baselineCompleted = this.WorkerPool.CompletedCount;
                 long stallSinceTicks = Stopwatch.GetTimestamp();
-                while (this.Dispatcher.AvailableDirectSlots == 0 && !this.Dispatcher.HasOverflowPendingWork)
+                while (this.WorkerPool.AvailableDirectSlots == 0 && !this.WorkerPool.HasOverflowPendingWork)
                 {
                     Task wakeTask;
                     lock (this.workflowPoolSlotGate)
@@ -217,9 +253,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
                     await Task.WhenAny(
                         wakeTask,
-                        this.Dispatcher.WaitForDirectSlotReleaseAsync(TimeSpan.FromMilliseconds(3), CancellationToken.None));
+                        this.WorkerPool.WaitForDirectSlotReleaseAsync(TimeSpan.FromMilliseconds(3), CancellationToken.None));
 
-                    long nowCompleted = this.Dispatcher.CompletedCount;
+                    long nowCompleted = this.WorkerPool.CompletedCount;
                     if (nowCompleted != baselineCompleted)
                     {
                         baselineCompleted = nowCompleted;
@@ -240,6 +276,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     return runtime.fusedTerminalQueue.Count + runtime.workflowStartQueue.Count;
                 }
             });
+            await this.PaceInProcessStartTargetAsync();
 
             terminalBatch.Clear();
             deferredTerminals.Clear();
@@ -247,6 +284,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             deferredStarts.Clear();
             seenKeys.Clear();
 
+            bool prefixGenScope = this.PrefixGenerationScope;
             lock (this.workflowPoolSlotGate)
             {
                 int transferableSlots = 0;
@@ -254,8 +292,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 {
                     var key = (
                         nextTerm.CurrentGrant.Tenant,
-                        nextTerm.Run.WorkflowName,
-                        nextTerm.Run.WorkflowVersion,
+                        prefixGenScope ? nextTerm.Run.WorkflowName : string.Empty,
+                        prefixGenScope ? nextTerm.Run.WorkflowVersion : 0,
                         nextTerm.Run.Scope);
                     if (seenKeys.Add(key))
                     {
@@ -276,8 +314,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     this.fusedTerminalQueue.Enqueue(deferredTerminals[i]);
                 }
 
-                int freeSlots = this.Dispatcher.AvailableDirectSlots;
-                int directBudget = (this.QueueDeniedStarts || freeSlots < 0 || this.Dispatcher.HasOverflowPendingWork || allowOverflowFallback)
+                int freeSlots = this.WorkerPool.AvailableDirectSlots;
+                int directBudget = (this.QueueDeniedStarts || freeSlots < 0 || this.WorkerPool.HasOverflowPendingWork || allowOverflowFallback)
                     ? MaxGroupCommitBatchSize
                     : Math.Min(MaxGroupCommitBatchSize, freeSlots + transferableSlots);
 
@@ -291,7 +329,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     }
 
                     _ = this.workflowStartQueue.Dequeue();
-                    var key = (candidateStart.Tenant, candidateStart.Run.WorkflowName, candidateStart.Run.WorkflowVersion, candidateStart.Run.Scope);
+                    var key = (
+                        candidateStart.Tenant,
+                        prefixGenScope ? candidateStart.Run.WorkflowName : string.Empty,
+                        prefixGenScope ? candidateStart.Run.WorkflowVersion : 0,
+                        candidateStart.Run.Scope);
                     if (seenKeys.Add(key))
                     {
                         startBatch.Add(candidateStart);
@@ -321,6 +363,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
                     continue;
                 }
+            }
+
+            if (startBatch.Count > 0)
+            {
+                Volatile.Write(ref this.lastStartBatchCount, startBatch.Count);
             }
 
             int roundMinimum = LaneRoundMinimumStarts;
@@ -444,7 +491,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         Guid[] step1InvIds,
         Guid[] step1WorkIds,
         Guid[] step1LeaseIds,
-        int maxDirectLeaseCount)
+        int maxDirectLeaseCount,
+        string[]? originJsons)
     {
         parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
         parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
@@ -474,6 +522,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
         parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = maxDirectLeaseCount });
         parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = this.QueueDeniedStarts });
+        parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.ServiceSchema });
+        parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = (object?)originJsons ?? DBNull.Value });
+        parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.VirtualPolicy });
+        parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = this.PrefixGenerationScope });
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(string WorkflowName, int WorkflowVersion), string> cachedCarrierStubs = new();
@@ -656,6 +708,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var startedTimes = startCount > 0 ? new DateTimeOffset?[startCount] : [];
         var leasedTimes = startCount > 0 ? new DateTimeOffset?[startCount] : [];
         var rejectedFull = startCount > 0 ? new bool[startCount] : [];
+        var originJsons = !this.PrefixGenerationScope && startCount > 0 ? new string[startCount] : null;
 
         int directCandidateCount = 0;
 
@@ -667,7 +720,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             wfNames[i] = entry.Run.WorkflowName;
             wfVers[i] = entry.Run.WorkflowVersion;
             scopes[i] = entry.Run.Scope;
-            runIds[i] = Guid.CreateVersion7();
+            runIds[i] = entry.Continuation.DeterministicRunId ?? Guid.CreateVersion7();
             depIds[i] = entry.Run.DeploymentId;
             digests[i] = entry.Run.GraphDigest;
             statusTexts[i] = entry.Continuation.Status;
@@ -676,10 +729,14 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             loopsJsons[i] = entry.Continuation.LoopsJson;
             visitedJsons[i] = entry.Continuation.VisitedJson;
             opKeys[i] = entry.OperationKey ?? string.Empty;
+            if (originJsons is not null)
+            {
+                originJsons[i] = entry.Continuation.RunOriginJson ?? string.Empty;
+            }
 
-            Guid invId = Guid.CreateVersion7();
+            Guid invId = entry.Continuation.PreparedInvocationId ?? Guid.CreateVersion7();
             step1InvIds[i] = invId;
-            string effectScope = invId.ToString("N");
+            string effectScope = Guid.CreateVersion7().ToString("N");
             effectScopes[i] = effectScope;
             if (entry.Continuation.HasDispatch && entry.Continuation.NextNode is not null)
             {
@@ -706,9 +763,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         object? preReservedRunToken = null;
         int preReservedSlots = directCandidateCount > 0
-            ? this.Dispatcher.TryReserveDirectSlots(directCandidateCount, out preReservedRunToken)
+            ? this.WorkerPool.TryReserveDirectSlots(directCandidateCount, out preReservedRunToken)
             : 0;
-        int maxDirectLeaseCount = this.AdmitThroughAllocatorOnly || this.Dispatcher.AvailableDirectSlots < 0
+        int maxDirectLeaseCount = this.AdmitThroughAllocatorOnly || this.WorkerPool.AvailableDirectSlots < 0
             ? 0
             : Math.Min(directCandidateCount, preReservedSlots + transferableTerminalCount);
 
@@ -788,7 +845,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         step1InvIds,
                         step1WorkIds,
                         step1LeaseIds,
-                        maxDirectLeaseCount);
+                        maxDirectLeaseCount,
+                        originJsons);
 
                     await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
                     while (await reader.ReadAsync(CancellationToken.None))
@@ -854,7 +912,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     }
                 }
 
-                if (this.QueueDeniedStarts && !this.AdmitThroughAllocatorOnly && this.Dispatcher.AvailableDirectSlots >= 0)
+                if (this.QueueDeniedStarts && !this.AdmitThroughAllocatorOnly && this.WorkerPool.AvailableDirectSlots >= 0)
                 {
                     int appliedTransferable = 0;
                     for (int j = 0; j < termCount; j++)
@@ -866,10 +924,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     }
 
                     int unusedHeld = Math.Max(0, (preReservedSlots + appliedTransferable) - directAdmittedStarts);
-                    int additionalWanted = Math.Min(MaxGroupCommitBatchSize - unusedHeld, Math.Max(0, this.Dispatcher.AvailableDirectSlots));
+                    int additionalWanted = Math.Min(MaxGroupCommitBatchSize - unusedHeld, Math.Max(0, this.WorkerPool.AvailableDirectSlots));
                     if (additionalWanted > 0)
                     {
-                        extraQueuedReserved = this.Dispatcher.TryReserveDirectSlots(additionalWanted, out extraQueuedRunToken);
+                        extraQueuedReserved = this.WorkerPool.TryReserveDirectSlots(additionalWanted, out extraQueuedRunToken);
                     }
 
                     int claimBudget = unusedHeld + extraQueuedReserved;
@@ -889,7 +947,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         {
                             if (extraQueuedReserved > 0 && extraQueuedRunToken is not null)
                             {
-                                this.Dispatcher.ReleaseReservedDirectSlots(extraQueuedRunToken, extraQueuedReserved);
+                                this.WorkerPool.ReleaseReservedDirectSlots(extraQueuedRunToken, extraQueuedReserved);
                             }
 
                             throw;
@@ -923,7 +981,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         {
                             terminalSlotTransferred[transferCursor] = true;
                             transferCursor++;
-                            this.Dispatcher.RecordDirectCompletionTransferringSlot(candToken);
+                            this.WorkerPool.RecordDirectCompletionTransferringSlot(candToken);
                             return candToken;
                         }
 
@@ -936,7 +994,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         return extraQueuedRunToken;
                     }
 
-                    return this.Dispatcher.TryAcquireAlreadyLeasedDirectSlot(out var extraToken) ? extraToken : null;
+                    return this.WorkerPool.TryAcquireAlreadyLeasedDirectSlot(out var extraToken) ? extraToken : null;
                 }
 
                 try
@@ -1005,7 +1063,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         {
                             if (!terminalSlotTransferred[j])
                             {
-                                this.Dispatcher.RecordInlineDispatcherCompletion(
+                                this.WorkerPool.RecordInlineDispatcherCompletion(
                                     termEntry.RootGrant.DirectSingleSlotRunToken,
                                     termEntry.FromDispatcherWorker);
                             }
@@ -1043,12 +1101,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     for (int g = 0; g < directGrantCount; g++)
                     {
                         var (dispatchToken, grant) = directGrants[g];
-                        _ = this.Dispatcher.TryDispatchReservedDirectGrant(dispatchToken, grant);
+                        _ = this.WorkerPool.TryDispatchReservedDirectGrant(dispatchToken, grant);
                     }
 
                     if (spillDispatches is { Count: > 0 })
                     {
-                        await this.Dispatcher.StartAndClaimAsync(spillDispatches, this.PendingLimits, CancellationToken.None);
+                        await this.WorkerPool.StartAndClaimOverflowAsync(spillDispatches, this.PendingLimits, CancellationToken.None);
                     }
                 }
                 finally
@@ -1056,7 +1114,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     int unusedExtra = extraQueuedReserved - extraQueuedUsed;
                     if (unusedExtra > 0 && extraQueuedRunToken is not null)
                     {
-                        this.Dispatcher.ReleaseReservedDirectSlots(extraQueuedRunToken, unusedExtra);
+                        this.WorkerPool.ReleaseReservedDirectSlots(extraQueuedRunToken, unusedExtra);
                     }
                 }
             }
@@ -1075,7 +1133,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             int unused = preReservedSlots - preReservedUsed;
             if (unused > 0 && preReservedRunToken is not null)
             {
-                this.Dispatcher.ReleaseReservedDirectSlots(preReservedRunToken, unused);
+                this.WorkerPool.ReleaseReservedDirectSlots(preReservedRunToken, unused);
             }
         }
 

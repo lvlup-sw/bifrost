@@ -103,7 +103,15 @@ public sealed partial class DurableCoordinator(
         RemoteJobPrincipal principal, WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs,
         CancellationToken cancellationToken = default)
     {
-        var intent = await this.StartAuthenticatedAsync(principal, run, initialState, inputs, cancellationToken);
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentException.ThrowIfNullOrWhiteSpace(principal.ActorId);
+        if (principal.TenantId != run.Tenant || principal.ActorId.Length > 256)
+        {
+            throw new UnauthorizedAccessException("The workflow ingress identity is outside the admitted tenant or actor scope.");
+        }
+
+        var intent = await this.StartAuthorizedAsync(run, initialState, inputs, principal.ActorId, cancellationToken, allowKernel: false);
         if (intent is null || intent.Run with { ActivationId = run.ActivationId } != run)
         {
             return null;
@@ -117,7 +125,7 @@ public sealed partial class DurableCoordinator(
 
     private Task<DispatchIntent?> StartAuthorizedAsync(
         WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs, string? ingressActor,
-        CancellationToken cancellationToken, WorkflowWorkClass? workClass = null)
+        CancellationToken cancellationToken, WorkflowWorkClass? workClass = null, bool allowKernel = true)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(inputs);
@@ -133,6 +141,43 @@ public sealed partial class DurableCoordinator(
         }
 
         var id = WorkflowRunDocument.Key(run);
+        if (allowKernel &&
+            transactions.EmbeddedKernel is { IsReady: true } kernelService &&
+            transactions.FastPathEnabled &&
+            !transactions.RecordHistoryEnabled &&
+            run.Generation == 1)
+        {
+            return DurableTracing.TraceWorkflowStartAsync(
+                run.Workflow.Name,
+                run.Workflow.Version,
+                run.Generation,
+                id,
+                async () =>
+                {
+                    var (handled, firstIntent) = await this.TryStartCoordinatorOnKernelAsync(
+                        kernelService,
+                        id,
+                        run,
+                        initialState,
+                        inputs,
+                        ingressActor,
+                        workClass,
+                        cancellationToken);
+                    if (handled)
+                    {
+                        return firstIntent;
+                    }
+
+                    return await transactions.ExecuteScopedAsync(
+                        ExecutionTransaction.Request,
+                        id,
+                        null,
+                        new RecoveryScope(run.Tenant, run.Scope),
+                        (context, ct) => this.StartCoreAsync(context, id, run, initialState, inputs, ingressActor, ct, workClass: workClass),
+                        cancellationToken);
+                });
+        }
+
         return DurableTracing.TraceWorkflowStartAsync(
             run.Workflow.Name,
             run.Workflow.Version,
@@ -199,6 +244,16 @@ public sealed partial class DurableCoordinator(
                 ? (await context.Documents.LoadAsync<WorkflowVisitDocument>(first, cancellationToken))?.Visit.Intent
                     ?? throw new InvalidOperationException("The first dispatch of the workflow generation is missing.")
                 : null;
+        }
+
+        if (!skipExistingRunCheck)
+        {
+            var (kernelFound, kernelFirstIntent) = await this.TryResolveExistingKernelCoordinatorStartAsync(
+                context, requested, initialState, inputs, cancellationToken);
+            if (kernelFound)
+            {
+                return kernelFirstIntent;
+            }
         }
 
         if (!advance.Active)

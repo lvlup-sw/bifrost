@@ -9,6 +9,75 @@ using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Kernel;
 
+internal interface IKernelWorkerPool
+{
+    int AvailableDirectSlots { get; }
+
+    bool HasOverflowPendingWork { get; }
+
+    long CompletedCount { get; }
+
+    Task WaitForDirectSlotReleaseAsync(TimeSpan timeout, CancellationToken cancellationToken);
+
+    int TryReserveDirectSlots(int requestedCount, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken);
+
+    void ReleaseReservedDirectSlots(object runToken, int count);
+
+    bool TryAcquireAlreadyLeasedDirectSlot([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken);
+
+    void RecordDirectCompletionTransferringSlot(object runToken);
+
+    void RecordInlineDispatcherCompletion(object? directRunToken, bool fromDispatcherWorker);
+
+    void RecordFusedCompletions(long count);
+
+    bool TryDispatchReservedDirectGrant(object runToken, AllocatedWorkGrant grant);
+
+    Task StartAndClaimOverflowAsync(
+        IReadOnlyList<AllocationRequest> dispatches,
+        WorkflowPendingLimits pendingLimits,
+        CancellationToken cancellationToken);
+}
+
+internal sealed class DispatcherKernelWorkerPool(PostgresWorkDispatcher dispatcher) : IKernelWorkerPool
+{
+    public int AvailableDirectSlots => dispatcher.AvailableDirectSlots;
+
+    public bool HasOverflowPendingWork => dispatcher.HasOverflowPendingWork;
+
+    public long CompletedCount => dispatcher.CompletedCount;
+
+    public Task WaitForDirectSlotReleaseAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+        dispatcher.WaitForDirectSlotReleaseAsync(timeout, cancellationToken);
+
+    public int TryReserveDirectSlots(int requestedCount, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken) =>
+        dispatcher.TryReserveDirectSlots(requestedCount, out runToken);
+
+    public void ReleaseReservedDirectSlots(object runToken, int count) =>
+        dispatcher.ReleaseReservedDirectSlots(runToken, count);
+
+    public bool TryAcquireAlreadyLeasedDirectSlot([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken) =>
+        dispatcher.TryAcquireAlreadyLeasedDirectSlot(out runToken);
+
+    public void RecordDirectCompletionTransferringSlot(object runToken) =>
+        dispatcher.RecordDirectCompletionTransferringSlot(runToken);
+
+    public void RecordInlineDispatcherCompletion(object? directRunToken, bool fromDispatcherWorker) =>
+        dispatcher.RecordInlineDispatcherCompletion(directRunToken, fromDispatcherWorker);
+
+    public void RecordFusedCompletions(long count) =>
+        dispatcher.RecordFusedCompletions(count);
+
+    public bool TryDispatchReservedDirectGrant(object runToken, AllocatedWorkGrant grant) =>
+        dispatcher.TryDispatchReservedDirectGrant(runToken, grant);
+
+    public Task StartAndClaimOverflowAsync(
+        IReadOnlyList<AllocationRequest> dispatches,
+        WorkflowPendingLimits pendingLimits,
+        CancellationToken cancellationToken) =>
+        dispatcher.StartAndClaimAsync(dispatches, pendingLimits, cancellationToken);
+}
+
 /// <summary>
 /// Batch transitions by run key. The host supplies the state codec and keeps its payloads and snapshots typed
 /// across the commit. Only the serialized state, loop counts and dispatch data go to the store.
@@ -17,7 +86,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     where TPayload : class
     where TSnapshot : class
 {
-    protected abstract PostgresWorkDispatcher Dispatcher { get; }
+    protected abstract IKernelWorkerPool WorkerPool { get; }
 
     protected abstract WorkflowPendingLimits PendingLimits { get; }
 
@@ -68,6 +137,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         internal abstract string StagedJson { get; }
 
+        internal virtual Guid? DeterministicRunId => null;
+
+        internal virtual Guid? PreparedInvocationId => null;
+
+        internal virtual string? RunOriginJson => null;
+
         internal abstract string CheckpointJson(int revision, long generation, string effectScope, DateTimeOffset recordedAtUtc);
 
         internal abstract TPayload CreatePayload(Run run, int revision, Guid invocationId, string effectScope);
@@ -80,6 +155,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     private const int MaxGroupCommitBatchSize = 128;
 
     private TaskCompletionSource<bool>? slotRound;
+    private int lastStartBatchCount;
 
     /// <summary>
     /// Gets or sets a value indicating whether a start takes no kernel lease, so that its first step enters through the

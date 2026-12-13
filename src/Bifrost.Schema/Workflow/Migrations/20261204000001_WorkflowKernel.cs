@@ -67,6 +67,9 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
             lease_id uuid NULL,
             lease_expires_at timestamptz NULL,
             attempt integer NOT NULL DEFAULT 0,
+            service_schema text COLLATE "C" NOT NULL DEFAULT '',
+            run_origin jsonb NULL,
+            stop_decision_id uuid NULL,
             PRIMARY KEY (tenant, workflow_name, workflow_version, scope)
         ) WITH (fillfactor = 32);
 
@@ -433,7 +436,7 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
         """;
 
     private const string HandOffLease = """
-        CREATE FUNCTION bifrost_server.hand_off_lease_v1(integer[], text[], text[], integer[], text[], bigint[], integer[], uuid[], uuid[], text[], text[], text[], text[], text[], uuid[], interval)
+        CREATE FUNCTION bifrost_server.hand_off_lease_v1(integer[], text[], text[], integer[], text[], bigint[], integer[], uuid[], uuid[], text[], text[], text[], text[], text[], uuid[], interval, boolean DEFAULT false)
         RETURNS TABLE (o_ord integer, o_rotated_at timestamptz)
         LANGUAGE plpgsql
         SET enable_seqscan = off
@@ -483,6 +486,12 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                   AND wr.active_work_id = inp.work_id
                   AND wr.lease_id = inp.prev_lease_id
                   AND wr.lease_expires_at > t.now
+                  AND (NOT $17 OR EXISTS (
+                      SELECT 1
+                      FROM bifrost_allocation.generation AS g
+                      WHERE g.tenant = wr.tenant
+                        AND g.scope = wr.scope
+                        AND g.generation = inp.expected_gen))
                 RETURNING inp.ord, t.now AS rotated_at
             ),
             handoff_checkpoints AS (
@@ -509,7 +518,7 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
         """;
 
     private const string AdvanceLeases = """
-        CREATE FUNCTION bifrost_server.advance_leases_v1(integer[], text[], text[], integer[], text[], bigint[], integer[], uuid[], uuid[], text[], text[], text[], integer[], text[], text[], integer[], text[], uuid[], text[], text[], text[], text[], text[], text[], text[], text[], text[], text[], boolean[], uuid[], uuid[], uuid[], text, integer, integer, integer, integer, interval, integer, boolean DEFAULT false)
+        CREATE FUNCTION bifrost_server.advance_leases_v1(integer[], text[], text[], integer[], text[], bigint[], integer[], uuid[], uuid[], text[], text[], text[], integer[], text[], text[], integer[], text[], uuid[], text[], text[], text[], text[], text[], text[], text[], text[], text[], text[], boolean[], uuid[], uuid[], uuid[], text, integer, integer, integer, integer, interval, integer, boolean DEFAULT false, text DEFAULT '', text[] DEFAULT NULL, text DEFAULT 'fifo:1', boolean DEFAULT true)
         RETURNS TABLE (o_kind smallint, o_ord integer, o_started_at timestamptz, o_admitted_at timestamptz)
         LANGUAGE plpgsql
         SET enable_seqscan = off
@@ -570,6 +579,12 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                       AND wr.active_work_id = inp.work_id
                       AND wr.lease_id = inp.prev_lease_id
                       AND wr.lease_expires_at > t.now
+                      AND ($44 OR EXISTS (
+                          SELECT 1
+                          FROM bifrost_allocation.generation AS g
+                          WHERE g.tenant = wr.tenant
+                            AND g.scope = wr.scope
+                            AND g.generation = inp.expected_gen))
                     RETURNING inp.ord, inp.tenant, inp.work_id
                 ),
                 freed AS (
@@ -605,15 +620,17 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                     SELECT ord, tenant, wf_name, wf_ver, scope, run_id, dep_id, digest, status,
                            next_node, state_json::jsonb AS state, loops_json::jsonb AS loops, visited_json, op_key, effect_scope,
                            NULLIF(staged_json, '')::jsonb AS staged,
-                           can_direct, step1_inv_id, step1_work_id, step1_lease_id
+                           can_direct, step1_inv_id, step1_work_id, step1_lease_id,
+                           NULLIF(origin_json, '')::jsonb AS origin_envelope
                     FROM unnest(
                         $13::int[], $14::text[], $15::text[], $16::int[], $17::text[], $18::uuid[],
                         $19::text[], $20::text[], $21::text[], $22::text[], $23::text[], $24::text[],
                         $25::text[], $26::text[], $27::text[], $28::text[],
-                        $29::bool[], $30::uuid[], $31::uuid[], $32::uuid[])
+                        $29::bool[], $30::uuid[], $31::uuid[], $32::uuid[],
+                        COALESCE($42, array_fill(NULL::text, ARRAY[cardinality($13)])))
                         AS u(ord, tenant, wf_name, wf_ver, scope, run_id, dep_id, digest, status,
                              next_node, state_json, loops_json, visited_json, op_key, effect_scope, staged_json,
-                             can_direct, step1_inv_id, step1_work_id, step1_lease_id)
+                             can_direct, step1_inv_id, step1_work_id, step1_lease_id, origin_json)
                 ),
                 pool_ok AS MATERIALIZED (
                     SELECT p.pool,
@@ -629,7 +646,7 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                       AND p.pool = $33::text
                       AND p.workflow_capacity = $34::integer
                       AND p.workflow_tenant_capacity = $35::integer
-                      AND COALESCE(p.virtual_policy, '') = 'fifo:1'
+                      AND COALESCE(p.virtual_policy, '') = COALESCE($43::text, '')
                       AND p.relaxed_version = 0
                       AND coalesce(p.fairness_pending, 0) = 0
                       AND coalesce(p.fairness_concurrency, 0) = 0
@@ -679,6 +696,11 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                             AND wr.workflow_name = inp.wf_name
                             AND wr.workflow_version = inp.wf_ver
                             AND wr.scope = inp.scope)
+                      AND ($44 OR NOT EXISTS (
+                          SELECT 1
+                          FROM bifrost_allocation.generation AS g
+                          WHERE g.tenant = inp.tenant
+                            AND g.scope = inp.scope))
                 ),
                 rejected_full AS MATERIALIZED (
                     SELECT qc.ord
@@ -693,17 +715,19 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                               + (SELECT count(*)::int FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $33::text AND wq.tenant = qc.tenant))))
                       )
                 ),
-                gen AS (
+                gen AS MATERIALIZED (
                     INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
                     SELECT d.tenant, d.scope, 1
                     FROM (
-                        SELECT DISTINCT inp.tenant, 'wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope AS scope
+                        SELECT DISTINCT inp.tenant,
+                               CASE WHEN $44 THEN 'wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope ELSE inp.scope END AS scope
                         FROM input AS inp
                         LEFT JOIN rejected_full AS rf ON rf.ord = inp.ord
                         WHERE rf.ord IS NULL
                     ) AS d
                     ORDER BY d.tenant COLLATE "C", d.scope COLLATE "C"
                     ON CONFLICT (tenant, scope) DO NOTHING
+                    RETURNING tenant, scope
                 ),
                 inserted AS MATERIALIZED (
                     INSERT INTO bifrost_server.workflow_run (
@@ -711,7 +735,8 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                         deployment_id, graph_digest, generation, revision, status, current_node,
                         state_envelope, loop_iterations, visited_nodes, operation_key,
                         current_effect_scope, staged_dispatch, active_work_id, checkpoints,
-                        started_at, updated_at, lease_id, lease_expires_at
+                        started_at, updated_at, lease_id, lease_expires_at,
+                        service_schema, run_origin
                     )
                     SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.run_id,
                            inp.dep_id, inp.digest, 1, 1, inp.status, NULLIF(inp.next_node, ''),
@@ -722,12 +747,18 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                            '[]'::jsonb,
                            t.now, t.now,
                            CASE WHEN adm.ord IS NOT NULL THEN inp.step1_lease_id END,
-                           CASE WHEN adm.ord IS NOT NULL THEN t.now + $38::interval END
+                           CASE WHEN adm.ord IS NOT NULL THEN t.now + $38::interval END,
+                           COALESCE($41, ''),
+                           inp.origin_envelope
                     FROM input AS inp
                     LEFT JOIN admitted AS adm ON adm.ord = inp.ord
                     LEFT JOIN rejected_full AS rf ON rf.ord = inp.ord
+                    LEFT JOIN gen
+                      ON gen.tenant = inp.tenant
+                     AND gen.scope = CASE WHEN $44 THEN 'wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope ELSE inp.scope END
                     CROSS JOIN timing AS t
                     WHERE rf.ord IS NULL
+                      AND ($44 OR gen.tenant IS NOT NULL)
                     ORDER BY inp.tenant COLLATE "C", inp.wf_name COLLATE "C", inp.wf_ver, inp.scope COLLATE "C"
                     ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
                     RETURNING tenant, workflow_name, workflow_version, scope, started_at, active_work_id, lease_id
@@ -910,13 +941,13 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
         """;
 
     private const string ClaimExpiredLeases = """
-        CREATE FUNCTION bifrost_server.claim_expired_leases_v1(text, interval, integer, text DEFAULT NULL, text DEFAULT NULL, integer DEFAULT NULL, text DEFAULT NULL)
+        CREATE FUNCTION bifrost_server.claim_expired_leases_v1(text, interval, integer, text DEFAULT NULL, text DEFAULT NULL, integer DEFAULT NULL, text DEFAULT NULL, boolean DEFAULT false)
         RETURNS TABLE (
             o_tenant text, o_workflow_name text, o_workflow_version integer, o_scope text,
             o_work_id uuid, o_invocation_id uuid, o_taken_at timestamptz,
             o_lease_id uuid, o_lease_expires_at timestamptz, o_attempt integer,
             o_deployment_id text, o_graph_digest text, o_generation bigint, o_revision integer,
-            o_current_node text, o_effect_scope text, o_state text, o_loops text, o_staged text)
+            o_current_node text, o_effect_scope text, o_state text, o_loops text, o_staged text, o_run_origin text)
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
@@ -927,6 +958,28 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
             v_tenants text[];
         BEGIN
             IF $4 IS NULL THEN
+                IF $8 THEN
+                    UPDATE bifrost_server.workflow_run AS wr
+                    SET lease_id = NULL,
+                        lease_expires_at = NULL,
+                        active_work_id = NULL
+                    FROM bifrost_server.workflow_slot AS s
+                    WHERE s.pool = $1
+                      AND wr.tenant = s.tenant
+                      AND wr.workflow_name = s.workflow_name
+                      AND wr.workflow_version = s.workflow_version
+                      AND wr.scope = s.scope
+                      AND wr.active_work_id = s.work_id
+                      AND wr.status = 'Running'
+                      AND wr.lease_expires_at <= clock_timestamp()
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM bifrost_allocation.generation AS g
+                          WHERE g.tenant = wr.tenant
+                            AND g.scope = wr.scope
+                            AND g.generation = wr.generation);
+                END IF;
+
                 WITH gone AS (
                     DELETE FROM bifrost_server.workflow_slot AS s
                     WHERE s.pool = $1
@@ -965,6 +1018,12 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                   AND wr.status = 'Running'
                   AND wr.lease_expires_at <= clock_timestamp()
                   AND ($4 IS NULL OR (s.tenant COLLATE "C", s.workflow_name COLLATE "C", s.workflow_version, s.scope COLLATE "C") > ($4 COLLATE "C", $5 COLLATE "C", $6, $7 COLLATE "C"))
+                  AND (NOT $8 OR EXISTS (
+                      SELECT 1
+                      FROM bifrost_allocation.generation AS g
+                      WHERE g.tenant = wr.tenant
+                        AND g.scope = wr.scope
+                        AND g.generation = wr.generation))
                 ORDER BY s.tenant COLLATE "C", s.workflow_name COLLATE "C", s.workflow_version, s.scope COLLATE "C"
                 LIMIT $3
                 FOR NO KEY UPDATE OF wr SKIP LOCKED
@@ -984,19 +1043,19 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                       wr.lease_id, wr.lease_expires_at, wr.attempt,
                       wr.deployment_id, wr.graph_digest, wr.generation, wr.revision,
                       wr.current_node, wr.current_effect_scope, wr.state_envelope::text, wr.loop_iterations::text,
-                      wr.staged_dispatch::text;
+                      wr.staged_dispatch::text, wr.run_origin::text;
         END
         $kernel$;
         """;
 
     private const string ClaimQueuedLeases = """
-        CREATE FUNCTION bifrost_server.claim_queued_leases_v1(text, integer, integer, integer, integer, interval, integer)
+        CREATE FUNCTION bifrost_server.claim_queued_leases_v1(text, integer, integer, integer, integer, interval, integer, text DEFAULT 'fifo:1', boolean DEFAULT false)
         RETURNS TABLE (
             o_tenant text, o_workflow_name text, o_workflow_version integer, o_scope text,
             o_work_id uuid, o_invocation_id uuid, o_taken_at timestamptz,
             o_lease_id uuid, o_lease_expires_at timestamptz, o_attempt integer,
             o_deployment_id text, o_graph_digest text, o_generation bigint, o_revision integer,
-            o_current_node text, o_effect_scope text, o_state text, o_loops text, o_staged text)
+            o_current_node text, o_effect_scope text, o_state text, o_loops text, o_staged text, o_run_origin text)
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
@@ -1022,7 +1081,13 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                     AND wr.scope = q.scope
                     AND wr.status = 'Running'
                     AND wr.active_work_id IS NULL
-                    AND wr.lease_id IS NULL);
+                    AND wr.lease_id IS NULL
+                    AND (NOT $9 OR EXISTS (
+                        SELECT 1
+                        FROM bifrost_allocation.generation AS g
+                        WHERE g.tenant = wr.tenant
+                          AND g.scope = wr.scope
+                          AND g.generation = wr.generation)));
 
             SELECT least($7::integer, greatest(0, $4::integer - (p.active_count + (
                 SELECT count(*)::int FROM (
@@ -1036,7 +1101,7 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
             WHERE p.pool = $1::text
               AND p.workflow_capacity = $2::integer
               AND p.workflow_tenant_capacity = $3::integer
-              AND COALESCE(p.virtual_policy, '') = 'fifo:1'
+              AND COALESCE(p.virtual_policy, '') = COALESCE($8::text, '')
               AND p.relaxed_version = 0
               AND coalesce(p.fairness_pending, 0) = 0
               AND coalesce(p.fairness_concurrency, 0) = 0
@@ -1098,6 +1163,12 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                 WHERE wr.status = 'Running'
                   AND wr.active_work_id IS NULL
                   AND wr.lease_id IS NULL
+                  AND (NOT $9 OR EXISTS (
+                      SELECT 1
+                      FROM bifrost_allocation.generation AS g
+                      WHERE g.tenant = wr.tenant
+                        AND g.scope = wr.scope
+                        AND g.generation = wr.generation))
                 ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
                 FOR NO KEY UPDATE OF wr SKIP LOCKED
             ),
@@ -1128,7 +1199,8 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                           wr.lease_id, wr.lease_expires_at, wr.attempt,
                           wr.deployment_id, wr.graph_digest, wr.generation, wr.revision,
                           wr.current_node, wr.current_effect_scope, wr.state_envelope::text AS state_text,
-                          wr.loop_iterations::text AS loops_text, wr.staged_dispatch::text AS staged_text
+                          wr.loop_iterations::text AS loops_text, wr.staged_dispatch::text AS staged_text,
+                          wr.run_origin::text AS origin_text
             ),
             inserted_slots AS MATERIALIZED (
                 INSERT INTO bifrost_server.workflow_slot
@@ -1156,7 +1228,7 @@ internal sealed class WorkflowKernel : Microsoft.EntityFrameworkCore.Migrations.
                    ur.work_id, ur.invocation_id, ur.taken_at,
                    ur.lease_id, ur.lease_expires_at, ur.attempt,
                    ur.deployment_id, ur.graph_digest, ur.generation, ur.revision,
-                   ur.current_node, ur.current_effect_scope, ur.state_text, ur.loops_text, ur.staged_text
+                   ur.current_node, ur.current_effect_scope, ur.state_text, ur.loops_text, ur.staged_text, ur.origin_text
             FROM updated_runs AS ur
             ORDER BY ur.queued_seq ASC;
         END

@@ -256,7 +256,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 }
 
                 cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
-                if (!kernel)
+                if (kernel)
+                {
+                    cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
+                }
+                else
                 {
                     cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = rows is null ? invocationIds : Pick(invocationIds, rows) });
                 }
@@ -315,7 +319,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         if (appliedCount > 0)
         {
-            this.Dispatcher.RecordFusedCompletions(appliedCount);
+            this.WorkerPool.RecordFusedCompletions(appliedCount);
         }
 
         for (int i = 0; i < count; i++)

@@ -43,6 +43,8 @@ public sealed partial class WorkflowTransactions
 
     internal DirectStepExecutionHub? DirectStepHub => this.runtime.Services.GetService<DirectStepExecutionHub>();
 
+    internal EmbeddedWorkflowKernelService? EmbeddedKernel => this.runtime.Services.GetService<EmbeddedWorkflowKernelService>();
+
     internal IDurableCompensationEvidence? CompensationEvidence => this.runtime.Services.GetService<IDurableCompensationEvidence>();
 
     internal bool CanFuseWithObserver =>
