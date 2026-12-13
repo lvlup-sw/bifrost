@@ -32,6 +32,8 @@ public sealed record AllocatedWorkGrant(
 
     internal bool CompletedInline { get; set; }
 
+    /// <summary>Gets or sets an optional pre-hydrated in-memory grant payload attached directly at kernel admission.</summary>
+    internal object? ResidentPayload { get; set; }
     /// <summary>Gets or sets a value indicating whether a workflow slot holds the pool place for this lease.</summary>
     internal bool KernelLease { get; set; }
 }

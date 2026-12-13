@@ -43,11 +43,12 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     private readonly ServerStepStore stepStore;
     private readonly ServerLeaseTokenCodec tokenCodec;
     private readonly ConcurrentDictionary<Uri, Uri> executeUris = new();
+    private readonly ConcurrentDictionary<(string Name, int Version), string> jobKeys = new();
     private readonly ConcurrentDictionary<Guid, SpeculativeContinuationV1> speculativeContinuations = new();
     private readonly ConcurrentDictionary<Guid, WorkflowInferenceEvidenceV1> inferenceEvidence = new();
     private readonly Lock heartbeatGate = new();
     private readonly Dictionary<Guid, Dictionary<CancellationTokenSource, DateTimeOffset>> latestHeartbeats = new();
-    private readonly ConcurrentDictionary<CancellationTokenSource, ActiveStreamEntry> activeStreams = new();
+    private readonly ConcurrentDictionary<CancellationTokenSource, ActiveStreamEntry> activeStreams = new(concurrencyLevel: 64, capacity: 256);
 
     /// <summary>Initializes a new instance of the <see cref="HttpStepExecutor"/> class.</summary>
     /// <param name="httpClient">The HTTP/2 client used to invoke Handler SDK endpoints.</param>
@@ -113,6 +114,12 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         internal SpeculativeContinuationV1? Continuation { get; set; }
 
         internal bool Retryable { get; set; }
+
+        internal void Reset()
+        {
+            this.Continuation = null;
+            this.Retryable = false;
+        }
     }
 
     /// <summary>Reads the most recent heartbeat timestamp observed on an active stream for <paramref name="workId"/>.</summary>
@@ -250,7 +257,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             };
         }
 
-        string jobKey = string.Create(CultureInfo.InvariantCulture, $"{request.Executable.Job.Name}@{request.Executable.Job.Version}");
+        string jobKey = this.jobKeys.GetOrAdd(
+            (request.Executable.Job.Name, request.Executable.Job.Version),
+            static k => string.Create(CultureInfo.InvariantCulture, $"{k.Name}@{k.Version}"));
         Uri baseUri = this.endpointResolver.ResolveEndpoint(request.Address.Tenant, deploymentId, jobKey);
         Uri executeUri = this.executeUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/steps:execute"));
 

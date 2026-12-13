@@ -26,8 +26,9 @@ public sealed partial class ServerWorkflowRuntime
 {
     private const int MaxGroupCommitBatchSize = 128;
 
-    private readonly ConcurrentDictionary<(string Tenant, string Scope), byte> ensuredGenerationScopes = new();
-    private readonly ConcurrentDictionary<string, byte> knownStartedRuns = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Tenant, string Scope), byte> ensuredGenerationScopes = new(concurrencyLevel: 64, capacity: 64);
+    private readonly ConcurrentDictionary<(string Tenant, string WorkflowName, int WorkflowVersion, string Scope), byte> knownStartedRuns = new(concurrencyLevel: 64, capacity: 32_768);
+    private int knownStartedRunCount;
 
     private readonly Lock jobAdmissionGate = new();
     private readonly Queue<PendingJobAdmission> jobAdmissionQueue = new();

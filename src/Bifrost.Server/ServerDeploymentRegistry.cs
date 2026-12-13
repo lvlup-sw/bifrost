@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Data;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
@@ -166,6 +167,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private readonly HashSet<(string Tenant, string DeploymentId)> drainedIds = new();
     private readonly Dictionary<(string Tenant, string WorkflowKey), List<string>> workflowDeployments = new();
     private readonly Dictionary<(string Tenant, string JobKey), List<string>> jobDeployments = new();
+    private readonly Dictionary<string, long> tenantDbFingerprints = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim syncConnGate = new(1, 1);
+    private NpgsqlConnection? retainedSyncConn;
+    private NpgsqlCommand? retainedFingerprintCmd;
+    private NpgsqlParameter<string>? retainedTenantParam;
+    private int disposed;
     private long endpointRebuildCount;
     private long databaseSyncQueryCount;
 
@@ -457,6 +464,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         lock (this.routingGate)
         {
+            this.tenantDbFingerprints.Remove(tenant);
             this.drainedIds.Add((tenant, deploymentId));
             if (this.byId.TryGetValue((tenant, deploymentId), out var cached))
             {
@@ -577,9 +585,29 @@ public sealed class ServerDeploymentRegistry : IDisposable
     /// <inheritdoc/>
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref this.disposed, 1) != 0)
+        {
+            return;
+        }
+
         if (this.ownsClient)
         {
             this.discoveryClient.Dispose();
+        }
+
+        if (this.syncConnGate.Wait(TimeSpan.FromSeconds(2)))
+        {
+            try
+            {
+                this.retainedFingerprintCmd?.Dispose();
+                this.retainedFingerprintCmd = null;
+                this.retainedSyncConn?.Dispose();
+                this.retainedSyncConn = null;
+            }
+            finally
+            {
+                this.syncConnGate.Release();
+            }
         }
     }
 
@@ -650,20 +678,32 @@ public sealed class ServerDeploymentRegistry : IDisposable
         {
             if (this.tenantRefreshes.TryGetValue(tenant, out var activeState) && activeState.Active)
             {
-                waiterTcs = activeState.NextGeneration
-                    ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (activeState.Collecting)
+                {
+                    waiterTcs = activeState.ActiveGeneration!;
+                }
+                else
+                {
+                    waiterTcs = activeState.NextGeneration
+                        ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
             }
             else
             {
                 waiterTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                startLoopState = new TenantRefreshState { Active = true };
+                startLoopState = new TenantRefreshState
+                {
+                    Active = true,
+                    Collecting = true,
+                    ActiveGeneration = waiterTcs,
+                };
                 this.tenantRefreshes[tenant] = startLoopState;
             }
         }
 
         if (startLoopState is not null)
         {
-            _ = this.RunTenantRefreshLoopAsync(tenant, startLoopState, waiterTcs);
+            _ = this.RunTenantRefreshLoopAsync(tenant, startLoopState);
         }
 
         return waiterTcs.Task.WaitAsync(cancellationToken);
@@ -671,12 +711,19 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
     private async Task RunTenantRefreshLoopAsync(
         string tenant,
-        TenantRefreshState state,
-        TaskCompletionSource<bool> initialGeneration)
+        TenantRefreshState state)
     {
-        TaskCompletionSource<bool> currentTcs = initialGeneration;
         while (true)
         {
+            await Task.Yield();
+
+            TaskCompletionSource<bool> currentTcs;
+            lock (this.refreshGate)
+            {
+                state.Collecting = false;
+                currentTcs = state.ActiveGeneration!;
+            }
+
             try
             {
                 await this.SyncTenantOnceFromDatabaseAsync(tenant);
@@ -692,8 +739,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
             {
                 if (state.NextGeneration is { } nextGen)
                 {
+                    state.ActiveGeneration = nextGen;
                     state.NextGeneration = null;
-                    currentTcs = nextGen;
+                    state.Collecting = true;
                     continue;
                 }
 
@@ -708,12 +756,29 @@ public sealed class ServerDeploymentRegistry : IDisposable
     {
         Interlocked.Increment(ref this.databaseSyncQueryCount);
 
+        long expectedFingerprint = 0;
+        bool hasExpectedFingerprint;
+        lock (this.routingGate)
+        {
+            hasExpectedFingerprint = this.tenantDbFingerprints.TryGetValue(tenant, out expectedFingerprint);
+        }
+
+        if (hasExpectedFingerprint &&
+            this.AfterTenantSyncSnapshotForTesting is null &&
+            Volatile.Read(ref this.disposed) == 0 &&
+            await this.TryVerifyUnchangedTenantFingerprintAsync(tenant, expectedFingerprint))
+        {
+            return;
+        }
+
         List<string>? missingIds = null;
         bool stateChanged = false;
+        long rowCount = 0;
+        long xorHash = 0;
         await using var conn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
         await using (var headCmd = new NpgsqlCommand(
             """
-            SELECT deployment_id, draining
+            SELECT deployment_id, draining, hashtextextended(deployment_id, CASE WHEN draining THEN 1 ELSE 0 END)
             FROM bifrost_server.deployment
             WHERE tenant = $1
             ORDER BY registered_at ASC
@@ -726,6 +791,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
             {
                 string depId = reader.GetString(0);
                 bool draining = reader.GetBoolean(1);
+                long rowHash = reader.GetInt64(2);
+                rowCount++;
+                xorHash ^= rowHash;
                 lock (this.routingGate)
                 {
                     if (this.byId.TryGetValue((tenant, depId), out var cached))
@@ -751,8 +819,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
             await afterSnapshotHook(tenant);
         }
 
+        bool loadedAllMissing = true;
         if (missingIds is { Count: > 0 })
         {
+            int loadedCount = 0;
             await using var loadCmd = new NpgsqlCommand(
                 """
                 SELECT deployment_id, deployment_name, base_uri, graph_digest, manifest::text, state_schema_versions::text, draining, registered_at
@@ -785,6 +855,18 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     ?? new Dictionary<string, int>(StringComparer.Ordinal);
                 var compiled = CompileAllServices(manifest.ServiceDefinitionsJson, out _);
                 this.ActivateInMemory(tenant, depId, depName, baseUri, graphDigest, manifest, compiled, schemaVersions, draining, registeredAt);
+                loadedCount++;
+            }
+
+            loadedAllMissing = loadedCount == missingIds.Count;
+        }
+
+        if (loadedAllMissing)
+        {
+            long snapshotFingerprint = (rowCount << 48) ^ xorHash;
+            lock (this.routingGate)
+            {
+                this.tenantDbFingerprints[tenant] = snapshotFingerprint;
             }
         }
 
@@ -1386,9 +1468,79 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
     }
 
+    private async ValueTask<bool> TryVerifyUnchangedTenantFingerprintAsync(
+        string tenant,
+        long expectedFingerprint)
+    {
+        await this.syncConnGate.WaitAsync(CancellationToken.None);
+        try
+        {
+            if (Volatile.Read(ref this.disposed) != 0)
+            {
+                return false;
+            }
+
+            if (this.retainedSyncConn is null ||
+                this.retainedSyncConn.FullState != ConnectionState.Open ||
+                this.retainedFingerprintCmd is null)
+            {
+                if (this.retainedFingerprintCmd is not null)
+                {
+                    await this.retainedFingerprintCmd.DisposeAsync();
+                    this.retainedFingerprintCmd = null;
+                }
+
+                if (this.retainedSyncConn is not null)
+                {
+                    await this.retainedSyncConn.DisposeAsync();
+                    this.retainedSyncConn = null;
+                }
+
+                var conn = await this.dataSource.OpenConnectionAsync(CancellationToken.None);
+                var cmd = new NpgsqlCommand(
+                    "SELECT (count(*)::bigint << 48) # COALESCE(bit_xor(hashtextextended(deployment_id, CASE WHEN draining THEN 1 ELSE 0 END)), 0) FROM bifrost_server.deployment WHERE tenant = $1",
+                    conn);
+                var param = new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = string.Empty };
+                cmd.Parameters.Add(param);
+                await cmd.PrepareAsync(CancellationToken.None);
+                this.retainedSyncConn = conn;
+                this.retainedFingerprintCmd = cmd;
+                this.retainedTenantParam = param;
+            }
+
+            this.retainedTenantParam!.TypedValue = tenant;
+            object? scalar = await this.retainedFingerprintCmd!.ExecuteScalarAsync(CancellationToken.None);
+            return scalar is long packed && packed == expectedFingerprint;
+        }
+        catch (NpgsqlException)
+        {
+            if (this.retainedFingerprintCmd is not null)
+            {
+                await this.retainedFingerprintCmd.DisposeAsync();
+                this.retainedFingerprintCmd = null;
+            }
+
+            if (this.retainedSyncConn is not null)
+            {
+                await this.retainedSyncConn.DisposeAsync();
+                this.retainedSyncConn = null;
+            }
+
+            return false;
+        }
+        finally
+        {
+            this.syncConnGate.Release();
+        }
+    }
+
     private sealed class TenantRefreshState
     {
         public bool Active { get; set; }
+
+        public bool Collecting { get; set; }
+
+        public TaskCompletionSource<bool>? ActiveGeneration { get; set; }
 
         public TaskCompletionSource<bool>? NextGeneration { get; set; }
     }

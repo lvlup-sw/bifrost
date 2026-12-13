@@ -893,11 +893,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
                     if (dispatchToken is not null)
                     {
-                        if (step1HydratedPayloads[i] is { } hydratedStep1)
-                        {
-                            this.CacheResidentGrantPayload(step1InvIds[i], hydratedStep1);
-                        }
-
                         var lease = new AllocationLease(
                             step1WorkIds[i],
                             step1LeaseIds[i],
@@ -910,6 +905,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                             admittedAt,
                             lease)
                         {
+                            ResidentPayload = step1HydratedPayloads[i],
                             KernelLease = true,
                         };
                         directGrants[directGrantCount++] = (dispatchToken, grant);

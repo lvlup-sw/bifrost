@@ -4,9 +4,11 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Pipelines;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -228,13 +230,54 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
 
         try
         {
-            using var response = await this.httpClient.SendAsync(httpRequest, effectiveToken);
+            using var response = await this.httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, effectiveToken);
             response.EnsureSuccessStatusCode();
             pooledBody.MarkConfirmedConsumed();
             await using var responseStream = await response.Content.ReadAsStreamAsync(effectiveToken);
-            var parsed = await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(responseStream, WireOptions, effectiveToken)
-                ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
-            return parsed;
+            PipeReader pipeReader = PipeReader.Create(responseStream, new StreamPipeReaderOptions(bufferSize: 4096, leaveOpen: true));
+            try
+            {
+                while (true)
+                {
+                    ReadResult read = await pipeReader.ReadAsync(effectiveToken);
+                    ReadOnlySequence<byte> buffer = read.Buffer;
+                    if (read.IsCompleted)
+                    {
+                        if (buffer.IsEmpty)
+                        {
+                            pipeReader.AdvanceTo(buffer.End);
+                            throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
+                        }
+
+                        if (buffer.IsSingleSegment)
+                        {
+                            var fastParsed = JsonSerializer.Deserialize<BindingEvaluateBatchResponseV1>(buffer.FirstSpan, WireOptions)
+                                ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
+                            pipeReader.AdvanceTo(buffer.End);
+                            return fastParsed;
+                        }
+
+                        pipeReader.AdvanceTo(buffer.Start);
+                        var streamParsed = await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(pipeReader.AsStream(), WireOptions, effectiveToken)
+                            ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
+                        return streamParsed;
+                    }
+
+                    if (!buffer.IsSingleSegment)
+                    {
+                        pipeReader.AdvanceTo(buffer.Start);
+                        var streamParsed = await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(pipeReader.AsStream(), WireOptions, effectiveToken)
+                            ?? throw new InvalidOperationException("Handler returned an empty bindings:evaluate response.");
+                        return streamParsed;
+                    }
+
+                    pipeReader.AdvanceTo(buffer.Start, buffer.End);
+                }
+            }
+            finally
+            {
+                await pipeReader.CompleteAsync();
+            }
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && timeoutCts.IsCancellationRequested)
         {
@@ -297,6 +340,15 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
                     continue;
                 }
 
+                if (batch.Count < 8 && !token.IsCancellationRequested)
+                {
+                    await Task.Yield();
+                    while (batch.Count < this.maxBatchSize && reader.TryRead(out var more))
+                    {
+                        batch.Add(more);
+                    }
+                }
+
                 if (token.IsCancellationRequested)
                 {
                     var disposedError = new ObjectDisposedException(nameof(HttpRemoteContinuationBindings));
@@ -310,31 +362,63 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
 
                 try
                 {
+                    int itemCount = batch.Count;
+                    var wireItems = new BindingEvaluateItemV1[itemCount];
+                    for (int i = 0; i < itemCount; i++)
+                    {
+                        wireItems[i] = batch[i].Item with { ItemId = WireItemId(i) };
+                    }
+
                     var request = new BindingEvaluateBatchRequestV1
                     {
                         ProtocolVersion = "1.0",
                         DeploymentId = deploymentId,
                         GraphDigest = graphDigest,
-                        Items = batch.Select((entry, index) => entry.Item with { ItemId = WireItemId(index) }).ToArray(),
+                        Items = wireItems,
                     };
                     var response = await this.SendBatchAsync(tenant, request, token);
-                    var byId = new Dictionary<string, BindingEvaluateResultV1>(StringComparer.Ordinal);
-                    foreach (var result in response.Results)
+                    var results = response.Results;
+                    bool positionalMatch = results.Count == itemCount;
+                    if (positionalMatch)
                     {
-                        byId.TryAdd(result.ItemId, result);
+                        for (int i = 0; i < itemCount; i++)
+                        {
+                            if (!string.Equals(results[i].ItemId, wireItems[i].ItemId, StringComparison.Ordinal))
+                            {
+                                positionalMatch = false;
+                                break;
+                            }
+                        }
                     }
 
-                    for (int index = 0; index < batch.Count; index++)
+                    if (positionalMatch)
                     {
-                        var entry = batch[index];
-                        if (byId.TryGetValue(WireItemId(index), out var matched))
+                        for (int index = 0; index < itemCount; index++)
                         {
-                            entry.Completion.TrySetResult(matched with { ItemId = entry.Item.ItemId });
+                            var entry = batch[index];
+                            entry.Completion.TrySetResult(results[index] with { ItemId = entry.Item.ItemId });
                         }
-                        else
+                    }
+                    else
+                    {
+                        var byId = new Dictionary<string, BindingEvaluateResultV1>(results.Count, StringComparer.Ordinal);
+                        foreach (var result in results)
                         {
-                            entry.Completion.TrySetException(
-                                new InvalidOperationException($"Handler omitted bindings:evaluate result for item '{entry.Item.ItemId}'."));
+                            byId.TryAdd(result.ItemId, result);
+                        }
+
+                        for (int index = 0; index < itemCount; index++)
+                        {
+                            var entry = batch[index];
+                            if (byId.TryGetValue(wireItems[index].ItemId, out var matched))
+                            {
+                                entry.Completion.TrySetResult(matched with { ItemId = entry.Item.ItemId });
+                            }
+                            else
+                            {
+                                entry.Completion.TrySetException(
+                                    new InvalidOperationException($"Handler omitted bindings:evaluate result for item '{entry.Item.ItemId}'."));
+                            }
                         }
                     }
                 }
@@ -369,7 +453,23 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
     /// Returns the item ID sent on the wire for a batch position. Callers can reuse an item ID across
     /// concurrent submissions, so the batch correlates results by position and restores each caller's ID.
     /// </summary>
-    private static string WireItemId(int index) => index.ToString(CultureInfo.InvariantCulture);
+    private static string WireItemId(int index) =>
+        (uint)index < (uint)CachedWireIds.Length
+            ? CachedWireIds[index]
+            : index.ToString(CultureInfo.InvariantCulture);
+
+    private static readonly string[] CachedWireIds = CreateCachedWireIds();
+
+    private static string[] CreateCachedWireIds()
+    {
+        var ids = new string[128];
+        for (int i = 0; i < ids.Length; i++)
+        {
+            ids[i] = i.ToString(CultureInfo.InvariantCulture);
+        }
+
+        return ids;
+    }
 
     private sealed record PendingItem(
         BindingEvaluateItemV1 Item,

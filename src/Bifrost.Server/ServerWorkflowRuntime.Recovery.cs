@@ -297,37 +297,35 @@ public sealed partial class ServerWorkflowRuntime
                 continue;
             }
 
-            this.CacheResidentGrantPayload(
-                invocationId,
-                new DispatchedGrantPayload
+            step.Grant.ResidentPayload = new DispatchedGrantPayload
+            {
+                Kind = "workflow-step",
+                DeploymentId = deploymentId,
+                GraphDigest = graphDigest,
+                WorkflowName = workflowName,
+                WorkflowVersion = workflowVersion,
+                WorkflowScope = scope,
+                Generation = generation,
+                JobName = staged.JobName,
+                JobVersion = staged.JobVersion,
+                OperationKey = staged.OperationKey,
+                RequestSchemaId = staged.RequestSchemaId,
+                EffectScope = effectScope ?? invocationId.ToString("N"),
+                HydratePriorMemos = true,
+                Input = ToJsonElement(staged.Request),
+                ContinuationContext = new StepContinuationContextV1
                 {
-                    Kind = "workflow-step",
-                    DeploymentId = deploymentId,
-                    GraphDigest = graphDigest,
                     WorkflowName = workflowName,
                     WorkflowVersion = workflowVersion,
-                    WorkflowScope = scope,
-                    Generation = generation,
-                    JobName = staged.JobName,
-                    JobVersion = staged.JobVersion,
-                    OperationKey = staged.OperationKey,
-                    RequestSchemaId = staged.RequestSchemaId,
-                    EffectScope = effectScope ?? invocationId.ToString("N"),
-                    HydratePriorMemos = true,
-                    Input = ToJsonElement(staged.Request),
-                    ContinuationContext = new StepContinuationContextV1
-                    {
-                        WorkflowName = workflowName,
-                        WorkflowVersion = workflowVersion,
-                        Scope = scope,
-                        DeploymentId = deploymentId,
-                        GraphDigest = graphDigest,
-                        CurrentNode = currentNode,
-                        ExpectedRunRevision = revision,
-                        CurrentState = state,
-                        LoopIterations = loops,
-                    },
-                });
+                    Scope = scope,
+                    DeploymentId = deploymentId,
+                    GraphDigest = graphDigest,
+                    CurrentNode = currentNode,
+                    ExpectedRunRevision = revision,
+                    CurrentState = state,
+                    LoopIterations = loops,
+                },
+            };
 
             this.attemptCounts[(tenant, invocationId)] = step.Attempt;
         }

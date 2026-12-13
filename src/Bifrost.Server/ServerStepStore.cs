@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Data;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -188,9 +189,14 @@ public sealed class ServerStepStore
     /// <returns>The prefixed lowercase SHA-256 digest.</returns>
     public static string ComputePrefixedSha256(JsonElement element)
     {
-        byte[] bytes = Encoding.UTF8.GetBytes(element.GetRawText());
-        byte[] hash = SHA256.HashData(bytes);
-        return "sha256:" + Convert.ToHexStringLower(hash);
+        ReadOnlySpan<byte> utf8 = JsonMarshal.GetRawUtf8Value(element);
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(utf8, hash);
+        return string.Create(71, hash, static (chars, digest) =>
+        {
+            "sha256:".CopyTo(chars);
+            Convert.TryToHexStringLower(digest, chars[7..], out _);
+        });
     }
 
     /// <summary>Reads all previously committed sub-step memos for <c>(tenant, effectScope)</c> in a single query.</summary>

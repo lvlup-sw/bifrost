@@ -44,7 +44,7 @@ internal abstract partial class WorkflowKernel
     /// A flush with many starts releases as many first steps when it commits. The step lane waits for it, so one
     /// step-lane flush carries those hand-offs together with the ones it already holds (#533 DR-5).
     /// </remarks>
-    internal static int LaneRoundMinimumStarts { get; set; } = 8;
+    internal static int LaneRoundMinimumStarts { get; set; } = 4;
 
     /// <summary>Gets or sets the longest time the step lane waits for a slot-lane flush, in milliseconds.</summary>
     internal static int LaneRoundCapMilliseconds { get; set; } = 2;

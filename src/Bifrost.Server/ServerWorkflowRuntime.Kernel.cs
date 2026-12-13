@@ -66,11 +66,7 @@ public sealed partial class ServerWorkflowRuntime
 
         protected override void RememberStart(string tenant, string workflowName, int workflowVersion, string scope, bool started)
         {
-            runtime.knownStartedRuns.TryAdd(FormatRunWaiterKey(tenant, workflowName, workflowVersion, scope), 1);
-            if (started)
-            {
-                runtime.ensuredGenerationScopes.TryAdd((tenant, FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope)), 1);
-            }
+            runtime.RememberStartedWorkflowRun(tenant, workflowName, workflowVersion, scope);
         }
 
         protected override void PulseAttachWaiters(string tenant, string workflowName, int workflowVersion, string scope) =>
@@ -192,8 +188,40 @@ public sealed partial class ServerWorkflowRuntime
             };
         }
 
-        internal override DispatchedGrantPayload CreatePayload(WorkflowKernel.Run run, int revision, Guid invocationId, string effectScope) =>
-            Hydrate(this.CompactPayload(run, revision, invocationId, effectScope), run, effectScope);
+        internal override DispatchedGrantPayload CreatePayload(WorkflowKernel.Run run, int revision, Guid invocationId, string effectScope)
+        {
+            var (wfName, wfVer, scope, deploymentId, graphDigest, gen) = run;
+            var staged = continuation.NextDispatch!;
+            return new DispatchedGrantPayload
+            {
+                Kind = "workflow-step",
+                DeploymentId = string.IsNullOrEmpty(deploymentId) ? null : deploymentId,
+                GraphDigest = string.IsNullOrEmpty(graphDigest) ? EmptyGraphDigest : graphDigest,
+                WorkflowName = wfName,
+                WorkflowVersion = wfVer,
+                WorkflowScope = scope,
+                Generation = gen,
+                JobName = staged.JobName,
+                JobVersion = staged.JobVersion,
+                OperationKey = staged.OperationKey,
+                RequestSchemaId = string.IsNullOrEmpty(staged.RequestSchemaId) ? null : staged.RequestSchemaId,
+                EffectScope = effectScope,
+                HydratePriorMemos = false,
+                Input = UnwrapOrSerializeJsonElement(staged.Request),
+                ContinuationContext = new StepContinuationContextV1
+                {
+                    WorkflowName = wfName,
+                    WorkflowVersion = wfVer,
+                    Scope = scope,
+                    DeploymentId = deploymentId,
+                    GraphDigest = graphDigest,
+                    CurrentNode = this.NextNode!,
+                    ExpectedRunRevision = revision,
+                    CurrentState = continuation.NextState,
+                    LoopIterations = continuation.LoopIterations,
+                },
+            };
+        }
 
         private static DispatchedGrantPayload Hydrate(DispatchedGrantPayload compact, WorkflowKernel.Run run, string effectScope) =>
             compact with

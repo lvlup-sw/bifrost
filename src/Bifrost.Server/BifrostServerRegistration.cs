@@ -240,7 +240,11 @@ public static class BifrostServerRegistration
             try
             {
                 var snapshot = await runtime.StartWorkflowAsync(tenant, request, cancellationToken);
-                return Results.Json(snapshot, WireOptions, statusCode: StatusCodes.Status201Created);
+                http.Response.StatusCode = StatusCodes.Status201Created;
+                http.Response.ContentType = "application/json; charset=utf-8";
+                HttpStepExecutor.SerializeToBuffer(http.Response.BodyWriter, snapshot);
+                _ = await http.Response.BodyWriter.FlushAsync(cancellationToken);
+                return Results.Empty;
             }
             catch (DeploymentConflictException conflict)
             {

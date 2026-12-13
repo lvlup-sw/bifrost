@@ -37,6 +37,8 @@ public sealed partial class ServerWorkflowRuntime
 {
     internal const string EmptyGraphDigest = "0000000000000000000000000000000000000000000000000000000000000000";
 
+    private static readonly IReadOnlyDictionary<string, int> EmptyLoopIterations = new Dictionary<string, int>(StringComparer.Ordinal);
+
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
     private readonly ServerKernel kernel;
@@ -50,9 +52,10 @@ public sealed partial class ServerWorkflowRuntime
     private readonly WorkflowPendingLimits pendingLimits;
     private readonly AllocationLimits allocationLimits;
     private readonly ConcurrentDictionary<string, RegisteredWorkflowBinding> workflowsByKey = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<(string Tenant, Guid InvocationId), int> attemptCounts = new();
-    private readonly ConcurrentDictionary<Guid, DispatchedGrantPayload> residentPayloadsByInvocation = new();
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<Guid, TaskCompletionSource<bool>>> attachWaiters = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Tenant, Guid InvocationId), int> attemptCounts = new(concurrencyLevel: 64, capacity: 256);
+    private readonly ConcurrentDictionary<Guid, DispatchedGrantPayload> residentPayloadsByInvocation = new(concurrencyLevel: 64, capacity: 256);
+    private readonly ConcurrentDictionary<(string Tenant, string WorkflowName, int WorkflowVersion, string Scope), TaskCompletionSource<bool>> attachWaiters = new(concurrencyLevel: 64, capacity: 256);
+    private int residentPayloadCount;
 
     /// <summary>Initializes a new instance of the <see cref="ServerWorkflowRuntime"/> class.</summary>
     /// <param name="dataSource">The PostgreSQL workload data source.</param>
@@ -571,7 +574,7 @@ public sealed partial class ServerWorkflowRuntime
         ArgumentNullException.ThrowIfNull(request);
         this.ValidateStateEnvelope(request.InitialState);
 
-        if (this.knownStartedRuns.ContainsKey(FormatRunWaiterKey(tenant, request.WorkflowName, request.WorkflowVersion, request.Scope)))
+        if (this.knownStartedRuns.ContainsKey((tenant, request.WorkflowName, request.WorkflowVersion, request.Scope)))
         {
             var existing = await this.QueryWorkflowStateAsync(tenant, request.WorkflowName, request.WorkflowVersion, request.Scope, cancellationToken);
             if (existing is not null)
@@ -594,14 +597,14 @@ public sealed partial class ServerWorkflowRuntime
                 binding.GraphDigest,
                 new BindingEvaluateItemV1
                 {
-                    ItemId = Guid.CreateVersion7().ToString("N"),
+                    ItemId = "0",
                     EvaluateKind = BindingEvaluateKindV1.WorkflowStart,
                     WorkflowName = request.WorkflowName,
                     WorkflowVersion = request.WorkflowVersion,
                     ExpectedRunRevision = 0,
                     CurrentState = request.InitialState,
                     Arguments = [],
-                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                    LoopIterations = EmptyLoopIterations,
                     EvaluatedAtUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                 },
                 cancellationToken);
@@ -947,7 +950,7 @@ public sealed partial class ServerWorkflowRuntime
         string scope,
         CancellationToken cancellationToken = default)
     {
-        string waiterKey = FormatRunWaiterKey(tenant, workflowName, workflowVersion, scope);
+        var waiterKey = (tenant, workflowName, workflowVersion, scope);
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -957,10 +960,9 @@ public sealed partial class ServerWorkflowRuntime
                 return current;
             }
 
-            Guid waiterId = Guid.NewGuid();
-            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var map = this.attachWaiters.GetOrAdd(waiterKey, static _ => new ConcurrentDictionary<Guid, TaskCompletionSource<bool>>());
-            map[waiterId] = tcs;
+            var tcs = this.attachWaiters.GetOrAdd(
+                waiterKey,
+                static _ => new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
             try
             {
                 var recheck = await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
@@ -969,17 +971,20 @@ public sealed partial class ServerWorkflowRuntime
                     return recheck;
                 }
 
-                using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                var delayTask = Task.Delay(this.options.AttachPollInterval, delayCts.Token);
-                var finished = await Task.WhenAny(tcs.Task, delayTask);
-                if (finished == tcs.Task)
+                try
                 {
-                    await delayCts.CancelAsync();
+                    await tcs.Task.WaitAsync(this.options.AttachPollInterval, cancellationToken);
+                }
+                catch (TimeoutException)
+                {
                 }
             }
             finally
             {
-                map.TryRemove(waiterId, out _);
+                if (this.attachWaiters.TryRemove(KeyValuePair.Create(waiterKey, tcs)))
+                {
+                    tcs.TrySetResult(false);
+                }
             }
         }
     }
@@ -995,7 +1000,12 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         DispatchedGrantPayload? payload;
-        if (!this.residentPayloadsByInvocation.TryRemove(grant.InvocationId, out payload))
+        if (grant.ResidentPayload is DispatchedGrantPayload directPayload)
+        {
+            grant.ResidentPayload = null;
+            payload = directPayload;
+        }
+        else if (!this.TryTakeResidentGrantPayload(grant.InvocationId, out payload))
         {
             try
             {
@@ -1051,17 +1061,49 @@ public sealed partial class ServerWorkflowRuntime
         var currentGrant = grant;
         var currentLease = lease;
         var currentPayload = payload;
+        int kernelAttemptNumber = currentGrant.KernelLease
+            ? (currentPayload.HydratePriorMemos && this.attemptCounts.TryRemove((currentGrant.Tenant, currentGrant.InvocationId), out int recoveredAttempt)
+                ? recoveredAttempt + 1
+                : 1)
+            : 0;
+        var attempt = new HttpStepExecutor.AttemptArtifacts();
+        string? cachedWfName = null;
+        int cachedWfVer = 0;
+        string? cachedWfScope = null;
+        string? cachedAddressScope = null;
+
         while (true)
         {
-            int attemptNumber = this.attemptCounts.AddOrUpdate(
-                (currentGrant.Tenant, currentGrant.InvocationId),
-                1,
-                static (_, prior) => prior + 1);
+            int attemptNumber = currentGrant.KernelLease
+                ? kernelAttemptNumber
+                : this.attemptCounts.AddOrUpdate(
+                    (currentGrant.Tenant, currentGrant.InvocationId),
+                    1,
+                    static (_, prior) => prior + 1);
 
             Guid effectGuid = Guid.TryParse(currentPayload.EffectScope, out Guid parsedEffect) ? parsedEffect : currentGrant.InvocationId;
-            string addressScope = !string.IsNullOrWhiteSpace(currentPayload.WorkflowName) && !string.IsNullOrWhiteSpace(currentPayload.WorkflowScope)
-                ? FormatWorkflowAllocatorScope(currentPayload.WorkflowName, currentPayload.EffectiveWorkflowVersion, currentPayload.WorkflowScope)
-                : (currentPayload.WorkflowScope ?? this.SharedStandaloneJobScope);
+            string addressScope;
+            if (!string.IsNullOrWhiteSpace(currentPayload.WorkflowName) && !string.IsNullOrWhiteSpace(currentPayload.WorkflowScope))
+            {
+                int wfVer = currentPayload.EffectiveWorkflowVersion;
+                if (cachedAddressScope is null ||
+                    cachedWfVer != wfVer ||
+                    !string.Equals(cachedWfName, currentPayload.WorkflowName, StringComparison.Ordinal) ||
+                    !string.Equals(cachedWfScope, currentPayload.WorkflowScope, StringComparison.Ordinal))
+                {
+                    cachedWfName = currentPayload.WorkflowName;
+                    cachedWfVer = wfVer;
+                    cachedWfScope = currentPayload.WorkflowScope;
+                    cachedAddressScope = FormatWorkflowAllocatorScope(cachedWfName, wfVer, cachedWfScope);
+                }
+
+                addressScope = cachedAddressScope;
+            }
+            else
+            {
+                addressScope = currentPayload.WorkflowScope ?? this.SharedStandaloneJobScope;
+            }
+
             long generation = Math.Max(1L, currentPayload.EffectiveGeneration);
             string? effectiveDeploymentId = !string.IsNullOrWhiteSpace(currentPayload.DeploymentId)
                 ? currentPayload.DeploymentId
@@ -1102,7 +1144,7 @@ public sealed partial class ServerWorkflowRuntime
                 currentPayload.WorkflowName is not null &&
                 currentPayload.WorkflowScope is not null;
             bool checkSuccessInLane = workflowStep && currentGrant.KernelLease;
-            var attempt = new HttpStepExecutor.AttemptArtifacts();
+            attempt.Reset();
             var stepOutcome = await this.stepExecutor.ExecuteCoreInternalAsync(
                 stepRequest,
                 attemptNumber,
@@ -1142,6 +1184,11 @@ public sealed partial class ServerWorkflowRuntime
                     grant.ActiveLeaseOverride = (currentGrant.WorkId, rotatedLease.LeaseId);
                     currentLease = rotatedLease;
                     currentPayload = currentPayload with { HydratePriorMemos = true };
+                    if (currentGrant.KernelLease)
+                    {
+                        kernelAttemptNumber = attemptNumber + 1;
+                    }
+
                     await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
                     continue;
                 }
@@ -1149,10 +1196,13 @@ public sealed partial class ServerWorkflowRuntime
 
             if (stepOutcome.YieldRecheckAt is { } recheckAt)
             {
-                if (currentGrant.KernelLease &&
-                    await this.kernel.TryYieldKernelLeaseAsync(currentGrant, currentLease, DescribeRun(currentPayload), recheckAt, cancellationToken))
+                if (currentGrant.KernelLease)
                 {
-                    return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
+                    this.attemptCounts[(currentGrant.Tenant, currentGrant.InvocationId)] = attemptNumber;
+                    if (await this.kernel.TryYieldKernelLeaseAsync(currentGrant, currentLease, DescribeRun(currentPayload), recheckAt, cancellationToken))
+                    {
+                        return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
+                    }
                 }
 
                 await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
@@ -1173,7 +1223,11 @@ public sealed partial class ServerWorkflowRuntime
                 return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
             }
 
-            this.attemptCounts.TryRemove((currentGrant.Tenant, currentGrant.InvocationId), out _);
+            if (!currentGrant.KernelLease)
+            {
+                this.attemptCounts.TryRemove((currentGrant.Tenant, currentGrant.InvocationId), out _);
+            }
+
             string? resultText = workflowStep ? null : stepOutcome.Result?.Value.GetRawText();
 
             if (workflowStep)
@@ -1199,6 +1253,7 @@ public sealed partial class ServerWorkflowRuntime
                         currentGrant = nextStep.NextGrant;
                         currentLease = nextStep.NextLease;
                         currentPayload = nextStep.NextPayload;
+                        kernelAttemptNumber = 1;
                         continue;
                     }
                 }
@@ -1429,9 +1484,6 @@ public sealed partial class ServerWorkflowRuntime
     private static string FormatWorkflowKey(string name, int version) =>
         string.Create(CultureInfo.InvariantCulture, $"{name}@{version}");
 
-    private static string FormatRunWaiterKey(string tenant, string workflowName, int workflowVersion, string scope) =>
-        string.Create(CultureInfo.InvariantCulture, $"{tenant}\0{workflowName}@{workflowVersion}\0{scope}");
-
     private static JsonElement UnwrapOrSerializeJsonElement(object? value)
     {
         if (value is JsonElement element)
@@ -1480,13 +1532,9 @@ public sealed partial class ServerWorkflowRuntime
 
     private void PulseAttachWaiters(string tenant, string workflowName, int workflowVersion, string scope)
     {
-        string key = FormatRunWaiterKey(tenant, workflowName, workflowVersion, scope);
-        if (this.attachWaiters.TryGetValue(key, out var map))
+        if (this.attachWaiters.TryRemove((tenant, workflowName, workflowVersion, scope), out var tcs))
         {
-            foreach (var pair in map)
-            {
-                pair.Value.TrySetResult(true);
-            }
+            tcs.TrySetResult(true);
         }
     }
 
@@ -2449,13 +2497,45 @@ public sealed partial class ServerWorkflowRuntime
         await this.dispatcher.StartAndClaimAsync([allocation], this.pendingLimits, cancellationToken);
     }
 
-    internal int ResidentPayloadCount => this.residentPayloadsByInvocation.Count;
+    internal int ResidentPayloadCount => Volatile.Read(ref this.residentPayloadCount);
 
     internal void CacheResidentGrantPayload(Guid invocationId, DispatchedGrantPayload hydratedPayload)
     {
-        if (this.residentPayloadsByInvocation.Count < 65_536)
+        if (Volatile.Read(ref this.residentPayloadCount) >= 65_536)
         {
-            this.residentPayloadsByInvocation[invocationId] = hydratedPayload;
+            return;
+        }
+
+        if (this.residentPayloadsByInvocation.TryAdd(invocationId, hydratedPayload))
+        {
+            Interlocked.Increment(ref this.residentPayloadCount);
+            return;
+        }
+
+        this.residentPayloadsByInvocation[invocationId] = hydratedPayload;
+    }
+
+    private bool TryTakeResidentGrantPayload(Guid invocationId, out DispatchedGrantPayload? hydratedPayload)
+    {
+        if (this.residentPayloadsByInvocation.TryRemove(invocationId, out hydratedPayload))
+        {
+            Interlocked.Decrement(ref this.residentPayloadCount);
+            return true;
+        }
+
+        return false;
+    }
+
+    private void RememberStartedWorkflowRun(string tenant, string workflowName, int workflowVersion, string scope)
+    {
+        if (Volatile.Read(ref this.knownStartedRunCount) >= 65_536)
+        {
+            return;
+        }
+
+        if (this.knownStartedRuns.TryAdd((tenant, workflowName, workflowVersion, scope), 1))
+        {
+            Interlocked.Increment(ref this.knownStartedRunCount);
         }
     }
 
