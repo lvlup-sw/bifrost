@@ -115,7 +115,6 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
 
-        // 1. Caller-owned NpgsqlTransaction start on a qualifying workflow stays on the document path.
         string txSchema = "p" + Guid.NewGuid().ToString("N");
         try
         {
@@ -165,7 +164,6 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(txSchema);
         }
 
-        // 2. Workflow with an emitting End stays on the document path.
         string emitSchema = "p" + Guid.NewGuid().ToString("N");
         try
         {
@@ -204,7 +202,6 @@ public sealed partial class WorkflowCoordinatorTests
             await DropCarrierSchemasAsync(emitSchema);
         }
 
-        // 3. Workflow with a child call stays on the document path (both parent and child).
         string childSchema = "p" + Guid.NewGuid().ToString("N");
         try
         {
@@ -403,13 +400,13 @@ public sealed partial class WorkflowCoordinatorTests
             var docClient = docScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
             var kernelClient = kernelScope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
 
-            // Order 1: Document start commits first, then Kernel start arrives (replay + conflict).
             string dkDocFirst = "dup-doc-first-" + Guid.NewGuid().ToString("N");
             var docFirstRes = (WorkflowStartResult.Accepted)await docClient.StartWorkflowAsync(handle, 10, dkDocFirst, ct);
             await Assert.That(docFirstRes.Replayed).IsFalse();
 
             var kernelReplayOfDoc = (WorkflowStartResult.Accepted)await kernelClient.StartWorkflowAsync(handle, 10, dkDocFirst, ct);
-            await Assert.That(kernelReplayOfDoc.Replayed).IsTrue();
+            await Assert.That(kernelReplayOfDoc.Replayed).IsTrue()
+                .Because("a kernel start after a committed document start replays that run");
             await Assert.That(kernelReplayOfDoc.Receipt.Scope).IsEqualTo(docFirstRes.Receipt.Scope);
             await Assert.That(kernelReplayOfDoc.Receipt.FirstInvocation).IsEqualTo(docFirstRes.Receipt.FirstInvocation);
 
@@ -418,13 +415,13 @@ public sealed partial class WorkflowCoordinatorTests
 
             await Assert.That(await TotalRepresentationsForScopeAsync(docHost, docFirstRes.Receipt.Scope, ct)).IsEqualTo(1);
 
-            // Order 2: Kernel start commits first, then Document start arrives (standard + transactional replay & conflict).
             string dkKernelFirst = "dup-kernel-first-" + Guid.NewGuid().ToString("N");
             var kernelFirstRes = (WorkflowStartResult.Accepted)await kernelClient.StartWorkflowAsync(handle, 20, dkKernelFirst, ct);
             await Assert.That(kernelFirstRes.Replayed).IsFalse();
 
             var docReplayOfKernel = (WorkflowStartResult.Accepted)await docClient.StartWorkflowAsync(handle, 20, dkKernelFirst, ct);
-            await Assert.That(docReplayOfKernel.Replayed).IsTrue();
+            await Assert.That(docReplayOfKernel.Replayed).IsTrue()
+                .Because("a document start after a committed kernel start replays that run");
             await Assert.That(docReplayOfKernel.Receipt.Scope).IsEqualTo(kernelFirstRes.Receipt.Scope);
             await Assert.That(docReplayOfKernel.Receipt.FirstInvocation).IsEqualTo(kernelFirstRes.Receipt.FirstInvocation);
 
@@ -455,7 +452,6 @@ public sealed partial class WorkflowCoordinatorTests
 
             await Assert.That(await TotalRepresentationsForScopeAsync(kernelHost, kernelFirstRes.Receipt.Scope, ct)).IsEqualTo(1);
 
-            // Order 3: Simultaneous race on Coordinator.StartAsync between docHost and kernelHost.
             var raceInputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
             for (int r = 0; r < 5; r++)
             {
@@ -544,7 +540,6 @@ public sealed partial class WorkflowCoordinatorTests
                 await holdKernelStep.Task.WaitAsync(ct);
             }
 
-            // Expire the kernel lease explicitly while only docHost (UseWorkflowKernel = false) is running.
             await ExecuteAsync(
                 baseConn,
                 "UPDATE bifrost_server.workflow_run SET lease_expires_at = clock_timestamp() - interval '5 seconds' WHERE tenant = $1 AND scope = $2",
@@ -560,7 +555,6 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(docHostExecutionsForKernel.IsEmpty).IsTrue()
                 .Because("a host without UseWorkflowKernel never reclaims an expired kernel lease");
 
-            // Starting a new kernel host reclaims and settles the stalled kernel run.
             await using (var kernelHost2 = await StartCarrierHostAsync(
                 compiled,
                 schema,

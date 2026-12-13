@@ -585,6 +585,26 @@ internal static class EmbeddedWorkflowKernelStore
         return rows;
     }
 
+    /// <summary>Reads the pool and admission time stored as <c>{pool}|{admittedAt:O}</c> when the run was stopped.</summary>
+    private static (string Pool, DateTimeOffset AdmittedAt) ReadStopMeta(string? metaText, DateTimeOffset startedAt)
+    {
+        if (string.IsNullOrEmpty(metaText))
+        {
+            return ("default", startedAt);
+        }
+
+        int sep = metaText.IndexOf('|', StringComparison.Ordinal);
+        if (sep <= 0)
+        {
+            return ("default", startedAt);
+        }
+
+        string pool = metaText[..sep];
+        return DateTimeOffset.TryParse(metaText[(sep + 1)..], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var admittedAt)
+            ? (pool, admittedAt)
+            : (pool, startedAt);
+    }
+
     internal static async ValueTask<ResolvedKernelWork?> TryResolveKernelWorkByWorkIdAsync(
         NpgsqlDataSource dataSource,
         string serviceSchema,
@@ -630,21 +650,7 @@ internal static class EmbeddedWorkflowKernelStore
             string? metaText = await stopReader.IsDBNullAsync(4, cancellationToken) ? null : stopReader.GetString(4);
             var runRow = await ReadStoredKernelRunColumnsAsync(stopReader, 5, cancellationToken);
 
-            // metaText encodes "{pool}|{admittedAt:O}" recorded at stop time.
-            string pool = "default";
-            DateTimeOffset admittedAt = runRow.StartedAt;
-            if (!string.IsNullOrEmpty(metaText))
-            {
-                int sep = metaText.IndexOf('|', StringComparison.Ordinal);
-                if (sep > 0)
-                {
-                    pool = metaText[..sep];
-                    if (DateTimeOffset.TryParse(metaText[(sep + 1)..], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedAdm))
-                    {
-                        admittedAt = parsedAdm;
-                    }
-                }
-            }
+            (string pool, DateTimeOffset admittedAt) = ReadStopMeta(metaText, runRow.StartedAt);
 
             await stopReader.CloseAsync();
             var checkpoints = await ReadKernelCheckpointsAsync(

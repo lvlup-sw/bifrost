@@ -138,14 +138,12 @@ public sealed partial class WorkflowCoordinatorTests
             var poolSlice = poolStore.Slices.Single(s => s.PoolKey == host.PhysicalPool && s.Tenant == run.Tenant);
             await Assert.That(poolSlice.Active).IsEqualTo(1);
 
-            // Stop the in-flight kernel step.
             Guid stopDecisionId = Guid.CreateVersion7();
             var stopRes = await workStop.RequestStopAsync(principal, jobKey, workId, stopDecisionId, "operator-stop-kernel", ct);
             await Assert.That(stopRes.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
             await Assert.That(stopRes.Audit).IsNotNull();
             await Assert.That(stopRes.Audit!.Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
 
-            // Idempotent replay of the same stop decision.
             var stopReplay = await workStop.RequestStopAsync(principal, jobKey, workId, stopDecisionId, "operator-stop-kernel", ct);
             await Assert.That(stopReplay.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
 
@@ -434,7 +432,6 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using var scope = host.Services.CreateAsyncScope();
 
-            // 1. Work rerun: refused as Ineligible on both remote and local rerun issuers.
             var remoteRerun = scope.ServiceProvider.GetRequiredService<IRemoteJobEffectFreeRerun>();
             var remoteRerunRes = await remoteRerun.IssueEffectFreeRerunAsync(
                 principal,
@@ -450,7 +447,6 @@ public sealed partial class WorkflowCoordinatorTests
                 ct);
             await Assert.That(localRerunRes.Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
 
-            // 2. SupervisorStore & candidate_intents scan: 0 candidates even if kernel lease is expired.
             await using (var conn = new NpgsqlConnection(baseConn))
             {
                 await conn.OpenAsync(ct);
@@ -460,7 +456,6 @@ public sealed partial class WorkflowCoordinatorTests
                 await tx.CommitAsync(ct);
             }
 
-            // 3. Effect review & review resolution: refused with NotFound without touching the kernel run.
             var effectReview = scope.ServiceProvider.GetRequiredService<IRemoteEffectReview>();
             var effectAudit = await effectReview.ReadAuditAsync(
                 principal,
@@ -480,7 +475,6 @@ public sealed partial class WorkflowCoordinatorTests
                 ct);
             await Assert.That(resolutionRes.Status).IsEqualTo(RemoteJobWorkReviewResolutionStatus.NotFound);
 
-            // 4. Signal delivery: returns Ignored and writes 0 buffered signal documents.
             var sigRes = await host.Coordinator.DeliverSignalAsync(
                 run,
                 new WorkflowSignal { Name = "external.sig", PayloadSchema = Schema, DeliveryKey = "sig-1" },
@@ -493,13 +487,11 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(await query.Query<WorkflowBufferedSignalDocument>().CountAsync(ct)).IsEqualTo(0);
             }
 
-            // 5. WorkflowPendingDeadlineSweeper: skips kernel runs cleanly.
             var sweeper = host.Services.GetServices<IHostedService>().OfType<WorkflowPendingDeadlineSweeper>().Single();
             await using var dataSource = NpgsqlDataSource.Create(baseConn);
             int swept = await sweeper.SweepOverdueAsync(dataSource, host.Documents, ct);
             await Assert.That(swept).IsEqualTo(0);
 
-            // 6. RecoveryPostgresSnapshot: captures workflow store ef-migration and kernel run's pinned activation.
             await using (var snapConn = await dataSource.OpenConnectionAsync(ct))
             {
                 string sysId;
