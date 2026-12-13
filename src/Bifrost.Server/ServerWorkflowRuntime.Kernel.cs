@@ -39,6 +39,18 @@ public sealed partial class ServerWorkflowRuntime
         set => this.kernel.AdmitThroughAllocatorOnly = value;
     }
 
+    internal bool QueueDeniedStarts
+    {
+        get => this.kernel.QueueDeniedStarts;
+        set => this.kernel.QueueDeniedStarts = value;
+    }
+
+    internal void RegisterKernelPool(
+        string pool,
+        WorkflowPendingLimits? pendingLimits = null,
+        AllocationLimits? allocationLimits = null) =>
+        this.kernel.RegisterPool(pool, pendingLimits, allocationLimits);
+
     private static WorkflowKernel.Run DescribeRun(DispatchedGrantPayload payload) =>
         new(payload.WorkflowName!, payload.EffectiveWorkflowVersion, payload.WorkflowScope!,
             payload.DeploymentId ?? "default", payload.EffectiveGraphDigest, payload.EffectiveGeneration);
@@ -54,9 +66,11 @@ public sealed partial class ServerWorkflowRuntime
 
         protected override PostgresWorkDispatcher Dispatcher => runtime.dispatcher;
 
-        protected override WorkflowPendingLimits PendingLimits => runtime.pendingLimits;
+        protected override WorkflowPendingLimits PendingLimits =>
+            this.TryGetRegisteredPoolLimits(this.DefaultPool, out var pending, out _) ? pending : runtime.pendingLimits;
 
-        protected override AllocationLimits AllocationLimits => runtime.allocationLimits;
+        protected override AllocationLimits AllocationLimits =>
+            this.TryGetRegisteredPoolLimits(this.DefaultPool, out _, out var alloc) ? alloc : runtime.allocationLimits;
 
         protected override string SerializeCarrierStubPayload(string workflowName, int workflowVersion) =>
             ServerWorkflowRuntime.SerializeCarrierStubPayload(workflowName, workflowVersion);
@@ -79,6 +93,9 @@ public sealed partial class ServerWorkflowRuntime
         protected override ValueTask<ServerWorkflowSnapshot?> DrainBufferedSignalsAsync(
             string tenant, string workflowName, int workflowVersion, string scope, CancellationToken cancellationToken) =>
             runtime.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
+
+        protected override DispatchedGrantPayload? TryHydrateQueuedStepPayload(RecoveredStep step) =>
+            runtime.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: false);
 
         protected override async ValueTask<(NpgsqlConnection Connection, bool Rented)> OpenWorkflowBatchConnectionAsync()
         {

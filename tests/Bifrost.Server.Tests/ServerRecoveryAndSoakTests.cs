@@ -13,6 +13,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Durable.Allocation;
 using Bifrost.Server.Sdk;
 using Bifrost.Testing;
 using Microsoft.AspNetCore.Builder;
@@ -1994,6 +1995,592 @@ public sealed class ServerRecoveryAndSoakTests
             opts.DefaultHandlerBaseUri = workerBaseUri;
             opts.DefaultPoolCapacity = 32;
             opts.StepLeaseDuration = stepLeaseDuration ?? StepLeaseDuration;
+            opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
+        });
+
+        var app = builder.Build();
+        app.MapBifrostServer();
+        await app.StartAsync();
+        return new RunningApp(app, new Uri(app.Urls.First()));
+    }
+
+    /// <summary>
+    /// Verifies T-03 sweeper behavior end-to-end on <see cref="ServerWorkflowRuntime"/>: with 200 healthy running runs
+    /// and stalled runs across two kernel pools, one sweeper pass with small page size recovers every stalled run and
+    /// restores the durable stored attempt count and effect scope on a fresh server host.
+    /// </summary>
+    [Test]
+    public async Task SweeperRecoversStalledRunsInOnePassAcrossEveryKernelPoolWithTwoHundredHealthyRuns()
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        var observedAttempts = new ConcurrentDictionary<string, (int Attempt, string EffectScope)>(StringComparer.Ordinal);
+
+        await using var workerApp = await StartSdkWorkerAsync(
+            opts => opts.DeploymentName = "sweeper-multi-worker",
+            null,
+            (registry, _) =>
+            {
+                registry.AddJobHandler<StepValue, StepValue>(
+                    "sweep-step-1",
+                    1,
+                    (ctx, input, _) =>
+                    {
+                        string runScope = ctx.ContinuationContext?.Scope ?? "unknown";
+                        observedAttempts[runScope] = (ctx.Attempt, ctx.EffectScope);
+                        ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = ctx.ContinuationContext?.ExpectedRunRevision ?? 1,
+                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = input.Value + 1 }, WireOptions)),
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        });
+                        return ValueTask.FromResult(new StepValue(input.Value + 1));
+                    });
+            });
+
+        await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, TimeSpan.FromSeconds(60));
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterWorkflowRoute("dep-sweep", ServerWorkflowRuntime.EmptyGraphDigest, "sweep-flow", 1);
+        runtime.RegisterKernelPool(
+            "pool-secondary",
+            new WorkflowPendingLimits { Pool = 4096, PerTenant = 4096 },
+            new AllocationLimits { Pool = 32, PerTenant = 32, FirstInFirstOut = true });
+
+        string stateJson = JsonSerializer.Serialize(MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 10 }, WireOptions)), WireOptions);
+        string stagedJson = JsonSerializer.Serialize(
+            new StagedDispatchIntentV1
+            {
+                JobName = "sweep-step-1",
+                JobVersion = 1,
+                Request = new StepValue(10),
+                RequestSchemaId = "sweep.req",
+                OperationKey = "op-1",
+                DeadlineUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O", CultureInfo.InvariantCulture),
+            },
+            WireOptions);
+
+        await using (var seedConn = new NpgsqlConnection(db.ConnectionString))
+        {
+            await seedConn.OpenAsync();
+            await using (var poolCmd = new NpgsqlCommand(
+                """
+                INSERT INTO bifrost_allocation.pool (pool, active_count, workflow_capacity, workflow_tenant_capacity, virtual_policy)
+                VALUES ('pool-secondary', 101, 4096, 4096, 'fifo:1');
+                UPDATE bifrost_allocation.pool SET active_count = active_count + 101 WHERE pool = 'default';
+                """,
+                seedConn))
+            {
+                await poolCmd.ExecuteNonQueryAsync();
+            }
+
+            for (int i = 0; i < 200; i++)
+            {
+                string pool = i < 100 ? "default" : "pool-secondary";
+                await SeedKernelRunRowAsync(seedConn, pool, "tenant-sweep", $"healthy-{i:D3}", $"eff-h-{i:D3}", stateJson, stagedJson, expired: false, priorAttempt: 0);
+            }
+
+            string stalledDefEffect = "11111111111171118111111111111111";
+            string stalledSecEffect = "22222222222272228222222222222222";
+            await SeedKernelRunRowAsync(seedConn, "default", "tenant-sweep", "stalled-default", stalledDefEffect, stateJson, stagedJson, expired: true, priorAttempt: 1);
+            await SeedKernelRunRowAsync(seedConn, "pool-secondary", "tenant-sweep", "stalled-secondary", stalledSecEffect, stateJson, stagedJson, expired: true, priorAttempt: 2);
+        }
+
+        await runtime.RecoverInFlightWorkflowsAsync(CancellationToken.None, pageSize: 4);
+        await runtime.WaitForRecoveredTasksAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(15));
+
+        var settledDefault = await runtime.AttachWorkflowAsync("tenant-sweep", "sweep-flow", 1, "stalled-default").AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        var settledSecondary = await runtime.AttachWorkflowAsync("tenant-sweep", "sweep-flow", 1, "stalled-secondary").AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(settledDefault?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(settledSecondary?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(observedAttempts.ContainsKey("stalled-default")).IsTrue();
+        await Assert.That(observedAttempts.ContainsKey("stalled-secondary")).IsTrue();
+        await Assert.That(observedAttempts["stalled-default"].Attempt).IsEqualTo(3);
+        await Assert.That(observedAttempts["stalled-default"].EffectScope).IsEqualTo("11111111111171118111111111111111");
+        await Assert.That(observedAttempts["stalled-secondary"].Attempt).IsEqualTo(4);
+        await Assert.That(observedAttempts["stalled-secondary"].EffectScope).IsEqualTo("22222222222272228222222222222222");
+        await Assert.That(observedAttempts.Count).IsEqualTo(2);
+    }
+
+    /// <summary>
+    /// Verifies T-03 queued kernel runs across two hosts on a constrained pool: pool and per-tenant caps hold at every
+    /// sample, <c>workflow_pending</c> rows run ahead of queued kernel runs, and every queued run completes cleanly.
+    /// </summary>
+    [Test]
+    public async Task TwoHostsWithQueuedKernelRunsHoldPoolAndTenantCapsAndServeWorkflowPendingFirst()
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        long pendingJobStartedTick = 0;
+        var queuedRunFirstStepTicks = new ConcurrentDictionary<string, long>(StringComparer.Ordinal);
+        var stepOneHold = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int initialRunningCount = 0;
+        var fourInitialRunning = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var workerApp = await StartSdkWorkerAsync(
+            opts => opts.DeploymentName = "queued-cap-worker",
+            null,
+            (registry, _) =>
+            {
+                registry
+                    .AddJobHandler<StepValue, StepValue>(
+                        "pending-job",
+                        1,
+                        async (_, input, ct) =>
+                        {
+                            Interlocked.CompareExchange(ref pendingJobStartedTick, Stopwatch.GetTimestamp(), 0);
+                            await Task.Delay(TimeSpan.FromMilliseconds(15), ct);
+                            return input;
+                        })
+                    .AddJobHandler<StepValue, StepValue>(
+                        "q-step",
+                        1,
+                        async (ctx, input, ct) =>
+                        {
+                            string scope = ctx.ContinuationContext?.Scope ?? string.Empty;
+                            string node = ctx.ContinuationContext?.CurrentNode ?? string.Empty;
+                            if (string.Equals(node, "step1", StringComparison.Ordinal))
+                            {
+                                if (scope.StartsWith("hold-", StringComparison.Ordinal))
+                                {
+                                    if (Interlocked.Increment(ref initialRunningCount) >= 4)
+                                    {
+                                        fourInitialRunning.TrySetResult(true);
+                                    }
+
+                                    await stepOneHold.Task.WaitAsync(ct);
+                                }
+                                else
+                                {
+                                    queuedRunFirstStepTicks.TryAdd(scope, Stopwatch.GetTimestamp());
+                                    await Task.Delay(TimeSpan.FromMilliseconds(8), ct);
+                                }
+                            }
+
+                            string? nextNode = node switch
+                            {
+                                "step1" => "step2",
+                                "step2" => "step3",
+                                _ => null,
+                            };
+                            ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                            {
+                                ExpectedRunRevision = ctx.ContinuationContext?.ExpectedRunRevision ?? 1,
+                                NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = input.Value + 1 }, WireOptions)),
+                                NextNode = nextNode,
+                                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                NextDispatch = nextNode is not null
+                                    ? new StagedDispatchIntentV1
+                                    {
+                                        JobName = "q-step",
+                                        JobVersion = 1,
+                                        Request = new StepValue(input.Value + 1),
+                                        RequestSchemaId = "q.req",
+                                        OperationKey = nextNode,
+                                        DeadlineUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O", CultureInfo.InvariantCulture),
+                                    }
+                                    : null,
+                            });
+                            return new StepValue(input.Value + 1);
+                        });
+            });
+
+        const int poolCap = 4;
+        const int tenantCap = 2;
+        int serverPendingCap = Math.Max(131_072, poolCap * 1024);
+
+        await using var hostOne = await StartServerHostWithPoolCapacityAsync(db.ConnectionString, workerApp.BaseUri, poolCap, TimeSpan.FromSeconds(5));
+        await using var hostTwo = await StartServerHostWithPoolCapacityAsync(db.ConnectionString, workerApp.BaseUri, poolCap, TimeSpan.FromSeconds(5));
+        workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = hostOne.BaseUri;
+
+        var runtimes = new[]
+        {
+            hostOne.App.Services.GetRequiredService<ServerWorkflowRuntime>(),
+            hostTwo.App.Services.GetRequiredService<ServerWorkflowRuntime>(),
+        };
+        foreach (var rt in runtimes)
+        {
+            rt.QueueDeniedStarts = true;
+            rt.RegisterKernelPool(
+                "default",
+                new WorkflowPendingLimits { Pool = serverPendingCap, PerTenant = serverPendingCap },
+                new AllocationLimits { Pool = poolCap, PerTenant = tenantCap, FirstInFirstOut = true });
+            rt.RegisterWorkflowRoute("dep-q", ServerWorkflowRuntime.EmptyGraphDigest, "q-flow", 1);
+        }
+
+        using var stopSampling = new CancellationTokenSource();
+        var capViolations = new List<string>();
+        Task sampler = Task.Run(async () =>
+        {
+            await using var conn = new NpgsqlConnection(db.ConnectionString);
+            await conn.OpenAsync();
+            await using var cmd = new NpgsqlCommand(
+                """
+                SELECT coalesce((SELECT active_count FROM bifrost_allocation.pool WHERE pool = 'default'), 0),
+                       coalesce((SELECT max(active_count) FROM bifrost_allocation.pool_tenant_active WHERE pool = 'default'), 0),
+                       (SELECT count(*)::int FROM bifrost_allocation.intent
+                        WHERE pool = 'default' AND work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL
+                          AND fast_claim AND fairness_key IS NULL),
+                       (SELECT count(*)::int FROM bifrost_server.workflow_slot WHERE pool = 'default'),
+                       (SELECT count(*)::int FROM bifrost_allocation.open_work WHERE pool = 'default')
+                """,
+                conn);
+            while (!stopSampling.IsCancellationRequested)
+            {
+                await using (var reader = await cmd.ExecuteReaderAsync())
+                {
+                    await reader.ReadAsync();
+                    int active = reader.GetInt32(0);
+                    int maxTenant = reader.GetInt32(1);
+                    int carriers = reader.GetInt32(2);
+                    int slots = reader.GetInt32(3);
+                    int openWork = reader.GetInt32(4);
+                    if (active != carriers + slots || active + openWork > poolCap || maxTenant > tenantCap)
+                    {
+                        capViolations.Add($"active={active} maxTenant={maxTenant} carriers={carriers} slots={slots} openWork={openWork}");
+                    }
+                }
+
+                await Task.Delay(2);
+            }
+        });
+
+        Task StartFlowAsync(ServerWorkflowRuntime rt, string tenant, string scope)
+        {
+            var init = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { value = 0 }, WireOptions));
+            return rt.StartWorkflowAsync(
+                tenant,
+                new ServerWorkflowStartRequest
+                {
+                    WorkflowName = "q-flow",
+                    WorkflowVersion = 1,
+                    Scope = scope,
+                    DeploymentId = "dep-q",
+                    InitialState = init,
+                    PrecomputedStart = new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = 0,
+                        NextState = init,
+                        NextNode = "step1",
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        NextDispatch = new StagedDispatchIntentV1
+                        {
+                            JobName = "q-step",
+                            JobVersion = 1,
+                            Request = new StepValue(0),
+                            RequestSchemaId = "q.req",
+                            OperationKey = "step1",
+                            DeadlineUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O", CultureInfo.InvariantCulture),
+                        },
+                    },
+                }).AsTask();
+        }
+
+        try
+        {
+            await Task.WhenAll(
+                StartFlowAsync(runtimes[0], "tenant-a", "hold-a1"),
+                StartFlowAsync(runtimes[1], "tenant-a", "hold-a2"),
+                StartFlowAsync(runtimes[0], "tenant-b", "hold-b1"),
+                StartFlowAsync(runtimes[1], "tenant-b", "hold-b2"));
+            await fourInitialRunning.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            var queuedScopes = new List<(string Tenant, string Scope)>();
+            for (int i = 0; i < 12; i++)
+            {
+                string tenant = i % 2 == 0 ? "tenant-a" : "tenant-b";
+                string scope = $"queued-{i:D2}";
+                queuedScopes.Add((tenant, scope));
+                await StartFlowAsync(runtimes[i % 2], tenant, scope);
+            }
+
+            using var pendingClient = CreateHttp2Client(hostOne.BaseUri, "tenant-a");
+            using var pendingResp = await pendingClient.PostAsync(
+                "/bifrost/v1/jobs:start-batch",
+                JsonContent(new[]
+                {
+                    new ServerJobStartRequest
+                    {
+                        JobName = "pending-job",
+                        JobVersion = 1,
+                        OperationKey = "pending-first-1",
+                        Input = new StepValue(99),
+                    },
+                }));
+            await Assert.That(pendingResp.IsSuccessStatusCode).IsTrue();
+
+            stepOneHold.TrySetResult(true);
+
+            var allScopes = new List<(string Tenant, string Scope)>
+            {
+                ("tenant-a", "hold-a1"),
+                ("tenant-a", "hold-a2"),
+                ("tenant-b", "hold-b1"),
+                ("tenant-b", "hold-b2"),
+            };
+            allScopes.AddRange(queuedScopes);
+
+            foreach (var (tenant, scope) in allScopes)
+            {
+                var settled = await runtimes[0].AttachWorkflowAsync(tenant, "q-flow", 1, scope).AsTask().WaitAsync(TimeSpan.FromSeconds(30));
+                await Assert.That(settled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+                await Assert.That(settled?.Revision).IsEqualTo(4);
+            }
+        }
+        finally
+        {
+            stepOneHold.TrySetResult(true);
+            await stopSampling.CancelAsync();
+            await sampler;
+        }
+
+        await Assert.That(capViolations.Count).IsEqualTo(0).Because(string.Join("; ", capViolations.Take(10)));
+        long firstPending = Interlocked.Read(ref pendingJobStartedTick);
+        await Assert.That(firstPending).IsGreaterThan(0L);
+        await Assert.That(queuedRunFirstStepTicks.Count).IsEqualTo(12);
+        long earliestQueued = queuedRunFirstStepTicks.Values.Min();
+        await Assert.That(firstPending).IsLessThan(earliestQueued);
+
+        await using (var endConn = new NpgsqlConnection(db.ConnectionString))
+        {
+            await endConn.OpenAsync();
+            await using var endCmd = new NpgsqlCommand(
+                "SELECT (SELECT count(*)::int FROM bifrost_server.workflow_queue), (SELECT count(*)::int FROM bifrost_server.workflow_slot), (SELECT active_count FROM bifrost_allocation.pool WHERE pool = 'default')",
+                endConn);
+            await using var rdr = await endCmd.ExecuteReaderAsync();
+            await Assert.That(await rdr.ReadAsync()).IsTrue();
+            await Assert.That(rdr.GetInt32(0)).IsEqualTo(0);
+            await Assert.That(rdr.GetInt32(1)).IsEqualTo(0);
+            await Assert.That(rdr.GetInt32(2)).IsEqualTo(0);
+        }
+    }
+
+    /// <summary>
+    /// Verifies T-03 single-host pool lock contention freedom: 20,000 three-step kernel runs on one host complete with
+    /// zero ungranted lock waits on <c>bifrost_allocation.pool</c>.
+    /// </summary>
+    [Test]
+    public async Task TwentyThousandInProcessKernelRunsOnOneHostHaveZeroPoolRowLockWaits()
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        string baseConn = GetBaseConnectionString()!;
+
+        await using var db = await PrivateDatabase.CreateAsync(baseConn);
+        await using var workerApp = await StartSdkWorkerAsync(opts => opts.DeploymentName = "inproc-20k", null, (_, _) => { });
+        await using var serverApp = await StartServerHostWithPoolCapacityAsync(db.ConnectionString, workerApp.BaseUri, 128, TimeSpan.FromSeconds(60));
+
+        var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterWorkflowRoute("dep-20k", ServerWorkflowRuntime.EmptyGraphDigest, "fast-20k", 1);
+        string deadlineUtc = DateTimeOffset.UtcNow.AddHours(2).ToString("O", CultureInfo.InvariantCulture);
+
+        serverApp.App.Services.GetRequiredService<HttpStepExecutor>().InProcessHandler = static (_, cont, _) =>
+        {
+            JsonElement res = JsonSerializer.SerializeToElement(new StepValue(1), WireOptions);
+            if (cont is null)
+            {
+                return (res, null);
+            }
+
+            string? nextNode = cont.CurrentNode switch
+            {
+                "s1" => "s2",
+                "s2" => "s3",
+                _ => null,
+            };
+            return (res, new SpeculativeContinuationV1
+            {
+                ExpectedRunRevision = cont.ExpectedRunRevision,
+                NextState = cont.CurrentState,
+                NextNode = nextNode,
+                LoopIterations = cont.LoopIterations,
+                NextDispatch = nextNode is not null
+                    ? new StagedDispatchIntentV1
+                    {
+                        JobName = "noop-job",
+                        JobVersion = 1,
+                        Request = new StepValue(1),
+                        RequestSchemaId = "fast.req",
+                        OperationKey = nextNode,
+                    }
+                    : null,
+            });
+        };
+
+        using var stopLockWatch = new CancellationTokenSource();
+        int poolLockWaits = 0;
+        Task watcher = Task.Run(async () =>
+        {
+            await using var watchConn = new NpgsqlConnection(db.ConnectionString);
+            await watchConn.OpenAsync();
+            await using var watchCmd = new NpgsqlCommand(
+                """
+                SELECT count(*)::int
+                FROM pg_locks AS l
+                WHERE l.relation = 'bifrost_allocation.pool'::regclass
+                  AND NOT l.granted
+                """,
+                watchConn);
+            while (!stopLockWatch.IsCancellationRequested)
+            {
+                if (await watchCmd.ExecuteScalarAsync() is int waiting && waiting > 0)
+                {
+                    Interlocked.Add(ref poolLockWaits, waiting);
+                }
+
+                await Task.Delay(2);
+            }
+        });
+
+        const int totalRuns = 20_000;
+        var initEnvelope = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { v = 0 }, WireOptions));
+        var precomputed = new SpeculativeContinuationV1
+        {
+            ExpectedRunRevision = 0,
+            NextState = initEnvelope,
+            NextNode = "s1",
+            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+            NextDispatch = new StagedDispatchIntentV1
+            {
+                JobName = "noop-job",
+                JobVersion = 1,
+                Request = new StepValue(0),
+                RequestSchemaId = "fast.req",
+                OperationKey = "s1",
+                DeadlineUtc = deadlineUtc,
+            },
+        };
+
+        int next = -1;
+        await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(async () =>
+        {
+            for (int i = Interlocked.Increment(ref next); i < totalRuns; i = Interlocked.Increment(ref next))
+            {
+                await runtime.StartWorkflowAsync(
+                    "tenant-20k",
+                    new ServerWorkflowStartRequest
+                    {
+                        WorkflowName = "fast-20k",
+                        WorkflowVersion = 1,
+                        Scope = $"run-{i}",
+                        DeploymentId = "dep-20k",
+                        InitialState = initEnvelope,
+                        PrecomputedStart = precomputed,
+                    });
+            }
+        }))).WaitAsync(TimeSpan.FromMinutes(2));
+
+        await using (var waitConn = new NpgsqlConnection(db.ConnectionString))
+        {
+            await waitConn.OpenAsync();
+            await using var countCmd = new NpgsqlCommand(
+                "SELECT count(*)::int FROM bifrost_server.workflow_run WHERE status = 'Succeeded' AND revision = 4",
+                waitConn);
+            using var drainCts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            while (true)
+            {
+                int done = (int)(await countCmd.ExecuteScalarAsync(drainCts.Token))!;
+                if (done >= totalRuns)
+                {
+                    break;
+                }
+
+                await Task.Delay(15, drainCts.Token);
+            }
+        }
+
+        await stopLockWatch.CancelAsync();
+        await watcher;
+
+        await Assert.That(Volatile.Read(ref poolLockWaits)).IsEqualTo(0);
+    }
+
+    private static async Task SeedKernelRunRowAsync(
+        NpgsqlConnection conn,
+        string pool,
+        string tenant,
+        string scope,
+        string effectScope,
+        string stateJson,
+        string stagedJson,
+        bool expired,
+        int priorAttempt)
+    {
+        Guid runId = Guid.CreateVersion7();
+        Guid workId = Guid.CreateVersion7();
+        Guid invId = Guid.CreateVersion7();
+        Guid leaseId = Guid.CreateVersion7();
+        await using var cmd = new NpgsqlCommand(
+            """
+            WITH ins_gen AS (
+                INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+                VALUES ($1, 'wf:sweep-flow@1:' || $2, 1)
+                ON CONFLICT DO NOTHING
+            ),
+            ins_run AS (
+                INSERT INTO bifrost_server.workflow_run (
+                    tenant, workflow_name, workflow_version, scope, run_id,
+                    deployment_id, graph_digest, generation, revision, status, current_node,
+                    state_envelope, loop_iterations, visited_nodes, operation_key,
+                    current_effect_scope, staged_dispatch, active_work_id, checkpoints,
+                    started_at, updated_at, lease_id, lease_expires_at, attempt
+                )
+                VALUES (
+                    $1, 'sweep-flow', 1, $2, $3,
+                    'dep-sweep', $4, 1, 1, 'Running', 'step-1',
+                    $5::jsonb, '{}'::jsonb, '["step-1"]'::jsonb, $2,
+                    $6, $7::jsonb, $8, '[]'::jsonb,
+                    clock_timestamp(), clock_timestamp(), $9,
+                    CASE WHEN $13 THEN clock_timestamp() - interval '5 seconds' ELSE clock_timestamp() + interval '10 minutes' END,
+                    $10
+                )
+            )
+            INSERT INTO bifrost_server.workflow_slot (
+                tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at
+            )
+            VALUES ($1, $8, $11, $12, 'sweep-flow', 1, $2, clock_timestamp())
+            """,
+            conn);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(scope);
+        cmd.Parameters.AddWithValue(runId);
+        cmd.Parameters.AddWithValue(ServerWorkflowRuntime.EmptyGraphDigest);
+        cmd.Parameters.AddWithValue(stateJson);
+        cmd.Parameters.AddWithValue(effectScope);
+        cmd.Parameters.AddWithValue(stagedJson);
+        cmd.Parameters.AddWithValue(workId);
+        cmd.Parameters.AddWithValue(leaseId);
+        cmd.Parameters.AddWithValue(priorAttempt);
+        cmd.Parameters.AddWithValue(invId);
+        cmd.Parameters.AddWithValue(pool);
+        cmd.Parameters.AddWithValue(expired);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<RunningApp> StartServerHostWithPoolCapacityAsync(
+        string connectionString,
+        Uri workerBaseUri,
+        int poolCapacity,
+        TimeSpan stepLeaseDuration)
+    {
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+        });
+
+        builder.Services.AddBifrostServer(connectionString, opts =>
+        {
+            opts.UseInsecureDevelopmentDefaults();
+            opts.DefaultHandlerBaseUri = workerBaseUri;
+            opts.DefaultPoolCapacity = poolCapacity;
+            opts.StepLeaseDuration = stepLeaseDuration;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
         });
 

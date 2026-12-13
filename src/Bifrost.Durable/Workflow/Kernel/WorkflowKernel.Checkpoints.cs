@@ -98,6 +98,24 @@ internal abstract partial class WorkflowKernel
             await supersedeCmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        await using (var releaseQueueCmd = new NpgsqlCommand(
+            """
+            DELETE FROM bifrost_server.workflow_queue
+            WHERE tenant = $1
+              AND scope = $2
+              AND workflow_name = $3
+              AND workflow_version = $4
+            """,
+            tx.Connection,
+            tx))
+        {
+            releaseQueueCmd.Parameters.AddWithValue(tenant);
+            releaseQueueCmd.Parameters.AddWithValue(runScope);
+            releaseQueueCmd.Parameters.AddWithValue(workflowName);
+            releaseQueueCmd.Parameters.AddWithValue(workflowVersion);
+            await releaseQueueCmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await using (var releaseCmd = new NpgsqlCommand(
             """
             SELECT bifrost_server.release_slot_v1(array_agg(s.tenant), array_agg(s.work_id), array_agg(NULL::uuid), true)

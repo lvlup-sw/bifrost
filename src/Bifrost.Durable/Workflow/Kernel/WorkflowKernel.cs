@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Concurrent;
+using Bifrost.Durable.Allocation;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Kernel;
@@ -11,6 +13,9 @@ namespace Bifrost.Durable.Workflow.Kernel;
 /// <summary>PostgreSQL persistence shared by workflow hosts. Each host supplies its pool and lease settings.</summary>
 internal abstract partial class WorkflowKernel
 {
+    private readonly ConcurrentDictionary<string, (WorkflowPendingLimits Pending, AllocationLimits Allocation)?> registeredPools =
+        new(StringComparer.Ordinal);
+
     protected abstract NpgsqlDataSource DataSource { get; }
 
     protected abstract string DefaultPool { get; }
@@ -18,6 +23,63 @@ internal abstract partial class WorkflowKernel
     protected abstract TimeSpan StepLeaseDuration { get; }
 
     protected abstract string SerializeCarrierStubPayload(string workflowName, int workflowVersion);
+
+    internal sealed class QueueFullException(string pool, string tenant)
+        : InvalidOperationException($"Workflow queue capacity reached for pool '{pool}' and tenant '{tenant}'.")
+    {
+        internal string Pool { get; } = pool;
+
+        internal string Tenant { get; } = tenant;
+    }
+
+    internal void RegisterPool(
+        string pool,
+        WorkflowPendingLimits? pendingLimits = null,
+        AllocationLimits? allocationLimits = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        (WorkflowPendingLimits, AllocationLimits)? custom = pendingLimits is { } p && allocationLimits is { } a
+            ? (p, a)
+            : null;
+        this.registeredPools[pool] = custom;
+    }
+
+    internal IReadOnlyList<string> GetRegisteredPools()
+    {
+        if (this.registeredPools.IsEmpty)
+        {
+            return [this.DefaultPool];
+        }
+
+        var pools = new List<string>(1 + this.registeredPools.Count) { this.DefaultPool };
+        foreach (var pair in this.registeredPools)
+        {
+            if (!string.Equals(pair.Key, this.DefaultPool, StringComparison.Ordinal))
+            {
+                pools.Add(pair.Key);
+            }
+        }
+
+        pools.Sort(StringComparer.Ordinal);
+        return pools;
+    }
+
+    internal bool TryGetRegisteredPoolLimits(
+        string pool,
+        out WorkflowPendingLimits pendingLimits,
+        out AllocationLimits allocationLimits)
+    {
+        if (this.registeredPools.TryGetValue(pool, out var limits) && limits is { } pair)
+        {
+            pendingLimits = pair.Pending;
+            allocationLimits = pair.Allocation;
+            return true;
+        }
+
+        pendingLimits = default;
+        allocationLimits = default;
+        return false;
+    }
 
     internal readonly record struct Run(
         string WorkflowName,

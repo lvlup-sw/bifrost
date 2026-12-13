@@ -180,7 +180,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     return;
                 }
 
-                if (this.fusedTerminalQueue.Count == 0 &&
+                if (!this.QueueDeniedStarts &&
+                    this.fusedTerminalQueue.Count == 0 &&
                     this.workflowStartQueue.TryPeek(out var peekStart) &&
                     NeedsDirectPoolSlot(peekStart.Continuation) &&
                     this.Dispatcher.AvailableDirectSlots == 0 &&
@@ -276,7 +277,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 }
 
                 int freeSlots = this.Dispatcher.AvailableDirectSlots;
-                int directBudget = (freeSlots < 0 || this.Dispatcher.HasOverflowPendingWork || allowOverflowFallback)
+                int directBudget = (this.QueueDeniedStarts || freeSlots < 0 || this.Dispatcher.HasOverflowPendingWork || allowOverflowFallback)
                     ? MaxGroupCommitBatchSize
                     : Math.Min(MaxGroupCommitBatchSize, freeSlots + transferableSlots);
 
@@ -472,6 +473,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.AllocationLimits.PerTenant });
         parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
         parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = maxDirectLeaseCount });
+        parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = this.QueueDeniedStarts });
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(string WorkflowName, int WorkflowVersion), string> cachedCarrierStubs = new();
@@ -653,6 +655,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var step1HydratedPayloads = startCount > 0 ? new TPayload?[startCount] : [];
         var startedTimes = startCount > 0 ? new DateTimeOffset?[startCount] : [];
         var leasedTimes = startCount > 0 ? new DateTimeOffset?[startCount] : [];
+        var rejectedFull = startCount > 0 ? new bool[startCount] : [];
 
         int directCandidateCount = 0;
 
@@ -713,6 +716,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         try
         {
             var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
+            bool connectionReturned = false;
             try
             {
                 if (carrierTerminals is { Count: > 0 })
@@ -739,6 +743,11 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 bool allKernel = kernelTerminals is null;
                 int kernelCount = allKernel ? termCount : kernelTerminals!.Count;
                 int kernelTermApplied = 0;
+                int directAdmittedStarts = 0;
+                List<RecoveredStep>? claimedFromQueue = null;
+                object? extraQueuedRunToken = null;
+                int extraQueuedReserved = 0;
+
                 if (kernelCount > 0 || startCount > 0)
                 {
                     await using var cmd = new NpgsqlCommand(AdvanceLeasesCallSql, connection);
@@ -785,10 +794,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     while (await reader.ReadAsync(CancellationToken.None))
                     {
                         int ord = reader.GetInt32(1);
-                        if (reader.GetInt16(0) == SlotResultFinish)
+                        short resultKind = reader.GetInt16(0);
+                        if (resultKind == SlotResultFinish)
                         {
                             termApplied[ord] = true;
                             kernelTermApplied++;
+                            continue;
+                        }
+
+                        if (resultKind == SlotResultQueueFull)
+                        {
+                            rejectedFull[ord] = true;
                             continue;
                         }
 
@@ -800,6 +816,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         if (!await reader.IsDBNullAsync(3, CancellationToken.None))
                         {
                             leasedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(3, CancellationToken.None);
+                            directAdmittedStarts++;
                         }
                     }
                 }
@@ -837,131 +854,220 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     }
                 }
 
+                if (this.QueueDeniedStarts && !this.AdmitThroughAllocatorOnly && this.Dispatcher.AvailableDirectSlots >= 0)
+                {
+                    int appliedTransferable = 0;
+                    for (int j = 0; j < termCount; j++)
+                    {
+                        if (termApplied[j] && terminalBatch[j].RootGrant.DirectSingleSlotRunToken is not null)
+                        {
+                            appliedTransferable++;
+                        }
+                    }
+
+                    int unusedHeld = Math.Max(0, (preReservedSlots + appliedTransferable) - directAdmittedStarts);
+                    int additionalWanted = Math.Min(MaxGroupCommitBatchSize - unusedHeld, Math.Max(0, this.Dispatcher.AvailableDirectSlots));
+                    if (additionalWanted > 0)
+                    {
+                        extraQueuedReserved = this.Dispatcher.TryReserveDirectSlots(additionalWanted, out extraQueuedRunToken);
+                    }
+
+                    int claimBudget = unusedHeld + extraQueuedReserved;
+                    if (claimBudget > 0)
+                    {
+                        try
+                        {
+                            claimedFromQueue = await this.ClaimQueuedLeasesOnConnectionAsync(
+                                connection,
+                                this.DefaultPool,
+                                this.PendingLimits,
+                                this.AllocationLimits,
+                                claimBudget,
+                                CancellationToken.None);
+                        }
+                        catch
+                        {
+                            if (extraQueuedReserved > 0 && extraQueuedRunToken is not null)
+                            {
+                                this.Dispatcher.ReleaseReservedDirectSlots(extraQueuedRunToken, extraQueuedReserved);
+                            }
+
+                            throw;
+                        }
+                    }
+                }
+
+                connectionReturned = true;
                 await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);
+
+                int transferCursor = 0;
+                var terminalSlotTransferred = termCount > 0 ? new bool[termCount] : [];
+                int totalDirectToDispatch = directCandidateCount + (claimedFromQueue?.Count ?? 0);
+                var directGrants = totalDirectToDispatch > 0 ? new (object Token, AllocatedWorkGrant Grant)[totalDirectToDispatch] : [];
+                int directGrantCount = 0;
+                List<AllocationRequest>? spillDispatches = null;
+                int extraQueuedUsed = 0;
+
+                object? AcquireDispatchToken()
+                {
+                    if (preReservedUsed < preReservedSlots && preReservedRunToken is not null)
+                    {
+                        preReservedUsed++;
+                        return preReservedRunToken;
+                    }
+
+                    while (transferCursor < termCount)
+                    {
+                        if (termApplied[transferCursor] &&
+                            terminalBatch[transferCursor].RootGrant.DirectSingleSlotRunToken is { } candToken)
+                        {
+                            terminalSlotTransferred[transferCursor] = true;
+                            transferCursor++;
+                            this.Dispatcher.RecordDirectCompletionTransferringSlot(candToken);
+                            return candToken;
+                        }
+
+                        transferCursor++;
+                    }
+
+                    if (extraQueuedUsed < extraQueuedReserved && extraQueuedRunToken is not null)
+                    {
+                        extraQueuedUsed++;
+                        return extraQueuedRunToken;
+                    }
+
+                    return this.Dispatcher.TryAcquireAlreadyLeasedDirectSlot(out var extraToken) ? extraToken : null;
+                }
+
+                try
+                {
+                    for (int i = 0; i < startCount; i++)
+                    {
+                        var entry = startBatch[i];
+                        if (rejectedFull[i])
+                        {
+                            continue;
+                        }
+
+                        this.RememberStart(entry.Tenant, entry.Run.WorkflowName, entry.Run.WorkflowVersion, entry.Run.Scope, startedTimes[i].HasValue);
+                        if (!startedTimes[i].HasValue)
+                        {
+                            continue;
+                        }
+
+                        if (leasedTimes[i] is { } admittedAt)
+                        {
+                            object? dispatchToken = AcquireDispatchToken();
+                            if (dispatchToken is not null)
+                            {
+                                var lease = new AllocationLease(
+                                    step1WorkIds[i],
+                                    step1LeaseIds[i],
+                                    admittedAt + this.StepLeaseDuration,
+                                    this.GetCachedCarrierStubPayload(wfNames[i], wfVers[i]));
+                                var grant = new AllocatedWorkGrant(
+                                    tenants[i],
+                                    step1InvIds[i],
+                                    step1WorkIds[i],
+                                    admittedAt,
+                                    lease)
+                                {
+                                    ResidentPayload = step1HydratedPayloads[i],
+                                    KernelLease = true,
+                                };
+                                directGrants[directGrantCount++] = (dispatchToken, grant);
+                            }
+                        }
+                        else if (!this.QueueDeniedStarts && entry.Continuation.HasDispatch && entry.Continuation.NextNode is not null)
+                        {
+                            (spillDispatches ??= []).Add(entry.Continuation.BuildAllocation(entry.Tenant, entry.Run, 1, effectScopes[i]));
+                        }
+                    }
+
+                    if (claimedFromQueue is { Count: > 0 })
+                    {
+                        for (int q = 0; q < claimedFromQueue.Count; q++)
+                        {
+                            var qStep = claimedFromQueue[q];
+                            object? dispatchToken = AcquireDispatchToken();
+                            if (dispatchToken is not null)
+                            {
+                                qStep.Grant.ResidentPayload = this.TryHydrateQueuedStepPayload(qStep);
+                                directGrants[directGrantCount++] = (dispatchToken, qStep.Grant);
+                            }
+                        }
+                    }
+
+                    for (int j = 0; j < termCount; j++)
+                    {
+                        var termEntry = terminalBatch[j];
+                        if (termApplied[j])
+                        {
+                            if (!terminalSlotTransferred[j])
+                            {
+                                this.Dispatcher.RecordInlineDispatcherCompletion(
+                                    termEntry.RootGrant.DirectSingleSlotRunToken,
+                                    termEntry.FromDispatcherWorker);
+                            }
+
+                            this.PulseAttachWaiters(
+                                termEntry.CurrentGrant.Tenant,
+                                termEntry.Run.WorkflowName,
+                                termEntry.Run.WorkflowVersion,
+                                termEntry.Run.Scope);
+                        }
+
+                        termEntry.Tcs.TrySetResult(termApplied[j]);
+                    }
+
+                    for (int i = 0; i < startCount; i++)
+                    {
+                        var entry = startBatch[i];
+                        if (rejectedFull[i])
+                        {
+                            entry.Tcs.TrySetException(new QueueFullException(this.DefaultPool, entry.Tenant));
+                            continue;
+                        }
+
+                        if (startedTimes[i] is { } committedAt)
+                        {
+                            if (!entry.Continuation.HasDispatch && entry.Continuation.IsSettled)
+                            {
+                                this.PulseAttachWaiters(entry.Tenant, entry.Run.WorkflowName, entry.Run.WorkflowVersion, entry.Run.Scope);
+                            }
+
+                            CompleteStartedWaiter(entry, runIds[i], committedAt);
+                        }
+                    }
+
+                    for (int g = 0; g < directGrantCount; g++)
+                    {
+                        var (dispatchToken, grant) = directGrants[g];
+                        _ = this.Dispatcher.TryDispatchReservedDirectGrant(dispatchToken, grant);
+                    }
+
+                    if (spillDispatches is { Count: > 0 })
+                    {
+                        await this.Dispatcher.StartAndClaimAsync(spillDispatches, this.PendingLimits, CancellationToken.None);
+                    }
+                }
+                finally
+                {
+                    int unusedExtra = extraQueuedReserved - extraQueuedUsed;
+                    if (unusedExtra > 0 && extraQueuedRunToken is not null)
+                    {
+                        this.Dispatcher.ReleaseReservedDirectSlots(extraQueuedRunToken, unusedExtra);
+                    }
+                }
             }
             catch
             {
-                await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
+                if (!connectionReturned)
+                {
+                    await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: true);
+                }
+
                 throw;
-            }
-
-            int transferCursor = 0;
-            var terminalSlotTransferred = termCount > 0 ? new bool[termCount] : [];
-            var directGrants = directCandidateCount > 0 ? new (object Token, AllocatedWorkGrant Grant)[directCandidateCount] : [];
-            int directGrantCount = 0;
-            List<AllocationRequest>? spillDispatches = null;
-
-            for (int i = 0; i < startCount; i++)
-            {
-                var entry = startBatch[i];
-                this.RememberStart(entry.Tenant, entry.Run.WorkflowName, entry.Run.WorkflowVersion, entry.Run.Scope, startedTimes[i].HasValue);
-                if (!startedTimes[i].HasValue)
-                {
-                    continue;
-                }
-
-                if (leasedTimes[i] is { } admittedAt)
-                {
-                    object? dispatchToken = null;
-                    if (preReservedUsed < preReservedSlots && preReservedRunToken is not null)
-                    {
-                        dispatchToken = preReservedRunToken;
-                        preReservedUsed++;
-                    }
-                    else
-                    {
-                        while (transferCursor < termCount)
-                        {
-                            if (termApplied[transferCursor] &&
-                                terminalBatch[transferCursor].RootGrant.DirectSingleSlotRunToken is { } candToken)
-                            {
-                                terminalSlotTransferred[transferCursor] = true;
-                                transferCursor++;
-                                this.Dispatcher.RecordDirectCompletionTransferringSlot(candToken);
-                                dispatchToken = candToken;
-                                break;
-                            }
-
-                            transferCursor++;
-                        }
-
-                        if (dispatchToken is null && this.Dispatcher.TryAcquireAlreadyLeasedDirectSlot(out var extraToken))
-                        {
-                            dispatchToken = extraToken;
-                        }
-                    }
-
-                    if (dispatchToken is not null)
-                    {
-                        var lease = new AllocationLease(
-                            step1WorkIds[i],
-                            step1LeaseIds[i],
-                            admittedAt + this.StepLeaseDuration,
-                            this.GetCachedCarrierStubPayload(wfNames[i], wfVers[i]));
-                        var grant = new AllocatedWorkGrant(
-                            tenants[i],
-                            step1InvIds[i],
-                            step1WorkIds[i],
-                            admittedAt,
-                            lease)
-                        {
-                            ResidentPayload = step1HydratedPayloads[i],
-                            KernelLease = true,
-                        };
-                        directGrants[directGrantCount++] = (dispatchToken, grant);
-                    }
-                }
-                else if (entry.Continuation.HasDispatch && entry.Continuation.NextNode is not null)
-                {
-                    (spillDispatches ??= []).Add(entry.Continuation.BuildAllocation(entry.Tenant, entry.Run, 1, effectScopes[i]));
-                }
-            }
-
-            for (int j = 0; j < termCount; j++)
-            {
-                var termEntry = terminalBatch[j];
-                if (termApplied[j])
-                {
-                    if (!terminalSlotTransferred[j])
-                    {
-                        this.Dispatcher.RecordInlineDispatcherCompletion(
-                            termEntry.RootGrant.DirectSingleSlotRunToken,
-                            termEntry.FromDispatcherWorker);
-                    }
-
-                    this.PulseAttachWaiters(
-                        termEntry.CurrentGrant.Tenant,
-                        termEntry.Run.WorkflowName,
-                        termEntry.Run.WorkflowVersion,
-                        termEntry.Run.Scope);
-                }
-
-                termEntry.Tcs.TrySetResult(termApplied[j]);
-            }
-
-            for (int i = 0; i < startCount; i++)
-            {
-                var entry = startBatch[i];
-                if (startedTimes[i] is { } committedAt)
-                {
-                    if (!entry.Continuation.HasDispatch && entry.Continuation.IsSettled)
-                    {
-                        this.PulseAttachWaiters(entry.Tenant, entry.Run.WorkflowName, entry.Run.WorkflowVersion, entry.Run.Scope);
-                    }
-
-                    CompleteStartedWaiter(entry, runIds[i], committedAt);
-                }
-            }
-
-            for (int g = 0; g < directGrantCount; g++)
-            {
-                var (dispatchToken, grant) = directGrants[g];
-                _ = this.Dispatcher.TryDispatchReservedDirectGrant(dispatchToken, grant);
-            }
-
-            if (spillDispatches is { Count: > 0 })
-            {
-                await this.Dispatcher.StartAndClaimAsync(spillDispatches, this.PendingLimits, CancellationToken.None);
             }
         }
         finally
@@ -975,7 +1081,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
         for (int i = 0; i < startCount; i++)
         {
-            if (!startedTimes[i].HasValue)
+            if (!startedTimes[i].HasValue && !rejectedFull[i])
             {
                 var entry = startBatch[i];
                 var existing = await this.QueryWorkflowStateAsync(

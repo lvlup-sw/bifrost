@@ -39,6 +39,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     protected abstract ValueTask<TSnapshot?> DrainBufferedSignalsAsync(
         string tenant, string workflowName, int workflowVersion, string scope, CancellationToken cancellationToken);
 
+    protected virtual TPayload? TryHydrateQueuedStepPayload(RecoveredStep step) => null;
+
     /// <summary>
     /// Project host state at flush time. The lanes bind JSON to SQL and return the host's typed payload with its grant.
     /// </summary>
@@ -84,6 +86,12 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// allocator and the run holds a carrier lease (#533 DR-10). Tests set it to run the carrier form of a scenario.
     /// </summary>
     internal bool AdmitThroughAllocatorOnly { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether kernel starts that find no free pool or tenant place become queued kernel
+    /// run rows in <c>bifrost_server.workflow_queue</c> instead of spilling carrier intents to the allocator (#533 DR-6).
+    /// </summary>
+    internal bool QueueDeniedStarts { get; set; }
 
     private const string BatchUpdateContinuationsUnnestSql = """
         WITH input AS (

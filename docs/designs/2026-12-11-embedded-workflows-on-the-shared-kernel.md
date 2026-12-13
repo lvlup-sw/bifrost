@@ -1019,7 +1019,7 @@ T-00 is done and missed its limits. T-01 is done and met them (0.424 ms store CP
 under the gate protocol). A start-latency round after T-01 changed no product code; its findings are above and they
 bear on T-04 (the start wait for in-process callers). T-02 is done: the `workflow` store exists and the server uses
 it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost.Server` and met its exit test
-(0.222 ms store CPU and 4,809 B WAL for each run). T-02c is done (`d28c2cd8`): persistence lives in `Bifrost.Durable` and passed both five-round T1 acceptance sessions (`zerodwell64` and `zerodwellwarm`) within 3% of `713e688c` on throughput and WAL. T-03 is unblocked.
+(0.222 ms store CPU and 4,809 B WAL for each run). T-02c is done (`d28c2cd8`): persistence lives in `Bifrost.Durable` and passed both five-round T1 acceptance sessions (`zerodwell64` and `zerodwellwarm`) within 3% of `713e688c` on throughput and WAL. T-03 is done: `workflow_queue`, `claim_queued_leases_v1`, keyset-paged `claim_expired_leases_v1` across all registered kernel pools, and durable `workflow_run.attempt` restoration are in place and verified. T-04 awaits the maintainer's U-1 and public `DurableWorkflowOptions.UseWorkflowKernel` decision.
 
 ```remit-plan-v1
 {
@@ -1228,7 +1228,7 @@ it. T-02b is done: the kernel-owned lease of DR-10 is built in place in `Bifrost
         "With two hosts and a full pool, pool and tenant caps hold while queued kernel runs are admitted, and workflow_pending rows are served first.",
         "No pool-row lock wait in 20,000 runs on one host."
       ],
-      "instructions": "The pool-row lock and the counters stay the only authority for caps. The lease itself is built in T-02b (DR-10); this task adds the sweeper over every kernel pool with paging, stored attempts, and queued runs. The proposed kernel marker is obsolete. Lane A owns allocator changes.",
+      "instructions": "Done 2026-12-13: added bifrost_server.workflow_queue, claim_queued_leases_v1 (yielding to workflow_pending and fairness work under pool and tenant caps, with pending-cap QueueFull refusal), keyset-paged claim_expired_leases_v1 and carrier recovery across every registered kernel pool, and durable workflow_run.attempt restoration across restarts. Verified in WorkflowKernelSweeperAndQueueTests and ServerRecoveryAndSoakTests (including 0 pool-row lock waits across 20,000 single-host runs).",
       "parallelizable": false
     },
     {

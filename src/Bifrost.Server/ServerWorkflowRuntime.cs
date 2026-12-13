@@ -1061,10 +1061,20 @@ public sealed partial class ServerWorkflowRuntime
         var currentGrant = grant;
         var currentLease = lease;
         var currentPayload = payload;
+        if (!currentGrant.KernelLease && currentGrant.RecoveredAttempt is { } recoveredCarrierAttempt)
+        {
+            this.attemptCounts.AddOrUpdate(
+                (currentGrant.Tenant, currentGrant.InvocationId),
+                recoveredCarrierAttempt,
+                (_, prior) => Math.Max(prior, recoveredCarrierAttempt));
+        }
+
         int kernelAttemptNumber = currentGrant.KernelLease
-            ? (currentPayload.HydratePriorMemos && this.attemptCounts.TryRemove((currentGrant.Tenant, currentGrant.InvocationId), out int recoveredAttempt)
-                ? recoveredAttempt + 1
-                : 1)
+            ? (currentGrant.RecoveredAttempt is { } recKernelAttempt
+                ? recKernelAttempt + 1
+                : (currentPayload.HydratePriorMemos && this.attemptCounts.TryRemove((currentGrant.Tenant, currentGrant.InvocationId), out int recoveredAttempt)
+                    ? recoveredAttempt + 1
+                    : 1))
             : 0;
         var attempt = new HttpStepExecutor.AttemptArtifacts();
         string? cachedWfName = null;
@@ -1178,6 +1188,7 @@ public sealed partial class ServerWorkflowRuntime
                     currentGrant.WorkId,
                     currentLease.LeaseId,
                     currentLease.Payload,
+                    workflowStep ? currentPayload : null,
                     cancellationToken);
                 if (rotatedLease is not null)
                 {
