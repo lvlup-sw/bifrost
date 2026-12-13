@@ -863,6 +863,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         if (resultKind == SlotResultQueueFull)
                         {
                             rejectedFull[ord] = true;
+                            this.pendingQueuedStarts++;
                             continue;
                         }
 
@@ -931,7 +932,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     }
 
                     int claimBudget = unusedHeld + extraQueuedReserved;
-                    if (claimBudget > 0)
+                    if (claimBudget > 0 && this.pendingQueuedStarts > 0)
                     {
                         try
                         {
@@ -942,6 +943,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                                 this.AllocationLimits,
                                 claimBudget,
                                 CancellationToken.None);
+                            int claimed = claimedFromQueue?.Count ?? 0;
+                            this.pendingQueuedStarts = claimed >= this.pendingQueuedStarts ? 0 : this.pendingQueuedStarts - claimed;
                         }
                         catch
                         {

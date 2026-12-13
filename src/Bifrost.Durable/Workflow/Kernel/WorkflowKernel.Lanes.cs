@@ -169,6 +169,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// </summary>
     internal bool QueueDeniedStarts { get; set; }
 
+    private int pendingQueuedStarts;
+
     private const string BatchUpdateContinuationsUnnestSql = """
         WITH input AS (
             SELECT ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, next_rev,
