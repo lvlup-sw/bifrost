@@ -54,14 +54,16 @@ internal abstract partial class WorkflowKernel
     /// <summary>Claims expired or due kernel leases across every registered kernel pool using keyset paging.</summary>
     internal async Task<List<RecoveredStep>> ClaimExpiredLeasesAsync(
         CancellationToken cancellationToken,
-        int pageSize = 64)
+        int pageSize = 64,
+        int? maxTotal = null)
     {
         int effectivePageSize = Math.Max(1, pageSize);
+        int remaining = maxTotal ?? int.MaxValue;
         var taken = new List<RecoveredStep>();
         var pools = this.GetRegisteredPools();
 
         await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
-        for (int p = 0; p < pools.Count; p++)
+        for (int p = 0; p < pools.Count && remaining > 0; p++)
         {
             string pool = pools[p];
             string? afterTenant = null;
@@ -69,13 +71,14 @@ internal abstract partial class WorkflowKernel
             int? afterWfVer = null;
             string? afterScope = null;
 
-            while (true)
+            while (remaining > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                int limit = Math.Min(effectivePageSize, remaining);
                 await using var cmd = new NpgsqlCommand(ClaimExpiredLeasesCallSql, conn);
                 cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = pool });
                 cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
-                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = effectivePageSize });
+                cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, TypedValue = limit });
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterTenant ?? DBNull.Value });
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)afterWfName ?? DBNull.Value });
                 cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = afterWfVer is { } v ? v : DBNull.Value });
@@ -97,7 +100,8 @@ internal abstract partial class WorkflowKernel
                     }
                 }
 
-                if (pageCount < effectivePageSize)
+                remaining -= pageCount;
+                if (pageCount < limit)
                 {
                     break;
                 }

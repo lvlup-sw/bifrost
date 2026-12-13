@@ -490,39 +490,40 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     {
         if (reclaimExpired)
         {
-            var expired = await poolKernel.ClaimExpiredLeasesAsync(cancellationToken);
-            for (int i = 0; i < expired.Count; i++)
+            int room = poolKernel.SlotTracker.AvailableSlots;
+            if (room > 0)
             {
-                var step = expired[i];
-                Guid newLeaseId = step.Grant.Lease?.LeaseId ?? Guid.Empty;
-                foreach (var pair in this.activeLeases)
+                var expired = await poolKernel.ClaimExpiredLeasesAsync(cancellationToken, pageSize: room, maxTotal: room);
+                for (int i = 0; i < expired.Count; i++)
                 {
-                    if (pair.Key.WorkId == step.Grant.WorkId && pair.Key.LeaseId != newLeaseId)
+                    var step = expired[i];
+                    Guid newLeaseId = step.Grant.Lease?.LeaseId ?? Guid.Empty;
+                    foreach (var pair in this.activeLeases)
                     {
-                        pair.Value.Cancel();
-                    }
-                }
-
-                var hydrated = this.TryReconstructRecoveredStepPayload(step);
-                if (hydrated is null)
-                {
-                    if (step.Grant.Lease is { } lostLease)
-                    {
-                        _ = await poolKernel.ReleaseKernelSlotAsync(step.Grant.Tenant, step.Grant.WorkId, lostLease.LeaseId);
+                        if (pair.Key.WorkId == step.Grant.WorkId && pair.Key.LeaseId != newLeaseId)
+                        {
+                            pair.Value.Cancel();
+                        }
                     }
 
-                    continue;
-                }
+                    var hydrated = this.TryReconstructRecoveredStepPayload(step);
+                    if (hydrated is null)
+                    {
+                        if (step.Grant.Lease is { } lostLease)
+                        {
+                            _ = await poolKernel.ReleaseKernelSlotAsync(step.Grant.Tenant, step.Grant.WorkId, lostLease.LeaseId);
+                        }
 
-                step.Grant.ResidentPayload = hydrated;
-                if (poolKernel.TryDispatchClaimedStep(step.Grant))
-                {
-                    continue;
-                }
+                        continue;
+                    }
 
-                if (step.Grant.Lease is { } undeliveredLease)
-                {
-                    _ = await poolKernel.ReleaseKernelSlotAsync(step.Grant.Tenant, step.Grant.WorkId, undeliveredLease.LeaseId);
+                    step.Grant.ResidentPayload = hydrated;
+                    if (poolKernel.TryDispatchClaimedStep(step.Grant))
+                    {
+                        continue;
+                    }
+
+                    await this.ReexpireUndispatchedClaimAsync(step);
                 }
             }
         }
@@ -575,6 +576,32 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 poolKernel.SlotTracker.Release(unused);
             }
         }
+    }
+
+    /// <summary>
+    /// Puts a claimed lease back in the past when this host has no free slot to run it.
+    /// Deleting the slot would leave the run with nothing for the next host to resume.
+    /// </summary>
+    private async Task ReexpireUndispatchedClaimAsync(WorkflowKernel.RecoveredStep step)
+    {
+        if (this.dataSource is null || step.Grant.Lease is not { } lease)
+        {
+            return;
+        }
+
+        using var cts = new CancellationTokenSource();
+        await ExpireOwnedLeasesAsync(
+            this.dataSource,
+            [
+                new ActiveKernelLease(
+                    step.Grant.Tenant,
+                    step.Run.WorkflowName,
+                    step.Run.WorkflowVersion,
+                    step.Run.Scope,
+                    step.Grant.WorkId,
+                    lease.LeaseId,
+                    cts),
+            ]);
     }
 
     internal EmbeddedKernelStepPayload? TryReconstructRecoveredStepPayload(WorkflowKernel.RecoveredStep step)
