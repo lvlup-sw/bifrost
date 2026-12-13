@@ -201,7 +201,7 @@ public sealed class ImperativeFlowTests
         await Assert.That(rejected.Diagnostics.Any(d => d.Id == "BF115")).IsTrue();
         await Assert.That(rejected.Sources).IsEmpty();
         var ambiguous = ImperativeCompiler.Run(ImperativeCompiler.Replace(input, Body, CounterProgram("second")));
-        await Assert.That(ambiguous.Diagnostics.Any(d => d.Id == "BF115")).IsTrue();
+        await Assert.That(ambiguous.Diagnostics.Any(d => d.Id == "BF116")).IsTrue();
         await Assert.That(ambiguous.Sources).IsEmpty();
     }
 

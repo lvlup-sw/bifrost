@@ -244,7 +244,7 @@ internal sealed partial class MethodLowering(SemanticModel model, IMethodSymbol 
     {
         if (locations.TryGetValue(key, out var first))
         {
-            throw new GuardDiagnostics(syntax.GetLocation(), "Supply a distinct durable key for each occurrence.", "BF115", first);
+            throw new GuardDiagnostics(syntax.GetLocation(), "Supply a distinct durable key for each occurrence.", "BF116", first);
         }
 
         locations.Add(key, syntax.GetLocation());

@@ -2,7 +2,7 @@
 
 [Initiative C](https://github.com/lvlup-sw/bifrost/issues/547) tested whether an ordinary-looking async method could describe a portable workflow. **Decline adoption.** The method can express two useful examples. It makes the lifetime of a receipt and the nesting of an approval visible. It also needs extra declarations, rejects a second signal wait and leaves a timeout discrepancy between backends. Nobody has measured whether people edit it more successfully.
 
-This is a test-only experiment on the combined A+B revision `5b7534dc75b8160a0f349324a97317e62df0975f`. The joined compiler and fixtures are at `94426c8d34112773e53dea634aff1f88da43c96e`. Use the revision containing this report for the runner and isolation checks. The [decision](../adrs/2026-12-12-imperative-durable-csharp.md) keeps collection plans as the supported authoring model.
+This is a test-only experiment on the combined A+B revision `5b7534dc75b8160a0f349324a97317e62df0975f`. The pre-review compiler and fixtures used for measurements are at `94426c8d34112773e53dea634aff1f88da43c96e`. Use the revision containing this report for the tightened reader guards, diagnostic checks and runner. The [decision](../adrs/2026-12-12-imperative-durable-csharp.md) keeps collection plans as the supported authoring model.
 
 ## What a developer writes
 
@@ -16,7 +16,7 @@ Compare [the invoice plan](../../tests/bifrost-imperative-probe/Controls/Invoice
 | Plan including shared code | 68 | 3,550 | 123 | 5,480 |
 | Method including shared code and its file header | 77 | 4,104 | 141 | 6,234 |
 
-Count nonblank lines and all UTF-8 bytes with LF endings. Split each control before the `#if !IMPERATIVE_BODY` line and omit that line and its closing directive. Count both target branches in shared code. The method class starts at `internal sealed`. The order keeps the same 18 string literals including labels, keys and permission. The invoice goes from seven to nine by repeating the producer and result schema. Each method names five reducers through `nameof` and supplies their owner type. Neither saves durable keys. The nine extra compiler files alone occupy 1,306 lines, apart from the authoring types, diagnostics tests, benchmarks and fixtures. Maintaining this means tracking both Roslyn operations and changes to the existing declaration grammar.
+Count nonblank lines and all UTF-8 bytes with LF endings. Split each control before the `#if !IMPERATIVE_BODY` line and omit that line and its closing directive. Count both target branches in shared code. The method class starts at `internal sealed`. The order keeps the same 18 string literals including labels, keys and permission. The invoice goes from seven to nine by repeating the producer and result schema. Each method names five reducers through `nameof` and supplies their owner type. Neither saves durable keys. The nine extra compiler files alone occupy 1,311 lines, apart from the authoring types, diagnostics tests, benchmarks and fixtures. Maintaining this means tracking both Roslyn operations and changes to the existing declaration grammar.
 
 ### Why the method cannot run
 
@@ -42,9 +42,9 @@ The [guard experiment](../../tests/bifrost-imperative-probe/README.md) compares 
 | Ambient clock, random, I/O, arbitrary Task, user conversion, mutable capture or unsafe getter | BF125 |
 | Loops, disposal and exception flow | BF126 |
 | Ambiguous repeated job | BF115 in both forms. Distinct keys work. |
-| Duplicate terminal key | BF115 in the method and BF116 in the plan |
+| Duplicate terminal key | BF116 in both forms |
 
-Negative tests check fresh and reused drivers, error severity, offending expression, related declaration where available, corrective advice and removal of invalidated output. The diagnostic can point at the exact operation even when a whole flow was synthesized. The differing codes for the same user mistake are a maintenance cost. Prefer a recorded input for a fact and a job for an effect.
+Negative tests check fresh and reused drivers, error severity, offending expression, related declaration where available, corrective advice and removal of invalidated output. The diagnostic can point at the exact operation even when a whole flow was synthesized. Review caught two gaps. Explicit duplicate keys now use BF116. Receipt readers reject exception initializers, type initialization and positional deconstruction before emitting code. Prefer a recorded input for a fact and a job for an effect.
 
 Keep bounded repetition in explicit keyed steps or a plan loop. Parallel work needs modeled fork/join and cancellation policies. A thrown exception would need an explicit failure or typed business outcome. Compensation needs durable undo steps and a child call needs a versioned child start and completion edge. These constructs require separate semantics and tests before the method can admit them. Arbitrary calls, try/finally and Task.WhenAll are rejected.
 
@@ -145,7 +145,7 @@ The experimental analyzer is compiled only by the separate probe project. Shippi
 | Suite | .NET 10 passed / failed / skipped | .NET 11 passed / failed / skipped |
 | --- | ---: | ---: |
 | Architecture | 96 / 0 / 0 | 96 / 0 / 0 |
-| Generators | 508 / 0 / 0 | 507 / 1 / 0 |
+| Generators | 511 / 0 / 0 | 510 / 1 / 0 |
 | Services | 223 / 0 / 0 | 223 / 1 / 0 |
 | Core | 415 / 0 / 0 | 415 / 0 / 0 |
 | Durable | 713 / 0 / 11 | 715 / 0 / 11 |

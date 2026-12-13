@@ -156,22 +156,27 @@ internal static class StateSlots
 
     internal static bool ValidReader(Compilation compilation, IMethodSymbol reader, int version, CancellationToken ct)
     {
-        if (reader.Parameters.Length != 1 || Expression(compilation, reader, ct) is not IConditionalOperation
+        if (reader.Parameters.Length != 1 || reader.Parameters[0].RefKind != RefKind.None ||
+            reader.ContainingType.StaticConstructors.Length != 0 || reader.Arity != 0 ||
+            reader.Parameters[0].Type is not INamedTypeSymbol payload || !IsDataRecord(payload, ct) ||
+            !Is(reader.ReturnType, payload) ||
+            Expression(compilation, reader, ct) is not IConditionalOperation
             {
                 Condition: IBinaryOperation
                 {
                     OperatorKind: BinaryOperatorKind.ConditionalAnd, OperatorMethod: null,
-                    LeftOperand: IIsPatternOperation { Value: IParameterReferenceOperation tested, Pattern: IRecursivePatternOperation pattern },
+                    LeftOperand: IIsPatternOperation { Value: IParameterReferenceOperation tested, Pattern: IRecursivePatternOperation { DeconstructSymbol: null, DeconstructionSubpatterns.Length: 0 } pattern },
                     RightOperand: IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, Operand: IInvocationOperation check },
                 },
                 WhenTrue: IParameterReferenceOperation accepted,
-                WhenFalse.Syntax: ThrowExpressionSyntax { Expression: ObjectCreationExpressionSyntax { ArgumentList.Arguments.Count: 1 } failure },
-            } || failure.ArgumentList.Arguments[0].Expression is not LiteralExpressionSyntax || !Is(tested.Parameter, reader.Parameters[0]) || !Is(accepted.Parameter, reader.Parameters[0]) ||
-            pattern.PropertySubpatterns.Length != 1 || pattern.PropertySubpatterns[0] is not { Member: IPropertyReferenceOperation { Property.Name: "Version" },
+                WhenFalse.Syntax: ThrowExpressionSyntax { Expression: ObjectCreationExpressionSyntax { Initializer: null, ArgumentList.Arguments.Count: 1 } failure },
+            } || failure.ArgumentList.Arguments[0].Expression is not LiteralExpressionSyntax { RawKind: (int)SyntaxKind.StringLiteralExpression } ||
+            !Is(tested.Parameter, reader.Parameters[0]) || !Is(accepted.Parameter, reader.Parameters[0]) ||
+            pattern.PropertySubpatterns.Length != 1 || pattern.PropertySubpatterns[0] is not { Member: IPropertyReferenceOperation { Property: { Name: "Version", Type.SpecialType: SpecialType.System_Int32 } },
                 Pattern: IConstantPatternOperation { Value.ConstantValue: { HasValue: true, Value: int expected } } } ||
             version != expected || check.TargetMethod.Name != "IsNullOrWhiteSpace" ||
             check.TargetMethod.ContainingType.SpecialType != SpecialType.System_String ||
-            check.Arguments.Length != 1 || check.Arguments[0].Value is not IPropertyReferenceOperation { Property.Name: "MessageId", Instance: IParameterReferenceOperation message } ||
+            check.Arguments.Length != 1 || check.Arguments[0].Value is not IPropertyReferenceOperation { Property: { Name: "MessageId", Type.SpecialType: SpecialType.System_String }, Instance: IParameterReferenceOperation message } ||
             !Is(message.Parameter, reader.Parameters[0]))
         {
             return false;

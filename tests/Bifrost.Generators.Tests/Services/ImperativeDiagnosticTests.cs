@@ -72,6 +72,25 @@ public sealed class ImperativeDiagnosticTests
         await RejectAsync(edit, Control, span, "BF125");
     }
 
+    [Test]
+    [Arguments("initializer")]
+    [Arguments("static")]
+    [Arguments("deconstruct")]
+    public async Task ReceiptReadersCannotHideEvaluation(string path)
+    {
+        var source = ImperativeCompiler.Read(Control);
+        var changed = path switch
+        {
+            "initializer" => source.Replace("message ID.\");", "message ID.\") { Source = System.IO.File.ReadAllText(\"file\") };", StringComparison.Ordinal),
+            "static" => source.Replace("Validate(", "Reader.Validate(", StringComparison.Ordinal)
+                .Replace("internal static Receipt Reader.Validate(",
+                    "} internal static class Reader { static Reader() => Console.WriteLine(1); internal static Receipt Validate(", StringComparison.Ordinal),
+            _ => source.Replace("value is { Version", "value is (_, _) { Version", StringComparison.Ordinal),
+        };
+        await RejectAsync(ImperativeCompiler.Replace(Valid, Control, changed), Control,
+            path == "static" ? "Reader.Validate(receipt)" : "Validate(receipt)", "BF125");
+    }
+
     private static string Helpers() => "\n" + ImperativeCompiler.Read("Invalid/InvalidSource.cs.txt");
 
     private static Task RejectBodyAsync(string insertion, string span, string code)

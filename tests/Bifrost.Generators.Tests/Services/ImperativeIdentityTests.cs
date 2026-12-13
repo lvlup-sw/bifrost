@@ -187,7 +187,7 @@ public sealed class ImperativeIdentityTests
         var duplicateTerminal = Edits.Change(input, file, "\"unpaid\"", "\"settled\"");
         var terminal = ImperativeCompiler.Run(duplicateTerminal, method, driver: first.Driver);
         await Assert.That(terminal.Sources).IsEmpty();
-        await Assert.That(terminal.Diagnostics.Any(d => d.Id == (method ? "BF115" : "BF116") && d.Severity == DiagnosticSeverity.Error &&
+        await Assert.That(terminal.Diagnostics.Any(d => d.Id == "BF116" && d.Severity == DiagnosticSeverity.Error &&
             d.Location.GetLineSpan().Path == file)).IsTrue();
         var marker = method ? "var payment =" : "AwaitSignal(\"payment\"";
         var extra = method
