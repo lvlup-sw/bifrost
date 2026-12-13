@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Controls/Invoice.cs;../Controls/Order.cs;../Fixtures/ExecutionFixtures.cs" />
+    <ProjectReference Include="../../../src/Bifrost/Bifrost.csproj" />
+    <ProjectReference Include="../../../src/Bifrost.Generators/Bifrost.Generators.csproj" />
+    <ProjectReference Include="../Authoring/ExperimentalAuthoring.csproj" />
+    <ProjectReference Include="../Packaging/ExperimentalGenerator.csproj" Aliases="probe" />
+    <PackageReference Include="Cronos" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <!-- Use the SDK compiler for the same native union syntax as the .NET 11 consumer. -->
+    <Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.dll" />
+    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll" />
+  </ItemGroup>
+</Project>
